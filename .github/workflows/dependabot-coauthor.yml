@@ -3,8 +3,10 @@ name: Dependabot coauthor
 # Acrescenta o mantenedor como coautor nos commits de cada PR do Dependabot, depois do CI verde (defaults/dependencies.toml).
 # Só as mensagens mudam: árvore, autor e data de autoria de cada commit são conferidos iguais aos que o CI aprovou. É a única reescrita de histórico permitida no
 # repositório, restrita a branches dependabot/* ainda não juntadas e feita por este workflow, nunca por pessoa ou agente.
-# O push com o token do workflow não dispara CI; por isso o CI é pedido de novo, para o check ci-ok existir no commit
-# reescrito. Nenhum código do PR é executado aqui. O GitHub lê workflow_run da branch padrão, que é a develop.
+# O push com o token do workflow abre uma execução de pull_request que fica esperando aprovação (action_required), e a
+# execução pedida por workflow_dispatch não aparece nos checks do PR. Por isso o job report espera essa execução terminar
+# e copia o ci-ok dela, como status, para o mesmo commit. Nenhum código do PR é executado aqui. O GitHub lê workflow_run
+# da branch padrão, que é a develop, e não dispara workflow_run para execuções pedidas com o token do workflow.
 on:
   workflow_run:
     workflows: [CI]
@@ -31,6 +33,8 @@ jobs:
     permissions:
       contents: write
       actions: write
+    outputs:
+      rewritten: ${{ steps.rewrite.outputs.rewritten }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -43,6 +47,7 @@ jobs:
           ref: develop
           fetch-depth: 0
       - name: Acrescentar o coautor e pedir o CI de novo
+        id: rewrite
         run: |
           set -euo pipefail
           mode=$(sed -n 's/^coauthor = "\(.*\)"$/\1/p' defaults/dependencies.toml)
@@ -100,3 +105,83 @@ jobs:
           [ "$(eligible)" = "1" ] || { echo "O PR mudou durante a reescrita; nada enviado."; exit 0; }
           git push --force-with-lease="$BRANCH:$HEAD_SHA" origin "HEAD:$BRANCH"
           gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
+          echo "rewritten=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Copia para o commit reescrito o ci-ok da execução do CI pedida acima, só se ela rodou naquele mesmo commit e todos os
+  # jobs dela passaram ou foram pulados. Sem checkout: só lê a API e escreve um status.
+  report:
+    name: dependabot-ci-status
+    needs: coauthor
+    if: needs.coauthor.outputs.rewritten != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ needs.coauthor.outputs.rewritten }}
+      # Espera até 40 minutos (80 consultas a cada 30 segundos); o CI completo leva uns 15.
+      POLL_LIMIT: "80"
+      POLL_SECONDS: "30"
+    steps:
+      - name: Copiar o ci-ok da execução pedida
+        run: |
+          set -euo pipefail
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit reescrito inválido; ci-ok não publicado."
+            exit 1
+          fi
+          # A execução do ci.yml pedida pelo token do workflow, nesse commit, nessa branch e neste repositório.
+          find_run() {
+            gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=20" |
+              jq -c --arg sha "$SHA" --arg branch "$BRANCH" --arg repo "$REPO" '
+                [.workflow_runs[] | select(
+                  .head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and
+                  .path == ".github/workflows/ci.yml" and .event == "workflow_dispatch" and
+                  .actor.login == "github-actions[bot]" and .triggering_actor.login == "github-actions[bot]")]
+                | max_by(.run_number) // empty'
+          }
+          run=""
+          for _ in $(seq "$POLL_LIMIT"); do
+            run=$(find_run)
+            if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = "completed" ]; then
+              break
+            fi
+            run=""
+            sleep "$POLL_SECONDS"
+          done
+          if [ -z "$run" ]; then
+            echo "::error::a execução do CI no commit reescrito não terminou a tempo; ci-ok não publicado."
+            exit 1
+          fi
+          id=$(jq -r .id <<<"$run")
+          attempt=$(jq -r .run_attempt <<<"$run")
+          url=$(jq -r .html_url <<<"$run")
+          if [ "$(jq -r .conclusion <<<"$run")" != "success" ]; then
+            echo "::error::a execução $id do CI no commit reescrito não passou; ci-ok não publicado."
+            exit 1
+          fi
+          # Todos os jobs da tentativa, no mesmo commit, passaram ou foram pulados, e o ci-ok passou.
+          verdict=$(gh api "repos/$REPO/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
+            jq -r --arg sha "$SHA" '
+              if .total_count == (.jobs | length) and (.jobs | length) > 0
+                and all(.jobs[]; .head_sha == $sha and (.conclusion == "success" or .conclusion == "skipped"))
+                and ([.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | length) == 1
+              then "ok" else "no" end')
+          if [ "$verdict" != "ok" ]; then
+            echo "::error::os jobs da execução $id não confirmam o ci-ok no commit reescrito; ci-ok não publicado."
+            exit 1
+          fi
+          # Só no PR aberto do Dependabot que ainda está nesse commit.
+          open=$(gh pr list --repo "$REPO" --state open --head "$BRANCH" --json number,author,baseRefName,headRefOid,isCrossRepository |
+            jq --arg sha "$SHA" '[.[] | select(.author.login == "app/dependabot" and .baseRefName == "develop" and .headRefOid == $sha and .isCrossRepository == false)] | length')
+          if [ "$open" != "1" ]; then
+            echo "O PR não está mais nesse commit; nada publicado."
+            exit 0
+          fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=success -f context=ci-ok -f target_url="$url" \
+            -f description="ci-ok da execução $id do CI neste commit"
