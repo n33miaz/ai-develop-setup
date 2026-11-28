@@ -213,6 +213,10 @@ gh() {
     case "$*" in
         "api repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=20")
             echo runs >> calls
+            if [[ -n "$FAIL_FIRST" ]] && (( $(grep -c '^runs$' calls) == 1 )); then
+                echo 'gh: Bad Gateway (HTTP 502)' >&2
+                return 1
+            fi
             if (( $(grep -c '^runs$' calls) >= RUN_AFTER )); then cat runs.json; else cat pending.json; fi ;;
         "api repos/$REPO/actions/runs/77/attempts/1/jobs?per_page=100")
             echo jobs >> calls
@@ -241,7 +245,7 @@ def bash_path():
 
 @unittest.skipUnless(shutil.which("jq") and bash_path(), "requires bash and jq")
 class ReportScriptTest(unittest.TestCase):
-    def run_report(self, runs, jobs=None, prs=None, run_after=1, sha=SHA, poll_limit=3):
+    def run_report(self, runs, jobs=None, prs=None, run_after=1, sha=SHA, poll_limit=3, fail_first=False):
         _, workflow = workflow_jobs()
         script = textwrap.dedent(next(run_bodies(workflow["report"])))
         scratch = ROOT / ".test-tmp"
@@ -257,6 +261,7 @@ class ReportScriptTest(unittest.TestCase):
             env = dict(
                 os.environ, GH_TOKEN="unused", REPO=REPO, BRANCH=BRANCH, SHA=sha,
                 POLL_LIMIT=str(poll_limit), POLL_SECONDS="7", RUN_AFTER=str(run_after),
+                FAIL_FIRST="1" if fail_first else "",
             )
             result = subprocess.run(
                 [bash_path(), "-c", DOUBLES + script], cwd=folder, env=env, capture_output=True,
@@ -280,6 +285,12 @@ class ReportScriptTest(unittest.TestCase):
             "-f target_url=https://github.com/example/project/actions/runs/77",
         ):
             self.assertIn(part, status)
+
+    def test_api_error_while_waiting_keeps_polling(self):
+        result, calls = self.run_report([ci_run()], fail_first=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[:5], ["runs", "sleep 7", "runs", "jobs", "prs"])
+        self.assertEqual(len(self.statuses(calls)), 1)
 
     def test_failed_or_incomplete_ci_publishes_nothing(self):
         cases = {

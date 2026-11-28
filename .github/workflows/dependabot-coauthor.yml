@@ -147,7 +147,8 @@ jobs:
           }
           run=""
           for _ in $(seq "$POLL_LIMIT"); do
-            run=$(find_run)
+            # Uma falha passageira da API conta como "ainda não terminou".
+            run=$(find_run) || run=""
             if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = "completed" ]; then
               break
             fi
