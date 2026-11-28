@@ -72,9 +72,13 @@ describe('opening sessions', () => {
       </I18nContext>,
     )
     const button = await screen.findByRole('button', { name: 'Open claude' })
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     fireEvent.click(button)
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     // A conexão que abre só entrega eventos da sessão depois da resposta.
     const id = send.mock.calls[0]?.[0].params.session_id as string
     act(() => {
@@ -84,11 +88,11 @@ describe('opening sessions', () => {
         data: { session_id: id, harness: 'claude', display_name: 'New session' },
       })
     })
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
         screen.getByRole('region', { name: 'Terminal of session New session' }),
-      ).toBeInTheDocument(),
-    )
+      ).toBeInTheDocument()
+    })
     expect(send.mock.calls[0]?.[0]).toMatchObject({
       method: 'session.open',
       params: { harness: 'claude', workdir_alias: 'default' },
@@ -111,7 +115,9 @@ describe('opening sessions', () => {
       </I18nContext>,
     )
     const button = await screen.findByRole('button', { name: 'Abrir claude' })
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     fireEvent.click(button)
     expect(await screen.findByRole('alert')).toHaveTextContent(t('session.commandFailed'))
     expect(screen.queryByText('private server details')).not.toBeInTheDocument()
@@ -160,7 +166,9 @@ describe('tool list', () => {
     )
     const button = await screen.findByRole('button', { name: 'Open codex' })
     expect(screen.queryByRole('button', { name: 'Open claude' })).not.toBeInTheDocument()
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     fireEvent.click(button)
     await waitFor(() => {
       expect(send).toHaveBeenCalled()
@@ -182,7 +190,9 @@ describe('tool list', () => {
       </I18nContext>,
     )
     const button = await screen.findByRole('button', { name: 'Open claude' })
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     fireEvent.click(button)
     await waitFor(() => {
       expect(send).toHaveBeenCalled()
@@ -632,9 +642,13 @@ describe('sessions the core cannot keep', () => {
     const button = await screen.findByRole('button', {
       name: t('session.open', { harness: 'claude' }),
     })
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     fireEvent.click(button)
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     return send
   }
 
@@ -808,7 +822,9 @@ describe('sessions the core cannot keep', () => {
       </I18nContext>,
     )
     const open = await screen.findByRole('button', { name: 'Open claude' })
-    await waitFor(() => expect(open).toBeEnabled())
+    await waitFor(() => {
+      expect(open).toBeEnabled()
+    })
     fireEvent.click(open)
     const command = send.mock.calls[0]?.[0]
     const id = command?.params.session_id as string
@@ -1081,7 +1097,9 @@ describe('sessions the core cannot keep', () => {
       </I18nContext>,
     )
     const button = await screen.findByRole('button', { name: 'Abrir claude' })
-    await waitFor(() => expect(button).toBeEnabled())
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
     fireEvent.click(button)
     expect(await screen.findByText(t('session.notice.setupFailed'))).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Falhou ao iniciar/ })).toBeInTheDocument()
