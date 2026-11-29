@@ -27,7 +27,10 @@ function literalPieces(node: ts.Node): string[] {
   if (ts.isTemplateExpression(node)) {
     return [
       node.head.text,
-      ...node.templateSpans.flatMap((span) => [...literalPieces(span.expression), span.literal.text]),
+      ...node.templateSpans.flatMap((span) => [
+        ...literalPieces(span.expression),
+        span.literal.text,
+      ]),
     ]
   }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
