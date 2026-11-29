@@ -9,7 +9,8 @@
 use std::{
     env,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -189,7 +190,17 @@ impl ProductRoot {
         }
         fs::rename(&staging, &target)?;
         let temp = self.pointer_temp();
-        fs::write(&temp, version)?;
+        // A stale entry may be a link: unlink it (its target is untouched), then write only a new file.
+        match fs::remove_file(&temp) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(version.as_bytes())?;
+        drop(file);
         fs::rename(&temp, self.pointer())
     }
 
