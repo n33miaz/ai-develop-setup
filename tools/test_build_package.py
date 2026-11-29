@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
@@ -110,6 +111,43 @@ class PackageTest(unittest.TestCase):
         empty.mkdir()
         with self.assertRaises(build_package.PackageError):
             build_package.build(empty, "0.1.0", self.root / "o")
+
+    def test_prerelease_leading_zeroes_are_rejected(self):
+        for bad in ("1.0.0-01", "1.0.0-rc.01"):
+            with self.assertRaises(build_package.PackageError, msg=repr(bad)):
+                build_package.check_version(bad)
+        for good in ("1.0.0-0", "1.0.0-rc.1", "1.0.0+001", "1.0.0-0a", "1.0.0-x.7.z.92"):
+            build_package.check_version(good)
+
+    def test_version_with_trailing_newline_is_rejected(self):
+        with self.assertRaises(build_package.PackageError):
+            build_package.check_version("1.0.0
+")
+
+    def test_symlinked_source_is_rejected(self):
+        link = self.root / "link"
+        real_is_symlink, real_resolve = Path.is_symlink, Path.resolve
+        fake_link = mock.patch.object(Path, "is_symlink", lambda p: p == link or real_is_symlink(p))
+        fake_target = mock.patch.object(
+            Path, "resolve", lambda p, *a, **k: real_resolve(self.source if p == link else p, *a, **k)
+        )
+        with fake_link, fake_target:
+            with self.assertRaises(build_package.PackageError):
+                build_package.build(link, "1.0.0", self.root / "out")
+        build_package.build(self.source, "1.0.0", self.root / "out")
+
+    def test_members_are_opened_with_zip64(self):
+        flags = []
+        real_open = zipfile.ZipFile.open
+
+        def spy(archive, name, mode="r", pwd=None, *, force_zip64=False):
+            if mode == "w":
+                flags.append(force_zip64)
+            return real_open(archive, name, mode, pwd, force_zip64=force_zip64)
+
+        with mock.patch.object(zipfile.ZipFile, "open", spy):
+            self.make()
+        self.assertEqual(flags, [True] * len(FILES))
 
     def test_cli_exit_codes(self):
         out = self.root / "cli"

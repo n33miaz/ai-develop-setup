@@ -19,9 +19,10 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 SCHEMA = "urn:ads:manifest:package:1"
+_PRERELEASE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 SEMVER = re.compile(
-    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(-" + _PRERELEASE_ID + r"(\." + _PRERELEASE_ID + r")*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
 )
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 CHUNK = 1 << 20
@@ -40,7 +41,7 @@ def sha256_file(path):
 
 
 def check_version(version):
-    if not isinstance(version, str) or not SEMVER.match(version):
+    if not isinstance(version, str) or not SEMVER.fullmatch(version):
         raise PackageError("versão inválida: %r" % (version,))
 
 
@@ -82,6 +83,8 @@ def collect(source):
 
 def build(source, version, out):
     check_version(version)
+    if Path(source).is_symlink():
+        raise PackageError("a origem não pode ser um link simbólico: %s" % source)
     source = Path(source).resolve()
     out = Path(out).resolve()
     if out == source or source in out.parents or out in source.parents:
@@ -100,7 +103,7 @@ def build(source, version, out):
             info.create_system = 3
             digest = hashlib.sha256()
             size = 0
-            with open(real, "rb") as handle, archive.open(info, "w") as target:
+            with open(real, "rb") as handle, archive.open(info, "w", force_zip64=True) as target:
                 for chunk in iter(lambda: handle.read(CHUNK), b""):
                     digest.update(chunk)
                     size += len(chunk)
