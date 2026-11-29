@@ -428,6 +428,18 @@ fn append_rejects_a_broken_chain_with_valid_consent() {
 
     assert_eq!(records, before);
     assert_eq!(result, Err(AppendError::Chain(ChainError::PreviousHandoff)));
+
+    let [_, linked] = chain();
+    append_handoff(
+        &mut records,
+        linked,
+        &id(OWNER),
+        &policy("propose", 80),
+        &accept_account_switch("device-1"),
+        registry,
+    )
+    .unwrap();
+    assert_eq!(records, chain());
 }
 
 #[test]
