@@ -207,6 +207,9 @@ entrada especial dentro das pastas do produto, ou árvore mais funda que
 vazia: um arquivo do usuário dentro dela a mantém. A raiz é recusada se estiver
 vazia, for relativa ou tiver `..`, for raiz de unidade, não terminar no nome do
 produto, ou for (ou contiver) a pasta do usuário ou a pasta de dados local.
+`plan_uninstall` e `uninstall` também recusam uma raiz que seja link simbólico
+ou junção, conferida no plano e de novo antes de remover, para nunca apagar
+através de um link.
 
 O programa de instalação que chama essas funções, o atalho do menu Iniciar e o
 manifesto assinado são entregas seguintes da
