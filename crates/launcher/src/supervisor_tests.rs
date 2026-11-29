@@ -23,12 +23,15 @@ fn test_dir_names_are_unique_for_same_timestamp() {
     let stamp = 1_234_567_890_123_456_789u128;
     let name1 = test_dir_name(stamp);
     let name2 = test_dir_name(stamp);
-    assert_ne!(name1, name2, "two calls with the same timestamp must produce different names");
+    assert_ne!(
+        name1, name2,
+        "two calls with the same timestamp must produce different names"
+    );
     assert!(name1.contains("launcher-test-"));
     assert!(name2.contains("launcher-test-"));
     // The counter ensures uniqueness; exact suffix depends on test execution order
-    assert!(name1.split('-').last().unwrap().parse::<u64>().is_ok());
-    assert!(name2.split('-').last().unwrap().parse::<u64>().is_ok());
+    assert!(name1.rsplit('-').next().unwrap().parse::<u64>().is_ok());
+    assert!(name2.rsplit('-').next().unwrap().parse::<u64>().is_ok());
 }
 
 fn run(
