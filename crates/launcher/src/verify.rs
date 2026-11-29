@@ -1,0 +1,204 @@
+//! Checks an extracted update package against its manifest before it is activated.
+
+use std::{
+    collections::HashSet,
+    fmt, fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use ads_contracts::RecordUpdateManifestV1;
+use sha2::{Digest, Sha256};
+
+/// Ceilings that bound the work done on a package nobody has trusted yet.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PackageLimits {
+    pub(crate) max_file_bytes: u64,
+    pub(crate) max_total_bytes: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum VerifyError {
+    UnsafePath(String),
+    DuplicatePath(String),
+    Missing(String),
+    NotRegularFile(String),
+    TooLarge(String),
+    DigestMismatch(String),
+    Unlisted(String),
+    Io(io::Error),
+}
+
+impl fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsafePath(path) => write!(f, "unsafe path in manifest: {path}"),
+            Self::DuplicatePath(path) => write!(f, "path listed twice in manifest: {path}"),
+            Self::Missing(path) => write!(f, "file listed in manifest is missing: {path}"),
+            Self::NotRegularFile(path) => write!(f, "not a regular file: {path}"),
+            Self::TooLarge(path) => write!(f, "package size limit exceeded at: {path}"),
+            Self::DigestMismatch(path) => write!(f, "digest does not match manifest: {path}"),
+            Self::Unlisted(path) => write!(f, "file not listed in manifest: {path}"),
+            Self::Io(error) => write!(f, "package read failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for VerifyError {}
+
+impl From<io::Error> for VerifyError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Confirms that `root` holds exactly the files in `manifest`, each with the listed
+/// SHA-256 and within the size limits. The manifest signature is checked before this.
+/// Keep the manifest and its signature outside `root`: any extra file there is refused.
+pub(crate) fn verify_package(
+    manifest: &RecordUpdateManifestV1,
+    root: &Path,
+    limits: PackageLimits,
+) -> Result<(), VerifyError> {
+    let root_metadata = fs::symlink_metadata(root)?;
+    if !root_metadata.is_dir() || is_link(&root_metadata) {
+        return Err(VerifyError::NotRegularFile(String::new()));
+    }
+    let mut listed = HashSet::new();
+    let mut paths = Vec::new();
+    for item in manifest.files.as_slice() {
+        let relative = item.path.as_str();
+        if !safe_relative_path(relative) {
+            return Err(VerifyError::UnsafePath(relative.into()));
+        }
+        // Windows folds case, so two spellings would name one file.
+        if !listed.insert(relative.to_ascii_lowercase()) {
+            return Err(VerifyError::DuplicatePath(relative.into()));
+        }
+        paths.push((relative, item.sha256.as_str()));
+    }
+
+    let mut total = 0u64;
+    for (relative, digest) in paths {
+        let path = resolve(root, relative)?;
+        let read = hash_file(&path, relative, limits.max_file_bytes)?;
+        total = total.saturating_add(read.size);
+        if total > limits.max_total_bytes {
+            return Err(VerifyError::TooLarge(relative.into()));
+        }
+        if read.digest != digest {
+            return Err(VerifyError::DigestMismatch(relative.into()));
+        }
+    }
+    reject_unlisted(root, &listed)
+}
+
+fn safe_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && !segment.ends_with('.')
+                && !segment.ends_with(' ')
+                && !segment.contains(['\\', ':'])
+                && !crate::reserved_control_name(&segment.to_ascii_lowercase())
+        })
+}
+
+/// Joins `relative` under `root`, refusing a link in any folder on the way.
+fn resolve(root: &Path, relative: &str) -> Result<PathBuf, VerifyError> {
+    let mut path = root.to_path_buf();
+    let mut segments = relative.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        path.push(segment);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(VerifyError::Missing(relative.into()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let expected = if segments.peek().is_some() {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if !expected || is_link(&metadata) {
+            return Err(VerifyError::NotRegularFile(relative.into()));
+        }
+    }
+    Ok(path)
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+struct FileRead {
+    size: u64,
+    digest: String,
+}
+
+fn hash_file(path: &Path, relative: &str, max_bytes: u64) -> Result<FileRead, VerifyError> {
+    let file = fs::File::open(path)?;
+    // A cap one byte past the limit tells "too large" from "exactly at the limit".
+    let mut reader = file.take(max_bytes.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        size += count as u64;
+        hasher.update(&buffer[..count]);
+    }
+    if size > max_bytes {
+        return Err(VerifyError::TooLarge(relative.into()));
+    }
+    let mut digest = String::from("sha256:");
+    for byte in hasher.finalize() {
+        digest.push_str(&format!("{byte:02x}"));
+    }
+    Ok(FileRead { size, digest })
+}
+
+/// Walks the folders by hand, without following links, so a stray file is found.
+fn reject_unlisted(root: &Path, listed: &HashSet<String>) -> Result<(), VerifyError> {
+    let mut pending = vec![(root.to_path_buf(), String::new())];
+    while let Some((folder, prefix)) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative = format!("{prefix}{name}");
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if is_link(&metadata) {
+                return Err(VerifyError::NotRegularFile(relative));
+            }
+            if metadata.is_dir() {
+                pending.push((entry.path(), format!("{relative}/")));
+            } else if !metadata.is_file() {
+                return Err(VerifyError::NotRegularFile(relative));
+            } else if !listed.contains(&relative.to_ascii_lowercase()) {
+                return Err(VerifyError::Unlisted(relative));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "verify_tests.rs"]
+mod tests;
