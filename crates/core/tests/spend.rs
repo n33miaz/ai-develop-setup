@@ -90,6 +90,7 @@ fn reservations_cannot_overflow_the_maximum_cap() {
     );
 
     let remaining = guard.authorize(now, 1).expect("remaining capacity fits");
+    assert_eq!(guard.authorize(now, 0).unwrap_err(), Refusal::CapReached);
     assert_eq!(guard.authorize(now, 1).unwrap_err(), Refusal::CapReached);
     guard.release(remaining).expect("own");
     guard.release(held).expect("own");
@@ -106,9 +107,11 @@ fn a_later_month_starts_empty_and_an_earlier_one_counts_in_the_guard_month() {
     let old = guard.authorize(month(6), 400).expect("new month");
     assert_eq!(guard.month(), month(6));
     assert_eq!(guard.spent_micro_usd(), 0);
+    let unused = guard.authorize(month(6), 200).expect("same month");
     let next = guard.authorize(month(7), 1_000).expect("next month");
     // A hold from a month the guard left changes nothing when it finishes.
     guard.settle(old, 400).expect("own");
+    guard.release(unused).expect("own");
     assert_eq!(guard.spent_micro_usd(), 0);
     assert_eq!(
         guard.authorize(month(7), 1).unwrap_err(),
@@ -119,12 +122,35 @@ fn a_later_month_starts_empty_and_an_earlier_one_counts_in_the_guard_month() {
 }
 
 #[test]
+fn a_reservation_after_a_clock_setback_counts_in_the_guard_month() {
+    let mut guard = SpendGuard::new(capped(1_000), month(3), 0);
+    let held = guard.authorize(month(2), 600).expect("fits");
+    assert_eq!(
+        guard.authorize(month(3), 401).unwrap_err(),
+        Refusal::WouldExceedCap
+    );
+    guard.settle(held, 600).expect("own");
+    assert_eq!(guard.spent_micro_usd(), 600);
+    for now in [month(2), month(3)] {
+        assert_eq!(
+            guard.authorize(now, 401).unwrap_err(),
+            Refusal::WouldExceedCap
+        );
+    }
+}
+
+#[test]
 fn a_reservation_from_another_guard_comes_back_untouched() {
     let mut a = SpendGuard::new(capped(100), month(1), 0);
     let mut b = SpendGuard::new(capped(100), month(1), 0);
     let from_a = a.authorize(month(1), 100).expect("fits");
+    let from_b = b.authorize(month(1), 100).expect("fits");
     let returned = b.settle(from_a, 100).unwrap_err().into_reservation();
+    let returned = b.release(returned).unwrap_err().into_reservation();
     assert_eq!(b.spent_micro_usd(), 0);
+    assert_eq!(b.authorize(month(1), 1).unwrap_err(), Refusal::CapReached);
+    b.settle(from_b, 100).expect("own");
+    assert_eq!(b.spent_micro_usd(), 100);
     assert_eq!(returned.micro_usd(), 100);
     a.release(returned).expect("issuer");
     assert!(a.authorize(month(1), 100).is_ok());

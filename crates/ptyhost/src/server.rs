@@ -84,6 +84,23 @@ fn refuse(code: ErrorCode, message: &str) -> ErrorBody {
     ErrorBody::new(code, message, None)
 }
 
+/// Lists the host's sessions in the form returned by the session.list request.
+pub fn session_list(host: &PtyHost) -> SessionList {
+    SessionList {
+        sessions: host
+            .sessions()
+            .into_iter()
+            .map(|info| SessionEntry {
+                session_id: info.id,
+                running: info.exit.is_none(),
+                exit_code: info.exit.map(|status| i64::from(status.code)),
+                oldest_seq: wire_seq(info.oldest_seq),
+                next_seq: wire_seq(info.next_seq),
+            })
+            .collect(),
+    }
+}
+
 fn wire_seq(seq: Seq) -> NonZeroU64 {
     NonZeroU64::new(seq.0).unwrap_or(NonZeroU64::MIN)
 }
@@ -270,20 +287,7 @@ where
                 };
                 Ok(ResultBody::Closed(Closed { exit_code }))
             }
-            Call::List(_) => Ok(ResultBody::SessionList(SessionList {
-                sessions: self
-                    .host
-                    .sessions()
-                    .into_iter()
-                    .map(|info| SessionEntry {
-                        session_id: info.id,
-                        running: info.exit.is_none(),
-                        exit_code: info.exit.map(|status| i64::from(status.code)),
-                        oldest_seq: wire_seq(info.oldest_seq),
-                        next_seq: wire_seq(info.next_seq),
-                    })
-                    .collect(),
-            })),
+            Call::List(_) => Ok(ResultBody::SessionList(session_list(&self.host))),
         }
     }
 

@@ -376,6 +376,26 @@ fn a_success_settles_the_reported_usage_and_frees_the_rest() {
 }
 
 #[test]
+fn calls_keep_using_the_active_key_after_an_authentication_failure() {
+    let provider = provider();
+    let guard = guard(3 * worst());
+    let rejected = Fake::answering(401, r#"{"error":{"code":"invalid_api_key"}}"#);
+    let accepted = Fake::answering(200, REPORTED);
+
+    let outcome = run_call(&rejected, &guard, &provider, &request(), month(), TIMESTAMP);
+    assert_eq!(outcome.result, Err(CallError::Status(401)));
+    let outcome = run_call(&accepted, &guard, &provider, &request(), month(), TIMESTAMP);
+    assert!(outcome.result.is_ok());
+
+    for transport in [&rejected, &accepted] {
+        assert_eq!(
+            *transport.keys.lock().unwrap(),
+            [format!("provider-a/{KEY_ALIAS}")]
+        );
+    }
+}
+
+#[test]
 fn a_success_without_usage_costs_the_reservation() {
     // The last status that still counts as success.
     let fake = Fake::answering(299, r#"{"choices":[{"message":{"content":"hi"}}]}"#);
