@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, de};
 use crate::device::{DeviceRefusal, check_owner_device};
 use crate::refusal::{AcceptError, Offer};
 use crate::routing::Route;
+use crate::timestamp::instant_key;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/handoff.toml");
 
@@ -330,23 +331,6 @@ fn push_validated(
     Ok(())
 }
 
-/// Ordering key of a UTC timestamp whose calendar the contract type already checked. Date and
-/// time have a fixed width and order as text; the fraction does not, so it counts in microseconds.
-fn instant_key(text: &str) -> Option<(&str, u32)> {
-    let date_time = text.get(..19)?;
-    let micros = match text.get(19..)?.strip_suffix('Z')? {
-        "" => 0,
-        fraction => {
-            let digits = fraction.strip_prefix('.')?;
-            if !(1..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            format!("{digits:0<6}").parse().ok()?
-        }
-    };
-    Some((date_time, micros))
-}
-
 /// Validate a complete chain in order from the first handoff.
 pub fn validate_chain(chain: &[RecordSessionHandoffV2]) -> Result<(), ChainError> {
     let Some(first) = chain.first() else {
@@ -397,25 +381,4 @@ pub fn validate_chain(chain: &[RecordSessionHandoffV2]) -> Result<(), ChainError
         previous_instant = Some(instant);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn malformed_text_has_no_instant() {
-        for text in [
-            "",
-            "2030-01-02",
-            "2030-01-02T03:04:05",
-            "2030-01-02T03:04:05.Z",
-            "2030-01-02T03:04:05.1234567Z",
-            "2030-01-02T03:04:05.+5Z",
-            "2030-01-02T03:04:05+00:00",
-            "2030-01-02T03:04:0é",
-        ] {
-            assert_eq!(instant_key(text), None, "{text}");
-        }
-    }
 }
