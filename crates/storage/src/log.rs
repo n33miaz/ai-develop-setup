@@ -40,10 +40,10 @@ struct GateData {
     plan: Option<ActionPlanRecord>,
 }
 
-struct GateAppend<'a> {
-    action_id: &'a Id,
-    expected_events: usize,
-    plan: Option<&'a ActionPlanRecord>,
+pub(crate) struct GateAppend<'a> {
+    pub(crate) action_id: &'a Id,
+    pub(crate) expected_events: usize,
+    pub(crate) plan: Option<&'a ActionPlanRecord>,
 }
 const CIPHER: &str = "xchacha20poly1305";
 /// Bound of the clear `type`, in bytes; the schema checks the same.
@@ -706,7 +706,7 @@ impl EventLog {
         self.append_inner(event, None)
     }
 
-    fn append_inner(
+    pub(crate) fn append_inner(
         &mut self,
         event: &EventEnvelopeV1,
         gate: Option<GateAppend<'_>>,

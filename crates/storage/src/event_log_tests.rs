@@ -2397,11 +2397,17 @@ fn read_stream_refuses_a_missing_seq_inside_the_page() {
 
 mod gate_journal {
     use super::*;
+    use crate::log::GateAppend;
+    use ads_contracts::{
+        CommonActorV1, CommonActorV1Kind, CommonDataClassV1, CommonIdV1, CommonTimestampV1,
+        CommonUlidV1, EventEnvelopeV1, EventEnvelopeV1Stream, EventEnvelopeV1Type,
+    };
     use ads_core::gate::{
         ActionPlan, ActionPlanRecord, Actor, ActorKind, Command, DataClass, Event, EventMeta,
         GateHistory, GateJournal, GatePolicy, HostFacts, Id, JournalError, JournalGate,
         OperationRequest, PlanRequest, ShortText, State, TargetRequest, Timestamp, Ulid, Via,
     };
+    use std::num::NonZeroU64;
     use std::sync::Barrier;
 
     const NOW: &str = "2030-01-02T03:04:05Z";
@@ -3337,5 +3343,139 @@ mod gate_journal {
         );
         assert_eq!(log.verify_chain(), Ok(12));
         assert_eq!(unreadable(&log), ["broken", "other"]);
+    }
+
+    #[test]
+    fn fail_open_actions_skips_history_that_fails_replay() {
+        let path = fixture();
+        let anchor = MemoryAnchor::default();
+        let mut log = anchored(&path, &anchor).unwrap();
+
+        // Create a valid open action (planned, needs approval, no terminal event)
+        let valid_action_id = Id::new("valid-action").unwrap();
+        create(&mut log, &valid_action_id, 1);
+
+        // Create an invalid history that decodes but fails replay:
+        // planned → requested(A) → requested(B) (second approval.requested in AwaitingApproval)
+        let invalid_action_id = Id::new("invalid-action").unwrap();
+        let approval_a = Id::new("approval-a").unwrap();
+        let approval_b = Id::new("approval-b").unwrap();
+        let plan_hash = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        // 1. action.planned:1 (using gate append so it has GATE_ROW_FORMAT)
+        let plan = ActionPlan::normalize(&PlanRequest {
+            operation: OperationRequest::DeleteRecursive,
+            targets: vec![TargetRequest {
+                path: "/home/test/work/build".into(),
+                repo_root: false,
+            }],
+            work_root: "/home/test/work".into(),
+            estimate: None,
+        })
+        .unwrap();
+        JournalGate::new(&policy(), &mut log)
+            .plan(invalid_action_id.clone(), &plan, meta(1, 10))
+            .unwrap();
+
+        // 2. approval.requested:2 for approval-a (using gate append)
+        let policy = policy();
+        let mut gate = JournalGate::new(&policy, &mut log);
+        gate.apply(
+            &invalid_action_id,
+            Command::RequestApproval {
+                approval_id: approval_a.clone(),
+                summary: ShortText::new("Remove file").unwrap(),
+                expires_at: Timestamp::new("2030-01-02T03:09:05Z").unwrap(),
+            },
+            meta(1, 11),
+        )
+        .unwrap();
+
+        // 3. approval.requested:2 for approval-b (directly via append_inner with GateAppend)
+        // This creates a second approval request while action is in AwaitingApproval,
+        // which will fail replay but decrypts correctly.
+        let approval_b_event = EventEnvelopeV1 {
+            id: CommonUlidV1::new("01J00000000000000000000012").unwrap(),
+            r#type: EventEnvelopeV1Type::new("urn:ads:event:approval.requested:2").unwrap(),
+            ts: CommonTimestampV1::new("2030-01-02T03:04:05Z").unwrap(),
+            stream: EventEnvelopeV1Stream::new(format!("approval/{}", approval_b)).unwrap(),
+            seq: NonZeroU64::new(1).unwrap(),
+            actor: CommonActorV1 {
+                kind: CommonActorV1Kind::Daemon,
+                id: CommonIdV1::new("daemon").unwrap(),
+            },
+            cause: Some(CommonUlidV1::new("01J00000000000000000000011").unwrap()),
+            data_class: CommonDataClassV1::Internal,
+            data: serde_json::json!({
+                "approval_id": approval_b.as_str(),
+                "action_id": invalid_action_id.as_str(),
+                "plan_hash": plan_hash,
+                "risk": "medium",
+                "summary": "Remove file again",
+                "expires_at": "2030-01-02T03:09:05Z",
+                "needs_elevation": false
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        log.append_inner(
+            &approval_b_event,
+            Some(GateAppend {
+                action_id: &invalid_action_id,
+                expected_events: 2, // planned + first approval.requested
+                plan: None,
+            }),
+        )
+        .unwrap();
+
+        // Verify both actions are open (no terminal events in action streams)
+        let open_before = log
+            .read_stream(&stream("action/valid-action"), 1, 10)
+            .unwrap();
+        assert_eq!(open_before.len(), 1); // Only the planned event
+
+        let open_invalid_before = log
+            .read_stream(&stream("action/invalid-action"), 1, 10)
+            .unwrap();
+        assert_eq!(open_invalid_before.len(), 1); // Only the planned event (approvals are in approval streams)
+
+        // Now call fail_open_actions
+        let now = Timestamp::new("2030-01-02T03:10:00Z").unwrap();
+        let mut serial = 100;
+        log.fail_open_actions(now, || {
+            let id = CommonUlidV1::new(format!("01J{serial:023}")).unwrap();
+            serial += 1;
+            Ok(id)
+        })
+        .unwrap();
+
+        // Verify the valid action now has an action.failed event
+        let valid_events = log
+            .read_stream(&stream("action/valid-action"), 1, 10)
+            .unwrap();
+        assert_eq!(valid_events.len(), 2); // planned + failed
+        let failed_event = &valid_events[1].event;
+        assert_eq!(
+            failed_event.r#type.as_str(),
+            "urn:ads:event:action.failed:1"
+        );
+        let failed_data = failed_event
+            .data
+            .get("error_code")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(failed_data, "E_DAEMON_RESTARTED");
+
+        // Verify the invalid action remains open (no terminal event added to its action stream)
+        let invalid_events = log
+            .read_stream(&stream("action/invalid-action"), 1, 10)
+            .unwrap();
+        assert_eq!(invalid_events.len(), 1); // Still only the planned event
+
+        // Verify the chain is still valid
+        // Events: valid planned (1) + invalid planned (1) + invalid approval requested x2 (2) + valid failed (1) = 5
+        assert_eq!(log.verify_chain(), Ok(5));
     }
 }

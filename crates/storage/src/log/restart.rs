@@ -1,5 +1,21 @@
 use super::*;
 
+fn journal_error_to_storage(error: JournalError) -> StorageError {
+    match error {
+        JournalError::Unavailable => StorageError::Unavailable,
+        JournalError::Busy => StorageError::Busy,
+        JournalError::Conflict => StorageError::Conflict,
+        JournalError::Missing => StorageError::InvalidEvent,
+        JournalError::PolicyChanged => StorageError::InvalidEvent,
+        JournalError::PlanNormalizationFailed => StorageError::InvalidEvent,
+        JournalError::ClassificationBudgetExceeded(_) => StorageError::InvalidEvent,
+        JournalError::Transition => StorageError::InvalidEvent,
+        JournalError::OutOfOrder => StorageError::InvalidEvent,
+        JournalError::HistoryOutOfOrder => StorageError::InvalidEvent,
+        JournalError::Integrity => StorageError::InvalidEvent,
+    }
+}
+
 impl EventLog {
     /// At startup, close open journal actions under one authenticated write lock.
     pub fn fail_open_actions(
@@ -39,9 +55,14 @@ impl EventLog {
                 let Some(history) = readable_gate(&tx, &*self.keys, &id)? else {
                     continue;
                 };
-                let event = history
-                    .restart_failure(new_id()?, now.clone())
-                    .map_err(|_| StorageError::InvalidEvent)?;
+                // A history that decodes but fails replay (e.g. a duplicate approval.requested)
+                // is skipped and remains open for manual closure. Other errors (auth, ID
+                // generation, writes) still abort the transaction.
+                let event = match history.restart_failure(new_id()?, now.clone()) {
+                    Ok(event) => event,
+                    Err(JournalError::Integrity) => continue,
+                    Err(error) => return Err(journal_error_to_storage(error)),
+                };
                 let envelope = serde_json::from_value(event.to_json())
                     .map_err(|_| StorageError::InvalidEvent)?;
                 let gate = GateAppend {
