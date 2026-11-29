@@ -33,6 +33,10 @@ pub(crate) struct InstallerConfig {
     pub(crate) apply_folders: Vec<String>,
     pub(crate) apply_journal_file: String,
     pub(crate) first_run_tools: Vec<String>,
+    pub(crate) product_dir_name: String,
+    pub(crate) versions_dir_name: String,
+    pub(crate) current_file_name: String,
+    pub(crate) uninstall_max_depth: usize,
 }
 
 pub(crate) fn valid_tool_names(names: &[String]) -> bool {

@@ -1,0 +1,182 @@
+use super::*;
+use crate::supervisor::tests::TestDir;
+
+fn layout() -> Layout {
+    Layout::load().unwrap()
+}
+
+/// A fresh base folder whose path has no `..` component, which a product root requires.
+fn base() -> PathBuf {
+    let dir = TestDir::new();
+    let mut clean = PathBuf::new();
+    for component in dir.0.components() {
+        match component {
+            Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    clean
+}
+
+fn root_in(base: &Path) -> ProductRoot {
+    layout().root_in(base, &[]).unwrap()
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn defaults_are_valid() {
+    layout();
+}
+
+#[test]
+fn install_then_uninstall_leaves_nothing_and_keeps_neighbors() {
+    let base = base();
+    let neighbor = base.join("neighbor.txt");
+    let neighbor_in_dir = base.join("other-app").join("data.txt");
+    write(&neighbor, "keep");
+    write(&neighbor_in_dir, "keep");
+    let root = root_in(&base);
+
+    root.install_version("0.1.0-dev.1", |dir| {
+        write(&dir.join("ads-launcher.exe"), "bin");
+        write(&dir.join("assets").join("deep").join("a.txt"), "a");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        root.current_version().unwrap().as_deref(),
+        Some("0.1.0-dev.1")
+    );
+
+    let plan = root.plan_uninstall().unwrap();
+    assert!(plan.entries().all(|p| p.starts_with(root.path())));
+    assert!(root.path().exists(), "the dry run must remove nothing");
+    root.uninstall(&plan).unwrap();
+
+    assert!(!root.path().exists());
+    assert_eq!(fs::read_to_string(&neighbor).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(&neighbor_in_dir).unwrap(), "keep");
+}
+
+#[test]
+fn current_pointer_switches_between_versions_and_keeps_the_old_folder() {
+    let root = root_in(&base());
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    root.install_version("1.1.0", |dir| fs::write(dir.join("f"), "2"))
+        .unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.1.0"));
+    assert!(root.path().join("versions/1.0.0/f").is_file());
+    assert!(root.install_version("1.1.0", |_| Ok(())).is_err());
+}
+
+#[test]
+fn failed_install_keeps_the_previous_version_current_and_no_partial_folder() {
+    let root = root_in(&base());
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    let result = root.install_version("2.0.0", |dir| {
+        fs::write(dir.join("half"), "x")?;
+        Err(io::Error::other("interrupted"))
+    });
+    assert!(result.is_err());
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+    assert!(!root.path().join("versions/2.0.0").exists());
+    assert!(!root.path().join("versions/2.0.0.partial").exists());
+}
+
+#[test]
+fn rejects_unsafe_version_names() {
+    let root = root_in(&base());
+    for bad in ["", "..", "../x", "a/b", "a\\b", ".hidden", "x.", "a b"] {
+        assert!(root.install_version(bad, |_| Ok(())).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn uninstall_leaves_a_root_that_holds_a_foreign_file() {
+    let root = root_in(&base());
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    write(&root.path().join("notes.txt"), "user file");
+    let plan = root.plan_uninstall().unwrap();
+    root.uninstall(&plan).unwrap();
+    assert!(root.path().join("notes.txt").is_file());
+    assert!(!root.path().join("versions").exists());
+}
+
+#[test]
+fn uninstall_with_an_invalid_root_is_refused() {
+    let base = base();
+    let layout = layout();
+    let name = layout.product_dir_name.clone();
+    let profile = base.join("profile");
+    let protected = [profile.clone()];
+    let drive_root = base.ancestors().last().unwrap().to_path_buf();
+
+    let cases: Vec<(&str, PathBuf)> = vec![
+        ("empty", PathBuf::new()),
+        ("relative", PathBuf::from(&name)),
+        ("drive root", drive_root.clone()),
+        ("drive root plus name", drive_root.join(&name)),
+        ("user profile", profile.clone()),
+        ("wrong name", base.join("Documents")),
+        ("parent traversal", base.join("x").join("..").join(&name)),
+    ];
+    for (label, path) in cases {
+        assert!(layout.root(&path, &protected).is_err(), "{label}");
+    }
+    // A product root that contains a protected folder is refused even with the right name.
+    let outer = base.join(&name);
+    assert!(layout.root(&outer, &[outer.join("home")]).is_err());
+    assert!(layout.root(&outer, std::slice::from_ref(&outer)).is_err());
+    // A product folder inside the profile is still a valid product root.
+    assert!(layout.root(&profile.join(&name), &protected).is_ok());
+}
+
+#[test]
+fn refused_root_removes_nothing() {
+    let base = base();
+    let victim = base.join("Documents");
+    write(&victim.join("report.txt"), "mine");
+    assert!(layout().root(&victim, &[]).is_err());
+    assert!(victim.join("report.txt").is_file());
+}
+
+#[test]
+fn plan_from_another_root_is_refused() {
+    let base = base();
+    let a = layout()
+        .root(&base.join("a").join("ai-develop-setup"), &[])
+        .unwrap();
+    let b = layout()
+        .root(&base.join("b").join("ai-develop-setup"), &[])
+        .unwrap();
+    a.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    b.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    let plan = a.plan_uninstall().unwrap();
+    assert!(b.uninstall(&plan).is_err());
+    assert!(b.path().join("versions/1.0.0/f").is_file());
+}
+
+#[test]
+fn too_deep_tree_is_refused_before_anything_is_removed() {
+    let mut layout = layout();
+    layout.uninstall_max_depth = 2;
+    let root = layout.root_in(&base(), &[]).unwrap();
+    root.install_version("1.0.0", |dir| {
+        write(&dir.join("a/b/c/d/f"), "x");
+        Ok(())
+    })
+    .unwrap();
+    assert!(root.plan_uninstall().is_err());
+    assert!(root.path().join("versions/1.0.0/a/b/c/d/f").is_file());
+}

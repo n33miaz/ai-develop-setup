@@ -1,0 +1,371 @@
+//! Per-user install layout and a safe uninstall.
+//!
+//! The product root holds one folder per version plus a pointer file naming the current one.
+//! Uninstall never deletes recursively: it lists every entry first, then removes files and empty
+//! folders one literal path at a time, each checked to lie under the product root.
+// The installer program that calls this module is a later slice; only the tests call it for now.
+#![allow(dead_code)]
+
+use std::{
+    env, fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::Deserialize;
+
+const INSTALLER_TOML: &str = include_str!("../../../defaults/installer.toml");
+const MAX_VERSION_LEN: usize = 64;
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Layout {
+    product_dir_name: String,
+    versions_dir_name: String,
+    current_file_name: String,
+    uninstall_max_depth: usize,
+}
+
+impl Layout {
+    pub(crate) fn load() -> io::Result<Self> {
+        let layout: Self = toml::from_str(INSTALLER_TOML)
+            .map_err(|_| io::Error::other("invalid installer defaults"))?;
+        layout.validate()?;
+        Ok(layout)
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        let names = [
+            &self.product_dir_name,
+            &self.versions_dir_name,
+            &self.current_file_name,
+        ];
+        for (i, name) in names.iter().enumerate() {
+            if !safe_name(name, 64) || names[..i].iter().any(|other| same_name(other, name)) {
+                return Err(io::Error::other("invalid or repeated installer name"));
+            }
+        }
+        if !(1..=256).contains(&self.uninstall_max_depth) {
+            return Err(io::Error::other("invalid uninstall depth limit"));
+        }
+        Ok(())
+    }
+
+    /// The product root for `data_dir`, validated against the protected folders.
+    pub(crate) fn root_in(
+        &self,
+        data_dir: &Path,
+        protected: &[PathBuf],
+    ) -> io::Result<ProductRoot> {
+        self.root(&data_dir.join(&self.product_dir_name), protected)
+    }
+
+    /// Accepts only an absolute, normalized path that ends in the product folder name and is
+    /// neither a drive root, nor a protected folder (such as the user profile), nor an ancestor of one.
+    pub(crate) fn root(&self, path: &Path, protected: &[PathBuf]) -> io::Result<ProductRoot> {
+        let refuse = |why: &str| Err(io::Error::other(format!("refused product root: {why}")));
+        if path.as_os_str().is_empty() {
+            return refuse("empty");
+        }
+        if !path.is_absolute() {
+            return refuse("not absolute");
+        }
+        let mut normals = 0;
+        for component in path.components() {
+            match component {
+                Component::Normal(_) => normals += 1,
+                Component::ParentDir | Component::CurDir => return refuse("not normalized"),
+                _ => {}
+            }
+        }
+        // A drive or filesystem root has no normal component; the product folder plus its parent make two.
+        if normals < 2 || path.parent().is_none() {
+            return refuse("too close to the filesystem root");
+        }
+        let last = path.file_name().and_then(|name| name.to_str());
+        if !last.is_some_and(|name| same_name(name, &self.product_dir_name)) {
+            return refuse("not the product folder name");
+        }
+        if protected.iter().any(|guard| starts_with(guard, path)) {
+            return refuse("is or contains a protected folder");
+        }
+        Ok(ProductRoot {
+            path: path.to_path_buf(),
+            layout: self.clone(),
+        })
+    }
+}
+
+/// The user's local data folder.
+pub(crate) fn local_data_dir() -> Option<PathBuf> {
+    let dir = if cfg!(windows) {
+        env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
+    };
+    dir.filter(|dir| dir.is_absolute())
+}
+
+/// Folders no product root may equal or contain.
+pub(crate) fn protected_folders() -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    for name in ["USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA"] {
+        if let Some(value) = env::var_os(name).filter(|value| !value.is_empty()) {
+            folders.push(PathBuf::from(value));
+        }
+    }
+    folders.extend(local_data_dir());
+    folders
+}
+
+#[derive(Debug)]
+pub(crate) struct ProductRoot {
+    path: PathBuf,
+    layout: Layout,
+}
+
+impl ProductRoot {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn versions_dir(&self) -> PathBuf {
+        self.path.join(&self.layout.versions_dir_name)
+    }
+
+    fn pointer(&self) -> PathBuf {
+        self.path.join(&self.layout.current_file_name)
+    }
+
+    fn pointer_temp(&self) -> PathBuf {
+        self.path
+            .join(format!("{}.tmp", self.layout.current_file_name))
+    }
+
+    /// Unpacks a version into its own folder through `populate`, then makes it current.
+    /// The folder appears only complete (staged, then renamed) and the pointer changes last, atomically.
+    pub(crate) fn install_version(
+        &self,
+        version: &str,
+        populate: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !safe_name(version, MAX_VERSION_LEN) {
+            return Err(io::Error::other("invalid version name"));
+        }
+        let target = self.versions_dir().join(version);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(io::Error::other("version already installed"));
+        }
+        fs::create_dir_all(self.versions_dir())?;
+        let staging = self.versions_dir().join(format!("{version}.partial"));
+        if fs::symlink_metadata(&staging).is_ok() {
+            self.remove_listed(&staging)?;
+        }
+        fs::create_dir(&staging)?;
+        if let Err(error) = populate(&staging) {
+            let _ = self.remove_listed(&staging);
+            return Err(error);
+        }
+        fs::rename(&staging, &target)?;
+        let temp = self.pointer_temp();
+        fs::write(&temp, version)?;
+        fs::rename(&temp, self.pointer())
+    }
+
+    /// The current version, or `None` when the pointer is missing or names no installed folder.
+    pub(crate) fn current_version(&self) -> io::Result<Option<String>> {
+        let text = match fs::read_to_string(self.pointer()) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let version = text.trim();
+        if !safe_name(version, MAX_VERSION_LEN) || !self.versions_dir().join(version).is_dir() {
+            return Ok(None);
+        }
+        Ok(Some(version.to_owned()))
+    }
+
+    /// Lists what an uninstall would remove, without removing anything (dry run).
+    pub(crate) fn plan_uninstall(&self) -> io::Result<UninstallPlan> {
+        let mut plan = UninstallPlan {
+            root: self.path.clone(),
+            files: Vec::new(),
+            dirs: Vec::new(),
+        };
+        for file in [self.pointer(), self.pointer_temp()] {
+            match fs::symlink_metadata(&file) {
+                Ok(meta) if is_plain_file(&meta) => plan.files.push(file),
+                Ok(_) => {
+                    return Err(io::Error::other(
+                        "unexpected non-file entry in product root",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let versions = self.versions_dir();
+        match fs::symlink_metadata(&versions) {
+            Ok(_) => self.list(&versions, 0, &mut plan.files, &mut plan.dirs)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(plan)
+    }
+
+    /// Removes exactly what `plan` lists, rechecking each path against the product root.
+    /// The root folder goes only if it is then empty, so a stray file of the user keeps it.
+    pub(crate) fn uninstall(&self, plan: &UninstallPlan) -> io::Result<()> {
+        if plan.root != self.path {
+            return Err(io::Error::other("plan belongs to another product root"));
+        }
+        for file in &plan.files {
+            self.ensure_inside(file)?;
+            if is_plain_file(&fs::symlink_metadata(file)?) {
+                fs::remove_file(file)?;
+            } else {
+                return Err(io::Error::other("entry changed since the plan"));
+            }
+        }
+        // Deepest first: `remove_dir` refuses a folder that still has content.
+        for dir in plan.dirs.iter().rev() {
+            self.ensure_inside(dir)?;
+            fs::remove_dir(dir)?;
+        }
+        match fs::remove_dir(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            // A non-empty root holds something the product did not create; leave it.
+            Err(_) if fs::read_dir(&self.path).is_ok_and(|mut it| it.next().is_some()) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn remove_listed(&self, dir: &Path) -> io::Result<()> {
+        let (mut files, mut dirs) = (Vec::new(), Vec::new());
+        self.list(dir, 0, &mut files, &mut dirs)?;
+        for file in &files {
+            fs::remove_file(file)?;
+        }
+        for sub in dirs.iter().rev() {
+            fs::remove_dir(sub)?;
+        }
+        Ok(())
+    }
+
+    /// Collects files and folders under `dir` (the folder itself included in `dirs`, parents before children).
+    /// A link or any other special entry is refused rather than followed.
+    fn list(
+        &self,
+        dir: &Path,
+        depth: usize,
+        files: &mut Vec<PathBuf>,
+        dirs: &mut Vec<PathBuf>,
+    ) -> io::Result<()> {
+        if depth > self.layout.uninstall_max_depth {
+            return Err(io::Error::other(
+                "folder tree deeper than the uninstall limit",
+            ));
+        }
+        self.ensure_inside(dir)?;
+        if !is_plain_dir(&fs::symlink_metadata(dir)?) {
+            return Err(io::Error::other("link or special entry in product folder"));
+        }
+        dirs.push(dir.to_path_buf());
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_plain_dir(&meta) {
+                self.list(&path, depth + 1, files, dirs)?;
+            } else if is_plain_file(&meta) {
+                self.ensure_inside(&path)?;
+                files.push(path);
+            } else {
+                return Err(io::Error::other("link or special entry in product folder"));
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_inside(&self, path: &Path) -> io::Result<()> {
+        let clean = path
+            .components()
+            .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+        if clean && path != self.path && starts_with(path, &self.path) {
+            Ok(())
+        } else {
+            Err(io::Error::other("path outside the product root"))
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct UninstallPlan {
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl UninstallPlan {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().chain(&self.dirs).map(PathBuf::as_path)
+    }
+}
+
+fn is_plain_file(meta: &fs::Metadata) -> bool {
+    meta.is_file() && !is_reparse(meta)
+}
+
+fn is_plain_dir(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && !is_reparse(meta)
+}
+
+#[cfg(windows)]
+fn is_reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// One path component: ASCII letters, digits, `.`, `_`, `-`, no leading or trailing dot, no `..`.
+fn safe_name(name: &str, max: usize) -> bool {
+    !name.is_empty()
+        && name.len() <= max
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Component-wise prefix test, case-insensitive on Windows.
+fn starts_with(path: &Path, prefix: &Path) -> bool {
+    let mut path = path.components();
+    prefix.components().all(|want| {
+        path.next().is_some_and(|got| {
+            same_name(
+                &got.as_os_str().to_string_lossy(),
+                &want.as_os_str().to_string_lossy(),
+            )
+        })
+    })
+}
+
+#[cfg(test)]
+#[path = "install_tests.rs"]
+mod tests;

@@ -187,3 +187,27 @@ A conferência ainda não está ligada à troca de versão. A consulta de saúde
 commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
+
+## Layout de instalação por usuário e desinstalação
+
+O módulo `install` define onde uma instalação mora: a raiz do produto é
+`<pasta de dados local>/ai-develop-setup` (no Windows, `%LOCALAPPDATA%`), com uma
+pasta por versão em `versions/<versão>` e o arquivo `current`, o ponteiro de
+versão atual. Uma versão só aparece completa: é montada numa pasta `.partial` e
+renomeada, e o ponteiro é trocado por último, de forma atômica (grava um
+temporário e renomeia). Uma instalação interrompida deixa a versão anterior
+atual e nenhuma pasta parcial. Nomes e limites ficam em
+[`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
+
+A desinstalação não faz exclusão recursiva. Primeiro lista o que removeria
+(`plan_uninstall`, sem apagar nada); depois `uninstall` remove cada arquivo e cada
+pasta vazia por caminho literal, conferido contra a raiz do produto. Link ou
+entrada especial dentro das pastas do produto, ou árvore mais funda que
+`uninstall_max_depth`, recusa tudo antes de apagar. A pasta raiz só sai se ficar
+vazia: um arquivo do usuário dentro dela a mantém. A raiz é recusada se estiver
+vazia, for relativa ou tiver `..`, for raiz de unidade, não terminar no nome do
+produto, ou for (ou contiver) a pasta do usuário ou a pasta de dados local.
+
+O programa de instalação que chama essas funções, o atalho do menu Iniciar e o
+manifesto assinado são entregas seguintes da
+ADR 0029 (em revisão).
