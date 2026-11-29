@@ -11,11 +11,13 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { syncBuiltinESMExports } from 'node:module'
 import { createServer } from 'node:net'
 import { dirname, join, sep } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { startBrowser } from './web-terminal-browser.mjs'
 import { cdpRequests, stop, until, withTestProcesses } from './web-terminal-harness.mjs'
 import { browserEnvironment, withTestDirectory } from './web-terminal-scratch.mjs'
 
@@ -222,6 +224,53 @@ test('the browser keeps its scratch directory when no short one exists', () => {
     PATH: 'bin',
     TMPDIR: 'scratch',
   })
+})
+
+// The launch call site, not browserEnvironment alone: it must receive the run paths.
+async function launchRecordingBrowser(t, paths, env) {
+  const server = createHttpServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    const page = { type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/test' }
+    response.end(JSON.stringify([page]))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise((done) => server.close(done)))
+  const launched = {}
+  const start = (_program, args, options) => {
+    launched.args = args
+    launched.env = options.env
+    return { waitForReady: async () => String(server.address().port) }
+  }
+  assert.equal(await startBrowser(start, paths, env), 'ws://127.0.0.1/devtools/page/test')
+  return launched
+}
+
+test('the browser launch passes the run paths to its environment', async (t) => {
+  const paths = {
+    scratch: join(root, '.test-tmp', 'web-terminal-paths'),
+    socketDirectory: join(root, '.test-tmp', 'ads-paths'),
+    profile: join(root, '.test-tmp', 'browser-profile'),
+    devToolsPort: join(root, '.test-tmp', 'browser-profile', 'DevToolsActivePort'),
+  }
+  const launched = await launchRecordingBrowser(t, paths, {
+    PATH: 'bin',
+    XDG_RUNTIME_DIR: paths.socketDirectory,
+  })
+  assert.equal(launched.env.PATH, 'bin')
+  assert.equal(launched.env.XDG_RUNTIME_DIR, paths.socketDirectory)
+  assert.equal(launched.env.TMPDIR, paths.socketDirectory)
+  assert.ok(launched.args.includes(`--user-data-dir=${paths.profile}`))
+})
+
+test('the browser launch keeps the scratch fallback without a short socket path', async (t) => {
+  const paths = {
+    scratch: join(root, '.test-tmp', 'web-terminal-paths'),
+    profile: join(root, '.test-tmp', 'browser-profile'),
+    devToolsPort: join(root, '.test-tmp', 'browser-profile', 'DevToolsActivePort'),
+  }
+  const launched = await launchRecordingBrowser(t, paths, { PATH: 'bin' })
+  assert.equal(launched.env.TMPDIR, paths.scratch)
 })
 
 test('browser scratch removes known files and empty directories on success', async (t) => {
