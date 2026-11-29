@@ -3075,7 +3075,29 @@ mod gate_journal {
         json["data"]["approval_id"] = serde_json::json!("another");
         GateJournal::append(&mut log, &first, 2, &Event::from_json(json).unwrap()).unwrap();
 
-        assert_eq!(pending_ids(&log), [first, second]);
+        // Two open requests do not replay: the action is reported once, not listed.
+        assert_eq!(
+            visited(&log),
+            ["unreadable first history_replay_failed", "ok second"]
+        );
+        assert_eq!(pending_ids(&log), [second]);
+    }
+
+    fn visited(log: &EventLog) -> Vec<String> {
+        let mut seen = Vec::new();
+        log.visit_pending_approvals(10, &mut |entry, _, _| {
+            seen.push(match entry {
+                crate::Pending::History(history) => {
+                    format!("ok {}", history.plan.fields().action_id.as_str())
+                }
+                crate::Pending::Unreadable(id, reason) => {
+                    format!("unreadable {id} {}", reason.code())
+                }
+            });
+            crate::Visit::Take
+        })
+        .unwrap();
+        seen
     }
 
     #[test]
@@ -3097,18 +3119,10 @@ mod gate_journal {
         }
         let waiting = ask(&mut log, "waiting", 20);
 
-        let mut seen = Vec::new();
-        log.visit_pending_approvals(10, &mut |entry, _, _| {
-            seen.push(match entry {
-                crate::Pending::History(history) => {
-                    format!("ok {}", history.plan.fields().action_id.as_str())
-                }
-                crate::Pending::Unreadable(id) => format!("unreadable {id}"),
-            });
-            crate::Visit::Take
-        })
-        .unwrap();
-        assert_eq!(seen, ["unreadable broken", "ok waiting"]);
+        assert_eq!(
+            visited(&log),
+            ["unreadable broken history_undecodable", "ok waiting"]
+        );
         assert_eq!(pending_ids(&log), [waiting]);
     }
 
@@ -3187,7 +3201,7 @@ mod gate_journal {
     fn unreadable(log: &EventLog) -> Vec<String> {
         let mut seen = Vec::new();
         log.visit_pending_approvals(10, &mut |entry, _, _| {
-            if let crate::Pending::Unreadable(id) = entry {
+            if let crate::Pending::Unreadable(id, _) = entry {
                 seen.push(id);
             }
             crate::Visit::Skip
@@ -3477,5 +3491,143 @@ mod gate_journal {
         // Verify the chain is still valid
         // Events: valid planned (1) + invalid planned (1) + invalid approval requested x2 (2) + valid failed (1) = 5
         assert_eq!(log.verify_chain(), Ok(5));
+    }
+
+    /// An open action whose second open request decodes but does not replay.
+    fn unreplayable(log: &mut EventLog, name: &str, serial: u64) -> Id {
+        let action_id = ask(log, name, serial);
+        let mut json = log.load(&action_id).unwrap().events[1].to_json();
+        json["id"] = serde_json::json!(format!("01J{:023}", serial + 50));
+        json["stream"] = serde_json::json!(format!("approval/approval-{name}-again"));
+        json["data"]["approval_id"] = serde_json::json!(format!("approval-{name}-again"));
+        GateJournal::append(log, &action_id, 2, &Event::from_json(json).unwrap()).unwrap();
+        action_id
+    }
+
+    fn restart(
+        log: &mut EventLog,
+        ids: &[&str],
+    ) -> Result<Vec<(String, crate::Unreadable)>, StorageError> {
+        let mut ids = ids.iter();
+        log.fail_open_actions(Timestamp::new("2030-01-02T03:10:00Z").unwrap(), || {
+            Ok(CommonUlidV1::new(*ids.next().expect("an id per action")).unwrap())
+        })
+    }
+
+    fn restarted(log: &EventLog, action_id: &Id) -> bool {
+        let events = log
+            .read_stream(&stream(&format!("action/{}", action_id.as_str())), 1, 10)
+            .unwrap();
+        events.last().unwrap().event.data.get("error_code")
+            == Some(&serde_json::json!("E_DAEMON_RESTARTED"))
+    }
+
+    #[test]
+    fn a_history_skipped_at_restart_is_reported_refused_and_closable() {
+        for kind in [
+            "urn:ads:event:approval.denied:2",
+            "urn:ads:event:approval.expired:2",
+        ] {
+            let path = fixture();
+            let anchor = MemoryAnchor::default();
+            let mut log = anchored(&path, &anchor).unwrap();
+            let broken = unreplayable(&mut log, "broken", 10);
+            let valid = ask(&mut log, "valid", 20);
+
+            // The action after the skipped one in the scan still closes.
+            assert_eq!(
+                restart(&mut log, &["01J00000000000000000000100"]),
+                Ok(vec![("broken".to_owned(), crate::Unreadable::ReplayFailed)])
+            );
+            assert!(restarted(&log, &valid));
+            assert!(!restarted(&log, &broken));
+            assert_eq!(visited(&log), ["unreadable broken history_replay_failed"]);
+
+            // No gate operation answers it.
+            let hash = log.load(&broken).unwrap().plan.fields().plan_hash.clone();
+            let grant = Command::Grant {
+                action_id: broken.clone(),
+                approval_id: Id::new("approval-broken-again").unwrap(),
+                plan_hash: hash,
+                via: Via::LocalUi,
+            };
+            assert_eq!(
+                JournalGate::new(&policy(), &mut log)
+                    .apply(&broken, grant, meta(2, 30))
+                    .err(),
+                Some(JournalError::Integrity)
+            );
+            assert_eq!(
+                JournalGate::new(&policy(), &mut log).inspect(&broken).err(),
+                Some(JournalError::Integrity)
+            );
+            assert_eq!(log.verify_chain(), Ok(6));
+
+            let open = open_requests(&log, &broken);
+            let approvals: Vec<_> = open.iter().map(|o| o.approval_id.as_str()).collect();
+            assert_eq!(approvals, ["approval-broken", "approval-broken-again"]);
+            for (index, request) in open.iter().enumerate() {
+                log.close_unreadable_request(
+                    &broken,
+                    &closing(kind, &broken, request, 200 + index as u64),
+                )
+                .unwrap();
+            }
+            assert!(visited(&log).is_empty(), "{kind}");
+            // Closed: a later restart neither reports nor writes anything for it.
+            assert_eq!(restart(&mut log, &[]), Ok(Vec::new()));
+            assert_eq!(anchored(&path, &anchor).unwrap().verify_chain(), Ok(8));
+        }
+    }
+
+    #[test]
+    fn a_new_event_that_fails_aborts_the_whole_restart_pass() {
+        // The second action gets the id of its own plan, then of the first action's plan.
+        for (second_id, error) in [
+            ("01J00000000000000000000020", StorageError::InvalidEvent),
+            ("01J00000000000000000000010", StorageError::Conflict),
+        ] {
+            let path = fixture();
+            let anchor = MemoryAnchor::default();
+            let mut log = anchored(&path, &anchor).unwrap();
+            let first = ask(&mut log, "first", 10);
+            let second = ask(&mut log, "second", 20);
+            assert_eq!(
+                restart(&mut log, &["01J00000000000000000000100", second_id]),
+                Err(error),
+                "{second_id}"
+            );
+            assert!(!restarted(&log, &first));
+            assert_eq!(log.verify_chain(), Ok(4));
+            assert_eq!(
+                restart(
+                    &mut log,
+                    &["01J00000000000000000000100", "01J00000000000000000000101"]
+                ),
+                Ok(Vec::new())
+            );
+            assert!(restarted(&log, &first) && restarted(&log, &second));
+        }
+    }
+
+    #[test]
+    fn an_id_generator_failure_aborts_the_whole_restart_pass() {
+        let path = fixture();
+        let anchor = MemoryAnchor::default();
+        let mut log = anchored(&path, &anchor).unwrap();
+        let first = ask(&mut log, "first", 10);
+        ask(&mut log, "second", 20);
+        let mut calls = 0;
+        let outcome =
+            log.fail_open_actions(Timestamp::new("2030-01-02T03:10:00Z").unwrap(), || {
+                calls += 1;
+                match calls {
+                    1 => Ok(CommonUlidV1::new("01J00000000000000000000100").unwrap()),
+                    _ => Err(StorageError::Busy),
+                }
+            });
+        assert_eq!(outcome, Err(StorageError::Busy));
+        assert!(!restarted(&log, &first));
+        assert_eq!(log.verify_chain(), Ok(4));
     }
 }

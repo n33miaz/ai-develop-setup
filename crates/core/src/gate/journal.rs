@@ -54,6 +54,12 @@ impl GateHistory {
         Ok(event)
     }
 
+    /// Checks that the recorded events of `action_id` replay through the gate machine, as
+    /// every gate operation requires; it does not depend on the policy.
+    pub fn check_replay(&self, action_id: &Id) -> Result<(), JournalError> {
+        load_action(0, None, action_id, self).map(drop)
+    }
+
     /// Reports a policy warning for an already loaded history without changing the journal.
     pub fn policy_warning(
         &self,

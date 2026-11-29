@@ -17,12 +17,14 @@ fn journal_error_to_storage(error: JournalError) -> StorageError {
 }
 
 impl EventLog {
-    /// At startup, close open journal actions under one authenticated write lock.
+    /// At startup, close open journal actions under one authenticated write lock. A history
+    /// that does not read is left as it is and returned, with why, for the operator; any
+    /// other failure, including one of the new event, writes nothing.
     pub fn fail_open_actions(
         &mut self,
         now: Timestamp,
         mut new_id: impl FnMut() -> Result<CommonUlidV1, StorageError>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, Unreadable)>, StorageError> {
         let anchor = self
             .anchor
             .as_ref()
@@ -33,6 +35,7 @@ impl EventLog {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (database, _) = anchored_in(&tx, &**anchor, &*self.keys)?;
         let mut changed = false;
+        let mut skipped = Vec::new();
         {
             let mut next = tx.prepare(
                 "SELECT plan.position, plan.action_id FROM event AS plan
@@ -51,18 +54,18 @@ impl EventLog {
                 .optional()?
             {
                 position = at;
-                // Unreadable histories already refuse execution and keep their manual closure.
-                let Some(history) = readable_gate(&tx, &*self.keys, &id)? else {
-                    continue;
+                // Every gate operation refuses such a history; its requests close manually.
+                let history = match readable_gate(&tx, &*self.keys, &id)? {
+                    Ok(history) => history,
+                    Err(reason) => {
+                        skipped.push((id, reason));
+                        continue;
+                    }
                 };
-                // A history that decodes but fails replay (e.g. a duplicate approval.requested)
-                // is skipped and remains open for manual closure. Other errors (auth, ID
-                // generation, writes) still abort the transaction.
-                let event = match history.restart_failure(new_id()?, now.clone()) {
-                    Ok(event) => event,
-                    Err(JournalError::Integrity) => continue,
-                    Err(error) => return Err(journal_error_to_storage(error)),
-                };
+                // The recorded history replays: what fails now is the new event.
+                let event = history
+                    .restart_failure(new_id()?, now.clone())
+                    .map_err(journal_error_to_storage)?;
                 let envelope = serde_json::from_value(event.to_json())
                     .map_err(|_| StorageError::InvalidEvent)?;
                 let gate = GateAppend {
@@ -79,6 +82,6 @@ impl EventLog {
             anchor.store(database, &commitment(&tx)?)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(skipped)
     }
 }

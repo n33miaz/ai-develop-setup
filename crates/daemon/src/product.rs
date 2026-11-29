@@ -188,10 +188,16 @@ pub(crate) fn controls(
     let gates = gates(&log, workdirs)?;
     let now = crate::events::now_ts().map_err(|_| StorageError::InvalidEvent)?;
     let now = ads_core::gate::Timestamp::new(now).map_err(|_| StorageError::InvalidEvent)?;
-    log.log()?.fail_open_actions(now, || {
+    let skipped = log.log()?.fail_open_actions(now, || {
         let id = crate::events::new_id().map_err(|_| StorageError::InvalidEvent)?;
         ads_core::gate::Ulid::new(id).map_err(|_| StorageError::InvalidEvent)
     })?;
+    for (action_id, reason) in skipped {
+        crate::diagnostic::warn(format_args!(
+            "open action {action_id} left open at startup: {}",
+            reason.code()
+        ));
+    }
     let queue = LocalQueue::bind_or_pending(
         log.shared_log(),
         ids.queue_id,
