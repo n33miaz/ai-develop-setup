@@ -49,6 +49,13 @@ fn percentages(data: &EventSessionHandoffProposedV2Data) -> (u16, u16) {
 }
 
 #[test]
+fn exposes_the_default_and_configured_threshold() {
+    let default = HandoffPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    assert_eq!(default.context_threshold_pct(), 80);
+    assert_eq!(policy("propose", 47).context_threshold_pct(), 47);
+}
+
+#[test]
 fn proposes_from_the_threshold_on() {
     let default = HandoffPolicy::from_toml(DEFAULT_POLICY).unwrap();
     assert_eq!(first(&default, usage(79, 100)), None);
