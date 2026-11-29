@@ -10,8 +10,8 @@ O [ADR 0025](0025-semver-dev-prereleases-until-first-installer.md) reserva a `0.
 1. Baixa o pacote do CI e confere o manifesto assinado e o SHA-256 de cada arquivo (ADR 0015); sem conferência, não instala.
 2. Descompacta em `%LOCALAPPDATA%` na pasta da versão, grava o ponteiro de versão atual de forma atômica, cria o atalho no menu Iniciar e inicia o lançador.
 3. No primeiro uso, cria a pasta privada do produto, o cofre do sistema ([ADR 0026](0026-operating-system-vault.md)) e as pastas de perfil de conta ([ADR 0022](0022-account-profile-folders-and-automatic-switching.md)). Detecta as ferramentas de IA instaladas só pelo comando de status delas (C1); nunca abre credencial, nunca faz login nem logout.
-4. Desinstala removendo só as pastas do produto, por caminho literal conferido; nunca toca nas pastas das ferramentas de IA nem nos arquivos do usuário.
-5. Organização de arquivos: o dono escolhe uma pasta; o produto gera um plano (dry-run) listando cada movimento, faz o backup, pede autorização item a item pelo portão de ações destrutivas e confere de novo depois de executar (R6). Nada fora da pasta escolhida; nada apagado, só movido.
+4. Desinstala removendo só as pastas do produto e o atalho do menu Iniciar criado por ele, por caminho literal conferido; nunca toca nas pastas das ferramentas de IA nem nos arquivos do usuário.
+5. Organização de arquivos: o dono escolhe uma pasta; o produto faz o backup, gera um plano (dry-run) listando cada movimento, pede autorização item a item pelo portão de ações destrutivas e confere de novo depois de executar (R6). Nada fora da pasta escolhida; nada apagado, só movido.
 
 **Fica para depois:** macOS e Linux, assinatura de código do instalador, relé e PWA remotos, atualização automática iniciada pelo instalador, instalação para todos os usuários, cobertura de outras ferramentas além das já adaptadas.
 
