@@ -1,6 +1,7 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
+mod install;
 mod supervisor;
 
 use std::{

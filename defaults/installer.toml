@@ -1,0 +1,18 @@
+# Layout de instalação por usuário (ADR 0029). Lido por crates/launcher (módulo install).
+# A raiz do produto é <pasta de dados local do usuário>/<product_dir_name>:
+# no Windows, %LOCALAPPDATA%; em outros sistemas, XDG_DATA_HOME ou ~/.local/share.
+
+# Nome da pasta do produto dentro da pasta de dados local. A desinstalação só aceita uma raiz que termina neste
+# nome, o que impede apagar por engano outra pasta do usuário. Um só componente, sem separador nem "..".
+product_dir_name = "ai-develop-setup"
+
+# Pasta, dentro da raiz, com uma subpasta por versão instalada. Trocar de versão nunca sobrescreve a anterior.
+versions_dir_name = "versions"
+
+# Arquivo, dentro da raiz, com o nome da versão atual. É trocado de forma atômica (grava um temporário e renomeia),
+# então uma instalação interrompida deixa o ponteiro na versão anterior.
+current_file_name = "current"
+
+# Profundidade máxima de pastas que a desinstalação percorre dentro de uma versão. Passou disso, a desinstalação
+# é recusada antes de apagar qualquer coisa. Aceito: 1 a 256.
+uninstall_max_depth = 32
