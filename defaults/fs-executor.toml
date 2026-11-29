@@ -23,22 +23,19 @@ max_plan_entries = 10000
 #   "contained" (padrao): so apaga onde o sistema segura a pasta no lugar (Windows). No Linux TODO apagar
 #                definitivo e recusado (E_FS_DELETE_UNCONTAINED): la o executor so faz quarentena e
 #                restauracao, e a quarentena nao e esvaziada por ele.
-# Em qualquer modo, apagar de verdade e restaurar so rodam em volume com identidade estavel (NTFS/ReFS
-# locais; no Linux ext4, xfs, btrfs, tmpfs, f2fs e zfs com instante de criacao); FAT, exFAT, rede e
-# sistema nao classificado recusam (E_FS_IDENTITY_UNSTABLE).
-#   "isolated":  alias de compatibilidade com a mesma exigência de contenção de "contained".
-#                No Linux, apagar definitivo é recusado (E_FS_DELETE_UNCONTAINED): o executor só faz
-#                quarentena e restauração, e não esvazia a quarentena. No Windows, apaga onde o sistema
-#                segura a pasta no lugar. Use só onde a contenção de "contained" é aceitável.
+#   "isolated":  valor de compatibilidade com a mesma exigencia de contencao de "contained".
 #   "refuse":    nunca apaga de verdade.
-# Nos tres modos uma arvore nunca e esvaziada onde esta: e movida inteira, sem substituir nada, para uma
-# pasta propria da execucao dentro de `private_dir`, e removida la.
+# Apagar de verdade e restaurar exigem volume com identidade estavel (NTFS/ReFS locais; para restaurar
+# no Linux, ext4, xfs, btrfs, tmpfs, f2fs e zfs com instante de criacao). FAT, exFAT, rede e sistemas
+# nao classificados sao recusados (E_FS_IDENTITY_UNSTABLE).
+# Quando permitida, a exclusao definitiva de uma arvore nao vazia a move inteira, sem substituir nada,
+# para uma pasta propria da execucao dentro de `private_dir`, e a remove la.
 definitive_delete = "contained"
 
-# Pasta privada do executor, abaixo da raiz de trabalho (nomes separados por `/`). Cada execucao que apaga
-# uma arvore cria nela, de forma exclusiva, a pasta `<action_id>` (no Linux, so para o usuario do executor)
-# e, no Windows, a remove ao terminar (no Linux ela fica, vazia: a criacao nao diz qual objeto foi criado).
-# O que sobrar de uma exclusao interrompida fica nessa pasta.
+# Pasta privada do executor, abaixo da raiz de trabalho (nomes separados por `/`). No Windows, cada
+# exclusao definitiva de uma arvore nao vazia cria nela, de forma exclusiva, a pasta `<action_id>` e
+# tenta remove-la ao terminar. O que sobrar de uma exclusao interrompida fica nessa pasta. No Linux,
+# a recusa da exclusao definitiva ocorre antes de criar essa pasta.
 private_dir = ".ads/tmp"
 
 # Maior manifesto de quarentena, em bytes. Vale nos dois sentidos: uma leva cujo manifesto passaria disso e

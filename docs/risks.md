@@ -78,8 +78,8 @@ Estado da mitigação, em cada risco:
 - **Dono.** Executor de arquivos.
 - **Teto.** `definitive_delete = "contained"` (padrão) ou `"isolated"` (compatibilidade): no Linux nenhum apagar definitivo.
 - **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
-- **Plano B.** O passo sai "não verificado" quando a chegada não confere; nada é apagado nem sobrescrito por esses caminhos.
-- **O que falta.** Tudo o que está em [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora): escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste.
+- **Plano B.** No Linux, usar quarentena e restauração: o executor recusa a exclusão definitiva, inclusive a purga da quarentena. Os testes `by_default_nothing_is_removed_for_good_where_folders_cannot_be_held` e `isolated_requires_the_same_containment_as_the_default`, em `tests/contain.rs`, verificam a recusa sem alterações no disco. Quando a chegada não confere, o passo sai "não verificado"; nada é apagado nem sobrescrito por esses caminhos.
+- **O que falta.** Escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste. Ver [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora).
 
 ### Licença de execução usada duas vezes
 
