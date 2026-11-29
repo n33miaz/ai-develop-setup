@@ -2514,6 +2514,37 @@ fn a_clock_rewind_never_dates_the_record_update_before_its_creation() {
 }
 
 #[test]
+fn updated_at_compares_timestamp_fractions_as_instants() {
+    for (created, changed, updated) in [
+        (
+            "2030-01-02T03:04:05.5Z",
+            "2030-01-02T03:04:05Z",
+            "2030-01-02T03:04:05.5Z",
+        ),
+        (
+            "2030-01-02T03:04:05.05Z",
+            "2030-01-02T03:04:05.5Z",
+            "2030-01-02T03:04:05.5Z",
+        ),
+    ] {
+        let mut values = Stream::new()
+            .enabled(OWNER_DEVICE)
+            .admit("task-01", 2)
+            .change(DAEMON, "queued", "running", 1)
+            .numbered();
+        values[2]["ts"] = created.into();
+        values[3]["ts"] = changed.into();
+        let events = typed(values);
+        let queue = replay_queue(events.iter().map(Owned::as_log), registry).unwrap();
+        assert_eq!(
+            queue.tasks[0].updated_at.as_str(),
+            updated,
+            "{created} {changed}"
+        );
+    }
+}
+
+#[test]
 fn creation_v4_is_admitted_with_the_older_versions_and_a_v3_record_restores() {
     let mut values = Stream::new()
         .enabled(OWNER_DEVICE)
