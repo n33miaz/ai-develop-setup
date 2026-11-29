@@ -135,13 +135,21 @@ versão e rollback ficam para a entrega de atualização da
 ## Layout de instalação por usuário e desinstalação
 
 O módulo `install` define onde uma instalação mora: a raiz do produto é
-`<pasta de dados local>/ai-develop-setup` (no Windows, `%LOCALAPPDATA%`), com uma
+`<pasta de dados local>/ai-develop-setup` (no Windows, `%LOCALAPPDATA%`; nos
+outros sistemas, `XDG_DATA_HOME` se for absoluto, senão `~/.local/share`), com uma
 pasta por versão em `versions/<versão>` e o arquivo `current`, o ponteiro de
-versão atual. Uma versão só aparece completa: é montada em `versions/.<versão>.partial`
-(o ponto inicial a separa dos nomes de versão aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava um
-temporário e renomeia). Uma instalação interrompida deixa a versão anterior
-atual e nenhuma pasta parcial. Nomes e limites ficam em
+versão atual. Uma versão só aparece completa: é montada em
+`versions/.<versão>.partial` (o ponto inicial a separa dos nomes de versão
+aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava
+um temporário novo e renomeia). Nomes e limites ficam em
 [`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
+
+Se `populate` devolver erro, a pasta de montagem é removida. Se o processo for
+encerrado ou a máquina desligar durante `populate`, `versions/.<versão>.partial`
+pode ficar para trás. Nos dois casos o ponteiro `current` não é tocado e a
+versão anterior continua atual. Para recuperar, instale de novo a mesma versão:
+a pasta de montagem velha é removida antes de começar. A desinstalação também a
+lista e remove.
 
 A desinstalação não faz exclusão recursiva. Primeiro lista o que removeria
 (`plan_uninstall`, sem apagar nada); depois `uninstall` remove cada arquivo e cada

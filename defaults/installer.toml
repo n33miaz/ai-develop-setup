@@ -1,6 +1,6 @@
 # Layout de instalação por usuário (ADR 0029). Lido por crates/launcher (módulo install).
 # A raiz do produto é <pasta de dados local do usuário>/<product_dir_name>:
-# no Windows, %LOCALAPPDATA%; em outros sistemas, XDG_DATA_HOME ou ~/.local/share.
+# no Windows, %LOCALAPPDATA%; em outros sistemas, XDG_DATA_HOME (se for absoluto) ou ~/.local/share.
 
 # Nome da pasta do produto dentro da pasta de dados local. A desinstalação só aceita uma raiz que termina neste
 # nome, o que impede apagar por engano outra pasta do usuário. Um só componente, sem separador nem "..".
