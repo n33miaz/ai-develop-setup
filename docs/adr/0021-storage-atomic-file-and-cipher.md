@@ -1,8 +1,6 @@
 # 0021. Atomic storage file and authenticated column encryption
 
-Status: escolha de um arquivo só é proposta, aguardando ratificação do mantenedor
-
-Em vigor no código, pendente de ratificação pelo mantenedor.
+Status: aceita em 24/11/2026
 
 ## Contexto
 
@@ -15,7 +13,7 @@ parte de uma transação que altera arquivos anexados.
 
 Usar SQLite embutido via `rusqlite`, sem features padrão, com `bundled`. Tudo que
 participa de uma invariante ficará em `audit.db`; `state.db` será uma projeção
-reconstruível. Métricas independentes podem manter arquivo próprio. Esta proposta
+reconstruível. Métricas independentes podem manter arquivo próprio. Esta decisão
 diverge da divisão literal do ADR 0004 para preservar atomicidade das invariantes.
 O esquema versão 1 tem só `meta`, a versão 3 acrescenta o log de eventos e a
 versão 4 registra a gênese no banco. A versão 2 está aposentada.
@@ -278,7 +276,7 @@ por usuário (`%LOCALAPPDATA%/ads` no Windows) é o padrão do banco em
 fixação no cofre é serializada entre processos por `audit-binding.lock` nessa
 pasta (`lock_binding`, PR #187), também quando o banco está em outro caminho, e a
 trava de instância do daemon é `InstanceLock` (PR #229). Backup e
-restauração completa ainda dependem do log. Para reverter a proposta de arquivo,
+restauração completa ainda dependem do log. Para reverter a decisão de arquivo,
 criar migração explícita com backup e demonstração de atomicidade; nunca reduzir
 user_version nem dividir invariantes entre arquivos WAL. As tabelas futuras devem
 incrementar a versão a partir da versão 3, só acrescentando objetos. Gatilhos

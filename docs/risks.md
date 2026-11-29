@@ -22,7 +22,7 @@ Estado da mitigação, em cada risco:
 | [Outro usuário da máquina alcança as sessões](#outro-usuário-da-máquina-alcança-as-sessões) | host de terminais e daemon | implementada e testada no Windows; teste com duas contas ausente |
 | [Credencial de CLI de IA vaza para o processo filho](#credencial-de-cli-de-ia-vaza-para-o-processo-filho) | adaptadores de ferramenta e host | parcial: filtro do ambiente implementado |
 | [Programa ou pasta configurados por um link](#programa-ou-pasta-configurados-por-um-link) | adaptadores de ferramenta | implementada e testada; a abertura usa o caminho resolvido |
-| [Página ou programa local comanda os terminais](#página-ou-programa-local-comanda-os-terminais) | daemon (API local) | implementada e testada; ADR proposta; conferência manual da porta da interface |
+| [Página ou programa local comanda os terminais](#página-ou-programa-local-comanda-os-terminais) | daemon (API local) | implementada e testada; ADR aceita; conferência manual da porta da interface |
 | [Outro usuário ocupa a porta da interface](#outro-usuário-ocupa-a-porta-da-interface) | daemon e interface | parcial: endereço e origens testados; propriedade da porta conferida à mão |
 | [Origem da WebView compartilhada no Windows](#origem-da-webview-compartilhada-no-windows) | casca e daemon | implementada e testada |
 | [Outra conta ocupa a porta do daemon após a saída](#outra-conta-ocupa-a-porta-do-daemon-após-a-saída) | casca e daemon | implementada e testada; janela indisponível até o reinício do daemon |
@@ -33,8 +33,8 @@ Estado da mitigação, em cada risco:
 | [Atualização ruim instalada](#atualização-ruim-instalada) | lançador | decidida, não implementada |
 | [Elevação de privilégio](#elevação-de-privilégio) | lançador e daemon | parcial: recusa de sessão elevada no Windows |
 | [Exposição pelo transporte remoto](#exposição-pelo-transporte-remoto) | relé e sessão cifrada | decidida, não implementada |
-| [Cliente remoto adulterado pelo Worker](#cliente-remoto-adulterado-pelo-worker) | relé e interface remota | ausente (proposta na ADR 0023) |
-| [Comando remoto repetido ou de aparelho indevido](#comando-remoto-repetido-ou-de-aparelho-indevido) | núcleo e sessão cifrada | decidida (proposta), não implementada |
+| [Cliente remoto adulterado pelo Worker](#cliente-remoto-adulterado-pelo-worker) | relé e interface remota | ausente (ADR 0023 aceita, não implementada) |
+| [Comando remoto repetido ou de aparelho indevido](#comando-remoto-repetido-ou-de-aparelho-indevido) | núcleo e sessão cifrada | decidida (ADR 0023 aceita), não implementada |
 | [Suspensão de conta por uso automatizado de CLI](#suspensão-de-conta-por-uso-automatizado-de-cli) | adaptadores e política de troca de conta | decidida, não implementada |
 | [Login sem chave do Console desfaz os perfis do Claude](#login-sem-chave-do-console-desfaz-os-perfis-do-claude) | mantenedor e adaptador Claude | só regra escrita |
 | [Isolamento falso entre perfis do Codex](#isolamento-falso-entre-perfis-do-codex) | mantenedor e adaptador Codex | ausente; teste na máquina pendente |
@@ -152,9 +152,9 @@ Estado da mitigação, em cada risco:
 - **Impacto.** Comando arbitrário num terminal do usuário com uma ferramenta de IA dentro.
 - **Dono.** Daemon (API local).
 - **Teto.** Prazo do `auth.hello` (padrão proposto 5 s).
-- **Mitigação existente (implementada, ADR ainda proposta).** [ADR 0020](adr/0020-local-api-authentication.md): porta efêmera em `127.0.0.1`, conferência de `Host` e `Origin`, token por execução entregue pelo fragmento e conferido em tempo constante, recusa de origem remota. Os testes em [`local_api.rs`](../crates/daemon/tests/local_api.rs) exercitam a autenticação, inclusive o prazo único. O Schema `urn:ads:command:auth.hello:1` existe.
+- **Mitigação existente (implementada, ADR aceita).** [ADR 0020](adr/0020-local-api-authentication.md): porta efêmera em `127.0.0.1`, conferência de `Host` e `Origin`, token por execução entregue pelo fragmento e conferido em tempo constante, recusa de origem remota. Os testes em [`local_api.rs`](../crates/daemon/tests/local_api.rs) exercitam a autenticação, inclusive o prazo único. O Schema `urn:ads:command:auth.hello:1` existe.
 - **Plano B.** Condição de reversão da ADR 0020.
-- **O que falta.** A ADR aguarda ratificação. A propriedade da porta da interface ainda exige [conferência manual](#outro-usuário-ocupa-a-porta-da-interface). O [README da interface](../ui/README.md) descreve o cliente.
+- **O que falta.** A propriedade da porta da interface ainda exige [conferência manual](#outro-usuário-ocupa-a-porta-da-interface). O [README da interface](../ui/README.md) descreve o cliente.
 
 ### Outro usuário ocupa a porta da interface
 
@@ -211,7 +211,7 @@ Estado da mitigação, em cada risco:
 - **Impacto.** Quem lê o disco lê o trabalho do usuário.
 - **Dono.** Armazenamento ([`crates/storage`](../crates/storage/README.md)) e cofre ([`crates/adapters/vault`](../crates/adapters/vault/README.md)).
 - **Teto.** Não se aplica.
-- **Mitigação existente.** [ADR 0005](adr/0005-column-level-encryption.md): cifra autenticada por coluna, chave no cofre do sistema. A cifra (XChaCha20-Poly1305, com dados associados autenticados) está implementada e testada em `crates/storage/src/cipher.rs`, inclusive recusa de chave e de dados associados trocados e diagnóstico sem chave nem texto ([ADR 0021](adr/0021-storage-atomic-file-and-cipher.md), proposta). O log de eventos (`crates/storage/src/log.rs`) grava o `data` de todo evento cifrado, com as colunas em claro da linha como dados associados; o teste da ADR 0005 procura uma frase sentinela no banco, no `-wal` e no `-shm`, reabre e recusa chave errada (`crates/storage/src/event_log_tests.rs`). O executável no Windows abre o log para o diário do portão e a fila, com a chave no cofre. O anel de replay fica só em memória e o cliente do daemon não persiste saída nem tem telemetria ([daemon](../crates/daemon/README.md)).
+- **Mitigação existente.** [ADR 0005](adr/0005-column-level-encryption.md): cifra autenticada por coluna, chave no cofre do sistema. A cifra (XChaCha20-Poly1305, com dados associados autenticados) está implementada e testada em `crates/storage/src/cipher.rs`, inclusive recusa de chave e de dados associados trocados e diagnóstico sem chave nem texto ([ADR 0021](adr/0021-storage-atomic-file-and-cipher.md), aceita). O log de eventos (`crates/storage/src/log.rs`) grava o `data` de todo evento cifrado, com as colunas em claro da linha como dados associados; o teste da ADR 0005 procura uma frase sentinela no banco, no `-wal` e no `-shm`, reabre e recusa chave errada (`crates/storage/src/event_log_tests.rs`). O executável no Windows abre o log para o diário do portão e a fila, com a chave no cofre. O anel de replay fica só em memória e o cliente do daemon não persiste saída nem tem telemetria ([daemon](../crates/daemon/README.md)).
 - **Plano B.** Banco inteiro cifrado (condição de reversão da ADR 0005).
 - **O que falta.** A composição recusa fila e aprovações se o cofre estiver indisponível ou se a plataforma não tiver suporte. A perda da chave ou das identidades bloqueia os controles de auditoria. O mantenedor do armazenamento restaura a chave e as identidades correspondentes e confere a abertura pelo diagnóstico de partida. O impacto fica restrito aos controles persistentes. O limite por entrada e a execução do teste local estão no [README do cofre](../crates/adapters/vault/README.md). Ficam em claro, por decisão da ADR 0005, `id`, `type`, `ts`, `stream`, `seq`, autor, `cause`, classe do dado, `action_id` e `approval_id` (os dois só nos eventos do portão, e o primeiro já está no nome do stream): revelam o ritmo de uso e os nomes dos streams.
 
@@ -220,7 +220,7 @@ Estado da mitigação, em cada risco:
 - **Descrição.** Banco local corrompido ou apagado.
 - **Impacto.** Perda de auditoria, métricas e estado das tarefas.
 - **Dono.** Armazenamento.
-- **Mitigação existente.** A abertura confere o arquivo antes de tocá-lo e recusa arquivo estranho, mais novo, truncado ou corrompido sem alterar os bytes do banco nem do `-wal`, recusa `-journal` ou `-wal` sobrando que o SQLite desfaria ou apagaria e recusa WAL do produto em que o SQLite descartaria commits confirmados ([reparo manual](../crates/storage/README.md#reparo-de--journal-sobrando)); `synchronous = FULL`; as linhas e os registros de chaves ficam num arquivo só ([ADR 0021](adr/0021-storage-atomic-file-and-cipher.md), proposta). Testes em `crates/storage/tests/open.rs`. O log de eventos é só-anexo e encadeado: gatilhos recusam UPDATE, DELETE, substituição e salto de `seq` por stream, e `verify_chain` aponta a primeira linha alterada, forjada, fora de ordem ou faltando no meio, com a cadeia em HMAC de chave derivada da chave da cifra; a conexão do produto recusa DDL depois da migração (`crates/storage/src/event_log_tests.rs`).
+- **Mitigação existente.** A abertura confere o arquivo antes de tocá-lo e recusa arquivo estranho, mais novo, truncado ou corrompido sem alterar os bytes do banco nem do `-wal`, recusa `-journal` ou `-wal` sobrando que o SQLite desfaria ou apagaria e recusa WAL do produto em que o SQLite descartaria commits confirmados ([reparo manual](../crates/storage/README.md#reparo-de--journal-sobrando)); `synchronous = FULL`; as linhas e os registros de chaves ficam num arquivo só ([ADR 0021](adr/0021-storage-atomic-file-and-cipher.md), aceita). Testes em `crates/storage/tests/open.rs`. O log de eventos é só-anexo e encadeado: gatilhos recusam UPDATE, DELETE, substituição e salto de `seq` por stream, e `verify_chain` aponta a primeira linha alterada, forjada, fora de ordem ou faltando no meio, com a cadeia em HMAC de chave derivada da chave da cifra; a conexão do produto recusa DDL depois da migração (`crates/storage/src/event_log_tests.rs`).
 - **Teto.** `inspection_max_bytes`, `integrity_check_on_open`, `max_event_bytes`, `read_page_limit` e `read_page_max_bytes` em [`defaults/storage.toml`](../defaults/storage.toml).
 - **Plano B.** Restaurar uma cópia que corresponda à âncora ou usar a [recuperação confirmada](../crates/storage/README.md#âncora-no-cofre) após conferir a cadeia. Cofre inacessível ou divergência bloqueiam escrita.
 - **Exposição da pasta de auditoria.** O daemon cria a pasta final com permissões da conta atual e recusa pastas existentes com acesso de terceiros, compartilhamentos de rede e destinos dentro de raízes de trabalho. A recusa ocorre antes da abertura do banco. Para retomar, use um local privado e siga a recuperação confirmada quando houver mudança de endereço. [Configuração e erros](../crates/storage/README.md#âncora-no-cofre).
@@ -266,7 +266,7 @@ Estado da mitigação, em cada risco:
 - **Impacto.** O cliente adulterado lê o que decifra e assina comandos em nome do aparelho; a cifra de ponta a ponta não protege contra quem entrega o código do cliente.
 - **Dono.** Relé e interface remota.
 - **Teto.** `remote.transport = none` por padrão (ADR 0008). Não definido com o remoto ligado.
-- **Mitigação existente.** Ausente. A [ADR 0023](adr/0023-remote-session-encryption.md) (proposta) registra o risco.
+- **Mitigação existente.** Ausente. A [ADR 0023](adr/0023-remote-session-encryption.md) (aceita) registra o risco.
 - **Plano B.** Desligar o transporte remoto e revogar todos os aparelhos no PC.
 - **O que falta.** PWA instalada e fixada por versão, com conferência de integridade do pacote; confirmação no PC para ação destrutiva vinda do remoto; proteção da conta do Worker (segundo fator) no roteiro de instalação.
 
@@ -275,8 +275,8 @@ Estado da mitigação, em cada risco:
 - **Descrição.** Um comando assinado é reenviado, um QR de pareamento é fotografado, ou um aparelho roubado continua inscrito.
 - **Impacto.** Comando executado de novo ou por quem não devia, num terminal do usuário.
 - **Dono.** Núcleo (conferência de assinatura e inscrição) e sessão cifrada ([`crates/e2e`](../crates/e2e/README.md)).
-- **Teto.** Validade proposta de 5 minutos para o código de pareamento e de 60 segundos para o comando; número máximo de aparelhos configurável ([ADR 0023](adr/0023-remote-session-encryption.md), proposta).
-- **Mitigação existente (decidida, não implementada).** O Schema `command.request` já exige `device_id`, assinatura, `nonce`, `counter` e `expires_at` para origem remota; a ADR 0023 propõe código de uso único confirmado no PC, passkey conferida pelo núcleo dentro do canal e revogação no PC.
+- **Teto.** Validade proposta de 5 minutos para o código de pareamento e de 60 segundos para o comando; número máximo de aparelhos configurável ([ADR 0023](adr/0023-remote-session-encryption.md), aceita).
+- **Mitigação existente (decidida, não implementada).** O Schema `command.request` já exige `device_id`, assinatura, `nonce`, `counter` e `expires_at` para origem remota; a ADR 0023 define código de uso único confirmado no PC, passkey conferida pelo núcleo dentro do canal e revogação no PC.
 - **Plano B.** Revogar o aparelho; desligar o transporte remoto.
 - **O que falta.** Biblioteca, uso por WASM e conta do Worker aguardam decisão do mantenedor; persistência do contador antes de executar; vetores de teste comuns ao PC e ao celular.
 
@@ -392,7 +392,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Impedimento de distribuir o produto.
 - **Dono.** Mantenedor e CI.
 - **Teto.** Lista permitida em [`deny.toml`](../deny.toml).
-- **Mitigação existente (implementada e testada).** `cargo deny check` no job `rust` (nas duas árvores, com e sem a casca); `npm run licenses` no job `ui`; exceção MPL-2.0 por nome para a árvore do Tauri ([ADR 0018](adr/0018-mpl-2-0-exception-for-the-tauri-dependency-tree.md), proposta).
+- **Mitigação existente (implementada e testada).** `cargo deny check` no job `rust` (nas duas árvores, com e sem a casca); `npm run licenses` no job `ui`; exceção MPL-2.0 por nome para a árvore do Tauri ([ADR 0018](adr/0018-mpl-2-0-exception-for-the-tauri-dependency-tree.md), aceita).
 - **Plano B.** Retirar a casca ou trocar a biblioteca (condição de reversão da ADR 0018).
 - **O que falta.** O arquivo de avisos de terceiros do pacote, previsto na ADR 0018, sai com o empacotamento.
 

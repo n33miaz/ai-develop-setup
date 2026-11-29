@@ -19,10 +19,6 @@ commercial agreement, please get in touch:
 The "ai-develop-setup" name, logos, and visual identity are trademarks of the
 copyright holder and are NOT licensed under this document.
 
-THIRD-PARTY MATERIAL: the contents of the `assets-third-party/` folder and any
-data imported from third parties are governed by their own licenses, stated in
-each folder or record. They are NOT covered by this license.
-
 This software is provided "AS IS", without warranty of any kind. See the
 DISCLAIMER below.
 
@@ -62,12 +58,7 @@ Neemias Cormino Manso ("ai-develop-setup"). Todos os direitos reservados.
    de titularidade do detentor dos direitos e NÃO são licenciados por este
    documento.
 
-5. MATERIAL DE TERCEIROS
-   O conteúdo da pasta `assets-third-party/` e os dados importados de
-   terceiros seguem as licenças próprias indicadas em cada pasta ou registro e NÃO são cobertos
-   por esta licença.
-
-6. ISENÇÃO DE RESPONSABILIDADE (DISCLAIMER)
+5. ISENÇÃO DE RESPONSABILIDADE (DISCLAIMER)
    ESTE SOFTWARE É FORNECIDO "COMO ESTÁ", SEM GARANTIA DE QUALQUER TIPO,
    EXPRESSA OU IMPLÍCITA, INCLUINDO, MAS NÃO SE LIMITANDO ÀS GARANTIAS DE
    COMERCIALIZAÇÃO, ADEQUAÇÃO A UM DETERMINADO FIM E NÃO VIOLAÇÃO.
