@@ -27,26 +27,26 @@ const mutated = (change) => {
   return copy;
 };
 
-test("o manifesto da fixture passa no Schema", () => {
+test("the fixture manifest passes the schema", () => {
   assert.ok(validate(fixture), JSON.stringify(validate.errors));
   assert.equal(fixture.schema, "urn:ads:manifest:package:1");
 });
 
-test("manifesto sem sha256 é recusado, no zip e em cada arquivo", () => {
+test("a manifest without sha256 is rejected, for the zip and for each file", () => {
   assert.equal(validate(mutated((m) => delete m.archive.sha256)), false);
   for (let i = 0; i < fixture.files.length; i++) {
     assert.equal(validate(mutated((m) => delete m.files[i].sha256)), false, `arquivo ${i}`);
   }
 });
 
-test("sha256 vazio, curto ou com prefixo é recusado", () => {
+test("an empty, short or prefixed sha256 is rejected", () => {
   for (const bad of ["", "abc", `sha256:${fixture.files[0].sha256}`, fixture.files[0].sha256.toUpperCase()]) {
     assert.equal(validate(mutated((m) => (m.files[0].sha256 = bad))), false, bad);
     assert.equal(validate(mutated((m) => (m.archive.sha256 = bad))), false, bad);
   }
 });
 
-test("o teste enxerga um Schema que deixou de exigir sha256", () => {
+test("the test detects a schema that stopped requiring sha256", () => {
   const lax = validator((schema) => {
     schema.properties.archive.required = schema.properties.archive.required.filter((k) => k !== "sha256");
     schema.properties.files.items.required = schema.properties.files.items.required.filter((k) => k !== "sha256");
@@ -57,7 +57,7 @@ test("o teste enxerga um Schema que deixou de exigir sha256", () => {
   assert.equal(validate(incomplete), false);
 });
 
-test("caminhos como o gerador aceita passam; os que saem da pasta não", () => {
+test("paths the generator accepts pass; paths that escape the folder do not", () => {
   for (const ok of ["a b/c d.txt", "bin/ads.exe", ".hidden", "dir/..name", "a..b"]) {
     assert.ok(validate(mutated((m) => (m.files[0].path = ok))), ok);
   }
@@ -66,7 +66,7 @@ test("caminhos como o gerador aceita passam; os que saem da pasta não", () => {
   }
 });
 
-test("campo desconhecido e tamanho fora do intervalo seguro são recusados", () => {
+test("unknown fields and out-of-range sizes are rejected", () => {
   assert.equal(validate(mutated((m) => (m.signature = "x"))), false);
   assert.equal(validate(mutated((m) => (m.files[0].size = 2 ** 53))), false);
   assert.equal(validate(mutated((m) => (m.files[0].size = 1.5))), false);
