@@ -249,3 +249,19 @@ fn an_empty_or_relative_xdg_data_home_falls_back_to_home() {
     assert_eq!(got, Some(xdg));
     assert_eq!(xdg_data_dir(None, Some(home.into())), fallback);
 }
+
+#[test]
+fn a_stale_pointer_temp_linked_elsewhere_leaves_its_target_intact() {
+    let base = base();
+    let outside = base.join("outside.txt");
+    write(&outside, "mine");
+    let root = root_in(&base);
+    fs::create_dir_all(root.path()).unwrap();
+    fs::hard_link(&outside, root.path().join("current.tmp")).unwrap();
+
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+    assert!(!root.path().join("current.tmp").exists());
+}
