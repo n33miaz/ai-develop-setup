@@ -1,8 +1,9 @@
 use ads_adapter_api::{
-    ApiConfig, ChatRequest, MAX_TOKEN_COUNT, MapError, Message, Month, Refusal, Role, SpendGuard,
-    TokenUsage, build_request, parse_request_body, parse_response, usage_record,
+    ApiConfig, ChatRequest, MAX_TOKEN_COUNT, MapError, Message, Role, TokenUsage, build_request,
+    parse_request_body, parse_response, usage_record,
 };
 use ads_contracts::{RecordApiUsageV3CostBasis, RecordApiUsageV3Outcome};
+use ads_core::spend::{Month, Refusal, SpendGuard};
 
 const PROVIDER: &str = r#"
 [providers.provider-a]

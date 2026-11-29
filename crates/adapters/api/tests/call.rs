@@ -6,11 +6,12 @@ use std::thread;
 use std::time::Duration;
 
 use ads_adapter_api::{
-    ApiConfig, CallError, CallOutcome, ChatRequest, MAX_RESPONSE_BYTES, MapError, Message, Month,
-    PreparedRequest, ProviderConfig, Refusal, Role, SpendGuard, Transport, TransportError,
-    TransportResponse, build_request, run_call,
+    ApiConfig, CallError, CallOutcome, ChatRequest, MAX_RESPONSE_BYTES, MapError, Message,
+    PreparedRequest, ProviderConfig, Role, Transport, TransportError, TransportResponse,
+    build_request, run_call,
 };
 use ads_contracts::{RecordApiUsageV3CostBasis, RecordApiUsageV3Outcome};
+use ads_core::spend::{Month, Refusal, SpendGuard};
 
 const TIMESTAMP: &str = "2030-01-02T03:04:05Z";
 const NEXT_TIMESTAMP: &str = "2030-02-01T00:00:00Z";

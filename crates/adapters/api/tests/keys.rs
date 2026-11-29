@@ -1,7 +1,8 @@
 use ads_adapter_api::{
-    ApiConfig, ChatRequest, ConfigError, MAX_KEY_ALIAS_CHARS, MAX_KEY_ALIASES, Message, Month,
-    Refusal, Role, SpendGuard, build_request, parse_response,
+    ApiConfig, ChatRequest, ConfigError, MAX_KEY_ALIAS_CHARS, MAX_KEY_ALIASES, Message, Role,
+    build_request, parse_response,
 };
+use ads_core::spend::{Month, Refusal, SpendGuard};
 
 const PROVIDER: &str = r#"
 [providers.provider-a]
