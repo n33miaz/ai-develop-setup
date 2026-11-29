@@ -218,8 +218,13 @@ pub enum QueueRefusal {
     Unauthenticated,
     NotOwner,
     RemoteEnable,
-    /// A policy change can raise the admission ceilings, so it comes only from a local channel.
-    RemotePolicyChange,
+    /// A remote device may only tighten the policy: the change leaves this limit more
+    /// permissive than the one in force, or changes a limit with no stricter direction.
+    RemotePolicyLoosens(PolicyLimit),
+    /// A remote device cannot compare its change with a queue that recorded no policy.
+    RemotePolicyUnknown,
+    /// Re-anchoring the clock can readmit creations, so it comes only from a local channel.
+    RemoteReanchor,
     Unchanged,
     /// The `seq` the owner acted on is not the last one of the stream.
     StaleSeq,
@@ -650,6 +655,8 @@ pub enum ReplayRefusal {
     TaskCreation,
     /// The policy cannot be represented by the current core.
     InvalidPolicy,
+    /// A remote device loosened the policy or re-anchored the clock.
+    RemoteChange(QueueRefusal),
     /// A task in the stream fails the admission policy in force when it was created.
     Admission(AdmissionRefusal),
 }
@@ -870,16 +877,27 @@ fn replay<'a>(
                 if reanchored.data.owner_id != *owner || !owner_device(event) {
                     return Err(ReplayRefusal::NotOwnerDevice);
                 }
-                anchor = Some(ClockAnchor::from_event(reanchored));
+                let restored = ClockAnchor::from_event(reanchored);
+                if restored.via() == Channel::RemoteDevice {
+                    return Err(ReplayRefusal::RemoteChange(QueueRefusal::RemoteReanchor));
+                }
+                anchor = Some(restored);
             }
             QueueLogEvent::PolicyChanged(changed) => {
                 if changed.data.owner_id != *owner || !owner_device(event) {
                     return Err(ReplayRefusal::NotOwnerDevice);
                 }
-                policy = Some(
-                    QueuePolicy::from_event(&changed.data.policy)
-                        .ok_or(ReplayRefusal::InvalidPolicy)?,
-                );
+                let next = QueuePolicy::from_event(&changed.data.policy)
+                    .ok_or(ReplayRefusal::InvalidPolicy)?;
+                match changed.data.via {
+                    EventQueuePolicyChangedV1DataVia::LocalUi
+                    | EventQueuePolicyChangedV1DataVia::Tray => {}
+                    EventQueuePolicyChangedV1DataVia::RemoteDevice => {
+                        remote_policy_change(policy.as_ref(), &next)
+                            .map_err(ReplayRefusal::RemoteChange)?;
+                    }
+                }
+                policy = Some(next);
             }
             QueueLogEvent::TaskCreated(_)
             | QueueLogEvent::TaskCreatedV2(_)
@@ -1095,13 +1113,102 @@ pub enum AdmissionRefusal {
     BugRuleWindowFull,
 }
 
-/// Authorizes a policy change against the last sequence read from storage. Like enabling,
-/// it accepts only `local_ui` and `tray`. The caller appends conditionally at the next
-/// sequence using the authenticated device as actor and activates the policy only after
+/// Limit of `QueuePolicy` that a remote change would loosen or may not move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyLimit {
+    AttemptLimit,
+    AdmissionLimit,
+    WindowSeconds,
+    WindowAdmissions,
+    ManualWindowAdmissions,
+    BugRuleWindowAdmissions,
+    ClockSkewSeconds,
+    ClockRewindSeconds,
+    HostConfirmSeconds,
+}
+
+/// The one rule for a policy that a remote device proposes: no limit ends more permissive than
+/// in force. A longer window is stricter. Two fields have no stricter direction, so they must
+/// stay equal: a shorter `host_confirm_seconds` abandons a session that may be alive, and a
+/// smaller `clock_skew_seconds` moves anchored admissions out of the window. The destructuring
+/// lists every field, so a new limit does not compile until it gets its own direction.
+pub fn remote_policy_change(
+    current: Option<&QueuePolicy>,
+    next: &QueuePolicy,
+) -> Result<(), QueueRefusal> {
+    use PolicyLimit as Limit;
+    let QueuePolicy {
+        attempt_limit,
+        admission_limit,
+        window_seconds,
+        window_admissions,
+        manual_window_admissions,
+        bug_rule_window_admissions,
+        clock_skew_seconds,
+        clock_rewind_seconds,
+        host_confirm_seconds,
+    } = current.ok_or(QueueRefusal::RemotePolicyUnknown)?;
+    let QueuePolicy {
+        attempt_limit: next_attempt_limit,
+        admission_limit: next_admission_limit,
+        window_seconds: next_window_seconds,
+        window_admissions: next_window_admissions,
+        manual_window_admissions: next_manual_window_admissions,
+        bug_rule_window_admissions: next_bug_rule_window_admissions,
+        clock_skew_seconds: next_clock_skew_seconds,
+        clock_rewind_seconds: next_clock_rewind_seconds,
+        host_confirm_seconds: next_host_confirm_seconds,
+    } = next;
+    let loosened = [
+        (
+            Limit::AttemptLimit,
+            next_attempt_limit.get() > attempt_limit.get(),
+        ),
+        (
+            Limit::AdmissionLimit,
+            next_admission_limit > admission_limit,
+        ),
+        (Limit::WindowSeconds, next_window_seconds < window_seconds),
+        (
+            Limit::WindowAdmissions,
+            next_window_admissions > window_admissions,
+        ),
+        (
+            Limit::ManualWindowAdmissions,
+            next_manual_window_admissions > manual_window_admissions,
+        ),
+        (
+            Limit::BugRuleWindowAdmissions,
+            next_bug_rule_window_admissions > bug_rule_window_admissions,
+        ),
+        (
+            Limit::ClockSkewSeconds,
+            next_clock_skew_seconds != clock_skew_seconds,
+        ),
+        (
+            Limit::ClockRewindSeconds,
+            next_clock_rewind_seconds > clock_rewind_seconds,
+        ),
+        (
+            Limit::HostConfirmSeconds,
+            next_host_confirm_seconds != host_confirm_seconds,
+        ),
+    ];
+    match loosened.into_iter().find(|(_, loosens)| *loosens) {
+        Some((limit, _)) => Err(QueueRefusal::RemotePolicyLoosens(limit)),
+        None => Ok(()),
+    }
+}
+
+/// Authorizes a policy change against the last sequence read from storage. `local_ui` and
+/// `tray` may set any policy. `remote_device` may only tighten `current`, the policy in force
+/// that the replay returns (`remote_policy_change`). The caller appends conditionally at the
+/// next sequence using the authenticated device as actor and activates the policy only after
 /// the append succeeds.
 pub fn change_queue_policy(
     queue: &RecordTaskQueueV1,
     device: Option<&AuthenticatedDevice>,
+    current: Option<&QueuePolicy>,
     policy: &QueuePolicy,
     expected_seq: u64,
     stream_last_seq: u64,
@@ -1113,7 +1220,10 @@ pub fn change_queue_policy(
     let via = match device.via {
         Channel::LocalUi => EventQueuePolicyChangedV1DataVia::LocalUi,
         Channel::Tray => EventQueuePolicyChangedV1DataVia::Tray,
-        Channel::RemoteDevice => return Err(QueueRefusal::RemotePolicyChange),
+        Channel::RemoteDevice => {
+            remote_policy_change(current, policy)?;
+            EventQueuePolicyChangedV1DataVia::RemoteDevice
+        }
     };
     if expected_seq != stream_last_seq {
         return Err(QueueRefusal::StaleSeq);
