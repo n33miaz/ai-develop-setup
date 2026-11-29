@@ -52,6 +52,7 @@ No Windows, o CI complementa essa cobertura com os jobs `shell-check` (casca Tau
 `storage-windows` (armazenamento), `vault-windows` (adaptador de cofre) e `launcher-windows` (lançador e pastas privadas).
 Em PRs, o job `changes` seleciona esses jobs pelos caminhos alterados. Em todo push na `develop`, em disparos manuais ou quando o diff não está disponível, todos são selecionados.
 Consulte os filtros em `changes` e os comandos nos respectivos jobs do [workflow do CI](.github/workflows/ci.yml).
+O workflow [Clean PC](.github/workflows/clean-pc.yml), fora do `ci-ok`, instala o produto num perfil temporário, confere a saúde do daemon, desinstala e falha se sobrar arquivo do produto ou se algo fora das pastas dele mudar; a conferência está em [tools/clean_pc_check.py](tools/clean_pc_check.py). Os comandos de instalação e desinstalação ficam vazios até o instalador entrar na `develop`.
 
 ## Mapa de documentos
 
