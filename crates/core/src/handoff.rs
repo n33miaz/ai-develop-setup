@@ -310,11 +310,12 @@ fn push_validated(
     chain: &mut Vec<RecordSessionHandoffV2>,
     record: RecordSessionHandoffV2,
 ) -> Result<(), AppendError> {
-    let mut candidate = chain.clone();
-    candidate.push(record);
-    validate_chain(&candidate).map_err(AppendError::Chain)?;
-    *chain = candidate;
-    Ok(())
+    chain.push(record);
+    let result = validate_chain(chain).map_err(AppendError::Chain);
+    if result.is_err() {
+        chain.pop();
+    }
+    result
 }
 
 /// Ordering key of a UTC timestamp whose calendar the contract type already checked. Date and
