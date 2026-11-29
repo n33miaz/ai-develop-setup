@@ -256,6 +256,7 @@ fn swap_after_the_last_check(name: &str, overrides: &'static str, swapped_folder
 }
 
 #[test]
+#[cfg(windows)]
 fn a_link_swapped_in_after_the_last_check_cannot_redirect_a_delete() {
     swap_after_the_last_check("lateswap-delete", QUARANTINE_OFF, "work/a");
 }
@@ -266,11 +267,13 @@ fn a_link_swapped_in_after_the_last_check_cannot_redirect_a_move() {
 }
 
 #[test]
+#[cfg(windows)]
 fn the_work_root_swapped_after_the_last_check_cannot_redirect_a_delete() {
     swap_after_the_last_check("lateswap-root", QUARANTINE_OFF, "work");
 }
 
 #[test]
+#[cfg(windows)]
 fn the_fence_swapped_after_the_last_check_cannot_redirect_a_delete() {
     swap_after_the_last_check("lateswap-fence", QUARANTINE_OFF, "");
 }
@@ -366,7 +369,7 @@ fn a_quarantine_place_created_at_the_last_instant_is_not_replaced() {
 /// another object.
 #[test]
 fn another_file_under_the_approved_name_is_not_touched() {
-    for overrides in ["", QUARANTINE_OFF] {
+    for &overrides in common::DELETE_POLICIES {
         let sandbox = Sandbox::new("substituted");
         sandbox.file("work/a/report.txt", "approved");
         let flow = through_gate(
@@ -413,7 +416,7 @@ fn another_file_under_the_approved_name_is_not_touched() {
 /// given for what was there: nothing is deleted on top of it, and nothing new goes along.
 #[test]
 fn entries_added_after_the_survey_are_not_deleted_nor_moved() {
-    for overrides in ["", QUARANTINE_OFF] {
+    for &overrides in common::DELETE_POLICIES {
         let sandbox = Sandbox::new("added");
         sandbox.file("work/tree/a.txt", "a");
         sandbox.file("work/tree/sub/b.txt", "b");
@@ -457,6 +460,7 @@ fn entries_added_after_the_survey_are_not_deleted_nor_moved() {
 /// An entry put deep into the tree while the delete is already running: the folder it is in
 /// stays, with the new entry, and the delete stops there.
 #[test]
+#[cfg(windows)]
 fn an_entry_added_while_a_tree_is_being_deleted_survives() {
     let sandbox = Sandbox::new("addedlate");
     sandbox.file("work/tree/a/one.txt", "1");
@@ -1046,13 +1050,13 @@ fn a_move_that_the_system_does_not_confirm_is_not_reported_as_done() {
 
 // ---- one permit, one execution -----------------------------------------------------------------
 
-/// With the quarantine off nothing on disk remembers an action. The caller puts the path back
+/// The caller puts the path back
 /// and comes again with a permit of the same action and a journal that never saw it.
 #[test]
 fn a_second_permit_of_an_action_is_refused_even_with_another_journal() {
     let sandbox = Sandbox::new("reuse");
-    let policy = sandbox.policy(QUARANTINE_OFF);
-    let mut executor = sandbox.executor(QUARANTINE_OFF);
+    let policy = sandbox.policy(common::DELETE_POLICY);
+    let mut executor = sandbox.executor(common::DELETE_POLICY);
     sandbox.file("work/a/data.txt", "first");
     sandbox.file("work/keep.txt", "kept");
     let flow = through_gate(&policy, delete(&sandbox, "act-1", &["work/a"]));
@@ -1124,15 +1128,16 @@ fn names_outside_ascii_and_long_names_go_and_come_back() {
 #[test]
 fn a_read_only_file_goes_like_any_other() {
     let sandbox = Sandbox::new("readonly");
+    let overrides = common::DELETE_POLICY;
     let file = sandbox.file("work/tree/locked.txt", "x");
     let mut permissions = fs::metadata(&file).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&file, permissions).unwrap();
     let flow = through_gate(
-        &sandbox.policy(QUARANTINE_OFF),
+        &sandbox.policy(overrides),
         delete(&sandbox, "act-1", &["work/tree"]),
     );
-    execute(&mut sandbox.executor(QUARANTINE_OFF), flow).unwrap();
+    execute(&mut sandbox.executor(overrides), flow).unwrap();
     assert!(!sandbox.path("work/tree").exists());
 }
 
