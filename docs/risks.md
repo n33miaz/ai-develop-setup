@@ -113,7 +113,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** Não se aplica.
 - **Mitigação existente (implementada e testada).** O job `browser-terminal` do CI compila `ads-ptyhost` e `ads-daemon` no Linux e roda [`web-terminal-browser.mjs`](../ui/tests/web-terminal-browser.mjs) com o navegador do runner: conexão pelo link do daemon, abertura de um processo substituto, bytes dos atalhos de colar e de interromper, cópia da seleção e os avisos de conexão perdida e de exemplo. Falha se não achar navegador e entra no `ci-ok` ([quando roda](../ui/README.md#teste-de-fumaça-do-terminal-no-navegador)).
 - **Plano B.** Reverter a mudança que quebrou o terminal.
-- **O que falta.** Windows (named pipe, ConPTY e Edge) e macOS (socket Unix com limite de caminho menor) não rodam esse teste no CI; no Windows ele roda à mão. Firefox e Safari não são exercitados. O teste usa o Vite de desenvolvimento, não o bundle publicado nem a janela da casca, um processo substituto no lugar de um CLI real e um daemon sem armazenamento. O navegador é o da imagem do runner, sem versão fixada. Mudança fora dos filtros `ui` e `pty` não dispara o job.
+- **O que falta.** Windows (named pipe, ConPTY e Edge) e macOS (socket Unix com limite de caminho menor) não rodam esse teste no CI; no Windows ele roda à mão. Firefox e Safari não são exercitados. O teste usa o Vite de desenvolvimento, não o bundle publicado nem a janela da casca, um processo substituto no lugar de um CLI real e um daemon sem armazenamento. O navegador é o da imagem do runner, sem versão fixada. Em PRs, mudança fora dos filtros `ui` e `pty` não dispara o job; ele só roda no push na `develop`, depois da junção.
 
 ### Outro usuário da máquina alcança as sessões
 

@@ -22,6 +22,12 @@ A exceção do administrador é decisão do mantenedor, de 15/11/2026, para ele 
 
 No modo expresso (`profile = "express"` em `defaults/devflow.toml`) a `develop` é a produção; `homolog` e `main` existem, sob a mesma proteção, e ficam sem uso. Elas não estão travadas contra atualização: um PR com `ci-ok` verde entraria. Sair do modo expresso é religar as promoções develop → homolog → main; a proteção já serve. Gatilho para exigir "branch atualizada": a `develop` ficar vermelha duas vezes por PRs incompatíveis entre si.
 
+Como contar as ocorrências: todo push na `develop` roda o CI completo, então cada execução de push (`gh run list --workflow ci.yml --branch develop --event push`) mostra o estado da branch naquele commit, sem job pulado pelo filtro de caminho.
+
+- Uma ocorrência começa na primeira execução de push que fica vermelha depois de uma verde. As vermelhas seguintes, até a `develop` voltar ao verde, são a mesma ocorrência; uma falha de outra causa no meio desse intervalo é contada à parte.
+- Ela conta para o gatilho quando a causa é a combinação de PRs que passaram, cada um, no próprio CI.
+- Não conta: falha de runner ou de rede, teste instável (o mesmo commit passa ao ser executado de novo), aviso de segurança novo sobre uma dependência, nem falha que um PR já tinha sozinho e que o CI dele não viu porque o filtro de caminho pulou o job (essa pede ajuste do filtro).
+
 ## Regra de promoção (para quando o modo expresso terminar)
 
 Quando a `main` voltar a receber mudanças, a regra é:
