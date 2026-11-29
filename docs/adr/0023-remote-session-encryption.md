@@ -6,7 +6,7 @@ Status: aceita em 24/11/2026; escolha da biblioteca Noise em aberto
 
 A [ADR 0008](0008-relay-worker-as-first-remote-transport.md) escolheu um relé por Worker, na conta do próprio usuário, como primeiro transporte remoto, e fixou o princípio: cifra de ponta a ponta por protocolo Noise, passkey conferida pelo núcleo dentro do canal cifrado e comandos assinados pelo aparelho. Os contratos já existem: `urn:ads:relay:envelope:1` (o relé só carrega texto cifrado com validade), `urn:ads:relay:device:1` (o relé só guarda identificador opaco e chave pública de 32 bytes) e `urn:ads:command:request:1` (comando remoto exige `device_id`, assinatura de 64 bytes, `nonce`, `counter` e `expires_at`). A API local recusa `origin: "remote"` ([ADR 0020](0020-local-api-authentication.md)).
 
-Falta decidir como o canal é montado, como um aparelho entra e sai, e que bibliotecas fazem isso no PC e no celular.
+Resta escolher a biblioteca Noise que implementa o canal no PC e no celular.
 
 ## Decisão
 

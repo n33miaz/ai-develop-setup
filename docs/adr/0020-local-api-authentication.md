@@ -13,7 +13,6 @@ Escutar só em `127.0.0.1` não basta:
 - **Programas locais do próprio usuário** que não são navegador não mandam `Origin` nenhum, ou mandam o que quiserem. Conferir `Origin` barra páginas, não programas.
 
 ## Decisão
-Proposta:
 
 1. **Endereço.** O núcleo escuta só em `127.0.0.1`, numa porta efêmera escolhida pelo sistema a cada execução. Nunca em `0.0.0.0`, `::` ou interface de rede.
 2. **`Host` e `Origin`.** No pedido de upgrade do WebSocket, o núcleo confere:

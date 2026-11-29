@@ -123,7 +123,7 @@ bash .github/scripts/check-commits.test.sh
 
 ## Módulos de segurança
 
-Proposta, aguardando ratificação do mantenedor. Mudanças nos módulos abaixo exigem uma revisão a mais antes de juntar, além do `ci-ok` verde. Cada correção pedida vira commit novo no mesmo PR ou issue aberta antes da junção.
+Ratificada pelo mantenedor em 24/11/2026. Mudanças nos módulos abaixo exigem uma revisão a mais antes de juntar, além do `ci-ok` verde. Cada correção pedida vira commit novo no mesmo PR ou issue aberta antes da junção.
 
 | Módulo | Por quê |
 |---|---|
