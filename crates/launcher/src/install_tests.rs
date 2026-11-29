@@ -1,5 +1,5 @@
 use super::*;
-use crate::supervisor::tests::TestDir;
+use crate::supervisor::tests::{TestDir, folder_link};
 
 fn layout() -> Layout {
     Layout::load().unwrap()
@@ -215,4 +215,23 @@ fn a_name_equal_to_the_pointer_temp_file_is_refused() {
         layout.versions_dir_name = clash.to_owned();
         assert!(layout.validate().is_err(), "{clash}");
     }
+}
+
+#[test]
+fn a_linked_product_root_is_refused_and_its_target_kept() {
+    let base = base();
+    let root = layout()
+        .root(&base.join("a").join("ai-develop-setup"), &[])
+        .unwrap();
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    let plan = root.plan_uninstall().unwrap();
+    let real = base.join("real");
+    fs::rename(root.path(), &real).unwrap();
+    folder_link(root.path(), &real);
+
+    assert!(root.plan_uninstall().is_err());
+    assert!(root.uninstall(&plan).is_err());
+    assert!(real.join("versions/1.0.0/f").is_file());
+    assert!(real.join("current").is_file());
 }

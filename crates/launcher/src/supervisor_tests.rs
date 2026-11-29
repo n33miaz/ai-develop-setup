@@ -900,27 +900,32 @@ fn accepts_a_daemon_lock_held_by_a_running_daemon() {
     drop(held);
 }
 
-/// A link or junction in place of the folder is refused, never followed to its target.
-#[test]
-fn refuses_a_link_in_place_of_the_control_folder() {
-    let dir = TestDir::new();
-    let target = TestDir::new();
-    let link = dir.0.join("control");
+/// A folder link `link -> target`: a junction on Windows (no privilege needed), a symbolic link elsewhere.
+pub(crate) fn folder_link(link: &Path, target: &Path) {
     #[cfg(windows)]
     {
         // `mklink` reads `/` as an option: hand it backslashes only.
         let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
         let status = Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(native(&link))
-            .arg(native(&target.0))
+            .arg(native(link))
+            .arg(native(target))
             .stdout(Stdio::null())
             .status()
             .unwrap();
         assert!(status.success());
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&target.0, &link).unwrap();
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// A link or junction in place of the folder is refused, never followed to its target.
+#[test]
+fn refuses_a_link_in_place_of_the_control_folder() {
+    let dir = TestDir::new();
+    let target = TestDir::new();
+    let link = dir.0.join("control");
+    folder_link(&link, &target.0);
     let error = ControlDir::open(&link, &Identity::current().unwrap())
         .err()
         .unwrap();

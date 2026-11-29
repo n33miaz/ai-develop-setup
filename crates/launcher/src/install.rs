@@ -203,6 +203,9 @@ impl ProductRoot {
             files: Vec::new(),
             dirs: Vec::new(),
         };
+        if !self.root_is_plain_dir()? {
+            return Ok(plan);
+        }
         for file in [self.pointer(), self.pointer_temp()] {
             match fs::symlink_metadata(&file) {
                 Ok(meta) if is_plain_file(&meta) => plan.files.push(file),
@@ -230,6 +233,10 @@ impl ProductRoot {
         if plan.root != self.path {
             return Err(io::Error::other("plan belongs to another product root"));
         }
+        // Checked again here: the root may have been swapped for a link after the plan was made.
+        if !self.root_is_plain_dir()? {
+            return Ok(());
+        }
         for file in &plan.files {
             self.ensure_inside(file)?;
             if is_plain_file(&fs::symlink_metadata(file)?) {
@@ -248,6 +255,19 @@ impl ProductRoot {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             // A non-empty root holds something the product did not create; leave it.
             Err(_) if fs::read_dir(&self.path).is_ok_and(|mut it| it.next().is_some()) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `false` when the root is missing; an error when it is a link, a junction or not a folder,
+    /// so nothing is ever removed through it.
+    fn root_is_plain_dir(&self) -> io::Result<bool> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if is_plain_dir(&meta) => Ok(true),
+            Ok(_) => Err(io::Error::other(
+                "product root is a link or not a plain folder",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
     }
