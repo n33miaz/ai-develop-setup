@@ -1,0 +1,25 @@
+{
+  "archive": {
+    "name": "ads-0.1.0-dev.20301231.1+abc1234.zip",
+    "size": 356
+  },
+  "files": [
+    {
+      "path": "bin/ads-daemon.exe",
+      "sha256": "ea88477aa546d5d8cd397c340818b5dab0af14f0b4acf356d4e2d62f3b8b5338",
+      "size": 10
+    },
+    {
+      "path": "docs/readme.txt",
+      "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+      "size": 6
+    },
+    {
+      "path": "empty.dat",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    }
+  ],
+  "schema": "urn:ads:manifest:package:1",
+  "version": "0.1.0-dev.20301231.1+abc1234"
+}

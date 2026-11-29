@@ -64,7 +64,7 @@ test("árvore mínima válida passa e conta os dourados", () => {
 });
 
 test("URN: aceita o padrão e recusa o resto", () => {
-  for (const ok of ["urn:ads:event:session.created:1", "urn:ads:contract:harness-adapter:1", "urn:ads:common:ulid:12"]) {
+  for (const ok of ["urn:ads:event:session.created:1", "urn:ads:contract:harness-adapter:1", "urn:ads:common:ulid:12", "urn:ads:manifest:package:1"]) {
     assert.ok(URN_RE.test(ok), ok);
   }
   for (const bad of ["urn:ads:event:session.created", "urn:ads:event:session.created:0", "urn:ads:event:Session:1", "urn:other:event:x:1", "urn:ads:nada:x:1", "urn:ads:event:x:1:2"]) {

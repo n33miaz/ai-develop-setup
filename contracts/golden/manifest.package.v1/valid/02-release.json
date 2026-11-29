@@ -1,0 +1,16 @@
+{
+  "schema": "urn:ads:manifest:package:1",
+  "version": "1.2.3",
+  "archive": {
+    "name": "ads-1.2.3.zip",
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "size": 9007199254740991
+  },
+  "files": [
+    {
+      "path": "ads.exe",
+      "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "size": 1
+    }
+  ]
+}

@@ -52,6 +52,7 @@ O `validate` confere, entre outras coisas: todo `$id` segue a URN e é único; o
 | `record` | Registros persistidos ou trocados (tarefa, uso, aprovação, amostra) |
 | `contract` | Contratos entre processos (adaptador de IA, host de PTY) |
 | `relay` | Mensagens do relé remoto |
+| `manifest` | Manifestos de pacote que o CI gera e o instalador confere |
 
 A versão é a versão **maior** do contrato. Nome: minúsculas, dígitos, `_` e `-`, com pontos separando partes (`session.created`).
 
@@ -589,6 +590,7 @@ regra do validador confere isso nos eventos, e o núcleo ainda não emite a
 | `urn:ads:record:host_sample:1` | Uma observação de um sinal da máquina (disco, memória, etc.) feita por um coletor só leitura. Amostra ausente nunca vira zero; corrigir é gravar outra amostra com outro sample_id. |
 | `urn:ads:record:host_event:1` | Um alerta derivado de amostras: cita a regra, a gravidade e os sample_id que o justificam. Confirmar é um evento posterior; o alerta original não muda. |
 | `urn:ads:record:update-manifest:1` | O que o CI publica a cada junção: qual build é, de qual commit saiu e o SHA-256 de cada arquivo. O lançador confere a assinatura do manifesto (arquivo à parte, sobre os bytes exatos deste JSON) com a chave pública embutida e depois o digest de cada arquivo, antes de trocar qualquer coisa. |
+| `urn:ads:manifest:package:1` | O manifesto que acompanha o zip do pacote de instalação (`tools/package/build_package.py`): versão, nome, tamanho e SHA-256 do zip e, de cada arquivo dentro dele, caminho, tamanho e SHA-256 em hexadecimal minúsculo, sem prefixo. Sem SHA-256 o instalador não confere nada, por isso nenhum dos dois pode faltar. A assinatura fica em arquivo à parte. |
 | `urn:ads:record:update-status:1` | Estado visível da auto-atualização, escrito pelo lançador: o que está rodando, a versão anterior guardada, a candidata em andamento, a prova depois da troca, as quedas contadas e as versões bloqueadas. Baixando, conferindo e trocando têm candidata; em prova há prazo; falha traz código de erro. |
 | `urn:ads:record:parameter:1` | Um parâmetro do produto como o núcleo o apresenta: a chave, o tipo, o padrão recomendado, o valor em vigor e a explicação. Todo comportamento com mais de uma escolha razoável é um registro destes. Parâmetro nunca guarda segredo: segredo fica no cofre. |
 | `urn:ads:record:queue-task:1` | Registro de uma tarefa da fila. |

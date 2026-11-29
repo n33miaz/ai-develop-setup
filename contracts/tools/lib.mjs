@@ -7,7 +7,7 @@ import { crossRuleErrors } from "./rules.mjs";
 
 export const SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 export const URN_RE =
-  /^urn:ads:(common|event|command|record|contract|relay):[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*:[1-9][0-9]*$/;
+  /^urn:ads:(common|event|command|record|contract|relay|manifest):[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*:[1-9][0-9]*$/;
 export const MIN_VALID = 2;
 export const MIN_INVALID = 3;
 
