@@ -2,10 +2,31 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::FixtureDir;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir_name(label: &str, stamp: u128) -> String {
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{label}-{}-{stamp}-{counter}", std::process::id())
+}
+
+#[test]
+fn temp_dir_names_are_unique_for_same_timestamp() {
+    let stamp = 1_234_567_890_123_456_789u128;
+    let name1 = temp_dir_name("test-label", stamp);
+    let name2 = temp_dir_name("test-label", stamp);
+    assert_ne!(name1, name2, "two calls with the same timestamp must produce different names");
+    assert!(name1.contains("test-label-"));
+    assert!(name2.contains("test-label-"));
+    // The counter ensures uniqueness; exact suffix depends on test execution order
+    assert!(name1.split('-').last().unwrap().parse::<u64>().is_ok());
+    assert!(name2.split('-').last().unwrap().parse::<u64>().is_ok());
+}
 
 /// A folder of one test inside the repository's `.test-tmp`, removed entry by entry on drop.
 struct Temp {
@@ -16,6 +37,14 @@ struct Temp {
 impl Temp {
     /// `entries` are every relative path the test may leave, children before parents.
     fn new(label: &str, entries: &'static [&'static str]) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::with_stamp(label, entries, stamp)
+    }
+
+    fn with_stamp(label: &str, entries: &'static [&'static str], stamp: u128) -> Self {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
@@ -23,11 +52,7 @@ impl Temp {
             .join(".test-tmp")
             .join("private-dir");
         fs::create_dir_all(&base).unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = base.join(format!("{label}-{}-{stamp}", std::process::id()));
+        let root = base.join(temp_dir_name(label, stamp));
         fs::create_dir(&root).unwrap();
         Self { root, entries }
     }

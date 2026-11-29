@@ -4,10 +4,31 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 thread_local! {
     pub(super) static CHILD_SPAWN_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn test_dir_name(stamp: u128) -> String {
+    let counter = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("launcher-test-{}-{stamp}-{counter}", std::process::id())
+}
+
+#[test]
+fn test_dir_names_are_unique_for_same_timestamp() {
+    let stamp = 1_234_567_890_123_456_789u128;
+    let name1 = test_dir_name(stamp);
+    let name2 = test_dir_name(stamp);
+    assert_ne!(name1, name2, "two calls with the same timestamp must produce different names");
+    assert!(name1.contains("launcher-test-"));
+    assert!(name2.contains("launcher-test-"));
+    // The counter ensures uniqueness; exact suffix depends on test execution order
+    assert!(name1.split('-').last().unwrap().parse::<u64>().is_ok());
+    assert!(name2.split('-').last().unwrap().parse::<u64>().is_ok());
 }
 
 fn run(
@@ -28,9 +49,13 @@ impl TestDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        Self::with_stamp(stamp)
+    }
+
+    fn with_stamp(stamp: u128) -> Self {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
-            .join(format!("launcher-test-{}-{stamp}", std::process::id()));
+            .join(test_dir_name(stamp));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         private::create_dir(&path, &Identity::current().unwrap()).unwrap();
         Self(path)
