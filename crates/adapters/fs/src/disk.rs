@@ -75,14 +75,6 @@ struct Tally {
     confirmed: u64,
 }
 
-/// One step of the way from the holding folder to the folder being emptied: `name` of the
-/// open `parent` has to be the object `id`.
-struct Link {
-    parent: Node,
-    name: String,
-    id: Identity,
-}
-
 /// How far a step went when it stopped.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reached {
@@ -401,32 +393,6 @@ impl Disk<'_> {
         synced
     }
 
-    /// Every folder from the holding folder down to the one being emptied is still where it
-    /// was, by identity. Only where the system cannot hold a folder in place: there this
-    /// narrows the time another process has to take one away, and does not close it.
-    fn still_there(&self, chain: &[Link], rel: &[String]) -> Result<(), Stop> {
-        if sys::HOLDS {
-            return Ok(());
-        }
-        for link in chain {
-            match link.parent.holds(&link.name, link.id) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(Stop::new(
-                        Reason::Displaced,
-                        format!(
-                            "`{}`, on the way to {}, is no longer where it was",
-                            link.name,
-                            self.fence.text_of(rel)
-                        ),
-                    ));
-                }
-                Err(error) => return Err(Stop::io("looking at", self.fence.text_of(rel), error)),
-            }
-        }
-        Ok(())
-    }
-
     /// Removes the one entry under `name` of the open folder `parent`: the object of the
     /// inventory, or nothing. A link goes away as a link; a folder has to be empty.
     fn remove_claimed(
@@ -435,7 +401,6 @@ impl Disk<'_> {
         name: &str,
         seen: &Seen,
         rel: &[String],
-        chain: &[Link],
     ) -> Result<(), Stop> {
         let mutation = Mutation::Remove(self.fence.path_of(rel));
         self.announce(&mutation)?;
@@ -444,7 +409,6 @@ impl Disk<'_> {
         // removed is the entry of that folder, not one that left it before the claim held.
         let claim = self.claim(parent, name, seen, rel, true)?;
         self.opened(&mutation)?;
-        self.still_there(chain, rel)?;
         match parent.holds(name, seen.id) {
             Ok(true) => {}
             Ok(false) => {
@@ -471,7 +435,7 @@ impl Disk<'_> {
         self.guard(rel)?;
         let folder = self.fence.hold_dir(parent_of(rel))?;
         let name = rel.last().expect("guarded: below the work root");
-        self.remove_claimed(&folder.node, name, seen, rel, &[])?;
+        self.remove_claimed(&folder.node, name, seen, rel)?;
         self.sync(&folder.node, parent_of(rel))
     }
 
@@ -480,7 +444,6 @@ impl Disk<'_> {
     /// exactly the names of the inventory; each entry has to be the object of the inventory.
     /// A link is removed, never entered. A folder that lost entries is confirmed on disk
     /// before it is left, also when the removal stops in the middle.
-    #[allow(clippy::too_many_arguments)]
     fn remove_below(
         &mut self,
         parent: &Node,
@@ -489,7 +452,6 @@ impl Disk<'_> {
         rel: &mut Vec<String>,
         depth: u32,
         tally: &mut Tally,
-        chain: &mut Vec<Link>,
     ) -> Result<(), Stop> {
         if seen.kind == Kind::Dir {
             if depth >= self.limits.max_depth {
@@ -520,20 +482,11 @@ impl Disk<'_> {
                 }
             }
             same_names(self.fence, &held, seen, rel)?;
-            let again = parent
-                .again()
-                .map_err(|error| Stop::io("opening", self.fence.text_of(rel), error))?;
-            chain.push(Link {
-                parent: again,
-                name: name.to_owned(),
-                id: seen.id,
-            });
             let mut here = 0;
             let mut failure = None;
             for (child, child_seen) in &seen.children {
                 rel.push(child.clone());
-                let outcome =
-                    self.remove_below(&held, child, child_seen, rel, depth + 1, tally, chain);
+                let outcome = self.remove_below(&held, child, child_seen, rel, depth + 1, tally);
                 rel.pop();
                 match outcome {
                     Ok(()) => here += 1,
@@ -543,7 +496,6 @@ impl Disk<'_> {
                     }
                 }
             }
-            chain.pop();
             if here > 0 {
                 match self.sync(&held, rel) {
                     Ok(()) => tally.confirmed += here,
@@ -554,7 +506,7 @@ impl Disk<'_> {
                 return Err(stop);
             }
         }
-        self.remove_claimed(parent, name, seen, rel, chain)?;
+        self.remove_claimed(parent, name, seen, rel)?;
         tally.removed += 1;
         Ok(())
     }
@@ -598,24 +550,7 @@ impl Disk<'_> {
         let entry = open_listed(self.fence, &folder.node, place, name)?;
         verify(self.fence, &entry, seen, &mut place.to_vec())?;
         drop(entry);
-        let io = |error: io::Error| Stop::io("looking at", self.fence.text_of(home), error);
-        let mut chain = Vec::new();
-        if let Some(own) = home.last() {
-            chain.push(Link {
-                parent: self.fence.open_dir(parent_of(home))?,
-                name: own.clone(),
-                id: folder.node.meta().map_err(io)?.id,
-            });
-        }
-        self.remove_below(
-            &folder.node,
-            name,
-            seen,
-            &mut place.to_vec(),
-            0,
-            tally,
-            &mut chain,
-        )?;
+        self.remove_below(&folder.node, name, seen, &mut place.to_vec(), 0, tally)?;
         self.sync(&folder.node, home)?;
         tally.confirmed += 1;
         Ok(())
@@ -665,16 +600,7 @@ impl Disk<'_> {
         };
         let removed = (|| {
             let folder = self.fence.hold_dir(home)?;
-            let mut chain = Vec::new();
-            if let Some(own) = home.last() {
-                let io = |error| Stop::io("looking at", self.fence.text_of(home), error);
-                chain.push(Link {
-                    parent: self.fence.open_dir(parent_of(home))?,
-                    name: own.clone(),
-                    id: folder.node.meta().map_err(io)?.id,
-                });
-            }
-            self.remove_claimed(&folder.node, name, &seen, private, &chain)?;
+            self.remove_claimed(&folder.node, name, &seen, private)?;
             Ok::<_, Stop>(folder)
         })();
         // Not removed: the folder stays, and `Made` says so.
