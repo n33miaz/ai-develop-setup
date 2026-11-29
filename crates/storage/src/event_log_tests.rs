@@ -3618,6 +3618,43 @@ mod gate_journal {
     }
 
     #[test]
+    fn a_failed_commit_of_the_restart_pass_waits_for_confirmed_recovery() {
+        let path = fixture();
+        let anchor = MemoryAnchor::default();
+        let config = StorageConfig::defaults();
+        let mut log = anchored(&path, &anchor).unwrap();
+        let first = ask(&mut log, "first", 10);
+
+        // Like `append`: the anchor is ahead of the rolled back pass, never accepted as is.
+        log.set_commit_hook(Some(|| true));
+        assert_eq!(
+            restart(&mut log, &["01J00000000000000000000100"]),
+            Err(StorageError::Constraint)
+        );
+        log.set_commit_hook(None);
+        assert!(!restarted(&log, &first));
+        assert_eq!(
+            restart(&mut log, &["01J00000000000000000000100"]),
+            Err(StorageError::AnchorMismatch)
+        );
+        drop(log);
+        assert_eq!(
+            anchored(&path, &anchor).unwrap_err(),
+            StorageError::AnchorMismatch
+        );
+
+        let plan = EventLog::plan_reanchor(&path, &config, keys("key-a", 1), &anchor).unwrap();
+        assert_eq!(plan.summary().position_delta, Some(-1));
+        EventLog::reanchor(&path, &config, keys("key-a", 1), &anchor, plan).unwrap();
+        let mut log = anchored(&path, &anchor).unwrap();
+        assert_eq!(
+            restart(&mut log, &["01J00000000000000000000100"]),
+            Ok(Vec::new())
+        );
+        assert!(restarted(&log, &first));
+    }
+
+    #[test]
     fn a_new_event_that_fails_aborts_the_whole_restart_pass() {
         // The second action gets the id of its own plan, then of the first action's plan.
         for (second_id, error) in [
