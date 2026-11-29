@@ -11,6 +11,7 @@ versions_dir_name = "versions"
 
 # Arquivo, dentro da raiz, com o nome da versão atual. É trocado de forma atômica (grava um temporário e renomeia),
 # então uma instalação interrompida deixa o ponteiro na versão anterior.
+# O temporário se chama "<current_file_name>.tmp"; nenhum outro nome desta lista pode coincidir com ele.
 current_file_name = "current"
 
 # Profundidade máxima de pastas que a desinstalação percorre dentro de uma versão. Passou disso, a desinstalação

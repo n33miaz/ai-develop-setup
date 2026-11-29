@@ -44,10 +44,19 @@ impl Layout {
                 return Err(io::Error::other("invalid or repeated installer name"));
             }
         }
+        // The pointer's temporary file is a sibling too; it must not take another entry's name.
+        let temp = self.pointer_temp_name();
+        if names.iter().any(|name| same_name(name, &temp)) {
+            return Err(io::Error::other("invalid or repeated installer name"));
+        }
         if !(1..=256).contains(&self.uninstall_max_depth) {
             return Err(io::Error::other("invalid uninstall depth limit"));
         }
         Ok(())
+    }
+
+    fn pointer_temp_name(&self) -> String {
+        format!("{}.tmp", self.current_file_name)
     }
 
     /// The product root for `data_dir`, validated against the protected folders.
@@ -139,8 +148,7 @@ impl ProductRoot {
     }
 
     fn pointer_temp(&self) -> PathBuf {
-        self.path
-            .join(format!("{}.tmp", self.layout.current_file_name))
+        self.path.join(self.layout.pointer_temp_name())
     }
 
     /// Unpacks a version into its own folder through `populate`, then makes it current.
