@@ -1,7 +1,10 @@
 import json
+import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import clean_pc_check as check
 
@@ -95,6 +98,53 @@ class CleanPcCheckTest(unittest.TestCase):
         self.assertEqual(check.main(["verify", *args, "--snapshot", str(out)]), 1)
         uninstall(self.base)
         self.assertEqual(check.main(["verify", *args, "--snapshot", str(out)]), 0)
+
+
+class ScanTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name) / "profile"
+        self.base.mkdir()
+        build(self.base)
+
+    def test_unlistable_folder_fails_the_scan(self):
+        locked = os.path.normcase(str(self.base / "Roaming"))
+        real = os.scandir
+
+        def scandir(path="."):
+            if os.path.normcase(str(path)) == locked:
+                raise PermissionError("denied")
+            return real(path)
+
+        with mock.patch("os.scandir", scandir):
+            with self.assertRaises(OSError):
+                check.snapshot(self.base, [PRODUCT])
+
+    def test_missing_base_fails_the_scan(self):
+        with self.assertRaises(OSError):
+            check.snapshot(self.base / "missing", ["x"])
+
+    def test_unreadable_product_file_does_not_break_the_snapshot(self):
+        real = check.digest
+
+        def digest(path):
+            if PRODUCT in Path(path).as_posix():
+                raise PermissionError("denied")
+            return real(path)
+
+        with mock.patch.object(check, "digest", digest):
+            self.assertIn("Roaming/settings.ini", check.snapshot(self.base, [PRODUCT]))
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_control_dir_sits_next_to_the_launcher_binary(self):
+        text = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "clean-pc.yml").read_text(
+            encoding="utf-8"
+        )
+        value = lambda key: re.search(rf'^\s*{key}: "([^"]+)"', text, re.M).group(1)
+        launcher_dir = value("CLEAN_PC_LAUNCHER").rsplit("/", 1)[0]
+        self.assertEqual(value("CLEAN_PC_CONTROL"), f"{launcher_dir}/launcher-control")
 
 
 class HealthTest(unittest.TestCase):

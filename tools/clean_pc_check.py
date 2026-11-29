@@ -45,24 +45,32 @@ def entry(path):
     return {"kind": "file", "size": path.stat().st_size, "sha256": digest(path)}
 
 
-def walk(root):
-    """Every entry under `root` (links not followed), as `(path, entry)` pairs."""
-    for folder, dirs, files in os.walk(root, followlinks=False):
+def inside(path, prefixes):
+    return any(path == prefix or prefix in path.parents for prefix in prefixes)
+
+
+def fail_scan(error):
+    raise error
+
+
+def walk(root, skip=()):
+    """Every entry under `root` (links not followed) outside `skip`, as `(path, entry)` pairs.
+
+    A folder that cannot be listed raises instead of being skipped silently.
+    """
+    for folder, dirs, files in os.walk(root, followlinks=False, onerror=fail_scan):
+        dirs[:] = [name for name in dirs if not inside(Path(folder) / name, skip)]
         for name in sorted(dirs + files):
             path = Path(folder) / name
-            yield path, entry(path)
+            if not inside(path, skip):
+                yield path, entry(path)
 
 
 def snapshot(base, products):
     """Entries outside the product folders, keyed by path relative to `base`."""
     base = Path(os.path.abspath(base))
     prefixes = product_prefixes(base, products)
-    result = {}
-    for path, described in walk(base):
-        if any(path == prefix or prefix in path.parents for prefix in prefixes):
-            continue
-        result[path.relative_to(base).as_posix()] = described
-    return result
+    return {path.relative_to(base).as_posix(): described for path, described in walk(base, prefixes)}
 
 
 def leftovers(base, products):
