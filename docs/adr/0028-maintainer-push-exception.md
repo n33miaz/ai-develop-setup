@@ -1,4 +1,4 @@
-# 0028. Exceção de push direto do administrador
+# 0028. Maintainer direct push exception
 
 Status: aceita em 28/11/2026; em vigor desde 15/11/2026
 
