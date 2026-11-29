@@ -50,7 +50,7 @@ Rode os comandos locais na pasta indicada.
 No Windows, o CI complementa essa cobertura com os jobs `shell-check` (casca Tauri e teste de conexão da janela),
 `pty-windows` (sessões ConPTY e integração com o daemon), `fs-windows` (executor de arquivos, incluindo junções),
 `storage-windows` (armazenamento), `vault-windows` (adaptador de cofre) e `launcher-windows` (lançador e pastas privadas).
-O job `changes` seleciona esses jobs pelos caminhos alterados. Em disparos manuais ou quando o diff não está disponível, todos são selecionados.
+Em PRs, o job `changes` seleciona esses jobs pelos caminhos alterados. Em todo push na `develop`, em disparos manuais ou quando o diff não está disponível, todos são selecionados.
 Consulte os filtros em `changes` e os comandos nos respectivos jobs do [workflow do CI](.github/workflows/ci.yml).
 
 ## Mapa de documentos

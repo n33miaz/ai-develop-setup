@@ -91,6 +91,7 @@ Os crates estavam em fase inicial, por isso os números refletem sobretudo a ins
 ## Filtros, cache e verificações agendadas
 
 - Os filtros dos jobs Windows cobrem os crates que cada job usa, suas dependências transitivas no workspace e os arquivos de origem dos contratos. O teste Python compara os filtros com o grafo produzido por `cargo metadata --no-deps`.
+- Os filtros valem para PRs. Todo push na `develop` roda todos os jobs condicionais, para uma quebra continuar visível depois de uma junção sem relação com ela. As amostras de push acima são de pushes filtrados: as contagens de execução e os tempos delas não descrevem os pushes de hoje.
 - Só execuções do mesmo PR se substituem. Cada push na `develop` tem seu próprio grupo de concorrência.
 - O cache Rust usa uma chave por sistema no Linux e uma por job no Windows, para cada job gravar as próprias dependências; as diferenças de ambiente ficam no hash. A casca mantém seu hash próprio por causa de `RUSTFLAGS`. Só a `develop` salva cache. PRs apenas restauram.
 - O `pty-windows` testa a biblioteca do núcleo, o ambiente do processo filho e os adaptadores. Os testes de propriedade do portão rodam no Linux.

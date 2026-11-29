@@ -153,7 +153,8 @@ jobs:
   #              na develop (runner Windows) e publica como pré-lançamento.
   # ---------------------------------------------------------------------------------------------------------
 
-  # Decide, por `git diff`, quais jobs condicionais rodam. É um job (e não `on.paths`) para o `ci-ok` existir sempre.
+  # Decide quais jobs condicionais rodam: no PR, por `git diff`; no push na develop, todos. É um job (e não `on.paths`)
+  # para o `ci-ok` existir sempre.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -176,6 +177,7 @@ jobs:
         id: filter
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
@@ -198,7 +200,7 @@ jobs:
           LAUNCHER_PATHS: '^(crates/(launcher|contracts|child-env|private-dir)/|contracts/|defaults/(harnesses|launcher)\.toml$|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
         run: |
           set -euo pipefail
-          # Na dúvida (disparo manual, push sem base conhecida, diff impossível), roda.
+          # Roda tudo no push na develop e na dúvida (disparo manual, push sem base conhecida, diff impossível).
           shell=true
           ui=true
           contracts=true
@@ -211,10 +213,13 @@ jobs:
           case "$EVENT" in
             pull_request) range="$PR_BASE_SHA...$PR_HEAD_SHA" ;;
             push)
-              case "$PUSH_BEFORE_SHA" in
-                ""|0000000000000000000000000000000000000000) ;;
-                *) range="$PUSH_BEFORE_SHA..$PUSH_AFTER_SHA" ;;
-              esac
+              # Filtrado, o job que um push na develop quebrou seria pulado no push seguinte, e ela pareceria verde.
+              if [ "$REF" != refs/heads/develop ]; then
+                case "$PUSH_BEFORE_SHA" in
+                  ""|0000000000000000000000000000000000000000) ;;
+                  *) range="$PUSH_BEFORE_SHA..$PUSH_AFTER_SHA" ;;
+                esac
+              fi
               ;;
           esac
           if [ -n "$range" ] && files=$(git diff --name-only "$range"); then
@@ -389,7 +394,7 @@ jobs:
       - name: Build
         run: npm run build
 
-  # Terminal web contra navegador, daemon e host de terminais reais. Roda quando muda a interface (`ui`) ou o
+  # Terminal web contra navegador, daemon e host de terminais reais. No PR, roda quando muda a interface (`ui`) ou o
   # que compõe o daemon e o host, inclusive este workflow (`pty`). O navegador é o que já vem no runner.
   browser-terminal:
     name: browser-terminal
@@ -485,7 +490,7 @@ jobs:
           cargo test --locked -p ads-adapter-claude -p ads-adapter-codex -j 2
 
   # Junção, ponto de reanálise e a remoção de link de pasta só existem no Windows: os testes do executor de
-  # arquivos rodam aqui também (no Linux eles já rodam no job `rust`), e só quando uma entrada do job muda (ADR 0013).
+  # arquivos rodam aqui também (no Linux eles já rodam no job `rust`); no PR, só se uma entrada do job muda (ADR 0013).
   fs-windows:
     name: fs-windows
     needs: changes
@@ -575,7 +580,7 @@ jobs:
         run: cargo test --locked -p ads-adapter-vault -j 2
 
   # O lançador supervisiona processos e aplica atualizações no Windows: o lint e os testes rodam aqui também
-  # (no Linux eles já rodam no job `rust`), e só quando uma entrada do job muda. As pastas privadas, que ele
+  # (no Linux eles já rodam no job `rust`); no PR, só quando uma entrada do job muda. As pastas privadas, que ele
   # usa, têm o código Windows (`platform/win.rs`) conferido aqui.
   launcher-windows:
     name: launcher-windows

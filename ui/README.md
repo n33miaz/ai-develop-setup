@@ -101,10 +101,10 @@ desativado nessa janela. O bundle é o mesmo da interface web.
 
 O teste `tests/web-terminal-browser.mjs` roda separadamente de `npm test`. No
 CI, o job `browser-terminal` o executa no Linux, com o Chrome ou o Chromium do
-runner, quando os filtros `ui` ou `pty` do job `changes` do
-[workflow](../.github/workflows/ci.yml) casam: mudanças na interface, no daemon,
-no host de terminais, no que eles usam ou no próprio workflow. O job falha se não
-achar navegador.
+runner, em todo push na `develop` e, em PRs, quando os filtros `ui` ou `pty` do
+job `changes` do [workflow](../.github/workflows/ci.yml) casam: mudanças na
+interface, no daemon, no host de terminais, no que eles usam ou no próprio
+workflow. O job falha se não achar navegador.
 
 O teste inicia o Vite na porta 5173, que precisa estar livre, e abre um
 navegador sem janela. A interface se autentica no daemon por WebSocket e abre
