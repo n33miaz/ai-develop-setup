@@ -41,16 +41,32 @@ function literalPieces(node: ts.Node): string[] {
   }
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind
-    if (
-      op === ts.SyntaxKind.AmpersandAmpersandToken ||
-      op === ts.SyntaxKind.PlusToken ||
-      op === ts.SyntaxKind.BarBarToken ||
-      op === ts.SyntaxKind.QuestionQuestionToken
-    ) {
+    // The left side of && and || is a condition, not displayed text.
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
+      return literalPieces(node.right)
+    }
+    if (op === ts.SyntaxKind.PlusToken) {
+      const folded = foldConstant(node)
+      if (folded !== undefined) return [folded]
+      return [...literalPieces(node.left), ...literalPieces(node.right)]
+    }
+    if (op === ts.SyntaxKind.QuestionQuestionToken) {
       return [...literalPieces(node.left), ...literalPieces(node.right)]
     }
   }
   return []
+}
+
+/** Value of an expression made only of string literals joined with `+`. */
+function foldConstant(node: ts.Node): string | undefined {
+  if (ts.isStringLiteralLike(node)) return node.text
+  if (ts.isParenthesizedExpression(node)) return foldConstant(node.expression)
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = foldConstant(node.left)
+    const right = foldConstant(node.right)
+    return left === undefined || right === undefined ? undefined : left + right
+  }
+  return undefined
 }
 
 export function findScreenText(fileName: string, source: string): string[] {
@@ -115,6 +131,35 @@ describe('screen text goes through the translator', () => {
       '  <a href="https://example.test/x" className="box" aria-label={t("k")} title={`${t("k")}: ${n}`}>',
       '    {t("k")} · {" "} / {"→"}',
       '  </a>',
+      ')',
+    ].join('\n')
+    expect(findScreenText('a.tsx', source)).toEqual([])
+  })
+
+  it('ignores conditions that are never displayed', () => {
+    const source = [
+      'export const A = () => (',
+      '  <p>',
+      "    {(lang === 'en' ? 'en' : '') && t('screen.title')}",
+      "    {(mode === 'dark' ? 'dark' : 'light') || t('screen.title')}",
+      '  </p>',
+      ')',
+    ].join('\n')
+    expect(findScreenText('a.tsx', source)).toEqual([])
+  })
+
+  it('still flags fixed text shown by a short-circuit', () => {
+    const source = ['export const A = () => (', '  <p>{ready && "Saved"}</p>', ')'].join('\n')
+    expect(findScreenText('a.tsx', source)).toHaveLength(1)
+  })
+
+  it('accepts a url built from constant parts', () => {
+    const source = [
+      'export const A = () => (',
+      '  <p>',
+      '    {"https://" + "example.test"}',
+      '    {("https://" + "example") + ".test"}',
+      '  </p>',
       ')',
     ].join('\n')
     expect(findScreenText('a.tsx', source)).toEqual([])
