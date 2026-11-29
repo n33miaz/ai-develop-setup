@@ -9,7 +9,9 @@ mod common;
 use common::shared::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ads_adapter_fs::{
@@ -26,12 +28,6 @@ use common::{
 const QUARANTINE_OFF: &str = "quarantine_enabled = false";
 
 fn sys_moves_by_handle() -> bool {
-    cfg!(windows)
-}
-
-/// Where the creation of a folder gives the identity of what it made (Windows), the holding
-/// folder of an execution is removed at its end. Elsewhere it is left, and reported as made.
-fn clears_holding() -> bool {
     cfg!(windows)
 }
 
@@ -153,6 +149,9 @@ fn a_file_that_grew_after_the_survey_is_not_removed_nor_moved() {
         ("", "work/tree", "work/tree/a.txt", "work/alias.txt"),
     ];
     for (at, (overrides, target, file, through)) in cases.into_iter().enumerate() {
+        if !common::DELETE_POLICIES.contains(&overrides) {
+            continue;
+        }
         let sandbox = Sandbox::new("grew");
         sandbox.file("work/one.txt", "1");
         sandbox.file("work/tree/a.txt", "1");
@@ -199,6 +198,7 @@ fn a_file_that_grew_after_the_survey_is_not_removed_nor_moved() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_file_that_grew_in_quarantine_is_not_purged() {
     let sandbox = Sandbox::new("grew-purge");
     let policy = sandbox.policy("");
@@ -397,6 +397,7 @@ fn a_manifest_that_stops_after_it_was_created_is_told_as_created() {
 // ---- a tree is removed for good only where it is contained -------------------------------------
 
 /// What a probe is told from the first removal on: `("remove" | "sync", last two names)`.
+#[cfg(windows)]
 fn recorded(log: &Arc<RefCell<Vec<(String, String)>>>, mutation: &Mutation) {
     let mut log = log.borrow_mut();
     match mutation {
@@ -406,10 +407,12 @@ fn recorded(log: &Arc<RefCell<Vec<(String, String)>>>, mutation: &Mutation) {
     }
 }
 
+#[cfg(windows)]
 fn pairs(log: &Arc<RefCell<Vec<(String, String)>>>) -> Vec<(String, String)> {
     log.borrow().clone()
 }
 
+#[cfg(windows)]
 fn pair(kind: &str, names: &str) -> (String, String) {
     (kind.to_owned(), names.to_owned())
 }
@@ -418,6 +421,7 @@ fn pair(kind: &str, names: &str) -> (String, String) {
 /// execution, and every removal happens there. Every folder that lost an entry is confirmed
 /// on disk before it is left.
 #[test]
+#[cfg(windows)]
 fn a_tree_is_removed_in_its_holding_folder_and_every_folder_is_confirmed() {
     let sandbox = Sandbox::new("holding");
     sandbox.file("work/tree/a.txt", "a");
@@ -475,7 +479,7 @@ fn a_tree_is_removed_in_its_holding_folder_and_every_folder_is_confirmed() {
     let done = run(&mut executor, flow).unwrap();
     assert_eq!(done.report.steps[0].status, Status::Done);
     assert_eq!(*moves.borrow(), [pair("work/tree", "act-1/0")]);
-    let mut expected = vec![
+    let expected = [
         pair("remove", "0/a.txt"),
         pair("remove", "sub/b.txt"),
         pair("remove", "sub/c.txt"),
@@ -484,11 +488,9 @@ fn a_tree_is_removed_in_its_holding_folder_and_every_folder_is_confirmed() {
         pair("sync", "act-1/0"),
         pair("remove", "act-1/0"),
         pair("sync", "tmp/act-1"),
+        pair("remove", "tmp/act-1"),
+        pair("sync", ".ads/tmp"),
     ];
-    if clears_holding() {
-        // The holding folder itself, made for this execution, goes at the end.
-        expected.extend([pair("remove", "tmp/act-1"), pair("sync", ".ads/tmp")]);
-    }
     assert_eq!(pairs(&log), expected);
     let cleared = done
         .report
@@ -496,22 +498,15 @@ fn a_tree_is_removed_in_its_holding_folder_and_every_folder_is_confirmed() {
         .iter()
         .find(|staged| Path::new(&staged.path) == holding)
         .unwrap();
-    if clears_holding() {
-        assert_eq!(cleared.status, Laid::Cleared);
-        assert!(tree(&sandbox.path(private)).is_empty());
-    } else {
-        assert_eq!(cleared.status, Laid::Made);
-        assert_eq!(
-            tree(&sandbox.path(private)).keys().collect::<Vec<_>>(),
-            ["act-1"]
-        );
-    }
+    assert_eq!(cleared.status, Laid::Cleared);
+    assert!(tree(&sandbox.path(private)).is_empty());
     assert_eq!(sandbox.work_tree().keys().collect::<Vec<_>>(), ["keep.txt"]);
 }
 
 /// A removal that stops in the middle confirms what it changed before it returns, and the
 /// report tells entries seen to go from entries confirmed.
 #[test]
+#[cfg(windows)]
 fn a_tree_removal_that_stops_confirms_the_folders_it_changed() {
     for unconfirmed in [false, true] {
         let sandbox = Sandbox::new("holding-stop");
@@ -572,11 +567,9 @@ fn a_tree_removal_that_stops_confirms_the_folders_it_changed() {
 }
 
 /// While a tree is emptied, the folder being emptied and every folder above it stay where
-/// they are. On Windows the system refuses to move them, between two entries and with an
-/// entry open. On Linux nothing can hold them: with the parameter that lets a delete run
-/// there, a folder taken out of the holding folder is noticed before the next removal, and
-/// the removal stops (it is not noticed if it is taken after that look).
+/// they are. Windows holds them between two entries and while an entry is open.
 #[test]
+#[cfg(windows)]
 fn a_folder_being_emptied_stays_where_it_is() {
     let sandbox = Sandbox::new("holdfast");
     sandbox.file("work/tree/a/1.txt", "1");
@@ -619,38 +612,22 @@ fn a_folder_being_emptied_stays_where_it_is() {
     assert!(!attempts.is_empty());
     println!("holdfast: {attempts:?}");
 
-    if cfg!(windows) {
-        // Nothing moved: six folders, at each of the two instants.
-        assert_eq!(attempts.len(), 12, "{attempts:?}");
-        assert!(attempts.iter().all(|(_, _, moved)| !moved), "{attempts:?}");
-        assert!(
-            attempts
-                .iter()
-                .any(|(moment, ..)| *moment == Moment::Before)
-        );
-        assert!(
-            attempts
-                .iter()
-                .any(|(moment, ..)| *moment == Moment::Opened)
-        );
-        outcome.unwrap();
-        assert!(sandbox.work_tree().is_empty());
-        assert_eq!(tree(&sandbox.outside), outside_before);
-    } else {
-        // Taken at the first try, between two entries. The removal stops before it touches
-        // anything in the folder that left.
-        assert_eq!(attempts, [(Moment::Before, "a".to_owned(), true)]);
-        let failure = outcome.unwrap_err();
-        assert_eq!(failure.reason, Reason::Displaced, "{failure}");
-        assert!(matches!(
-            failure.report.steps[0].status,
-            Status::Held { removed: 1, .. }
-        ));
-        assert_eq!(
-            fs::read_to_string(sandbox.outside.join("taken-0").join("2.txt")).unwrap(),
-            "2"
-        );
-    }
+    // Nothing moved: six folders, at each of the two instants.
+    assert_eq!(attempts.len(), 12, "{attempts:?}");
+    assert!(attempts.iter().all(|(_, _, moved)| !moved), "{attempts:?}");
+    assert!(
+        attempts
+            .iter()
+            .any(|(moment, ..)| *moment == Moment::Before)
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|(moment, ..)| *moment == Moment::Opened)
+    );
+    outcome.unwrap();
+    assert!(sandbox.work_tree().is_empty());
+    assert_eq!(tree(&sandbox.outside), outside_before);
     assert!(sandbox.sentinel_is_intact());
 }
 
@@ -659,6 +636,15 @@ fn a_folder_being_emptied_stays_where_it_is() {
 /// purge of the quarantine.
 #[test]
 fn by_default_nothing_is_removed_for_good_where_folders_cannot_be_held() {
+    check_delete_containment(ads_adapter_fs::Limits::defaults());
+}
+
+#[test]
+fn isolated_requires_the_same_containment_as_the_default() {
+    check_delete_containment(limits("definitive_delete = \"isolated\""));
+}
+
+fn check_delete_containment(settings: ads_adapter_fs::Limits) {
     let sandbox = Sandbox::new("default");
     let policy = sandbox.policy("");
     sandbox.file("work/build/out.txt", "text");
@@ -676,7 +662,10 @@ fn by_default_nothing_is_removed_for_good_where_folders_cannot_be_held() {
         (QUARANTINE_OFF, delete_of(&sandbox, "act-1", &["work/tree"])),
         (
             QUARANTINE_OFF,
-            delete_of(&sandbox, "act-2", &["work/one.txt"]),
+            Request {
+                operation: ads_core::gate::OperationRequest::Delete,
+                ..delete_of(&sandbox, "act-2", &["work/one.txt"])
+            },
         ),
         ("", purge),
     ];
@@ -684,13 +673,18 @@ fn by_default_nothing_is_removed_for_good_where_folders_cannot_be_held() {
         let flow = through_gate(&sandbox.policy(overrides), request);
         let before = tree(&sandbox.root);
         let told = Arc::new(Cell::new(0));
-        let mut executor = hooked(sandbox.shipped_executor(overrides), {
-            let told = told.clone();
-            move |_, _| {
-                told.set(told.get() + 1);
-                Ok(())
-            }
-        });
+        let mut executor = hooked(
+            sandbox
+                .shipped_executor(overrides)
+                .with_limits(settings.clone()),
+            {
+                let told = told.clone();
+                move |_, _| {
+                    told.set(told.get() + 1);
+                    Ok(())
+                }
+            },
+        );
         let rehearsed = executor.rehearse(&flow.permit);
         let outcome = run(&mut executor, flow);
         if cfg!(windows) {
@@ -736,9 +730,65 @@ fn with_definitive_deletes_turned_off_nothing_is_removed_anywhere() {
     assert!(!sandbox.path("work/tree").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_concurrent_replacement_survives_quarantine_and_an_isolated_purge() {
+    let sandbox = Sandbox::new("quarantine-replacement");
+    let policy = sandbox.policy("");
+    let source = sandbox.file("work/note", "approved");
+    let saved = sandbox.path("work/saved");
+    let next = sandbox.file("work/next", "replacement");
+    let flow = through_gate(&policy, delete_of(&sandbox, "act-1", &["work/note"]));
+    let (batch, batch_text) = batch_of(&sandbox, &flow, "act-1");
+    let isolated = limits("definitive_delete = \"isolated\"");
+    let mut executor = hooked(
+        sandbox.shipped_executor("").with_limits(isolated.clone()),
+        {
+            let saved = saved.clone();
+            move |moment, mutation| {
+                if moment == Moment::Opened && matches!(mutation, Mutation::Rename { .. }) {
+                    std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| {
+                                fs::rename(&source, &saved)?;
+                                fs::rename(&next, &source)
+                            })
+                            .join()
+                            .unwrap()
+                    })?;
+                }
+                Ok(())
+            }
+        },
+    );
+    let failed = run(&mut executor, flow).unwrap_err();
+    assert_eq!(failed.reason, Reason::MoveUnverified);
+    assert!(matches!(
+        failed.report.steps[0].status,
+        Status::Unverified { .. }
+    ));
+    let stored = sandbox.path(&format!("{batch}/{ITEMS_DIR}/note"));
+    assert_eq!(fs::read_to_string(&stored).unwrap(), "replacement");
+
+    let purge = Request {
+        targets: vec![batch_text],
+        ..delete_of(&sandbox, "act-2", &[])
+    };
+    let flow = through_gate(&policy, purge);
+    let mut executor = sandbox.shipped_executor("").with_limits(isolated);
+    let failed = run(&mut executor, flow).unwrap_err();
+    assert_eq!(failed.reason, Reason::DeleteUncontained);
+    assert_eq!(failed.stage, Stage::Checks);
+    assert!(failed.report.untouched());
+    assert_eq!(fs::read_to_string(stored).unwrap(), "replacement");
+    assert_eq!(fs::read_to_string(saved).unwrap(), "approved");
+    assert!(sandbox.sentinel_is_intact());
+}
+
 /// What a delete that stopped leaves is in its holding folder. The same action does not run
 /// again; the private folder itself is never a target; another action removes what was left.
 #[test]
+#[cfg(windows)]
 fn what_a_stopped_delete_left_is_removed_by_another_action() {
     let sandbox = Sandbox::new("leftover");
     let policy = sandbox.policy(QUARANTINE_OFF);
@@ -788,11 +838,7 @@ fn what_a_stopped_delete_left_is_removed_by_another_action() {
     let flow = through_gate(&policy, delete_of(&sandbox, "act-4", &[&holding]));
     run(&mut sandbox.executor(QUARANTINE_OFF), flow).unwrap();
     let left: Vec<String> = tree(&sandbox.path(private)).into_keys().collect();
-    match clears_holding() {
-        true => assert!(left.is_empty(), "{left:?}"),
-        // The empty holding folder of the action that finished the job.
-        false => assert_eq!(left, ["act-4"]),
-    }
+    assert!(left.is_empty(), "{left:?}");
 }
 
 // ---- a restore puts nothing on a reserved folder -----------------------------------------------

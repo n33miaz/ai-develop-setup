@@ -1,7 +1,8 @@
 use ads_adapter_api::{
-    ApiConfig, ChatRequest, ConfigError, MAX_KEY_ALIAS_CHARS, MAX_KEY_ALIASES, Message, Month,
-    Refusal, Role, SpendGuard, build_request, parse_response,
+    ApiConfig, ChatRequest, ConfigError, MAX_KEY_ALIAS_CHARS, MAX_KEY_ALIASES, Message, Role,
+    build_request,
 };
+use ads_core::spend::SpendLimit;
 
 const PROVIDER: &str = r#"
 [providers.provider-a]
@@ -132,54 +133,18 @@ fn switching_by_hand_changes_the_reference() {
 }
 
 #[test]
-fn calls_and_failures_never_rotate_the_key() {
-    let config = with_active("work");
-    let capped = load(
-        "enabled = true\nmonthly_cap_usd = 1.0",
-        &format!("{TWO_KEYS}\nactive_key = \"work\""),
-    )
-    .expect("valid");
-    let mut guard = SpendGuard::new(&capped, Month::new(2030, 1).unwrap(), 0);
-    for _ in 0..4 {
-        assert_eq!(reference(&config), "provider-a/work");
-        let held = guard
-            .authorize(Month::new(2030, 1).unwrap(), 10)
-            .expect("fits");
-        assert!(parse_response(r#"{"error":{"code":"invalid_api_key"}}"#).is_err());
-        guard.release(held).expect("own");
-        assert_eq!(reference(&capped), "provider-a/work");
-    }
-}
-
-#[test]
-fn switching_the_key_neither_resets_nor_raises_the_cap() {
-    let month = Month::new(2030, 1).unwrap();
-    let capped = |active: &str| {
-        load(
+fn the_monthly_cap_is_global_across_active_keys() {
+    for active in ["personal", "work"] {
+        let config = load(
             "enabled = true\nmonthly_cap_usd = 1.0",
             &format!("{TWO_KEYS}\nactive_key = \"{active}\""),
         )
-        .expect("valid")
-    };
-    let before = capped("personal");
-    let after = capped("work");
-    assert_eq!(
-        before.monthly_cap_micro_usd(),
-        after.monthly_cap_micro_usd()
-    );
-
-    // A guard rebuilt from the switched configuration starts from the same ledger total.
-    let mut rebuilt = SpendGuard::new(&after, month, 900_000);
-    assert_eq!(
-        rebuilt.authorize(month, 100_001).unwrap_err(),
-        Refusal::WouldExceedCap
-    );
-    let last = rebuilt.authorize(month, 100_000).expect("the remainder");
-    rebuilt.settle(last, 100_000).expect("own");
-    assert_eq!(
-        rebuilt.authorize(month, 0).unwrap_err(),
-        Refusal::CapReached
-    );
+        .expect("valid");
+        assert_eq!(
+            SpendLimit::from(&config).monthly_cap_micro_usd(),
+            Some(1_000_000)
+        );
+    }
 
     // A cap per key does not exist.
     assert!(load("", "monthly_cap_usd = 5.0").is_err());

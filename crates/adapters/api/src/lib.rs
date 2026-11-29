@@ -11,7 +11,6 @@ mod spend;
 mod transport;
 mod usage;
 
-pub use ads_core::spend::{ForeignReservation, Month, Refusal, Reservation, SpendGuard};
 pub use call::{CallError, CallOutcome, run_call};
 pub use chat::{
     ChatRequest, ChatResponse, KeyAuth, KeyHandle, MAX_RESPONSE_BYTES, MAX_TOKEN_COUNT, MapError,

@@ -6,11 +6,12 @@ use std::thread;
 use std::time::Duration;
 
 use ads_adapter_api::{
-    ApiConfig, CallError, CallOutcome, ChatRequest, MAX_RESPONSE_BYTES, MapError, Message, Month,
-    PreparedRequest, ProviderConfig, Refusal, Role, SpendGuard, Transport, TransportError,
-    TransportResponse, build_request, run_call,
+    ApiConfig, CallError, CallOutcome, ChatRequest, MAX_RESPONSE_BYTES, MapError, Message,
+    PreparedRequest, ProviderConfig, Role, Transport, TransportError, TransportResponse,
+    build_request, run_call,
 };
 use ads_contracts::{RecordApiUsageV3CostBasis, RecordApiUsageV3Outcome};
+use ads_core::spend::{Month, Refusal, SpendGuard};
 
 const TIMESTAMP: &str = "2030-01-02T03:04:05Z";
 const NEXT_TIMESTAMP: &str = "2030-02-01T00:00:00Z";
@@ -373,6 +374,26 @@ fn a_success_settles_the_reported_usage_and_frees_the_rest() {
     assert_eq!(record.ts.to_string(), TIMESTAMP);
     assert_eq!(fake.calls(), 1);
     assert_free(&guard, worst() - REPORTED_COST);
+}
+
+#[test]
+fn calls_keep_using_the_active_key_after_an_authentication_failure() {
+    let provider = provider();
+    let guard = guard(3 * worst());
+    let rejected = Fake::answering(401, r#"{"error":{"code":"invalid_api_key"}}"#);
+    let accepted = Fake::answering(200, REPORTED);
+
+    let outcome = run_call(&rejected, &guard, &provider, &request(), month(), TIMESTAMP);
+    assert_eq!(outcome.result, Err(CallError::Status(401)));
+    let outcome = run_call(&accepted, &guard, &provider, &request(), month(), TIMESTAMP);
+    assert!(outcome.result.is_ok());
+
+    for transport in [&rejected, &accepted] {
+        assert_eq!(
+            *transport.keys.lock().unwrap(),
+            [format!("provider-a/{KEY_ALIAS}")]
+        );
+    }
 }
 
 #[test]

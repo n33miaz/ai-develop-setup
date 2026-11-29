@@ -600,24 +600,17 @@ fn delete_job(
     recursive: bool,
 ) -> Result<Job, Stop> {
     refuse_nested_repositories(targets)?;
-    // A removal acts on a name inside an open folder. Unless the system can hold that folder
-    // where it is, another process can take it out of the fence between the last check and
-    // the call: the strictest answer is not to remove for good there.
-    match limits.definitive_delete {
-        DefinitiveDelete::Refuse => {
-            return Err(Stop::new(
-                Reason::DeleteUncontained,
-                "definitive deletes are turned off (`definitive_delete = \"refuse\"`)",
-            ));
-        }
-        DefinitiveDelete::Contained if !sys::HOLDS => {
-            return Err(Stop::new(
-                Reason::DeleteUncontained,
-                "this system cannot hold a folder in place while its entries are removed; \
-                 only the quarantine runs here (see `definitive_delete`)",
-            ));
-        }
-        DefinitiveDelete::Contained | DefinitiveDelete::Isolated => {}
+    if limits.definitive_delete == DefinitiveDelete::Refuse {
+        return Err(Stop::new(
+            Reason::DeleteUncontained,
+            "definitive deletes are turned off (`definitive_delete = \"refuse\"`)",
+        ));
+    }
+    if !sys::HOLDS {
+        return Err(Stop::new(
+            Reason::DeleteUncontained,
+            "this system cannot contain a definitive delete; use quarantine",
+        ));
     }
     fence.stable_identity("a definitive delete")?;
 
