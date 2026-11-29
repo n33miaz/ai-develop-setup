@@ -88,7 +88,30 @@ fn failed_install_keeps_the_previous_version_current_and_no_partial_folder() {
     assert!(result.is_err());
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
     assert!(!root.path().join("versions/2.0.0").exists());
-    assert!(!root.path().join("versions/2.0.0.partial").exists());
+    assert!(!root.path().join("versions/.2.0.0.partial").exists());
+}
+
+#[test]
+fn a_version_named_like_staging_survives_installing_its_base_name() {
+    let root = root_in(&base());
+    root.install_version("1.0.0.partial", |dir| fs::write(dir.join("f"), "kept"))
+        .unwrap();
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "new"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.path().join("versions/1.0.0.partial/f")).unwrap(),
+        "kept"
+    );
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+
+    root.install_version("2.0.0.partial", |dir| fs::write(dir.join("f"), "kept"))
+        .unwrap();
+    let failed = root.install_version("2.0.0", |_| Err(io::Error::other("interrupted")));
+    assert!(failed.is_err());
+    assert_eq!(
+        fs::read_to_string(root.path().join("versions/2.0.0.partial/f")).unwrap(),
+        "kept"
+    );
 }
 
 #[test]
