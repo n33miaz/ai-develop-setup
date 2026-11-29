@@ -186,6 +186,12 @@ pub(crate) fn controls(
     max_list_bytes: usize,
 ) -> Result<(Arc<LocalQueue>, Arc<ApprovalDesk>), StartupError> {
     let gates = gates(&log, workdirs)?;
+    let now = crate::events::now_ts().map_err(|_| StorageError::InvalidEvent)?;
+    let now = ads_core::gate::Timestamp::new(now).map_err(|_| StorageError::InvalidEvent)?;
+    log.log()?.fail_open_actions(now, || {
+        let id = crate::events::new_id().map_err(|_| StorageError::InvalidEvent)?;
+        ads_core::gate::Ulid::new(id).map_err(|_| StorageError::InvalidEvent)
+    })?;
     let queue = LocalQueue::bind_or_pending(
         log.shared_log(),
         ids.queue_id,

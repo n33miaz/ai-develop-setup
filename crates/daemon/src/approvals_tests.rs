@@ -319,6 +319,56 @@ fn an_answer_times_out_while_the_gate_owns_the_desk_or_log() {
 const OVER_LIMIT: &str = "approval_item_limit = 5";
 
 #[test]
+fn restart_fails_started_and_waiting_actions_once() {
+    let mut bench = Bench::new();
+    let gate = bench
+        .gate("quarantine_enabled = false")
+        .after_license(|| panic!("interrupted after start"));
+    let (action, approval, hash, seen) = purge(&mut bench, &gate, "started");
+    let (waiting, _, _, _) = purge_in(&mut bench, &gate, "waiting", "other-cache");
+    let desk = bench.desk(vec![gate]);
+    desk.answer(
+        &session(),
+        &params(&action, &approval, &hash, "approve"),
+        &new_id().unwrap(),
+    )
+    .unwrap();
+    let ts = now_ts().unwrap();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        desk.with_gates_ok(|log, gates| {
+            gates[0].execute(log, &action, daemon_meta(2, &ts), daemon_meta(3, &ts))
+        })
+    }));
+    assert!(interrupted.is_err());
+    drop(desk);
+
+    for _ in 0..2 {
+        let log = bench.reopen();
+        let ids = serde_json::from_value(
+            json!({"owner_id":"owner-01","device_id":"device-01","queue_id":"queue-01"}),
+        )
+        .unwrap();
+        let (_, desk) = crate::product::controls(log, ids, &[], list_bytes()).unwrap();
+        for (id, count) in [(&action, 3), (&waiting, 2)] {
+            let events = stream(&desk, &format!("action/{}", id.as_str()));
+            assert_eq!(events.len(), count);
+            assert_eq!(
+                events.last().unwrap().1["data"]["error_code"],
+                "E_DAEMON_RESTARTED"
+            );
+            desk.with_gates_ok(|log, _| {
+                let history = log.log().unwrap().load(id).unwrap();
+                assert_eq!(
+                    ads_core::gate::replay(&history.events).unwrap().state,
+                    State::Failed
+                );
+            });
+        }
+        assert_eq!(fs::read(&seen).unwrap(), b"content");
+    }
+}
+
+#[test]
 fn the_list_carries_the_plan_record_and_an_approval_is_recorded_before_the_grant() {
     let mut bench = Bench::new();
     let gate = bench.gate(OVER_LIMIT);

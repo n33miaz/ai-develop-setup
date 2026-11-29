@@ -654,6 +654,25 @@ fn commands_out_of_order_are_refused() {
 }
 
 #[test]
+fn a_restart_fails_an_action_waiting_for_approval() {
+    let verdict = approval_needed(&[BUILD]);
+    let waiting = waiting(&verdict);
+    let (failed, event) = waiting
+        .apply(
+            Command::Fail {
+                error_code: ErrorCode::new("E_DAEMON_RESTARTED").unwrap(),
+            },
+            meta(T1, 2),
+        )
+        .unwrap();
+    assert_eq!(failed.state(), &State::Failed);
+    let Event::ActionFailed(event) = event else {
+        panic!("not action.failed");
+    };
+    assert_eq!(event.data().error_code.as_str(), "E_DAEMON_RESTARTED");
+}
+
+#[test]
 fn estimate_is_part_of_what_was_approved() {
     let verdict = approval_needed(&[BUILD]);
     let action = approved(&verdict);

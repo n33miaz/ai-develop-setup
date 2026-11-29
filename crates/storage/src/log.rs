@@ -31,6 +31,9 @@ const CHAIN_LABEL: &[u8] = b"urn:ads:storage:chain-row";
 const ROW_FORMAT: i64 = 1;
 const GATE_ROW_FORMAT: i64 = 3;
 
+mod legacy_approval;
+mod restart;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct GateData {
     event: Map<String, Value>,
@@ -777,6 +780,17 @@ impl EventLog {
         let tx = self.store.connection.unchecked_transaction()?;
         let events = self.read_stream_in(&tx, stream, from_seq, limit)?;
         tx.finish()?;
+        if self.anchor.is_some()
+            && events
+                .iter()
+                .any(|row| legacy_approval::current_type(row.event.r#type.as_str()).is_some())
+        {
+            return self.read_anchored(|log, tx| {
+                let mut page = log.read_stream_in(tx, stream, from_seq, limit)?;
+                legacy_approval::upgrade_page(tx, &*log.keys, stream, &mut page)?;
+                Ok(page)
+            });
+        }
         Ok(events)
     }
 
@@ -1424,6 +1438,9 @@ impl EventLog {
                 "WITH pending AS NOT MATERIALIZED (
                      SELECT asked.action_id, asked.position FROM event AS asked
                      WHERE asked.type = ?1 AND asked.format = ?5 AND asked.action_id IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM event AS failed
+                                       WHERE failed.action_id = asked.action_id AND failed.format = ?5
+                                         AND failed.type = 'urn:ads:event:action.failed:1')
                        AND NOT EXISTS (SELECT 1 FROM event AS decided
                                        WHERE decided.approval_id = asked.approval_id
                                          AND decided.format = ?5
