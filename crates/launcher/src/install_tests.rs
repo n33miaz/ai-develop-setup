@@ -203,3 +203,16 @@ fn too_deep_tree_is_refused_before_anything_is_removed() {
     assert!(root.plan_uninstall().is_err());
     assert!(root.path().join("versions/1.0.0/a/b/c/d/f").is_file());
 }
+
+#[test]
+fn a_name_equal_to_the_pointer_temp_file_is_refused() {
+    let mut clashes = vec!["current.tmp"];
+    if cfg!(windows) {
+        clashes.push("CURRENT.TMP");
+    }
+    for clash in clashes {
+        let mut layout = layout();
+        layout.versions_dir_name = clash.to_owned();
+        assert!(layout.validate().is_err(), "{clash}");
+    }
+}
