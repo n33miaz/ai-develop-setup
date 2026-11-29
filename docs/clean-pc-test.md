@@ -1,6 +1,6 @@
 # Teste de instalação em um PC limpo
 
-Este roteiro descreve o ensaio manual em Windows Sandbox. O instalador v0.1.0 ainda não está disponível nesta branch: o ADR 0029 é uma proposta e o repositório ainda não publica pacote instalável, manifesto assinado, interface de saúde do daemon ou desinstalador. Execute os passos de instalação, saúde e remoção somente quando esses artefatos e comandos forem publicados; não substitua a verificação de assinatura por uma instalação sem validação.
+Este roteiro descreve o ensaio manual em Windows Sandbox. O instalador v0.1.0 ainda não está disponível: o repositório ainda não publica pacote instalável, manifesto assinado, interface de saúde do daemon ou desinstalador. Execute os passos de instalação, saúde e remoção somente quando esses artefatos e comandos forem publicados; não substitua a verificação de assinatura por uma instalação sem validação.
 
 ## Pré-requisitos
 
