@@ -265,3 +265,27 @@ fn a_stale_pointer_temp_linked_elsewhere_leaves_its_target_intact() {
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
     assert!(!root.path().join("current.tmp").exists());
 }
+
+/// A process killed during `populate` leaves the staging folder; the documented recovery clears it.
+#[test]
+fn a_leftover_staging_folder_is_cleared_by_reinstall_and_by_uninstall() {
+    let root = root_in(&base());
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    let staging = root.path().join("versions/.2.0.0.partial");
+    write(&staging.join("half"), "x");
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+
+    let plan = root.plan_uninstall().unwrap();
+    assert!(plan.entries().any(|entry| entry == staging.join("half")));
+
+    root.install_version("2.0.0", |dir| fs::write(dir.join("f"), "2"))
+        .unwrap();
+    assert!(!staging.exists());
+    assert!(!root.path().join("versions/2.0.0/half").exists());
+
+    write(&root.path().join("versions/.3.0.0.partial/half"), "x");
+    let plan = root.plan_uninstall().unwrap();
+    root.uninstall(&plan).unwrap();
+    assert!(!root.path().exists());
+}
