@@ -276,11 +276,26 @@ fn only_the_object_that_was_checked_is_claimed() {
         "another"
     );
     // Under its new name it is still the approved object.
-    work.claim("kept.txt", approved).unwrap().remove().unwrap();
-    assert_eq!(work.names().unwrap(), ["a.txt"]);
+    assert_eq!(
+        work.claim("kept.txt", approved).unwrap().meta().id,
+        approved
+    );
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn an_open_folder_does_not_grant_a_linux_claim_permission_to_remove() {
+    let sandbox = Sandbox::new("claim-preserves-file");
+    let source = sandbox.file("work/file", "preserved");
+    let work = fence(&sandbox).child("work").unwrap();
+    let id = work.child("file").unwrap().meta().unwrap().id;
+    let error = work.claim("file", id).unwrap().remove().unwrap_err();
+    assert!(matches!(error, Error::Io(error) if error.kind() == std::io::ErrorKind::Unsupported));
+    assert_eq!(fs::read_to_string(source).unwrap(), "preserved");
+}
+
+#[test]
+#[cfg(windows)]
 fn removal_takes_one_entry_and_a_link_goes_as_a_link() {
     let sandbox = Sandbox::new("sys-remove");
     sandbox.file("work/full/file.txt", "x");

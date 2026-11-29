@@ -12,12 +12,11 @@ use ads_adapter_fs::{
 use ads_core::gate::OperationRequest;
 
 use common::{
-    MemoryJournal, Request, Sandbox, batch_of, delete_of, id, limits, restore_of, run, through_gate,
+    DELETE_POLICY, MemoryJournal, Request, Sandbox, batch_of, delete_of, id, limits, restore_of,
+    run, through_gate,
 };
 
-const QUARANTINE_OFF: &str = "quarantine_enabled = false";
-
-fn purge(sandbox: &Sandbox, action_id: &'static str) -> Request<'static> {
+fn delete_cache(sandbox: &Sandbox, action_id: &'static str) -> Request<'static> {
     Request {
         action_id,
         operation: OperationRequest::DeleteRecursive,
@@ -41,17 +40,24 @@ fn execute(
 }
 
 #[test]
-fn an_entry_added_to_an_approved_tree_stops_the_purge_before_the_disk() {
+fn an_entry_added_to_an_approved_tree_stops_the_delete_before_the_disk() {
     let sandbox = Sandbox::new("effects-purge");
-    let policy = sandbox.policy(QUARANTINE_OFF);
+    let policy = sandbox.policy(DELETE_POLICY);
     let seen = sandbox.file("work/cache/seen.txt", "seen");
-    let mut executor = sandbox.executor(QUARANTINE_OFF);
-    let flow = through_gate(&policy, purge(&sandbox, "act-1"));
+    let mut executor = sandbox.executor(DELETE_POLICY);
+    let flow = through_gate(&policy, delete_cache(&sandbox, "act-1"));
     let approved = executor
         .rehearse_effects(&id("act-1"), flow.permit.plan())
         .unwrap();
     assert_eq!(approved.steps.len(), 1);
-    assert_eq!(approved.steps[0].effect, EffectKind::DeleteRecursive);
+    assert_eq!(
+        approved.steps[0].effect,
+        if cfg!(windows) {
+            EffectKind::DeleteRecursive
+        } else {
+            EffectKind::Quarantine
+        }
+    );
     assert_eq!(approved.entries(), 2, "the folder and the file in it");
 
     let unseen = sandbox.file("work/cache/unseen.txt", "unseen");
@@ -112,11 +118,11 @@ fn an_item_added_to_an_approved_manifest_is_not_restored() {
 #[test]
 fn the_rehearsed_effects_are_the_steps_the_execution_reports() {
     let sandbox = Sandbox::new("effects-same");
-    let policy = sandbox.policy(QUARANTINE_OFF);
+    let policy = sandbox.policy(DELETE_POLICY);
     sandbox.file("work/cache/a.txt", "a");
     sandbox.file("work/cache/sub/b.txt", "bb");
-    let mut executor = sandbox.executor(QUARANTINE_OFF);
-    let flow = through_gate(&policy, purge(&sandbox, "act-1"));
+    let mut executor = sandbox.executor(DELETE_POLICY);
+    let flow = through_gate(&policy, delete_cache(&sandbox, "act-1"));
     let approved = executor
         .rehearse_effects(&id("act-1"), flow.permit.plan())
         .unwrap();
@@ -137,12 +143,12 @@ fn the_rehearsed_effects_are_the_steps_the_execution_reports() {
 #[test]
 fn a_record_over_the_ceiling_is_refused() {
     let sandbox = Sandbox::new("effects-ceiling");
-    let policy = sandbox.policy(QUARANTINE_OFF);
+    let policy = sandbox.policy(DELETE_POLICY);
     sandbox.file("work/cache/a.txt", "a");
     let executor = sandbox
-        .shipped_executor(QUARANTINE_OFF)
+        .shipped_executor(DELETE_POLICY)
         .with_limits(limits("max_effects_bytes = 64"));
-    let flow = through_gate(&policy, purge(&sandbox, "act-1"));
+    let flow = through_gate(&policy, delete_cache(&sandbox, "act-1"));
     let refused = executor
         .rehearse_effects(&id("act-1"), flow.permit.plan())
         .unwrap_err();
@@ -150,16 +156,16 @@ fn a_record_over_the_ceiling_is_refused() {
     assert!(sandbox.path("work/cache/a.txt").is_file());
 }
 
-/// Rehearses a purge of `cache`, lets `change` act on the tree, and expects the execution
+/// Rehearses a deletion of `cache`, lets `change` act on the tree, and expects the execution
 /// approved with the rehearsal to stop before the disk, with `kept` still there.
 fn changed_after_the_approval(
     sandbox: &Sandbox,
     change: impl FnOnce(),
     kept: &[std::path::PathBuf],
 ) {
-    let policy = sandbox.policy(QUARANTINE_OFF);
-    let mut executor = sandbox.executor(QUARANTINE_OFF);
-    let flow = through_gate(&policy, purge(sandbox, "act-1"));
+    let policy = sandbox.policy(DELETE_POLICY);
+    let mut executor = sandbox.executor(DELETE_POLICY);
+    let flow = through_gate(&policy, delete_cache(sandbox, "act-1"));
     let approved = executor
         .rehearse_effects(&id("act-1"), flow.permit.plan())
         .unwrap();
@@ -174,7 +180,7 @@ fn changed_after_the_approval(
 }
 
 #[test]
-fn an_existing_file_moved_over_the_approved_one_stops_the_purge() {
+fn an_existing_file_moved_over_the_approved_one_stops_the_delete() {
     let sandbox = Sandbox::new("effects-swap");
     let seen = sandbox.file("work/cache/seen.txt", "seen");
     // Made beside the tree, so that both objects exist at once and have distinct identities.
@@ -188,7 +194,7 @@ fn an_existing_file_moved_over_the_approved_one_stops_the_purge() {
 }
 
 #[test]
-fn an_existing_link_moved_over_the_approved_one_stops_the_purge() {
+fn an_existing_link_moved_over_the_approved_one_stops_the_delete() {
     let sandbox = Sandbox::new("effects-link");
     sandbox.dir("work/cache");
     let first = sandbox.dir("work/first");
@@ -219,7 +225,7 @@ fn an_existing_link_moved_over_the_approved_one_stops_the_purge() {
     target_os = "linux",
     ignore = "requires a volume that immediately reuses the deleted inode"
 )]
-fn a_file_deleted_and_made_again_with_the_same_size_stops_the_purge() {
+fn a_file_deleted_and_made_again_with_the_same_size_stops_the_delete() {
     let sandbox = Sandbox::new("effects-recreate");
     let seen = sandbox.file("work/cache/seen.txt", "seen");
     #[cfg(target_os = "linux")]
@@ -244,12 +250,13 @@ fn inode(path: &std::path::Path) -> u64 {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_volume_that_cannot_be_classified_refuses_the_purge_before_the_disk() {
     let sandbox = Sandbox::new("effects-unclassified-purge");
-    let policy = sandbox.policy(QUARANTINE_OFF);
+    let policy = sandbox.policy(DELETE_POLICY);
     let seen = sandbox.file("work/cache/seen.txt", "seen");
-    let mut executor = sandbox.executor(QUARANTINE_OFF).with_unclassified_volume();
-    let flow = through_gate(&policy, purge(&sandbox, "act-1"));
+    let mut executor = sandbox.executor(DELETE_POLICY).with_unclassified_volume();
+    let flow = through_gate(&policy, delete_cache(&sandbox, "act-1"));
     let refused = executor
         .rehearse_effects(&id("act-1"), flow.permit.plan())
         .unwrap_err();

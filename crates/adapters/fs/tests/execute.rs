@@ -353,6 +353,7 @@ fn an_action_id_that_cannot_name_a_folder_is_refused() {
 // ---- links --------------------------------------------------------------------------------------
 
 #[test]
+#[cfg(windows)]
 fn a_target_that_is_a_link_goes_away_alone() {
     let sandbox = Sandbox::new("linkonly");
     if !folder_link(&sandbox.path("work/link"), &sandbox.outside) {
@@ -372,6 +373,7 @@ fn a_target_that_is_a_link_goes_away_alone() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_link_inside_a_deleted_tree_is_removed_and_never_entered() {
     let sandbox = Sandbox::new("linkintree");
     sandbox.file("work/tree/a.txt", "a");
@@ -480,6 +482,7 @@ fn a_link_swapped_in_before_a_move_is_caught_by_the_last_check() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_link_swapped_in_before_a_delete_is_caught_by_the_last_check() {
     swap_test("swapdelete", QUARANTINE_OFF);
 }
@@ -615,6 +618,18 @@ fn the_quarantine_is_emptied_only_with_the_purge_rule_and_an_approval() {
     let flow = through_gate(&policy, approved);
     assert!(flow.verdict.has(ads_core::gate::Rule::QuarantinePurge));
     assert!(flow.permit.approval_id().is_some());
+    if !cfg!(windows) {
+        assert_eq!(
+            executor.rehearse(&flow.permit).unwrap_err().reason,
+            Reason::DeleteUncontained
+        );
+        assert_eq!(
+            execute(&mut executor, flow).0.unwrap_err().reason,
+            Reason::DeleteUncontained
+        );
+        assert_eq!(tree(&sandbox.root), before);
+        return;
+    }
     let rehearsed = executor.rehearse(&flow.permit).unwrap();
     assert_eq!(rehearsed.steps[0].effect, Effect::DeleteRecursive);
     assert_eq!(tree(&sandbox.root), before);
@@ -630,6 +645,7 @@ fn the_quarantine_is_emptied_only_with_the_purge_rule_and_an_approval() {
 }
 
 #[test]
+#[cfg(windows)]
 fn with_the_quarantine_off_a_tree_is_deleted_entry_by_entry() {
     let sandbox = Sandbox::new("realdelete");
     sandbox.file("work/tree/a.txt", "a");
@@ -648,18 +664,11 @@ fn with_the_quarantine_off_a_tree_is_deleted_entry_by_entry() {
         ["keep", "keep/c.txt"],
         "only the target went away"
     );
-    // The folder the tree was held in while it went is gone too, where its creation said
-    // which folder it made (Windows). Elsewhere it is left, empty.
-    let held: Vec<String> = tree(&sandbox.path(sandbox.private_dir()))
-        .into_keys()
-        .collect();
-    match cfg!(windows) {
-        true => assert!(held.is_empty(), "{held:?}"),
-        false => assert_eq!(held, ["act-1"]),
-    }
+    assert!(tree(&sandbox.path(sandbox.private_dir())).is_empty());
 }
 
 #[test]
+#[cfg(windows)]
 fn a_plain_delete_takes_a_file_or_an_empty_folder_only() {
     let sandbox = Sandbox::new("plaindelete");
     sandbox.file("work/full/a.txt", "a");
@@ -788,6 +797,7 @@ fn a_batch_that_fails_in_the_middle_stops_and_loses_nothing() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_recursive_delete_that_fails_in_the_middle_says_how_far_it_went() {
     let sandbox = Sandbox::new("middelete");
     for name in ["a", "b", "c"] {
