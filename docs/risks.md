@@ -467,5 +467,5 @@ Riscos da fila de tarefas ([fila contínua no núcleo](../crates/core/README.md#
 - **Dono.** Produtor da fila.
 - **Teto.** `admission_limit` da política gravada, que independe de horário, e o teto de tentativas de cada tarefa.
 - **Mitigação existente (implementada e testada).** A admissão ao vivo recusa com `AheadOfClock` o `ts` mais de `clock_skew_seconds` adiante do `now` informado pelo produtor. A âncora do dono (`reanchor_admission_clock`) faz as criações cobertas que estão adiante do relógio contarem no instante da âncora. Ver o [README do núcleo](../crates/core/README.md#fila-contínua).
-- **Plano B.** O dono reancora a fila para retomar a admissão. Se o histórico estiver adulterado, manter a fila parada e recuperar o stream do backup íntegro antes de repetir o replay.
+- **Plano B.** O dono reancora a fila pelo aparelho local para retomar a admissão (o canal remoto não reancora). Se o histórico estiver adulterado, manter a fila parada e recuperar o stream do backup íntegro antes de repetir o replay.
 - **O que falta.** O replay não compara os carimbos com o relógio real e, no trecho sem política, não compara os carimbos entre si. Na admissão ao vivo, uma criação anterior com carimbo adiante do novo pedido além de `clock_rewind_seconds` pode gerar `BehindLastAdmission`.

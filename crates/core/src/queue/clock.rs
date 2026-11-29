@@ -80,9 +80,11 @@ impl ClockAnchor {
     }
 }
 
-/// Builds the anchor from the owner action. `now` is the core clock when the owner acts, with
-/// the same contract as `created.ts`; `through_seq` is the `seq` the owner acted on, and
-/// `stream_last_seq` the last `seq` of the queue stream read from storage, which must be equal.
+/// Builds the anchor from the owner action through a local channel; `remote_device` is refused
+/// (`RemoteReanchor`) because the anchor reopens admissions that the clock check holds back.
+/// `now` is the core clock when the owner acts, with the same contract as `created.ts`;
+/// `through_seq` is the `seq` the owner acted on, and `stream_last_seq` the last `seq` of the
+/// queue stream read from storage, which must be equal.
 /// The producer conditionally appends the event at the next sequence, using the owner device as
 /// actor and `now` as `ts`. The anchor takes effect only after the append succeeds.
 pub fn reanchor_admission_clock(
@@ -95,6 +97,9 @@ pub fn reanchor_admission_clock(
     let device = device.ok_or(QueueRefusal::Unauthenticated)?;
     if device.owner_id != queue.owner_id {
         return Err(QueueRefusal::NotOwner);
+    }
+    if device.via == Channel::RemoteDevice {
+        return Err(QueueRefusal::RemoteReanchor);
     }
     if through_seq != stream_last_seq {
         return Err(QueueRefusal::StaleSeq);
