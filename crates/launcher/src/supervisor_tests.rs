@@ -4,10 +4,35 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 thread_local! {
     pub(super) static CHILD_SPAWN_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn test_dir_name(stamp: u128) -> String {
+    let counter = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("launcher-test-{}-{stamp}-{counter}", std::process::id())
+}
+
+#[test]
+fn folders_created_in_parallel_with_the_same_timestamp_do_not_collide() {
+    // A current stamp keeps folders left by earlier runs out of the way.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| TestDir::with_stamp(stamp)))
+            .collect();
+        // Every folder stays alive until all of them exist.
+        let dirs: Vec<_> = handles.into_iter().map(|handle| handle.join()).collect();
+        assert!(dirs.iter().all(Result::is_ok));
+    });
 }
 
 fn run(
@@ -28,9 +53,13 @@ impl TestDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        Self::with_stamp(stamp)
+    }
+
+    fn with_stamp(stamp: u128) -> Self {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
-            .join(format!("launcher-test-{}-{stamp}", std::process::id()));
+            .join(test_dir_name(stamp));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         private::create_dir(&path, &Identity::current().unwrap()).unwrap();
         Self(path)

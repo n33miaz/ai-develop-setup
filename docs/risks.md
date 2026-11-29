@@ -76,10 +76,10 @@ Estado da mitigação, em cada risco:
 - **Descrição.** Outro processo troca uma pasta por um link, renomeia ou substitui uma entrada entre a conferência e a operação.
 - **Impacto.** A operação age sobre outro objeto, inclusive fora da cerca.
 - **Dono.** Executor de arquivos.
-- **Teto.** `definitive_delete = "contained"` (padrão): no Linux nenhum apagar definitivo.
+- **Teto.** `definitive_delete = "contained"` (padrão) ou `"isolated"` (compatibilidade): no Linux nenhum apagar definitivo.
 - **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
-- **Plano B.** O passo sai "não verificado" quando a chegada não confere; nada é apagado nem sobrescrito por esses caminhos.
-- **O que falta.** Tudo o que está em [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora): escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, apagar definitivo no Linux sob concorrência hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste.
+- **Plano B.** No Linux, usar quarentena e restauração: o executor recusa a exclusão definitiva, inclusive a purga da quarentena. Os testes `by_default_nothing_is_removed_for_good_where_folders_cannot_be_held` e `isolated_requires_the_same_containment_as_the_default`, em `tests/contain.rs`, verificam a recusa sem alterações no disco. Quando a chegada não confere, o passo sai "não verificado"; nada é apagado nem sobrescrito por esses caminhos.
+- **O que falta.** Escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste. Ver [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora).
 
 ### Licença de execução usada duas vezes
 
@@ -467,5 +467,5 @@ Riscos da fila de tarefas ([fila contínua no núcleo](../crates/core/README.md#
 - **Dono.** Produtor da fila.
 - **Teto.** `admission_limit` da política gravada, que independe de horário, e o teto de tentativas de cada tarefa.
 - **Mitigação existente (implementada e testada).** A admissão ao vivo recusa com `AheadOfClock` o `ts` mais de `clock_skew_seconds` adiante do `now` informado pelo produtor. A âncora do dono (`reanchor_admission_clock`) faz as criações cobertas que estão adiante do relógio contarem no instante da âncora. Ver o [README do núcleo](../crates/core/README.md#fila-contínua).
-- **Plano B.** O dono reancora a fila para retomar a admissão. Se o histórico estiver adulterado, manter a fila parada e recuperar o stream do backup íntegro antes de repetir o replay.
+- **Plano B.** O dono reancora a fila pelo aparelho local para retomar a admissão (o canal remoto não reancora). Se o histórico estiver adulterado, manter a fila parada e recuperar o stream do backup íntegro antes de repetir o replay.
 - **O que falta.** O replay não compara os carimbos com o relógio real e, no trecho sem política, não compara os carimbos entre si. Na admissão ao vivo, uma criação anterior com carimbo adiante do novo pedido além de `clock_rewind_seconds` pode gerar `BehindLastAdmission`.

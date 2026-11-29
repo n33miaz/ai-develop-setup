@@ -293,62 +293,71 @@ impl ApiConfig {
             let DeValue::Table(table) = entry.into_inner() else {
                 return Err(invalid(scope, "must be a table"));
             };
-            let p = RawProvider::read(table, &scope, source)?;
-            let at = |key: &str| format!("{scope}.{key}");
-            let chat_path = p.chat_path.unwrap_or_else(|| raw.chat_path.clone());
-            let key_header = p.key_header.unwrap_or_else(|| raw.key_header.clone());
-            let key_prefix = p.key_prefix.unwrap_or_else(|| raw.key_prefix.clone());
-            let max_output_tokens = p.max_output_tokens.unwrap_or(raw.max_output_tokens);
-            let max_request_bytes = p.max_request_bytes.unwrap_or(raw.max_request_bytes).get();
-            check_path(&at("chat_path"), &chat_path)?;
-            check_header_name(&at("key_header"), &key_header)?;
-            check_prefix(&at("key_prefix"), &key_prefix)?;
-            check_max_tokens(&at("max_output_tokens"), max_output_tokens)?;
-            if p.model.is_empty()
-                || p.model.chars().count() > MAX_MODEL_CHARS
-                || p.model.chars().any(char::is_control)
-            {
-                return Err(invalid(
-                    at("model"),
-                    format!("must be 1 to {MAX_MODEL_CHARS} characters without control characters"),
-                ));
-            }
-            if p.price_version.is_empty()
-                || p.price_version.chars().count() > MAX_PRICE_VERSION_CHARS
-            {
-                return Err(invalid(
-                    at("price_version"),
-                    format!("must be 1 to {MAX_PRICE_VERSION_CHARS} characters"),
-                ));
-            }
-            let key_aliases = match &p.key_aliases {
-                Some(list) => alias_list(&at("key_aliases"), list)?,
-                None => default_aliases.clone(),
-            };
-            let keys = KeyAliases::select(&at("active_key"), key_aliases, p.active_key.as_ref())?;
-            let base = check_base_url(&at("base_url"), &p.base_url)?;
-            let input = price(&at("input_usd_per_mtok"), p.input_usd_per_mtok, source)?;
-            let output = price(&at("output_usd_per_mtok"), p.output_usd_per_mtok, source)?;
-            providers.insert(
-                name,
-                ProviderConfig {
-                    alias,
-                    url: format!("{base}{chat_path}"),
-                    model: p.model,
-                    key_header,
-                    key_prefix,
-                    max_output_tokens,
-                    max_request_bytes,
-                    input_micro_usd_per_mtok: input,
-                    output_micro_usd_per_mtok: output,
-                    price_version: p.price_version,
-                    keys,
-                },
-            );
+            let provider =
+                Self::build_provider_config(&alias, table, &scope, source, &raw, &default_aliases)?;
+            providers.insert(name, provider);
         }
         Ok(Self {
             spend_limit,
             providers,
+        })
+    }
+
+    /// Builds a `ProviderConfig` from a validated provider table.
+    fn build_provider_config(
+        alias: &CommonIdV1,
+        table: DeTable<'_>,
+        scope: &str,
+        source: &str,
+        raw: &Raw,
+        default_aliases: &[String],
+    ) -> Result<ProviderConfig, ConfigError> {
+        let p = RawProvider::read(table, scope, source)?;
+        let at = |key: &str| format!("{scope}.{key}");
+        let chat_path = p.chat_path.unwrap_or_else(|| raw.chat_path.clone());
+        let key_header = p.key_header.unwrap_or_else(|| raw.key_header.clone());
+        let key_prefix = p.key_prefix.unwrap_or_else(|| raw.key_prefix.clone());
+        let max_output_tokens = p.max_output_tokens.unwrap_or(raw.max_output_tokens);
+        let max_request_bytes = p.max_request_bytes.unwrap_or(raw.max_request_bytes).get();
+        check_path(&at("chat_path"), &chat_path)?;
+        check_header_name(&at("key_header"), &key_header)?;
+        check_prefix(&at("key_prefix"), &key_prefix)?;
+        check_max_tokens(&at("max_output_tokens"), max_output_tokens)?;
+        if p.model.is_empty()
+            || p.model.chars().count() > MAX_MODEL_CHARS
+            || p.model.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                at("model"),
+                format!("must be 1 to {MAX_MODEL_CHARS} characters without control characters"),
+            ));
+        }
+        if p.price_version.is_empty() || p.price_version.chars().count() > MAX_PRICE_VERSION_CHARS {
+            return Err(invalid(
+                at("price_version"),
+                format!("must be 1 to {MAX_PRICE_VERSION_CHARS} characters"),
+            ));
+        }
+        let key_aliases = match &p.key_aliases {
+            Some(list) => alias_list(&at("key_aliases"), list)?,
+            None => default_aliases.to_vec(),
+        };
+        let keys = KeyAliases::select(&at("active_key"), key_aliases, p.active_key.as_ref())?;
+        let base = check_base_url(&at("base_url"), &p.base_url)?;
+        let input = price(&at("input_usd_per_mtok"), p.input_usd_per_mtok, source)?;
+        let output = price(&at("output_usd_per_mtok"), p.output_usd_per_mtok, source)?;
+        Ok(ProviderConfig {
+            alias: alias.clone(),
+            url: format!("{base}{chat_path}"),
+            model: p.model,
+            key_header,
+            key_prefix,
+            max_output_tokens,
+            max_request_bytes,
+            input_micro_usd_per_mtok: input,
+            output_micro_usd_per_mtok: output,
+            price_version: p.price_version,
+            keys,
         })
     }
 

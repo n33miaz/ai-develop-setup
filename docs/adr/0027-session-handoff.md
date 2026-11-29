@@ -38,7 +38,7 @@ Credenciais, conteúdo de login de ferramentas, arquivos de perfil protegidos po
 
 ### Anexação à cadeia
 
-O núcleo anexa à cadeia com `append_handoff`, para contexto ou troca de conta, e com `append_refusal_handoff`, para `model_refusal`; a integração deve usar essas funções. A primeira confere o aceite com `verify_consent`. A segunda chama `Offer::accept`, que também exige a alternativa escolhida na oferta, e devolve a rota aceita. Ambas recebem o registro da passagem e o evento do log autenticado. Exigem a mesma passagem, sessão de origem, referência ao evento, gatilho e canal, além do consentimento em nome do dono da linhagem, emitido por um aparelho dele no instante do aceite. Depois validam a cadeia inteira com o registro conferido no fim; em qualquer erro, a cadeia fica como estava.
+O núcleo anexa à cadeia com `append_handoff`, para contexto ou troca de conta, e com `append_refusal_handoff`, para `model_refusal`; a integração deve usar essas funções. A primeira confere o aceite com `verify_consent`. A segunda chama `Offer::accept`, que também exige a alternativa escolhida na oferta, e devolve a rota aceita. Ambas recebem o registro da passagem, o evento do log autenticado e a política de passagem, e recusam anexar com ela em `off`. Exigem a mesma passagem, sessão de origem, referência ao evento, gatilho e canal, além do consentimento em nome do dono da linhagem, emitido por um aparelho dele no instante do aceite. Depois validam a cadeia inteira com o registro conferido no fim; em qualquer erro, a cadeia fica como estava.
 
 ## Condição de reversão
 

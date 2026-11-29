@@ -1,8 +1,7 @@
-//! Linux: `openat`, `statx`, `mkdirat`, `unlinkat` and `renameat2`, always relative to an open
+//! Linux: `openat`, `statx`, `mkdirat` and `renameat2`, always relative to an open
 //! folder and never following a link. No `unsafe`: the calls come from `rustix`.
 //!
-//! `unlinkat` and `renameat2` act on a name inside the open folder, not on an open object: the
-//! folder cannot be swapped, the entry under the name is compared right before the call.
+//! A move acts on a name in an open folder. The caller verifies the identity on arrival.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -11,7 +10,7 @@ use std::path::Path;
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, StatxAttributes, StatxFlags,
-    fstatfs, fsync, mkdirat, open, openat, renameat_with, statx, unlinkat,
+    fstatfs, fsync, mkdirat, open, openat, renameat_with, statx,
 };
 
 use super::{Error, Identity, Kind, Meta, Mount, VolumeFacts, plain};
@@ -247,16 +246,6 @@ impl Node {
     /// Takes hold of the entry `name` of this folder for one mutation, after comparing it
     /// with `expected`.
     pub fn claim(&self, name: &str, expected: Identity) -> Result<Claim<'_>, Error> {
-        self.claim_named(name, expected)
-    }
-
-    /// Like [`Self::claim`]: nothing here keeps the entry under its name (see [`HOLDS`]).
-    /// The removal acts on the name, and whoever renames the entry in between makes it fail.
-    pub fn claim_to_remove(&self, name: &str, expected: Identity) -> Result<Claim<'_>, Error> {
-        self.claim_named(name, expected)
-    }
-
-    fn claim_named(&self, name: &str, expected: Identity) -> Result<Claim<'_>, Error> {
         plain(name)?;
         let found = meta_of(&statx(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW, WANTED)?);
         if found.id != expected {
@@ -268,6 +257,18 @@ impl Node {
             meta: found,
         })
     }
+
+    pub fn claim_to_remove(&self, _name: &str, _expected: Identity) -> Result<Claim<'_>, Error> {
+        Err(removal_unavailable())
+    }
+}
+
+fn removal_unavailable() -> Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "definitive delete requires containment",
+    )
+    .into()
 }
 
 /// An entry held for one mutation: the open folder and the name that was just compared.
@@ -284,14 +285,8 @@ impl Claim<'_> {
         &self.meta
     }
 
-    /// Removes the entry: a file, a link itself or an empty folder.
     pub fn remove(self) -> Result<(), Error> {
-        let flags = if self.meta.kind == Some(Kind::Dir) {
-            AtFlags::REMOVEDIR
-        } else {
-            AtFlags::empty()
-        };
-        Ok(unlinkat(&self.parent.fd, &self.name, flags)?)
+        Err(removal_unavailable())
     }
 
     /// Moves the entry to `name` in the open folder `to`. An existing destination is refused

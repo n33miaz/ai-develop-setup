@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, de};
 use crate::device::{DeviceRefusal, check_owner_device};
 use crate::refusal::{AcceptError, Offer};
 use crate::routing::Route;
+use crate::timestamp::instant_key;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/handoff.toml");
 
@@ -251,6 +252,8 @@ pub enum AppendError {
     Consent(ConsentError),
     /// The offer refused the acceptance of a handoff after a model refusal.
     Accept(AcceptError),
+    /// The handoff policy does not allow a context or account-switch handoff.
+    Policy,
     Chain(ChainError),
 }
 
@@ -259,6 +262,7 @@ impl fmt::Display for AppendError {
         match self {
             Self::Consent(error) => write!(f, "handoff consent refused: {error}"),
             Self::Accept(error) => write!(f, "refusal handoff not accepted: {error}"),
+            Self::Policy => f.write_str("the handoff policy does not allow the handoff"),
             Self::Chain(error) => write!(f, "invalid handoff chain: {error}"),
         }
     }
@@ -270,20 +274,30 @@ impl Error for AppendError {
             Self::Consent(error) => Some(error),
             Self::Accept(error) => Some(error),
             Self::Chain(error) => Some(error),
+            Self::Policy => None,
         }
     }
 }
 
-/// Appends a context or account-switch handoff after validating consent and the full chain.
+/// Appends a context or account-switch handoff after validating consent, policy and the full chain.
 /// The caller supplies the lineage owner and the acceptance from its authenticated log.
 pub fn append_handoff(
     chain: &mut Vec<RecordSessionHandoffV2>,
     record: RecordSessionHandoffV2,
     owner_id: &CommonIdV1,
+    policy: &HandoffPolicy,
     event: &EventSessionHandoffV4,
     owner_at: impl Fn(&CommonIdV1, &CommonTimestampV1) -> Option<CommonIdV1>,
 ) -> Result<(), AppendError> {
     verify_consent(&record, owner_id, event, owner_at).map_err(AppendError::Consent)?;
+    // The context threshold gates the proposal, not an accepted handoff: full usage clears it.
+    let full = ContextUsage {
+        used: 1,
+        capacity: NonZeroU64::MIN,
+    };
+    if policy.evaluate(record.trigger, Some(full), Consent::Granted) != Decision::Proceed {
+        return Err(AppendError::Policy);
+    }
     push_validated(chain, record)
 }
 
@@ -316,23 +330,6 @@ fn push_validated(
         chain.pop();
     }
     result
-}
-
-/// Ordering key of a UTC timestamp whose calendar the contract type already checked. Date and
-/// time have a fixed width and order as text; the fraction does not, so it counts in microseconds.
-fn instant_key(text: &str) -> Option<(&str, u32)> {
-    let date_time = text.get(..19)?;
-    let micros = match text.get(19..)?.strip_suffix('Z')? {
-        "" => 0,
-        fraction => {
-            let digits = fraction.strip_prefix('.')?;
-            if !(1..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            format!("{digits:0<6}").parse().ok()?
-        }
-    };
-    Some((date_time, micros))
 }
 
 /// Validate a complete chain in order from the first handoff.
@@ -385,25 +382,4 @@ pub fn validate_chain(chain: &[RecordSessionHandoffV2]) -> Result<(), ChainError
         previous_instant = Some(instant);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn malformed_text_has_no_instant() {
-        for text in [
-            "",
-            "2030-01-02",
-            "2030-01-02T03:04:05",
-            "2030-01-02T03:04:05.Z",
-            "2030-01-02T03:04:05.1234567Z",
-            "2030-01-02T03:04:05.+5Z",
-            "2030-01-02T03:04:05+00:00",
-            "2030-01-02T03:04:0é",
-        ] {
-            assert_eq!(instant_key(text), None, "{text}");
-        }
-    }
 }

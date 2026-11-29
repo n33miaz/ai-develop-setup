@@ -21,7 +21,7 @@
       "window_admissions": 10,
       "manual_window_admissions": 1,
       "bug_rule_window_admissions": 3,
-      "clock_skew_seconds": 0,
+      "clock_skew_seconds": 5,
       "clock_rewind_seconds": 300,
       "host_confirm_seconds": 60
     }

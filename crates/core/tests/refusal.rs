@@ -525,6 +525,91 @@ fn consent_source_session_error_precedes_record_handoff_error() {
     );
 }
 
+/// Every fault from `from` on is present at once; the error is the one of the first of them.
+/// A fault applied later overrides one that comes after it in the order.
+#[test]
+fn acceptance_errors_follow_a_fixed_order() {
+    type Fault = fn(&mut Scenario);
+    struct Scenario {
+        offer: Offer,
+        record: RecordSessionHandoffV2,
+        consent: serde_json::Value,
+        choice: &'static str,
+        policy: &'static str,
+    }
+    let faults: [(Fault, AcceptError); 8] = [
+        (
+            |s| s.consent["data"]["status"] = json!("declined"),
+            AcceptError::NotAccepted,
+        ),
+        (
+            |s| s.offer.handoff_id = id("handoff-2"),
+            AcceptError::OtherHandoff,
+        ),
+        (
+            |s| s.offer.source_session_id = id("session-2"),
+            AcceptError::OtherSession,
+        ),
+        (
+            |s| {
+                let data = s.consent["data"].as_object_mut().unwrap();
+                data.remove("alternative_id");
+                data.insert("trigger".into(), json!("context_limit"));
+            },
+            AcceptError::NoChoice,
+        ),
+        (
+            |s| s.consent["data"]["trigger"] = json!("account_switch"),
+            AcceptError::OtherTrigger,
+        ),
+        (
+            |s| s.record.consent.user_id = id("owner-2"),
+            AcceptError::Record(ConsentError::OtherUser),
+        ),
+        (
+            |s| {
+                s.consent["data"]["alternative_id"] = json!("a-x");
+                s.choice = "c-w";
+            },
+            AcceptError::OtherRoute,
+        ),
+        (
+            |s| {
+                s.consent["data"]["alternative_id"] = json!("a-x");
+                s.choice = "a-x";
+            },
+            AcceptError::NotOffered,
+        ),
+    ];
+    for from in 0..=faults.len() {
+        let mut scenario = Scenario {
+            offer: default_offer(),
+            record: record(),
+            consent: serde_json::from_str(ACCEPTED).unwrap(),
+            choice: "b-z",
+            policy: "off",
+        };
+        for (fault, _) in faults[from..].iter().rev() {
+            fault(&mut scenario);
+        }
+        let expected = faults
+            .get(from)
+            .map_or(AcceptError::Policy, |(_, error)| *error);
+        let consent = serde_json::from_value(scenario.consent).unwrap();
+        assert_eq!(
+            scenario.offer.accept(
+                &handoff(scenario.policy),
+                &scenario.record,
+                &consent,
+                &id(scenario.choice),
+                registry
+            ),
+            Err(expected),
+            "from fault {from}"
+        );
+    }
+}
+
 #[test]
 fn refusal_consent_rejects_record_with_other_event() {
     let mut record = record();
@@ -824,6 +909,27 @@ fn refused_acceptance_leaves_the_chain_unchanged() {
 }
 
 #[test]
+fn disabled_handoff_leaves_the_chain_unchanged() {
+    // With a filled chain the same record would also fail the chain check.
+    for before in [Vec::new(), appended_chain()] {
+        let mut chain = before.clone();
+        assert_eq!(
+            append_refusal_handoff(
+                &mut chain,
+                record(),
+                &default_offer(),
+                &handoff("off"),
+                &consent(ACCEPTED, |_| {}),
+                &id("b-z"),
+                registry,
+            ),
+            Err(AppendError::Accept(AcceptError::Policy))
+        );
+        assert_eq!(chain, before);
+    }
+}
+
+#[test]
 fn invalid_chain_is_left_unchanged() {
     let mut unlinked = record();
     unlinked.previous_handoff_id = Some(id("handoff-0"));
@@ -872,6 +978,10 @@ fn append_errors_read_as_messages_and_keep_their_causes() {
             "handoff consent refused: the device does not belong to the lineage owner",
             "the device does not belong to the lineage owner",
         ]
+    );
+    assert_eq!(
+        messages(&AppendError::Policy),
+        ["the handoff policy does not allow the handoff"]
     );
     assert_eq!(
         messages(&AppendError::Chain(ChainError::PreviousHandoff)),
