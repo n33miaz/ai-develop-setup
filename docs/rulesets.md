@@ -22,6 +22,16 @@ A exceção do administrador é decisão do mantenedor, de 15/11/2026, para ele 
 
 No modo expresso (`profile = "express"` em `defaults/devflow.toml`) a `develop` é a produção; `homolog` e `main` existem, sob a mesma proteção, e ficam sem uso. Elas não estão travadas contra atualização: um PR com `ci-ok` verde entraria. Sair do modo expresso é religar as promoções develop → homolog → main; a proteção já serve. Gatilho para exigir "branch atualizada": a `develop` ficar vermelha duas vezes por PRs incompatíveis entre si.
 
+## Regra de promoção (para quando o modo expresso terminar)
+
+Quando a `main` voltar a receber mudanças, a regra é:
+
+- `main` só recebe mudanças a partir de `homolog` (PR `homolog` → `main` com `ci-ok` verde).
+- `homolog` só recebe mudanças a partir de `develop` (PR `develop` → `homolog` com `ci-ok` verde).
+- Push direto nas três branches segue bloqueado para todos, exceto a exceção do administrador (ADR 0028).
+
+Aplicar esta regra na plataforma (ruleset ou branch protection separada por branch) é outro passo; **este documento não declara que está aplicada**.
+
 ## Conferir
 
 Só leitura. Foram estes os comandos executados na conferência de 15/11/2026:

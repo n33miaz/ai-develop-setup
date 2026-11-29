@@ -1,6 +1,6 @@
 # 0026. Operating system vault for product secrets
 
-Status: proposta em 20/11/2026, em vigor no código, aguardando ratificação do mantenedor
+Status: aceita em 28/11/2026
 
 ## Contexto
 

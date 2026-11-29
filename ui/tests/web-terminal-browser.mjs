@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { access, constants, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cdpRequests, stop, until, withTestProcesses } from './web-terminal-harness.mjs'
-import { withTestDirectory } from './web-terminal-scratch.mjs'
+import { browserEnvironment, withTestDirectory } from './web-terminal-scratch.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', 'debug')
@@ -20,28 +20,30 @@ async function isExecutable(path) {
   }
 }
 
-const problems = []
-if (!chromium || !(await isExecutable(chromium))) {
-  const example = windows
-    ? String.raw`$env:CHROMIUM_BIN = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'`
-    : 'export CHROMIUM_BIN=/usr/bin/chromium'
-  problems.push(
-    chromium ? `Browser executable unavailable: ${chromium}` : 'CHROMIUM_BIN is unset.',
-    `Set CHROMIUM_BIN to the path of your Chrome, Edge or Chromium executable, e.g.\n  ${example}`,
-  )
+async function checkLaunchables() {
+  const problems = []
+  if (!chromium || !(await isExecutable(chromium))) {
+    const example = windows
+      ? String.raw`$env:CHROMIUM_BIN = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'`
+      : 'export CHROMIUM_BIN=/usr/bin/chromium'
+    problems.push(
+      chromium ? `Browser executable unavailable: ${chromium}` : 'CHROMIUM_BIN is unset.',
+      `Set CHROMIUM_BIN to the path of your Chrome, Edge or Chromium executable, e.g.\n  ${example}`,
+    )
+  }
+  const missing = []
+  for (const name of ['ads-ptyhost', 'ads-daemon']) {
+    const path = binary(name)
+    if (!(await isExecutable(path))) missing.push(path)
+  }
+  if (missing.length) {
+    problems.push(
+      `Debug executables unavailable:\n  ${missing.join('\n  ')}`,
+      'From the repository root, run: cargo build -p ads-ptyhost -p ads-daemon',
+    )
+  }
+  if (problems.length) throw new Error(problems.join('\n'))
 }
-const missing = []
-for (const name of ['ads-ptyhost', 'ads-daemon']) {
-  const path = binary(name)
-  if (!(await isExecutable(path))) missing.push(path)
-}
-if (missing.length) {
-  problems.push(
-    `Debug executables unavailable:\n  ${missing.join('\n  ')}`,
-    'From the repository root, run: cargo build -p ads-ptyhost -p ads-daemon',
-  )
-}
-if (problems.length) throw new Error(problems.join('\n'))
 
 const origin = 'http://127.0.0.1:5173'
 
@@ -59,7 +61,11 @@ async function control(socket, key, modifiers = 2) {
   }
 }
 
-await withTestDirectory(root, runBrowser)
+// The harness regression tests import this module; the suite only runs as the entry point.
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  await checkLaunchables()
+  await withTestDirectory(root, runBrowser)
+}
 
 async function runBrowser(paths) {
   let socket
@@ -140,7 +146,11 @@ async function startTerminalServices(
   return { daemon, link }
 }
 
-async function startBrowser(start, { profile, devToolsPort }, env) {
+export async function startBrowser(
+  start,
+  { scratch, socketDirectory, profile, devToolsPort },
+  env,
+) {
   const browser = start(
     chromium,
     [
@@ -154,7 +164,7 @@ async function startBrowser(start, { profile, devToolsPort }, env) {
       `--user-data-dir=${profile}`,
       'about:blank',
     ],
-    { env },
+    { env: browserEnvironment(env, { scratch, socketDirectory }) },
   )
   const port = await browser.waitForReady(
     () =>
