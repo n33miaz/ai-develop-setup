@@ -1,8 +1,6 @@
 # 0021. Atomic storage file and authenticated column encryption
 
-Status: escolha de um arquivo só é proposta, aguardando ratificação do mantenedor
-
-Em vigor no código, pendente de ratificação pelo mantenedor.
+Status: aceita em 24/11/2026
 
 ## Contexto
 

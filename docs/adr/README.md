@@ -21,13 +21,13 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0015](0015-ci-built-artifact-with-verified-self-update.md) | 0015. CI-built artifact with verified self-update | aceita |
 | [0016](0016-sanitized-public-issue-per-delivery.md) | 0016. Sanitized public issue per delivery | aceita |
 | [0017](0017-date-and-commit-versioning-during-express.md) | 0017. Date-and-commit versioning during the express period | substituída pela 0025 |
-| [0018](0018-mpl-2-0-exception-for-the-tauri-dependency-tree.md) | 0018. MPL-2.0 exception for the Tauri dependency tree | proposta |
+| [0018](0018-mpl-2-0-exception-for-the-tauri-dependency-tree.md) | 0018. MPL-2.0 exception for the Tauri dependency tree | aceita em 24/11/2026 |
 | [0019](0019-descriptive-issue-and-pr-titles.md) | 0019. Descriptive issue and pull request titles | aceita |
-| [0020](0020-local-api-authentication.md) | 0020. Local API authentication | proposta |
-| [0021](0021-storage-atomic-file-and-cipher.md) | 0021. Atomic storage file and authenticated column encryption | proposta |
+| [0020](0020-local-api-authentication.md) | 0020. Local API authentication | aceita em 24/11/2026 |
+| [0021](0021-storage-atomic-file-and-cipher.md) | 0021. Atomic storage file and authenticated column encryption | aceita em 24/11/2026 |
 | [0022](0022-account-profile-folders-and-automatic-switching.md) | 0022. Account profile folders and automatic account switching (substitui em parte a 0010) | aceita |
-| [0023](0023-remote-session-encryption.md) | 0023. Remote session encryption | proposta |
+| [0023](0023-remote-session-encryption.md) | 0023. Remote session encryption | aceita em 24/11/2026; escolha da biblioteca Noise em aberto |
 | [0024](0024-agent-authored-commits.md) | 0024. Agent-authored commits (substitui em parte a 0011 e a 0014) | aceita |
 | [0025](0025-semver-dev-prereleases-until-first-installer.md) | 0025. SemVer dev pre-releases until the first installer (substitui a 0017) | aceita |
-| [0026](0026-operating-system-vault.md) | 0026. Operating system vault for product secrets | proposta em 20/11/2026, em vigor no código |
-| [0027](0027-session-handoff.md) | 0027. Session handoff | proposta em 20/11/2026 |
+| [0026](0026-operating-system-vault.md) | 0026. Operating system vault for product secrets | aceita em 28/11/2026 |
+| [0027](0027-session-handoff.md) | 0027. Session handoff | aceita em 28/11/2026 |

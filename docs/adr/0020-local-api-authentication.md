@@ -1,8 +1,6 @@
 # 0020. Local API authentication
 
-Status: proposta, aguardando ratificação do mantenedor
-
-Em vigor no código, pendente de ratificação pelo mantenedor.
+Status: aceita em 24/11/2026
 
 ## Contexto
 A interface no navegador e o processo Rust da casca Tauri (ADR 0007) falam com o núcleo por WebSocket em loopback. Por essa conexão passam a abertura de sessões de terminal, o que se digita nelas e a saída delas. Quem fala com essa porta comanda um terminal do usuário com uma ferramenta de IA dentro.
