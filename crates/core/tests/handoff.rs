@@ -330,17 +330,61 @@ fn appends_context_and_account_switch_handoffs_in_order() {
     let expected = chain();
     let [first, second] = expected.clone();
     let owner = id(OWNER);
+    let policy = policy("propose", 80);
     let mut records = Vec::new();
-    append_handoff(&mut records, first, &owner, &accept_event(|_| {}), registry).unwrap();
+    append_handoff(
+        &mut records,
+        first,
+        &owner,
+        &policy,
+        &accept_event(|_| {}),
+        registry,
+    )
+    .unwrap();
     append_handoff(
         &mut records,
         second,
         &owner,
+        &policy,
         &accept_account_switch("device-1"),
         registry,
     )
     .unwrap();
     assert_eq!(records, expected);
+}
+
+#[test]
+fn append_follows_the_policy_mode_and_not_the_context_threshold() {
+    let [first, second] = chain();
+    for (before, record, event) in [
+        (Vec::new(), first.clone(), accept_event(|_| {})),
+        (vec![first], second, accept_account_switch("device-1")),
+    ] {
+        let append = |mode: &str| {
+            let mut records = before.clone();
+            let result = append_handoff(
+                &mut records,
+                record.clone(),
+                &id(OWNER),
+                &policy(mode, 100),
+                &event,
+                registry,
+            );
+            (result, records)
+        };
+        let trigger = record.trigger;
+
+        assert_eq!(
+            append("off"),
+            (Err(AppendError::Policy), before.clone()),
+            "{trigger:?}"
+        );
+        for mode in ["propose", "auto-with-consent"] {
+            let mut extended = before.clone();
+            extended.push(record.clone());
+            assert_eq!(append(mode), (Ok(()), extended), "{mode} {trigger:?}");
+        }
+    }
 }
 
 #[test]
@@ -350,7 +394,14 @@ fn append_rejects_consent_from_another_users_device() {
     let mut records = before.clone();
     let event = accept_account_switch("device-2");
 
-    let result = append_handoff(&mut records, second, &id(OWNER), &event, registry);
+    let result = append_handoff(
+        &mut records,
+        second,
+        &id(OWNER),
+        &policy("propose", 80),
+        &event,
+        registry,
+    );
 
     assert_eq!(records, before);
     assert_eq!(
@@ -370,6 +421,7 @@ fn append_rejects_a_broken_chain_with_valid_consent() {
         &mut records,
         second,
         &id(OWNER),
+        &policy("propose", 80),
         &accept_account_switch("device-1"),
         registry,
     );
@@ -388,7 +440,14 @@ fn append_rejects_model_refusal_even_with_an_accepted_alternative() {
     });
     let mut records = Vec::new();
 
-    let result = append_handoff(&mut records, record, &id(OWNER), &event, registry);
+    let result = append_handoff(
+        &mut records,
+        record,
+        &id(OWNER),
+        &policy("propose", 80),
+        &event,
+        registry,
+    );
 
     assert!(records.is_empty());
     assert_eq!(

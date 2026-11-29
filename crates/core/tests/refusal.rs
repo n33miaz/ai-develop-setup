@@ -824,6 +824,27 @@ fn refused_acceptance_leaves_the_chain_unchanged() {
 }
 
 #[test]
+fn disabled_handoff_leaves_the_chain_unchanged() {
+    // With a filled chain the same record would also fail the chain check.
+    for before in [Vec::new(), appended_chain()] {
+        let mut chain = before.clone();
+        assert_eq!(
+            append_refusal_handoff(
+                &mut chain,
+                record(),
+                &default_offer(),
+                &handoff("off"),
+                &consent(ACCEPTED, |_| {}),
+                &id("b-z"),
+                registry,
+            ),
+            Err(AppendError::Accept(AcceptError::Policy))
+        );
+        assert_eq!(chain, before);
+    }
+}
+
+#[test]
 fn invalid_chain_is_left_unchanged() {
     let mut unlinked = record();
     unlinked.previous_handoff_id = Some(id("handoff-0"));
@@ -872,6 +893,10 @@ fn append_errors_read_as_messages_and_keep_their_causes() {
             "handoff consent refused: the device does not belong to the lineage owner",
             "the device does not belong to the lineage owner",
         ]
+    );
+    assert_eq!(
+        messages(&AppendError::Policy),
+        ["the handoff policy does not allow the handoff"]
     );
     assert_eq!(
         messages(&AppendError::Chain(ChainError::PreviousHandoff)),

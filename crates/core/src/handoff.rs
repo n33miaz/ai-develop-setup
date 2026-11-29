@@ -251,6 +251,8 @@ pub enum AppendError {
     Consent(ConsentError),
     /// The offer refused the acceptance of a handoff after a model refusal.
     Accept(AcceptError),
+    /// The handoff policy does not allow a context or account-switch handoff.
+    Policy,
     Chain(ChainError),
 }
 
@@ -259,6 +261,7 @@ impl fmt::Display for AppendError {
         match self {
             Self::Consent(error) => write!(f, "handoff consent refused: {error}"),
             Self::Accept(error) => write!(f, "refusal handoff not accepted: {error}"),
+            Self::Policy => f.write_str("the handoff policy does not allow the handoff"),
             Self::Chain(error) => write!(f, "invalid handoff chain: {error}"),
         }
     }
@@ -270,20 +273,30 @@ impl Error for AppendError {
             Self::Consent(error) => Some(error),
             Self::Accept(error) => Some(error),
             Self::Chain(error) => Some(error),
+            Self::Policy => None,
         }
     }
 }
 
-/// Appends a context or account-switch handoff after validating consent and the full chain.
+/// Appends a context or account-switch handoff after validating consent, policy and the full chain.
 /// The caller supplies the lineage owner and the acceptance from its authenticated log.
 pub fn append_handoff(
     chain: &mut Vec<RecordSessionHandoffV2>,
     record: RecordSessionHandoffV2,
     owner_id: &CommonIdV1,
+    policy: &HandoffPolicy,
     event: &EventSessionHandoffV4,
     owner_at: impl Fn(&CommonIdV1, &CommonTimestampV1) -> Option<CommonIdV1>,
 ) -> Result<(), AppendError> {
     verify_consent(&record, owner_id, event, owner_at).map_err(AppendError::Consent)?;
+    // The context threshold gates the proposal, not an accepted handoff: full usage clears it.
+    let full = ContextUsage {
+        used: 1,
+        capacity: NonZeroU64::MIN,
+    };
+    if policy.evaluate(record.trigger, Some(full), Consent::Granted) != Decision::Proceed {
+        return Err(AppendError::Policy);
+    }
     push_validated(chain, record)
 }
 
