@@ -7,7 +7,9 @@
 #![allow(dead_code)]
 
 use std::{
-    env, fs, io,
+    env,
+    ffi::OsString,
+    fs, io,
     path::{Component, Path, PathBuf},
 };
 
@@ -106,14 +108,23 @@ impl Layout {
 
 /// The user's local data folder.
 pub(crate) fn local_data_dir() -> Option<PathBuf> {
-    let dir = if cfg!(windows) {
-        env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        env::var_os("XDG_DATA_HOME")
+    if cfg!(windows) {
+        env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
-    };
-    dir.filter(|dir| dir.is_absolute())
+            .filter(|dir| dir.is_absolute())
+    } else {
+        xdg_data_dir(env::var_os("XDG_DATA_HOME"), env::var_os("HOME"))
+    }
+}
+
+/// `XDG_DATA_HOME` counts only when absolute (the XDG spec ignores empty or relative values);
+/// otherwise `$HOME/.local/share`.
+fn xdg_data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    xdg_data_home
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.map(|home| Path::new(&home).join(".local/share")))
+        .filter(|dir| dir.is_absolute())
 }
 
 /// Folders no product root may equal or contain.

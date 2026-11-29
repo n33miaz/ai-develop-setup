@@ -235,3 +235,17 @@ fn a_linked_product_root_is_refused_and_its_target_kept() {
     assert!(real.join("versions/1.0.0/f").is_file());
     assert!(real.join("current").is_file());
 }
+
+#[test]
+fn an_empty_or_relative_xdg_data_home_falls_back_to_home() {
+    let home = base();
+    let fallback = Some(home.join(".local/share"));
+    for bad in ["", "relative/data"] {
+        let got = xdg_data_dir(Some(bad.into()), Some(home.clone().into()));
+        assert_eq!(got, fallback, "{bad:?}");
+    }
+    let xdg = home.join("xdg");
+    let got = xdg_data_dir(Some(xdg.clone().into()), Some(home.clone().into()));
+    assert_eq!(got, Some(xdg));
+    assert_eq!(xdg_data_dir(None, Some(home.into())), fallback);
+}
