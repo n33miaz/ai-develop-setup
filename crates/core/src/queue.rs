@@ -1113,7 +1113,7 @@ pub enum AdmissionRefusal {
     BugRuleWindowFull,
 }
 
-/// Limit of `QueuePolicy` that a remote change would loosen.
+/// Limit of `QueuePolicy` that a remote change would loosen or may not move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyLimit {
     AttemptLimit,
@@ -1128,8 +1128,9 @@ pub enum PolicyLimit {
 }
 
 /// The one rule for a policy that a remote device proposes: no limit ends more permissive than
-/// in force. A longer window is stricter; `host_confirm_seconds` has no stricter direction (a
-/// shorter wait abandons a session that may be alive), so it must stay equal. The destructuring
+/// in force. A longer window is stricter. Two fields have no stricter direction, so they must
+/// stay equal: a shorter `host_confirm_seconds` abandons a session that may be alive, and a
+/// smaller `clock_skew_seconds` moves anchored admissions out of the window. The destructuring
 /// lists every field, so a new limit does not compile until it gets its own direction.
 pub fn remote_policy_change(
     current: Option<&QueuePolicy>,
@@ -1182,7 +1183,7 @@ pub fn remote_policy_change(
         ),
         (
             Limit::ClockSkewSeconds,
-            next_clock_skew_seconds > clock_skew_seconds,
+            next_clock_skew_seconds != clock_skew_seconds,
         ),
         (
             Limit::ClockRewindSeconds,

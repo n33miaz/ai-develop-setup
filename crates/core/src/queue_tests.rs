@@ -601,11 +601,11 @@ fn moved(limit: PolicyLimit, up: bool) -> QueuePolicy {
 }
 
 /// Which moves loosen `limit`: up for a ceiling or a tolerance, down for the window length,
-/// and either way for the wait on the host, which has no stricter direction.
+/// and either way for the wait on the host and the clock skew, which have no stricter direction.
 fn loosening_moves(limit: PolicyLimit) -> &'static [bool] {
     match limit {
         PolicyLimit::WindowSeconds => &[false],
-        PolicyLimit::HostConfirmSeconds => &[true, false],
+        PolicyLimit::HostConfirmSeconds | PolicyLimit::ClockSkewSeconds => &[true, false],
         _ => &[true],
     }
 }
@@ -676,7 +676,6 @@ fn remote_policy_change_refuses_a_mixed_change() {
         window_admissions: NonZeroUsize::new(1).unwrap(),
         manual_window_admissions: NonZeroUsize::new(1).unwrap(),
         bug_rule_window_admissions: NonZeroUsize::new(1).unwrap(),
-        clock_skew_seconds: 0,
         clock_rewind_seconds: 0,
         ..current.clone()
     };
@@ -814,6 +813,88 @@ fn replay_applies_the_remote_rule_to_the_log() {
     );
     let local = replay_with_policy(&typed(reanchored("device-01", "local_ui")), None).unwrap();
     assert_eq!(local.anchor.map(|anchor| anchor.via()), Some(LocalUi));
+}
+
+/// A smaller clock skew moves an anchored admission to the anchor and out of the window, so a
+/// remote device never changes it: the live decision and the replay keep the refusal in force.
+#[test]
+fn a_remote_device_never_shrinks_the_clock_skew() {
+    use AdmissionRefusal::WindowFull;
+    let in_force = QueuePolicy {
+        window_seconds: NonZeroU64::new(60).unwrap(),
+        manual_window_admissions: NonZeroUsize::new(1).unwrap(),
+        clock_skew_seconds: 5,
+        ..policy()
+    };
+    let no_skew = QueuePolicy {
+        clock_skew_seconds: 0,
+        ..in_force.clone()
+    };
+    // Seconds after 03:00:00: an admission at 100 covered by an anchor at 0, a request at 96.
+    let at = |second: u64| format!("2030-01-02T03:{:02}:{:02}Z", second / 60, second % 60);
+    let covered = manual_at("task-01", &at(100), 3);
+    let anchor = owner_anchor(&at(0), 3);
+    let candidate = manual_at("task-02", &at(96), 5);
+    let history = std::slice::from_ref(&covered);
+    assert_eq!(
+        admit_anchored(&candidate, history, &in_force, &anchor),
+        Err(WindowFull)
+    );
+    assert_eq!(
+        admit_anchored(&candidate, history, &no_skew, &anchor),
+        Ok(()),
+        "the smaller skew admits what the policy in force refuses"
+    );
+    let phone = device("phone-01", "owner-01", RemoteDevice);
+    let queue = stopped_record(id("queue-01"), &phone);
+    assert_eq!(
+        change_queue_policy(&queue, Some(&phone), Some(&in_force), &no_skew, 5, 5),
+        Err(QueueRefusal::RemotePolicyLoosens(
+            PolicyLimit::ClockSkewSeconds
+        ))
+    );
+
+    // The same history in the log, with the skew changed by `change` (actor, via) before the
+    // request.
+    let log = |change: Option<(&str, &str)>| {
+        let mut stream = Stream::new()
+            .policy_changed(&in_force)
+            .admit("task-01", 1)
+            .push(
+                "clock_reanchored",
+                OWNER_DEVICE,
+                serde_json::to_value(anchor.event_data()).unwrap(),
+            );
+        if change.is_some() {
+            stream = stream.policy_changed(&no_skew);
+        }
+        let mut values = stream.admit("task-02", 1).numbered();
+        for (index, second) in [(0, 0), (1, 0), (2, 100), (3, 0)] {
+            values[index]["ts"] = at(second).into();
+        }
+        let request = values.len() - 1;
+        values[request]["ts"] = at(96).into();
+        if let Some((actor, via)) = change {
+            values[4]["ts"] = at(50).into();
+            values[4]["actor"]["id"] = actor.into();
+            values[4]["data"]["via"] = via.into();
+        }
+        typed(values)
+    };
+    assert_eq!(
+        replay_with_policy(&log(None), None).err(),
+        Some(ReplayRefusal::Admission(WindowFull))
+    );
+    assert!(
+        replay_with_policy(&log(Some(("device-01", "local_ui"))), None).is_ok(),
+        "the owner may still change it locally"
+    );
+    assert_eq!(
+        replay_with_policy(&log(Some(("phone-01", "remote_device"))), None).err(),
+        Some(ReplayRefusal::RemoteChange(
+            QueueRefusal::RemotePolicyLoosens(PolicyLimit::ClockSkewSeconds)
+        ))
+    );
 }
 
 #[test]
