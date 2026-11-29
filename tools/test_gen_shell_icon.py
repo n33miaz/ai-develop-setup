@@ -63,6 +63,7 @@ class ShellIconTest(unittest.TestCase):
 
         rows = zlib.decompress(b"".join(payload for tag, payload in chunks if tag == b"IDAT"))
         stride = 1 + 128 * 4
+        self.assertEqual(len(rows), 128 * stride)
         self.assertEqual(rows[:5], b"\x00\x00\x00\x00\x00")
         middle = (128 // 2) * stride + 1 + (128 // 2) * 4
         self.assertEqual(rows[middle : middle + 4], bytes(DISC))
