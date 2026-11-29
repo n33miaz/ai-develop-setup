@@ -1,0 +1,218 @@
+"""Monta o pacote versionado e o manifesto com SHA-256 por arquivo (ADR 0029, ADR 0015).
+
+  python3 tools/package/build_package.py build --source PASTA --version V --out PASTA_SAIDA
+  python3 tools/package/build_package.py verify --manifest ARQUIVO --archive ARQUIVO
+
+`build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
+existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
+falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
+Erro de entrada ou de conferência termina com código 1.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import stat
+import sys
+import zipfile
+from pathlib import Path, PurePosixPath
+
+SCHEMA = "urn:ads:manifest:package:1"
+SEMVER = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+)
+FIXED_TIME = (1980, 1, 1, 0, 0, 0)
+CHUNK = 1 << 20
+
+
+class PackageError(Exception):
+    pass
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_version(version):
+    if not isinstance(version, str) or not SEMVER.match(version):
+        raise PackageError("versão inválida: %r" % (version,))
+
+
+def check_entry_path(name):
+    if not isinstance(name, str) or not name or "\\" in name or "\x00" in name:
+        raise PackageError("caminho inválido no pacote: %r" % (name,))
+    if PurePosixPath(name).is_absolute() or re.match(r"^[A-Za-z]:", name):
+        raise PackageError("caminho inválido no pacote: %r" % (name,))
+    if any(part in ("", ".", "..") for part in name.split("/")):
+        raise PackageError("caminho inválido no pacote: %r" % (name,))
+
+
+def collect(source):
+    """Lista (caminho relativo, caminho real) em ordem estável; recusa link simbólico e arquivo especial."""
+    source = Path(source)
+    if not source.is_dir() or source.is_symlink():
+        raise PackageError("a origem não é uma pasta: %s" % source)
+    found = []
+    stack = [source]
+    while stack:
+        folder = stack.pop()
+        for child in folder.iterdir():
+            mode = child.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise PackageError("link simbólico não entra no pacote: %s" % child)
+            if stat.S_ISDIR(mode):
+                stack.append(child)
+            elif stat.S_ISREG(mode):
+                found.append((child.relative_to(source).as_posix(), child))
+            else:
+                raise PackageError("arquivo especial não entra no pacote: %s" % child)
+    found.sort(key=lambda item: item[0])
+    if not found:
+        raise PackageError("a origem não tem arquivos")
+    for name, _ in found:
+        check_entry_path(name)
+    return found
+
+
+def build(source, version, out):
+    check_version(version)
+    source = Path(source).resolve()
+    out = Path(out).resolve()
+    if out == source or source in out.parents or out in source.parents:
+        raise PackageError("a saída tem de ficar fora da origem, e a origem fora da saída")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise PackageError("a pasta de saída tem de estar vazia ou não existir: %s" % out)
+    files = collect(source)
+    out.mkdir(parents=True, exist_ok=True)
+    archive_path = out / ("ads-%s.zip" % version)
+    entries = []
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name, real in files:
+            info = zipfile.ZipInfo(name, FIXED_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            info.create_system = 3
+            digest = hashlib.sha256()
+            size = 0
+            with open(real, "rb") as handle, archive.open(info, "w") as target:
+                for chunk in iter(lambda: handle.read(CHUNK), b""):
+                    digest.update(chunk)
+                    size += len(chunk)
+                    target.write(chunk)
+            entries.append({"path": name, "size": size, "sha256": digest.hexdigest()})
+    manifest = {
+        "schema": SCHEMA,
+        "version": version,
+        "archive": {
+            "name": archive_path.name,
+            "size": archive_path.stat().st_size,
+            "sha256": sha256_file(archive_path),
+        },
+        "files": entries,
+    }
+    manifest_path = out / ("ads-%s.manifest.json" % version)
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    return archive_path, manifest_path
+
+
+def load_manifest(path):
+    try:
+        manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise PackageError("não foi possível ler o manifesto: %s" % error) from error
+    if not isinstance(manifest, dict) or set(manifest) != {"schema", "version", "archive", "files"}:
+        raise PackageError("manifesto com chaves inesperadas")
+    if manifest["schema"] != SCHEMA:
+        raise PackageError("esquema desconhecido: %r" % (manifest["schema"],))
+    check_version(manifest["version"])
+    archive = manifest["archive"]
+    if not isinstance(archive, dict) or set(archive) != {"name", "size", "sha256"}:
+        raise PackageError("seção archive inválida")
+    files = manifest["files"]
+    if not isinstance(files, list) or not files:
+        raise PackageError("o manifesto não lista arquivos")
+    seen = set()
+    for entry in files:
+        if not isinstance(entry, dict) or set(entry) != {"path", "size", "sha256"}:
+            raise PackageError("entrada de arquivo inválida")
+        check_entry_path(entry["path"])
+        if entry["path"] in seen:
+            raise PackageError("caminho repetido no manifesto: %s" % entry["path"])
+        seen.add(entry["path"])
+        if not isinstance(entry["size"], int) or isinstance(entry["size"], bool) or entry["size"] < 0:
+            raise PackageError("tamanho inválido: %s" % entry["path"])
+    for item in [archive] + files:
+        if not isinstance(item["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
+            raise PackageError("SHA-256 inválido no manifesto")
+    return manifest
+
+
+def verify(manifest_path, archive_path):
+    manifest = load_manifest(manifest_path)
+    archive_path = Path(archive_path)
+    expected = manifest["archive"]
+    if not archive_path.is_file():
+        raise PackageError("pacote ausente: %s" % archive_path)
+    if archive_path.stat().st_size != expected["size"] or sha256_file(archive_path) != expected["sha256"]:
+        raise PackageError("o pacote não bate com o manifesto (tamanho ou SHA-256)")
+    wanted = {entry["path"]: entry for entry in manifest["files"]}
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            infos = archive.infolist()
+            names = [info.filename for info in infos]
+            if len(names) != len(set(names)):
+                raise PackageError("entrada repetida no pacote")
+            for name in names:
+                check_entry_path(name)
+            if set(names) != set(wanted):
+                extra = sorted(set(names) - set(wanted))
+                missing = sorted(set(wanted) - set(names))
+                raise PackageError("entradas divergem do manifesto (a mais: %s; a menos: %s)" % (extra, missing))
+            for info in infos:
+                digest = hashlib.sha256()
+                size = 0
+                with archive.open(info) as handle:
+                    for chunk in iter(lambda: handle.read(CHUNK), b""):
+                        digest.update(chunk)
+                        size += len(chunk)
+                entry = wanted[info.filename]
+                if size != entry["size"] or digest.hexdigest() != entry["sha256"]:
+                    raise PackageError("conteúdo diverge do manifesto: %s" % info.filename)
+    except zipfile.BadZipFile as error:
+        raise PackageError("pacote ilegível: %s" % error) from error
+    return manifest
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    build_parser = sub.add_parser("build")
+    build_parser.add_argument("--source", required=True)
+    build_parser.add_argument("--version", required=True)
+    build_parser.add_argument("--out", required=True)
+    verify_parser = sub.add_parser("verify")
+    verify_parser.add_argument("--manifest", required=True)
+    verify_parser.add_argument("--archive", required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "build":
+            archive, manifest = build(args.source, args.version, args.out)
+            verify(manifest, archive)
+            print("pacote: %s\nmanifesto: %s" % (archive, manifest))
+        else:
+            result = verify(args.manifest, args.archive)
+            print("conferido: %d arquivos, versão %s" % (len(result["files"]), result["version"]))
+    except PackageError as error:
+        print("erro: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
