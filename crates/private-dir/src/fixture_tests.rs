@@ -145,16 +145,15 @@ fn subfolder_replaced_before_opening_loses_only_the_named_file() {
     assert_eq!(error.kind(), ErrorKind::DirectoryNotEmpty);
     #[cfg(windows)]
     {
+        use crate::win::NtStatusError;
         use windows::Win32::Foundation::STATUS_DIRECTORY_NOT_EMPTY;
 
         assert_eq!(error.kind(), ErrorKind::Other);
-        let message = error.to_string();
-        let status = message
-            .split_whitespace()
-            .last()
-            .and_then(|code| code.strip_prefix("0x"))
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok());
-        assert_eq!(status, Some(STATUS_DIRECTORY_NOT_EMPTY.0 as u32), "{error}");
+        let cause = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<NtStatusError>())
+            .expect("NT status");
+        assert_eq!(cause.status, STATUS_DIRECTORY_NOT_EMPTY);
     }
     assert!(!temp.path("nested/listed").exists());
     assert_eq!(temp.read("nested/unlisted"), "unlisted");

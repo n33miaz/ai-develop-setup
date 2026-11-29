@@ -221,6 +221,19 @@ fn os_error(error: windows::core::Error) -> io::Error {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct NtStatusError {
+    pub(super) status: NTSTATUS,
+}
+
+impl std::fmt::Display for NtStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the system answered {:#010x}", self.status.0 as u32)
+    }
+}
+
+impl std::error::Error for NtStatusError {}
+
 fn status_error(status: NTSTATUS) -> io::Error {
     let kind = match status {
         STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => io::ErrorKind::NotFound,
@@ -228,10 +241,7 @@ fn status_error(status: NTSTATUS) -> io::Error {
         STATUS_ACCESS_DENIED => io::ErrorKind::PermissionDenied,
         _ => io::ErrorKind::Other,
     };
-    io::Error::new(
-        kind,
-        format!("the system answered {:#010x}", status.0 as u32),
-    )
+    io::Error::new(kind, NtStatusError { status })
 }
 
 /// Opens the folder `path` itself (a reparse point is opened, not followed) and holds it: until
