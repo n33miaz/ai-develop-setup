@@ -556,7 +556,7 @@ fn three(log: &mut EventLog) -> Vec<EventEnvelopeV1> {
 }
 
 #[test]
-fn legacy_approval_read_requires_an_explicit_owner_among_identical_plans() {
+fn legacy_approval_without_a_cause_stays_as_written_among_identical_plans() {
     let path = fixture();
     let anchor = MemoryAnchor::default();
     let mut log = anchored(&path, &anchor).unwrap();
@@ -604,7 +604,12 @@ fn legacy_approval_read_requires_an_explicit_owner_among_identical_plans() {
             .remove(0)
             .event
     };
-    assert_eq!(read(&log, 2), grant);
+    // Without a cause, no later start decides which plan the grant was for.
+    let unchanged = |log: &EventLog| {
+        assert_eq!(read(log, 1), request);
+        assert_eq!(read(log, 2), grant);
+    };
+    unchanged(&log);
     for (n, id) in [(5, "second"), (6, "first")] {
         let mut start = event(
             &format!("action/{id}"),
@@ -616,19 +621,7 @@ fn legacy_approval_read_requires_an_explicit_owner_among_identical_plans() {
         );
         start.r#type = EventEnvelopeV1Type::new("urn:ads:event:action.started:1").unwrap();
         log.append(&start).unwrap();
-        if id == "second" {
-            for original in [&request, &grant] {
-                let migrated = read(&log, original.seq.get());
-                let mut expected = original.clone();
-                expected.r#type =
-                    EventEnvelopeV1Type::new(original.r#type.as_str().replace(":1", ":2")).unwrap();
-                expected.data.insert("action_id".into(), id.into());
-                assert_eq!(migrated, expected);
-            }
-        } else {
-            assert_eq!(read(&log, 1), request);
-            assert_eq!(read(&log, 2), grant);
-        }
+        unchanged(&log);
     }
     assert_eq!(log.verify_chain(), Ok(6));
 }
@@ -688,8 +681,29 @@ fn legacy_denial_and_expiry_follow_the_request_cause_across_pages() {
         );
         assert_eq!(migrated.id, closed.id);
         assert_eq!(migrated.cause, closed.cause);
+
+        // A later row that names this approval for another action does not move the owner.
+        let mut start = event(
+            &format!("action/other-{decision}"),
+            1,
+            n + 5,
+            serde_json::json!({
+                "action_id":format!("other-{decision}"),"approval_id":decision,
+                "plan_hash":format!("sha256:{}", "cd".repeat(32))
+            }),
+        );
+        start.r#type = EventEnvelopeV1Type::new("urn:ads:event:action.started:1").unwrap();
+        log.append(&start).unwrap();
+        for seq in [1, 2] {
+            let read = log
+                .read_stream(&request.stream, seq, 1)
+                .unwrap()
+                .remove(0)
+                .event;
+            assert_eq!(read.data["action_id"], "owner", "{decision} {seq}");
+        }
     }
-    assert_eq!(log.verify_chain(), Ok(5));
+    assert_eq!(log.verify_chain(), Ok(7));
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

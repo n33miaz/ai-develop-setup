@@ -22,27 +22,23 @@ fn valid(event: &EventEnvelopeV1) -> bool {
     ads_contracts::reencode(event.r#type.as_str(), value).is_some_and(|result| result.is_ok())
 }
 
-/// Resolve the entire approval stream even when a page contains only its decision.
-/// An action may explicitly name the approval, or the request may cite the planned event.
+/// Resolve the entire approval stream even when a page contains only its decision. Only the
+/// request and its decision count, so no later row moves the owner: the request names the
+/// action or cites its planned event; without either the stream stays as written.
 fn owner(
     tx: &Transaction<'_>,
     keys: &dyn KeyProvider,
     approval: &str,
 ) -> Result<Option<String>, StorageError> {
     let mut statement = tx.prepare(&format!(
-        "SELECT {ROW_COLUMNS} FROM event WHERE approval_id = ?1 ORDER BY position LIMIT 5"
+        "SELECT {ROW_COLUMNS} FROM event WHERE approval_id = ?1 AND stream = ?2 AND seq <= 2
+         ORDER BY seq"
     ))?;
-    let mut rows = statement.query([approval])?;
+    let mut rows = statement.query(params![approval, format!("approval/{approval}")])?;
     let mut owner = None;
     let mut plan_hash = None;
     let mut requested = false;
-    let mut count = 0;
     while let Some(record) = rows.next()? {
-        count += 1;
-        // One request, one decision, one start and one outcome can name this approval.
-        if count > 4 {
-            return Ok(None);
-        }
         let mut row = Row::from_sql(record)?;
         let event = decrypt(&mut row, keys)?;
         let kind = event.r#type.as_str();
@@ -84,7 +80,6 @@ fn owner(
             }
             GRANTED | "urn:ads:event:approval.denied:2" | "urn:ads:event:approval.expired:2"
                 if event.seq.get() == 2 && requested => {}
-            "urn:ads:event:action.started:1" | "urn:ads:event:action.executed:1" if requested => {}
             _ => return Ok(None),
         }
         if let Some(id) = named
@@ -108,7 +103,8 @@ pub(super) fn upgrade_page(
     let Some(action) = owner(tx, keys, approval)? else {
         return Ok(());
     };
-    for row in page {
+    // Rows after the decision are not the ones the owner was read from.
+    for row in page.iter_mut().filter(|row| row.event.seq.get() <= 2) {
         if let Some(kind) = current_type(row.event.r#type.as_str()) {
             row.event.r#type =
                 EventEnvelopeV1Type::new(kind).map_err(|_| StorageError::InvalidEvent)?;
