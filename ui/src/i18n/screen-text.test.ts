@@ -25,7 +25,10 @@ function isAllowed(text: string): boolean {
 function literalPieces(node: ts.Node): string[] {
   if (ts.isStringLiteralLike(node)) return [node.text]
   if (ts.isTemplateExpression(node)) {
-    return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)]
+    return [
+      node.head.text,
+      ...node.templateSpans.flatMap((span) => [...literalPieces(span.expression), span.literal.text]),
+    ]
   }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
     return literalPieces(node.expression)
@@ -37,6 +40,7 @@ function literalPieces(node: ts.Node): string[] {
     const op = node.operatorToken.kind
     if (
       op === ts.SyntaxKind.AmpersandAmpersandToken ||
+      op === ts.SyntaxKind.PlusToken ||
       op === ts.SyntaxKind.BarBarToken ||
       op === ts.SyntaxKind.QuestionQuestionToken
     ) {
@@ -91,14 +95,15 @@ describe('screen text goes through the translator', () => {
   it('flags fixed JSX text and literal visible props', () => {
     const source = [
       'export const A = () => (',
-      '  <main aria-label="Main" title={`Hi`} placeholder={ok ? t("k") : "Type here"}>',
+      '  <main aria-label="Main" title={`Hi`} placeholder={ok ? t("k") : "Type here"} alt={`${busy ? "Saving" : "Save"}`}>',
       '    Hello',
       '    {flag && "Saved"}',
       '    {`Done ${n}`}',
+      '    <input placeholder={"Search " + category} />',
       '  </main>',
       ')',
     ].join('\n')
-    expect(findScreenText('a.tsx', source)).toHaveLength(6)
+    expect(findScreenText('a.tsx', source)).toHaveLength(9)
   })
 
   it('accepts translated text, symbols, urls and non-visible props', () => {
