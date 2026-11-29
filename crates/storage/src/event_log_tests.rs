@@ -3581,6 +3581,29 @@ mod gate_journal {
     }
 
     #[test]
+    fn a_restart_reports_a_skipped_history_while_a_request_stays_open() {
+        let kind = "urn:ads:event:approval.denied:2";
+        let path = fixture();
+        let anchor = MemoryAnchor::default();
+        let mut log = anchored(&path, &anchor).unwrap();
+        let broken = unreplayable(&mut log, "broken", 10);
+        let skipped = Ok(vec![("broken".to_owned(), crate::Unreadable::ReplayFailed)]);
+        assert_eq!(restart(&mut log, &[]), skipped);
+
+        let open = open_requests(&log, &broken);
+        log.close_unreadable_request(&broken, &closing(kind, &broken, &open[0], 200))
+            .unwrap();
+        assert_eq!(open_requests(&log, &broken).len(), 1);
+        assert_eq!(restart(&mut log, &[]), skipped);
+        assert_eq!(log.verify_chain(), Ok(4));
+
+        log.close_unreadable_request(&broken, &closing(kind, &broken, &open[1], 201))
+            .unwrap();
+        assert_eq!(restart(&mut log, &[]), Ok(Vec::new()));
+        assert_eq!(log.verify_chain(), Ok(5));
+    }
+
+    #[test]
     fn a_new_event_that_fails_aborts_the_whole_restart_pass() {
         // The second action gets the id of its own plan, then of the first action's plan.
         for (second_id, error) in [
