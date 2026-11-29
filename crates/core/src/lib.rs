@@ -18,6 +18,8 @@ pub mod vault;
 
 #[cfg(test)]
 mod test_timestamp;
+#[cfg(test)]
+mod timestamp_tests;
 
 /// Package name as declared in the manifest.
 pub const fn crate_name() -> &'static str {

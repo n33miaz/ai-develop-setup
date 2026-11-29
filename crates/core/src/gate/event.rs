@@ -97,57 +97,12 @@ impl PlanHash {
     }
 }
 
-/// `(date and time to the second, microseconds)`; `None` when the text is not a timestamp.
-/// Needed because the optional fraction makes plain text comparison wrong.
-fn timestamp_key(text: &str) -> Option<(&str, u32)> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 20 || !text.is_ascii() {
-        return None;
-    }
-    let shape = b"dddd-dd-ddTdd:dd:dd";
-    let shaped = bytes[..19].iter().zip(shape).all(|(b, s)| match s {
-        b'd' => b.is_ascii_digit(),
-        other => b == other,
-    });
-    if !shaped {
-        return None;
-    }
-    let number = |from: usize, to: usize| text[from..to].parse::<u32>().ok();
-    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
-    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return None,
-    };
-    // A leap second exists only as the last second of a day.
-    let real = (1..=days).contains(&day)
-        && hour < 24
-        && minute < 60
-        && (second < 60 || (second == 60 && hour == 23 && minute == 59));
-    if !real {
-        return None;
-    }
-    let micros = match &text[19..] {
-        "Z" => 0,
-        tail => {
-            let digits = tail.strip_prefix('.')?.strip_suffix('Z')?;
-            if !(1..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            format!("{digits:0<6}").parse().ok()?
-        }
-    };
-    Some((&text[..19], micros))
-}
+use crate::timestamp::instant_key;
 
 impl Timestamp {
     pub(super) fn precedes_by_more_than(&self, other: &Self, seconds: u64) -> bool {
-        let (earlier, earlier_micros) = timestamp_key(&self.0).expect("validated timestamp");
-        let (later, later_micros) = timestamp_key(&other.0).expect("validated timestamp");
+        let (earlier, earlier_micros) = instant_key(&self.0).expect("validated timestamp");
+        let (later, later_micros) = instant_key(&other.0).expect("validated timestamp");
         if (earlier, earlier_micros) >= (later, later_micros) {
             return false;
         }
@@ -168,7 +123,7 @@ impl Timestamp {
 
     /// Compared as instants: `05Z` and `05.000Z` are the same one, and neither is before.
     pub fn is_before(&self, other: &Timestamp) -> bool {
-        timestamp_key(&self.0) < timestamp_key(&other.0)
+        instant_key(&self.0) < instant_key(&other.0)
     }
 }
 
