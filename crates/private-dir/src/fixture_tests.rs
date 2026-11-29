@@ -2,10 +2,35 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::FixtureDir;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir_name(label: &str, stamp: u128) -> String {
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{label}-{}-{stamp}-{counter}", std::process::id())
+}
+
+#[test]
+fn folders_created_in_parallel_with_the_same_timestamp_do_not_collide() {
+    // A current stamp keeps folders left by earlier runs out of the way.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| Temp::with_stamp("parallel", &[], stamp)))
+            .collect();
+        // Every folder stays alive until all of them exist.
+        let dirs: Vec<_> = handles.into_iter().map(|handle| handle.join()).collect();
+        assert!(dirs.iter().all(Result::is_ok));
+    });
+}
 
 /// A folder of one test inside the repository's `.test-tmp`, removed entry by entry on drop.
 struct Temp {
@@ -16,6 +41,14 @@ struct Temp {
 impl Temp {
     /// `entries` are every relative path the test may leave, children before parents.
     fn new(label: &str, entries: &'static [&'static str]) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::with_stamp(label, entries, stamp)
+    }
+
+    fn with_stamp(label: &str, entries: &'static [&'static str], stamp: u128) -> Self {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
@@ -23,11 +56,7 @@ impl Temp {
             .join(".test-tmp")
             .join("private-dir");
         fs::create_dir_all(&base).unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = base.join(format!("{label}-{}-{stamp}", std::process::id()));
+        let root = base.join(temp_dir_name(label, stamp));
         fs::create_dir(&root).unwrap();
         Self { root, entries }
     }
@@ -116,16 +145,15 @@ fn subfolder_replaced_before_opening_loses_only_the_named_file() {
     assert_eq!(error.kind(), ErrorKind::DirectoryNotEmpty);
     #[cfg(windows)]
     {
+        use crate::win::NtStatusError;
         use windows::Win32::Foundation::STATUS_DIRECTORY_NOT_EMPTY;
 
         assert_eq!(error.kind(), ErrorKind::Other);
-        let message = error.to_string();
-        let status = message
-            .split_whitespace()
-            .last()
-            .and_then(|code| code.strip_prefix("0x"))
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok());
-        assert_eq!(status, Some(STATUS_DIRECTORY_NOT_EMPTY.0 as u32), "{error}");
+        let cause = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<NtStatusError>())
+            .expect("NT status");
+        assert_eq!(cause.status, STATUS_DIRECTORY_NOT_EMPTY);
     }
     assert!(!temp.path("nested/listed").exists());
     assert_eq!(temp.read("nested/unlisted"), "unlisted");

@@ -21,6 +21,17 @@ use ads_core::gate::{
     TargetRequest, Timestamp, Ulid, Verdict, Via, classify,
 };
 
+#[cfg(windows)]
+pub const DELETE_POLICY: &str = "quarantine_enabled = false";
+#[cfg(not(windows))]
+pub const DELETE_POLICY: &str = "";
+
+/// Policies that can carry a delete request through to a disk mutation.
+#[cfg(windows)]
+pub const DELETE_POLICIES: &[&str] = &["", DELETE_POLICY];
+#[cfg(not(windows))]
+pub const DELETE_POLICIES: &[&str] = &[""];
+
 pub const SENTINEL: &str = "sentinel.txt";
 pub const SENTINEL_TEXT: &str = "must survive";
 
@@ -47,10 +58,17 @@ impl Sandbox {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
-        let root = base.join("ads-fs").join(unique);
-        assert!(root.starts_with(base) && base.is_absolute());
-        assert!(!root.exists(), "the folder of a test is new");
-        fs::create_dir_all(&root).unwrap();
+        assert!(base.is_absolute());
+        let resolved_suite = fs::canonicalize(base).unwrap().join("ads-fs");
+        let suite = base.join("ads-fs");
+        fs::create_dir_all(&suite).unwrap();
+        assert_eq!(fs::canonicalize(&suite).unwrap(), resolved_suite);
+        let root = suite.join(&unique);
+        fs::create_dir(&root).expect("the folder of a test must be new");
+        assert_eq!(
+            fs::canonicalize(&root).unwrap(),
+            resolved_suite.join(unique)
+        );
         let fence = root.join("fence");
         let outside = root.join("outside");
         fs::create_dir(&fence).unwrap();
@@ -70,13 +88,6 @@ impl Sandbox {
             fence_text,
         };
         assert_eq!(sandbox.executor("").fence_text(), sandbox.fence_text);
-        // The resolved fence is still under the temporary folder of the target directory.
-        let resolved_base = fs::canonicalize(base).unwrap();
-        assert!(
-            fs::canonicalize(&sandbox.fence)
-                .unwrap()
-                .starts_with(&resolved_base)
-        );
         sandbox
     }
 
@@ -101,9 +112,7 @@ impl Sandbox {
             .with_work_roots(vec![AbsPath::parse(&self.work_root()).unwrap()])
     }
 
-    /// An executor that removes for good on every system (`definitive_delete = "isolated"`),
-    /// so that the tests of removal run on Linux too. The shipped default is another, and
-    /// has tests of its own: see [`Self::shipped_executor`].
+    /// Exercises the configuration used by existing installations with `isolated` selected.
     pub fn executor(&self, overrides: &str) -> Executor {
         self.shipped_executor(overrides).with_limits(limits(""))
     }
@@ -143,8 +152,7 @@ impl Sandbox {
     }
 }
 
-/// The parameters of the tests: the shipped ones, removing for good on every system, with
-/// the keys of `overrides` on top.
+/// Test parameters with the legacy deletion setting and the requested overrides.
 pub fn limits(overrides: &str) -> Limits {
     let base = match overrides.contains("definitive_delete") {
         true => "",

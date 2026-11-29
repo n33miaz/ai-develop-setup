@@ -123,7 +123,7 @@ bash .github/scripts/check-commits.test.sh
 
 ## Módulos de segurança
 
-Proposta, aguardando ratificação do mantenedor. Mudanças nos módulos abaixo exigem uma revisão a mais antes de juntar, além do `ci-ok` verde. Cada correção pedida vira commit novo no mesmo PR ou issue aberta antes da junção.
+Ratificada pelo mantenedor em 24/11/2026. Mudanças nos módulos abaixo exigem uma revisão a mais antes de juntar, além do `ci-ok` verde. Cada correção pedida vira commit novo no mesmo PR ou issue aberta antes da junção.
 
 | Módulo | Por quê |
 |---|---|
@@ -151,7 +151,7 @@ Títulos e descrições de issue e PR, nomes de branch, assuntos de commit, come
 
 O Dependabot abre, toda segunda-feira, PRs para a `develop` com as atualizações de Cargo, npm (`ui/` e `contracts/`) e GitHub Actions; as menores e de correção vêm agrupadas por ecossistema, as maiores uma a uma ([.github/dependabot.yml](.github/dependabot.yml)). Nas Actions, fixadas por SHA, ele troca o SHA e o comentário de versão juntos.
 
-Depois do CI verde num PR do Dependabot, o workflow `dependabot-coauthor.yml` acrescenta o mantenedor como coautor nas mensagens dos commits do PR, confere que cada commit mantém a árvore e o autor que o CI aprovou e pede o CI de novo, para o `ci-ok` existir no commit reescrito. Ele só age em PR aberto do Dependabot para a `develop`, sem commit de merge. É a única reescrita de histórico do repositório, automática e restrita a branches `dependabot/*` ainda não juntadas; desliga-se com `coauthor = "none"` em `defaults/dependencies.toml`. Os commits do Dependabot ficam fora do job `commits` (são de robô), e o PR é juntado como os demais, por merge commit depois do `ci-ok` verde.
+Depois do CI verde num PR do Dependabot, o workflow `dependabot-coauthor.yml` acrescenta o mantenedor como coautor nas mensagens dos commits do PR, confere que cada commit mantém a árvore e o autor que o CI aprovou e pede o CI de novo, por `workflow_dispatch`, no commit reescrito. O GitHub não mostra essa execução nos checks do PR, e a execução de `pull_request` aberta pelo push do workflow fica esperando aprovação (`action_required`); é esperado, e o `ci-ok` não depende dela. Quando a execução pedida termina, o job `report` do mesmo workflow publica no commit reescrito um status `ci-ok`, com link para ela, só se ela rodou naquele commit e naquela branch, foi pedida pelo próprio workflow, todos os jobs dela passaram ou foram pulados e o PR ainda está nesse commit. Se não, nada é publicado e o PR segue bloqueado; uma nova execução do CI disparada à mão não é copiada, e o caminho é pedir ao Dependabot que refaça o PR (`@dependabot rebase`), o que recomeça o fluxo. Ele só age em PR aberto do Dependabot para a `develop`, sem commit de merge. É a única reescrita de histórico do repositório, automática e restrita a branches `dependabot/*` ainda não juntadas; desliga-se com `coauthor = "none"` em `defaults/dependencies.toml`. Os commits do Dependabot ficam fora do job `commits` (são de robô), e o PR é juntado como os demais, por merge commit depois do `ci-ok` verde.
 
 ## Versões
 

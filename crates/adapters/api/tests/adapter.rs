@@ -3,7 +3,7 @@ use ads_adapter_api::{
     parse_request_body, parse_response, usage_record,
 };
 use ads_contracts::{RecordApiUsageV3CostBasis, RecordApiUsageV3Outcome};
-use ads_core::spend::{Month, Refusal, SpendGuard};
+use ads_core::spend::SpendLimit;
 
 const PROVIDER: &str = r#"
 [providers.provider-a]
@@ -16,10 +16,6 @@ price_version = "prices-2030-01-01"
 
 fn config(extra: &str) -> ApiConfig {
     ApiConfig::from_toml(&format!("{extra}\n{PROVIDER}")).expect("valid config")
-}
-
-fn month(m: u8) -> Month {
-    Month::new(2030, m).expect("month")
 }
 
 fn request(text: &str) -> ChatRequest {
@@ -48,125 +44,26 @@ fn defaults_are_off_without_cap_or_provider() {
 }
 
 #[test]
-fn a_provider_with_a_cap_is_still_refused_while_disabled() {
-    let cfg = config("monthly_cap_usd = 10.0");
-    assert!(!cfg.enabled());
-    let mut guard = SpendGuard::new(&cfg, month(1), 0);
-    assert_eq!(guard.authorize(month(1), 1).unwrap_err(), Refusal::Disabled);
-}
-
-#[test]
-fn enabled_without_a_cap_refuses_every_call() {
-    let cfg = config("enabled = true");
-    let mut guard = SpendGuard::new(&cfg, month(1), 0);
-    assert_eq!(guard.authorize(month(1), 0).unwrap_err(), Refusal::NoCap);
-}
-
-#[test]
-fn the_guard_stops_at_the_cap_and_reserves_the_worst_case() {
-    let cfg = config("enabled = true\nmonthly_cap_usd = 1.0");
-    let mut guard = SpendGuard::new(&cfg, month(1), 0);
-    assert_eq!(
-        guard.authorize(month(1), 1_000_001).unwrap_err(),
-        Refusal::WouldExceedCap
-    );
-    let first = guard.authorize(month(1), 600_000).expect("fits");
-    // 600k held: another 600k would pass the cap even though nothing is spent yet.
-    assert_eq!(
-        guard.authorize(month(1), 600_000).unwrap_err(),
-        Refusal::WouldExceedCap
-    );
-    guard.settle(first, 1_000_000).expect("own");
-    assert_eq!(guard.spent_micro_usd(), 1_000_000);
-    assert_eq!(
-        guard.authorize(month(1), 0).unwrap_err(),
-        Refusal::CapReached
-    );
-}
-
-#[test]
-fn an_overrun_still_counts_and_a_release_charges_nothing() {
-    let cfg = config("enabled = true\nmonthly_cap_usd = 1.0");
-    let mut guard = SpendGuard::new(&cfg, month(1), 0);
-    let held = guard.authorize(month(1), 500_000).expect("fits");
-    guard.release(held).expect("own");
-    assert_eq!(guard.spent_micro_usd(), 0);
-    let held = guard.authorize(month(1), 500_000).expect("fits");
-    guard.settle(held, 900_000).expect("own");
-    assert_eq!(guard.spent_micro_usd(), 900_000);
-}
-
-#[test]
-fn a_new_month_resets_but_a_clock_set_back_does_not() {
-    let cfg = config("enabled = true\nmonthly_cap_usd = 1.0");
-    let mut guard = SpendGuard::new(&cfg, month(3), 1_000_000);
-    assert_eq!(
-        guard.authorize(month(3), 0).unwrap_err(),
-        Refusal::CapReached
-    );
-    assert_eq!(
-        guard.authorize(month(2), 0).unwrap_err(),
-        Refusal::CapReached
-    );
-    assert!(guard.authorize(month(4), 10).is_ok());
-}
-
-#[test]
-fn finishing_an_old_reservation_leaves_the_new_month_untouched() {
-    let cfg = config("enabled = true\nmonthly_cap_usd = 1.0");
-    for settle in [true, false] {
-        let mut guard = SpendGuard::new(&cfg, month(1), 100_000);
-        let old = guard.authorize(month(1), 600_000).expect("fits");
-        // The old hold does not count in the new month.
-        let new = guard.authorize(month(2), 700_000).expect("fits");
-        if settle {
-            guard.settle(old, 600_000).expect("own");
-        } else {
-            guard.release(old).expect("own");
-        }
-        assert_eq!(guard.spent_micro_usd(), 0);
-        // Only the new hold is committed: finishing the old one frees none of it.
+fn api_settings_map_to_the_core_spend_limit() {
+    for (settings, enabled, cap) in [
+        ("monthly_cap_usd = 10.0", false, Some(10_000_000)),
+        ("enabled = true", true, None),
+        (
+            "enabled = true\nmonthly_cap_usd = 2.01",
+            true,
+            Some(2_010_000),
+        ),
+    ] {
+        let limit = SpendLimit::from(&config(settings));
         assert_eq!(
-            guard.authorize(month(2), 300_001).unwrap_err(),
-            Refusal::WouldExceedCap
-        );
-        let rest = guard.authorize(month(2), 300_000).expect("the remainder");
-        guard.release(rest).expect("own");
-        guard.settle(new, 200_000).expect("own");
-        assert_eq!(guard.spent_micro_usd(), 200_000);
-    }
-}
-
-#[test]
-fn a_reservation_made_with_the_clock_set_back_counts_in_the_guard_month() {
-    let cfg = config("enabled = true\nmonthly_cap_usd = 1.0");
-    let mut guard = SpendGuard::new(&cfg, month(3), 0);
-    let held = guard.authorize(month(2), 600_000).expect("fits");
-    assert_eq!(
-        guard.authorize(month(3), 400_001).unwrap_err(),
-        Refusal::WouldExceedCap
-    );
-    guard.settle(held, 600_000).expect("own");
-    assert_eq!(guard.spent_micro_usd(), 600_000);
-    for now in [month(2), month(3)] {
-        assert_eq!(
-            guard.authorize(now, 400_001).unwrap_err(),
-            Refusal::WouldExceedCap
+            (limit.enabled(), limit.monthly_cap_micro_usd()),
+            (enabled, cap)
         );
     }
 }
 
 #[test]
 fn monthly_cap_preserves_exact_micro_dollars() {
-    let cfg = config("enabled = true\nmonthly_cap_usd = 2.01");
-    assert_eq!(cfg.monthly_cap_micro_usd(), Some(2_010_000));
-    let mut guard = SpendGuard::new(&cfg, month(1), 0);
-    let reservation = guard.authorize(month(1), 2_010_000).expect("fits");
-    assert_eq!(
-        guard.authorize(month(1), 1).unwrap_err(),
-        Refusal::CapReached
-    );
-    guard.release(reservation).expect("own");
     for (value, micro_usd) in [
         ("2_010e-3", 2_010_000),
         ("1", 1_000_000),
@@ -480,7 +377,7 @@ fn worst_case_counts_body_bytes_as_input_and_max_tokens_as_output() {
 
 #[test]
 fn a_documented_reasoning_response_maps_final_text_and_usage() {
-    // Formato da resposta sem streaming: https://api-docs.deepseek.com/api/create-chat-completion/#responses
+    // Non-streaming response format: https://api-docs.deepseek.com/api/create-chat-completion/#responses
     let body = r#"{
         "id": "fixture-lantern",
         "object": "chat.completion",
@@ -523,7 +420,7 @@ fn a_documented_reasoning_response_maps_final_text_and_usage() {
 
 #[test]
 fn a_documented_tool_call_response_maps_null_content_to_empty_text() {
-    // Formato da chamada de função: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+    // Function call format: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
     let body = r#"{
         "id": "chatcmpl-fixture-orchard",
         "object": "chat.completion",
@@ -771,28 +668,6 @@ fn debug_output_hides_prompt_text_response_text_and_the_key_reference() {
     ] {
         assert!(!shown.contains(hidden), "{hidden}");
     }
-}
-
-#[test]
-fn a_reservation_from_another_guard_is_refused_and_changes_nothing() {
-    let cfg = config(
-        "enabled = true
-monthly_cap_usd = 0.0001",
-    );
-    let mut a = SpendGuard::new(&cfg, month(1), 0);
-    let mut b = SpendGuard::new(&cfg, month(1), 0);
-    let held_a = a.authorize(month(1), 100).expect("fits");
-    let held_b = b.authorize(month(1), 100).expect("fits");
-    let returned = b.release(held_a).unwrap_err().into_reservation();
-    // B still holds its own 100: its counters were not reduced by A's reservation.
-    assert_eq!(b.authorize(month(1), 1).unwrap_err(), Refusal::CapReached);
-    b.settle(held_b, 100).expect("own");
-    assert_eq!(b.spent_micro_usd(), 100);
-    // The refusal handed A's reservation back: finishing it on A frees A's hold.
-    assert_eq!(returned.micro_usd(), 100);
-    a.release(returned).expect("issuer");
-    let again = a.authorize(month(1), 100).expect("a's 100 was released");
-    assert_eq!(again.micro_usd(), 100);
 }
 
 #[test]

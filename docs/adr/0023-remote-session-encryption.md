@@ -1,20 +1,20 @@
 # 0023. Remote session encryption
 
-Status: proposta, aguardando decisão do mantenedor (biblioteca, uso da mesma biblioteca no celular por WASM e conta do Worker)
+Status: aceita em 24/11/2026; escolha da biblioteca Noise em aberto
 
 ## Contexto
 
 A [ADR 0008](0008-relay-worker-as-first-remote-transport.md) escolheu um relé por Worker, na conta do próprio usuário, como primeiro transporte remoto, e fixou o princípio: cifra de ponta a ponta por protocolo Noise, passkey conferida pelo núcleo dentro do canal cifrado e comandos assinados pelo aparelho. Os contratos já existem: `urn:ads:relay:envelope:1` (o relé só carrega texto cifrado com validade), `urn:ads:relay:device:1` (o relé só guarda identificador opaco e chave pública de 32 bytes) e `urn:ads:command:request:1` (comando remoto exige `device_id`, assinatura de 64 bytes, `nonce`, `counter` e `expires_at`). A API local recusa `origin: "remote"` ([ADR 0020](0020-local-api-authentication.md)).
 
-Falta decidir como o canal é montado, como um aparelho entra e sai, e que bibliotecas fazem isso no PC e no celular.
+Resta escolher a biblioteca Noise que implementa o canal no PC e no celular.
 
-## Decisão (proposta)
+## Decisão
 
 1. **Canal.** Padrão Noise entre o núcleo e o aparelho, com chaves estáticas X25519 dos dois lados, AEAD ChaCha20-Poly1305 e hash BLAKE2s ou SHA-256. Na inscrição, o padrão `XX` (nenhum lado conhece o outro ainda); depois, `IK` (o aparelho já conhece a chave estática do núcleo). O relé só vê os quadros do handshake e os envelopes cifrados.
 2. **Pareamento por QR.** O PC mostra um QR com o endereço do relé, a chave pública estática do núcleo e um código de uso único com validade curta (padrão proposto: 5 minutos). O celular lê o QR, abre o handshake e manda o código dentro do canal. O núcleo mostra no PC um código curto derivado do hash do handshake, e o aparelho só é inscrito depois que o mantenedor confirma no PC que o código é igual ao do celular. O código de uso único é consumido na primeira tentativa, certa ou errada.
 3. **Passkey dentro do canal.** Depois do handshake, o aparelho prova a passkey (WebAuthn) ao núcleo dentro do canal cifrado. O relé nunca vê a passkey nem participa da conferência. A passkey fica ligada ao endereço do Worker (ADR 0008).
 4. **Comandos assinados.** Cada comando remoto leva assinatura Ed25519 do aparelho sobre a serialização canônica do comando, com `nonce` aleatório, `counter` estritamente crescente por aparelho e `expires_at` curto (padrão proposto: 60 segundos). O núcleo recusa assinatura inválida, contador repetido ou menor que o último aceito, `nonce` já visto dentro da validade e comando vencido. O contador aceito é persistido antes de executar.
-5. **Mesma biblioteca no celular.** A PWA usa a mesma implementação do PC compilada para WASM, para os dois lados não divergirem. Esta escolha depende de decisão do mantenedor; a alternativa é uma implementação própria em TypeScript conferida contra os mesmos vetores de teste.
+5. **Mesma biblioteca no celular.** A PWA usa a mesma implementação do PC compilada para WASM, para os dois lados não divergirem. A escolha da biblioteca Noise fica em aberto; a alternativa é uma implementação própria em TypeScript conferida contra os mesmos vetores de teste.
 6. **Revogação.** O mantenedor revoga um aparelho no PC; o núcleo apaga a chave pública dele e recusa qualquer comando seguinte. O relé recebe só a remoção do registro.
 7. **Parâmetros (P8).** Validade do código de pareamento, validade do comando e número máximo de aparelhos ficam na configuração do núcleo. Padrão Noise, primitivas e a confirmação no PC não são parâmetros: afrouxá-los desfaz a proteção.
 

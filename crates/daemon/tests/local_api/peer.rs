@@ -2,9 +2,8 @@ use super::{Fixture, TestLauncher};
 use ads_daemon::api::{ApiConfig, LocalApi};
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
 use ads_ptyhost::wire::{self, Call, ResultBody};
-use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
+use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, DuplexStream};
@@ -184,20 +183,7 @@ impl ScriptedPeer {
                 next_seq: 1.try_into().unwrap(),
             }),
             Call::Close(_) => ResultBody::Closed(wire::Closed { exit_code: None }),
-            Call::List(_) => ResultBody::SessionList(wire::SessionList {
-                sessions: self
-                    .host
-                    .sessions()
-                    .into_iter()
-                    .map(|info| wire::SessionEntry {
-                        session_id: info.id,
-                        running: info.exit.is_none(),
-                        exit_code: info.exit.map(|status| i64::from(status.code)),
-                        oldest_seq: NonZeroU64::new(info.oldest_seq.0).unwrap_or(NonZeroU64::MIN),
-                        next_seq: NonZeroU64::new(info.next_seq.0).unwrap_or(NonZeroU64::MIN),
-                    })
-                    .collect(),
-            }),
+            Call::List(_) => ResultBody::SessionList(server::session_list(&self.host)),
             Call::Open(_) | Call::Write(_) | Call::Resize(_) => ResultBody::Empty(wire::Empty {}),
         })
     }
@@ -491,10 +477,14 @@ async fn scripted_peer_lists_sessions_through_pty_client() {
     let listed = super::bounded(client.list()).await.unwrap();
     drop(client);
     super::bounded(task).await.unwrap();
-    let listed_ids: Vec<_> = listed
-        .sessions
-        .into_iter()
-        .map(|session| session.session_id)
-        .collect();
-    assert_eq!(listed_ids, [session_id]);
+    assert_eq!(
+        listed.sessions,
+        [wire::SessionEntry {
+            session_id,
+            running: true,
+            exit_code: None,
+            oldest_seq: 1.try_into().unwrap(),
+            next_seq: 1.try_into().unwrap(),
+        }]
+    );
 }

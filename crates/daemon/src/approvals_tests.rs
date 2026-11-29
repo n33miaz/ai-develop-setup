@@ -634,8 +634,6 @@ fn state(desk: &ApprovalDesk, action: &Id) -> State {
     desk.with_gates_ok(|log, gates| gates[0].inspect(log, action).unwrap().state)
 }
 
-/// The executor parameters of these tests: removing for good on every system, so that a
-/// purge is rehearsed on Linux too, with `overrides` on top.
 fn limits(overrides: &str) -> ads_adapter_fs::Limits {
     ads_adapter_fs::Limits::from_toml_str(&format!("definitive_delete = \"isolated\"\n{overrides}"))
         .unwrap()
@@ -694,6 +692,83 @@ fn only(pending: &[Value]) -> &Value {
     item
 }
 
+#[cfg(not(windows))]
+#[tokio::test]
+async fn definitive_delete_is_not_approvable_without_containment() {
+    use crate::api::{authenticate, fake_service};
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::Arc;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut bench = Bench::new();
+    let gate = bench.gate("quarantine_enabled = false");
+    let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-uncontained");
+    let desk = Arc::new(bench.desk(vec![gate]));
+    let (api, _, _, peer) = fake_service().await;
+    let api = api.with_approvals(desk.clone());
+    let port = api.port().unwrap();
+    let url = api.launch_url().unwrap();
+    let (_, token) = url.split_once("&token=").unwrap();
+    let server = tokio::spawn(api.run());
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut ws = authenticate(port, token).await;
+        let mut exchange = async |method: &str, mut params: Value| {
+            let id = new_id().unwrap();
+            params["_meta"] = json!({"origin": "local", "idempotency_key": id});
+            let command = json!({
+                "jsonrpc": "2.0", "id": id, "method": method, "params": params
+            });
+            ws.send(Message::Text(command.to_string().into()))
+                .await
+                .unwrap();
+            let reply: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(reply["id"], id);
+            reply
+        };
+
+        let reply = exchange("approval.list", json!({})).await;
+        let item = only(reply["result"]["approvals"].as_array().unwrap());
+        assert_eq!(item["action_id"], action.as_str());
+        assert_eq!(item["effects"], Value::Null);
+        assert_eq!(item["effects_hash"], Value::Null);
+        assert_eq!(item["effects_error"], "E_FS_DELETE_UNCONTAINED");
+        assert_eq!(
+            item["not_approvable"],
+            json!([
+                "estimate_unknown",
+                "definitive_recursive_delete",
+                "effects_refused"
+            ])
+        );
+        let refused = exchange(
+            "approval.answer",
+            json!({
+                "action_id": action, "approval_id": approval,
+                "plan_hash": hash, "decision": "approve"
+            }),
+        )
+        .await;
+        assert_eq!(
+            refused["error"]["code"],
+            ApiError::ApprovalNotApprovable.code(),
+            "{refused}"
+        );
+    })
+    .await
+    .expect("approval exchange timed out");
+    server.abort();
+    peer.abort();
+
+    assert!(matches!(
+        state(&desk, &action),
+        State::AwaitingApproval { .. }
+    ));
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "content");
+}
+
+#[cfg(windows)]
 #[test]
 fn an_entry_added_to_an_approved_purge_is_refused_before_the_disk() {
     let mut bench = Bench::new();
@@ -738,6 +813,7 @@ fn an_entry_added_to_an_approved_purge_is_refused_before_the_disk() {
     assert_eq!(failed["data"]["error_code"], "E_FS_EFFECTS_CHANGED");
 }
 
+#[cfg(windows)]
 #[test]
 fn the_effects_listed_are_the_ones_the_execution_reports() {
     let mut bench = Bench::new();
@@ -778,6 +854,7 @@ fn the_effects_listed_are_the_ones_the_execution_reports() {
     assert_eq!(record["data"]["effects_hash"], listed["effects_hash"]);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_policy_changed_after_the_approval_is_recorded_as_such() {
     let mut bench = Bench::new();
@@ -822,11 +899,21 @@ fn a_policy_changed_after_the_approval_is_recorded_as_such() {
     assert!(Path::new(&seen).is_file());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_change_after_the_license_is_refused_by_the_executor() {
+    check_change_after_license("quarantine_enabled = false");
+}
+
+#[test]
+fn a_change_after_the_quarantine_license_is_refused_by_the_executor() {
+    check_change_after_license("");
+}
+
+fn check_change_after_license(overrides: &str) {
     let mut bench = Bench::new();
     let unseen = bench.at(&bench.at(&bench.work.clone(), "cache"), "unseen.txt");
-    let gate = bench.gate("quarantine_enabled = false").after_license({
+    let gate = bench.gate(overrides).after_license({
         let unseen = unseen.clone();
         move || fs::write(&unseen, "unseen").unwrap()
     });
@@ -857,10 +944,20 @@ fn a_change_after_the_license_is_refused_by_the_executor() {
     assert!(Path::new(&seen).is_file() && Path::new(&unseen).is_file());
 }
 
+#[cfg(windows)]
 #[test]
 fn the_list_stops_at_its_ceiling_and_says_there_is_more() {
+    check_list_ceiling("quarantine_enabled = false");
+}
+
+#[test]
+fn the_quarantine_list_stops_at_its_ceiling_and_says_there_is_more() {
+    check_list_ceiling("");
+}
+
+fn check_list_ceiling(overrides: &str) {
     let mut bench = Bench::new();
-    let gate = bench.gate("quarantine_enabled = false");
+    let gate = bench.gate(overrides);
     let mut actions = Vec::new();
     for name in ["act-first", "act-second", "act-third"] {
         let cache = bench.at(&bench.work.clone(), name);
@@ -902,10 +999,20 @@ fn the_list_stops_at_its_ceiling_and_says_there_is_more() {
     assert!(serde_json::to_vec(&reply).unwrap().len() <= max);
 }
 
+#[cfg(windows)]
 #[test]
 fn effects_larger_than_half_the_list_are_not_shown_nor_approvable() {
+    check_effects_larger_than_half_the_list("quarantine_enabled = false", true);
+}
+
+#[test]
+fn quarantine_effects_larger_than_half_the_list_are_not_shown_nor_approvable() {
+    check_effects_larger_than_half_the_list("", false);
+}
+
+fn check_effects_larger_than_half_the_list(overrides: &str, definitive: bool) {
     let mut bench = Bench::new();
-    let gate = bench.gate("quarantine_enabled = false");
+    let gate = bench.gate(overrides);
     let (action, approval, hash, _) = purge(&mut bench, &gate, "act-wide");
     let desk = desk_with(bench.log.take().unwrap(), vec![gate], 64);
     let session = session();
@@ -913,14 +1020,16 @@ fn effects_larger_than_half_the_list_are_not_shown_nor_approvable() {
     let item = only(&pending);
     assert_eq!(item["effects"], Value::Null);
     assert_eq!(item["effects_hash"], Value::Null);
-    assert_eq!(
-        item["not_approvable"],
+    let expected = if definitive {
         json!([
             "estimate_unknown",
             "definitive_recursive_delete",
             "effects_not_listed"
         ])
-    );
+    } else {
+        json!(["estimate_unknown", "effects_not_listed"])
+    };
+    assert_eq!(item["not_approvable"], expected);
     let approve = params(&action, &approval, &hash, "approve");
     assert_eq!(
         desk.answer(&session, &approve, &new_id().unwrap()),
@@ -928,10 +1037,20 @@ fn effects_larger_than_half_the_list_are_not_shown_nor_approvable() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn an_unreadable_record_leaves_the_list_and_the_denial_working() {
+    check_unreadable_record("quarantine_enabled = false", true);
+}
+
+#[test]
+fn an_unreadable_quarantine_record_leaves_the_list_and_the_denial_working() {
+    check_unreadable_record("", false);
+}
+
+fn check_unreadable_record(overrides: &str, definitive: bool) {
     let mut bench = Bench::new();
-    let gate = bench.gate("quarantine_enabled = false");
+    let gate = bench.gate(overrides);
     // A record this core does not read takes the place of the one the rehearsal writes.
     let mut log = bench.log.as_mut().unwrap().log().unwrap();
     let stream_name: EventEnvelopeV1Stream =
@@ -961,14 +1080,16 @@ fn an_unreadable_record_leaves_the_list_and_the_denial_working() {
     };
     let odd_item = item(&odd);
     assert_eq!(odd_item["effects"], Value::Null);
-    assert_eq!(
-        odd_item["not_approvable"],
+    let expected = if definitive {
         json!([
             "estimate_unknown",
             "definitive_recursive_delete",
             "effects_unreadable"
         ])
-    );
+    } else {
+        json!(["estimate_unknown", "effects_unreadable"])
+    };
+    assert_eq!(odd_item["not_approvable"], expected);
     assert!(
         crate::diagnostic::seen()
             .iter()
@@ -1043,11 +1164,20 @@ fn purge_recorded_with(
     (action, approval, plan_hash, seen, hash)
 }
 
+#[cfg(windows)]
 #[test]
 fn a_record_hashed_in_another_form_is_unreadable_and_never_executed() {
-    const OVERRIDES: &str = "quarantine_enabled = false";
+    check_record_hashed_in_another_form("quarantine_enabled = false", true);
+}
+
+#[test]
+fn a_quarantine_record_hashed_in_another_form_is_unreadable_and_never_executed() {
+    check_record_hashed_in_another_form("", false);
+}
+
+fn check_record_hashed_in_another_form(overrides: &str, definitive: bool) {
     let mut bench = Bench::new();
-    let gate = bench.gate(OVERRIDES);
+    let gate = bench.gate(overrides);
     let canonical = crate::gate::effects_hash;
     // The bytes the record had before the keys were sorted by hand: the fields in the order
     // of the struct, as a `Value` keeping insertion order would also give.
@@ -1056,14 +1186,14 @@ fn a_record_hashed_in_another_form_is_unreadable_and_never_executed() {
         sha256_text(&bytes)
     };
     let (same, same_approval, same_hash, same_seen, same_effects) =
-        purge_recorded_with(&mut bench, &gate, OVERRIDES, "act-same-form", canonical);
+        purge_recorded_with(&mut bench, &gate, overrides, "act-same-form", canonical);
     let (other, other_approval, other_hash, other_seen, _) =
-        purge_recorded_with(&mut bench, &gate, OVERRIDES, "act-other-form", |effects| {
+        purge_recorded_with(&mut bench, &gate, overrides, "act-other-form", |effects| {
             assert_ne!(legacy(effects), canonical(effects));
             legacy(effects)
         });
     let (granted, granted_approval, granted_hash, granted_seen, granted_effects) =
-        purge_recorded_with(&mut bench, &gate, OVERRIDES, "act-granted-form", legacy);
+        purge_recorded_with(&mut bench, &gate, overrides, "act-granted-form", legacy);
     let desk = bench.desk(vec![gate]);
     let session = session();
 
@@ -1080,14 +1210,16 @@ fn a_record_hashed_in_another_form_is_unreadable_and_never_executed() {
     assert_eq!(same_item["effects_hash"], same_effects.as_str());
     let other_item = item(&other);
     assert_eq!(other_item["effects"], Value::Null);
-    assert_eq!(
-        other_item["not_approvable"],
+    let expected = if definitive {
         json!([
             "estimate_unknown",
             "definitive_recursive_delete",
             "effects_unreadable"
         ])
-    );
+    } else {
+        json!(["estimate_unknown", "effects_unreadable"])
+    };
+    assert_eq!(other_item["not_approvable"], expected);
 
     assert_eq!(
         item(&granted)["not_approvable"],
@@ -1170,11 +1302,21 @@ fn a_record_hashed_in_another_form_is_unreadable_and_never_executed() {
     assert!(!Path::new(&same_seen).exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_purge_whose_rehearsal_is_too_large_stays_unapprovable() {
+    check_rehearsal_too_large("quarantine_enabled = false", true);
+}
+
+#[test]
+fn a_quarantine_whose_rehearsal_is_too_large_stays_unapprovable() {
+    check_rehearsal_too_large("", false);
+}
+
+fn check_rehearsal_too_large(overrides: &str, definitive: bool) {
     let mut bench = Bench::new();
     let gate = bench
-        .gate("quarantine_enabled = false")
+        .gate(overrides)
         .with_limits(limits("max_effects_bytes = 64"));
     let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-large");
     let desk = bench.desk(vec![gate]);
@@ -1185,14 +1327,16 @@ fn a_purge_whose_rehearsal_is_too_large_stays_unapprovable() {
     assert_eq!(item["effects_hash"], Value::Null);
     // The refusal of the rehearsal is recorded and shown with its code.
     assert_eq!(item["effects_error"], "E_FS_EFFECTS_TOO_LARGE");
-    assert_eq!(
-        item["not_approvable"],
+    let expected = if definitive {
         json!([
             "estimate_unknown",
             "definitive_recursive_delete",
             "effects_refused"
         ])
-    );
+    } else {
+        json!(["estimate_unknown", "effects_refused"])
+    };
+    assert_eq!(item["not_approvable"], expected);
     let refused = stream(&desk, &format!("effects/{}", action.as_str()));
     let [(_, refused)] = &refused[..] else {
         panic!("expected the refusal of the rehearsal: {refused:?}");
@@ -1221,11 +1365,21 @@ fn a_purge_whose_rehearsal_is_too_large_stays_unapprovable() {
     assert_eq!(state(&desk, &action), State::ApprovalDenied);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_purge_granted_without_a_record_of_effects_is_refused_before_the_disk() {
+    check_granted_without_effects("quarantine_enabled = false");
+}
+
+#[test]
+fn a_quarantine_granted_without_a_record_of_effects_is_refused_before_the_disk() {
+    check_granted_without_effects("");
+}
+
+fn check_granted_without_effects(overrides: &str) {
     let mut bench = Bench::new();
     let gate = bench
-        .gate("quarantine_enabled = false")
+        .gate(overrides)
         .with_limits(limits("max_effects_bytes = 64"));
     let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-bare");
     // Granted another way than the API: no answer names a record of effects.
@@ -1571,12 +1725,22 @@ fn records_read<R>(run: impl FnOnce() -> R) -> (R, usize) {
     (result, after - before)
 }
 
+#[cfg(windows)]
 #[test]
 fn the_list_reads_records_up_to_its_ceiling_not_for_every_waiting_action() {
+    check_list_reads_up_to_its_ceiling("quarantine_enabled = false");
+}
+
+#[test]
+fn the_quarantine_list_reads_records_up_to_its_ceiling_not_for_every_waiting_action() {
+    check_list_reads_up_to_its_ceiling("");
+}
+
+fn check_list_reads_up_to_its_ceiling(overrides: &str) {
     let mut reads = Vec::new();
     for waiting in [4, 8] {
         let mut bench = Bench::new();
-        let gate = bench.gate("quarantine_enabled = false");
+        let gate = bench.gate(overrides);
         for at in 0..waiting {
             let name = format!("act-{at:02}");
             let folder = format!("cache-{at:02}");
@@ -1613,10 +1777,20 @@ fn the_list_reads_records_up_to_its_ceiling_not_for_every_waiting_action() {
     assert_eq!(reads[0], 2);
 }
 
+#[cfg(windows)]
 #[test]
 fn effects_at_half_the_ceiling_are_listed() {
+    check_effects_at_half_the_ceiling("quarantine_enabled = false");
+}
+
+#[test]
+fn quarantine_effects_at_half_the_ceiling_are_listed() {
+    check_effects_at_half_the_ceiling("");
+}
+
+fn check_effects_at_half_the_ceiling(overrides: &str) {
     let mut bench = Bench::new();
-    let gate = bench.gate("quarantine_enabled = false");
+    let gate = bench.gate(overrides);
     purge(&mut bench, &gate, "act-half");
     let all = desk_with(bench.log.take().unwrap(), vec![gate], usize::MAX);
     let page = all.pending(&session()).unwrap();
@@ -1629,10 +1803,20 @@ fn effects_at_half_the_ceiling_are_listed() {
     assert_eq!(&only(&page.approvals)["effects"], effects);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_record_larger_than_half_the_list_is_never_read() {
+    check_record_larger_than_half_the_list("quarantine_enabled = false");
+}
+
+#[test]
+fn a_quarantine_record_larger_than_half_the_list_is_never_read() {
+    check_record_larger_than_half_the_list("");
+}
+
+fn check_record_larger_than_half_the_list(overrides: &str) {
     let mut bench = Bench::new();
-    let gate = bench.gate("quarantine_enabled = false");
+    let gate = bench.gate(overrides);
     let (action, approval, hash, _) = purge(&mut bench, &gate, "act-wide");
     let desk = desk_with(bench.log.take().unwrap(), vec![gate], 64);
     let session = session();

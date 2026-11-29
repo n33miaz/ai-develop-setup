@@ -20,6 +20,7 @@ use common::{Moment, SEPARATOR, Sandbox, batch_of, delete_of, hooked, run, throu
 const QUARANTINE_OFF: &str = "quarantine_enabled = false";
 
 /// The sharing violation of Windows: someone has the entry open in a way that forbids this.
+#[cfg(windows)]
 const SHARING_VIOLATION: i32 = 32;
 
 // ---- an entry claimed to be removed stays where it was claimed ---------------------------------
@@ -27,9 +28,8 @@ const SHARING_VIOLATION: i32 = 32;
 /// Between the last check of an entry about to be removed and the removal, another process
 /// moves the entry itself (not a folder above it) out of the fence. On Windows the claim
 /// does not let anyone rename the entry: the move is refused and the removal happens inside.
-/// On Linux nothing can refuse it: the entry is looked for again under its name before the
-/// removal, which stops. Either way nothing outside the fence goes away.
 #[test]
+#[cfg(windows)]
 fn an_entry_claimed_to_be_removed_cannot_be_taken_out_of_the_fence() {
     // (the target of the delete, the entry taken at the last instant, the entries left)
     let cases = [
@@ -71,22 +71,10 @@ fn an_entry_claimed_to_be_removed_cannot_be_taken_out_of_the_fence() {
             there,
             "{target}/{taken}: the entry was not where it was claimed"
         );
-        if cfg!(windows) {
-            // Refused by the system itself, and then removed inside the fence.
-            assert_eq!(moved, Err(Some(SHARING_VIOLATION)), "{target}/{taken}");
-            outcome.unwrap();
-            assert_eq!(tree(&sandbox.outside), outside_before, "{target}/{taken}");
-        } else {
-            // Taken: the removal finds it gone from its folder and stops.
-            assert_eq!(moved, Ok(()), "{target}/{taken}");
-            let failure = outcome.unwrap_err();
-            assert_eq!(
-                failure.reason,
-                Reason::Displaced,
-                "{target}/{taken}: {failure}"
-            );
-            assert!(fs::symlink_metadata(&away).is_ok(), "{target}/{taken}");
-        }
+        // Refused by the system itself, and then removed inside the fence.
+        assert_eq!(moved, Err(Some(SHARING_VIOLATION)), "{target}/{taken}");
+        outcome.unwrap();
+        assert_eq!(tree(&sandbox.outside), outside_before, "{target}/{taken}");
         // What was outside is outside, whatever happened.
         for (rel, what) in &outside_before {
             assert_eq!(
@@ -153,10 +141,10 @@ fn open_to_delete(_path: &std::path::Path) -> io::Result<fs::File> {
 
 // ---- a move to the holding folder that is not verified promises no place -----------------------
 
-/// The system moved the tree to its holding folder and the check right after the move failed
-/// (on Linux, another process took it away from under the name). The step says the target
+/// The system moved the tree to its holding folder and the check right after the move failed. The step says the target
 /// left its place and does not say it is held there: `Unverified`, never `Held`.
 #[test]
+#[cfg(windows)]
 fn a_tree_not_verified_in_its_holding_folder_is_not_reported_as_held() {
     let sandbox = Sandbox::new("unverified-hold");
     sandbox.file("work/tree/a.txt", "a");
@@ -294,9 +282,9 @@ fn a_holding_folder_cannot_be_taken_out_of_the_fence_while_it_is_removed() {
 /// of its own under the name. The execution uses that folder (it is inside the fence, and
 /// everything moved into it is compared with the inventory), but at the end it removes only
 /// the folder it made, known by the identity the creation itself gave: the substitute stays,
-/// reported as made. On Linux the creation gives no identity, and nothing is removed at the
-/// end at all.
+/// reported as made.
 #[test]
+#[cfg(windows)]
 fn a_holding_folder_swapped_right_after_it_was_made_is_not_removed() {
     let sandbox = Sandbox::new("clear-swap");
     sandbox.file("work/tree/a.txt", "a");

@@ -11,8 +11,7 @@ pub enum DefinitiveDelete {
     /// Only where the system can hold a folder in place while its entries are removed
     /// (Windows). Elsewhere (Linux) every definitive delete is refused.
     Contained,
-    /// Everywhere. Where folders cannot be held in place, another process of the same user
-    /// can take a folder that is being emptied out of the fence, and removals follow it.
+    /// Accepted for existing configurations with the same containment requirement as `Contained`.
     Isolated,
     /// Never.
     Refuse,
