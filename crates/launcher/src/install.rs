@@ -158,7 +158,8 @@ impl ProductRoot {
             return Err(io::Error::other("version already installed"));
         }
         fs::create_dir_all(self.versions_dir())?;
-        let staging = self.versions_dir().join(format!("{version}.partial"));
+        // A leading dot keeps staging out of the names `safe_name` accepts, so no version is mistaken for it.
+        let staging = self.versions_dir().join(format!(".{version}.partial"));
         if fs::symlink_metadata(&staging).is_ok() {
             self.remove_listed(&staging)?;
         }

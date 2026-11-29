@@ -137,8 +137,8 @@ versão e rollback ficam para a entrega de atualização da
 O módulo `install` define onde uma instalação mora: a raiz do produto é
 `<pasta de dados local>/ai-develop-setup` (no Windows, `%LOCALAPPDATA%`), com uma
 pasta por versão em `versions/<versão>` e o arquivo `current`, o ponteiro de
-versão atual. Uma versão só aparece completa: é montada numa pasta `.partial` e
-renomeada, e o ponteiro é trocado por último, de forma atômica (grava um
+versão atual. Uma versão só aparece completa: é montada em `versions/.<versão>.partial`
+(o ponto inicial a separa dos nomes de versão aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava um
 temporário e renomeia). Uma instalação interrompida deixa a versão anterior
 atual e nenhuma pasta parcial. Nomes e limites ficam em
 [`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
