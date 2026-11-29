@@ -28,7 +28,7 @@ use ads_contracts::{
 use ads_contracts::EventQueueClockReanchoredV1DataVia;
 
 use crate::device::check_owner_device;
-use crate::timestamp::epoch_seconds;
+use crate::timestamp::{epoch_seconds, instant_key};
 
 use CommonQueueTaskStateV1::{Cancelled, Done, Failed, Queued, Review, Running};
 use RecordTaskQueueV1State::{Enabled, Stopped};
@@ -790,7 +790,9 @@ impl TaskProgress<'_> {
                 .expect("every creation version keeps the ceiling from 1 to 10"),
             created_at: creation.ts.clone(),
             // A clock set back after the creation never dates the update before it.
-            updated_at: if instant(self.updated_at) < instant(creation.ts) {
+            updated_at: if instant_key(self.updated_at.as_str()).expect("validated timestamp")
+                < instant_key(creation.ts.as_str()).expect("validated timestamp")
+            {
                 creation.ts.clone()
             } else {
                 self.updated_at.clone()
@@ -1002,19 +1004,6 @@ fn replay<'a>(
         anchor,
         policy,
     })
-}
-
-/// `ts` as (date and time to the second, microseconds), in the order of the instants: the text
-/// alone misorders `...:05Z` after `...:05.5Z`.
-fn instant(ts: &CommonTimestampV1) -> (&str, u32) {
-    let text = ts.as_str().strip_suffix('Z').unwrap_or(ts.as_str());
-    let (seconds, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let micros = fraction
-        .bytes()
-        .chain(std::iter::repeat(b'0'))
-        .take(6)
-        .fold(0, |micros, digit| micros * 10 + u32::from(digit - b'0'));
-    (seconds, micros)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
