@@ -19,19 +19,20 @@ fn test_dir_name(stamp: u128) -> String {
 }
 
 #[test]
-fn test_dir_names_are_unique_for_same_timestamp() {
-    let stamp = 1_234_567_890_123_456_789u128;
-    let name1 = test_dir_name(stamp);
-    let name2 = test_dir_name(stamp);
-    assert_ne!(
-        name1, name2,
-        "two calls with the same timestamp must produce different names"
-    );
-    assert!(name1.contains("launcher-test-"));
-    assert!(name2.contains("launcher-test-"));
-    // The counter ensures uniqueness; exact suffix depends on test execution order
-    assert!(name1.rsplit('-').next().unwrap().parse::<u64>().is_ok());
-    assert!(name2.rsplit('-').next().unwrap().parse::<u64>().is_ok());
+fn folders_created_in_parallel_with_the_same_timestamp_do_not_collide() {
+    // A current stamp keeps folders left by earlier runs out of the way.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| TestDir::with_stamp(stamp)))
+            .collect();
+        // Every folder stays alive until all of them exist.
+        let dirs: Vec<_> = handles.into_iter().map(|handle| handle.join()).collect();
+        assert!(dirs.iter().all(Result::is_ok));
+    });
 }
 
 fn run(

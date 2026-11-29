@@ -16,19 +16,20 @@ fn temp_dir_name(label: &str, stamp: u128) -> String {
 }
 
 #[test]
-fn temp_dir_names_are_unique_for_same_timestamp() {
-    let stamp = 1_234_567_890_123_456_789u128;
-    let name1 = temp_dir_name("test-label", stamp);
-    let name2 = temp_dir_name("test-label", stamp);
-    assert_ne!(
-        name1, name2,
-        "two calls with the same timestamp must produce different names"
-    );
-    assert!(name1.contains("test-label-"));
-    assert!(name2.contains("test-label-"));
-    // The counter ensures uniqueness; exact suffix depends on test execution order
-    assert!(name1.rsplit('-').next().unwrap().parse::<u64>().is_ok());
-    assert!(name2.rsplit('-').next().unwrap().parse::<u64>().is_ok());
+fn folders_created_in_parallel_with_the_same_timestamp_do_not_collide() {
+    // A current stamp keeps folders left by earlier runs out of the way.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| Temp::with_stamp("parallel", &[], stamp)))
+            .collect();
+        // Every folder stays alive until all of them exist.
+        let dirs: Vec<_> = handles.into_iter().map(|handle| handle.join()).collect();
+        assert!(dirs.iter().all(Result::is_ok));
+    });
 }
 
 /// A folder of one test inside the repository's `.test-tmp`, removed entry by entry on drop.
