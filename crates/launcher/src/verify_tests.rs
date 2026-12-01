@@ -199,3 +199,14 @@ fn refuses_a_link_in_place_of_a_listed_file() {
         Err(VerifyError::NotRegularFile(_))
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn refuses_case_variant_extra_file_alongside_listed_file() {
+    let (dir, manifest) = package();
+    fs::write(dir.0.join("bin/DAEMON"), b"tampered bytes").unwrap();
+    assert!(matches!(
+        verify_package(&manifest, &dir.0, LIMITS),
+        Err(VerifyError::Unlisted(_))
+    ));
+}

@@ -177,6 +177,7 @@ fn hash_file(path: &Path, relative: &str, max_bytes: u64) -> Result<FileRead, Ve
 
 /// Walks the folders by hand, without following links, so a stray file is found.
 fn reject_unlisted(root: &Path, listed: &HashSet<String>) -> Result<(), VerifyError> {
+    let mut seen = HashSet::new();
     let mut pending = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, prefix)) = pending.pop() {
         for entry in fs::read_dir(&folder)? {
@@ -191,8 +192,11 @@ fn reject_unlisted(root: &Path, listed: &HashSet<String>) -> Result<(), VerifyEr
                 pending.push((entry.path(), format!("{relative}/")));
             } else if !metadata.is_file() {
                 return Err(VerifyError::NotRegularFile(relative));
-            } else if !listed.contains(&relative.to_ascii_lowercase()) {
-                return Err(VerifyError::Unlisted(relative));
+            } else {
+                let normalized = relative.to_ascii_lowercase();
+                if !listed.contains(&normalized) || !seen.insert(normalized) {
+                    return Err(VerifyError::Unlisted(relative));
+                }
             }
         }
     }
