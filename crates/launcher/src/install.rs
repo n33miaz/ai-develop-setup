@@ -260,16 +260,18 @@ impl ProductRoot {
             return Ok(());
         }
         for file in &plan.files {
-            self.ensure_inside(file)?;
-            if is_plain_file(&fs::symlink_metadata(file)?) {
-                fs::remove_file(file)?;
-            } else {
-                return Err(io::Error::other("entry changed since the plan"));
-            }
+            self.check_planned_file(file)?;
+        }
+        for dir in plan.dirs.iter().rev() {
+            self.check_planned_dir(dir)?;
+        }
+        for file in &plan.files {
+            self.check_planned_file(file)?;
+            fs::remove_file(file)?;
         }
         // Deepest first: `remove_dir` refuses a folder that still has content.
         for dir in plan.dirs.iter().rev() {
-            self.ensure_inside(dir)?;
+            self.check_planned_dir(dir)?;
             fs::remove_dir(dir)?;
         }
         match fs::remove_dir(&self.path) {
@@ -278,6 +280,24 @@ impl ProductRoot {
             // A non-empty root holds something the product did not create; leave it.
             Err(_) if fs::read_dir(&self.path).is_ok_and(|mut it| it.next().is_some()) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    fn check_planned_file(&self, file: &Path) -> io::Result<()> {
+        self.ensure_inside(file)?;
+        if is_plain_file(&fs::symlink_metadata(file)?) {
+            Ok(())
+        } else {
+            Err(io::Error::other("entry changed since the plan"))
+        }
+    }
+
+    fn check_planned_dir(&self, dir: &Path) -> io::Result<()> {
+        self.ensure_inside(dir)?;
+        if is_plain_dir(&fs::symlink_metadata(dir)?) {
+            Ok(())
+        } else {
+            Err(io::Error::other("entry changed since the plan"))
         }
     }
 
