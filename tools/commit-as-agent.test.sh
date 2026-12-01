@@ -22,6 +22,7 @@ sed -e "s|^agent.claude = .*|agent.claude = \"$fixture_agent_one\"|" \
     -e "s|^agent.codex = .*|agent.codex = \"$fixture_agent_two\"|" \
     -e "s|^coauthor.owner = .*|coauthor.owner = \"$fixture_owner\"|" \
     -e 's|^coauthors.allowed = .*|coauthors.allowed = ["33+maintainer@users.noreply.github.com"]|' \
+    -e 's|^ai_attribution = .*|ai_attribution = "agent-author"|' \
     "$root/defaults/devflow.toml" > "$base_cfg" || exit 2
 grep -q "^agent.claude = \"$fixture_agent_one\"" "$base_cfg" || { echo "fixture config was not generated"; exit 2; }
 

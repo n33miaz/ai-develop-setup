@@ -9,6 +9,7 @@ A [ADR 0024](0024-agent-authored-commits.md) fez da conta do agente a autora dos
 - `ai_attribution` passa a `"executor"`, sem `ADS_AI_AUTHOR`: o hook não acrescenta coautor, e o commit é feito com o Git diretamente, com a identidade do mantenedor.
 - `tools/commit-as-agent.sh` deixa de ser usado.
 - O modo `"executor"` é transitório: ele ainda aceita os commits antigos com coautor que estão em PRs abertos, então nenhum PR trava. Quando não houver mais PR aberto com esses commits, `ai_attribution` passa a `"none"`, que recusa qualquer `Co-authored-by`.
+- Os commits do Dependabot continuam sendo a única exceção: o workflow `dependabot-coauthor.yml` acrescenta o mantenedor como coautor em PRs `dependabot/*` ainda não juntados (conforme `CONTRIBUTING.md`, "Dependências").
 - A forma de junção (merge commit) não muda.
 
 ## Consequências
