@@ -289,3 +289,31 @@ fn a_leftover_staging_folder_is_cleared_by_reinstall_and_by_uninstall() {
     root.uninstall(&plan).unwrap();
     assert!(!root.path().exists());
 }
+
+#[test]
+fn rejected_plan_leaves_pointer_and_all_installed_files_intact() {
+    let base = base();
+    let outside = base.join("outside");
+    write(&outside.join("keep.txt"), "keep");
+    let root = root_in(&base);
+    root.install_version("1.0.0", |dir| {
+        write(&dir.join("f"), "1");
+        write(&dir.join("g"), "2");
+        Ok(())
+    })
+    .unwrap();
+    let plan = root.plan_uninstall().unwrap();
+
+    let f = root.path().join("versions/1.0.0/f");
+    fs::remove_file(&f).unwrap();
+    folder_link(&f, &outside);
+
+    assert!(root.uninstall(&plan).is_err());
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+    assert!(root.path().join("current").is_file());
+    assert_eq!(
+        fs::read_to_string(root.path().join("versions/1.0.0/g")).unwrap(),
+        "2"
+    );
+    assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep");
+}
