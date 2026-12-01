@@ -31,6 +31,11 @@ restart_max_ms = 10000
 crash_window_ms = 600000
 crash_window_limit = 5
 
+# Tetos da conferência de um pacote de atualização, em bytes, antes de ativá-lo: cada arquivo
+# e a soma de todos. Um pacote que passa de um deles é recusado sem trocar a versão.
+package_max_file_bytes = 536870912
+package_max_total_bytes = 2147483648
+
 # Nomes herdados pelos filhos. A sobreposição substitui toda a lista.
 # O lançador aplica também as proibições de defaults/harnesses.toml.
 child_env_allow = [

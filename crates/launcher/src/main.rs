@@ -2,6 +2,9 @@
 
 mod console;
 mod supervisor;
+// Called by the version swap, which is not wired yet.
+#[allow(dead_code)]
+mod verify;
 
 use std::{
     env, fs, io,
@@ -38,6 +41,8 @@ struct Config {
     crash_window_ms: u64,
     crash_window_limit: usize,
     child_env_allow: Vec<String>,
+    package_max_file_bytes: u64,
+    package_max_total_bytes: u64,
 }
 
 impl Config {
@@ -72,6 +77,11 @@ impl Config {
             || self.crash_window_limit == 0
         {
             return Err(io::Error::other("invalid launcher interval or retry limit"));
+        }
+        if self.package_max_file_bytes == 0
+            || self.package_max_total_bytes < self.package_max_file_bytes
+        {
+            return Err(io::Error::other("invalid package size limit"));
         }
         if self.shell_width == 0 || self.shell_height == 0 {
             return Err(io::Error::other("invalid shell window dimensions"));
@@ -109,6 +119,14 @@ impl Config {
             return Err(io::Error::other("launcher paths must not be empty"));
         }
         Ok(())
+    }
+
+    #[allow(dead_code)]
+    fn package_limits(&self) -> verify::PackageLimits {
+        verify::PackageLimits {
+            max_file_bytes: self.package_max_file_bytes,
+            max_total_bytes: self.package_max_total_bytes,
+        }
     }
 
     fn desktop_enabled(&self) -> bool {
@@ -277,6 +295,12 @@ mod tests {
         }
         let mut config = Config::load(None).unwrap();
         config.restart_max_ms = config.restart_initial_ms - 1;
+        assert!(config.validate().is_err());
+        let mut config = Config::load(None).unwrap();
+        config.package_max_file_bytes = 0;
+        assert!(config.validate().is_err());
+        let mut config = Config::load(None).unwrap();
+        config.package_max_total_bytes = config.package_max_file_bytes - 1;
         assert!(config.validate().is_err());
     }
 
