@@ -31,7 +31,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^ads-[0-9A-Za-z.+-]+\\.zip$",
+          "pattern": "^ads-(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\.zip$",
           "maxLength": 160
         },
         "size": {
@@ -81,15 +81,25 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 260,
-      "description": "Caminho relativo dentro do zip, com barra normal; sem raiz, letra de unidade, barra invertida, segmento vazio, '.' ou '..'.",
-      "pattern": "^[^/\\\\\\u0000]+(/[^/\\\\\\u0000]+)*$",
+      "description": "Caminho relativo dentro do zip, em ASCII imprimível com barra normal; sem raiz, barra invertida, caracteres de controle ou inválidos no Windows (: < > \" | ? *), segmento vazio, '.' ou '..', segmento terminado em '.' ou espaço, nem nome de dispositivo do Windows.",
+      "pattern": "^[^/\\\\:\"<>|?*\\u0000-\\u001f\\u007f]+(/[^/\\\\:\"<>|?*\\u0000-\\u001f\\u007f]+)*$",
       "not": {
         "anyOf": [
           {
-            "pattern": "^[A-Za-z]:"
+            "$comment": "Apenas ASCII imprimível (garante paridade de comprimento entre UTF-16 e code points).",
+            "pattern": "[^\\u0020-\\u007e]"
           },
           {
+            "$comment": "Segmento '.' ou '..'.",
             "pattern": "(^|/)\\.{1,2}(/|$)"
+          },
+          {
+            "$comment": "Segmento terminado em ponto ou espaço.",
+            "pattern": "[. ](/|$)"
+          },
+          {
+            "$comment": "Nome de dispositivo reservado do Windows (com ou sem extensão).",
+            "pattern": "(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\\.[^/]*)?(/|$)"
           }
         ]
       }
@@ -98,7 +108,7 @@
   "examples": [
     {
       "archive": {
-        "name": "ads-0.1.0-dev.20301231.1+abc1234.zip",
+        "name": "ads-0.1.0-dev.20301231.1.zip",
         "sha256": "01a39d67ad178e8e2a0683ad3ad1b17dc290b7e7f528f3b3c96f3a903100f7d0",
         "size": 356
       },

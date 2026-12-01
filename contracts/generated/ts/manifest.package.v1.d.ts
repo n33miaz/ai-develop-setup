@@ -5,7 +5,7 @@
  */
 export type Sha256 = string;
 /**
- * Caminho relativo dentro do zip, com barra normal; sem raiz, letra de unidade, barra invertida, segmento vazio, '.' ou '..'.
+ * Caminho relativo dentro do zip, em ASCII imprimível com barra normal; sem raiz, barra invertida, caracteres de controle ou inválidos no Windows (: < > " | ? *), segmento vazio, '.' ou '..', segmento terminado em '.' ou espaço, nem nome de dispositivo do Windows.
  */
 export type EntryPath = string;
 

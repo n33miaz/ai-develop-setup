@@ -62,5 +62,37 @@
     "params": {
       "additionalProperty": "signature"
     }
+  },
+  "12-duplicate-path.json": {
+    "rule": "Os caminhos em files não se repetem nem colidem sem distinguir caixa no Windows.",
+    "keyword": "crossRule",
+    "instancePath": "/files",
+    "messagePrefix": "files[1].path"
+  },
+  "13-archive-version-mismatch.json": {
+    "rule": "O nome do arquivo zip corresponde à versão do manifesto.",
+    "keyword": "crossRule",
+    "instancePath": "/archive/name",
+    "messagePrefix": "archive.name"
+  },
+  "14-windows-device-path.json": {
+    "rule": "Segmento de caminho não pode ser nome reservado de dispositivo no Windows.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  },
+  "15-control-char-path.json": {
+    "rule": "Caminho não pode conter caracteres de controle.",
+    "keyword": "pattern",
+    "instancePath": "/files/0/path"
+  },
+  "16-trailing-dot-path.json": {
+    "rule": "Segmento de caminho não pode terminar em ponto ou espaço.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  },
+  "17-non-ascii-path.json": {
+    "rule": "Caminho usa apenas ASCII imprimível para manter paridade entre validadores.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
   }
 }

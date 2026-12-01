@@ -107,8 +107,9 @@ pub struct ManifestPackageV1Archive {
     pub sha256: ManifestPackageV1Sha256,
 }
 
-static MANIFEST_PACKAGE_V1_ARCHIVE_NAME_PATTERN: Pattern =
-    Pattern::new(r"^ads-[0-9A-Za-z.+-]+\.zip$");
+static MANIFEST_PACKAGE_V1_ARCHIVE_NAME_PATTERN: Pattern = Pattern::new(
+    r"^ads-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\.zip$",
+);
 
 /// `archive.name` in `urn:ads:manifest:package:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -314,12 +315,17 @@ pub struct ManifestPackageV1FilesItem {
     pub sha256: ManifestPackageV1Sha256,
 }
 
-static MANIFEST_PACKAGE_V1_ENTRY_PATH_PATTERN: Pattern =
-    Pattern::new(r"^[^/\\\x{0000}]+(/[^/\\\x{0000}]+)*$");
-static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_1: Pattern = Pattern::new(r"^[A-Za-z]:");
+static MANIFEST_PACKAGE_V1_ENTRY_PATH_PATTERN: Pattern = Pattern::new(
+    r#"^[^/\\:"<>|?*\x{0000}-\x{001f}\x{007f}]+(/[^/\\:"<>|?*\x{0000}-\x{001f}\x{007f}]+)*$"#,
+);
+static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_1: Pattern = Pattern::new(r"[^\x{0020}-\x{007e}]");
 static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_2: Pattern = Pattern::new(r"(^|/)\.{1,2}(/|$)");
+static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_3: Pattern = Pattern::new(r"[. ](/|$)");
+static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_4: Pattern = Pattern::new(
+    r"(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\.[^/]*)?(/|$)",
+);
 
-/// Caminho relativo dentro do zip, com barra normal; sem raiz, letra de unidade, barra invertida, segmento vazio, '.' ou '..'.
+/// Caminho relativo dentro do zip, em ASCII imprimível com barra normal; sem raiz, barra invertida, caracteres de controle ou inválidos no Windows (: < > " | ? *), segmento vazio, '.' ou '..', segmento terminado em '.' ou espaço, nem nome de dispositivo do Windows.
 ///
 /// `$defs.entry_path` in `urn:ads:manifest:package:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -344,6 +350,8 @@ impl ManifestPackageV1EntryPath {
             && MANIFEST_PACKAGE_V1_ENTRY_PATH_PATTERN.matches(text)
             && !MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_1.matches(text)
             && !MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_2.matches(text)
+            && !MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_3.matches(text)
+            && !MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_4.matches(text)
     }
 
     pub fn as_str(&self) -> &str {

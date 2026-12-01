@@ -1,11 +1,11 @@
-// O manifesto que tools/package/build_package.py grava contra o Schema urn:ads:manifest:package:1.
-// A fixture é a saída real do gerador para uma origem pequena (golden/manifest.package.v1/valid/01-base.json).
+// Testes do contrato urn:ads:manifest:package:1 contra as fixtures douradas (golden/manifest.package.v1/valid/01-base.json).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createAjv, loadSchemas } from "./lib.mjs";
+import { crossRuleErrors, packageManifestErrors } from "./rules.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = JSON.parse(fs.readFileSync(path.join(root, "golden", "manifest.package.v1", "valid", "01-base.json"), "utf8"));
@@ -70,4 +70,77 @@ test("unknown fields and out-of-range sizes are rejected", () => {
   assert.equal(validate(mutated((m) => (m.signature = "x"))), false);
   assert.equal(validate(mutated((m) => (m.files[0].size = 2 ** 53))), false);
   assert.equal(validate(mutated((m) => (m.files[0].size = 1.5))), false);
+});
+
+test("unsafe windows entry_path, control characters, non-ASCII and length > 260 are rejected", () => {
+  assert.ok(validate(mutated((m) => (m.files[0].path = "a".repeat(260)))));
+  assert.equal(validate(mutated((m) => (m.files[0].path = "a".repeat(261)))), false);
+  for (const ok of ["console.txt", "bin/con1.txt", "a.b/c d.txt"]) {
+    assert.ok(validate(mutated((m) => (m.files[0].path = ok))), ok);
+  }
+  const badPaths = [
+    "bin/a\u0001b.txt",
+    "bin/a\nb.txt",
+    "bin/a\rb.txt",
+    "bin/a\u007fb.txt",
+    "bin/a\u009fb.txt",
+    "bin/ads.exe:stream",
+    "bin/C:x",
+    "1:x",
+    "bin/a<b.txt",
+    "bin/a>b.txt",
+    'bin/a"b.txt',
+    "bin/a|b.txt",
+    "bin/a?b.txt",
+    "bin/a*b.txt",
+    "CON",
+    "prn.txt",
+    "bin/NUL",
+    "bin/AUX.tar.gz",
+    "COM0",
+    "LPT9.exe",
+    "bin/con .txt",
+    "bin/ads.exe.",
+    "bin/ads.exe ",
+    "bin./ads.exe",
+    "bin /ads.exe",
+    "bin/ação.txt",
+    "bin/a\u{1F600}b.txt",
+  ];
+  for (const bad of badPaths) {
+    assert.equal(validate(mutated((m) => (m.files[0].path = bad))), false, JSON.stringify(bad));
+  }
+});
+
+test("duplicate or case-colliding file paths are rejected by crossRule", () => {
+  assert.deepEqual(crossRuleErrors("manifest.package.v1", fixture), []);
+  assert.equal(
+    packageManifestErrors(mutated((m) => (m.files[1].path = m.files[0].path))).length,
+    1,
+  );
+  assert.equal(
+    packageManifestErrors(mutated((m) => (m.files[1].path = m.files[0].path.toUpperCase()))).length,
+    1,
+  );
+});
+
+test("archive.name rejects '+' in schema and must match version in crossRule", () => {
+  assert.equal(
+    validate(mutated((m) => (m.archive.name = "ads-0.1.0-dev.20301231.1+abc1234.zip"))),
+    false,
+  );
+  assert.equal(validate(mutated((m) => (m.archive.name = "ads-..zip"))), false);
+  assert.equal(
+    packageManifestErrors(mutated((m) => (m.archive.name = "ads-9.9.9.zip"))).length,
+    1,
+  );
+  assert.deepEqual(
+    packageManifestErrors(
+      mutated((m) => {
+        m.version = "1.2.3+deadbeef";
+        m.archive.name = "ads-1.2.3.zip";
+      }),
+    ),
+    [],
+  );
 });
