@@ -260,7 +260,10 @@ fn constructors_refuse_what_the_schema_refuses() {
         "bin/ads.exe ",
         "bin/ação.txt",
     ] {
-        assert!(ManifestPackageV1EntryPath::new(refused).is_err(), "{refused}");
+        assert!(
+            ManifestPackageV1EntryPath::new(refused).is_err(),
+            "{refused}"
+        );
     }
     assert!(ManifestPackageV1ArchiveName::new("ads-0.1.0-dev.20301231.1.zip").is_ok());
     assert!(ManifestPackageV1ArchiveName::new("ads-0.1.0-dev.20301231.1+abc1234.zip").is_err());
