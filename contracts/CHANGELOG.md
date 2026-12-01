@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-11-29
+
+- Tipo novo `manifest` e contrato novo `manifest.package:1`: o manifesto do pacote de instalação, com o SHA-256 obrigatório do zip e de cada arquivo (hexadecimal minúsculo, sem prefixo, diferente do `common.sha256:1`).
+
 ## 2026-11-27
 
 - `record.api_usage:3` limita as contagens de tokens e o custo a inteiros seguros para leitores Rust e TypeScript. As versões `:1` e `:2` continuam disponíveis para leitura.

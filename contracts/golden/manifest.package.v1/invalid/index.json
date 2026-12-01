@@ -1,0 +1,98 @@
+{
+  "01-file-without-sha256.json": {
+    "rule": "Todo arquivo do pacote leva o seu SHA-256.",
+    "keyword": "required",
+    "instancePath": "/files/1",
+    "params": {
+      "missingProperty": "sha256"
+    }
+  },
+  "02-archive-without-sha256.json": {
+    "rule": "O zip leva o seu SHA-256.",
+    "keyword": "required",
+    "instancePath": "/archive",
+    "params": {
+      "missingProperty": "sha256"
+    }
+  },
+  "03-uppercase-sha256.json": {
+    "rule": "O SHA-256 é hexadecimal minúsculo.",
+    "keyword": "pattern",
+    "instancePath": "/files/0/sha256"
+  },
+  "04-prefixed-sha256.json": {
+    "rule": "O SHA-256 do manifesto do pacote não leva o prefixo sha256:.",
+    "keyword": "pattern",
+    "instancePath": "/files/0/sha256"
+  },
+  "05-absolute-path.json": {
+    "rule": "O caminho é relativo à raiz do zip.",
+    "keyword": "pattern",
+    "instancePath": "/files/0/path"
+  },
+  "06-parent-path.json": {
+    "rule": "O caminho não sai da pasta de destino.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  },
+  "07-no-files.json": {
+    "rule": "O manifesto lista pelo menos um arquivo.",
+    "keyword": "minItems",
+    "instancePath": "/files"
+  },
+  "08-other-schema.json": {
+    "rule": "O manifesto declara a URN do próprio contrato.",
+    "keyword": "const",
+    "instancePath": "/schema"
+  },
+  "09-not-a-version.json": {
+    "rule": "A versão segue o SemVer.",
+    "keyword": "pattern",
+    "instancePath": "/version"
+  },
+  "10-negative-size.json": {
+    "rule": "O tamanho de um arquivo não é negativo.",
+    "keyword": "minimum",
+    "instancePath": "/files/0/size"
+  },
+  "11-inline-signature.json": {
+    "rule": "A assinatura fica em arquivo à parte, não dentro do manifesto.",
+    "keyword": "additionalProperties",
+    "instancePath": "",
+    "params": {
+      "additionalProperty": "signature"
+    }
+  },
+  "12-duplicate-path.json": {
+    "rule": "Os caminhos em files não se repetem nem colidem sem distinguir caixa no Windows.",
+    "keyword": "crossRule",
+    "instancePath": "/files",
+    "messagePrefix": "files[1].path"
+  },
+  "13-archive-version-mismatch.json": {
+    "rule": "O nome do arquivo zip corresponde à versão do manifesto.",
+    "keyword": "crossRule",
+    "instancePath": "/archive/name",
+    "messagePrefix": "archive.name"
+  },
+  "14-windows-device-path.json": {
+    "rule": "Segmento de caminho não pode ser nome reservado de dispositivo no Windows.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  },
+  "15-control-char-path.json": {
+    "rule": "Caminho não pode conter caracteres de controle.",
+    "keyword": "pattern",
+    "instancePath": "/files/0/path"
+  },
+  "16-trailing-dot-path.json": {
+    "rule": "Segmento de caminho não pode terminar em ponto ou espaço.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  },
+  "17-non-ascii-path.json": {
+    "rule": "Caminho usa apenas ASCII imprimível para manter paridade entre validadores.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  }
+}
