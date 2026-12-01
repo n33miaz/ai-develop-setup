@@ -12,9 +12,12 @@ hook="$root/.githooks/commit-msg"
 tmp="$root/.test-tmp/check-commits"
 mkdir -p "$tmp" || exit 2
 
-agent_cfg="$root/defaults/devflow.toml"
+default_cfg="$root/defaults/devflow.toml"
+# O modo padrão pode mudar (ADR 0030): as suítes agent-author e executor geram as próprias cópias a partir dele.
+agent_cfg="$tmp/agent-author.toml"
+sed 's/^ai_attribution = .*/ai_attribution = "agent-author"/' "$default_cfg" > "$agent_cfg" || exit 2
 legacy_cfg="$tmp/executor.toml"
-sed 's/^ai_attribution = .*/ai_attribution = "executor"/' "$agent_cfg" > "$legacy_cfg" || exit 2
+sed 's/^ai_attribution = .*/ai_attribution = "executor"/' "$default_cfg" > "$legacy_cfg" || exit 2
 export ADS_DEVFLOW_TOML="$legacy_cfg"
 
 author='12345+usuario@users.noreply.github.com'
@@ -354,7 +357,8 @@ check_config() { # <código esperado> <descrição> <toml>
     failed=$((failed + 1)); echo "FALHA --check-config esperava saída $1 e veio $rc: $2"; sed 's/^/        /' "$tmp/out.txt"
   fi
 }
-check_config 0 "configuração padrão" "$agent_cfg"
+check_config 0 "configuração padrão" "$default_cfg"
+check_config 0 "configuração agent-author" "$agent_cfg"
 check_config 0 "configuração válida com a checagem desligada" "$tmp/off.toml"
 check_config 2 "configuração inválida" "$tmp/bad.toml"
 check_config 2 "configuração ausente" "$tmp/nao-existe.toml"
