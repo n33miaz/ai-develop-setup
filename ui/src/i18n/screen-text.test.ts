@@ -41,9 +41,10 @@ function literalPieces(node: ts.Node): string[] {
   }
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind
-    // The left side of && and || is a condition, not displayed text.
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
-      return literalPieces(node.right)
+    // The left side of && is a condition; with || it is shown when truthy.
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return literalPieces(node.right)
+    if (op === ts.SyntaxKind.BarBarToken) {
+      return [...literalPieces(node.left), ...literalPieces(node.right)]
     }
     if (op === ts.SyntaxKind.PlusToken) {
       const folded = foldConstant(node)
@@ -141,11 +142,22 @@ describe('screen text goes through the translator', () => {
       'export const A = () => (',
       '  <p>',
       "    {(lang === 'en' ? 'en' : '') && t('screen.title')}",
-      "    {(mode === 'dark' ? 'dark' : 'light') || t('screen.title')}",
       '  </p>',
       ')',
     ].join('\n')
     expect(findScreenText('a.tsx', source)).toEqual([])
+  })
+
+  it('flags text on the left of || because it can be shown', () => {
+    const source = [
+      'export const A = () => (',
+      "  <p>{(mode === 'dark' ? 'dark' : 'light') || t('screen.title')}</p>",
+      ')',
+    ].join('\n')
+    const found = findScreenText('a.tsx', source)
+    expect(found).toHaveLength(2)
+    expect(found.join('\n')).toContain('"dark"')
+    expect(found.join('\n')).toContain('"light"')
   })
 
   it('still flags fixed text shown by a short-circuit', () => {
