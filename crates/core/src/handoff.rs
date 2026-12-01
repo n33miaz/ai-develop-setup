@@ -59,6 +59,10 @@ impl HandoffPolicy {
         toml::from_str(input)
     }
 
+    pub fn context_threshold_pct(&self) -> u8 {
+        self.context_threshold_pct
+    }
+
     /// Consent must already have been verified for this handoff by the caller, with
     /// [`verify_consent`] or, after a model refusal, [`crate::refusal::Offer::accept`].
     /// For account switches, the caller must first apply the account-switch policy.
