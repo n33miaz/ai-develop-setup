@@ -121,8 +121,7 @@ class PackageTest(unittest.TestCase):
 
     def test_version_with_trailing_newline_is_rejected(self):
         with self.assertRaises(build_package.PackageError):
-            build_package.check_version("1.0.0
-")
+            build_package.check_version("1.0.0\n")
 
     def test_symlinked_source_is_rejected(self):
         link = self.root / "link"
