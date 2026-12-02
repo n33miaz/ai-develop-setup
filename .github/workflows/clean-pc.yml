@@ -31,9 +31,8 @@ jobs:
       # Vazios, os passos de instalação ficam de fora e só o script de conferência é testado.
       CLEAN_PC_INSTALL: ""
       CLEAN_PC_UNINSTALL: ""
-      # Pasta do produto dentro de LOCALAPPDATA, e a pasta de controle do lançador, que fica ao lado do binário.
+      # Caminhos relativos ao LOCALAPPDATA do perfil de teste.
       CLEAN_PC_PRODUCT: "ai-develop-setup"
-      CLEAN_PC_CONTROL: "ai-develop-setup/current/launcher-control"
       CLEAN_PC_LAUNCHER: "ai-develop-setup/current/ads-launcher.exe"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,19 +61,7 @@ jobs:
           APPDATA: ${{ runner.temp }}/clean-pc-profile/Roaming
           USERPROFILE: ${{ runner.temp }}/clean-pc-profile/User
         run: |
-          local_dir="$CLEAN_PC_PROFILE/Local"
-          control="$local_dir/$CLEAN_PC_CONTROL"
-          "$local_dir/$CLEAN_PC_LAUNCHER" &
-          launcher=$!
-          stop_launcher() {
-            status=$?
-            mkdir -p "$control"
-            touch "$control/stop"
-            wait "$launcher" || true
-            exit "$status"
-          }
-          trap stop_launcher EXIT
-          python -B tools/clean_pc_check.py health --control-dir "$control" --timeout 60
+          "$CLEAN_PC_PROFILE/Local/$CLEAN_PC_LAUNCHER" --check-ready 60
       - name: Desinstalar
         if: env.CLEAN_PC_INSTALL != '' && !cancelled()
         env:

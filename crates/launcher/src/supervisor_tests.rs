@@ -88,6 +88,25 @@ fn fixture(stop: Option<&Path>) -> Command {
 }
 
 #[test]
+fn readiness_deadline_includes_a_shell_waiting_for_daemon_startup() {
+    let dir = TestDir::new();
+    let release = dir.0.join("hold");
+    let mut settings = config();
+    settings.poll_ms = 60_000;
+    let start = Instant::now();
+    settings.readiness_deadline = Some(start + Duration::from_millis(250));
+    let result = run(
+        &settings,
+        &dir.0,
+        fixture(Some(&release)),
+        fixture(Some(&release)),
+        Some(fixture(Some(&release))),
+    );
+    assert!(result.is_err());
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn child_fixture() {
     if let Some(path) = std::env::var_os("ADS_LAUNCHER_TEST_RELEASE") {
         wait_for_release(Path::new(&path));

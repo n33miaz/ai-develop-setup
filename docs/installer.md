@@ -25,23 +25,22 @@ Os parâmetros (origem do pacote, pasta de instalação, atalhos, organização 
 | Desinstalação segura | Não existe. |
 | Primeiro uso (pastas, cofre, detecção por status) | Existem peças isoladas: `ads-private-dir` (pastas privadas), o adaptador do cofre do Windows e o adaptador de cada ferramenta com consulta de status. Não há um passo de primeiro uso que as componha. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
-| Teste em PC limpo | Existe só o roteiro manual: [clean-pc-test.md](clean-pc-test.md) e `tools/sandbox/clean-pc-install.wsb` (rede desligada, pasta de entrada somente leitura), com teste da configuração em `tools/test_sandbox_config.py`. O job do CI em runner Windows limpo não existe. |
+| Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta autenticada do lançador. O ensaio completo depende do pacote, do instalador e do desinstalador. |
 
 ## Teste em PC limpo
 
 A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máquina do mantenedor:
 
-- **Job do CI** em runner Windows limpo: instalar, iniciar, consultar a saúde do daemon, atualizar e desinstalar; falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar. Ainda não existe.
-- **Roteiro de Windows Sandbox**: repete o mesmo caminho num PC descartável. O roteiro e o `.wsb` existem, mas as etapas de instalação, saúde e remoção só podem ser executadas quando os artefatos correspondentes forem publicados. A etapa de saúde também está bloqueada: o daemon atual expõe uma API local autenticada por WebSocket, sem comando de saúde suportado.
+- O job Windows `clean-pc` testa o verificador de arquivos. As etapas de instalação, prontidão e remoção dependem dos comandos de instalação e desinstalação da versão. A etapa de atualização ainda está pendente.
+- O roteiro de Windows Sandbox descreve a chamada de prontidão, os códigos de saída e a conferência da remoção no ambiente descartável.
 
 ## O que falta
 
 - Pacote e manifesto assinado gerados pelo CI.
 - Programa de instalação por usuário e desinstalação segura.
-- Contrato de saúde do daemon que o instalador e o teste possam consultar.
 - Passo de primeiro uso que componha pasta privada, cofre, perfis de conta e detecção por status.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
 - `defaults/installer.toml` com os parâmetros.
-- Job do CI em runner limpo e aceite da ADR 0029 pelo mantenedor.
+- Ensaio completo com atualização no runner limpo e aceite da ADR 0029 pelo mantenedor.
 
 Medição prevista: taxa de sucesso do job de instalação limpa e tempo até o primeiro daemon saudável. Condição de reversão: se o instalador por usuário não conseguir iniciar o lançador sem administrador, a ADR é revista para um instalador de máquina com elevação explícita.

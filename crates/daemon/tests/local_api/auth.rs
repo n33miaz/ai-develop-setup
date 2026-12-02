@@ -43,7 +43,22 @@ async fn desktop_listener_requires_native_upgrade_and_token() {
         &command("auth.hello", json!({"token": &f.token})),
     )
     .await;
-    assert!(receive(&mut socket).await.get("result").is_some());
+    assert_eq!(receive(&mut socket).await["result"]["accepted"], true);
+    socket
+        .send(Message::Ping(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        bounded(socket.next()).await.unwrap().unwrap(),
+        Message::Pong(Default::default())
+    );
+    let mut refused = connect(&f, None, None).await.unwrap();
+    transmit(
+        &mut refused,
+        &command("auth.hello", json!({"token": "wrong"})),
+    )
+    .await;
+    closed(&mut refused).await;
     let mut unauthenticated = connect(&f, None, None).await.unwrap();
     transmit(&mut unauthenticated, &command("harness.list", json!({}))).await;
     closed(&mut unauthenticated).await;
