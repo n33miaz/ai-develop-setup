@@ -785,34 +785,41 @@ fn user_configuration_cannot_add_deny_exceptions() {
     );
 }
 
-#[test]
-fn deny_exceptions_reject_non_ascii_names() {
-    let over = EnvLayer {
-        allow: Some(vec!["PATH".into()]),
-        deny: Some(vec!["*_TOKEN*".into()]),
+fn base_with_deny_exceptions(names: &[&str]) -> EnvLayer {
+    EnvLayer {
+        allow: Some(vec!["DEMO_FLAG".into()]),
+        deny: Some(vec!["DEMO_*".into()]),
         deny_exceptions: Some(BTreeMap::from([(
-            "*_TOKEN*".into(),
-            vec!["GH_T\u{d6}KEN".into()],
+            "DEMO_*".into(),
+            names.iter().map(|name| name.to_string()).collect(),
         )])),
-        ..EnvLayer::default()
-    };
+        set: Some(BTreeMap::new()),
+    }
+}
+
+#[test]
+fn base_deny_exceptions_reject_non_ascii_names() {
+    let base = base_with_deny_exceptions(&["DEMO_FLAG", "DEMO_CAF\u{c9}"]);
     assert_eq!(
-        policy(Some(&over), NameCase::host()),
+        EnvPolicy::from_layers(&base, None, NameCase::Sensitive),
         Err(EnvPolicyError::BadDenyExceptions)
     );
 }
 
 #[test]
-fn deny_exceptions_reject_invalid_names() {
-    for bad in ["", "A=B", "A*B", "A\nB"] {
-        let over = EnvLayer {
-            allow: Some(vec!["PATH".into()]),
-            deny: Some(vec!["*_TOKEN*".into()]),
-            deny_exceptions: Some(BTreeMap::from([("*_TOKEN*".into(), vec![bad.into()])])),
-            ..EnvLayer::default()
-        };
+fn base_deny_exceptions_reject_invalid_names() {
+    let base = base_with_deny_exceptions(&["DEMO_FLAG"]);
+    let built = EnvPolicy::from_layers(&base, None, NameCase::Sensitive).unwrap();
+    assert_eq!(
+        built.child_env([("DEMO_FLAG", "fixture")])["DEMO_FLAG"],
+        "fixture"
+    );
+    assert!(built.is_denied("DEMO_OTHER"));
+
+    for bad in ["", "DEMO_=FLAG", "DEMO_*FLAG", "DEMO_\nFLAG", "DEMO_\0FLAG"] {
+        let base = base_with_deny_exceptions(&["DEMO_FLAG", bad]);
         assert_eq!(
-            policy(Some(&over), NameCase::host()),
+            EnvPolicy::from_layers(&base, None, NameCase::Sensitive),
             Err(EnvPolicyError::BadDenyExceptions),
             "{bad:?}"
         );
@@ -895,27 +902,19 @@ fn names_equal_after_fullwidth_folding_are_duplicates_on_windows() {
 }
 
 #[test]
-fn fullwidth_characters_in_deny_patterns_are_folded() {
-    let over = EnvLayer {
-        allow: Some(vec!["PATH".into(), "GH_TOKEN".into()]),
-        deny: Some(vec!["ＧＨ_*".into()]),
-        ..EnvLayer::default()
-    };
-    assert_eq!(
-        policy(Some(&over), NameCase::Sensitive),
-        Err(EnvPolicyError::DeniedName {
-            list: EnvList::Allow,
-            index: 1
-        })
-    );
-    let over = set_only(&[("GH_TOKEN", "x")]);
-    assert_eq!(
-        policy(Some(&over), NameCase::Sensitive),
-        Err(EnvPolicyError::DeniedName {
-            list: EnvList::Set,
-            index: 0
-        })
-    );
+fn fullwidth_deny_patterns_match_unicode_case() {
+    let name = "ｄｅｍｏ_FLAG";
+    for (mut over, list) in [
+        (allow_only(&[name]), EnvList::Allow),
+        (set_only(&[(name, "fixture")]), EnvList::Set),
+    ] {
+        assert!(policy(Some(&over), NameCase::Sensitive).is_ok());
+        over.deny = Some(vec!["ＤＥＭＯ_*".into()]);
+        assert_eq!(
+            policy(Some(&over), NameCase::Sensitive),
+            Err(EnvPolicyError::DeniedName { list, index: 0 })
+        );
+    }
 }
 
 #[test]
