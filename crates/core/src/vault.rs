@@ -158,6 +158,18 @@ mod tests {
             "audit-anchor-a",
             concat!(
                 "audit-anchor-",
+                "000000000000000000000000000000000000000000000000000000000000000"
+            ),
+            concat!(
+                "audit-anchor-",
+                "00000000000000000000000000000000000000000000000000000000000000000"
+            ),
+            concat!(
+                "audit-anchor-",
+                "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+            ),
+            concat!(
+                "audit-anchor-",
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
             ),
         ] {
