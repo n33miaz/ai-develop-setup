@@ -31,6 +31,6 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0025](0025-semver-dev-prereleases-until-first-installer.md) | 0025. SemVer dev pre-releases until the first installer (substitui a 0017) | aceita |
 | [0026](0026-operating-system-vault.md) | 0026. Operating system vault for product secrets | aceita em 28/11/2026 |
 | [0027](0027-session-handoff.md) | 0027. Session handoff | aceita em 28/11/2026 |
-| [0028](0028-maintainer-push-exception.md) | 0028. Exceção de push direto do administrador | aceita em 28/11/2026 |
+| [0028](0028-maintainer-push-exception.md) | 0028. Maintainer direct push exception | aceita em 28/11/2026 |
 | [0029](0029-installer-v0-1-0.md) | 0029. Installer for v0.1.0 | proposta |
 | [0030](0030-maintainer-only-commit-authorship.md) | 0030. Commits só do mantenedor | aceita em 30/11/2026 |

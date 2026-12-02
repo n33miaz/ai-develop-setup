@@ -2,7 +2,8 @@
 # Valida mensagens de commit. Uma implementação só, dois modos (o hook local e o CI usam o mesmo conjunto de regras):
 #
 #   check-commits.sh <base> <head> [--branch <nome>]
-#       Modo CI: valida cada commit (sem merges) do intervalo base..head, lendo mensagem e autor do git.
+#       Modo CI: valida cada commit do intervalo base..head, lendo mensagem e autor do git. Commit de junção só
+#       passa pela regra de texto público e precisa ter assunto começando com "Merge ".
 #   check-commits.sh --message <arquivo> --author <e-mail> [--strip-comments] [--branch <nome>]
 #       Modo mensagem: valida um arquivo de mensagem. É o que `.githooks/commit-msg` chama.
 #       O hook passa --merge-subject <assunto> quando há um merge de develop em andamento.
@@ -420,7 +421,7 @@ else
   [ "$(cfg_str commits.enabled true)" = "false" ] && { echo "Checagem de commits desligada (commits.enabled = false)."; exit 0; }
   check_branch "$branch"
   sig_mode="$(cfg_str signature.mode warn)"
-  commits="$(git rev-list --reverse --no-merges "${base}..${head}")" || exit 2
+  commits="$(git rev-list --reverse "${base}..${head}")" || exit 2
   if [ -z "$commits" ] && [ "$errors" -eq 0 ]; then
     echo "Nenhum commit para validar."
     exit 0
@@ -428,16 +429,26 @@ else
   tmp="$(mktemp)"
   trap 'rm -f "$tmp"' EXIT
   for sha in $commits; do
-    git show -s --format=%B "$sha" > "$tmp"
-    author_email="$(git show -s --format=%ae "$sha")"
-    check_message "$tmp" "$author_email" "commit ${sha:0:7}" 0
-    if [ "$sig_mode" != "off" ]; then
-      sig="$(git show -s --format=%G? "$sha")"
-      if [ "$sig" != "G" ] && [ "$sig" != "U" ]; then
-        if [ "$sig_mode" = "block" ]; then
-          report "commit ${sha:0:7}" "sem assinatura verificada (signature.mode = block)."
-        else
-          echo "::warning::commit ${sha:0:7}: sem assinatura verificada (signature.mode = warn)."
+    parents="$(git show -s --format=%P "$sha")"
+    label="commit ${sha:0:7}"
+    if [[ "$parents" == *" "* ]]; then
+      subject="$(git show -s --format=%s "$sha")"
+      if [[ "$subject" != "Merge "* ]]; then
+        report "$label" 'o assunto do commit de junção deve começar com "Merge ".'
+      fi
+      check_public_text "$label" "o assunto" "$subject" 'a-z0-9-'
+    else
+      git show -s --format=%B "$sha" > "$tmp"
+      author_email="$(git show -s --format=%ae "$sha")"
+      check_message "$tmp" "$author_email" "$label" 0
+      if [ "$sig_mode" != "off" ]; then
+        sig="$(git show -s --format=%G? "$sha")"
+        if [ "$sig" != "G" ] && [ "$sig" != "U" ]; then
+          if [ "$sig_mode" = "block" ]; then
+            report "$label" "sem assinatura verificada (signature.mode = block)."
+          else
+            echo "::warning::$label: sem assinatura verificada (signature.mode = warn)."
+          fi
         fi
       fi
     fi
