@@ -1,0 +1,10 @@
+{
+  "archive": {
+    "name": "ads-0.1.0-dev.20301231.1.zip",
+    "sha256": "01a39d67ad178e8e2a0683ad3ad1b17dc290b7e7f528f3b3c96f3a903100f7d0",
+    "size": 356
+  },
+  "files": [],
+  "schema": "urn:ads:manifest:package:1",
+  "version": "0.1.0-dev.20301231.1+abc1234"
+}

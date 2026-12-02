@@ -25,7 +25,9 @@ workflow.issue_per_task = true
 # "agent-author": o agente é autor e committer, e o mantenedor é coautor. Use tools/commit-as-agent.sh.
 # "executor": o hook acrescenta o agente como coautor via ADS_AI_AUTHOR (claude ou codex).
 # "none": o hook não acrescenta coautoria e o checador recusa qualquer Co-authored-by.
-ai_attribution = "agent-author"
+# 30/11/2026 (ADR 0030): commits só do mantenedor. "executor" sem ADS_AI_AUTHOR não acrescenta coautor e ainda aceita os
+# commits antigos com coautor de PRs abertos; depois que eles forem juntados, mude para "none".
+ai_attribution = "executor"
 
 agent.claude = "Claude <81847+claude@users.noreply.github.com>"
 agent.codex = "Codex <267193182+codex@users.noreply.github.com>"

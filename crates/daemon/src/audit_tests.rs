@@ -693,15 +693,14 @@ async fn unavailable_workdir_keeps_queue_and_other_approvals_available(regular_f
     assert_eq!(call("queue.get", queue).await["result"]["state"], "enabled");
     let listed = call("approval.list", json!({})).await;
     let approvals = listed["result"]["approvals"].as_array().unwrap();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0]["action_id"], "action-online");
+    assert!(approvals.is_empty());
     assert_eq!(
         call("approval.answer", answers[1].clone()).await["error"]["code"],
         ApiError::ApprovalNotFound.code()
     );
     assert_eq!(
-        call("approval.answer", answers[0].clone()).await["result"]["accepted"],
-        true
+        call("approval.answer", answers[0].clone()).await["error"]["code"],
+        ApiError::ApprovalAlreadyAnswered.code()
     );
     assert_eq!(
         call("approval.list", json!({})).await["result"]["approvals"],

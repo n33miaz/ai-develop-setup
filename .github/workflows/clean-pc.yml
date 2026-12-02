@@ -1,0 +1,87 @@
+name: Clean PC
+
+# Instala numa raiz temporária por usuário, inicia o lançador, confere a saúde do daemon,
+# desinstala e falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar
+# (ADR 0029). Fora do ci-ok até o instalador entrar na develop.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/clean-pc.yml"
+      - "tools/clean_pc_check.py"
+      - "tools/test_clean_pc_check.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-pc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clean-pc:
+    name: clean-pc
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Comandos do instalador e do desinstalador, executados com o perfil falso abaixo.
+      # Vazios, os passos de instalação ficam de fora e só o script de conferência é testado.
+      CLEAN_PC_INSTALL: ""
+      CLEAN_PC_UNINSTALL: ""
+      # Pasta do produto dentro de LOCALAPPDATA, e a pasta de controle do lançador, que fica ao lado do binário.
+      CLEAN_PC_PRODUCT: "ai-develop-setup"
+      CLEAN_PC_CONTROL: "ai-develop-setup/current/launcher-control"
+      CLEAN_PC_LAUNCHER: "ai-develop-setup/current/ads-launcher.exe"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Testes do script de conferência
+        run: python -B -m unittest discover -s tools -p 'test_clean_pc_check.py' -v
+      - name: Perfil falso e foto do estado inicial
+        if: env.CLEAN_PC_INSTALL != ''
+        run: |
+          profile="$RUNNER_TEMP/clean-pc-profile"
+          mkdir -p "$profile/Local" "$profile/Roaming" "$profile/User"
+          echo "CLEAN_PC_PROFILE=$profile" >> "$GITHUB_ENV"
+          python -B tools/clean_pc_check.py snapshot --base "$profile" --product "Local/$CLEAN_PC_PRODUCT" --out "$RUNNER_TEMP/clean-pc-before.json"
+      - name: Instalar
+        if: env.CLEAN_PC_INSTALL != ''
+        env:
+          LOCALAPPDATA: ${{ runner.temp }}/clean-pc-profile/Local
+          APPDATA: ${{ runner.temp }}/clean-pc-profile/Roaming
+          USERPROFILE: ${{ runner.temp }}/clean-pc-profile/User
+        run: bash -c "$CLEAN_PC_INSTALL"
+      - name: Iniciar o lançador e conferir a saúde do daemon
+        if: env.CLEAN_PC_INSTALL != ''
+        env:
+          LOCALAPPDATA: ${{ runner.temp }}/clean-pc-profile/Local
+          APPDATA: ${{ runner.temp }}/clean-pc-profile/Roaming
+          USERPROFILE: ${{ runner.temp }}/clean-pc-profile/User
+        run: |
+          local_dir="$CLEAN_PC_PROFILE/Local"
+          control="$local_dir/$CLEAN_PC_CONTROL"
+          "$local_dir/$CLEAN_PC_LAUNCHER" &
+          launcher=$!
+          stop_launcher() {
+            status=$?
+            mkdir -p "$control"
+            touch "$control/stop"
+            wait "$launcher" || true
+            exit "$status"
+          }
+          trap stop_launcher EXIT
+          python -B tools/clean_pc_check.py health --control-dir "$control" --timeout 60
+      - name: Desinstalar
+        if: env.CLEAN_PC_INSTALL != '' && !cancelled()
+        env:
+          LOCALAPPDATA: ${{ runner.temp }}/clean-pc-profile/Local
+          APPDATA: ${{ runner.temp }}/clean-pc-profile/Roaming
+          USERPROFILE: ${{ runner.temp }}/clean-pc-profile/User
+        run: bash -c "$CLEAN_PC_UNINSTALL"
+      - name: Conferir que nada sobrou nem mudou fora do produto
+        if: env.CLEAN_PC_INSTALL != '' && !cancelled()
+        run: python -B tools/clean_pc_check.py verify --base "$CLEAN_PC_PROFILE" --product "Local/$CLEAN_PC_PRODUCT" --snapshot "$RUNNER_TEMP/clean-pc-before.json"

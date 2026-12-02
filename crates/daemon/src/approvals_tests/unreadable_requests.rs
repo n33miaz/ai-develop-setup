@@ -26,10 +26,9 @@ fn an_unreadable_request_does_not_keep_the_list_open() {
     assert!(!page.more);
     // Left out, but counted, so the owner learns it is there, and which one it is.
     assert_eq!(page.unreadable, 1);
-    assert!(
-        crate::diagnostic::seen()
-            .contains(&"pending approval of act-broken not readable; not listed".to_owned())
-    );
+    assert!(crate::diagnostic::seen().contains(
+        &"pending approval of act-broken not readable (history_undecodable); not listed".to_owned()
+    ));
     let deny = params(&fine, &approval, &hash, "deny");
     assert_eq!(
         desk.answer(&session(), &deny, &new_id().unwrap()),
@@ -86,7 +85,7 @@ fn unreadable_pending(desk: &ApprovalDesk) -> Vec<String> {
         log.log()
             .unwrap()
             .visit_pending_approvals(100, &mut |entry, _, _| {
-                if let StoredPending::Unreadable(id) = entry {
+                if let StoredPending::Unreadable(id, _) = entry {
                     seen.push(id);
                 }
                 Visit::Skip
@@ -366,4 +365,106 @@ fn a_disabled_control_refuses_a_closing() {
         DisabledApprovals.close(&session(), &close, "cause"),
         Err(ApiError::ApprovalNotConfigured)
     );
+}
+
+/// An action waiting for approval, asked `hours` ago, with a second open request written by
+/// no gate of this core: its history decodes but does not replay. Returns the action, its two
+/// approvals and its plan hash.
+fn unreplayable_since(
+    bench: &mut Bench,
+    gate: &SessionGate,
+    name: &str,
+    hours: i64,
+) -> (Id, [Id; 2], String) {
+    let (action, approval, hash) = bench.waiting_since(gate, name, hours);
+    let again = Id::new(format!("appr-{name}-again")).unwrap();
+    let mut log = bench.log.as_mut().unwrap().log().unwrap();
+    let mut json = log.load(&action).unwrap().events[1].to_json();
+    json["id"] = json!(new_id().unwrap());
+    json["stream"] = json!(format!("approval/{}", again.as_str()));
+    json["data"]["approval_id"] = json!(again.as_str());
+    let event = Event::from_json(json).unwrap();
+    GateJournal::append(&mut *log, &action, 2, &event).unwrap();
+    (action, [approval, again], hash)
+}
+
+fn restart(bench: &Bench) -> ApprovalDesk {
+    let ids = serde_json::from_value(
+        json!({"owner_id":"owner-01","device_id":"device-01","queue_id":"queue-01"}),
+    )
+    .unwrap();
+    let (_, desk) = crate::product::controls(bench.reopen(), ids, &[], list_bytes()).unwrap();
+    std::sync::Arc::into_inner(desk).unwrap()
+}
+
+fn warned(message: &str) -> usize {
+    let seen = crate::diagnostic::seen();
+    seen.iter().filter(|line| *line == message).count()
+}
+
+#[test]
+fn a_history_skipped_at_restart_is_counted_refused_and_closed() {
+    const SKIPPED: &str = "open action act-broken left open at startup: history_replay_failed";
+    const UNLISTED: &str =
+        "pending approval of act-broken not readable (history_replay_failed); not listed";
+    for (decision, kind) in [
+        ("deny", "urn:ads:event:approval.denied:2"),
+        ("expire", "urn:ads:event:approval.expired:2"),
+    ] {
+        let mut bench = Bench::new();
+        let gate = bench.gate(OVER_LIMIT);
+        // An expiry needs a validity that is over; a denial does not.
+        let hours = if decision == "expire" { 2 } else { 0 };
+        let (broken, approvals, hash) = unreplayable_since(&mut bench, &gate, "act-broken", hours);
+        let (fine, _, _) = bench.waiting(&gate, "act-fine");
+        drop(bench.log.take());
+        let session = session();
+        // The warnings seen by this thread so far, earlier iterations included.
+        let (skipped, unlisted) = (warned(SKIPPED), warned(UNLISTED));
+
+        // The restart reports the skipped action and still fails the one after it.
+        let restarted = restart(&bench);
+        assert_eq!(warned(SKIPPED), skipped + 1, "{decision}");
+        let failed = stream(&restarted, &format!("action/{}", fine.as_str()));
+        assert_eq!(
+            failed.last().unwrap().1["data"]["error_code"],
+            "E_DAEMON_RESTARTED"
+        );
+        assert_eq!(stream(&restarted, "action/act-broken").len(), 1);
+        // Counted even with no gate for its folder.
+        let page = restarted.pending(&session).unwrap();
+        assert!(page.approvals.is_empty());
+        assert_eq!(page.unreadable, 1);
+        assert_eq!(warned(UNLISTED), unlisted + 1);
+        drop(restarted);
+
+        let desk = desk_over(bench.reopen(), vec![gate]);
+        let page = desk.pending(&session).unwrap();
+        assert!(page.approvals.is_empty());
+        assert_eq!(page.unreadable, 1);
+        for (approval, answer) in [(&approvals[1], "approve"), (&approvals[0], "deny")] {
+            let answer = params(&broken, approval, &hash, answer);
+            assert_eq!(
+                desk.answer(&session, &answer, &new_id().unwrap()),
+                Err(ApiError::Storage)
+            );
+            assert!(stream(&desk, &format!("answer/{}", approval.as_str())).is_empty());
+        }
+
+        let close = close_params(&broken, decision);
+        assert_eq!(desk.close(&session, &close, &new_id().unwrap()), Ok(false));
+        for approval in &approvals {
+            let decided = stream(&desk, &format!("approval/{}", approval.as_str()));
+            assert_eq!(decided.last().unwrap().1["type"], kind);
+        }
+        let page = desk.pending(&session).unwrap();
+        assert!(page.approvals.is_empty());
+        assert_eq!(page.unreadable, 0);
+        drop(desk);
+
+        // Closed: a later restart neither reports it nor writes for it.
+        let again = restart(&bench);
+        assert_eq!(warned(SKIPPED), skipped + 1);
+        assert_eq!(stream(&again, "action/act-broken").len(), 1);
+    }
 }

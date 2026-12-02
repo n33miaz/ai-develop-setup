@@ -127,9 +127,24 @@ dos sinais e a publicação pendente são repetidas no ciclo seguinte. Os PIDs
 são um instantâneo e podem ficar desatualizados se o lançador sair abruptamente.
 O arquivo tem duração local e só a conta atual o lê.
 
-A consulta de saúde e a confirmação do
-commit dependem de um contrato ainda ausente no daemon. Manifesto, troca de
-versão e rollback ficam para a entrega de atualização da
+## Conferência do pacote
+
+Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
+(`urn:ads:record:update-manifest:1`, já com a assinatura conferida): o SHA-256 de cada arquivo
+listado tem de bater, nenhum arquivo pode faltar nem sobrar, e nenhum caminho pode sair da
+pasta, repetir-se (sem distinguir maiúsculas), terminar em ponto ou espaço, ter nome reservado
+do Windows, nem passar por link ou ponto de reanálise. O manifesto e a assinatura ficam fora da
+pasta conferida. Qualquer divergência recusa o pacote inteiro. O manifesto v1 não traz o tamanho
+de cada arquivo; a conferência limita o tamanho lido, por arquivo e no total.
+
+| Chave | Padrão | Uso |
+|---|---|---|
+| `package_max_file_bytes` | 536870912 (512 MiB) | Maior arquivo aceito num pacote. |
+| `package_max_total_bytes` | 2147483648 (2 GiB) | Soma máxima dos arquivos de um pacote; não pode ser menor que o teto por arquivo. |
+
+A conferência ainda não está ligada à troca de versão. A consulta de saúde e a confirmação do
+commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
+para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
 
 ## Layout de instalação por usuário e desinstalação

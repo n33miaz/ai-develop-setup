@@ -87,7 +87,7 @@ Co-authored-by: Nome do agente <noreply@exemplo.org>
 
 Todas essas regras e seus valores ficam em `defaults/devflow.toml` e são aplicadas pelo mesmo script no hook local e no CI (`.github/scripts/check-commits.sh`). O script valida o arquivo de parâmetros antes de olhar qualquer mensagem: valor de tipo errado ou fora do domínio termina com código 2 (erro de configuração), sem analisar commit nenhum; mensagem fora do padrão termina com código 1. O hook roda essa mesma validação antes de tudo, então configuração inválida barra o commit com código 2 mesmo com `commits.enabled = false`.
 
-Durante um merge da branch local `develop`, o hook aceita o assunto padrão do Git (`Merge branch 'develop' into <branch>`) como exceção ao formato e ao limite de tamanho do assunto. As regras de autoria, trailers, texto público e nome da branch continuam valendo.
+Durante um merge da branch local `develop`, o hook aceita o assunto padrão do Git (`Merge branch 'develop' into <branch>`) como exceção ao formato e ao limite de tamanho do assunto. As regras de autoria, trailers, texto público e nome da branch continuam valendo. No CI, todo commit de junção do PR precisa ter assunto começando com `Merge ` e passa pela regra de texto público; o resto do formato não se aplica a ele.
 
 O mesmo script confere o texto público (ver "Texto público" abaixo) no assunto de cada commit e no nome da branch: recusa, por palavra inteira e sem diferenciar maiúsculas, os termos de processo de `commits.process_terms` e os códigos internos de organização de `commits.internal_code_patterns`, as duas listas em `defaults/devflow.toml`. No CI o nome da branch é o do PR; no hook, o da branch atual (em HEAD destacado não há o que conferir). No assunto o hífen une a palavra (`round-trip` passa); no nome da branch ele separa.
 
@@ -95,17 +95,9 @@ O mesmo script confere o texto público (ver "Texto público" abaixo) no assunto
 
 Cada commit leva `Signed-off-by`, atestando o [Developer Certificate of Origin 1.1](https://developercertificate.org/). O hook acrescenta o trailer com a identidade do autor do commit.
 
-### Autoria de agente
+### Autoria
 
-O modo padrão `agent-author` registra a conta do agente como autora e committer e inclui o mantenedor como coautor. Com o hook ligado e os arquivos em stage, execute:
-
-```bash
-bash tools/commit-as-agent.sh codex "feat(core): add event envelope"
-```
-
-Escolha `claude` ou `codex` conforme quem escreveu a maior parte. O script lê `agent.*` de `defaults/devflow.toml` e o hook acrescenta o trailer a partir de `coauthor.owner`. Para um commit do mantenedor, use o Git diretamente com `ADS_AI_AUTHOR` vazia ou ausente.
-
-Para voltar à autoria do mantenedor com coautoria do agente, mude `ai_attribution` para `"executor"` e informe o agente em `ADS_AI_AUTHOR`. Para desativar a coautoria, use `"none"`.
+Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências") e a exceção transitória para commits antigos em PRs já abertos. Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente; `tools/commit-as-agent.sh` não é mais usado. O modo `ai_attribution = "executor"` é transitório: aceita os commits antigos com coautor de PRs ainda abertos. Depois que eles forem juntados, o modo passa a `"none"`, que recusa qualquer `Co-authored-by`.
 
 ### Ligar o hook e testar
 

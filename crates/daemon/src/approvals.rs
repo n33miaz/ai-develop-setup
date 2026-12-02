@@ -502,9 +502,10 @@ impl ApprovalControl for ApprovalDesk {
             .visit_pending_approvals(MAX_LISTED, &mut |entry, reads, full| {
                 let history = match entry {
                     StoredPending::History(history) => history,
-                    StoredPending::Unreadable(action_id) => {
+                    StoredPending::Unreadable(action_id, reason) => {
                         crate::diagnostic::warn(format_args!(
-                            "pending approval of {action_id} not readable; not listed"
+                            "pending approval of {action_id} not readable ({}); not listed",
+                            reason.code()
                         ));
                         page.unreadable += 1;
                         return Visit::Skip;

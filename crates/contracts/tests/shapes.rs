@@ -8,8 +8,9 @@ use ads_contracts::{
     CommandRequestV1, CommandRequestV1Params, CommandResponseV2, CommonAbspathV1, CommonIdV1,
     CommonTimestampV1, ContractPtyHostRequestV1, ContractPtyHostResponseV1,
     ContractPtyHostResponseV1Result, EventActionStartedV1, EventSessionCreatedV1,
-    EventSessionCreatedV1DataCols, RecordActionPlanV1Targets, RecordApprovalV1,
-    RecordApprovalV1Status, RecordHostEventV1, RecordTaskPacketV1BudgetQuotaPct,
+    EventSessionCreatedV1DataCols, ManifestPackageV1ArchiveName, ManifestPackageV1EntryPath,
+    RecordActionPlanV1Targets, RecordApprovalV1, RecordApprovalV1Status, RecordHostEventV1,
+    RecordTaskPacketV1BudgetQuotaPct,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -242,4 +243,29 @@ fn constructors_refuse_what_the_schema_refuses() {
     };
     assert!(RecordActionPlanV1Targets::new(vec![target("/a"), target("/b")]).is_ok());
     assert!(RecordActionPlanV1Targets::new(vec![target("/a"), target("/a")]).is_err());
+
+    assert!(ManifestPackageV1EntryPath::new("a".repeat(260)).is_ok());
+    assert!(ManifestPackageV1EntryPath::new("a".repeat(261)).is_err());
+    for ok in ["console.txt", "bin/con1.txt", "a.b/c d.txt"] {
+        assert!(ManifestPackageV1EntryPath::new(ok).is_ok(), "{ok}");
+    }
+    for refused in [
+        "bin/a\nb.txt",
+        "bin/a\x7fb.txt",
+        "bin/ads.exe:stream",
+        "bin/a<b.txt",
+        "bin/CON.txt",
+        "LPT9.exe",
+        "bin/ads.exe.",
+        "bin/ads.exe ",
+        "bin/ação.txt",
+    ] {
+        assert!(
+            ManifestPackageV1EntryPath::new(refused).is_err(),
+            "{refused}"
+        );
+    }
+    assert!(ManifestPackageV1ArchiveName::new("ads-0.1.0-dev.20301231.1.zip").is_ok());
+    assert!(ManifestPackageV1ArchiveName::new("ads-0.1.0-dev.20301231.1+abc1234.zip").is_err());
+    assert!(ManifestPackageV1ArchiveName::new("ads-..zip").is_err());
 }

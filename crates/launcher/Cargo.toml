@@ -9,8 +9,10 @@ publish.workspace = true
 [dependencies]
 ads-private-dir.workspace = true
 ads-child-env.workspace = true
+ads-contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

@@ -12,9 +12,12 @@ hook="$root/.githooks/commit-msg"
 tmp="$root/.test-tmp/check-commits"
 mkdir -p "$tmp" || exit 2
 
-agent_cfg="$root/defaults/devflow.toml"
+default_cfg="$root/defaults/devflow.toml"
+# O modo padrão pode mudar (ADR 0030): as suítes agent-author e executor geram as próprias cópias a partir dele.
+agent_cfg="$tmp/agent-author.toml"
+sed 's/^ai_attribution = .*/ai_attribution = "agent-author"/' "$default_cfg" > "$agent_cfg" || exit 2
 legacy_cfg="$tmp/executor.toml"
-sed 's/^ai_attribution = .*/ai_attribution = "executor"/' "$agent_cfg" > "$legacy_cfg" || exit 2
+sed 's/^ai_attribution = .*/ai_attribution = "executor"/' "$default_cfg" > "$legacy_cfg" || exit 2
 export ADS_DEVFLOW_TOML="$legacy_cfg"
 
 author='12345+usuario@users.noreply.github.com'
@@ -354,7 +357,8 @@ check_config() { # <código esperado> <descrição> <toml>
     failed=$((failed + 1)); echo "FALHA --check-config esperava saída $1 e veio $rc: $2"; sed 's/^/        /' "$tmp/out.txt"
   fi
 }
-check_config 0 "configuração padrão" "$agent_cfg"
+check_config 0 "configuração padrão" "$default_cfg"
+check_config 0 "configuração agent-author" "$agent_cfg"
 check_config 0 "configuração válida com a checagem desligada" "$tmp/off.toml"
 check_config 2 "configuração inválida" "$tmp/bad.toml"
 check_config 2 "configuração ausente" "$tmp/nao-existe.toml"
@@ -412,6 +416,40 @@ hook_expect_rc 1 "hook: recusa committer diferente de agent.codex" ha-valid code
 
 sed '/^agent.codex = /d' "$agent_cfg" > "$tmp/missing-agent.toml"
 check_config 2 "agent-author exige identidade do agente" "$tmp/missing-agent.toml"
+
+check_merge_subject_ci() (
+  repo="$(mktemp -d "$tmp/merge-ci.XXXXXX")" || exit 1
+  cd "$repo" || exit 1
+  while IFS= read -r variable; do unset "$variable"; done < <(git rev-parse --local-env-vars)
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/gitconfig"
+  export GIT_AUTHOR_NAME=Fulano GIT_AUTHOR_EMAIL="$author"
+  export GIT_COMMITTER_NAME=Fulano GIT_COMMITTER_EMAIL="$author"
+
+  git init -q --template= -b main || exit 1
+  git commit -q --allow-empty -m 'test: create base' || exit 1
+  base="$(git rev-parse HEAD)"
+  git commit -q --allow-empty -m 'test: advance branch' || exit 1
+  parent="$(git rev-parse HEAD)"
+  tree="$(git show -s --format=%T HEAD)"
+  bad_merge="$(git commit-tree "$tree" -p "$parent" -p "$base" -m 'Malformed merge subject')" || exit 1
+  if ADS_DEVFLOW_TOML="$legacy_cfg" bash "$checker" "$parent" "$bad_merge" > "$repo/out.txt" 2>&1 ||
+     ! grep -q 'deve começar com "Merge "' "$repo/out.txt"; then
+    echo "O CI aceitou um assunto de merge sem o prefixo exigido."
+    cat "$repo/out.txt"
+    exit 1
+  fi
+
+  valid_merge="$(git commit-tree "$tree" -p "$parent" -p "$base" -m 'Merge test branches')" || exit 1
+  if ! ADS_DEVFLOW_TOML="$legacy_cfg" bash "$checker" "$parent" "$valid_merge" > "$repo/out.txt" 2>&1; then
+    cat "$repo/out.txt"
+    exit 1
+  fi
+)
+if check_merge_subject_ci > "$tmp/out.txt" 2>&1; then
+  hook_ok "CI: exige o prefixo Merge em commits de junção"
+else
+  hook_bad "CI: valida assuntos de commits de junção"
+fi
 
 check_merge_hook() (
   # Um repositório novo por execução evita reaproveitar estado de um merge que falhou.

@@ -2,7 +2,6 @@
 
 use std::error::Error;
 use std::fmt;
-use std::num::NonZeroU64;
 
 use ads_contracts::{
     CommonIdV1, ContractError, EventSessionHandoffProposedV2Data,
@@ -13,8 +12,6 @@ use ads_contracts::{
 };
 
 use crate::handoff::{Consent, ContextUsage, Decision, HandoffPolicy};
-
-const HUNDRED: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
 #[derive(Debug)]
 pub enum ProposalError {
@@ -61,15 +58,13 @@ pub fn proposed(
     let Some(usage) = usage.filter(|usage| proposes(policy, *usage)) else {
         return Ok(None);
     };
-    let Some(threshold) = threshold_pct(policy) else {
-        return Ok(None);
-    };
+    let threshold = policy.context_threshold_pct();
     let measured = u128::from(usage.used) * 100 / u128::from(usage.capacity.get());
     // A proposal implies at least 1%, so only usage above the capacity needs a limit.
     let context = measured.min(100) as u16;
     EventSessionHandoffProposedV2Data::new(EventSessionHandoffProposedV2DataFields {
         session_id,
-        threshold_pct: ThresholdPct::new(threshold).map_err(ProposalError::Contract)?,
+        threshold_pct: ThresholdPct::new(u16::from(threshold)).map_err(ProposalError::Contract)?,
         context_pct: ContextPct::new(context).map_err(ProposalError::Contract)?,
         number,
         previous_document_id,
@@ -80,15 +75,4 @@ pub fn proposed(
 
 fn proposes(policy: &HandoffPolicy, usage: ContextUsage) -> bool {
     policy.evaluate(Trigger::ContextLimit, Some(usage), Consent::Pending) == Decision::Propose
-}
-
-/// The policy keeps its threshold private: it is the lowest whole percentage it proposes at.
-fn threshold_pct(policy: &HandoffPolicy) -> Option<u16> {
-    (1..=100u16).find(|&pct| {
-        let usage = ContextUsage {
-            used: pct.into(),
-            capacity: HUNDRED,
-        };
-        proposes(policy, usage)
-    })
 }

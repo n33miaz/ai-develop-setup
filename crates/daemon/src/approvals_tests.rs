@@ -319,6 +319,99 @@ fn an_answer_times_out_while_the_gate_owns_the_desk_or_log() {
 const OVER_LIMIT: &str = "approval_item_limit = 5";
 
 #[test]
+fn restart_fails_started_and_waiting_actions_once() {
+    let mut bench = Bench::new();
+    // Recovery must not depend on whether the volume supports definitive deletes.
+    let gate = bench
+        .gate(OVER_LIMIT)
+        .with_limits(
+            ads_adapter_fs::Limits::from_toml_str("definitive_delete = \"refuse\"").unwrap(),
+        )
+        .after_license(|| panic!("interrupted after start"));
+    let seen = bench.at(&bench.work, "build.log");
+    let other = bench.at(&bench.work, "other.log");
+    bench.file(&other);
+    let request = |path: &str| PlanRequest {
+        operation: OperationRequest::Delete,
+        work_root: gate.work_root().to_string(),
+        targets: vec![TargetRequest {
+            path: path.to_owned(),
+            repo_root: false,
+        }],
+        estimate: Some(Estimate {
+            items: 10,
+            bytes: b"content".len() as u64,
+        }),
+    };
+    let (action, approval, hash) = bench.ask(&gate, "started", request(&seen), 0);
+    let (waiting, waiting_approval, _) = bench.ask(&gate, "waiting", request(&other), 0);
+    let desk = bench.desk(vec![gate]);
+    desk.answer(
+        &session(),
+        &params(&action, &approval, &hash, "approve"),
+        &new_id().unwrap(),
+    )
+    .unwrap();
+    let ts = now_ts().unwrap();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        desk.with_gates_ok(|log, gates| {
+            gates[0].execute(log, &action, daemon_meta(2, &ts), daemon_meta(3, &ts))
+        })
+    }));
+    let panic = match interrupted {
+        Err(panic) => panic,
+        Ok(Ok(outcome)) => panic!("execution was not interrupted: {:?}", outcome.operation),
+        Ok(Err(error)) => panic!("execution was refused before interruption: {error}"),
+    };
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"interrupted after start")
+    );
+    drop(desk);
+
+    for restart in 0..2 {
+        let log = bench.reopen();
+        if restart == 0 {
+            let mut db = log.log().unwrap();
+            let started = db.load(&action).unwrap();
+            assert_eq!(
+                ads_core::gate::replay(&started.events).unwrap().state,
+                State::Executing {
+                    approval_id: Some(approval.clone()),
+                }
+            );
+            let history = db.load(&waiting).unwrap();
+            assert!(matches!(
+                ads_core::gate::replay(&history.events).unwrap().state,
+                State::AwaitingApproval { approval_id, .. } if approval_id == waiting_approval
+            ));
+        }
+        let ids = serde_json::from_value(
+            json!({"owner_id":"owner-01","device_id":"device-01","queue_id":"queue-01"}),
+        )
+        .unwrap();
+        let (_, desk) = crate::product::controls(log, ids, &[], list_bytes()).unwrap();
+        for (id, count) in [(&action, 3), (&waiting, 2)] {
+            let events = stream(&desk, &format!("action/{}", id.as_str()));
+            assert_eq!(events.len(), count);
+            assert_eq!(
+                events.last().unwrap().1["data"]["error_code"],
+                "E_DAEMON_RESTARTED"
+            );
+            desk.with_gates_ok(|log, _| {
+                let history = log.log().unwrap().load(id).unwrap();
+                assert_eq!(
+                    ads_core::gate::replay(&history.events).unwrap().state,
+                    State::Failed
+                );
+            });
+        }
+        assert_eq!(fs::read(&seen).unwrap(), b"content");
+        assert_eq!(fs::read(&other).unwrap(), b"content");
+    }
+}
+
+#[test]
 fn the_list_carries_the_plan_record_and_an_approval_is_recorded_before_the_grant() {
     let mut bench = Bench::new();
     let gate = bench.gate(OVER_LIMIT);

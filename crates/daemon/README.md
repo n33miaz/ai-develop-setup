@@ -317,7 +317,11 @@ recebe `REMOTE_ORIGIN_REFUSED`. O dono e o aparelho vêm do daemon
   dos efeitos. O tempo sob a trava também inclui a autenticação da cadeia
   inteira e a leitura dos históricos de outras pastas ou ilegíveis, inclusive
   ao procurar mais um pedido listável após atingir o limite de itens. O daemon
-  omite pedidos cujo histórico é ilegível, registra o `action_id` no log,
+  omite pedidos cujo histórico é ilegível: linhas que não decodificam
+  (`history_undecodable`) ou eventos que decodificam mas não passam na
+  reconstrução da máquina do portão (`history_replay_failed`), o mesmo critério
+  de `approval.close` e do fechamento na partida. Registra no log o `action_id`
+  e esse motivo, nunca o conteúdo da ação,
   conta-os em `unreadable` (de qualquer pasta, até onde a listagem chegou:
   todos quando `more` é `false`) e segue a listagem. O portão precisa de um histórico legível para negar ou
   expirar um pedido; um pedido ilegível sai por `approval.close` (abaixo). Pedido ou decisão gravados fora do formato do
@@ -412,6 +416,19 @@ recebe `REMOTE_ORIGIN_REFUSED`. O dono e o aparelho vêm do daemon
   dele. A mesma chave com a mesma decisão não grava outro registro: fecha só o
   que o registro nomeou e ficou aberto e volta `replayed: true`; com outra
   decisão, `CONFLICT`.
+- Na partida, sob uma única trava de escrita, o daemon fecha como
+  `action.failed:1` (`E_DAEMON_RESTARTED`) toda ação que ficou aberta no
+  diário, inclusive de pastas que não estão mais configuradas. Uma ação de
+  histórico ilegível (pelo critério da listagem) fica como está, e o daemon
+  registra `open action <action_id> left open at startup: <motivo>`; as
+  seguintes continuam sendo fechadas. Falha do próprio evento novo (gerador de
+  id, id que já existe no log, gravação) desfaz a passada inteira, nada é
+  gravado e a fila e as aprovações não sobem. Recuperação de uma ação pulada:
+  com pedido sem decisão, `approval.close` nega ou expira e a ação sai da
+  listagem e das partidas seguintes; sem pedido aberto, a ação nunca executa,
+  porque toda operação do portão recusa o histórico, e o aviso se repete a cada
+  partida. O histórico fica no log como evidência, e a operação é refeita com
+  novo plano, em outro `action_id`.
 - Repetições: a cache em memória (`idempotency_keys` comandos aceitos) devolve
   `replayed: true` sem chamar o portão. Fora dela, a chave fica no log, junto da
   resposta, enquanto o log existir: a mesma chave com o mesmo conteúdo nunca

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::num::NonZeroU64;
 
 use super::{
     AbsPath, Action, ActionPlan, ActionPlanRecord, ActionSnapshot, ClassificationBudgetExceeded,
@@ -15,6 +16,50 @@ pub struct GateHistory {
 }
 
 impl GateHistory {
+    /// Closes an interrupted action, including one from a work folder no longer configured.
+    pub fn restart_failure(
+        &self,
+        id: super::Ulid,
+        now: super::Timestamp,
+    ) -> Result<Event, JournalError> {
+        let action_id = &self.plan.fields().action_id;
+        let action = load_action(0, None, action_id, self)?;
+        let last = self.events.last().ok_or(JournalError::Integrity)?;
+        let seq = self
+            .events
+            .iter()
+            .filter(|event| event.stream() == self.events[0].stream())
+            .count() as u64
+            + 1;
+        let meta = EventMeta {
+            id,
+            ts: if now.is_before(last.ts()) {
+                last.ts().clone()
+            } else {
+                now
+            },
+            seq: NonZeroU64::new(seq).ok_or(JournalError::Integrity)?,
+            actor: super::Actor {
+                kind: super::ActorKind::Daemon,
+                id: Id::new("core").expect("valid id"),
+            },
+            cause: Some(last.id().clone()),
+            data_class: super::DataClass::Internal,
+        };
+        let fail = Command::Fail {
+            error_code: ErrorCode::new(super::machine::RESTARTED).expect("valid code"),
+        };
+        let (_, event) = action.try_apply(fail, meta).map_err(transition_error)?;
+        validate_next(self, &event)?;
+        Ok(event)
+    }
+
+    /// Checks that the recorded events of `action_id` replay through the gate machine, as
+    /// every gate operation requires; it does not depend on the policy.
+    pub fn check_replay(&self, action_id: &Id) -> Result<(), JournalError> {
+        load_action(0, None, action_id, self).map(drop)
+    }
+
     /// Reports a policy warning for an already loaded history without changing the journal.
     pub fn policy_warning(
         &self,
@@ -146,8 +191,13 @@ impl<'a> JournalGate<'a> {
 
     pub fn inspect(&mut self, action_id: &Id) -> Result<ActionSnapshot, JournalError> {
         let history = self.journal.load(action_id)?;
-        let mut snapshot =
-            load_action(self.policy, self.work_root, action_id, &history)?.snapshot();
+        let mut snapshot = load_action(
+            self.policy.gate_clock_rewind_seconds(),
+            self.work_root,
+            action_id,
+            &history,
+        )?
+        .snapshot();
         snapshot.policy_warning = history.policy_warning(self.policy)?;
         Ok(snapshot)
     }
@@ -166,7 +216,12 @@ impl<'a> JournalGate<'a> {
         let mut next = None;
         self.journal.transition(action_id, &mut |history| {
             let (command, meta) = input.take().ok_or(JournalError::Transition)?;
-            let action = load_action(policy, work_root, action_id, history)?;
+            let action = load_action(
+                policy.gate_clock_rewind_seconds(),
+                work_root,
+                action_id,
+                history,
+            )?;
             let (updated, event) = action.try_apply(command, meta).map_err(transition_error)?;
             let eligibility = eligible_verdict(policy, history);
             if matches!(&event, Event::ApprovalRequested(_))
@@ -217,7 +272,12 @@ impl<'a> JournalGate<'a> {
         let mut started = None;
         self.journal.transition(action_id, &mut |history| {
             let meta = input.take().ok_or(JournalError::Transition)?;
-            let action = load_action(policy, work_root, action_id, history)?;
+            let action = load_action(
+                policy.gate_clock_rewind_seconds(),
+                work_root,
+                action_id,
+                history,
+            )?;
             if !matches!(action.state(), State::Planned | State::Approved { .. }) {
                 return Err(JournalError::Transition);
             }
@@ -286,7 +346,7 @@ fn check_work_root(root: Option<&AbsPath>, plan: &ActionPlan) -> Result<(), Jour
 }
 
 fn load_action(
-    policy: &GatePolicy,
+    rewind_seconds: u64,
     work_root: Option<&AbsPath>,
     action_id: &Id,
     history: &GateHistory,
@@ -339,8 +399,7 @@ fn load_action(
     if !matches_record {
         return Err(JournalError::Integrity);
     }
-    let mut action = Action::begin(first, policy.gate_clock_rewind_seconds())
-        .map_err(|_| JournalError::Integrity)?;
+    let mut action = Action::begin(first, rewind_seconds).map_err(|_| JournalError::Integrity)?;
     for event in rest {
         action = action
             .after_recorded(event)

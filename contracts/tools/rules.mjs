@@ -143,7 +143,28 @@ export function crossRuleErrors(key, data) {
   }
   if (/^record\.action-plan\.v\d+$/.test(key)) return actionPlanErrors(data);
   if (/^record\.queue-task\.v\d+$/.test(key)) return queueTaskErrors(data);
+  if (/^manifest\.package\.v\d+$/.test(key)) return packageManifestErrors(data);
   return [];
+}
+
+export function packageManifestErrors(manifest) {
+  const errors = [];
+  const baseVersion = manifest.version.split("+")[0];
+  const expectedArchiveName = `ads-${baseVersion}.zip`;
+  if (manifest.archive.name !== expectedArchiveName) {
+    errors.push(`archive.name "${manifest.archive.name}" não corresponde a version "${manifest.version}" (esperado "${expectedArchiveName}")`);
+  }
+  const seen = new Map();
+  manifest.files.forEach((file, i) => {
+    const folded = file.path.toLowerCase();
+    const prev = seen.get(folded);
+    if (prev !== undefined) {
+      errors.push(`files[${i}].path "${file.path}" colide com files[${prev}].path "${manifest.files[prev].path}"`);
+    } else {
+      seen.set(folded, i);
+    }
+  });
+  return errors;
 }
 
 export function queueTaskErrors(task) {
