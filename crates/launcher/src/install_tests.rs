@@ -1,6 +1,175 @@
 use super::*;
 use crate::supervisor::tests::{TestDir, folder_link};
 
+#[cfg(windows)]
+#[test]
+fn retry_after_a_locked_pointer_refuses_to_overwrite_a_leftover_temp_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let root = root_in(&base());
+    root.install_version("1", |_| Ok(())).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(root.pointer())
+        .unwrap();
+    assert!(
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "new"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    assert!(root.versions_dir().join("2/bin").is_file());
+    drop(held);
+    write(&root.pointer_temp(), "keep");
+    root.install_version("2", |dir| fs::write(dir.join("bin"), "new"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(root.pointer_temp()).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "2");
+}
+
+#[test]
+fn a_directory_without_a_receipt_is_neither_activated_nor_uninstalled() {
+    let root = root_in(&base());
+    root.install_version("1", |_| Ok(())).unwrap();
+    let file = root.versions_dir().join("2/bin");
+    write(&file, "same bytes");
+    assert!(
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "same bytes"))
+            .is_err()
+    );
+    assert!(root.plan_uninstall().is_err());
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    assert_eq!(fs::read_to_string(file).unwrap(), "same bytes");
+}
+
+#[test]
+fn an_unowned_empty_root_is_not_a_removal_candidate() {
+    let root = root_in(&base());
+    fs::create_dir_all(root.path()).unwrap();
+    let plan = root.plan_uninstall().unwrap();
+    assert_eq!(plan.entries().count(), 0);
+    root.uninstall(&plan).unwrap();
+    assert!(root.path().is_dir());
+}
+
+#[test]
+fn confirmed_plan_refuses_a_later_version_or_changed_payload() {
+    for another_version in [true, false] {
+        let root = root_in(&base());
+        root.install_version("1", |dir| fs::write(dir.join("bin"), "original"))
+            .unwrap();
+        let plan = root.plan_uninstall().unwrap();
+        assert!(plan.entries().any(|entry| entry == root.path()));
+        let file = root.versions_dir().join("1/bin");
+        let (pointer, content) = if another_version {
+            root.install_version("2", |_| Ok(())).unwrap();
+            ("2", "original")
+        } else {
+            write(&file, "modified");
+            ("1", "modified")
+        };
+        assert!(root.uninstall(&plan).is_err());
+        assert_eq!(fs::read_to_string(root.pointer()).unwrap(), pointer);
+        assert_eq!(fs::read_to_string(file).unwrap(), content);
+    }
+}
+
+#[test]
+fn uninstall_preserves_unrecorded_and_modified_files() {
+    for (name, contents) in [("notes.txt", "notes"), ("bin", "user replacement")] {
+        let root = root_in(&base());
+        root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+            .unwrap();
+        let foreign = root.versions_dir().join("1").join(name);
+        write(&foreign, contents);
+        if let Ok(plan) = root.plan_uninstall() {
+            assert!(!plan.entries().any(|entry| entry == foreign));
+            root.uninstall(&plan).unwrap();
+        }
+        assert_eq!(fs::read_to_string(foreign).unwrap(), contents);
+    }
+}
+
+#[test]
+fn new_directory_members_invalidate_the_entire_confirmed_plan() {
+    for kind in ["file", "directory", "link"] {
+        let base = base();
+        let root = root_in(&base);
+        root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+            .unwrap();
+        let plan = root.plan_uninstall().unwrap();
+        let version = root.versions_dir().join("1");
+        let extra = version.join("new");
+        let neighbor = base.join("neighbor");
+        write(&neighbor.join("notes"), "keep");
+        match kind {
+            "file" => write(&extra, "notes"),
+            "directory" => fs::create_dir(&extra).unwrap(),
+            _ => folder_link(&extra, &neighbor),
+        }
+        assert!(root.uninstall(&plan).is_err());
+        assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+        assert_eq!(
+            fs::read_to_string(version.join("bin")).unwrap(),
+            "installed"
+        );
+        assert!(extra.exists());
+        assert_eq!(fs::read_to_string(neighbor.join("notes")).unwrap(), "keep");
+    }
+}
+
+fn interrupted_activation() -> ProductRoot {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "previous"))
+        .unwrap();
+    fs::create_dir(root.pointer_temp()).unwrap();
+    assert!(
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    assert!(root.versions_dir().join("2/bin").is_file());
+    fs::remove_dir(root.pointer_temp()).unwrap();
+    root
+}
+
+#[test]
+fn retry_after_failed_activation_verifies_the_package_and_switches_current() {
+    let root = interrupted_activation();
+    let reopened = layout().root(root.path(), &[]).unwrap();
+    let partial = root.versions_dir().join(".2.partial/notes");
+    write(&partial, "interrupted retry");
+    assert!(
+        reopened
+            .install_version("2", |dir| fs::write(dir.join("bin"), "wrong"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    reopened
+        .install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "2");
+    assert_eq!(fs::read_to_string(partial).unwrap(), "interrupted retry");
+    assert_eq!(
+        fs::read_to_string(root.versions_dir().join("1/bin")).unwrap(),
+        "previous"
+    );
+}
+
+#[test]
+fn retry_after_failed_activation_preserves_a_modified_published_version() {
+    let root = interrupted_activation();
+    let file = root.versions_dir().join("2/bin");
+    write(&file, "mine");
+    assert!(
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    assert_eq!(fs::read_to_string(file).unwrap(), "mine");
+}
+
 fn layout() -> Layout {
     Layout::load().unwrap()
 }
@@ -108,7 +277,12 @@ fn failed_staging_cleanup_preserves_the_pointer_and_population_error() {
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
     let leftover = root.path().join("versions/.2.0.0.partial/one/two");
     assert!(leftover.is_dir());
-    fs::remove_dir(leftover).unwrap();
+    assert!(root.install_version("2.0.0", |_| Ok(())).is_err());
+    fs::rename(
+        root.versions_dir().join(".2.0.0.partial"),
+        root.path().join("saved"),
+    )
+    .unwrap();
     root.install_version("2.0.0", |_| Ok(())).unwrap();
     assert_eq!(root.current_version().unwrap().as_deref(), Some("2.0.0"));
     assert!(!root.path().join("versions/2.0.0/one").exists());
@@ -140,7 +314,9 @@ fn a_version_named_like_staging_survives_installing_its_base_name() {
 #[test]
 fn rejects_unsafe_version_names() {
     let root = root_in(&base());
-    for bad in ["", "..", "../x", "a/b", "a\\b", ".hidden", "x.", "a b"] {
+    for bad in [
+        "", "..", "../x", "a/b", "a\\b", ".hidden", "x.", "a b", "NuL.bin", "CON",
+    ] {
         assert!(root.install_version(bad, |_| Ok(())).is_err(), "{bad:?}");
     }
 }
@@ -218,11 +394,8 @@ fn too_deep_tree_is_refused_before_anything_is_removed() {
     let mut layout = layout();
     layout.uninstall_max_depth = 2;
     let root = layout.root_in(&base(), &[]).unwrap();
-    root.install_version("1.0.0", |dir| {
-        write(&dir.join("a/b/c/d/f"), "x");
-        Ok(())
-    })
-    .unwrap();
+    root.install_version("1.0.0", |_| Ok(())).unwrap();
+    write(&root.versions_dir().join("1.0.0/a/b/c/d/f"), "x");
     assert!(root.plan_uninstall().is_err());
     assert!(root.path().join("versions/1.0.0/a/b/c/d/f").is_file());
 }
@@ -252,6 +425,9 @@ fn a_linked_product_root_is_refused_and_its_target_kept() {
     let real = base.join("real");
     fs::rename(root.path(), &real).unwrap();
     folder_link(root.path(), &real);
+    let trailing = layout().root(&root.path().join(""), &[]).unwrap();
+    assert_eq!(trailing.path().as_os_str(), root.path().as_os_str());
+    assert!(trailing.plan_uninstall().is_err());
 
     assert!(root.plan_uninstall().is_err());
     assert!(root.uninstall(&plan).is_err());
@@ -286,31 +462,28 @@ fn a_stale_pointer_temp_linked_elsewhere_leaves_its_target_intact() {
         .unwrap();
     assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
-    assert!(!root.path().join("current.tmp").exists());
+    assert_eq!(fs::read_to_string(root.pointer_temp()).unwrap(), "mine");
 }
 
-/// A process killed during `populate` leaves the staging folder; the documented recovery clears it.
 #[test]
-fn a_leftover_staging_folder_is_cleared_by_reinstall_and_by_uninstall() {
-    let root = root_in(&base());
+fn staging_without_a_receipt_is_preserved_until_moved_by_the_owner() {
+    let base = base();
+    let root = root_in(&base);
     root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
         .unwrap();
-    let staging = root.path().join("versions/.2.0.0.partial");
-    write(&staging.join("half"), "x");
+    let staging = root.versions_dir().join(".2.0.0.partial");
+    write(&staging.join("notes"), "mine");
+    assert!(root.plan_uninstall().is_err());
+    assert!(root.install_version("2.0.0", |_| Ok(())).is_err());
+    assert_eq!(fs::read_to_string(staging.join("notes")).unwrap(), "mine");
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
-
-    let plan = root.plan_uninstall().unwrap();
-    assert!(plan.entries().any(|entry| entry == staging.join("half")));
-
-    root.install_version("2.0.0", |dir| fs::write(dir.join("f"), "2"))
-        .unwrap();
-    assert!(!staging.exists());
-    assert!(!root.path().join("versions/2.0.0/half").exists());
-
-    write(&root.path().join("versions/.3.0.0.partial/half"), "x");
-    let plan = root.plan_uninstall().unwrap();
-    root.uninstall(&plan).unwrap();
-    assert!(!root.path().exists());
+    fs::rename(staging, base.join("saved")).unwrap();
+    root.install_version("2.0.0", |_| Ok(())).unwrap();
+    root.uninstall(&root.plan_uninstall().unwrap()).unwrap();
+    assert_eq!(
+        fs::read_to_string(base.join("saved/notes")).unwrap(),
+        "mine"
+    );
 }
 
 #[test]
@@ -362,7 +535,8 @@ fn a_version_dir_swapped_for_a_link_after_planning_keeps_outside_files() {
     assert!(root.check_planned_file(&version_dir.join("f")).is_err());
     assert!(root.uninstall(&plan).is_err());
     assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "outside");
-    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1.0.0");
+    assert_eq!(root.current_version().unwrap(), None);
 }
 
 #[test]

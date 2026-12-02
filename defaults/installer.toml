@@ -11,9 +11,10 @@ versions_dir_name = "versions"
 
 # Arquivo, dentro da raiz, com o nome da versão atual. É trocado de forma atômica (grava um temporário e renomeia),
 # então uma instalação interrompida deixa o ponteiro na versão anterior.
-# O temporário se chama "<current_file_name>.tmp"; nenhum outro nome desta lista pode coincidir com ele.
+# O primeiro temporário é "<current_file_name>.tmp", reservado nesta lista. Se esse arquivo já existir, a troca
+# usa um nome alternativo sem sobrescrever o arquivo existente.
 current_file_name = "current"
 
-# Profundidade máxima de pastas que a desinstalação percorre dentro de uma versão. Passou disso, a desinstalação
-# é recusada antes de apagar qualquer coisa. Aceito: 1 a 256.
+# Profundidade máxima percorrida ao registrar ou conferir uma versão, contando a pasta da versão como 1.
+# Passou disso, a montagem ou o plano de desinstalação é recusado. Aceito: 1 a 256.
 uninstall_max_depth = 32

@@ -7,17 +7,20 @@
 #![allow(dead_code)]
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
 use serde::Deserialize;
 
 mod entry;
+mod receipt;
 use entry::{CheckedEntry, EntryKind};
+use receipt::digest;
 
 const INSTALLER_TOML: &str = include_str!("../../../defaults/installer.toml");
 const MAX_VERSION_LEN: usize = 64;
@@ -104,7 +107,7 @@ impl Layout {
             return refuse("is or contains a protected folder");
         }
         Ok(ProductRoot {
-            path: path.to_path_buf(),
+            path: path.components().collect(),
             layout: self.clone(),
         })
     }
@@ -176,46 +179,126 @@ impl ProductRoot {
         if !safe_name(version, MAX_VERSION_LEN) {
             return Err(io::Error::other("invalid version name"));
         }
-        let target = self.versions_dir().join(version);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err(io::Error::other("version already installed"));
+        self.root_is_plain_dir()?;
+        let versions = self.versions_dir();
+        fs::create_dir_all(&versions)?;
+        self.check_planned_entry(&versions, EntryKind::Directory)?;
+        let target = versions.join(version);
+        let pending = versions.join(format!(".{version}.pending"));
+        let installed = versions.join(format!(".{version}.receipt"));
+        let published = exists(&target)?;
+        if exists(&installed)? || (published && !exists(&pending)?) {
+            return Err(io::Error::other(
+                "version already installed without a pending activation",
+            ));
         }
-        fs::create_dir_all(self.versions_dir())?;
-        // A leading dot keeps staging out of the names `safe_name` accepts, so no version is mistaken for it.
-        let staging = self.versions_dir().join(format!(".{version}.partial"));
-        if fs::symlink_metadata(&staging).is_ok() {
-            self.remove_listed(&staging)?;
+
+        let mut staging = versions.join(format!(".{version}.partial"));
+        // A killed retry can leave its own staging. Only clean a directory created by this call.
+        for attempt in 0u64.. {
+            match fs::create_dir(&staging) {
+                Ok(()) => break,
+                Err(error) if published && error.kind() == io::ErrorKind::AlreadyExists => {
+                    staging = versions.join(format!(".{version}.partial.{attempt}"));
+                }
+                Err(error) => return Err(error),
+            }
         }
-        fs::create_dir(&staging)?;
         if let Err(error) = populate(&staging) {
             let _ = self.remove_listed(&staging);
             return Err(error);
         }
-        fs::rename(&staging, &target)?;
-        let temp = self.pointer_temp();
-        // A stale entry may be a link: unlink it (its target is untouched), then write only a new file.
-        match fs::remove_file(&temp) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        let prepare = || -> io::Result<()> {
+            let expected = self.capture_receipt(&staging, version, None)?;
+            if published || exists(&pending)? {
+                if self.read_receipt(&pending)? != expected {
+                    return Err(io::Error::other("package differs from pending activation"));
+                }
+            } else {
+                let file = fs::File::create_new(&pending)?;
+                serde_json::to_writer(file, &expected)?;
+            }
+            if published {
+                self.capture_receipt(&target, version, Some(&expected))?;
+            }
+            Ok(())
+        };
+        if let Err(error) = prepare() {
+            let _ = self.remove_listed(&staging);
+            return Err(error);
         }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(version.as_bytes())?;
-        drop(file);
-        fs::rename(&temp, self.pointer())
+        if published {
+            self.remove_listed(&staging)?;
+        } else {
+            fs::rename(&staging, &target)?;
+        }
+        self.activate(version)?;
+        fs::rename(pending, installed)
+    }
+
+    fn activate(&self, version: &str) -> io::Result<()> {
+        if exists(&self.pointer())? {
+            self.recorded_pointer()?;
+        }
+        let mut temp = self.pointer_temp();
+        for attempt in 0u64.. {
+            match fs::File::create_new(&temp) {
+                Ok(mut file) => {
+                    file.write_all(version.as_bytes())?;
+                    drop(file);
+                    return fs::rename(&temp, self.pointer());
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if !is_plain_file(&fs::symlink_metadata(&temp)?) {
+                        return Err(io::Error::other("unexpected pointer temporary entry"));
+                    }
+                    temp = self
+                        .path
+                        .join(format!(".{}.{attempt}.tmp", self.layout.current_file_name));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::other("no available pointer temporary name"))
+    }
+
+    fn read_pointer(&self) -> io::Result<String> {
+        let mut version = String::new();
+        self.check_planned_file(&self.pointer())?
+            .read()?
+            .take((MAX_VERSION_LEN + 1) as u64)
+            .read_to_string(&mut version)?;
+        Ok(version)
+    }
+
+    fn recorded_pointer(&self) -> io::Result<String> {
+        let version = self.read_pointer()?;
+        if safe_name(&version, MAX_VERSION_LEN) {
+            for suffix in ["receipt", "pending"] {
+                let record = self.versions_dir().join(format!(".{version}.{suffix}"));
+                if exists(&record)? && self.read_receipt(&record)?.version == version {
+                    return Ok(version);
+                }
+            }
+        }
+        Err(io::Error::other(
+            "current pointer has no matching install receipt",
+        ))
     }
 
     /// The current version, or `None` when the pointer is missing or names no installed folder.
     pub(crate) fn current_version(&self) -> io::Result<Option<String>> {
-        let text = match fs::read_to_string(self.pointer()) {
+        let text = match self.read_pointer() {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let version = text.trim();
-        if !safe_name(version, MAX_VERSION_LEN) || !self.versions_dir().join(version).is_dir() {
+        if !safe_name(version, MAX_VERSION_LEN)
+            || self
+                .check_planned_entry(&self.versions_dir().join(version), EntryKind::Directory)
+                .is_err()
+        {
             return Ok(None);
         }
         Ok(Some(version.to_owned()))
@@ -225,60 +308,109 @@ impl ProductRoot {
     pub(crate) fn plan_uninstall(&self) -> io::Result<UninstallPlan> {
         let mut plan = UninstallPlan {
             root: self.path.clone(),
-            files: Vec::new(),
-            dirs: Vec::new(),
+            ..UninstallPlan::default()
         };
         if !self.root_is_plain_dir()? {
             return Ok(plan);
         }
-        for file in [self.pointer(), self.pointer_temp()] {
-            match fs::symlink_metadata(&file) {
-                Ok(meta) if is_plain_file(&meta) => plan.files.push(file),
-                Ok(_) => {
-                    return Err(io::Error::other(
-                        "unexpected non-file entry in product root",
-                    ));
+        let versions = self.versions_dir();
+        if exists(&versions)? {
+            self.check_planned_entry(&versions, EntryKind::Directory)?;
+            let mut members = BTreeSet::new();
+            let mut accounted = BTreeSet::new();
+            for entry in fs::read_dir(&versions)? {
+                let path = entry?.path();
+                members.insert(path.clone());
+                let version = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| io::Error::other("unrecognized version entry"))?;
+                if version.starts_with('.') {
+                    continue;
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                if !safe_name(version, MAX_VERSION_LEN) {
+                    return Err(io::Error::other("unrecognized version entry"));
+                }
+                let installed = versions.join(format!(".{version}.receipt"));
+                let record = if exists(&installed)? {
+                    installed
+                } else {
+                    versions.join(format!(".{version}.pending"))
+                };
+                let mut bytes = Vec::new();
+                self.check_planned_file(&record)?
+                    .read()?
+                    .read_to_end(&mut bytes)?;
+                let expected = serde_json::from_slice(&bytes)?;
+                let receipt = self.capture_receipt(&path, version, Some(&expected))?;
+                for (relative, hash) in receipt.files {
+                    plan.files.insert(path.join(relative), hash);
+                }
+                for relative in receipt.directories {
+                    plan.dirs.insert(path.join(relative));
+                }
+                plan.files.insert(record.clone(), digest(bytes.as_slice())?);
+                plan.dirs.insert(path.clone());
+                accounted.extend([path, record]);
+            }
+            if members != accounted {
+                return Err(io::Error::other("unrecorded entry in versions directory"));
+            }
+            if !accounted.is_empty() {
+                plan.dirs.insert(versions);
             }
         }
-        let versions = self.versions_dir();
-        match fs::symlink_metadata(&versions) {
-            Ok(_) => self.list(&versions, 0, &mut plan.files, &mut plan.dirs)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if exists(&self.pointer())? {
+            let version = self.read_pointer()?;
+            if !safe_name(&version, MAX_VERSION_LEN)
+                || !plan.dirs.contains(&self.versions_dir().join(&version))
+            {
+                return Err(io::Error::other("current version is missing"));
+            }
+            plan.files
+                .insert(self.pointer(), digest(version.as_bytes())?);
+        }
+        if !plan.dirs.is_empty() {
+            plan.remove_root = true;
+            for entry in fs::read_dir(&self.path)? {
+                let path = entry?.path();
+                if !plan.files.contains_key(&path) && !plan.dirs.contains(&path) {
+                    plan.remove_root = false;
+                }
+            }
         }
         Ok(plan)
     }
 
-    /// Removes exactly what `plan` lists, rechecking each path against the product root.
-    /// The root folder goes only if it is then empty, so a stray file of the user keeps it.
+    /// The caller backs up the installation and confirms the dry run before passing it here.
     pub(crate) fn uninstall(&self, plan: &UninstallPlan) -> io::Result<()> {
-        if plan.root != self.path {
-            return Err(io::Error::other("plan belongs to another product root"));
+        if plan.root != self.path || &self.plan_uninstall()? != plan {
+            return Err(io::Error::other(
+                "installation changed since the confirmed plan",
+            ));
         }
-        // Checked again here: the root may have been swapped for a link after the plan was made.
-        if !self.root_is_plain_dir()? {
-            return Ok(());
+        for (path, expected) in &plan.files {
+            let entry = self.check_planned_file(path)?;
+            if digest(entry.read()?)? != *expected {
+                return Err(io::Error::other("file changed during uninstall"));
+            }
+            entry.remove()?;
         }
-        for file in &plan.files {
-            self.check_planned_file(file)?;
+        for path in plan.dirs.iter().rev() {
+            self.check_planned_entry(path, EntryKind::Directory)?
+                .remove()?;
         }
-        for dir in plan.dirs.iter().rev() {
-            self.check_planned_entry(dir, EntryKind::Directory)?;
+        if plan.remove_root && self.root_is_plain_dir()? {
+            fs::remove_dir(&self.path)?;
         }
-        self.remove_entries(&plan.files, &plan.dirs)?;
-        if !self.root_is_plain_dir()? {
-            return Ok(());
+        for path in plan.entries() {
+            if exists(path)? {
+                return Err(io::Error::other(
+                    "planned entry still present after uninstall",
+                ));
+            }
         }
-        match fs::remove_dir(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            // A non-empty root holds something the product did not create; leave it.
-            Err(_) if fs::read_dir(&self.path).is_ok_and(|mut it| it.next().is_some()) => Ok(()),
-            Err(error) => Err(error),
-        }
+        Ok(())
     }
 
     fn check_planned_file<'a>(&self, path: &'a Path) -> io::Result<CheckedEntry<'a>> {
@@ -340,10 +472,7 @@ impl ProductRoot {
                 "folder tree deeper than the uninstall limit",
             ));
         }
-        self.ensure_inside(dir)?;
-        if !is_plain_dir(&fs::symlink_metadata(dir)?) {
-            return Err(io::Error::other("link or special entry in product folder"));
-        }
+        let _checked = self.check_planned_entry(dir, EntryKind::Directory)?;
         dirs.push(dir.to_path_buf());
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
@@ -372,16 +501,29 @@ impl ProductRoot {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct UninstallPlan {
     root: PathBuf,
-    files: Vec<PathBuf>,
-    dirs: Vec<PathBuf>,
+    files: BTreeMap<PathBuf, [u8; 32]>,
+    dirs: BTreeSet<PathBuf>,
+    remove_root: bool,
 }
 
 impl UninstallPlan {
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Path> {
-        self.files.iter().chain(&self.dirs).map(PathBuf::as_path)
+        self.files
+            .keys()
+            .chain(&self.dirs)
+            .chain(self.remove_root.then_some(&self.root))
+            .map(PathBuf::as_path)
+    }
+}
+
+fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -411,6 +553,7 @@ fn safe_name(name: &str, max: usize) -> bool {
         && !name.starts_with('.')
         && !name.ends_with('.')
         && !name.contains("..")
+        && !crate::reserved_control_name(&name.to_ascii_lowercase())
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
