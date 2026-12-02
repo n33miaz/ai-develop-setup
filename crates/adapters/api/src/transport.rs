@@ -55,3 +55,36 @@ impl fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_response_debug_redacts_body_contents() {
+        let response = TransportResponse {
+            status: 200,
+            body: b"sensitive-conversation-text".to_vec(),
+        };
+        let formatted = format!("{response:?}");
+        assert!(formatted.contains("status: 200"));
+        assert!(formatted.contains("body_bytes: 27"));
+        assert!(!formatted.contains("sensitive-conversation-text"));
+    }
+
+    #[test]
+    fn transport_error_display_messages_are_distinct_and_carry_no_detail() {
+        assert_eq!(
+            TransportError::NotSent.to_string(),
+            "the request was not sent"
+        );
+        assert_eq!(
+            TransportError::MaybeSent.to_string(),
+            "the request may have reached the provider"
+        );
+        assert_ne!(
+            TransportError::NotSent.to_string(),
+            TransportError::MaybeSent.to_string()
+        );
+    }
+}
