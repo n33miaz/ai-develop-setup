@@ -22,6 +22,8 @@ use super::event::{
 };
 use super::plan::ActionPlan;
 
+pub(super) const RESTARTED: &str = "E_DAEMON_RESTARTED";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// The gate denied the plan: nothing runs and no approval fits.
@@ -50,6 +52,14 @@ pub enum State {
 }
 
 impl State {
+    fn accepts_failure(&self, code: &ErrorCode) -> bool {
+        match self {
+            Self::AwaitingApproval { .. } => code.as_str() == RESTARTED,
+            Self::Planned | Self::Approved { .. } | Self::Executing { .. } => true,
+            _ => false,
+        }
+    }
+
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
@@ -545,11 +555,9 @@ impl Action {
                 same_approval(data.approval_id.as_ref(), approval_id.as_ref())?;
                 State::Executed
             }
-            // A pending approval has to be denied or to expire first.
-            (
-                State::Planned | State::Approved { .. } | State::Executing { .. },
-                Event::ActionFailed(event),
-            ) => {
+            (state, Event::ActionFailed(event))
+                if state.accepts_failure(&event.data().error_code) =>
+            {
                 same_action(&event.data().action_id)?;
                 same_plan(&event.data().plan_hash)?;
                 State::Failed
@@ -784,11 +792,7 @@ impl Action {
                 self.step(Event::ActionExecuted(Envelope::new(meta, data)))
             }
             Command::Fail { error_code } => {
-                // A pending approval has to be denied or to expire first.
-                if !matches!(
-                    self.state,
-                    State::Planned | State::Approved { .. } | State::Executing { .. }
-                ) {
+                if !self.state.accepts_failure(&error_code) {
                     return Err(self.invalid("fail"));
                 }
                 let data = ActionFailed {

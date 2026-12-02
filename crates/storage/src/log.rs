@@ -31,16 +31,19 @@ const CHAIN_LABEL: &[u8] = b"urn:ads:storage:chain-row";
 const ROW_FORMAT: i64 = 1;
 const GATE_ROW_FORMAT: i64 = 3;
 
+mod legacy_approval;
+mod restart;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct GateData {
     event: Map<String, Value>,
     plan: Option<ActionPlanRecord>,
 }
 
-struct GateAppend<'a> {
-    action_id: &'a Id,
-    expected_events: usize,
-    plan: Option<&'a ActionPlanRecord>,
+pub(crate) struct GateAppend<'a> {
+    pub(crate) action_id: &'a Id,
+    pub(crate) expected_events: usize,
+    pub(crate) plan: Option<&'a ActionPlanRecord>,
 }
 const CIPHER: &str = "xchacha20poly1305";
 /// Bound of the clear `type`, in bytes; the schema checks the same.
@@ -703,7 +706,7 @@ impl EventLog {
         self.append_inner(event, None)
     }
 
-    fn append_inner(
+    pub(crate) fn append_inner(
         &mut self,
         event: &EventEnvelopeV1,
         gate: Option<GateAppend<'_>>,
@@ -777,6 +780,17 @@ impl EventLog {
         let tx = self.store.connection.unchecked_transaction()?;
         let events = self.read_stream_in(&tx, stream, from_seq, limit)?;
         tx.finish()?;
+        if self.anchor.is_some()
+            && events
+                .iter()
+                .any(|row| legacy_approval::current_type(row.event.r#type.as_str()).is_some())
+        {
+            return self.read_anchored(|log, tx| {
+                let mut page = log.read_stream_in(tx, stream, from_seq, limit)?;
+                legacy_approval::upgrade_page(tx, &*log.keys, stream, &mut page)?;
+                Ok(page)
+            });
+        }
         Ok(events)
     }
 
@@ -1173,9 +1187,27 @@ fn journal_error(error: StorageError) -> JournalError {
 /// One pending approval as [`EventLog::visit_pending_approvals`] hands it over.
 pub enum Pending {
     History(GateHistory),
-    /// A gate request whose history does not read (a row this core does not know, or more
-    /// rows than a history holds); its `action_id` as stored.
-    Unreadable(String),
+    /// A gate request whose history does not read; its `action_id` as stored and why.
+    Unreadable(String, Unreadable),
+}
+
+/// Why a stored gate history is not used. The codes are stable and name no content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    /// The rows do not decode: an id that is not one, a row this core does not know, or more
+    /// rows than a history holds.
+    Undecodable,
+    /// The rows decode, but the events do not replay through the gate machine.
+    ReplayFailed,
+}
+
+impl Unreadable {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Undecodable => "history_undecodable",
+            Self::ReplayFailed => "history_replay_failed",
+        }
+    }
 }
 
 /// What the visitor of [`EventLog::visit_pending_approvals`] does with an entry.
@@ -1224,22 +1256,27 @@ fn unreadable_history(error: &StorageError) -> bool {
     )
 }
 
-/// The gate history stored under `action_id`, or `None` when it does not read (an id that is
-/// not one, a row this core does not know, or more rows than a history holds). The listing
-/// and the closing of an unreadable request judge with this one predicate.
+/// The gate history stored under `action_id` if it decodes and replays, as every gate
+/// operation needs, or why it does not. The listing, the closing of an unreadable request and
+/// the restart pass judge with this one predicate.
 fn readable_gate(
     tx: &Transaction<'_>,
     keys: &dyn KeyProvider,
     action_id: &str,
-) -> Result<Option<GateHistory>, StorageError> {
+) -> Result<Result<GateHistory, Unreadable>, StorageError> {
     let Ok(id) = Id::new(action_id) else {
-        return Ok(None);
+        return Ok(Err(Unreadable::Undecodable));
     };
-    match read_gate(tx, keys, &id) {
-        Ok(history) => Ok(history),
-        Err(error) if unreadable_history(&error) => Ok(None),
-        Err(error) => Err(error),
-    }
+    let history = match read_gate(tx, keys, &id) {
+        Ok(Some(history)) => history,
+        Ok(None) => return Ok(Err(Unreadable::Undecodable)),
+        Err(error) if unreadable_history(&error) => return Ok(Err(Unreadable::Undecodable)),
+        Err(error) => return Err(error),
+    };
+    Ok(match history.check_replay(&id) {
+        Ok(()) => Ok(history),
+        Err(_) => Err(Unreadable::ReplayFailed),
+    })
 }
 
 const REQUESTED: &str = "urn:ads:event:approval.requested:2";
@@ -1255,7 +1292,8 @@ const CLOSING_TYPES: [&str; 2] = [
 pub enum Closable {
     /// No gate request was ever stored for the action.
     Missing,
-    /// The gate history reads: its requests are answered through the gate, never closed.
+    /// The gate history decodes and replays: its requests are answered through the gate,
+    /// never closed.
     Readable,
     /// The history does not read; its gate requests with no decision yet, oldest first.
     Requests(Vec<OpenRequest>),
@@ -1354,7 +1392,7 @@ fn closable_in(
     if !asked {
         return Ok(Closable::Missing);
     }
-    if readable_gate(tx, keys, action_id)?.is_some() {
+    if readable_gate(tx, keys, action_id)?.is_ok() {
         return Ok(Closable::Readable);
     }
     open_requests(tx, keys, action_id, limit).map(Closable::Requests)
@@ -1424,6 +1462,9 @@ impl EventLog {
                 "WITH pending AS NOT MATERIALIZED (
                      SELECT asked.action_id, asked.position FROM event AS asked
                      WHERE asked.type = ?1 AND asked.format = ?5 AND asked.action_id IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM event AS failed
+                                       WHERE failed.action_id = asked.action_id AND failed.format = ?5
+                                         AND failed.type = 'urn:ads:event:action.failed:1')
                        AND NOT EXISTS (SELECT 1 FROM event AS decided
                                        WHERE decided.approval_id = asked.approval_id
                                          AND decided.format = ?5
@@ -1449,8 +1490,8 @@ impl EventLog {
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 let entry = match readable_gate(tx, &*log.keys, &id)? {
-                    Some(history) => Pending::History(history),
-                    None => Pending::Unreadable(id),
+                    Ok(history) => Pending::History(history),
+                    Err(reason) => Pending::Unreadable(id, reason),
                 };
                 let full = taken == limit;
                 match visit(entry, &reads, full) {

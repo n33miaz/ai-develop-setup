@@ -13,7 +13,8 @@ mod snapshot;
 pub use config::{StorageConfig, VerifyOnAppend};
 pub use error::StorageError;
 pub use log::{
-    Closable, EventLog, OpenRequest, Pending, PendingReads, Position, StoredEvent, Visit,
+    Closable, EventLog, OpenRequest, Pending, PendingReads, Position, StoredEvent, Unreadable,
+    Visit,
 };
 pub use open::AuditStore;
 
