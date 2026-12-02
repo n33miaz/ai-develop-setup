@@ -25,6 +25,14 @@ impl<'a> CheckedEntry<'a> {
         Ok(Self { parent, name, kind })
     }
 
+    pub(super) fn read(&self) -> io::Result<std::fs::File> {
+        let file = self.parent.read(self.name)?;
+        if !super::is_plain_file(&file.metadata()?) {
+            return Err(io::Error::other("expected a regular install file"));
+        }
+        Ok(file)
+    }
+
     pub(super) fn remove(self) -> io::Result<()> {
         self.parent.remove(self.name, self.kind)
     }
@@ -55,6 +63,11 @@ mod platform {
                 EntryKind::File => FileType::RegularFile,
             };
             Ok(FileType::from_raw_mode(stat.st_mode) == expected)
+        }
+
+        pub(super) fn read(&self, name: &OsStr) -> io::Result<std::fs::File> {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+            Ok(openat(&self.0, name, flags, Mode::empty())?.into())
         }
 
         pub(super) fn remove(&self, name: &OsStr, kind: EntryKind) -> io::Result<()> {
@@ -111,6 +124,14 @@ mod platform {
                 EntryKind::Directory => is_plain_dir(&meta),
                 EntryKind::File => is_plain_file(&meta),
             })
+        }
+
+        pub(super) fn read(&self, name: &OsStr) -> io::Result<fs::File> {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ.0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(self.path.join(name))
         }
 
         pub(super) fn remove(&self, name: &OsStr, kind: EntryKind) -> io::Result<()> {

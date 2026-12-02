@@ -200,27 +200,41 @@ aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (gr
 um temporário novo e renomeia). Nomes e limites ficam em
 [`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
 
-Se `populate` devolver erro, o lançador tenta remover a pasta de montagem e
-devolve o erro de `populate`. Se a limpeza falhar ou a execução for interrompida
-durante `populate`, `versions/.<versão>.partial` pode ficar no disco. A versão
-anterior continua atual porque o lançador só troca `current` depois da montagem.
-Para recuperar, corrija o que impediu a limpeza, se necessário, e instale a
-mesma versão de novo. A instalação só recomeça quando consegue remover a pasta
-de montagem anterior. A desinstalação também inclui essa pasta no plano.
+Ao concluir a montagem, o lançador grava em `versions/.<versão>.pending` um
+recibo local com a versão, os caminhos relativos das pastas e o SHA-256 de cada
+arquivo. O recibo fica fora do pacote. Depois de publicar a pasta e trocar
+`current`, o lançador renomeia o recibo para `.<versão>.receipt`. Se a ativação
+falhar, corrija a causa e instale a mesma versão de novo. O lançador monta o
+pacote novamente e exige que tanto a montagem quanto a pasta publicada
+coincidam com o recibo pendente antes de trocar o ponteiro. A versão anterior
+continua disponível. O recibo pressupõe a integridade dos metadados locais da
+conta. A autenticidade do pacote depende da conferência do manifesto assinado.
 
-A desinstalação não faz exclusão recursiva. Primeiro lista o que removeria
-(`plan_uninstall`, sem apagar nada). Antes da primeira remoção, `uninstall`
-confere todos os arquivos e pastas do plano. Ao remover cada entrada, abre de
-novo os diretórios desde a raiz do produto, recusando links e junções em cada
-componente. Só remove arquivos e pastas vazias. Link ou
-entrada especial dentro das pastas do produto, ou árvore mais funda que
-`uninstall_max_depth`, recusa tudo antes de apagar. A pasta raiz só sai se ficar
-vazia: um arquivo do usuário dentro dela a mantém. A raiz é recusada se estiver
-vazia, for relativa ou tiver `..`, for raiz de unidade, não terminar no nome do
-produto, ou for (ou contiver) a pasta do usuário ou a pasta de dados local.
-`plan_uninstall` e `uninstall` também recusam uma raiz que seja link simbólico
-ou junção, conferida no plano e de novo antes de remover, para nunca apagar
-através de um link.
+Se `populate` devolver erro, o lançador tenta limpar a montagem que acabou de
+criar e devolve o erro original. Uma interrupção pode deixar a montagem no
+disco. Preserve em backup e mova a pasta parcial antes de repetir uma instalação
+interrompida antes da publicação. Na retomada de uma versão já publicada, o
+lançador pode usar outra pasta de montagem. Um arquivo temporário de ponteiro
+já existente também é preservado.
+
+Cabe ao programa que chama o módulo fazer backup da instalação, apresentar as
+entradas de `plan_uninstall` (dry-run) e obter confirmação sobre essa lista.
+`uninstall` recebe o plano confirmado, refaz a conferência de todos os recibos,
+arquivos e pastas e exige o mesmo plano antes da primeira remoção. Um arquivo
+alheio dentro da versão, conteúdo modificado, uma pasta parcial ou uma versão
+antiga sem recibo interrompe a operação. O usuário pode guardar o conteúdo em
+outro local e gerar um novo plano. Arquivos alheios diretamente na raiz ficam
+fora do plano e mantêm a raiz no disco.
+
+Cada remoção usa os diretórios conferidos desde a raiz do produto e aceita
+apenas arquivos com o hash esperado ou pastas vazias. A raiz só entra no plano
+quando a remoção das entradas registradas a deixaria vazia. Ao final, o
+lançador verifica que cada entrada confirmada saiu. Uma falha de E/S durante a
+execução é comunicada ao chamador, que dispõe do backup para restaurar o estado.
+Links e junções na raiz ou na árvore da versão, entradas especiais e árvores
+mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
+escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
+absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
 O programa de instalação que chama essas funções, o atalho do menu Iniciar e o
 manifesto assinado são entregas seguintes da
