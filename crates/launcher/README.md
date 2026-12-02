@@ -144,16 +144,19 @@ aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (gr
 um temporário novo e renomeia). Nomes e limites ficam em
 [`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
 
-Se `populate` devolver erro, a pasta de montagem é removida. Se o processo for
-encerrado ou a máquina desligar durante `populate`, `versions/.<versão>.partial`
-pode ficar para trás. Nos dois casos o ponteiro `current` não é tocado e a
-versão anterior continua atual. Para recuperar, instale de novo a mesma versão:
-a pasta de montagem velha é removida antes de começar. A desinstalação também a
-lista e remove.
+Se `populate` devolver erro, o lançador tenta remover a pasta de montagem e
+devolve o erro de `populate`. Se a limpeza falhar ou a execução for interrompida
+durante `populate`, `versions/.<versão>.partial` pode ficar no disco. A versão
+anterior continua atual porque o lançador só troca `current` depois da montagem.
+Para recuperar, corrija o que impediu a limpeza, se necessário, e instale a
+mesma versão de novo. A instalação só recomeça quando consegue remover a pasta
+de montagem anterior. A desinstalação também inclui essa pasta no plano.
 
 A desinstalação não faz exclusão recursiva. Primeiro lista o que removeria
-(`plan_uninstall`, sem apagar nada); depois `uninstall` remove cada arquivo e cada
-pasta vazia por caminho literal, conferido contra a raiz do produto. Link ou
+(`plan_uninstall`, sem apagar nada). Antes da primeira remoção, `uninstall`
+confere todos os arquivos e pastas do plano. Ao remover cada entrada, abre de
+novo os diretórios desde a raiz do produto, recusando links e junções em cada
+componente. Só remove arquivos e pastas vazias. Link ou
 entrada especial dentro das pastas do produto, ou árvore mais funda que
 `uninstall_max_depth`, recusa tudo antes de apagar. A pasta raiz só sai se ficar
 vazia: um arquivo do usuário dentro dela a mantém. A raiz é recusada se estiver

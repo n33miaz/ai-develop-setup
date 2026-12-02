@@ -16,6 +16,9 @@ use std::{
 
 use serde::Deserialize;
 
+mod entry;
+use entry::{CheckedEntry, EntryKind};
+
 const INSTALLER_TOML: &str = include_str!("../../../defaults/installer.toml");
 const MAX_VERSION_LEN: usize = 64;
 
@@ -263,16 +266,11 @@ impl ProductRoot {
             self.check_planned_file(file)?;
         }
         for dir in plan.dirs.iter().rev() {
-            self.check_planned_dir(dir)?;
+            self.check_planned_entry(dir, EntryKind::Directory)?;
         }
-        for file in &plan.files {
-            self.check_planned_file(file)?;
-            fs::remove_file(file)?;
-        }
-        // Deepest first: `remove_dir` refuses a folder that still has content.
-        for dir in plan.dirs.iter().rev() {
-            self.check_planned_dir(dir)?;
-            fs::remove_dir(dir)?;
+        self.remove_entries(&plan.files, &plan.dirs)?;
+        if !self.root_is_plain_dir()? {
+            return Ok(());
         }
         match fs::remove_dir(&self.path) {
             Ok(()) => Ok(()),
@@ -283,22 +281,18 @@ impl ProductRoot {
         }
     }
 
-    fn check_planned_file(&self, file: &Path) -> io::Result<()> {
-        self.ensure_inside(file)?;
-        if is_plain_file(&fs::symlink_metadata(file)?) {
-            Ok(())
-        } else {
-            Err(io::Error::other("entry changed since the plan"))
-        }
+    fn check_planned_file<'a>(&self, path: &'a Path) -> io::Result<CheckedEntry<'a>> {
+        self.check_planned_entry(path, EntryKind::File)
     }
 
-    fn check_planned_dir(&self, dir: &Path) -> io::Result<()> {
-        self.ensure_inside(dir)?;
-        if is_plain_dir(&fs::symlink_metadata(dir)?) {
-            Ok(())
-        } else {
-            Err(io::Error::other("entry changed since the plan"))
-        }
+    fn check_planned_entry<'a>(
+        &self,
+        path: &'a Path,
+        kind: EntryKind,
+    ) -> io::Result<CheckedEntry<'a>> {
+        self.ensure_inside(path)?;
+        let relative = path.strip_prefix(&self.path).map_err(io::Error::other)?;
+        CheckedEntry::open(&self.path, relative, kind)
     }
 
     /// `false` when the root is missing; an error when it is a link, a junction or not a folder,
@@ -317,11 +311,17 @@ impl ProductRoot {
     fn remove_listed(&self, dir: &Path) -> io::Result<()> {
         let (mut files, mut dirs) = (Vec::new(), Vec::new());
         self.list(dir, 0, &mut files, &mut dirs)?;
-        for file in &files {
-            fs::remove_file(file)?;
+        self.remove_entries(&files, &dirs)
+    }
+
+    fn remove_entries(&self, files: &[PathBuf], dirs: &[PathBuf]) -> io::Result<()> {
+        for file in files {
+            self.check_planned_file(file)?.remove()?;
         }
-        for sub in dirs.iter().rev() {
-            fs::remove_dir(sub)?;
+        // Parents are listed first and can only be removed after their children.
+        for dir in dirs.iter().rev() {
+            self.check_planned_entry(dir, EntryKind::Directory)?
+                .remove()?;
         }
         Ok(())
     }

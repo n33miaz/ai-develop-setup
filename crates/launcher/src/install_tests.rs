@@ -92,6 +92,29 @@ fn failed_install_keeps_the_previous_version_current_and_no_partial_folder() {
 }
 
 #[test]
+fn failed_staging_cleanup_preserves_the_pointer_and_population_error() {
+    let mut layout = layout();
+    layout.uninstall_max_depth = 1;
+    let root = layout.root_in(&base(), &[]).unwrap();
+    root.install_version("1.0.0", |_| Ok(())).unwrap();
+    let error = root
+        .install_version("2.0.0", |dir| {
+            fs::create_dir_all(dir.join("one/two"))?;
+            Err(io::Error::other("population failed"))
+        })
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "population failed");
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+    let leftover = root.path().join("versions/.2.0.0.partial/one/two");
+    assert!(leftover.is_dir());
+    fs::remove_dir(leftover).unwrap();
+    root.install_version("2.0.0", |_| Ok(())).unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("2.0.0"));
+    assert!(!root.path().join("versions/2.0.0/one").exists());
+}
+
+#[test]
 fn a_version_named_like_staging_survives_installing_its_base_name() {
     let root = root_in(&base());
     root.install_version("1.0.0.partial", |dir| fs::write(dir.join("f"), "kept"))
@@ -315,5 +338,72 @@ fn rejected_plan_leaves_pointer_and_all_installed_files_intact() {
         fs::read_to_string(root.path().join("versions/1.0.0/g")).unwrap(),
         "2"
     );
-    assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep");
+    assert_eq!(
+        fs::read_to_string(outside.join("keep.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn a_version_dir_swapped_for_a_link_after_planning_keeps_outside_files() {
+    let base = base();
+    let outside = base.join("outside");
+    write(&outside.join("f"), "outside");
+    let root = root_in(&base);
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    let plan = root.plan_uninstall().unwrap();
+
+    let version_dir = root.path().join("versions/1.0.0");
+    fs::rename(&version_dir, base.join("backup")).unwrap();
+    folder_link(&version_dir, &outside);
+
+    // Each file must be refused even before the separate check of the planned directories.
+    assert!(root.check_planned_file(&version_dir.join("f")).is_err());
+    assert!(root.uninstall(&plan).is_err());
+    assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "outside");
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn a_linked_ancestor_above_the_product_root_is_still_allowed() {
+    let base = base();
+    let real_parent = base.join("real");
+    fs::create_dir_all(&real_parent).unwrap();
+    let link_parent = base.join("linked");
+    folder_link(&link_parent, &real_parent);
+
+    let root = layout().root_in(&link_parent, &[]).unwrap();
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))
+        .unwrap();
+    let plan = root.plan_uninstall().unwrap();
+    root.uninstall(&plan).unwrap();
+    assert!(!root.path().exists());
+}
+
+#[test]
+fn a_checked_removal_stays_in_the_directory_it_opened() {
+    let base = base();
+    let root = root_in(&base);
+    root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "installed"))
+        .unwrap();
+    let version = root.path().join("versions/1.0.0");
+    let file = version.join("f");
+    let outside = base.join("outside");
+    write(&outside.join("f"), "outside");
+    let entry = root.check_planned_file(&file).unwrap();
+    let moved = fs::rename(&version, base.join("saved"));
+    #[cfg(windows)]
+    assert!(moved.is_err());
+    #[cfg(unix)]
+    {
+        moved.unwrap();
+        folder_link(&version, &outside);
+    }
+    entry.remove().unwrap();
+    #[cfg(unix)]
+    assert!(!base.join("saved/f").exists());
+    #[cfg(windows)]
+    assert!(!file.exists());
+    assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "outside");
 }
