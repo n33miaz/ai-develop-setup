@@ -93,7 +93,7 @@ pub(crate) fn verify_package(
     reject_unlisted(root, &listed)
 }
 
-fn safe_relative_path(path: &str) -> bool {
+pub(super) fn safe_relative_path(path: &str) -> bool {
     !path.is_empty()
         && path.split('/').all(|segment| {
             !segment.is_empty()
