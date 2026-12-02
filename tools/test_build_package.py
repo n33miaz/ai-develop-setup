@@ -1,0 +1,163 @@
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
+import build_package  # noqa: E402
+
+FILES = {"bin/ads.exe": b"binary\x00bytes", "docs/readme.txt": b"hello\n", "empty.dat": b""}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class PackageTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.source = self.root / "source"
+        for name, data in FILES.items():
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def make(self, name="out", version="0.1.0-dev.20261129.1+abc1234"):
+        return build_package.build(self.source, version, self.root / name)
+
+    def test_manifest_lists_every_file_with_its_hash(self):
+        archive, manifest_path = self.make()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["schema"], "urn:ads:manifest:package:1")
+        self.assertEqual(manifest["version"], "0.1.0-dev.20261129.1+abc1234")
+        self.assertEqual(
+            manifest["files"],
+            [{"path": n, "size": len(d), "sha256": sha(d)} for n, d in sorted(FILES.items())],
+        )
+        self.assertEqual(manifest["archive"]["sha256"], sha(archive.read_bytes()))
+        build_package.verify(manifest_path, archive)
+
+    def test_build_is_deterministic(self):
+        first, _ = self.make("a")
+        second, _ = self.make("b")
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_changed_entry_content_fails(self):
+        archive, manifest_path = self.make()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        tampered = self.root / "tampered.zip"
+        with zipfile.ZipFile(archive) as src, zipfile.ZipFile(tampered, "w") as dst:
+            for info in src.infolist():
+                data = b"evil" if info.filename == "docs/readme.txt" else src.read(info)
+                dst.writestr(info.filename, data)
+        manifest["archive"]["sha256"] = sha(tampered.read_bytes())
+        manifest["archive"]["size"] = tampered.stat().st_size
+        forged = self.root / "forged.json"
+        forged.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(build_package.PackageError, "docs/readme.txt"):
+            build_package.verify(forged, tampered)
+
+    def test_changed_archive_fails(self):
+        archive, manifest_path = self.make()
+        archive.write_bytes(archive.read_bytes() + b"x")
+        with self.assertRaises(build_package.PackageError):
+            build_package.verify(manifest_path, archive)
+
+    def test_changed_manifest_hash_fails(self):
+        archive, manifest_path = self.make()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"][0]["sha256"] = "0" * 64
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(build_package.PackageError, "diverge"):
+            build_package.verify(manifest_path, archive)
+
+    def test_missing_or_extra_entry_fails(self):
+        archive, manifest_path = self.make()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        dropped = dict(manifest, files=manifest["files"][1:])
+        manifest_path.write_text(json.dumps(dropped), encoding="utf-8")
+        with self.assertRaisesRegex(build_package.PackageError, "entradas divergem"):
+            build_package.verify(manifest_path, archive)
+        extra = dict(manifest, files=manifest["files"] + [{"path": "x.bin", "size": 0, "sha256": sha(b"")}])
+        manifest_path.write_text(json.dumps(extra), encoding="utf-8")
+        with self.assertRaisesRegex(build_package.PackageError, "entradas divergem"):
+            build_package.verify(manifest_path, archive)
+
+    def test_unsafe_paths_and_version_are_rejected(self):
+        for name in ("../x", "/abs", "a//b", "a\\b", "C:/x", "./a", ""):
+            with self.assertRaises(build_package.PackageError, msg=name):
+                build_package.check_entry_path(name)
+        for version in ("1.0", "v1.0.0", "", "1.0.0-", "../1.0.0"):
+            with self.assertRaises(build_package.PackageError, msg=version):
+                build_package.check_version(version)
+
+    def test_output_inside_source_or_non_empty_is_rejected(self):
+        with self.assertRaises(build_package.PackageError):
+            build_package.build(self.source, "0.1.0", self.source / "out")
+        busy = self.root / "busy"
+        busy.mkdir()
+        (busy / "keep").write_text("x")
+        with self.assertRaises(build_package.PackageError):
+            build_package.build(self.source, "0.1.0", busy)
+
+    def test_empty_source_is_rejected(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        with self.assertRaises(build_package.PackageError):
+            build_package.build(empty, "0.1.0", self.root / "o")
+
+    def test_prerelease_leading_zeroes_are_rejected(self):
+        for bad in ("1.0.0-01", "1.0.0-rc.01"):
+            with self.assertRaises(build_package.PackageError, msg=repr(bad)):
+                build_package.check_version(bad)
+        for good in ("1.0.0-0", "1.0.0-rc.1", "1.0.0+001", "1.0.0-0a", "1.0.0-x.7.z.92"):
+            build_package.check_version(good)
+
+    def test_version_with_trailing_newline_is_rejected(self):
+        with self.assertRaises(build_package.PackageError):
+            build_package.check_version("1.0.0\n")
+
+    def test_symlinked_source_is_rejected(self):
+        link = self.root / "link"
+        real_is_symlink, real_resolve = Path.is_symlink, Path.resolve
+        fake_link = mock.patch.object(Path, "is_symlink", lambda p: p == link or real_is_symlink(p))
+        fake_target = mock.patch.object(
+            Path, "resolve", lambda p, *a, **k: real_resolve(self.source if p == link else p, *a, **k)
+        )
+        with fake_link, fake_target:
+            with self.assertRaises(build_package.PackageError):
+                build_package.build(link, "1.0.0", self.root / "out")
+        build_package.build(self.source, "1.0.0", self.root / "out")
+
+    def test_members_are_opened_with_zip64(self):
+        flags = []
+        real_open = zipfile.ZipFile.open
+
+        def spy(archive, name, mode="r", pwd=None, *, force_zip64=False):
+            if mode == "w":
+                flags.append(force_zip64)
+            return real_open(archive, name, mode, pwd, force_zip64=force_zip64)
+
+        with mock.patch.object(zipfile.ZipFile, "open", spy):
+            self.make()
+        self.assertEqual(flags, [True] * len(FILES))
+
+    def test_cli_exit_codes(self):
+        out = self.root / "cli"
+        argv = ["build", "--source", str(self.source), "--version", "0.1.0", "--out", str(out)]
+        self.assertEqual(build_package.main(argv), 0)
+        manifest, archive = out / "ads-0.1.0.manifest.json", out / "ads-0.1.0.zip"
+        check = ["verify", "--manifest", str(manifest), "--archive", str(archive)]
+        self.assertEqual(build_package.main(check), 0)
+        archive.write_bytes(b"junk")
+        self.assertEqual(build_package.main(check), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
