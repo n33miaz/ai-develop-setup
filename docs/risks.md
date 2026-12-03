@@ -43,6 +43,7 @@ Estado da mitigação, em cada risco:
 | [Gasto de IA sem teto](#gasto-de-ia-sem-teto) | núcleo (orçamento) | parcial |
 | [Reserva de gasto presa por falha no transporte](#reserva-de-gasto-presa-por-falha-no-transporte) | adaptador de API | parcial: a guarda em uso retém o valor no mês; sem registro de uso |
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
+| [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e módulo de escrita | decidida, não implementada |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -363,6 +364,18 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Mitigação existente (parcial).** O filtro do núcleo barra essas variáveis do processo pai ([credencial de CLI](#credencial-de-cli-de-ia-vaza-para-o-processo-filho)).
 - **Plano B.** Não abrir sessão no perfil cujo status mostra método diferente do esperado.
 - **O que falta.** Configurações gravadas dentro do perfil são da ferramenta e o produto não as lê; só a sonda de status (`authMethod`) pode acusar o problema.
+
+## Arquivos de instruções
+
+### Bloco de instruções na pasta da ferramenta
+
+- **Descrição.** A gravação permitida pela [ADR 0031](adr/0031-managed-instructions-block-exception.md) alcança outro arquivo, estraga o texto do usuário, espalha uma instrução errada ou é ignorada pela ferramenta.
+- **Impacto.** Quebra da regra C1, perda de instruções pessoais ou agente seguindo regra errada em toda sessão.
+- **Dono.** Mantenedor e o módulo que vier a gravar o bloco.
+- **Teto.** Um arquivo por pasta registrada, só os nomes da tabela da ADR; escrita desligada por padrão.
+- **Mitigação existente.** Só decisão: nenhum módulo grava o arquivo.
+- **Plano B.** Restaurar a cópia feita antes da escrita e desligar a gravação (condição de reversão da ADR 0031).
+- **O que falta.** O módulo, com os testes que a ADR exige, inclusive o do arquivo sentinela.
 
 ## Repositório e processo
 

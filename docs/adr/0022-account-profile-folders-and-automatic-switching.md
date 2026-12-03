@@ -1,6 +1,6 @@
 # 0022. Account profile folders and automatic account switching
 
-Status: aceita em 17/11/2026 quanto ao objetivo (troca automática de conta) e à ordem (primeiro validar o isolamento por pasta de perfil). O modo automático só liga depois que o teste de isolamento descrito abaixo passar na máquina do mantenedor. Substitui em parte a [ADR 0010](0010-api-key-for-automation-agy-headless-on-demand.md) e esclarece o texto da regra C1 do [AGENTS.md](../../AGENTS.md).
+Status: aceita em 17/11/2026 quanto ao objetivo (troca automática de conta) e à ordem (primeiro validar o isolamento por pasta de perfil). O modo automático só liga depois que o teste de isolamento descrito abaixo passar na máquina do mantenedor. Substitui em parte a [ADR 0010](0010-api-key-for-automation-agy-headless-on-demand.md) e esclarece o texto da regra C1 do [AGENTS.md](../../AGENTS.md). Substituída em parte pela [ADR 0031](0031-managed-instructions-block-exception.md) em 03/12/2026, só quanto ao arquivo de instruções de cada ferramenta.
 
 ## Contexto
 
@@ -17,7 +17,7 @@ O que a documentação oficial diz (consulta em 19/11/2026):
 ## Decisão
 
 1. **Perfil é uma pasta.** Um perfil é uma pasta isolada por conta e por ferramenta, com caminho absoluto vindo da configuração do usuário (fora do repositório), por exemplo `[accounts.claude.<apelido>] profile_dir = "<caminho absoluto>"`. Apelido segue a regra dos apelidos de pasta de trabalho e nunca é e-mail.
-2. **Login fora do produto.** O mantenedor faz o login de cada perfil uma vez, pela própria ferramenta, fora do produto. O produto nunca executa login nem logout, nunca cria, copia, move ou apaga material de autenticação e nunca abre, lista nem confere arquivos dentro da pasta do perfil.
+2. **Login fora do produto.** O mantenedor faz o login de cada perfil uma vez, pela própria ferramenta, fora do produto. O produto nunca executa login nem logout, nunca cria, copia, move ou apaga material de autenticação e nunca abre, lista nem confere arquivos dentro da pasta do perfil. (Substituído em parte pela [ADR 0031](0031-managed-instructions-block-exception.md): só o arquivo de instruções documentado da ferramenta e as cópias dele.)
 3. **O produto só escolhe a pasta.** A variável documentada da ferramenta (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) é uma constante do adaptador, não um parâmetro de ambiente. Ela entra no ambiente do filho **depois** do filtro de ambiente do núcleo, por um tipo próprio de ligação ao perfil, com o valor que vem de `profile_dir`. Ela nunca é herdada do processo pai e nunca passa por `env.set`: os padrões `CLAUDE_*` e `CODEX_*` continuam em `env.deny` em `defaults/harnesses.toml`, e é isso que garante que nenhum outro caminho a defina.
 4. **Observação.** Por enquanto o produto observa a conta só pelo comando de status. Um segundo caminho fica condicionado:
    - o comando de status da ferramenta (`claude auth status`, `codex login status`), com uma lista de campos permitidos (estado logado, método, provedor, tipo de plano, pasta de configuração usada). E-mail, organização e qualquer identificador de conta ficam fora da lista;
