@@ -19,6 +19,8 @@ use serde::Deserialize;
 
 mod entry;
 mod receipt;
+#[cfg(windows)]
+mod removal;
 use entry::{CheckedEntry, EntryKind};
 use receipt::digest;
 
@@ -194,7 +196,7 @@ impl ProductRoot {
         }
 
         let mut staging = versions.join(format!(".{version}.partial"));
-        // A killed retry can leave its own staging. Only clean a directory created by this call.
+        // A killed retry can leave its own staging. Never reuse it.
         for attempt in 0u64.. {
             match fs::create_dir(&staging) {
                 Ok(()) => break,
@@ -204,31 +206,29 @@ impl ProductRoot {
                 Err(error) => return Err(error),
             }
         }
-        if let Err(error) = populate(&staging) {
-            let _ = self.remove_listed(&staging);
-            return Err(error);
-        }
-        let prepare = || -> io::Result<()> {
-            let expected = self.capture_receipt(&staging, version, None)?;
-            if published || exists(&pending)? {
-                if self.read_receipt(&pending)? != expected {
-                    return Err(io::Error::other("package differs from pending activation"));
-                }
-            } else {
-                let file = fs::File::create_new(&pending)?;
-                serde_json::to_writer(file, &expected)?;
+        populate(&staging)?;
+        let expected = self.capture_receipt(&staging, version, None)?;
+        if published || exists(&pending)? {
+            if self.read_receipt(&pending)? != expected {
+                return Err(io::Error::other("package differs from pending activation"));
             }
-            if published {
-                self.capture_receipt(&target, version, Some(&expected))?;
-            }
-            Ok(())
-        };
-        if let Err(error) = prepare() {
-            let _ = self.remove_listed(&staging);
-            return Err(error);
+        } else {
+            receipt::publish_pending(&staging, &pending, |file| {
+                Ok(serde_json::to_writer(file, &expected)?)
+            })?;
         }
         if published {
-            self.remove_listed(&staging)?;
+            self.capture_receipt(&target, version, Some(&expected))?;
+            #[cfg(windows)]
+            {
+                let mut scratch = UninstallPlan {
+                    root: staging.clone(),
+                    ..Default::default()
+                };
+                scratch.record_version(&staging, expected);
+                scratch.pin()?;
+                scratch.remove()?;
+            }
         } else {
             fs::rename(&staging, &target)?;
         }
@@ -306,6 +306,17 @@ impl ProductRoot {
 
     /// Lists what an uninstall would remove, without removing anything (dry run).
     pub(crate) fn plan_uninstall(&self) -> io::Result<UninstallPlan> {
+        let plan = self.inventory()?;
+        if plan.entries().next().is_some() {
+            #[cfg(windows)]
+            removal::Removal::prepare(&plan)?;
+            #[cfg(unix)]
+            return Err(unlink_unsupported());
+        }
+        Ok(plan)
+    }
+
+    fn inventory(&self) -> io::Result<UninstallPlan> {
         let mut plan = UninstallPlan {
             root: self.path.clone(),
             ..UninstallPlan::default()
@@ -343,14 +354,8 @@ impl ProductRoot {
                     .read_to_end(&mut bytes)?;
                 let expected = serde_json::from_slice(&bytes)?;
                 let receipt = self.capture_receipt(&path, version, Some(&expected))?;
-                for (relative, hash) in receipt.files {
-                    plan.files.insert(path.join(relative), hash);
-                }
-                for relative in receipt.directories {
-                    plan.dirs.insert(path.join(relative));
-                }
+                plan.record_version(&path, receipt);
                 plan.files.insert(record.clone(), digest(bytes.as_slice())?);
-                plan.dirs.insert(path.clone());
                 accounted.extend([path, record]);
             }
             if members != accounted {
@@ -371,38 +376,31 @@ impl ProductRoot {
                 .insert(self.pointer(), digest(version.as_bytes())?);
         }
         if !plan.dirs.is_empty() {
-            plan.remove_root = true;
+            let mut remove_root = true;
             for entry in fs::read_dir(&self.path)? {
                 let path = entry?.path();
                 if !plan.files.contains_key(&path) && !plan.dirs.contains(&path) {
-                    plan.remove_root = false;
+                    remove_root = false;
+                    break;
                 }
             }
+            if remove_root {
+                plan.dirs.insert(self.path.clone());
+            }
         }
+        #[cfg(windows)]
+        plan.pin()?;
         Ok(plan)
     }
 
     /// The caller backs up the installation and confirms the dry run before passing it here.
     pub(crate) fn uninstall(&self, plan: &UninstallPlan) -> io::Result<()> {
-        if plan.root != self.path || &self.plan_uninstall()? != plan {
+        if plan.root != self.path || &self.inventory()? != plan {
             return Err(io::Error::other(
                 "installation changed since the confirmed plan",
             ));
         }
-        for (path, expected) in &plan.files {
-            let entry = self.check_planned_file(path)?;
-            if digest(entry.read()?)? != *expected {
-                return Err(io::Error::other("file changed during uninstall"));
-            }
-            entry.remove()?;
-        }
-        for path in plan.dirs.iter().rev() {
-            self.check_planned_entry(path, EntryKind::Directory)?
-                .remove()?;
-        }
-        if plan.remove_root && self.root_is_plain_dir()? {
-            fs::remove_dir(&self.path)?;
-        }
+        plan.remove()?;
         for path in plan.entries() {
             if exists(path)? {
                 return Err(io::Error::other(
@@ -438,24 +436,6 @@ impl ProductRoot {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
-    }
-
-    fn remove_listed(&self, dir: &Path) -> io::Result<()> {
-        let (mut files, mut dirs) = (Vec::new(), Vec::new());
-        self.list(dir, 0, &mut files, &mut dirs)?;
-        self.remove_entries(&files, &dirs)
-    }
-
-    fn remove_entries(&self, files: &[PathBuf], dirs: &[PathBuf]) -> io::Result<()> {
-        for file in files {
-            self.check_planned_file(file)?.remove()?;
-        }
-        // Parents are listed first and can only be removed after their children.
-        for dir in dirs.iter().rev() {
-            self.check_planned_entry(dir, EntryKind::Directory)?
-                .remove()?;
-        }
-        Ok(())
     }
 
     /// Collects files and folders under `dir` (the folder itself included in `dirs`, parents before children).
@@ -506,17 +486,57 @@ pub(crate) struct UninstallPlan {
     root: PathBuf,
     files: BTreeMap<PathBuf, [u8; 32]>,
     dirs: BTreeSet<PathBuf>,
-    remove_root: bool,
+    #[cfg(windows)]
+    identities: BTreeMap<PathBuf, removal::Identity>,
 }
 
 impl UninstallPlan {
-    pub(crate) fn entries(&self) -> impl Iterator<Item = &Path> {
-        self.files
-            .keys()
-            .chain(&self.dirs)
-            .chain(self.remove_root.then_some(&self.root))
-            .map(PathBuf::as_path)
+    fn record_version(&mut self, folder: &Path, receipt: receipt::Receipt) {
+        self.dirs.insert(folder.to_owned());
+        self.dirs
+            .extend(receipt.directories.into_iter().map(|p| folder.join(p)));
+        self.files.extend(
+            receipt
+                .files
+                .into_iter()
+                .map(|(p, hash)| (folder.join(p), hash)),
+        );
     }
+
+    #[cfg(windows)]
+    fn pin(&mut self) -> io::Result<()> {
+        if self.entries().next().is_some() {
+            self.identities = self
+                .entries()
+                .filter(|path| *path != self.root)
+                .chain(std::iter::once(self.root.as_path()))
+                .map(|path| Ok((path.to_owned(), removal::Identity::open(path)?)))
+                .collect::<io::Result<_>>()?;
+        }
+        Ok(())
+    }
+
+    fn remove(&self) -> io::Result<()> {
+        if self.entries().next().is_none() {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        return removal::Removal::prepare(self)?.execute();
+        #[cfg(unix)]
+        Err(unlink_unsupported())
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().chain(&self.dirs).map(PathBuf::as_path)
+    }
+}
+
+#[cfg(unix)]
+fn unlink_unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot unlink the verified open entry on this platform",
+    )
 }
 
 fn exists(path: &Path) -> io::Result<bool> {

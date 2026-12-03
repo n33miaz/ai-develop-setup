@@ -9,7 +9,6 @@ pub(super) enum EntryKind {
 pub(super) struct CheckedEntry<'a> {
     parent: platform::Parent,
     name: &'a OsStr,
-    kind: EntryKind,
 }
 
 impl<'a> CheckedEntry<'a> {
@@ -22,7 +21,7 @@ impl<'a> CheckedEntry<'a> {
         if !parent.matches(name, kind)? {
             return Err(io::Error::other("entry changed since the plan"));
         }
-        Ok(Self { parent, name, kind })
+        Ok(Self { parent, name })
     }
 
     pub(super) fn read(&self) -> io::Result<std::fs::File> {
@@ -32,16 +31,12 @@ impl<'a> CheckedEntry<'a> {
         }
         Ok(file)
     }
-
-    pub(super) fn remove(self) -> io::Result<()> {
-        self.parent.remove(self.name, self.kind)
-    }
 }
 
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags, open, openat, statat, unlinkat};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, open, openat, statat};
     use std::os::fd::OwnedFd;
 
     pub(super) struct Parent(OwnedFd);
@@ -68,14 +63,6 @@ mod platform {
         pub(super) fn read(&self, name: &OsStr) -> io::Result<std::fs::File> {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
             Ok(openat(&self.0, name, flags, Mode::empty())?.into())
-        }
-
-        pub(super) fn remove(&self, name: &OsStr, kind: EntryKind) -> io::Result<()> {
-            let flags = match kind {
-                EntryKind::Directory => AtFlags::REMOVEDIR,
-                EntryKind::File => AtFlags::empty(),
-            };
-            Ok(unlinkat(&self.0, name, flags)?)
         }
     }
 }
@@ -132,14 +119,6 @@ mod platform {
                 .share_mode(FILE_SHARE_READ.0)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
                 .open(self.path.join(name))
-        }
-
-        pub(super) fn remove(&self, name: &OsStr, kind: EntryKind) -> io::Result<()> {
-            let path = self.path.join(name);
-            match kind {
-                EntryKind::Directory => fs::remove_dir(path),
-                EntryKind::File => fs::remove_file(path),
-            }
         }
     }
 }

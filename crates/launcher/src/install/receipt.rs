@@ -1,4 +1,4 @@
-use super::{BTreeMap, BTreeSet, Path, PathBuf, ProductRoot, Read, io};
+use super::{BTreeMap, BTreeSet, Path, PathBuf, ProductRoot, Read, fs, io};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -9,6 +9,73 @@ pub(super) struct Receipt {
     pub(super) version: String,
     pub(super) files: BTreeMap<PathBuf, [u8; 32]>,
     pub(super) directories: BTreeSet<PathBuf>,
+}
+
+/// Keep interrupted writes inside the unpublished staging folder. Publish the
+/// complete receipt under a new name so a competing pending receipt survives.
+pub(super) fn publish_pending(
+    staging: &Path,
+    pending: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE, FILE_SHARE_READ};
+        options
+            .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
+            .share_mode(FILE_SHARE_READ.0);
+    }
+    for index in 0u64.. {
+        let temp = staging.join(format!(".receipt.{index}.tmp"));
+        let mut file = match options.open(&temp) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        };
+        write(&mut file)?;
+        file.sync_all()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            };
+            let directory = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(pending.parent().expect("versions directory"))?;
+            if !super::is_plain_dir(&directory.metadata()?) {
+                return Err(io::Error::other("invalid receipt directory"));
+            }
+            return ads_private_dir::publish_new(
+                &file,
+                &directory,
+                pending
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .expect("validated version"),
+            );
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            return Ok(renameat_with(
+                CWD,
+                &temp,
+                CWD,
+                pending,
+                RenameFlags::NOREPLACE,
+            )?);
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "exclusive receipt publication unavailable",
+        ));
+    }
+    Err(io::Error::other("no available receipt temporary name"))
 }
 
 pub(super) fn digest(mut file: impl Read) -> io::Result<[u8; 32]> {

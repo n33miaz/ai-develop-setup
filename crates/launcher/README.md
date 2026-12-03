@@ -159,9 +159,11 @@ aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (gr
 um temporário novo e renomeia). Nomes e limites ficam em
 [`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
 
-Ao concluir a montagem, o lançador grava em `versions/.<versão>.pending` um
-recibo local com a versão, os caminhos relativos das pastas e o SHA-256 de cada
-arquivo. O recibo fica fora do pacote. Depois de publicar a pasta e trocar
+Ao concluir a montagem, o lançador grava o recibo em um arquivo temporário
+exclusivo dentro da montagem. O recibo contém a versão, os caminhos relativos
+das pastas e o SHA-256 de cada arquivo. Só depois de terminar a escrita e a
+sincronização, o lançador publica o recibo em `versions/.<versão>.pending`.
+Um recibo pendente existente é preservado. Depois de publicar a pasta e trocar
 `current`, o lançador renomeia o recibo para `.<versão>.receipt`. Se a ativação
 falhar, corrija a causa e instale a mesma versão de novo. O lançador monta o
 pacote novamente e exige que tanto a montagem quanto a pasta publicada
@@ -169,12 +171,13 @@ coincidam com o recibo pendente antes de trocar o ponteiro. A versão anterior
 continua disponível. O recibo pressupõe a integridade dos metadados locais da
 conta. A autenticidade do pacote depende da conferência do manifesto assinado.
 
-Se `populate` devolver erro, o lançador tenta limpar a montagem que acabou de
-criar e devolve o erro original. Uma interrupção pode deixar a montagem no
-disco. Preserve em backup e mova a pasta parcial antes de repetir uma instalação
-interrompida antes da publicação. Na retomada de uma versão já publicada, o
-lançador pode usar outra pasta de montagem. Um arquivo temporário de ponteiro
-já existente também é preservado.
+Se a montagem falhar ou o processo parar antes da publicação, a versão anterior
+continua atual. O lançador preserva a pasta parcial, inclusive um recibo
+temporário incompleto. Faça backup e mova essa pasta antes de repetir a
+instalação. Na retomada de uma versão já publicada, o lançador pode usar outra
+pasta de montagem. No Windows ele remove a montagem de conferência por
+identificadores abertos após validar o pacote. No Unix a montagem fica no
+disco. Um temporário de ponteiro já existente também é preservado.
 
 Cabe ao programa que chama o módulo fazer backup da instalação, apresentar as
 entradas de `plan_uninstall` (dry-run) e obter confirmação sobre essa lista.
@@ -185,11 +188,23 @@ antiga sem recibo interrompe a operação. O usuário pode guardar o conteúdo e
 outro local e gerar um novo plano. Arquivos alheios diretamente na raiz ficam
 fora do plano e mantêm a raiz no disco.
 
-Cada remoção usa os diretórios conferidos desde a raiz do produto e aceita
-apenas arquivos com o hash esperado ou pastas vazias. A raiz só entra no plano
-quando a remoção das entradas registradas a deixaria vazia. Ao final, o
-lançador verifica que cada entrada confirmada saiu. Uma falha de E/S durante a
-execução é comunicada ao chamador, que dispõe do backup para restaurar o estado.
+No Windows o plano mantém identificadores abertos para reconhecer cada objeto
+até a confirmação. Na execução, o lançador reabre os filhos em relação às
+pastas conferidas, compara as identidades e calcula o hash de todos os arquivos
+antes da primeira remoção. A leitura e a remoção usam o mesmo identificador,
+com gravação e troca bloqueadas. Uma substituição com bytes idênticos também
+invalida o plano. A raiz entra na lista quando a remoção da instalação registrada
+a deixaria vazia. Uma raiz vazia sem instalação registrada é preservada.
+O sistema só permite remover pastas vazias, inclusive se aparecer um arquivo
+novo depois da confirmação. Ao final, o lançador confere os caminhos do plano.
+As remoções correm numa transação do NTFS: uma falha antes da confirmação
+desfaz todas e é comunicada ao chamador, que dispõe do backup se algo falhar
+depois. Em volume sem esse suporte (ReFS, FAT, unidade de rede), o dry-run
+devolve erro e nada é removido.
+
+No Unix, a operação de desvincular um nome da pasta não garante que a entrada
+seja o objeto aberto para conferência. Quando há entradas a remover, o dry-run
+e a desinstalação devolvem `Unsupported` e preservam a instalação.
 Links e junções na raiz ou na árvore da versão, entradas especiais e árvores
 mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
 escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser

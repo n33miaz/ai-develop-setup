@@ -73,6 +73,10 @@ pub(super) fn is_network_path(path: &Path) -> bool {
 
 use super::{Entry, Identity, Kind, Security};
 
+#[path = "win/removal.rs"]
+mod removal;
+pub use removal::{RemovalEntry, RemovalTransaction};
+
 const FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const ATTRIBUTE_DIRECTORY: u32 = 0x10;
@@ -268,8 +272,7 @@ pub(super) fn open_fixture_dir(path: &Path) -> io::Result<File> {
     open_dir_with_share(path, SHARED)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn file_id(file: &File) -> io::Result<[u64; 3]> {
+pub fn file_id(file: &File) -> io::Result<[u64; 3]> {
     use windows::Win32::Storage::FileSystem::FileIdInfo;
 
     // FILE_ID_INFO: volume serial number and 128-bit file ID.
@@ -485,8 +488,8 @@ fn remove_with_flags(file: &File, flags: u32) -> io::Result<()> {
         .map_err(status_error)
 }
 
-/// Moves the open entry to `name` in the open folder `root`, replacing what is there.
-pub(super) fn rename(file: &File, root: &File, name: &str) -> io::Result<()> {
+/// Moves the open entry to `name` in the open folder `root`, optionally replacing it.
+pub(super) fn rename(file: &File, root: &File, name: &str, replace: bool) -> io::Result<()> {
     // FILE_RENAME_INFORMATION: the flags, the root folder, the length of the name and the
     // name. The offsets are checked against the structure of the system at compile time.
     // Without the extended class, the first field is the single byte "replace if exists".
@@ -506,9 +509,15 @@ pub(super) fn rename(file: &File, root: &File, name: &str) -> io::Result<()> {
             .map(|chunk| u64::from_le_bytes(chunk.try_into().expect("chunks of eight")))
             .collect()
     };
-    apply(file, FileRenameInformationEx, &words(RENAME_REPLACE), size)
+    let flags = if replace { RENAME_REPLACE } else { 0 };
+    apply(file, FileRenameInformationEx, &words(flags), size)
         .or_else(|status| match unsupported(status) {
-            true => apply(file, FileRenameInformation, &words(1), size),
+            true => apply(
+                file,
+                FileRenameInformation,
+                &words(u32::from(replace)),
+                size,
+            ),
             false => Err(status),
         })
         .map_err(status_error)
