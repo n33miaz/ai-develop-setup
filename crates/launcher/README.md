@@ -2,6 +2,8 @@
 
 Supervisor dos processos locais de uma instalação.
 
+O [roteiro de instalação limpa](../../docs/clean-pc-test.md#iniciar-e-consultar-a-saúde-do-daemon) descreve a partida de teste com `--check-ready`, o prazo e os códigos de saída.
+
 Execute `ads-launcher [--config <arquivo>]` com os binários do daemon e do host
 ao lado do lançador. Os programas e `control_dir` relativos partem da pasta
 do executável. Com `--config`, só os caminhos `daemon_config` e
