@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-03
+
+- Contrato novo `manifest.instructions:1`: o manifesto das camadas de instruções (`defaults/instructions.toml`), com alvos por ferramenta, nomes de arquivo, marcadores do bloco gerenciado, teto de tamanho, origem da regra de autoria e lista de pastas restritas.
+
 ## 2026-11-29
 
 - Tipo novo `manifest` e contrato novo `manifest.package:1`: o manifesto do pacote de instalação, com o SHA-256 obrigatório do zip e de cada arquivo (hexadecimal minúsculo, sem prefixo, diferente do `common.sha256:1`).

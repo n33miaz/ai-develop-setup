@@ -1,0 +1,55 @@
+{
+  "01-relative-restricted-path.json": {
+    "rule": "Pasta restrita é caminho absoluto já normalizado.",
+    "keyword": "pattern",
+    "instancePath": "/restricted_paths/0"
+  },
+  "02-limit-too-small.json": {
+    "rule": "O teto de tamanho é de 1024 a 65536 bytes.",
+    "keyword": "minimum",
+    "instancePath": "/limits/rendered_max_bytes"
+  },
+  "03-source-escapes-repo.json": {
+    "rule": "A fonte do texto comum não sai da raiz do repositório.",
+    "keyword": "pattern",
+    "instancePath": "/common/source"
+  },
+  "04-begin-without-version.json": {
+    "rule": "O marcador de abertura leva {{version}}.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
+  },
+  "05-missing-authorship-mode.json": {
+    "rule": "Há um texto de autoria para cada modo.",
+    "keyword": "required",
+    "instancePath": "/authorship/rules",
+    "params": {
+      "missingProperty": "none"
+    }
+  },
+  "06-unknown-tool.json": {
+    "rule": "O alvo é uma das ferramentas conhecidas.",
+    "keyword": "enum",
+    "instancePath": "/targets/0/id"
+  },
+  "07-no-targets.json": {
+    "rule": "Pelo menos um alvo.",
+    "keyword": "minItems",
+    "instancePath": "/targets"
+  },
+  "08-file-name-with-folder.json": {
+    "rule": "O nome do arquivo não leva pasta.",
+    "keyword": "pattern",
+    "instancePath": "/targets/0/file_name"
+  },
+  "09-uppercase-placeholder.json": {
+    "rule": "Marcador só com minúsculas, dígitos e sublinhado.",
+    "keyword": "pattern",
+    "instancePath": "/common/placeholders/0"
+  },
+  "10-other-schema.json": {
+    "rule": "O campo schema é a URN deste contrato.",
+    "keyword": "const",
+    "instancePath": "/schema"
+  }
+}

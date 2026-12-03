@@ -1,0 +1,60 @@
+{
+  "schema": "urn:ads:manifest:instructions:1",
+  "restricted_paths": [],
+  "limits": {
+    "rendered_max_bytes": 6144
+  },
+  "common": {
+    "source": "../outside.md",
+    "placeholders": [
+      "projects_root",
+      "quarantine_dir",
+      "authorship_rule",
+      "restricted_notice"
+    ]
+  },
+  "markers": {
+    "begin": "<!-- ads:begin instructions v{{version}} -->",
+    "end": "<!-- ads:end -->",
+    "version": 1
+  },
+  "authorship": {
+    "source_file": "defaults/devflow.toml",
+    "source_key": "ai_attribution",
+    "rules": {
+      "agent_author": "O agente é autor e committer do commit; o mantenedor entra como coautor.",
+      "executor": "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria.",
+      "none": "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta."
+    }
+  },
+  "targets": [
+    {
+      "id": "claude",
+      "display_name": "Claude Code",
+      "file_name": "CLAUDE.md",
+      "verified": true,
+      "restricted_notice": false
+    },
+    {
+      "id": "codex",
+      "display_name": "Codex",
+      "file_name": "AGENTS.md",
+      "verified": true,
+      "restricted_notice": true
+    },
+    {
+      "id": "gemini",
+      "display_name": "Gemini / Antigravity",
+      "file_name": "GEMINI.md",
+      "verified": true,
+      "restricted_notice": true
+    },
+    {
+      "id": "qwen",
+      "display_name": "Qwen",
+      "file_name": "QWEN.md",
+      "verified": false,
+      "restricted_notice": true
+    }
+  ]
+}
