@@ -1,0 +1,450 @@
+//! The managed block of the instructions files, on real temporary folders.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use ads_adapter_fs::instructions::{Change, Error, Settings, Targets, Tool};
+use common::Sandbox;
+
+const DAY: &str = "2026-12-03";
+const BLOCK_V1: &str = "<!-- ads:begin instructions v1 -->\nold rule\n<!-- ads:end -->";
+const BLOCK_V2: &str =
+    "<!-- ads:begin instructions v2 -->\nnew rule\nsecond rule\n<!-- ads:end -->\n";
+
+/// Names, bytes and modification times of every entry of `dir`, for "nothing was written".
+fn snapshot(dir: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime)> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            let bytes = if meta.is_file() {
+                fs::read(entry.path()).unwrap()
+            } else {
+                Vec::new()
+            };
+            let name = entry.file_name().into_string().unwrap();
+            (name, (bytes, meta.modified().unwrap()))
+        })
+        .collect()
+}
+
+fn targets(list: &[(Tool, &Path)]) -> Targets {
+    let list = list
+        .iter()
+        .map(|(tool, path)| (*tool, path.to_path_buf()))
+        .collect();
+    Targets::new(list, Settings::defaults()).unwrap()
+}
+
+fn claude(sandbox: &Sandbox) -> (PathBuf, Targets) {
+    let file = sandbox.dir("profile").join("CLAUDE.md");
+    let targets = targets(&[(Tool::Claude, &file)]);
+    (file, targets)
+}
+
+#[test]
+fn text_outside_the_markers_is_kept_byte_for_byte() {
+    let sandbox = Sandbox::new("instructions-outside");
+    let (file, targets) = claude(&sandbox);
+    let head = "# mine\r\nsecret-outside line\n\n";
+    let tail = "\n\ntail without newline at the end";
+    fs::write(&file, format!("{head}{BLOCK_V1}{tail}")).unwrap();
+
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(plan.change(), Change::Replace);
+    assert!(
+        !plan.diff().contains("secret-outside"),
+        "the diff shows only the block"
+    );
+    assert!(plan.diff().contains("- old rule") && plan.diff().contains("+ new rule"));
+    let applied = targets.apply(&plan, DAY).unwrap();
+
+    let written = fs::read_to_string(&file).unwrap();
+    assert_eq!(written, format!("{head}{}{tail}", BLOCK_V2.trim_end()));
+    let backup = applied.backup.unwrap();
+    assert_eq!(backup, file.with_file_name("CLAUDE.md.antes-2026-12-03"));
+    assert_eq!(
+        fs::read_to_string(backup).unwrap(),
+        format!("{head}{BLOCK_V1}{tail}")
+    );
+}
+
+#[test]
+fn plan_writes_nothing() {
+    let sandbox = Sandbox::new("instructions-plan");
+    let profile = sandbox.dir("profile");
+    let codex = sandbox.dir("codex");
+    let gemini = sandbox.dir("gemini");
+    fs::write(profile.join("CLAUDE.md"), format!("keep\n{BLOCK_V1}\n")).unwrap();
+    fs::write(codex.join("AGENTS.md"), "no markers here").unwrap();
+    let targets = targets(&[
+        (Tool::Claude, &profile.join("CLAUDE.md")),
+        (Tool::Codex, &codex.join("AGENTS.md")),
+        (Tool::Antigravity, &gemini.join("GEMINI.md")),
+    ]);
+    let before: Vec<_> = [&profile, &codex, &gemini].map(|dir| snapshot(dir)).into();
+
+    let changes: Vec<Change> = [
+        profile.join("CLAUDE.md"),
+        codex.join("AGENTS.md"),
+        gemini.join("GEMINI.md"),
+    ]
+    .iter()
+    .map(|file| targets.plan(file, BLOCK_V2).unwrap().change())
+    .collect();
+
+    assert_eq!(changes, [Change::Replace, Change::Append, Change::Create]);
+    let after: Vec<_> = [&profile, &codex, &gemini].map(|dir| snapshot(dir)).into();
+    assert_eq!(before, after);
+    assert!(sandbox.sentinel_is_intact());
+}
+
+#[test]
+fn a_path_outside_the_targets_is_refused_and_untouched() {
+    let sandbox = Sandbox::new("instructions-outside-targets");
+    let (_, targets) = claude(&sandbox);
+    let other = sandbox.dir("other").join("CLAUDE.md");
+    fs::write(&other, "other").unwrap();
+    let before = snapshot(other.parent().unwrap());
+
+    assert!(matches!(
+        targets.plan(&other, BLOCK_V2),
+        Err(Error::NotListed)
+    ));
+    let empty = Targets::new(Vec::new(), Settings::defaults()).unwrap();
+    assert!(matches!(
+        empty.plan(&other, BLOCK_V2),
+        Err(Error::NotListed)
+    ));
+
+    assert_eq!(before, snapshot(other.parent().unwrap()));
+}
+
+#[test]
+fn a_plan_for_another_target_list_is_refused_on_apply() {
+    let sandbox = Sandbox::new("instructions-foreign-plan");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let empty = Targets::new(Vec::new(), Settings::defaults()).unwrap();
+    assert!(matches!(empty.apply(&plan, DAY), Err(Error::NotListed)));
+    assert!(!file.exists());
+}
+
+#[test]
+fn only_the_documented_file_name_of_the_tool_is_accepted() {
+    let sandbox = Sandbox::new("instructions-names");
+    let dir = sandbox.dir("profile");
+    let refused =
+        |tool, path: PathBuf| Targets::new(vec![(tool, path)], Settings::defaults()).err();
+    assert!(matches!(
+        refused(Tool::Claude, dir.join("claude.md")),
+        Some(Error::WrongFileName)
+    ));
+    assert!(matches!(
+        refused(Tool::Claude, dir.join("AGENTS.md")),
+        Some(Error::WrongFileName)
+    ));
+    assert!(matches!(
+        refused(Tool::Codex, dir.join("settings.json")),
+        Some(Error::WrongFileName)
+    ));
+    assert!(matches!(
+        refused(Tool::Claude, PathBuf::from("CLAUDE.md")),
+        Some(Error::NotAbsolute)
+    ));
+    let twice = vec![
+        (Tool::Claude, dir.join("CLAUDE.md")),
+        (Tool::Claude, dir.join("CLAUDE.md")),
+    ];
+    assert!(matches!(
+        Targets::new(twice, Settings::defaults()),
+        Err(Error::DuplicateTarget)
+    ));
+}
+
+#[test]
+fn applying_twice_changes_nothing_the_second_time() {
+    let sandbox = Sandbox::new("instructions-idempotent");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, "mine\n").unwrap();
+
+    let first = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(first.change(), Change::Append);
+    targets.apply(&first, DAY).unwrap();
+    let once = fs::read(&file).unwrap();
+    assert_eq!(once, format!("mine\n\n{BLOCK_V2}").into_bytes());
+    let folder = snapshot(file.parent().unwrap());
+
+    let second = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(second.change(), Change::Unchanged);
+    let applied = targets.apply(&second, DAY).unwrap();
+    assert!(applied.backup.is_none());
+    assert_eq!(folder, snapshot(file.parent().unwrap()));
+}
+
+#[test]
+fn a_missing_file_is_created_with_only_the_block() {
+    let sandbox = Sandbox::new("instructions-create");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(plan.change(), Change::Create);
+    assert!(plan.before().is_none());
+    let applied = targets.apply(&plan, DAY).unwrap();
+    assert!(applied.backup.is_none());
+    assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V2);
+    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
+    assert_eq!(names, ["CLAUDE.md"]);
+}
+
+#[test]
+fn the_folder_is_never_created() {
+    let sandbox = Sandbox::new("instructions-no-folder");
+    let file = sandbox.path("missing").join("CLAUDE.md");
+    let targets = targets(&[(Tool::Claude, &file)]);
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::BadFolder)
+    ));
+    assert!(!sandbox.path("missing").exists());
+}
+
+#[test]
+fn invalid_markers_in_the_file_are_refused_without_writing() {
+    let sandbox = Sandbox::new("instructions-markers");
+    let (file, targets) = claude(&sandbox);
+    let cases = [
+        (
+            "<!-- ads:begin instructions v1 -->\nno end\n",
+            "unpaired begin",
+        ),
+        ("<!-- ads:end -->\n", "lone end"),
+        (
+            "<!-- ads:end -->\n<!-- ads:begin instructions v1 -->\n",
+            "out of order",
+        ),
+        (&*format!("{BLOCK_V1}\n{BLOCK_V1}\n"), "repeated"),
+        (
+            "text <!-- ads:begin instructions v1 -->\n<!-- ads:end -->\n",
+            "inside a line",
+        ),
+    ];
+    for (content, case) in cases {
+        fs::write(&file, content).unwrap();
+        let result = targets.plan(&file, BLOCK_V2);
+        assert!(
+            matches!(result, Err(Error::BadMarkers)),
+            "{case}: {result:?}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), content, "{case}");
+    }
+    fs::write(
+        &file,
+        "<!-- ads:begin instructions v9 -->\nfuture\n<!-- ads:end -->\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::UnknownVersion)
+    ));
+    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
+    assert_eq!(names, ["CLAUDE.md"]);
+}
+
+#[test]
+fn rendered_text_that_is_not_one_block_is_refused() {
+    let sandbox = Sandbox::new("instructions-rendered");
+    let (file, targets) = claude(&sandbox);
+    for rendered in [
+        "no markers",
+        "<!-- ads:begin instructions v1 -->\nno end",
+        "prefix\n<!-- ads:begin instructions v1 -->\n<!-- ads:end -->",
+        "<!-- ads:begin instructions v1 -->\n<!-- ads:end -->\nsuffix",
+    ] {
+        assert!(
+            matches!(targets.plan(&file, rendered), Err(Error::BadRendered)),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
+fn a_file_changed_after_the_plan_is_not_written() {
+    let sandbox = Sandbox::new("instructions-changed");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    fs::write(&file, "edited by hand\n").unwrap();
+
+    assert!(matches!(targets.apply(&plan, DAY), Err(Error::Changed)));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "edited by hand\n");
+    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
+    assert_eq!(names, ["CLAUDE.md"], "no copy either");
+}
+
+#[test]
+fn a_file_that_appears_after_a_create_plan_is_not_overwritten() {
+    let sandbox = Sandbox::new("instructions-appeared");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    fs::write(&file, "mine").unwrap();
+    assert!(matches!(targets.apply(&plan, DAY), Err(Error::Changed)));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
+fn an_existing_copy_is_never_overwritten() {
+    let sandbox = Sandbox::new("instructions-copies");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let first = file.with_file_name("CLAUDE.md.antes-2026-12-03");
+    fs::write(&first, "earlier copy").unwrap();
+
+    let applied = targets
+        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY)
+        .unwrap();
+    assert_eq!(
+        applied.backup.unwrap(),
+        file.with_file_name("CLAUDE.md.antes-2026-12-03-2")
+    );
+    assert_eq!(fs::read_to_string(&first).unwrap(), "earlier copy");
+
+    let one_copy = Settings::from_toml_str("max_backups = 1").unwrap();
+    let strict = Targets::new(vec![(Tool::Claude, file.clone())], one_copy).unwrap();
+    let plan = strict
+        .plan(&file, BLOCK_V2.replace("second", "third").as_str())
+        .unwrap();
+    let before = fs::read(&file).unwrap();
+    assert!(matches!(
+        strict.apply(&plan, DAY),
+        Err(Error::BackupsExhausted)
+    ));
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_bad_day_is_refused_before_anything() {
+    let sandbox = Sandbox::new("instructions-day");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    for day in ["2026-12-3", "../x/../12", "2026/12/03", "20261203xx"] {
+        assert!(
+            matches!(targets.apply(&plan, day), Err(Error::BadDay)),
+            "{day}"
+        );
+    }
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_hard_linked_file_is_refused() {
+    let sandbox = Sandbox::new("instructions-hard-link");
+    let (file, targets) = claude(&sandbox);
+    let elsewhere = sandbox.outside.join("other.md");
+    fs::write(&elsewhere, BLOCK_V1).unwrap();
+    fs::hard_link(&elsewhere, &file).unwrap();
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::NotPlainFile)
+    ));
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), BLOCK_V1);
+}
+
+#[test]
+fn a_linked_file_is_refused() {
+    let sandbox = Sandbox::new("instructions-file-link");
+    let (file, targets) = claude(&sandbox);
+    let elsewhere = sandbox.outside.join("other.md");
+    fs::write(&elsewhere, BLOCK_V1).unwrap();
+    if !common::symlink(&file, &elsewhere) {
+        return;
+    }
+    assert!(targets.plan(&file, BLOCK_V2).is_err());
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), BLOCK_V1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_registered_folder_that_is_a_junction_is_refused() {
+    let sandbox = Sandbox::new("instructions-junction");
+    let link = sandbox.path("profile");
+    common::junction(&link, &sandbox.outside);
+    let file = link.join("CLAUDE.md");
+    let targets = targets(&[(Tool::Claude, &file)]);
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::BadFolder)
+    ));
+    assert!(!sandbox.outside.join("CLAUDE.md").exists());
+    assert!(sandbox.sentinel_is_intact());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_registered_folder_that_is_a_symlink_is_refused() {
+    let sandbox = Sandbox::new("instructions-folder-link");
+    let link = sandbox.path("profile");
+    assert!(common::symlink(&link, &sandbox.outside));
+    let file = link.join("CLAUDE.md");
+    let targets = targets(&[(Tool::Claude, &file)]);
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::BadFolder)
+    ));
+    assert!(sandbox.sentinel_is_intact());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_is_private_to_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("instructions-copy-mode");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let applied = targets
+        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY)
+        .unwrap();
+    let mode = fs::metadata(applied.backup.unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn settings_refuse_zero_and_unknown_keys() {
+    assert!(matches!(
+        Settings::from_toml_str("max_backups = 0"),
+        Err(Error::BadSettings)
+    ));
+    assert!(matches!(
+        Settings::from_toml_str("max_file_bytes = 0"),
+        Err(Error::BadSettings)
+    ));
+    assert!(matches!(
+        Settings::from_toml_str("other = 1"),
+        Err(Error::BadSettings)
+    ));
+    let defaults = Settings::defaults();
+    assert_eq!(
+        (defaults.max_file_bytes, defaults.max_backups),
+        (1_048_576, 99)
+    );
+}
+
+#[test]
+fn a_file_larger_than_the_limit_is_refused() {
+    let sandbox = Sandbox::new("instructions-large");
+    let file = sandbox.dir("profile").join("CLAUDE.md");
+    fs::write(&file, "x".repeat(64)).unwrap();
+    let small = Settings::from_toml_str("max_file_bytes = 32").unwrap();
+    let targets = Targets::new(vec![(Tool::Claude, file.clone())], small).unwrap();
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::TooLarge)
+    ));
+}

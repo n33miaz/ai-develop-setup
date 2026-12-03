@@ -81,6 +81,7 @@ fn meta_of(stat: &rustix::fs::Statx) -> Meta {
             ),
         },
         size: stat.stx_size,
+        links: stat.stx_nlink,
         mount: Mount {
             id: told.contains(StatxFlags::MNT_ID).then_some(stat.stx_mnt_id),
             root: stat
@@ -236,6 +237,17 @@ impl Node {
             )));
         }
         Ok(bytes)
+    }
+
+    /// Opens the existing entry `name` to read it or, with `write`, to read and rewrite it.
+    /// A link is not followed. The meta is the one of the descriptor returned.
+    pub fn open_file(&self, name: &str, write: bool) -> Result<(File, Meta), Error> {
+        plain(name)?;
+        let access = if write { OFlags::RDWR } else { OFlags::RDONLY };
+        let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = openat(&self.fd, name, flags, Mode::empty())?;
+        let stat = statx(&fd, "", AtFlags::EMPTY_PATH, WANTED)?;
+        Ok((File::from(fd), meta_of(&stat)))
     }
 
     /// Has the entries of this folder (names created, moved, removed) on disk.

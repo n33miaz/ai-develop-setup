@@ -43,7 +43,7 @@ Estado da mitigação, em cada risco:
 | [Gasto de IA sem teto](#gasto-de-ia-sem-teto) | núcleo (orçamento) | parcial |
 | [Reserva de gasto presa por falha no transporte](#reserva-de-gasto-presa-por-falha-no-transporte) | adaptador de API | parcial: a guarda em uso retém o valor no mês; sem registro de uso |
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
-| [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e módulo de escrita | decidida, não implementada |
+| [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -371,11 +371,11 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 
 - **Descrição.** A gravação permitida pela [ADR 0031](adr/0031-managed-instructions-block-exception.md) alcança outro arquivo, estraga o texto do usuário, espalha uma instrução errada ou é ignorada pela ferramenta.
 - **Impacto.** Quebra da regra C1, perda de instruções pessoais ou agente seguindo regra errada em toda sessão.
-- **Dono.** Mantenedor e o módulo que vier a gravar o bloco.
+- **Dono.** Mantenedor e o módulo `instructions` do `ads-adapter-fs`.
 - **Teto.** Um arquivo por pasta registrada, só os nomes da tabela da ADR; escrita desligada por padrão.
-- **Mitigação existente.** Só decisão: nenhum módulo grava o arquivo.
+- **Mitigação existente.** O [módulo de escrita](../crates/adapters/fs/README.md#bloco-de-instruções) aceita só caminhos absolutos da lista, com o nome fixo da ferramenta; não lista nem cria a pasta; recusa link, junção, vínculo físico múltiplo e marcador inválido; mostra no ensaio só o diff do bloco; grava só entre os marcadores, depois da cópia exclusiva, se o arquivo ainda é o do ensaio, e relê para conferir. Testado em pastas temporárias.
 - **Plano B.** Restaurar a cópia feita antes da escrita e desligar a gravação (condição de reversão da ADR 0031).
-- **O que falta.** O módulo, com os testes que a ADR exige, inclusive o do arquivo sentinela.
+- **O que falta.** O comando que liga a renderização, a lista de alvos da configuração e a confirmação sobre essa lista (R6); o registro de alvo, resultado e hash; o teste do arquivo sentinela que reprova qualquer acesso fora dos alvos; cópia com permissão própria no Windows (hoje herda a da pasta).
 
 ## Repositório e processo
 

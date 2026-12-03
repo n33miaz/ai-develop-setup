@@ -2,6 +2,8 @@
 
 Executa no sistema de arquivos, dentro de uma cerca, as ações que o portão do núcleo licenciou.
 
+Fora do portão, só uma escrita é aceita: o bloco gerenciado do arquivo de instruções de cada ferramenta de IA, em [Bloco de instruções](#bloco-de-instruções).
+
 O [portão](../../core/README.md#portão-de-ações-destrutivas-srcgate) decide com texto e não toca o disco. Este crate é onde o texto encontra o disco: é o único do workspace que move ou apaga arquivos do usuário, e só faz isso com a licença de execução do portão na mão.
 
 O daemon compõe este executor em biblioteca. A [licença da composição local](../../core/README.md#pré-requisitos-de-execução-da-composição-local) acrescenta as provas de aprovação exigidas pelo daemon. O que ele garante, e contra quem, está em [Modelo de ameaça](#modelo-de-ameaça); o que ele não garante está em [Deliberadamente fora](#deliberadamente-fora).
@@ -18,6 +20,7 @@ O daemon compõe este executor em biblioteca. A [licença da composição local]
 | `executor.rs` | A entrada: `execute`, `rehearse` e `measure`. |
 | `reason.rs`, `report.rs` | Os motivos de recusa com os códigos de `action.failed`, e o relatório. |
 | `limits.rs` | Parâmetros; os padrões ficam só em [`defaults/fs-executor.toml`](../../../defaults/fs-executor.toml). |
+| `instructions.rs` | O bloco gerenciado dos arquivos de instruções: `plan` e `apply`, fora do portão. Padrões em [`defaults/fs-instructions.toml`](../../../defaults/fs-instructions.toml). |
 
 ## Entrada
 
@@ -38,7 +41,7 @@ executor.measure(raiz de trabalho, alvo)  // fatos reais, para o plano nascer co
 
 ## Identificadores abertos, não caminhos
 
-Um caminho é resolvido de novo pelo sistema a cada chamada. Conferir um caminho e depois usá-lo deixa uma janela: quem troca uma pasta por um link nesse intervalo redireciona a operação. Por isso o executor só entrega ao sistema um caminho, o da raiz do volume (`/`, `C:\`):
+Um caminho é resolvido de novo pelo sistema a cada chamada. Conferir um caminho e depois usá-lo deixa uma janela: quem troca uma pasta por um link nesse intervalo redireciona a operação. Por isso o executor só entrega ao sistema um caminho, o da raiz do volume (`/`, `C:\`); fora do executor, o [bloco de instruções](#bloco-de-instruções) abre também pelo caminho a pasta registrada, recusada se for link. No executor:
 
 - **A cerca é aberta nome a nome a partir da raiz do volume**, cada nome relativo à pasta aberta antes, sem seguir link. A resolução do caminho pedido (`canonicalize`) só diz quais nomes percorrer; não prova nada. Se um nome no caminho virou link depois dela, a cerca não abre (`NotPlain`). O texto publicado da cerca é a lista de nomes que foi percorrida.
 - **Cerca pedida através de link é aceita.** A resolução troca o link pelos nomes reais antes da travessia, e o texto publicado é esse caminho real, não o pedido: os planos têm de escrever os caminhos com ele (outra grafia é `E_FS_OUTSIDE_FENCE`). Quem escolhe a cerca é quem constrói o executor, e o que ele recebe é a pasta real que o texto nomeia; recusar seria só recusar quem chega por um atalho. O que é recusado é o link que aparece no caminho **depois** da resolução.
@@ -298,6 +301,32 @@ Um código nunca muda de sentido; motivo novo ganha código novo.
 
 Recusado inteiro, por falta de definição (o caminho mais restritivo): alvo com curinga; `fs.overwrite`; `fs.clean_untracked`; `fs.move` para destino que não seja a quarentena nem uma restauração; alvo em raiz permitida fora da raiz de trabalho; alvo que contém um repositório abaixo do primeiro nível; alvo que é a pasta privada do executor ou a contém; apagar definitivo no Linux; apagar definitivo e restauração em volume sem identidade estável; no Windows, caminho escrito em caixa diferente da que está no disco; sistema que não seja Linux nem Windows de 64 bits.
 
+## Bloco de instruções
+
+`instructions::Targets` grava o bloco entre `<!-- ads:begin instructions vN -->` e `<!-- ads:end -->` no arquivo global de instruções de uma ferramenta, nas condições da [ADR 0031](../../../docs/adr/0031-managed-instructions-block-exception.md). Recebe o texto já renderizado, uma string por alvo; quem renderiza e de onde vem a lista de alvos fica fora deste crate.
+
+```
+Targets::new(vec![(Tool::Claude, "<pasta>/CLAUDE.md")], Settings::defaults())
+targets.plan(arquivo, texto_renderizado) -> Plan { change, before, diff }   // nada é gravado
+targets.apply(&plan, "AAAA-MM-DD") -> Applied { change, backup }
+```
+
+- **Alvos fechados.** Só os caminhos absolutos da lista, comparados exatamente. O nome do arquivo tem de ser, letra por letra, o da ferramenta: `CLAUDE.md` (Claude Code), `AGENTS.md` (Codex) e `GEMINI.md` (Antigravity), fixos no código. Lista vazia recusa tudo.
+- **Só o arquivo.** A pasta é aberta pelo caminho registrado, sem seguir link, e tem de ser uma pasta. Dentro dela só o arquivo de instruções e as cópias dele são abertos, por nome, sem listar a pasta. A pasta nunca é criada.
+- **Arquivo comum.** Link, junção, ponto de reanálise, algo que não seja arquivo comum, arquivo com mais de um vínculo físico, arquivo maior que `max_file_bytes` ou que não seja UTF-8: recusa. A conferência é feita no identificador aberto, o mesmo que é lido e gravado.
+- **Marcadores.** Sem marcador, o bloco é acrescentado ao fim; com um par, só o trecho entre eles muda e o resto fica byte a byte; arquivo ausente é criado só com o bloco. Marcador sem par, repetido, fora de ordem, no meio de uma linha ou de versão mais nova que a do texto renderizado: nada é gravado. O texto renderizado também precisa ser um bloco só.
+- **Ensaio.** `plan` lê o arquivo e devolve a mudança (`Create`, `Append`, `Replace`, `Unchanged`), o SHA-256 do que leu e o diff só do bloco: o texto fora dele nunca entra no plano, e o `Debug` do plano não mostra conteúdo.
+- **Aplicar.** `apply` reabre o arquivo para leitura e escrita, sem outro escritor no Windows, e confere o SHA-256 do ensaio; se o arquivo mudou, ou apareceu depois de um ensaio que o via ausente, nada é gravado. Antes de mudar um arquivo existente, grava ao lado a cópia `<arquivo>.antes-AAAA-MM-DD`, criada de forma exclusiva (depois `-2`, `-3`, até `max_backups`), e a sincroniza; se a cópia falha, nada é gravado. Depois grava, sincroniza e relê para conferir. Aplicar de novo o mesmo texto não muda nada e não cria cópia. Nada é apagado.
+- **Cópia.** No Linux nasce com modo `0600`; no Windows herda a lista de acesso da pasta. `utc_day` dá a data UTC para o nome.
+- **Gravação.** O arquivo é truncado e regravado no mesmo identificador: uma queda no meio deixa o arquivo incompleto, e a cópia do dia é a restauração.
+
+| Chave | Padrão | Uso |
+|---|---|---|
+| `max_file_bytes` | 1048576 | Maior arquivo lido ou gravado. |
+| `max_backups` | 99 | Cópias do mesmo dia antes de recusar. |
+
+Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e chave desconhecida são recusados.
+
 ## Testes
 
 Todo teste que toca o disco está em `tests/` e trabalha numa pasta própria sob `CARGO_TARGET_TMPDIR` (`<tmp>/ads-fs/<teste>-<pid>-<nanos>-<n>/{fence,outside}`), criada por ele e nunca removida. A cerca é `fence`; `outside` é a irmã para onde os links e as trocas apontam, com uma sentinela que tem de sobreviver. A "pasta do usuário" é o texto `<fence>/fake-home`. A junção do Windows é criada com `mklink /J`; onde o sistema recusa criar link simbólico ou pasta sensível a maiúsculas, o teste avisa `SKIPPED` e sai.
@@ -308,6 +337,7 @@ Os testes Linux verificam que um arquivo substituído durante o movimento fica r
 |---|---|
 | `tests/effects.rs` | efeitos aprovados: entrada a mais, item a mais no manifesto, objeto preexistente movido para o nome, link trocado, arquivo apagado e recriado com o mesmo tamanho (no Linux, cenário com reaproveitamento imediato de inode, ignorado por padrão), e volume não classificado recusando purga e restauração e ainda fazendo quarentena |
 | `tests/sys.rs` | a camada de sistema sozinha: abrir sem seguir link, identidade, grafia, leitura limitada; criar, mover sem substituir e apagar pelo que está aberto; uma pasta segurada não sai do lugar (Windows) e uma só aberta sai (os dois) |
+| `tests/instructions.rs` | bloco de instruções em pastas temporárias: texto fora dos marcadores intacto, ensaio sem gravação (nomes, bytes e datas iguais), recusa de caminho fora dos alvos e de nome diferente do documentado, idempotência, arquivo ausente criado só com o bloco, pasta nunca criada, marcadores inválidos, arquivo mudado depois do ensaio, cópia que não sobrescreve, vínculo físico, link e junção |
 | `tests/fence.rs` | a cerca, só com conferências (`rehearse`, `measure`): nenhuma alteração |
 | `tests/execute.rs` | quarentena, restauração, apagar, falha no meio, ordem com o log |
 | `tests/review.rs` | concorrência e falhas: troca depois da última conferência, destino que aparece no último instante, entrada não aprovada, repositório aninhado, parada em cada passo, licença usada duas vezes |

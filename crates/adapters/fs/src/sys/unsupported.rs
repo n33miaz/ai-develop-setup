@@ -83,6 +83,10 @@ impl Node {
         match self.never {}
     }
 
+    pub fn open_file(&self, _name: &str, _write: bool) -> Result<(std::fs::File, Meta), Error> {
+        match self.never {}
+    }
+
     pub fn sync(&self) -> io::Result<()> {
         match self.never {}
     }

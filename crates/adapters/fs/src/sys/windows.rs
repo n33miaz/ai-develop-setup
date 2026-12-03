@@ -363,6 +363,8 @@ fn meta_of(file: &File) -> io::Result<Meta> {
             file: file_of(id[1], id[2]),
         },
         size: standard[1],
+        // FILE_STANDARD_INFO: number of links at offset 16.
+        links: standard[2] as u32,
         // A volume mounted in a folder is a reparse point here: seen as a link, never entered.
         mount: Mount {
             id: Some(id[0]),
@@ -607,6 +609,27 @@ impl Node {
             )));
         }
         Ok(bytes)
+    }
+
+    /// Opens the existing entry `name`, itself (a reparse point is not followed), to read it
+    /// or, with `write`, to read and rewrite it while nobody else writes it. The meta is the
+    /// one of the handle returned.
+    pub fn open_file(&self, name: &str, write: bool) -> Result<(File, Meta), Error> {
+        plain(name)?;
+        let options = NTCREATEFILE_CREATE_OPTIONS(
+            FILE_NON_DIRECTORY_FILE.0 | FILE_OPEN_REPARSE_POINT.0 | FILE_SYNCHRONOUS_IO_NONALERT.0,
+        );
+        let (access, share) = if write {
+            (
+                FILE_ACCESS_RIGHTS(FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0),
+                FILE_SHARE_READ,
+            )
+        } else {
+            (FILE_GENERIC_READ, SHARED)
+        };
+        let file = open_at(&self.file, name, access, share, FILE_OPEN, options)?;
+        let meta = meta_of(&file)?;
+        Ok((file, meta))
     }
 
     /// Has the entries of this folder (names created, moved, removed) on disk.

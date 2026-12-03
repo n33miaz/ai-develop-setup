@@ -1,0 +1,15 @@
+# Parametros da gravacao do bloco gerenciado nos arquivos de instrucoes das ferramentas (P8, ADR 0031).
+# Lido por `ads-adapter-fs` (modulo `instructions`, embutido na compilacao como padrao); uma camada do usuario
+# pode sobrepor qualquer chave, e a que faltar cai no valor daqui. Formato: `chave = valor`, sem tabelas.
+#
+# O que NAO e parametro, porque vale sempre: o nome do arquivo de cada ferramenta (fixo no codigo), a lista
+# fechada de alvos (vazia por padrao: nada e gravado), o ensaio antes de gravar, a copia antes de mudar um
+# arquivo existente, a recusa de link, de arquivo com mais de um vinculo fisico e de marcador invalido, e a
+# regra de nunca apagar nem criar a pasta.
+
+# Maior arquivo de instrucoes lido ou gravado, em bytes. Arquivo maior e recusado sem gravar nada.
+max_file_bytes = 1048576
+
+# Quantas copias `<arquivo>.antes-AAAA-MM-DD`, `-2`, `-3`... podem existir para o mesmo dia. Com todas as
+# copias do dia ja ocupadas, nada e gravado: apague as copias velhas a mao ou espere o dia seguinte.
+max_backups = 99
