@@ -9,8 +9,10 @@ use ads_contracts::{
     CommonTimestampV1, ContractPtyHostRequestV1, ContractPtyHostResponseV1,
     ContractPtyHostResponseV1Result, EventActionStartedV1, EventSessionCreatedV1,
     EventSessionCreatedV1DataCols, ManifestPackageV1ArchiveName, ManifestPackageV1EntryPath,
-    RecordActionPlanV1Targets, RecordApprovalV1, RecordApprovalV1Status, RecordHostEventV1,
-    RecordTaskPacketV1BudgetQuotaPct,
+    RecordActionPlanV1Targets, RecordApprovalV1, RecordApprovalV1Status, RecordFirstRunStatusV1,
+    RecordFirstRunStatusV1ErrorCode, RecordFirstRunStatusV1ExitCode,
+    RecordFirstRunStatusV1ToolStatus, RecordFirstRunStatusV1ToolStatusUnavailable,
+    RecordFirstRunStatusV1Tools, RecordHostEventV1, RecordTaskPacketV1BudgetQuotaPct,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -268,4 +270,66 @@ fn constructors_refuse_what_the_schema_refuses() {
     assert!(ManifestPackageV1ArchiveName::new("ads-0.1.0-dev.20301231.1.zip").is_ok());
     assert!(ManifestPackageV1ArchiveName::new("ads-0.1.0-dev.20301231.1+abc1234.zip").is_err());
     assert!(ManifestPackageV1ArchiveName::new("ads-..zip").is_err());
+}
+
+#[test]
+fn first_run_status_enforces_c1_fields_and_rejects_raw_output() {
+    let report = golden("record.first-run-status.v1", "01-base.json");
+    let parsed: RecordFirstRunStatusV1 = serde_json::from_value(report.clone()).unwrap();
+    assert_eq!(parsed.tools.as_slice().len(), 3);
+    assert!(matches!(
+        parsed.tools.as_slice()[0],
+        RecordFirstRunStatusV1ToolStatus::Observed(_)
+    ));
+    assert!(matches!(
+        parsed.tools.as_slice()[1],
+        RecordFirstRunStatusV1ToolStatus::Unavailable(_)
+    ));
+    assert!(matches!(
+        parsed.tools.as_slice()[2],
+        RecordFirstRunStatusV1ToolStatus::Failed(_)
+    ));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), report);
+
+    let with = |change: fn(&mut Value)| {
+        let mut changed = report.clone();
+        change(&mut changed);
+        changed
+    };
+    for refused in [
+        with(|v| v["raw_output"] = json!("none")),
+        with(|v| v["tools"][0]["email"] = json!("person@example.invalid")),
+        with(|v| v["tools"][0]["account_alias"] = json!("primary")),
+        with(|v| v["tools"][0]["auth_method"] = Value::Null),
+        with(|v| v["tools"][1]["logged_in"] = json!(false)),
+        with(|v| v["tools"][2]["stderr"] = json!("status error line")),
+        with(|v| v["tools"][2]["stdout"] = json!("status output line")),
+        with(|v| {
+            v["tools"][2].as_object_mut().unwrap().remove("exit_code");
+        }),
+    ] {
+        assert!(!accepts::<RecordFirstRunStatusV1>(&refused), "{refused}");
+    }
+
+    assert!(RecordFirstRunStatusV1ExitCode::new(-2_147_483_648).is_ok());
+    assert!(RecordFirstRunStatusV1ExitCode::new(4_294_967_295).is_ok());
+    assert!(RecordFirstRunStatusV1ExitCode::new(-2_147_483_649).is_err());
+    assert!(RecordFirstRunStatusV1ExitCode::new(4_294_967_296).is_err());
+
+    assert!(RecordFirstRunStatusV1ErrorCode::new("E_STATUS_TIMEOUT").is_ok());
+    assert!(RecordFirstRunStatusV1ErrorCode::new("raw failure text").is_err());
+
+    let make_tools = |count: usize| {
+        (0..count)
+            .map(|i| {
+                RecordFirstRunStatusV1ToolStatus::Unavailable(
+                    RecordFirstRunStatusV1ToolStatusUnavailable {
+                        harness: CommonIdV1::new(format!("harness-{i}")).unwrap(),
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(RecordFirstRunStatusV1Tools::new(make_tools(64)).is_ok());
+    assert!(RecordFirstRunStatusV1Tools::new(make_tools(65)).is_err());
 }
