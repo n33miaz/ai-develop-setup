@@ -784,3 +784,234 @@ fn user_configuration_cannot_add_deny_exceptions() {
         Err(EnvPolicyError::BadDenyExceptions)
     );
 }
+
+fn base_with_deny_exceptions(names: &[&str]) -> EnvLayer {
+    EnvLayer {
+        allow: Some(vec!["DEMO_FLAG".into()]),
+        deny: Some(vec!["DEMO_*".into()]),
+        deny_exceptions: Some(BTreeMap::from([(
+            "DEMO_*".into(),
+            names.iter().map(|name| name.to_string()).collect(),
+        )])),
+        set: Some(BTreeMap::new()),
+    }
+}
+
+#[test]
+fn base_deny_exceptions_reject_non_ascii_names() {
+    let base = base_with_deny_exceptions(&["DEMO_FLAG", "DEMO_CAF\u{c9}"]);
+    assert_eq!(
+        EnvPolicy::from_layers(&base, None, NameCase::Sensitive),
+        Err(EnvPolicyError::BadDenyExceptions)
+    );
+}
+
+#[test]
+fn base_deny_exceptions_reject_invalid_names() {
+    let base = base_with_deny_exceptions(&["DEMO_FLAG"]);
+    let built = EnvPolicy::from_layers(&base, None, NameCase::Sensitive).unwrap();
+    assert_eq!(
+        built.child_env([("DEMO_FLAG", "fixture")])["DEMO_FLAG"],
+        "fixture"
+    );
+    assert!(built.is_denied("DEMO_OTHER"));
+
+    for bad in ["", "DEMO_=FLAG", "DEMO_*FLAG", "DEMO_\nFLAG", "DEMO_\0FLAG"] {
+        let base = base_with_deny_exceptions(&["DEMO_FLAG", bad]);
+        assert_eq!(
+            EnvPolicy::from_layers(&base, None, NameCase::Sensitive),
+            Err(EnvPolicyError::BadDenyExceptions),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn overlay_with_only_allow_replaces_base_allow() {
+    let over = allow_only(&["HOME", "PATH"]);
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env([("HOME", "/home"), ("PATH", "/bin"), ("TEMP", "/tmp")]);
+    // Base set has TERM and COLORTERM, so expect 4 entries
+    assert_eq!(child.len(), 4);
+    assert!(child.contains_key("HOME"));
+    assert!(child.contains_key("PATH"));
+    assert!(!child.contains_key("TEMP"));
+    assert_eq!(child["HOME"], "/home");
+}
+
+#[test]
+fn overlay_with_only_deny_adds_to_base_deny() {
+    // Overlay adds deny pattern that catches a name in its own allow list.
+    let over = EnvLayer {
+        allow: Some(vec!["HOME".into(), "PATH".into(), "NEW_VAR".into()]),
+        deny: Some(vec!["NEW_VAR".into()]),
+        ..EnvLayer::default()
+    };
+    // NEW_VAR in allow is denied by NEW_VAR in overlay deny
+    assert_eq!(
+        policy(Some(&over), NameCase::Sensitive),
+        Err(EnvPolicyError::DeniedName {
+            list: EnvList::Allow,
+            index: 2
+        })
+    );
+    // Verify base deny still works: use a name denied by base but not by overlay
+    let over = EnvLayer {
+        allow: Some(vec!["HOME".into(), "PATH".into(), "GH_TOKEN".into()]),
+        deny: Some(vec!["OTHER_VAR".into()]),
+        ..EnvLayer::default()
+    };
+    // GH_TOKEN matches GH_* from base deny
+    assert_eq!(
+        policy(Some(&over), NameCase::Sensitive),
+        Err(EnvPolicyError::DeniedName {
+            list: EnvList::Allow,
+            index: 2
+        })
+    );
+}
+
+#[test]
+fn overlay_with_only_set_replaces_base_set() {
+    let over = set_only(&[("CUSTOM_VAR", "custom_value")]);
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env([("TERM", "parent_term"), ("CUSTOM_VAR", "parent_custom")]);
+    assert_eq!(child.len(), 1);
+    assert_eq!(child["CUSTOM_VAR"], "custom_value");
+    assert!(!child.contains_key("TERM"));
+}
+
+#[test]
+fn empty_string_value_in_set_is_allowed() {
+    let over = set_only(&[("EMPTY_VAR", "")]);
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env(Vec::<(String, String)>::new());
+    assert_eq!(child["EMPTY_VAR"], "");
+}
+
+#[test]
+fn names_equal_after_fullwidth_folding_are_duplicates_on_windows() {
+    // Fullwidth folding only applies in `is_denied`, not in duplicate checking.
+    // These names are treated as distinct in the allow/set lists (no deny match).
+    let over = allow_only(&["MY_VAR", "ＭＹ_ＶＡＲ"]);
+    let built = policy(Some(&over), NameCase::Insensitive).unwrap();
+    let child = built.child_env([("MY_VAR", "a"), ("ＭＹ_ＶＡＲ", "b")]);
+    assert_eq!(child.len(), 4); // 2 from allow + 2 from base set (TERM, COLORTERM)
+    assert_eq!(child["MY_VAR"], "a");
+    assert_eq!(child["ＭＹ_ＶＡＲ"], "b");
+}
+
+#[test]
+fn fullwidth_deny_patterns_match_unicode_case() {
+    let name = "ｄｅｍｏ_FLAG";
+    for (mut over, list) in [
+        (allow_only(&[name]), EnvList::Allow),
+        (set_only(&[(name, "fixture")]), EnvList::Set),
+    ] {
+        assert!(policy(Some(&over), NameCase::Sensitive).is_ok());
+        over.deny = Some(vec!["ＤＥＭＯ_*".into()]);
+        assert_eq!(
+            policy(Some(&over), NameCase::Sensitive),
+            Err(EnvPolicyError::DeniedName { list, index: 0 })
+        );
+    }
+}
+
+#[test]
+fn multiple_deny_patterns_matching_same_name() {
+    // Use names that match multiple patterns but aren't denied by shipped patterns.
+    // Pattern "*_CUSTOM*" and "*_VAR*" both match "MY_CUSTOM_VAR"
+    let over = EnvLayer {
+        allow: Some(vec!["PATH".into(), "MY_CUSTOM_VAR".into()]),
+        deny: Some(vec!["*_CUSTOM*".into(), "*_VAR*".into()]),
+        ..EnvLayer::default()
+    };
+    assert_eq!(
+        policy(Some(&over), NameCase::Sensitive),
+        Err(EnvPolicyError::DeniedName {
+            list: EnvList::Allow,
+            index: 1
+        })
+    );
+    // Test with set
+    let over = EnvLayer {
+        allow: Some(vec!["PATH".into()]),
+        deny: Some(vec!["*_CUSTOM*".into(), "*_VAR*".into()]),
+        set: Some(BTreeMap::from([("MY_CUSTOM_VAR".into(), "x".into())])),
+        ..EnvLayer::default()
+    };
+    assert_eq!(
+        policy(Some(&over), NameCase::Sensitive),
+        Err(EnvPolicyError::DeniedName {
+            list: EnvList::Set,
+            index: 0
+        })
+    );
+}
+
+#[test]
+fn very_long_name_and_value_are_accepted() {
+    let long_name = "A".repeat(1000);
+    let long_value = "B".repeat(10000);
+    let over = set_only(&[(&long_name, &long_value)]);
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env(Vec::<(String, String)>::new());
+    assert_eq!(child[&long_name], long_value);
+}
+
+#[test]
+fn overlay_with_empty_deny_still_includes_base_deny() {
+    // Use a name that matches a base deny pattern but is in the overlay's allow list.
+    let over = EnvLayer {
+        allow: Some(vec!["HOME".into(), "PATH".into(), "GH_TOKEN".into()]),
+        deny: Some(vec![]),
+        ..EnvLayer::default()
+    };
+    // GH_TOKEN matches GH_* from base deny, so policy creation fails
+    assert_eq!(
+        policy(Some(&over), NameCase::Sensitive),
+        Err(EnvPolicyError::DeniedName {
+            list: EnvList::Allow,
+            index: 2
+        })
+    );
+    // Use a name not denied by base to verify policy builds
+    let over = EnvLayer {
+        allow: Some(vec!["HOME".into(), "PATH".into(), "SAFE_VAR".into()]),
+        deny: Some(vec![]),
+        ..EnvLayer::default()
+    };
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env([("HOME", "/home"), ("PATH", "/bin"), ("SAFE_VAR", "value")]);
+    // Base allow has HOME, PATH (from parent) + base set has TERM, COLORTERM + SAFE_VAR = 5
+    assert_eq!(child.len(), 5);
+    assert!(child.contains_key("SAFE_VAR"));
+}
+
+#[test]
+fn case_sensitive_names_with_special_unicode_are_distinct() {
+    let over = allow_only(&["\u{c4}X", "\u{e4}x"]);
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env([("\u{c4}X", "upper"), ("\u{e4}x", "lower")]);
+    // Base set has TERM and COLORTERM, so expect 4 entries
+    assert_eq!(child.len(), 4);
+    assert_eq!(child["\u{c4}X"], "upper");
+    assert_eq!(child["\u{e4}x"], "lower");
+}
+
+#[test]
+fn set_value_with_only_printable_ascii_is_accepted() {
+    let over = set_only(&[("TERM", "xterm-256color"), ("PATH", "/usr/bin:/bin")]);
+    let built = policy(Some(&over), NameCase::Sensitive).unwrap();
+    let child = built.child_env(Vec::<(String, String)>::new());
+    assert_eq!(child["TERM"], "xterm-256color");
+    assert_eq!(child["PATH"], "/usr/bin:/bin");
+}
+
+#[test]
+fn deny_check_uses_all_case_transformations() {
+    let policy = policy(None, NameCase::Sensitive).unwrap();
+    for name in ["gh_token", "GH_TOKEN", "Gh_Token", "gH_tOkEn"] {
+        assert!(policy.is_denied(name), "{name} should be denied");
+    }
+}

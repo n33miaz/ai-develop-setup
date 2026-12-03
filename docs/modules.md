@@ -44,4 +44,4 @@ limitados em memória; `gate` liga o executor de arquivos ao diário do portão 
 
 ## Instalador
 
-O instalador v0.1.0 ainda não é um módulo: não há crate nem pasta própria. O fluxo previsto, o estado de cada fatia e o que falta estão em [installer.md](installer.md) ([ADR 0029](adr/0029-installer-v0-1-0.md), proposta). Existem hoje só o roteiro de [teste em PC limpo](clean-pc-test.md) e o `tools/sandbox/clean-pc-install.wsb`.
+O fluxo previsto para o instalador v0.1.0, o estado de cada fatia e o que falta estão em [installer.md](installer.md) ([ADR 0029](adr/0029-installer-v0-1-0.md), proposta). O roteiro de [teste em PC limpo](clean-pc-test.md) descreve a consulta de prontidão usada pelo smoke do Windows.

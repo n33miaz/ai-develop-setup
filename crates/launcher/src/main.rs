@@ -12,6 +12,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    time::{Duration, Instant},
 };
 
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
@@ -22,6 +23,8 @@ const DAEMON_LOCK_FILE: &str = "daemon.lock";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(skip)]
+    readiness_deadline: Option<Instant>,
     daemon_program: PathBuf,
     shell_program: PathBuf,
     shell_autostart: bool,
@@ -220,19 +223,42 @@ fn installation_commands(
 
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let config_path = match args.as_slice() {
+    let (deadline, args) = match args.as_slice() {
+        [flag, seconds, rest @ ..] if flag == "--check-ready" => {
+            let seconds = seconds
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|s| *s > 0)
+                .ok_or("readiness timeout must be positive whole seconds")?;
+            (
+                Some(Instant::now() + Duration::from_secs(seconds.into())),
+                rest,
+            )
+        }
+        args => (None, args),
+    };
+    let config_path = match args {
         [] => None,
         [flag, path] if flag == "--config" => Some(std::path::absolute(path)?),
-        [flag] if flag == "--version" => {
+        [flag] if flag == "--version" && deadline.is_none() => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
-        _ => return Err("usage: ads-launcher [--config <file> | --version]".into()),
+        _ => {
+            return Err(
+                "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --version"
+                    .into(),
+            );
+        }
     };
     let exe = env::current_exe()?;
     let install = exe.parent().unwrap();
     let config_base = config_path.as_deref().unwrap_or(&exe).parent().unwrap();
-    let config = Config::load(config_path.as_deref())?;
+    let mut config = Config::load(config_path.as_deref())?;
+    config.readiness_deadline = deadline;
+    if deadline.is_some() && !config.desktop_enabled() {
+        return Err("readiness requires desktop mode".into());
+    }
     let (control, daemon, host) = installation_commands(&config, install, config_base);
     let shell = config.desktop_enabled().then(|| {
         let mut shell = child_command(
@@ -244,12 +270,16 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
                 shell.env_remove(name);
             }
         }
-        shell.args([
-            config.shell_width.to_string(),
-            config.shell_height.to_string(),
-        ]);
-        if config.shell_start_minimized {
-            shell.arg("--minimized");
+        if deadline.is_some() {
+            shell.arg("--check-ready");
+        } else {
+            shell.args([
+                config.shell_width.to_string(),
+                config.shell_height.to_string(),
+            ]);
+            if config.shell_start_minimized {
+                shell.arg("--minimized");
+            }
         }
         shell
     });

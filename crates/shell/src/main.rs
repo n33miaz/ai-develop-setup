@@ -81,8 +81,20 @@ fn dimension(arg: &str) -> Option<f64> {
         .map(f64::from)
 }
 
+fn pipe_bootstrap() -> io::Result<Bootstrap> {
+    #[cfg(windows)]
+    let pipe = stdin::private_input()?;
+    #[cfg(not(windows))]
+    let pipe = io::stdin().lock();
+    read_bootstrap(pipe)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--check-ready"] {
+        tauri::async_runtime::block_on(bridge::check_ready(&pipe_bootstrap()?))?;
+        return Ok(());
+    }
     let [width, height, flags @ ..] = args.as_slice() else {
         return Err("missing shell window dimensions".into());
     };
@@ -90,10 +102,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let height = dimension(height).ok_or("invalid shell height")?;
     let minimized = flags.iter().any(|arg| arg == "--minimized");
     let smoke = cfg!(feature = "desktop-smoke") && flags.iter().any(|arg| arg == "--smoke-test");
-    #[cfg(windows)]
-    let bootstrap = read_bootstrap(stdin::private_input()?)?;
-    #[cfg(not(windows))]
-    let bootstrap = read_bootstrap(io::stdin().lock())?;
+    let bootstrap = pipe_bootstrap()?;
     #[cfg(windows)]
     let close_pipe = if std::env::var_os("ADS_SHELL_CLOSE_PIPE").is_some() {
         use std::os::windows::io::AsHandle;

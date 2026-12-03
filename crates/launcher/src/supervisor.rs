@@ -502,6 +502,16 @@ fn run_with_interrupt(
     if shell.is_some() {
         daemon.stdout(Stdio::piped());
     }
+    if let Some(deadline) = config.readiness_deadline {
+        daemon.stderr(Stdio::null());
+        let mut daemon = Process::new(daemon, true);
+        let mut host = Process::new(host, true);
+        let shell = shell
+            .as_mut()
+            .ok_or_else(|| io::Error::other("desktop probe unavailable"))?;
+        shell.stdout(Stdio::null());
+        return check_readiness(config, deadline, &mut host, &mut daemon, shell, interrupted);
+    }
     let mut daemon = Process::new(daemon, true);
     let mut host = Process::new(host, false);
     // Declared after the daemon so that, on any exit, the window closes before it.
@@ -637,6 +647,44 @@ fn start_shell(command: &mut Command, bootstrap: impl Into<Stdio>) -> io::Result
     let child = command.stdin(bootstrap).spawn();
     command.stdin(Stdio::null());
     child
+}
+
+fn check_readiness(
+    config: &Config,
+    deadline: Instant,
+    host: &mut Process,
+    daemon: &mut Process,
+    shell: &mut Command,
+    mut interrupted: impl FnMut() -> bool,
+) -> io::Result<()> {
+    let mut probe = Window::new(config);
+    // A probe waiting on bootstrap has no window to close.
+    probe.timeout = Duration::ZERO;
+    let poll = Duration::from_millis(config.poll_ms);
+    while Instant::now() < deadline && !interrupted() {
+        host.tick(config)?;
+        daemon.tick(config)?;
+        if daemon.state.gave_up {
+            break;
+        }
+        if let Some(child) = &mut daemon.child {
+            if let Some(output) = child.stdout.take() {
+                probe.close(|_| {})?;
+                probe.start(shell, output)?;
+            }
+            if let Some(probe_child) = &mut probe.child
+                && let Some(status) = probe_child.try_wait()?
+                && child.try_wait()?.is_none()
+            {
+                if status.success() && Instant::now() < deadline {
+                    return Ok(());
+                }
+                break;
+            }
+        }
+        thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now())));
+    }
+    Err(io::Error::other("daemon readiness check failed"))
 }
 
 impl Process {

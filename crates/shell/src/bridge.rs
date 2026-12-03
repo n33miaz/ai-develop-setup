@@ -142,10 +142,30 @@ async fn authenticate(bootstrap: &Bootstrap) -> Result<WebSocketStream<TcpStream
         return Err(RETRY);
     };
     let reply: Value = serde_json::from_str(&reply).map_err(|_| RETRY)?;
-    if reply["jsonrpc"] != "2.0" || reply["id"] != HELLO_ID || reply["result"]["accepted"] != true {
+    if reply["jsonrpc"] != "2.0"
+        || reply["id"] != HELLO_ID
+        || reply.get("error").is_some()
+        || reply["result"]["accepted"] != true
+    {
         return Err(RETRY);
     }
     Ok(socket)
+}
+
+pub(super) async fn check_ready(bootstrap: &Bootstrap) -> Result<(), &'static str> {
+    timeout(DEADLINE, async {
+        let mut socket = authenticate(bootstrap).await?;
+        socket
+            .send(Message::Ping(Default::default()))
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        match socket.next().await {
+            Some(Ok(Message::Pong(bytes))) if bytes.is_empty() => Ok(()),
+            _ => Err(UNAVAILABLE),
+        }
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
 }
 
 async fn connect_socket(
@@ -385,7 +405,10 @@ mod tests {
         )
     }
 
-    async fn accept_authenticated(listener: &TcpListener, token: &str) {
+    async fn accept_authenticated(
+        listener: &TcpListener,
+        token: &str,
+    ) -> WebSocketStream<TcpStream> {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = accept(stream, Some(token), false).await;
         let hello = socket.next().await.unwrap().unwrap().into_text().unwrap();
@@ -393,6 +416,52 @@ mod tests {
         assert_eq!(hello["method"], "auth.hello");
         assert_eq!(hello["params"]["token"], token);
         socket.send(accepted()).await.unwrap();
+        socket
+    }
+
+    #[tokio::test]
+    async fn readiness_requires_a_pong_on_the_authenticated_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bootstrap = bootstrap(&listener);
+        let daemon = async {
+            let mut socket = accept_authenticated(&listener, &bootstrap.token).await;
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Message::Ping(Default::default())
+            );
+            socket.flush().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(check_ready(&bootstrap), daemon);
+        assert_eq!(result, Ok(()));
+        drop(listener);
+        assert!(check_ready(&bootstrap).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn readiness_refuses_an_unproven_listener_without_sending_the_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bootstrap = bootstrap(&listener);
+        let peer = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept(stream, Some("different-token"), false).await;
+            assert!(!matches!(socket.next().await, Some(Ok(_))));
+        };
+        let (result, ()) = tokio::join!(check_ready(&bootstrap), peer);
+        assert_eq!(result, Err(RELAUNCH));
+    }
+
+    #[tokio::test]
+    async fn readiness_fails_when_the_daemon_refuses_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bootstrap = bootstrap(&listener);
+        let daemon = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept(stream, Some(&bootstrap.token), false).await;
+            assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+            socket.close(None).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(check_ready(&bootstrap), daemon);
+        assert!(result.is_err());
     }
 
     #[tokio::test]
