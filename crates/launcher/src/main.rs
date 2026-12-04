@@ -6,6 +6,8 @@ mod console;
 mod first_run;
 #[cfg(test)]
 mod installer_defaults_tests;
+#[cfg(test)]
+mod installer_e2e_tests;
 mod plan;
 // Called by the installer, which is not wired yet.
 #[allow(dead_code)]
