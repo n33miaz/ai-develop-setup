@@ -233,15 +233,23 @@ fn installation_commands(
     (control, daemon, host)
 }
 
+// A control path that is not a folder is left to the first-run plan, which reports it as blocked.
+fn read_plan_overlay(control: &Path) -> io::Result<Option<String>> {
+    if !control.is_dir() {
+        return Ok(None);
+    }
+    match fs::read_to_string(control.join(plan::OVERLAY_FILE)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let config = Config::load(None)?;
     let control = exe.parent().unwrap().join(&config.control_dir);
-    let overlay = match fs::read_to_string(control.join(plan::OVERLAY_FILE)) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let overlay = read_plan_overlay(&control)?;
     let settings = plan::Settings::parse_with_overlay(
         include_str!("../../../defaults/installer.toml"),
         overlay.as_deref(),
@@ -344,6 +352,15 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_overlay_is_skipped_when_control_path_is_a_file() {
+        let file = env::temp_dir().join(format!("ads-plan-overlay-{}", std::process::id()));
+        fs::write(&file, b"x").unwrap();
+        let result = read_plan_overlay(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(result, Ok(None)));
+    }
 
     #[test]
     fn rejects_unsafe_and_repeated_control_names() {
