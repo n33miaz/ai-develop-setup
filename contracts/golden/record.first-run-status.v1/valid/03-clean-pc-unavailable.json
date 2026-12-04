@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "checked_at": "2030-01-02T03:04:05Z",
+  "tools": [
+    {
+      "harness": "harness-a",
+      "state": "unavailable"
+    },
+    {
+      "harness": "harness-b",
+      "state": "unavailable"
+    }
+  ]
+}

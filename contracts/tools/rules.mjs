@@ -143,8 +143,23 @@ export function crossRuleErrors(key, data) {
   }
   if (/^record\.action-plan\.v\d+$/.test(key)) return actionPlanErrors(data);
   if (/^record\.queue-task\.v\d+$/.test(key)) return queueTaskErrors(data);
+  if (/^record\.first-run-status\.v\d+$/.test(key)) return firstRunStatusErrors(data);
   if (/^manifest\.package\.v\d+$/.test(key)) return packageManifestErrors(data);
   return [];
+}
+
+export function firstRunStatusErrors(report) {
+  const errors = [];
+  const seen = new Map();
+  report.tools.forEach((tool, i) => {
+    const prev = seen.get(tool.harness);
+    if (prev !== undefined) {
+      errors.push(`tools[${i}].harness "${tool.harness}" repete tools[${prev}].harness`);
+    } else {
+      seen.set(tool.harness, i);
+    }
+  });
+  return errors;
 }
 
 export function packageManifestErrors(manifest) {

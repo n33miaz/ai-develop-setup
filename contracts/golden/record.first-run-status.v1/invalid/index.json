@@ -1,0 +1,108 @@
+{
+  "01-extra-email.json": {
+    "rule": "O campo não pertence à lista permitida por C1.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/0",
+    "params": {
+      "additionalProperty": "email"
+    }
+  },
+  "02-extra-organization.json": {
+    "rule": "O campo não pertence à lista permitida por C1.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/0",
+    "params": {
+      "additionalProperty": "organization"
+    }
+  },
+  "03-extra-account-id.json": {
+    "rule": "O campo não pertence à lista permitida por C1.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/0",
+    "params": {
+      "additionalProperty": "account_id"
+    }
+  },
+  "04-extra-credentials-file.json": {
+    "rule": "Material e caminhos de credencial são recusados por C1.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/0",
+    "params": {
+      "additionalProperty": "credentials_file"
+    }
+  },
+  "05-failed-raw-stderr.json": {
+    "rule": "A falha de status não expõe saída bruta de erro.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/2",
+    "params": {
+      "additionalProperty": "stderr"
+    }
+  },
+  "06-failed-raw-stdout.json": {
+    "rule": "A falha de status não expõe saída bruta padrão.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/2",
+    "params": {
+      "additionalProperty": "stdout"
+    }
+  },
+  "07-unavailable-with-logged-in.json": {
+    "rule": "Ferramenta ausente leva só o identificador e o estado.",
+    "keyword": "additionalProperties",
+    "instancePath": "/tools/1",
+    "params": {
+      "additionalProperty": "logged_in"
+    }
+  },
+  "08-failed-without-error-code.json": {
+    "rule": "A falha de status exige um código de erro estável.",
+    "keyword": "required",
+    "instancePath": "/tools/2",
+    "params": {
+      "missingProperty": "error_code"
+    }
+  },
+  "09-failed-freeform-error-code.json": {
+    "rule": "O código de erro segue o formato estável E_... sem texto livre.",
+    "keyword": "pattern",
+    "instancePath": "/tools/2/error_code"
+  },
+  "10-observed-without-logged-in.json": {
+    "rule": "O status observado exige o estado de login.",
+    "keyword": "required",
+    "instancePath": "/tools/0",
+    "params": {
+      "missingProperty": "logged_in"
+    }
+  },
+  "11-relative-config-directory.json": {
+    "rule": "A pasta de configuração informada é um caminho absoluto normalizado.",
+    "keyword": "pattern",
+    "instancePath": "/tools/0/config_directory"
+  },
+  "12-unknown-state.json": {
+    "rule": "O estado da consulta pertence ao conjunto fechado do contrato.",
+    "keyword": "oneOf",
+    "instancePath": "/tools/1"
+  },
+  "13-wrong-version.json": {
+    "rule": "A versão do registro acompanha a versão da URN.",
+    "keyword": "const",
+    "instancePath": "/version"
+  },
+  "14-root-extra-field.json": {
+    "rule": "O registro raiz é fechado e recusa campos extras.",
+    "keyword": "additionalProperties",
+    "instancePath": "",
+    "params": {
+      "additionalProperty": "raw_output"
+    }
+  },
+  "15-duplicate-harness.json": {
+    "rule": "Cada ferramenta aparece no máximo uma vez no relatório.",
+    "keyword": "crossRule",
+    "instancePath": "",
+    "messagePrefix": "tools[1].harness"
+  }
+}

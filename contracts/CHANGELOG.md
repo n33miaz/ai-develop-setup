@@ -5,6 +5,7 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 ## 2026-12-03
 
 - Contrato novo `record.organize-plan:1`: plano de organização de uma pasta, com origem, destino, cópia de segurança e consentimento por item, e `dry_run` como padrão.
+- Contrato novo `record.first-run-status:1`: resultado da consulta de status das ferramentas no primeiro uso, com os estados `observed` (reaproveitando os metadados permitidos por C1 de `account.status_observed:1` mais `exit_code`), `unavailable` (ferramenta ausente) e `failed` (código de erro estável e `exit_code` inteiro ou `null`, sem saída bruta), e unicidade de `harness` por relatório.
 
 ## 2026-11-29
 

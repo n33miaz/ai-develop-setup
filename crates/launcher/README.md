@@ -129,6 +129,19 @@ dos sinais e a publicação pendente são repetidas no ciclo seguinte. Os PIDs
 são um instantâneo e podem ficar desatualizados se o lançador sair abruptamente.
 O arquivo tem duração local e só a conta atual o lê.
 
+## Plano de primeiro uso
+
+O módulo `first_run` monta o plano do primeiro uso. Em simulação (`plan`), confere cada pasta
+informada (caminho absoluto, pasta simples, só da conta atual) e lê o status de cada ferramenta
+pelo contrato `urn:ads:event:account.status_observed:1`; não cria nada. O `apply` cria só as
+pastas que faltam, privadas da conta, e refaz o plano. Pasta que já existe nunca é alterada e
+nada dentro dela é aberto, listado nem conferido. Pasta relativa, que não é pasta simples ou
+que não pôde ser criada fica como inutilizável e é relatada. Ferramenta sem status, ou
+com `logged_in = false`, entra na lista de pendências; o plano nunca executa login nem logout e
+nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usando só o comando de
+status da ferramenta. As pastas e as fontes de status vêm de quem chama; o plano ainda não está
+ligado ao instalador.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
