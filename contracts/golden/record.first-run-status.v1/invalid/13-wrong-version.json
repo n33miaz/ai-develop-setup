@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "checked_at": "2030-01-02T03:04:05Z",
+  "tools": [
+    {
+      "harness": "harness-a",
+      "state": "observed",
+      "exit_code": 0,
+      "logged_in": true,
+      "auth_method": "subscription",
+      "provider": "provider-a",
+      "plan_type": "standard",
+      "config_directory": "C:\\profiles\\harness-a"
+    },
+    {
+      "harness": "harness-b",
+      "state": "unavailable"
+    },
+    {
+      "harness": "harness-c",
+      "state": "failed",
+      "error_code": "E_STATUS_TIMEOUT",
+      "exit_code": null
+    }
+  ]
+}

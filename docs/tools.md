@@ -1,18 +1,20 @@
 # Arquivos de instruções por ferramenta
 
-O que cada ferramenta de IA de terminal lê como instruções do projeto, e se aceita um arquivo local que some ou substitua o [AGENTS.md](../AGENTS.md). Registro feito a partir da documentação oficial de cada ferramenta, com a data da consulta. Nada aqui vem de teste próprio nem de fonte de terceiros; o que a documentação oficial não diz está marcado **não verificado**.
+O que cada ferramenta de IA de terminal lê como instruções do projeto, qual é o arquivo global de instruções dela, e se aceita um arquivo local que some ou substitua o [AGENTS.md](../AGENTS.md). Registro feito a partir da documentação oficial de cada ferramenta, com a data da consulta. Nada aqui vem de teste próprio nem de fonte de terceiros; o que a documentação oficial não diz está marcado **não verificado**.
 
 Atualize a linha quando a ferramenta mudar de comportamento ou quando a documentação for consultada de novo.
 
 ## Resumo
 
-| Ferramenta | Versão | Lê `AGENTS.md` | Lê `CLAUDE.md` | Arquivo local (fora do git) | Soma ou substitui | Importa outro arquivo | Fonte (consulta em 16/11/2026) |
-|---|---|---|---|---|---|---|---|
-| Claude Code | v2.1.277 ou posterior para ler `AGENTS.md` direto; demais itens sem versão citada | sim, só quando não há `CLAUDE.md` nem `CLAUDE.local.md` (padrão), ou pelo import | sim | `CLAUDE.local.md`; `.claude/settings.local.json` | soma: lido depois do `CLAUDE.md` da mesma pasta | sim, `@caminho` | [Memória do Claude Code](https://code.claude.com/docs/en/memory) |
-| Codex | não verificado (a página não cita versão) | sim | não (só se listado em `project_doc_fallback_filenames`) | `AGENTS.override.md` | substitui: no máximo um arquivo por pasta, e o override vem antes do `AGENTS.md` | não documentado | [AGENTS.md no Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md) |
-| Antigravity | não verificado (a página não cita versão) | sim | não citado | não documentado | soma: todas as regras encontradas são combinadas | não documentado | [Regras do Antigravity](https://antigravity.google/docs/rules) |
+| Ferramenta | Versão | Arquivo global | Lê `AGENTS.md` | Lê `CLAUDE.md` | Arquivo local (fora do git) | Soma ou substitui | Importa outro arquivo | Fonte e data da consulta |
+|---|---|---|---|---|---|---|---|---|
+| Claude Code | v2.1.277 ou posterior para ler `AGENTS.md` direto; demais itens sem versão citada | `~/.claude/CLAUDE.md` | sim, só quando não há `CLAUDE.md` nem `CLAUDE.local.md` (padrão), ou pelo import | sim | `CLAUDE.local.md`; `.claude/settings.local.json` | soma: lido depois do `CLAUDE.md` da mesma pasta | sim, `@caminho` | [Memória do Claude Code](https://code.claude.com/docs/en/memory), 16/11/2026 |
+| Codex | não verificado (a página não cita versão) | `AGENTS.override.md` ou `AGENTS.md` em `~/.codex` (ou `CODEX_HOME`) | sim | não (só se listado em `project_doc_fallback_filenames`) | `AGENTS.override.md` | substitui: no máximo um arquivo por pasta, e o override vem antes do `AGENTS.md` | não documentado | [AGENTS.md no Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md), 16/11/2026 |
+| Antigravity | não verificado (a página não cita versão) | `AGENTS.md` e `GEMINI.md` em `~/.gemini`; no aplicativo e na CLI, também em `~/.gemini/config` | sim | não citado | não documentado | soma: todas as regras encontradas são combinadas | não documentado | [Regras do Antigravity](https://antigravity.google/docs/rules), 16/11/2026 |
+| Qwen Code | conferido na documentação da 0.29.4; versão mínima não verificada | `~/.qwen/QWEN.md` | sim | não citado | `.qwen/QWEN.local.md` | soma: tudo é concatenado; o local vem depois do `QWEN.md` do projeto | sim, `@caminho` | [Memória](https://github.com/QwenLM/qwen-code/blob/v0.29.4/docs/users/features/memory.md), [configurações](https://github.com/QwenLM/qwen-code/blob/v0.29.4/docs/users/configuration/settings.md) e [regras](https://github.com/QwenLM/qwen-code/blob/v0.29.4/docs/users/features/rules.md) do Qwen Code, 04/12/2026 |
+| Copilot CLI | não verificado (a página não cita versão) | `~/.copilot/copilot-instructions.md` e `~/.copilot/instructions/**/*.instructions.md` (ou `COPILOT_HOME`) | sim | sim, também `.claude/CLAUDE.md` | não documentado | soma: combina todos, tira cópias idênticas, sem precedência definida | sim, `@caminho` relativo, dentro do repositório | [Instruções do Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions), 04/12/2026 |
 
-Nenhuma das três lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; Codex e Antigravity não o citam entre os nomes que procuram.
+Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; as outras não o citam entre os nomes que procuram.
 
 ## Claude Code
 
@@ -41,9 +43,31 @@ Nenhuma das três lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **CLI (`agy`):** lê a partir da pasta onde foi iniciada até a raiz do repositório; não aceita menção manual de regra.
 - **Não verificado:** versão; leitura de `CLAUDE.md`; existência de arquivo local fora do git; forma de import; o que vale quando duas regras se contradizem.
 
+## Qwen Code
+
+- **Global:** `~/.qwen/<nome do arquivo de contexto>`, por padrão `~/.qwen/QWEN.md`, "para todos os seus projetos". Regras modulares em `~/.qwen/rules/` (ou `$QWEN_HOME/rules/`).
+- **Projeto:** procura o arquivo de contexto na pasta atual e em cada pasta de cima, até a raiz do projeto ("identificada por uma pasta `.git`") ou a pasta pessoal. Se o repositório já tem um `AGENTS.md`, "o Qwen também o lê". O nome do arquivo muda com `context.fileName` (texto ou lista). Regras de projeto em `<projeto>/.qwen/rules/` só valem quando a pasta de trabalho é confiável.
+- **Local:** `.qwen/QWEN.local.md`, "só você, só neste projeto". Carrega depois do `QWEN.md` do projeto, então "pode complementar ou sobrepor" as regras do time. A ferramenta não o põe no `.gitignore`; este repositório já o exclui.
+- **Junção:** o conteúdo de todos os arquivos encontrados é concatenado, cada um com a indicação da origem, do global para o mais específico; o mais específico "normalmente sobrepõe ou complementa" o mais geral. O diálogo `/memory` mostra a ordem final. Arquivos que se contradizem deixam a ferramenta "inconsistente", sem regra de desempate.
+- **Import:** `@caminho` em qualquer ponto do arquivo, relativo ao arquivo que importa.
+- **Consequência aqui.** As regras deste repositório chegam pelo `AGENTS.md`. Um `.qwen/QWEN.local.md` soma a elas e não precisa repeti-las, mas pode contradizê-las, e nada define qual vence.
+- **Não verificado:** se o `QWEN.md` global acompanha `QWEN_HOME` (as páginas de memória e de configurações citam só `~/.qwen`); se trocar `context.fileName` deixa de ler o `AGENTS.md`; se o `AGENTS.md` também é procurado nas pastas de cima e se existe `~/.qwen/AGENTS.md`; a ordem entre `AGENTS.md` e `QWEN.md`; onde a busca para numa worktree do Git, em que `.git` é um arquivo e não uma pasta; limite de tamanho do arquivo; profundidade do import e import de fora da pasta de trabalho; leitura de `CLAUDE.md`.
+
+## Copilot CLI
+
+- **Global:** `$HOME/.copilot/copilot-instructions.md` e `$HOME/.copilot/instructions/**/*.instructions.md`. Com `COPILOT_HOME`, essa pasta substitui `$HOME/.copilot` nos dois casos.
+- **Projeto:** `.github/copilot-instructions.md`, `AGENTS.md`, `CLAUDE.md` (também `.claude/CLAUDE.md`) e `GEMINI.md`, procurados na raiz do repositório, na pasta atual, nas pastas entre as duas e nas pastas do caminho de um arquivo em que o agente trabalha. `.github/instructions/**/*.instructions.md` vale só para os arquivos que casam com o `applyTo`. `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` acrescenta pastas, separadas por vírgula, com `AGENTS.md` e `*.instructions.md`.
+- **Local:** nenhum arquivo de projeto fora do git é documentado.
+- **Junção:** combina as instruções de todos os arquivos aplicáveis e tira cópias idênticas do arquivo pessoal, das instruções do repositório e das de agente, mas "não define uma ordem geral de precedência"; a página pede para evitar conflitos. O comando `/instructions` lista os arquivos achados na sessão e liga ou desliga cada um. Mudança num arquivo só vale numa sessão nova ou retomada.
+- **Import:** `@` seguido de caminho relativo em `.github/copilot-instructions.md`, `AGENTS.md` e `CLAUDE.md`, inclusive dentro de arquivos referenciados. O arquivo precisa estar no repositório, ou na pasta de instruções pessoais; caminho absoluto e `~/` não carregam. Em `GEMINI.md` e `*.instructions.md` a referência não é expandida.
+- **Consequência aqui.** O Copilot CLI lê o `AGENTS.md` e também o `CLAUDE.md`, que importa o `AGENTS.md`: as regras podem entrar duas vezes no contexto. Como não há arquivo local de projeto, preferência pessoal vai no arquivo global, que soma. `/instructions` permite desligar o `AGENTS.md` numa sessão; quem faz isso sai das regras deste repositório.
+- **Não verificado:** versão mínima para esse comportamento (1.0.120 era a última versão publicada do pacote `@github/copilot`, o da [página de instalação](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli), na data da consulta); se a remoção de cópias idênticas acontece depois de expandir os imports; leitura de `CLAUDE.local.md` e `AGENTS.local.md`, que a página não cita.
+
 ## Regra para quem cria um arquivo local
 
 - Claude Code: use `CLAUDE.local.md`; ele soma.
 - Codex: não use `AGENTS.override.md` na raiz deste repositório. Se precisar, ponha as preferências pessoais no arquivo global da pasta do Codex.
 - Antigravity: nenhum arquivo local de projeto fora do git está documentado. Regra pessoal vai na pasta `~/.gemini` e soma ao `AGENTS.md`, sem substituí-lo.
+- Qwen Code: use `.qwen/QWEN.local.md`; ele soma e já está no `.gitignore`. Não repita as regras do `AGENTS.md` nem as contradiga.
+- Copilot CLI: nenhum arquivo local de projeto está documentado. Regra pessoal vai em `~/.copilot/copilot-instructions.md` (ou em `COPILOT_HOME`) e soma ao `AGENTS.md`; não crie arquivo de instruções no repositório para isso.
 - Ferramenta que não está nesta página: não presuma que o arquivo local soma. Comece o arquivo importando o `AGENTS.md` de forma explícita, como manda o [AGENTS.md](../AGENTS.md).
