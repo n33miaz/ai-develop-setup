@@ -103,10 +103,20 @@ fn rejects_names_that_could_leave_the_folder() {
         r"a\b",
         "C:evil",
         "con",
+        "prn",
+        "aux",
+        "nul",
+        "com1",
+        "com9",
         "com\u{b9}",
+        "com\u{b2}",
         "lpt\u{b3}",
+        "lpt1",
+        "lpt9",
         "name.",
         "name ",
+        "name...",
+        "name\t",
         "bad?",
         "bad\u{1}",
     ] {
@@ -233,4 +243,58 @@ fn removal_ignores_duplicate_records() {
     ];
     let removal = plan_removal(&recorded, &folders()).unwrap();
     assert_eq!(removal.remove.len(), 1);
+}
+
+#[test]
+fn existing_shortcut_is_not_removed_when_it_is_not_in_the_install_record() {
+    let folders = folders();
+    let recorded = [record(ShortcutLocation::StartMenu, "tool.lnk")];
+    let removal = plan_removal(&recorded, &folders).unwrap();
+
+    let existing = folders.desktop.join("tool.lnk");
+    assert_eq!(
+        removal.remove,
+        vec![folders.start_menu_programs.join("tool.lnk")]
+    );
+    assert!(!removal.remove.contains(&existing));
+}
+
+#[test]
+fn missing_start_menu_folder_still_produces_only_a_folder_relative_plan() {
+    let mut folders = folders();
+    folders.start_menu_programs = folders
+        .start_menu_programs
+        .join("folder-that-does-not-exist");
+
+    let plan = plan_shortcuts(
+        &settings(true, false, "tool"),
+        &folders,
+        "current/ads-launcher.exe",
+    )
+    .unwrap();
+
+    assert_eq!(plan.shortcuts.len(), 1);
+    assert_eq!(
+        plan.shortcuts[0].path,
+        folders.start_menu_programs.join("tool.lnk")
+    );
+    assert!(
+        plan.shortcuts
+            .iter()
+            .all(|shortcut| shortcut.path.parent() == Some(folders.start_menu_programs.as_path()))
+    );
+}
+
+#[test]
+fn repeated_execution_produces_the_same_shortcut_and_removal_plan() {
+    let folders = folders();
+    let settings = settings(true, true, "tool");
+    let first_shortcuts = plan_shortcuts(&settings, &folders, "launcher.exe").unwrap();
+    let second_shortcuts = plan_shortcuts(&settings, &folders, "launcher.exe").unwrap();
+    assert_eq!(first_shortcuts, second_shortcuts);
+
+    let first_removal = plan_removal(&first_shortcuts.records(), &folders).unwrap();
+    let second_removal = plan_removal(&second_shortcuts.records(), &folders).unwrap();
+    assert_eq!(first_removal, second_removal);
+    assert_eq!(first_removal.remove.len(), 2);
 }
