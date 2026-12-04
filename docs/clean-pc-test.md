@@ -24,7 +24,7 @@ O [estado do instalador](installer.md) acompanha essas dependências. Se faltar 
    $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
    ```
 
-4. Para o ciclo completo, anote antes da instalação se existem as pastas e os atalhos previstos pela versão. Eles devem estar ausentes. Crie um arquivo de teste com conteúdo sintético fora das pastas do produto, em uma pasta gravável do convidado. Anote seu SHA-256 com `Get-FileHash -LiteralPath <arquivo> -Algorithm SHA256`, substituindo `<arquivo>` pelo caminho entre aspas. Guarde essa referência para o teste de remoção.
+4. Para o ciclo completo, anote antes da instalação se existem as pastas e os atalhos previstos pela versão. Eles devem estar ausentes. Crie arquivos de teste com conteúdo sintético fora das pastas do produto, em pastas graváveis do perfil do convidado: ao menos um arquivo em pasta do usuário e arquivos em pastas sintéticas de ferramentas externas (sem usar dados ou credenciais reais). Anote a existência e o SHA-256 de cada arquivo com `Get-FileHash -LiteralPath <arquivo> -Algorithm SHA256`, substituindo `<arquivo>` pelo caminho entre aspas, e guarde essa referência para o teste de remoção.
 
 ## Instalar
 
@@ -67,7 +67,7 @@ Um runner que já iniciou `ads-daemon --desktop` e controla o pipe de inicializa
 
 1. Após a instalação, com os processos do produto parados, execute no convidado o comando oficial de desinstalação da mesma versão, sem elevação. Registre o resultado informado pelo desinstalador.
 2. Confira cada pasta exclusiva e atalho criado na instalação com `Test-Path -LiteralPath <caminho>`, usando o caminho entre aspas. Espere `False` para cada item previsto para remoção. Anote eventuais remanescentes por caminho relativo e preserve-os até concluir a conferência.
-3. Repita o hash do arquivo sintético. Ele deve continuar presente com o mesmo SHA-256. No runner, o [verificador de arquivos](../tools/clean_pc_check.py) também compara o perfil sintético antes e depois da instalação e remoção, detectando mudanças fora da pasta do produto.
+3. Repita a conferência de existência e SHA-256 para todos os arquivos sintéticos criados antes da instalação (pasta do usuário e pastas sintéticas de ferramentas externas). Todos devem continuar presentes com o mesmo SHA-256. No runner, o [verificador de arquivos](../tools/clean_pc_check.py) também compara o perfil sintético antes e depois da instalação e remoção, detectando mudanças fora da pasta do produto.
 4. Registre o resultado antes de fechar o Sandbox. O descarte do convidado encerra o ensaio.
 
 ## Resultado
@@ -79,6 +79,6 @@ Identifique a compilação do Windows e a versão do pacote ou dos binários. Pa
 | Ambiente | Resultado da suíte, abertura do convidado e presença das entradas esperadas. |
 | Instalação | Resultado da assinatura e dos hashes, saída do instalador, pasta de destino e abertura pelo atalho. |
 | Saúde | Origem dos binários (instalação ou avulsa), prazo, código de saída e duração em milissegundos. |
-| Desinstalação | Resultado do desinstalador, presença ou ausência de cada item esperado e comparação do arquivo de teste antes e depois. |
+| Desinstalação | Resultado do desinstalador, presença ou ausência de cada item esperado e comparação dos arquivos sintéticos (usuário e ferramentas externas) antes e depois. |
 
 O ciclo completo passa quando instalação, saúde dos binários instalados e remoção passam na mesma sessão do Sandbox.
