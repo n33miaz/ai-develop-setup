@@ -86,8 +86,8 @@ none = "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de 
 #   dois pontos seguidos.
 # - verified: true quando o nome do arquivo foi conferido na documentação oficial (docs/tools.md); false quando não.
 # - restricted_notice: true quando o texto desse alvo leva o aviso da trava (`restricted_notice.text`) sempre que
-#   `restricted_paths` não está vazia. Padrão true em todos, inclusive o Claude: o arquivo global vale para toda conta
-#   e perfil da ferramenta, e o aviso é genérico.
+#   `restricted_paths` não está vazia. Padrão true em todos, inclusive o Claude: todo perfil ou conta da ferramenta
+#   recebe o mesmo texto, inclusive os que não podem trabalhar nessas pastas, e o aviso é genérico.
 # - restricted_paths_in_text: true escreve os caminhos de `restricted_paths` no arquivo global da ferramenta, depois
 #   do aviso. Esse arquivo vai ao provedor em toda sessão, então os caminhos saem da máquina. Padrão false em todos:
 #   os caminhos ficam só na sobreposição local do usuário e nas guardas locais do produto, que os aplicam; o texto da
