@@ -95,7 +95,7 @@ fn recording_a_step_again_changes_nothing() {
 
 #[test]
 fn recording_a_duplicate_propagates_sync_errors() {
-    let error = io::Error::new(io::ErrorKind::Other, "duplicate sync failed");
+    let error = io::Error::other("duplicate sync failed");
     let result = super::sync_duplicate(|| Err(error));
 
     assert_eq!(result.unwrap_err().to_string(), "duplicate sync failed");
