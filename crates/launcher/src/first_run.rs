@@ -1,0 +1,141 @@
+//! Plans the first run: which private folders are missing and which tools report no usable status.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use ads_contracts::EventAccountStatusObservedV1Data;
+use ads_private_dir::ControlDir;
+
+/// Where a tool's status comes from. Implementations use only the status command of the tool
+/// and return the allowed metadata; they never open credential material or run login or logout.
+pub(crate) trait StatusSource {
+    fn harness(&self) -> &str;
+    /// `None` when the tool is absent or does not report a status.
+    fn read(&self) -> Option<EventAccountStatusObservedV1Data>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FolderState {
+    Present,
+    Missing,
+    /// Not touched: the path is relative, is not a plain private folder, or could not be created.
+    Unusable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderCheck {
+    pub(crate) path: PathBuf,
+    pub(crate) state: FolderState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolState {
+    LoggedIn,
+    NotLoggedIn,
+    NoStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolCheck {
+    pub(crate) harness: String,
+    pub(crate) state: ToolState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub(crate) folders: Vec<FolderCheck>,
+    pub(crate) tools: Vec<ToolCheck>,
+}
+
+impl Plan {
+    pub(crate) fn is_complete(&self) -> bool {
+        self.folders
+            .iter()
+            .all(|folder| folder.state == FolderState::Present)
+            && self
+                .tools
+                .iter()
+                .all(|tool| tool.state == ToolState::LoggedIn)
+    }
+
+    pub(crate) fn missing_folders(&self) -> Vec<&Path> {
+        self.folders
+            .iter()
+            .filter(|folder| folder.state != FolderState::Present)
+            .map(|folder| folder.path.as_path())
+            .collect()
+    }
+
+    pub(crate) fn tools_to_attend(&self) -> Vec<&str> {
+        self.tools
+            .iter()
+            .filter(|tool| tool.state != ToolState::LoggedIn)
+            .map(|tool| tool.harness.as_str())
+            .collect()
+    }
+}
+
+/// Dry run: reports what is missing and creates nothing.
+pub(crate) fn plan(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
+    Plan {
+        folders: folders
+            .iter()
+            .map(|path| FolderCheck {
+                path: path.clone(),
+                state: folder_state(path),
+            })
+            .collect(),
+        tools: tools.iter().map(|tool| tool_check(*tool)).collect(),
+    }
+}
+
+/// Creates the folders the plan found missing, each private to the current user, then plans
+/// again. Folders that exist are never changed and nothing inside them is opened.
+pub(crate) fn apply(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
+    for path in folders {
+        if folder_state(path) == FolderState::Missing {
+            // A failure shows up as `Unusable` in the plan below.
+            let _ = create_private(path);
+        }
+    }
+    plan(folders, tools)
+}
+
+fn folder_state(path: &Path) -> FolderState {
+    if !path.is_absolute() {
+        return FolderState::Unusable("path must be absolute".into());
+    }
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => FolderState::Missing,
+        Err(error) => FolderState::Unusable(error.to_string()),
+        Ok(_) => match ControlDir::open_user_owned(path, false) {
+            Ok(_) => FolderState::Present,
+            Err(error) => FolderState::Unusable(error.to_string()),
+        },
+    }
+}
+
+fn create_private(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    ControlDir::open_user_owned(path, true).map(drop)
+}
+
+fn tool_check(source: &dyn StatusSource) -> ToolCheck {
+    let state = match source.read() {
+        None => ToolState::NoStatus,
+        Some(status) if status.logged_in => ToolState::LoggedIn,
+        Some(_) => ToolState::NotLoggedIn,
+    };
+    ToolCheck {
+        harness: source.harness().to_owned(),
+        state,
+    }
+}
+
+#[cfg(test)]
+#[path = "first_run_tests.rs"]
+mod tests;
