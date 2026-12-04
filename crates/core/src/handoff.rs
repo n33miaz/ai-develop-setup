@@ -1,20 +1,16 @@
 //! Session handoff rules.
 
-use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU64;
 
 use ads_contracts::{
     CommonIdV1, CommonTimestampV1, EventSessionHandoffV4, EventSessionHandoffV4DataStatus,
-    RecordSessionHandoffV2, RecordSessionHandoffV2Number, RecordSessionHandoffV2Trigger as Trigger,
+    RecordSessionHandoffV2, RecordSessionHandoffV2Trigger as Trigger,
 };
 use serde::{Deserialize, Deserializer, de};
 
 use crate::device::{DeviceRefusal, check_owner_device};
-use crate::refusal::{AcceptError, Offer};
-use crate::routing::Route;
-use crate::timestamp::instant_key;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/handoff.toml");
 
@@ -63,6 +59,10 @@ impl HandoffPolicy {
         self.context_threshold_pct
     }
 
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.mode != Mode::Off
+    }
+
     /// Consent must already have been verified for this handoff by the caller, with
     /// [`verify_consent`] or, after a model refusal, [`crate::refusal::Offer::accept`].
     /// For account switches, the caller must first apply the account-switch policy.
@@ -90,6 +90,23 @@ impl HandoffPolicy {
             Consent::Granted => Decision::Proceed,
             Consent::Pending | Consent::Declined => Decision::Propose,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PredecessorError {
+    Unexpected,
+    Missing,
+}
+
+pub(crate) fn validate_predecessor(
+    current_number: u64,
+    previous_document_id: Option<&CommonIdV1>,
+) -> Result<(), PredecessorError> {
+    match (current_number, previous_document_id) {
+        (1, Some(_)) => Err(PredecessorError::Unexpected),
+        (2.., None) => Err(PredecessorError::Missing),
+        _ => Ok(()),
     }
 }
 
@@ -195,195 +212,4 @@ fn deserialize_threshold<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u
             "context_threshold_pct must be between 1 and 100",
         ))
     }
-}
-
-fn next_number(current: u64) -> Option<RecordSessionHandoffV2Number> {
-    RecordSessionHandoffV2Number::new(current.checked_add(1)?).ok()
-}
-
-pub fn next_session_name(
-    lineage: &CommonIdV1,
-    current: u64,
-    timestamp: &CommonTimestampV1,
-) -> Result<String, ChainError> {
-    let number = next_number(current).ok_or(ChainError::Number)?;
-    let date = &timestamp.as_str()[..10];
-    Ok(format!("{} n{} · {date}", lineage.as_str(), number.get()))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChainError {
-    RepeatedHandoff,
-    RepeatedSession,
-    PreviousHandoff,
-    SourceSession,
-    Lineage,
-    Number,
-    /// The consent comes from a user other than the one of the first handoff.
-    User,
-    /// The creation instant is earlier than the one of the previous handoff.
-    CreatedAt,
-    /// The creation timestamp cannot be read as an instant.
-    UnreadableInstant,
-    RepeatedStateDocument,
-    RepeatedOpeningPrompt,
-}
-
-impl fmt::Display for ChainError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::RepeatedHandoff => "a handoff id repeats in the chain",
-            Self::RepeatedSession => "a session repeats in the chain",
-            Self::PreviousHandoff => "a handoff does not point to the previous one",
-            Self::SourceSession => {
-                "a handoff does not start in the session the previous one created"
-            }
-            Self::Lineage => "a handoff belongs to another lineage",
-            Self::Number => "a session number is out of sequence or out of range",
-            Self::User => "a handoff has the consent of another user",
-            Self::CreatedAt => "a handoff was created before the previous one",
-            Self::UnreadableInstant => "a creation timestamp cannot be read as an instant",
-            Self::RepeatedStateDocument => "a state document repeats in the chain",
-            Self::RepeatedOpeningPrompt => "an opening prompt repeats in the chain",
-        })
-    }
-}
-
-impl Error for ChainError {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppendError {
-    Consent(ConsentError),
-    /// The offer refused the acceptance of a handoff after a model refusal.
-    Accept(AcceptError),
-    /// The handoff policy does not allow a context or account-switch handoff.
-    Policy,
-    Chain(ChainError),
-}
-
-impl fmt::Display for AppendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Consent(error) => write!(f, "handoff consent refused: {error}"),
-            Self::Accept(error) => write!(f, "refusal handoff not accepted: {error}"),
-            Self::Policy => f.write_str("the handoff policy does not allow the handoff"),
-            Self::Chain(error) => write!(f, "invalid handoff chain: {error}"),
-        }
-    }
-}
-
-impl Error for AppendError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Consent(error) => Some(error),
-            Self::Accept(error) => Some(error),
-            Self::Chain(error) => Some(error),
-            Self::Policy => None,
-        }
-    }
-}
-
-/// Appends a context or account-switch handoff after validating consent, policy and the full chain.
-/// The caller supplies the lineage owner and the acceptance from its authenticated log.
-pub fn append_handoff(
-    chain: &mut Vec<RecordSessionHandoffV2>,
-    record: RecordSessionHandoffV2,
-    owner_id: &CommonIdV1,
-    policy: &HandoffPolicy,
-    event: &EventSessionHandoffV4,
-    owner_at: impl Fn(&CommonIdV1, &CommonTimestampV1) -> Option<CommonIdV1>,
-) -> Result<(), AppendError> {
-    verify_consent(&record, owner_id, event, owner_at).map_err(AppendError::Consent)?;
-    // The context threshold gates the proposal, not an accepted handoff: full usage clears it.
-    let full = ContextUsage {
-        used: 1,
-        capacity: NonZeroU64::MIN,
-    };
-    if policy.evaluate(record.trigger, Some(full), Consent::Granted) != Decision::Proceed {
-        return Err(AppendError::Policy);
-    }
-    push_validated(chain, record)
-}
-
-/// Appends a model refusal handoff once `offer` accepts the record and the full chain is valid,
-/// and returns the accepted route. The caller supplies the acceptance from its authenticated log.
-pub fn append_refusal_handoff(
-    chain: &mut Vec<RecordSessionHandoffV2>,
-    record: RecordSessionHandoffV2,
-    offer: &Offer,
-    policy: &HandoffPolicy,
-    event: &EventSessionHandoffV4,
-    choice: &CommonIdV1,
-    owner_at: impl Fn(&CommonIdV1, &CommonTimestampV1) -> Option<CommonIdV1>,
-) -> Result<Route, AppendError> {
-    let route = offer
-        .accept(policy, &record, event, choice, owner_at)
-        .map_err(AppendError::Accept)?;
-    push_validated(chain, record)?;
-    Ok(route)
-}
-
-/// Leaves the chain unchanged unless it stays valid with `record` at its end.
-fn push_validated(
-    chain: &mut Vec<RecordSessionHandoffV2>,
-    record: RecordSessionHandoffV2,
-) -> Result<(), AppendError> {
-    chain.push(record);
-    let result = validate_chain(chain).map_err(AppendError::Chain);
-    if result.is_err() {
-        chain.pop();
-    }
-    result
-}
-
-/// Validate a complete chain in order from the first handoff.
-pub fn validate_chain(chain: &[RecordSessionHandoffV2]) -> Result<(), ChainError> {
-    let Some(first) = chain.first() else {
-        return Ok(());
-    };
-    let mut handoffs = HashSet::new();
-    let mut sessions = HashSet::from([first.source_session_id.as_str()]);
-    let mut documents = HashSet::new();
-    let mut prompts = HashSet::new();
-    let mut previous: Option<&RecordSessionHandoffV2> = None;
-    let mut previous_instant = None;
-
-    for record in chain {
-        if !handoffs.insert(record.id.as_str()) {
-            return Err(ChainError::RepeatedHandoff);
-        }
-        if !sessions.insert(record.target_session_id.as_str()) {
-            return Err(ChainError::RepeatedSession);
-        }
-        if record.previous_handoff_id.as_ref() != previous.map(|record| &record.id) {
-            return Err(ChainError::PreviousHandoff);
-        }
-        if previous.is_some_and(|previous| record.source_session_id != previous.target_session_id) {
-            return Err(ChainError::SourceSession);
-        }
-        if record.lineage != first.lineage {
-            return Err(ChainError::Lineage);
-        }
-        let current = previous.map_or(1, |record| record.number.get());
-        if next_number(current) != Some(record.number) {
-            return Err(ChainError::Number);
-        }
-        if record.consent.user_id != first.consent.user_id {
-            return Err(ChainError::User);
-        }
-        let instant =
-            instant_key(record.created_at.as_str()).ok_or(ChainError::UnreadableInstant)?;
-        if previous_instant.is_some_and(|previous| instant < previous) {
-            return Err(ChainError::CreatedAt);
-        }
-        if !documents.insert(record.state_document_id.as_str()) {
-            return Err(ChainError::RepeatedStateDocument);
-        }
-        if !prompts.insert(record.opening_prompt_id.as_str()) {
-            return Err(ChainError::RepeatedOpeningPrompt);
-        }
-        previous = Some(record);
-        previous_instant = Some(instant);
-    }
-    Ok(())
 }
