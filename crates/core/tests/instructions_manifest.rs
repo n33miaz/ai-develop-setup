@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use ads_contracts::ManifestInstructionsV1;
-use ads_core::instructions;
+use ads_contracts::{CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem};
+use ads_core::instructions::{self, InstructionsError, RenderInput};
 use serde_json::Value;
 
 const MANIFEST: &str = include_str!("../../../defaults/instructions.toml");
@@ -33,26 +33,44 @@ fn placeholders_in(text: &str) -> BTreeSet<String> {
     found
 }
 
-fn render(manifest: &ManifestInstructionsV1, mode: &str, restricted_notice: &str) -> String {
-    let json = serde_json::to_value(manifest).unwrap();
-    let rule = json["authorship"]["rules"][mode.replace('-', "_")]
-        .as_str()
-        .unwrap_or_else(|| panic!("no authorship text for mode {mode}"))
-        .to_owned();
-    let mut text = COMMON.to_owned();
-    for (name, value) in [
-        ("projects_root", "/work/projects"),
-        ("quarantine_dir", "/work/quarantine/2030-01-01"),
-        ("authorship_rule", rule.as_str()),
-        ("restricted_notice", restricted_notice),
-    ] {
-        text = text.replace(&format!("{{{{{name}}}}}"), value);
-    }
-    assert!(
-        placeholders_in(&text).is_empty(),
-        "placeholder left without a value"
-    );
-    text
+fn manifest() -> ManifestInstructionsV1 {
+    serde_json::from_value(manifest_json()).expect("TOML fits the generated type")
+}
+
+fn path(text: &str) -> CommonAbspathV2 {
+    CommonAbspathV2::new(text).expect("absolute path")
+}
+
+fn render_with(
+    manifest: &ManifestInstructionsV1,
+    target: &ManifestInstructionsV1TargetsItem,
+    mode: &str,
+    projects_root: &str,
+    quarantine_dir: &str,
+) -> Result<String, InstructionsError> {
+    let projects_root = path(projects_root);
+    let quarantine_dir = path(quarantine_dir);
+    let input = RenderInput {
+        projects_root: &projects_root,
+        quarantine_dir: &quarantine_dir,
+        authorship_mode: mode,
+    };
+    instructions::render(manifest, COMMON, target, &input)
+}
+
+fn render(
+    manifest: &ManifestInstructionsV1,
+    target: &ManifestInstructionsV1TargetsItem,
+    mode: &str,
+) -> String {
+    render_with(
+        manifest,
+        target,
+        mode,
+        "/work/projects",
+        "/work/quarantine/2030-01-01",
+    )
+    .unwrap_or_else(|error| panic!("{mode}: {error}"))
 }
 
 fn devflow_mode() -> String {
@@ -144,24 +162,77 @@ fn the_default_restricted_list_is_empty_and_targets_are_unique() {
 
 #[test]
 fn the_authorship_text_covers_every_mode_and_the_devflow_mode_is_one_of_them() {
-    let typed: ManifestInstructionsV1 = serde_json::from_value(manifest_json()).unwrap();
+    let typed = manifest();
+    let target = &typed.targets.as_slice()[0];
     assert!(MODES.contains(&devflow_mode().as_str()));
     for mode in MODES {
-        let rendered = render(&typed, mode, "");
-        assert!(rendered.contains("mantenedor"), "mode {mode}");
+        let rendered = render(&typed, target, mode);
+        let rule = serde_json::to_value(&typed.authorship.rules).unwrap()[mode.replace('-', "_")]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(rendered.contains(&format!("- {rule}\n")), "mode {mode}");
+    }
+    assert_eq!(
+        render_with(&typed, target, "other", "/w", "/q"),
+        Err(InstructionsError::UnknownAuthorshipMode {
+            mode: "other".into()
+        })
+    );
+}
+
+#[test]
+fn a_placeholder_value_cannot_add_a_line_a_marker_or_a_new_placeholder() {
+    let typed = manifest();
+    let target = &typed.targets.as_slice()[0];
+    for root in [
+        "/work/a\u{2028}b",
+        "/work/-->x",
+        "/work/<!-- ads:end -->",
+        "/work/{{quarantine_dir}}",
+        "/work/\u{202e}x",
+    ] {
+        let result = render_with(&typed, target, "none", root, "/work/quarantine");
+        assert!(
+            matches!(
+                result,
+                Err(InstructionsError::CommentMarker { .. }
+                    | InstructionsError::StrayBraces { .. }
+                    | InstructionsError::UnsafeChar { .. })
+            ),
+            "{root:?}: {result:?}"
+        );
     }
 }
 
 #[test]
+fn the_restricted_notice_comes_from_the_manifest_when_the_list_is_filled() {
+    let typed = manifest();
+    let notice = typed.restricted_notice.text.as_str();
+    let target = typed
+        .targets
+        .as_slice()
+        .iter()
+        .find(|t| t.restricted_notice)
+        .expect("a target with the notice");
+    assert!(!render(&typed, target, "none").contains(notice));
+
+    let mut value = manifest_json();
+    value["restricted_paths"] = serde_json::json!(["/srv/restricted"]);
+    let filled: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+    assert!(render(&filled, target, "none").contains(notice));
+}
+
+#[test]
 fn the_rendered_common_text_fits_the_limit_and_carries_nothing_personal() {
-    let typed: ManifestInstructionsV1 = serde_json::from_value(manifest_json()).unwrap();
+    let typed = manifest();
     let limit = manifest_json()["limits"]["rendered_max_bytes"]
         .as_u64()
         .unwrap() as usize;
     assert!(limit <= 6144, "default limit is at most 6 KB");
 
     for mode in MODES {
-        let text = render(&typed, mode, "");
+        let text = render(&typed, &typed.targets.as_slice()[0], mode);
         assert!(
             text.len() <= limit,
             "{mode}: {} bytes over the {limit} limit",

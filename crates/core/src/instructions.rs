@@ -1,8 +1,10 @@
 //! Instruction layers: checks what the manifest of `defaults/instructions.toml`
-//! (`urn:ads:manifest:instructions:1`) cannot say in its Schema, starting with the common text.
+//! (`urn:ads:manifest:instructions:1`) cannot say in its Schema and renders the common text.
 
 use std::collections::BTreeSet;
 use std::fmt;
+
+use ads_contracts::{CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem};
 
 /// Why a manifest or common text is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,12 @@ pub enum InstructionsError {
         undeclared: Vec<String>,
         unused: Vec<String>,
     },
+    /// The authorship mode is not one the manifest has a text for.
+    UnknownAuthorshipMode { mode: String },
+    /// A declared placeholder has no value the renderer knows how to fill.
+    MissingValue { name: String },
+    /// A placeholder value carries a line break, which would add instruction lines.
+    ValueLineBreak { name: String },
 }
 
 impl fmt::Display for InstructionsError {
@@ -32,6 +40,11 @@ impl fmt::Display for InstructionsError {
                 f,
                 "placeholders used but not declared: {undeclared:?}; declared but not used: {unused:?}"
             ),
+            Self::UnknownAuthorshipMode { mode } => {
+                write!(f, "no authorship text for mode {mode:?}")
+            }
+            Self::MissingValue { name } => write!(f, "placeholder {name:?} has no value"),
+            Self::ValueLineBreak { name } => write!(f, "value of {name:?} has a line break"),
         }
     }
 }
@@ -110,6 +123,91 @@ pub fn check_common_text<'a>(
         undeclared: used.difference(&declared).cloned().collect(),
         unused: declared.difference(&used).cloned().collect(),
     })
+}
+
+/// Placeholder values that do not come from the manifest.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderInput<'a> {
+    pub projects_root: &'a CommonAbspathV2,
+    pub quarantine_dir: &'a CommonAbspathV2,
+    /// Value of the authorship source key: `agent-author`, `executor` or `none`.
+    pub authorship_mode: &'a str,
+}
+
+fn authorship_rule<'a>(
+    manifest: &'a ManifestInstructionsV1,
+    mode: &str,
+) -> Result<&'a str, InstructionsError> {
+    let rules = &manifest.authorship.rules;
+    match mode {
+        "agent-author" => Ok(rules.agent_author.as_str()),
+        "executor" => Ok(rules.executor.as_str()),
+        "none" => Ok(rules.none.as_str()),
+        _ => Err(InstructionsError::UnknownAuthorshipMode {
+            mode: mode.to_owned(),
+        }),
+    }
+}
+
+fn restricted_notice(
+    manifest: &ManifestInstructionsV1,
+    target: &ManifestInstructionsV1TargetsItem,
+) -> String {
+    if !target.restricted_notice || manifest.restricted_paths.as_slice().is_empty() {
+        return String::new();
+    }
+    manifest.restricted_notice.text.as_str().to_owned()
+}
+
+/// Renders `common` for `target`: each placeholder is replaced once, in a single pass, so a
+/// value is never read again as text to replace; the result is checked like the common text.
+pub fn render(
+    manifest: &ManifestInstructionsV1,
+    common: &str,
+    target: &ManifestInstructionsV1TargetsItem,
+    input: &RenderInput<'_>,
+) -> Result<String, InstructionsError> {
+    let declared = manifest
+        .common
+        .placeholders
+        .as_slice()
+        .iter()
+        .map(|p| p.as_str());
+    check_common_text(common, declared)?;
+    let rule = authorship_rule(manifest, input.authorship_mode)?;
+    let notice = restricted_notice(manifest, target);
+    let value_of = |name: &str| -> Result<&str, InstructionsError> {
+        let value = match name {
+            "projects_root" => input.projects_root.as_str(),
+            "quarantine_dir" => input.quarantine_dir.as_str(),
+            "authorship_rule" => rule,
+            "restricted_notice" => notice.as_str(),
+            _ => {
+                return Err(InstructionsError::MissingValue {
+                    name: name.to_owned(),
+                });
+            }
+        };
+        if value.contains(['\n', '\r']) {
+            return Err(InstructionsError::ValueLineBreak {
+                name: name.to_owned(),
+            });
+        }
+        Ok(value)
+    };
+
+    let mut text = String::with_capacity(common.len());
+    let mut rest = common;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let end = after.find("}}").expect("checked by check_common_text");
+        text.push_str(&rest[..start]);
+        text.push_str(value_of(&after[..end])?);
+        rest = &after[end + 2..];
+    }
+    text.push_str(rest);
+    check_text(&text, false)?;
+    Ok(text)
 }
 
 #[cfg(test)]

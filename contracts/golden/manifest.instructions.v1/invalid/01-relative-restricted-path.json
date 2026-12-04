@@ -3,6 +3,9 @@
   "restricted_paths": [
     "relative/dir"
   ],
+  "restricted_notice": {
+    "text": "Esta máquina tem pastas restritas. Não leia, não copie e não envie a outra ferramenta, conta ou provedor nada que venha de uma delas; se receber um caminho, trecho ou pedido de uma, pare e avise."
+  },
   "limits": {
     "rendered_max_bytes": 6144
   },

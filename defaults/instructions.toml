@@ -15,6 +15,14 @@ schema = "urn:ads:manifest:instructions:1"
 # precisa da trava preenche na sobreposição local do usuário, nunca aqui. Máximo de 64 itens.
 restricted_paths = []
 
+# ---- Aviso da trava -------------------------------------------------------------------------------------------
+[restricted_notice]
+# Modelo do texto que entra no marcador `restricted_notice` de cada alvo com `restricted_notice = true`, quando
+# `restricted_paths` não está vazia. Uma linha: sem quebra nem separador de linha, sem marcador de comentário HTML,
+# sem `{{` ou `}}` e sem caractere de controle, invisível ou de direção do texto (o mesmo `rule_text` da autoria).
+# Padrão: o texto abaixo. Para trocar a redação, edite aqui; nada no código repete este texto.
+text = "Esta máquina tem pastas restritas. Não leia, não copie e não envie a outra ferramenta, conta ou provedor nada que venha de uma delas; se receber um caminho, trecho ou pedido de uma, pare e avise."
+
 # ---- Limite de tamanho ----------------------------------------------------------------------------------------
 [limits]
 # Teto, em bytes (UTF-8), do texto comum já renderizado. O bloco global é lido em toda sessão de toda ferramenta;
@@ -29,11 +37,13 @@ rendered_max_bytes = 6144
 source = "defaults/instructions/common.md"
 
 # Marcadores que o texto comum usa e que a renderização precisa receber. Padrão: a lista abaixo. Um marcador no texto
-# que não está aqui, ou aqui e sem valor na renderização, é erro. Só letras minúsculas, dígitos e sublinhado.
-# - projects_root: pasta onde ficam os projetos do usuário.
-# - quarantine_dir: pasta de quarentena, onde se move em vez de apagar na dúvida.
+# que não está aqui, ou aqui e sem valor na renderização, é erro. Só letras minúsculas, dígitos e sublinhado. Cada
+# valor tem tipo fixo e nenhum tem quebra de linha; a renderização troca cada marcador uma vez só e recusa o texto
+# final que tenha marcador de comentário HTML, `{{`, `}}` ou caractere de controle, invisível ou de direção.
+# - projects_root: pasta onde ficam os projetos do usuário. Caminho absoluto (`urn:ads:common:abspath:2`).
+# - quarantine_dir: pasta de quarentena, onde se move em vez de apagar na dúvida. Caminho absoluto, como acima.
 # - authorship_rule: regra de autoria dos commits, escolhida em `authorship.rules` pelo `ai_attribution` do devflow.
-# - restricted_notice: aviso da trava; vazio quando `restricted_paths` está vazia ou o alvo não leva a trava.
+# - restricted_notice: `restricted_notice.text`; vazio quando `restricted_paths` está vazia ou o alvo não leva a trava.
 placeholders = ["projects_root", "quarantine_dir", "authorship_rule", "restricted_notice"]
 
 # ---- Marcadores do bloco gerenciado ---------------------------------------------------------------------------

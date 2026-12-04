@@ -8,7 +8,7 @@ use super::common_abspath_v2::CommonAbspathV2;
 use crate::support;
 use crate::support::{ContractError, Pattern};
 
-/// Manifesto das camadas de instruções. Os parâmetros de defaults/instructions.toml: o texto comum instalado nos arquivos de instrução de cada ferramenta, o teto de tamanho do texto renderizado, os marcadores do bloco gerenciado, a origem da regra de autoria, a lista de pastas restritas e um alvo por ferramenta. Só descreve; não carrega credencial, caminho de pessoa nem conteúdo de ferramenta.
+/// Manifesto das camadas de instruções. Os parâmetros de defaults/instructions.toml: o texto comum instalado nos arquivos de instrução de cada ferramenta, o teto de tamanho do texto renderizado, os marcadores do bloco gerenciado, a origem da regra de autoria, a lista de pastas restritas e um alvo por ferramenta. Os valores dos marcadores têm tipo fixo: `projects_root` e `quarantine_dir` são caminhos absolutos (`urn:ads:common:abspath:2`); `authorship_rule` e `restricted_notice` vêm de textos de uma linha deste manifesto (`$defs/rule_text`). Só descreve; não carrega credencial, caminho de pessoa nem conteúdo de ferramenta.
 ///
 /// `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -16,6 +16,7 @@ use crate::support::{ContractError, Pattern};
 pub struct ManifestInstructionsV1 {
     pub schema: ManifestInstructionsV1Schema,
     pub restricted_paths: ManifestInstructionsV1RestrictedPaths,
+    pub restricted_notice: ManifestInstructionsV1RestrictedNotice,
     pub limits: ManifestInstructionsV1Limits,
     pub common: ManifestInstructionsV1Common,
     pub markers: ManifestInstructionsV1Markers,
@@ -90,6 +91,80 @@ impl From<ManifestInstructionsV1RestrictedPaths> for Vec<CommonAbspathV2> {
 impl Serialize for ManifestInstructionsV1RestrictedPaths {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(serializer)
+    }
+}
+
+/// `restricted_notice` in `urn:ads:manifest:instructions:1`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestInstructionsV1RestrictedNotice {
+    pub text: ManifestInstructionsV1RuleText,
+}
+
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_PATTERN: Pattern =
+    Pattern::new(r"^[^\x{0000}-\x{001f}]+$");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1: Pattern = Pattern::new(r"<!--|-->");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2: Pattern = Pattern::new(r"\{\{|\}\}");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3: Pattern =
+    Pattern::new(r"[\x{0000}-\x{001f}\x{007f}-\x{009f}]");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4: Pattern =
+    Pattern::new(r"[\x{200b}-\x{200f}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2060}-\x{2069}\x{feff}]");
+
+/// `$defs.rule_text` in `urn:ads:manifest:instructions:1`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ManifestInstructionsV1RuleText(String);
+
+impl ManifestInstructionsV1RuleText {
+    pub const MAX_CHARS: usize = 300;
+
+    pub fn new(text: impl Into<String>) -> Result<Self, ContractError> {
+        let text = text.into();
+        if Self::accepts(&text) {
+            Ok(Self(text))
+        } else {
+            Err(ContractError::new("ManifestInstructionsV1RuleText", text))
+        }
+    }
+
+    fn accepts(text: &str) -> bool {
+        let length = text.chars().count();
+        (1..=Self::MAX_CHARS).contains(&length)
+            && MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_PATTERN.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4.matches(text)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ManifestInstructionsV1RuleText {
+    type Error = ContractError;
+
+    fn try_from(text: String) -> Result<Self, ContractError> {
+        Self::new(text)
+    }
+}
+
+impl From<ManifestInstructionsV1RuleText> for String {
+    fn from(value: ManifestInstructionsV1RuleText) -> String {
+        value.0
+    }
+}
+
+impl fmt::Display for ManifestInstructionsV1RuleText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for ManifestInstructionsV1RuleText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
     }
 }
 
@@ -630,73 +705,6 @@ pub struct ManifestInstructionsV1AuthorshipRules {
     pub agent_author: ManifestInstructionsV1RuleText,
     pub executor: ManifestInstructionsV1RuleText,
     pub none: ManifestInstructionsV1RuleText,
-}
-
-static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_PATTERN: Pattern =
-    Pattern::new(r"^[^\x{0000}-\x{001f}]+$");
-static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1: Pattern = Pattern::new(r"<!--|-->");
-static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2: Pattern = Pattern::new(r"\{\{|\}\}");
-static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3: Pattern =
-    Pattern::new(r"[\x{0000}-\x{001f}\x{007f}-\x{009f}]");
-static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4: Pattern =
-    Pattern::new(r"[\x{200b}-\x{200f}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2060}-\x{2069}\x{feff}]");
-
-/// `$defs.rule_text` in `urn:ads:manifest:instructions:1`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct ManifestInstructionsV1RuleText(String);
-
-impl ManifestInstructionsV1RuleText {
-    pub const MAX_CHARS: usize = 300;
-
-    pub fn new(text: impl Into<String>) -> Result<Self, ContractError> {
-        let text = text.into();
-        if Self::accepts(&text) {
-            Ok(Self(text))
-        } else {
-            Err(ContractError::new("ManifestInstructionsV1RuleText", text))
-        }
-    }
-
-    fn accepts(text: &str) -> bool {
-        let length = text.chars().count();
-        (1..=Self::MAX_CHARS).contains(&length)
-            && MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_PATTERN.matches(text)
-            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1.matches(text)
-            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2.matches(text)
-            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3.matches(text)
-            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4.matches(text)
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for ManifestInstructionsV1RuleText {
-    type Error = ContractError;
-
-    fn try_from(text: String) -> Result<Self, ContractError> {
-        Self::new(text)
-    }
-}
-
-impl From<ManifestInstructionsV1RuleText> for String {
-    fn from(value: ManifestInstructionsV1RuleText) -> String {
-        value.0
-    }
-}
-
-impl fmt::Display for ManifestInstructionsV1RuleText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Serialize for ManifestInstructionsV1RuleText {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
 }
 
 /// `targets` in `urn:ads:manifest:instructions:1`.

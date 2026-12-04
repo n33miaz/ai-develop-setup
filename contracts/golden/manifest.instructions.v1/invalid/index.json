@@ -71,5 +71,18 @@
     "rule": "O texto de autoria não leva caractere de controle C1.",
     "keyword": "not",
     "instancePath": "/authorship/rules/none"
+  },
+  "15-notice-line-break.json": {
+    "rule": "O aviso da trava é uma linha, sem separador de linha Unicode.",
+    "keyword": "not",
+    "instancePath": "/restricted_notice/text"
+  },
+  "16-notice-missing.json": {
+    "rule": "O modelo do aviso da trava é parâmetro do manifesto.",
+    "keyword": "required",
+    "instancePath": "",
+    "params": {
+      "missingProperty": "restricted_notice"
+    }
   }
 }

@@ -4,7 +4,7 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 
 ## 2026-12-03
 
-- Contrato novo `manifest.instructions:1`: o manifesto das camadas de instruções (`defaults/instructions.toml`), com alvos por ferramenta, nomes de arquivo, marcadores do bloco gerenciado, teto de tamanho, origem da regra de autoria e lista de pastas restritas. O texto de autoria é uma linha sem marcador de comentário HTML, sem `{{` ou `}}` e sem caractere de controle (C0, DEL, C1), invisível, separador de linha Unicode ou de direção do texto.
+- Contrato novo `manifest.instructions:1`: o manifesto das camadas de instruções (`defaults/instructions.toml`), com alvos por ferramenta, nomes de arquivo, marcadores do bloco gerenciado, teto de tamanho, origem da regra de autoria e lista de pastas restritas. O texto de autoria é uma linha sem marcador de comentário HTML, sem `{{` ou `}}` e sem caractere de controle (C0, DEL, C1), invisível, separador de linha Unicode ou de direção do texto. O modelo do aviso da trava é o campo obrigatório `restricted_notice.text`, do mesmo tipo.
 
 ## 2026-11-29
 

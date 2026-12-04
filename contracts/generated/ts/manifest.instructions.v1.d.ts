@@ -7,7 +7,7 @@ export type CommonAbspathV2 = string;
 export type RuleText = string;
 
 /**
- * Manifesto das camadas de instruções. Os parâmetros de defaults/instructions.toml: o texto comum instalado nos arquivos de instrução de cada ferramenta, o teto de tamanho do texto renderizado, os marcadores do bloco gerenciado, a origem da regra de autoria, a lista de pastas restritas e um alvo por ferramenta. Só descreve; não carrega credencial, caminho de pessoa nem conteúdo de ferramenta.
+ * Manifesto das camadas de instruções. Os parâmetros de defaults/instructions.toml: o texto comum instalado nos arquivos de instrução de cada ferramenta, o teto de tamanho do texto renderizado, os marcadores do bloco gerenciado, a origem da regra de autoria, a lista de pastas restritas e um alvo por ferramenta. Os valores dos marcadores têm tipo fixo: `projects_root` e `quarantine_dir` são caminhos absolutos (`urn:ads:common:abspath:2`); `authorship_rule` e `restricted_notice` vêm de textos de uma linha deste manifesto (`$defs/rule_text`). Só descreve; não carrega credencial, caminho de pessoa nem conteúdo de ferramenta.
  */
 export interface ManifestInstructionsV1 {
   schema: "urn:ads:manifest:instructions:1";
@@ -15,6 +15,9 @@ export interface ManifestInstructionsV1 {
    * @maxItems 64
    */
   restricted_paths: CommonAbspathV2[];
+  restricted_notice: {
+    text: RuleText;
+  };
   limits: {
     rendered_max_bytes: number;
   };
