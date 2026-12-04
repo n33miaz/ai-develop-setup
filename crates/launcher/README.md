@@ -142,6 +142,24 @@ nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usan
 status da ferramenta. As pastas e as fontes de status vêm de quem chama; o plano ainda não está
 ligado ao instalador.
 
+## Aplicação do plano do instalador
+
+`ads-launcher --installer-apply --consent` cria pastas privadas em
+`%LOCALAPPDATA%\<install_dir_relative>`: primeiro a pasta de instalação, depois cada pasta de
+`apply_folders`, na ordem do plano. Sem `--consent` o comando recusa e não lê nem cria nada.
+Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
+habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
+passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
+alterado, exceto o diário, que ganha uma linha por passo. Cada resultado só é acrescentado ao diário `apply_journal_file`, um JSON por linha, na
+pasta de instalação, e só quando a gravação do diário tem sucesso: se a pasta de instalação não pode ser criada, o diário não pode ser gravado, o comando relata o erro do diário e o resultado da falha não fica registrado. Os atalhos e o pacote ainda não fazem parte do plano. Este plano é próprio do
+comando e não é o de `--installer-plan`: usa só os padrões embutidos, sem a sobreposição da pasta
+de controle, e não lê `dry_run` nem `consent_before_creating_folders`.
+
+| Chave de `defaults/installer.toml` | Padrão | Uso |
+|---|---|---|
+| `apply_folders` | `["private", "profiles"]` | Pastas privadas criadas, relativas à pasta de instalação, na ordem dada. |
+| `apply_journal_file` | `installer-apply.jsonl` | Nome do diário de progresso. |
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto

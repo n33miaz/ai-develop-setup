@@ -103,6 +103,28 @@ pub(crate) fn apply(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
     plan(folders, tools)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ensured {
+    Created,
+    AlreadyPresent,
+}
+
+/// Creates one private folder when it is missing and reports why it could not when it is unusable.
+pub(crate) fn ensure_folder(path: &Path) -> Result<Ensured, String> {
+    match folder_state(path) {
+        FolderState::Present => Ok(Ensured::AlreadyPresent),
+        FolderState::Unusable(reason) => Err(reason),
+        FolderState::Missing => {
+            create_private(path).map_err(|error| error.to_string())?;
+            match folder_state(path) {
+                FolderState::Present => Ok(Ensured::Created),
+                FolderState::Unusable(reason) => Err(reason),
+                FolderState::Missing => Err("folder was not created".into()),
+            }
+        }
+    }
+}
+
 fn folder_state(path: &Path) -> FolderState {
     if !path.is_absolute() {
         return FolderState::Unusable("path must be absolute".into());
