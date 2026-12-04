@@ -34,6 +34,8 @@ pub enum InstructionsError {
     RepeatedFileName { file_name: String },
     /// The end marker equals the rendered begin marker, so the block would have no end.
     MarkersAlike,
+    /// A marker carries a line break or a second comment delimiter.
+    MarkerShape { marker: &'static str },
 }
 
 impl fmt::Display for InstructionsError {
@@ -61,6 +63,12 @@ impl fmt::Display for InstructionsError {
                 write!(f, "file name {file_name:?} appears more than once")
             }
             Self::MarkersAlike => write!(f, "end marker equals the begin marker"),
+            Self::MarkerShape { marker } => {
+                write!(
+                    f,
+                    "{marker} marker has a line break or an extra comment delimiter"
+                )
+            }
         }
     }
 }
@@ -141,10 +149,30 @@ pub fn check_common_text<'a>(
     })
 }
 
+/// A marker is one line holding exactly one comment: it opens with `<!-- ` and closes with
+/// ` -->`, and neither delimiter nor a line break appears in between.
+fn marker_has_one_comment(text: &str) -> bool {
+    let Some(body) = text
+        .strip_prefix("<!-- ")
+        .and_then(|rest| rest.strip_suffix(" -->"))
+    else {
+        return false;
+    };
+    !body.contains("<!--") && !body.contains("-->") && !body.chars().any(char::is_control)
+}
+
 /// Checks the rules the Schema cannot express across items: each target `id` and each
 /// `file_name` (without case) appears once, and the end marker differs from the begin one.
 pub fn check_manifest(manifest: &ManifestInstructionsV1) -> Result<(), InstructionsError> {
     let markers = &manifest.markers;
+    for (name, text) in [
+        ("begin", markers.begin.as_str()),
+        ("end", markers.end.as_str()),
+    ] {
+        if !marker_has_one_comment(text) {
+            return Err(InstructionsError::MarkerShape { marker: name });
+        }
+    }
     let begin = markers
         .begin
         .as_str()

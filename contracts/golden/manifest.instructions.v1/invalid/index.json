@@ -107,5 +107,25 @@
     "rule": "O marcador de fechamento tem texto, não só espaços.",
     "keyword": "pattern",
     "instancePath": "/markers/end"
+  },
+  "21-end-marker-line-break.json": {
+    "rule": "O marcador de fechamento não tem quebra de linha nem outro comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/end"
+  },
+  "22-end-marker-extra-comment.json": {
+    "rule": "O marcador de fechamento não tem outro delimitador de comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/end"
+  },
+  "23-begin-marker-extra-comment.json": {
+    "rule": "O marcador de abertura não tem outro delimitador de comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
+  },
+  "24-begin-marker-line-break.json": {
+    "rule": "O marcador de abertura não tem quebra de linha nem outro comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
   }
 }

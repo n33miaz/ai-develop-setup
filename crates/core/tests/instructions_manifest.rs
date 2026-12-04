@@ -367,3 +367,37 @@ fn an_end_marker_equal_to_the_rendered_begin_is_refused() {
     value["markers"]["end"] = Value::from("<!--  -->");
     assert!(serde_json::from_value::<ManifestInstructionsV1>(value).is_err());
 }
+
+#[test]
+fn a_marker_with_a_line_break_or_an_extra_comment_is_refused() {
+    let cases = [
+        (
+            "end",
+            "<!-- ads:end -->
+<!-- extra -->",
+        ),
+        ("end", "<!-- ads:end --> <!-- extra -->"),
+        (
+            "end",
+            "<!-- ads:end
+ -->",
+        ),
+        ("begin", "<!-- {{version}} --> <!-- extra -->"),
+        (
+            "begin",
+            "<!-- ads:begin v{{version}} -->
+<!-- extra -->",
+        ),
+        ("begin", "<!-- <!-- ads:begin v{{version}} -->"),
+    ];
+    for (key, text) in cases {
+        let mut value = manifest_json();
+        value["markers"][key] = Value::from(text);
+        assert!(
+            serde_json::from_value::<ManifestInstructionsV1>(value).is_err(),
+            "{key}: {text:?}"
+        );
+    }
+    let typed = manifest();
+    assert_eq!(instructions::check_manifest(&typed), Ok(()));
+}

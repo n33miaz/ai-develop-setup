@@ -414,7 +414,7 @@ pub struct ManifestInstructionsV1Markers {
 }
 
 static MANIFEST_INSTRUCTIONS_V1_MARKERS_BEGIN_PATTERN: Pattern =
-    Pattern::new(r"^<!-- [ -~]*\{\{version\}\}[ -~]* -->$");
+    Pattern::new(r"^<!-- [ -;=?-~]*\{\{version\}\}[ -;=?-~]* -->$");
 
 /// `markers.begin` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -473,7 +473,7 @@ impl Serialize for ManifestInstructionsV1MarkersBegin {
 }
 
 static MANIFEST_INSTRUCTIONS_V1_MARKERS_END_PATTERN: Pattern =
-    Pattern::new(r"^<!-- [^{} ][^{}]* -->$");
+    Pattern::new(r"^<!-- [^{} <>\x{0000}-\x{001f}][^{}<>\x{0000}-\x{001f}]* -->$");
 
 /// `markers.end` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]

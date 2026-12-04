@@ -91,12 +91,12 @@
         "begin": {
           "type": "string",
           "maxLength": 120,
-          "pattern": "^<!-- [ -~]*\\{\\{version\\}\\}[ -~]* -->$"
+          "pattern": "^<!-- [ -;=?-~]*\\{\\{version\\}\\}[ -;=?-~]* -->$"
         },
         "end": {
           "type": "string",
           "maxLength": 120,
-          "pattern": "^<!-- [^{} ][^{}]* -->$"
+          "pattern": "^<!-- [^{} <>\\u0000-\\u001f][^{}<>\\u0000-\\u001f]* -->$"
         },
         "version": {
           "type": "integer",
