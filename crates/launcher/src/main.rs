@@ -158,12 +158,18 @@ impl Config {
     }
 }
 
-fn reserved_control_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default();
-    matches!(stem, "con" | "prn" | "aux" | "nul")
+/// Windows device names (with or without an extension, any case) that cannot be file names.
+pub(crate) fn reserved_control_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix)
-                .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']))
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                let mut chars = suffix.chars();
+                matches!(
+                    (chars.next(), chars.next()),
+                    (Some('0'..='9' | '¹' | '²' | '³'), None)
+                )
+            })
         })
 }
 
@@ -337,6 +343,59 @@ mod tests {
         let mut config = Config::load(None).unwrap();
         config.package_max_total_bytes = config.package_max_file_bytes - 1;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn reserved_names_table() {
+        let reserved = [
+            "con",
+            "prn",
+            "aux",
+            "nul",
+            "com0",
+            "com1",
+            "com9",
+            "lpt0",
+            "lpt9",
+            "con.txt",
+            "nul.tar.gz",
+            "com1.log",
+            "lpt3.x",
+            "CON",
+            "Nul.TXT",
+            "CoM1",
+            "LpT9.Log",
+            "com¹",
+            "com²",
+            "com³",
+            "lpt¹",
+            "lpt³.txt",
+            "COM²",
+        ];
+        for name in reserved {
+            assert!(reserved_control_name(name), "{name:?}");
+        }
+        let allowed = [
+            "",
+            "com10",
+            "lpt10",
+            "console",
+            "lpt",
+            "com",
+            "conn",
+            "nu",
+            "auxx",
+            "prn1",
+            "com¹¹",
+            "com⁴",
+            "xcon",
+            "a.con",
+            ".con",
+            "state.json",
+        ];
+        for name in allowed {
+            assert!(!reserved_control_name(name), "{name:?}");
+        }
     }
 
     #[test]
