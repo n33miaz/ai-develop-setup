@@ -362,8 +362,8 @@ fn install_then_uninstall_leaves_nothing_and_keeps_neighbors() {
     let base = base();
     let neighbor = base.join("neighbor.txt");
     let neighbor_in_dir = base.join("other-app").join("data.txt");
-    base.write_neighbor("neighbor.txt", "keep");
-    base.write_neighbor("other-app/data.txt", "keep");
+    write(&neighbor, "keep");
+    write(&neighbor_in_dir, "keep");
     let root = root_in(&base);
 
     root.install_version("0.1.0-dev.1", |dir| {
