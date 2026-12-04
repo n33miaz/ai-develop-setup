@@ -331,7 +331,13 @@ fn a_bad_day_is_refused_before_anything() {
     let sandbox = Sandbox::new("instructions-day");
     let (file, targets) = claude(&sandbox);
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
-    for day in ["2026-12-3", "../x/../12", "2026/12/03", "20261203xx"] {
+    for day in [
+        "2026-12-3",
+        "../x/../12",
+        "2026/12/03",
+        "20261203xx",
+        "2026é1203",
+    ] {
         assert!(
             matches!(targets.apply(&plan, day), Err(Error::BadDay)),
             "{day}"

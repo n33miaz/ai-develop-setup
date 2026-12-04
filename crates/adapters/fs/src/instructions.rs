@@ -260,8 +260,13 @@ impl Targets {
     /// Writes the plan if the file is still the one it read. `day` (`AAAA-MM-DD`) names the copy.
     pub fn apply(&self, plan: &Plan, day: &str) -> Result<Applied, Error> {
         self.tool_of(&plan.file)?;
-        let digits = day.bytes().filter(u8::is_ascii_digit).count();
-        if day.len() != 10 || digits != 8 || &day[4..5] != "-" || &day[7..8] != "-" {
+        let bytes = day.as_bytes();
+        if bytes.len() != 10
+            || bytes[4] != b'-'
+            || bytes[7] != b'-'
+            || bytes[..4].iter().chain(&bytes[5..7]).chain(&bytes[8..])
+                .any(|byte| !byte.is_ascii_digit())
+        {
             return Err(Error::BadDay);
         }
         let (folder, name) = self.open_folder(&plan.file)?;
