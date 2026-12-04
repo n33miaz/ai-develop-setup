@@ -10,7 +10,7 @@ Windows 10/11 x64, instalação por usuário, sem administrador. Ficam para depo
 
 1. **Baixar e conferir.** O instalador baixa o pacote gerado pelo CI e confere o manifesto assinado e o SHA-256 de cada arquivo ([ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md)). Sem conferência, não instala.
 2. **Instalar.** Descompacta em `%LOCALAPPDATA%`, na pasta da versão, grava o ponteiro de versão atual de forma atômica, cria o atalho no menu Iniciar e inicia o lançador. Se a instalação for interrompida, a versão anterior e o ponteiro atômico permitem voltar.
-3. **Primeiro uso.** Cria a pasta privada do produto, o cofre do sistema ([ADR 0026](adr/0026-operating-system-vault.md)) e as pastas de perfil de conta ([ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)). Detecta as ferramentas de IA instaladas só pelo comando de status delas; nunca abre credencial e nunca faz login nem logout (C1).
+3. **Primeiro uso.** Cria a pasta privada do produto, o cofre do sistema ([ADR 0026](adr/0026-operating-system-vault.md)) e as pastas de perfil de conta ([ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)). Detecta as ferramentas de IA instaladas só pelo comando de status delas; nunca abre credencial e nunca faz login nem logout.
 4. **Desinstalar.** Remove só as pastas do produto e o atalho criado por ele, por caminho literal conferido. Não toca nas pastas das ferramentas de IA nem nos arquivos do usuário.
 5. **Organização de arquivos.** O dono escolhe uma pasta; o produto faz o backup, gera um plano (dry-run) com cada movimento, pede autorização item a item pelo portão de ações destrutivas e confere de novo depois de executar (R6). Nada fora da pasta escolhida; nada apagado, só movido.
 
@@ -32,7 +32,7 @@ Só entra aqui o que existe no código. Nenhum passo grava ainda fora das pastas
 ### Layout de instalação
 
 - Arquivo: `install_dir_relative` em `defaults/installer.toml` (padrão `ai-develop-setup`, relativo a `%LOCALAPPDATA%`; teste de formato em `installer_defaults_tests.rs`).
-- O que muda: nada; só existe o parâmetro validado. Não há módulo que crie as pastas de versão nem o ponteiro atômico.
+- O que muda: o parâmetro é validado e `--installer-apply --consent` cria a pasta de instalação configurada quando ela não existe. Não há módulo que crie as pastas de versão nem o ponteiro atômico.
 
 ### Atalhos
 
@@ -44,13 +44,13 @@ Só entra aqui o que existe no código. Nenhum passo grava ainda fora das pastas
 
 - Arquivo: módulo `first_run` do lançador; `consent_before_creating_folders` em `defaults/installer.toml`.
 - O que muda: em simulação, nada. Ao aplicar, cria só as pastas privadas que faltam.
-- Nunca toca: pasta que já existe nem o que há dentro dela; nunca abre credencial nem faz login ou logout (C1). Detalhes em [Plano de primeiro uso](../crates/launcher/README.md#plano-de-primeiro-uso).
+- Nunca toca: pasta que já existe nem o que há dentro dela; nunca abre credencial nem faz login ou logout. Detalhes em [Plano de primeiro uso](../crates/launcher/README.md#plano-de-primeiro-uso).
 
 ### Relatório de simulação
 
 - Arquivo: módulo `plan` do lançador; `dry_run`, `consent_before_creating_folders` e o `installer.toml` opcional da pasta de controle.
 - O que muda: nada; imprime JSON e não cria nem altera arquivo.
-- Nunca toca: o estado do usuário. Com `dry_run = false` o comando recusa.
+- Nunca toca: o estado do usuário.
 
 `ads-launcher --installer-plan` imprime em JSON o plano de simulação: lista ordenada de passos, cada um com `id`, `action`, `target`, `needs_backup` e `needs_consent`. O comando consulta só a pasta de controle do lançador (sem pasta de pacote), então hoje o plano traz apenas a criação das pastas privadas que faltam no primeiro uso; se a pasta de controle existir mas não for uma pasta privada utilizável (por exemplo, um arquivo no lugar), o plano traz um passo `blocked_folder` em vez dela. A função de composição (`compose`) já aceita uma pasta de pacote e, com ela, acrescenta o passo de conferência do pacote; o comando ainda não a informa. Layout de instalação, atalhos e instruções entram quando seus módulos existirem. Nenhum passo atual substitui dado existente, então `needs_backup` é sempre falso. Chaves em `defaults/installer.toml`: `dry_run` (padrão `true`; com `false` o comando recusa, pois aplicar este plano ainda não existe; o `--installer-apply --consent` é um comando à parte, com plano próprio, que não lê `dry_run`, `consent_before_creating_folders` nem a sobreposição) e `consent_before_creating_folders` (padrão `false`; marca `needs_consent` nos passos de criação de pasta). Um arquivo opcional `installer.toml` na pasta de controle do lançador sobrepõe essas chaves em tempo de execução; chave ausente mantém o padrão, e sem o arquivo valem os padrões embutidos.
 
