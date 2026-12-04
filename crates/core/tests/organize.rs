@@ -161,8 +161,27 @@ fn names_that_clash_with_target_folders_or_each_other_are_skipped() {
         file("a.jpg"),
         file("A.JPG"),
     ]);
-    assert_eq!(sources(&p), ["a.jpg"]);
-    assert_eq!(p.skipped.as_slice().len(), 4);
+    assert!(p.moves.as_slice().is_empty());
+    assert_eq!(p.skipped.as_slice().len(), 5);
+}
+
+#[test]
+fn conflicting_names_are_skipped_in_either_listing_order() {
+    for entries in [
+        [file("a.jpg"), file("A.JPG")],
+        [file("A.JPG"), file("a.jpg")],
+    ] {
+        let p = make(&entries);
+        assert!(p.moves.as_slice().is_empty());
+        assert_eq!(
+            p.skipped
+                .as_slice()
+                .iter()
+                .map(|s| s.reason.as_str())
+                .collect::<Vec<_>>(),
+            ["name_conflict", "name_conflict"]
+        );
+    }
 }
 
 #[test]
@@ -369,10 +388,6 @@ fn policy_refuses_unsafe_or_ambiguous_settings() {
             "clash",
         ),
         (
-            base.replace("other_folder = \"other\"", "other_folder = \"CON\""),
-            "folder",
-        ),
-        (
             base.replace("max_entries = 10000", "max_entries = 10001"),
             "max",
         ),
@@ -397,6 +412,15 @@ fn policy_refuses_unsafe_or_ambiguous_settings() {
         };
         assert!(ok, "{what}: {e}");
     }
+}
+
+#[test]
+fn policy_accepts_folder_names_the_planner_can_contractually_use() {
+    let text = ads_core::organize::DEFAULT_POLICY
+        .replace("other_folder = \"other\"", "other_folder = \"work files\"");
+    let policy = OrganizePolicy::parse(&text).unwrap();
+    let p = plan(&policy, ROOT, id(), ts(), &[file("notes.bin")]).unwrap();
+    assert_eq!(p.moves.as_slice()[0].destination.as_str(), "work files/notes.bin");
 }
 
 fn golden(name: &str) -> serde_json::Value {

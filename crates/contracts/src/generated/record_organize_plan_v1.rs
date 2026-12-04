@@ -238,7 +238,8 @@ impl Serialize for RecordOrganizePlanV1EntryName {
 
 static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_PATTERN: Pattern =
     Pattern::new(r"^[^/\\\x{0000}-\x{001f}\x{007f}]+(/[^/\\\x{0000}-\x{001f}\x{007f}]+)*$");
-static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED: Pattern = Pattern::new(r"(^|/)\.\.?(/|$)");
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED: Pattern =
+    Pattern::new(r"(^|/)\.\.?(/|$)|^[A-Za-z]:($|/)");
 
 /// Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem caractere de controle e sem segmento vazio, '.' ou '..'.
 ///

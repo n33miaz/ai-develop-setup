@@ -232,8 +232,8 @@ fn plain_name(name: &str) -> bool {
 
 fn portable_name(name: &str) -> bool {
     plain_name(name)
-        && AbsPath::parse(&format!("C:\\root\\{name}")).is_ok()
-        && AbsPath::parse(&format!("/root/{name}")).is_ok()
+        && Name::new(name).is_ok()
+        && RelPath::new(format!("{name}/placeholder")).is_ok()
 }
 
 /// Plans the move of each regular file of `entries` into `<category>/<name>` inside `root`, with a
@@ -263,7 +263,12 @@ pub fn plan(
         PathStyle::Posix => '/',
     };
     let reserved = policy.reserved();
-    let mut seen = HashSet::new();
+    let mut name_counts = HashMap::new();
+    for entry in entries {
+        if plain_name(&entry.name) {
+            *name_counts.entry(entry.name.to_lowercase()).or_insert(0usize) += 1;
+        }
+    }
     let mut moves = Vec::new();
     let mut skipped = Vec::new();
 
@@ -272,7 +277,7 @@ pub fn plan(
             return Err(PlanError::InvalidName { index });
         }
         let lower = entry.name.to_lowercase();
-        let reason = if !seen.insert(lower.clone()) {
+        let reason = if name_counts.get(&lower).copied().unwrap_or(0) > 1 {
             Some(Reason::NameConflict)
         } else {
             match entry.kind {

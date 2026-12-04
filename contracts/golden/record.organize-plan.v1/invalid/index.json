@@ -49,5 +49,10 @@
     "params": {
       "missingProperty": "consent"
     }
+  },
+  "10-drive-prefix.json": {
+    "rule": "O destino usa um caminho relativo sem prefixo de unidade.",
+    "keyword": "not",
+    "instancePath": "/moves/0/destination"
   }
 }
