@@ -490,6 +490,7 @@ fn locate(text: &str, newest: u32) -> Result<Option<std::ops::Range<usize>>, Err
 }
 
 /// `-`, `+` and ` ` lines from the longest common subsequence of the two blocks.
+#[cfg(test)]
 fn diff(old: &str, new: &str) -> String {
     diff_limited(old, new, 1_000_000)
 }
