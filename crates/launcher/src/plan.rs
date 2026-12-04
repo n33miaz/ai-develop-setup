@@ -38,6 +38,8 @@ pub(crate) struct Report {
     pub(crate) steps: Vec<Step>,
 }
 
+pub(crate) const OVERLAY_FILE: &str = "installer.toml";
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub(crate) struct Settings {
     pub(crate) dry_run: bool,
@@ -45,8 +47,21 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    #[cfg(test)]
     pub(crate) fn parse(input: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(input)
+    }
+
+    /// Keys present in `overlay` replace the ones in `defaults`; the rest keep the default.
+    pub(crate) fn parse_with_overlay(
+        defaults: &str,
+        overlay: Option<&str>,
+    ) -> Result<Self, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(defaults)?;
+        if let Some(overlay) = overlay {
+            table.extend(toml::from_str::<toml::Table>(overlay)?);
+        }
+        table.try_into()
     }
 }
 

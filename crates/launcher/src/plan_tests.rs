@@ -34,6 +34,38 @@ fn shipped_defaults_are_dry_run_without_consent() {
 }
 
 #[test]
+fn overlay_replaces_both_booleans_and_keeps_other_defaults() {
+    let settings = Settings::parse_with_overlay(
+        DEFAULTS,
+        Some(
+            "dry_run = false
+consent_before_creating_folders = true
+",
+        ),
+    )
+    .unwrap();
+    assert!(!settings.dry_run);
+    assert!(settings.consent_before_creating_folders);
+    let partial = Settings::parse_with_overlay(
+        DEFAULTS,
+        Some(
+            "consent_before_creating_folders = true
+",
+        ),
+    )
+    .unwrap();
+    assert!(partial.dry_run);
+    assert!(partial.consent_before_creating_folders);
+    let none = Settings::parse_with_overlay(DEFAULTS, None).unwrap();
+    assert!(none.dry_run && !none.consent_before_creating_folders);
+}
+
+#[test]
+fn malformed_overlay_is_an_error() {
+    assert!(Settings::parse_with_overlay(DEFAULTS, Some("dry_run = \"no\"")).is_err());
+}
+
+#[test]
 fn no_inputs_give_an_empty_plan() {
     let report = compose(
         &Inputs {

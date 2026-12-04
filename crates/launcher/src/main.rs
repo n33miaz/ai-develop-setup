@@ -234,13 +234,21 @@ fn installation_commands(
 }
 
 fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let settings = plan::Settings::parse(include_str!("../../../defaults/installer.toml"))?;
-    if !settings.dry_run {
-        return Err("applying the installer plan is not available yet".into());
-    }
     let exe = env::current_exe()?;
     let config = Config::load(None)?;
     let control = exe.parent().unwrap().join(&config.control_dir);
+    let overlay = match fs::read_to_string(control.join(plan::OVERLAY_FILE)) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let settings = plan::Settings::parse_with_overlay(
+        include_str!("../../../defaults/installer.toml"),
+        overlay.as_deref(),
+    )?;
+    if !settings.dry_run {
+        return Err("applying the installer plan is not available yet".into());
+    }
     let first_run = first_run::plan(&[control], &[]);
     let report = plan::compose(
         &plan::Inputs {
