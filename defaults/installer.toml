@@ -26,3 +26,11 @@ create_desktop_shortcut = false
 # Desligada por padrão: quando habilitada, exige escolha explícita da pasta pelo dono,
 # backup prévio, plano em dry-run e confirmação item a item antes de mover qualquer arquivo.
 file_organization_enabled = false
+
+# Pastas privadas criadas por `ads-launcher --installer-apply --consent`, relativas à pasta de
+# instalação, na ordem dada. Só entram passos que não pedem backup. Use / entre componentes.
+apply_folders = ["private", "profiles"]
+
+# Diário de progresso do `--installer-apply`, um arquivo JSON por linha, dentro da pasta de
+# instalação. Cada passo grava seu resultado; só o nome do passo e o desfecho, nunca segredos.
+apply_journal_file = "installer-apply.jsonl"

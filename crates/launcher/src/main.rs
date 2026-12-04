@@ -4,6 +4,8 @@ mod console;
 // Called by the installer first-run step, which is not wired yet.
 #[allow(dead_code)]
 mod first_run;
+mod installer_apply;
+mod installer_config;
 #[cfg(test)]
 mod installer_defaults_tests;
 mod supervisor;
@@ -21,6 +23,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] |     --installer-apply --consent | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -226,6 +229,17 @@ fn installation_commands(
 
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|flag| flag == "--installer-apply") {
+        let consent = match &args[1..] {
+            [] => false,
+            [flag] if flag == installer_apply::CONSENT_FLAG => true,
+            _ => return Err(USAGE.into()),
+        };
+        for line in installer_apply::run_command(consent, env::var_os("LOCALAPPDATA"))? {
+            println!("{line}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let (deadline, args) = match args.as_slice() {
         [flag, seconds, rest @ ..] if flag == "--check-ready" => {
             let seconds = seconds
@@ -248,10 +262,7 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             return Ok(ExitCode::SUCCESS);
         }
         _ => {
-            return Err(
-                "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --version"
-                    .into(),
-            );
+            return Err(USAGE.into());
         }
     };
     let exe = env::current_exe()?;
