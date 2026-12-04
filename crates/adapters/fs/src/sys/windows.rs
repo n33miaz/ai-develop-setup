@@ -25,10 +25,14 @@ use windows::Wdk::Storage::FileSystem::{
     NtQueryVolumeInformationFile, NtSetInformationFile,
 };
 use windows::Win32::Foundation::{
-    HANDLE, NTSTATUS, OBJECT_ATTRIBUTE_FLAGS, STATUS_DIRECTORY_NOT_EMPTY, STATUS_NOT_A_DIRECTORY,
-    STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
-    UNICODE_STRING,
+    HANDLE, HLOCAL, LocalFree, NTSTATUS, OBJECT_ATTRIBUTE_FLAGS, STATUS_DIRECTORY_NOT_EMPTY,
+    STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, UNICODE_STRING,
 };
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, TokenUser};
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ACCESS_RIGHTS, FILE_ADD_FILE, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
@@ -37,7 +41,7 @@ use windows::Win32::Storage::FileSystem::{
     FileStandardInfo, GetFileInformationByHandleEx, SYNCHRONIZE,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
-use windows::core::PWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use super::{Error, Identity, Kind, Meta, Mount, VolumeFacts, plain};
 
@@ -139,6 +143,69 @@ impl From<Refusal> for Error {
     }
 }
 
+/// Memory the system allocated for the caller, released with `LocalFree` when dropped.
+struct LocalMemory(*mut c_void);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from a call documented to be released with `LocalFree`
+        // and is released only here.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+    }
+}
+
+/// The user of this process, in text form (`S-1-...`).
+fn user_sid() -> io::Result<String> {
+    // The pseudo handle of the token of this process (`GetCurrentProcessToken`).
+    let token = HANDLE(-4_isize as *mut c_void);
+    // `TOKEN_USER` followed by the identifier it points to; `u64` keeps the alignment.
+    let mut buffer = [0_u64; 32];
+    let mut written = 0_u32;
+    // SAFETY: the buffer is writable for the size passed and `written` outlives the call.
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size_of_val(&buffer) as u32,
+            &raw mut written,
+        )
+    }
+    .map_err(system_error)?;
+    // SAFETY: the call succeeded, so the buffer starts with an aligned, initialized
+    // `TOKEN_USER`, whose first field points to the identifier, inside `buffer`.
+    let sid = unsafe { *buffer.as_ptr().cast::<PSID>() };
+    let mut text = PWSTR::null();
+    // SAFETY: `sid` points into `buffer`, alive during the call; `text` receives a new string.
+    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }.map_err(system_error)?;
+    let _memory = LocalMemory(text.0.cast());
+    // SAFETY: the call succeeded, so `text` is a valid, terminated wide string, released only
+    // after this copy.
+    unsafe { text.to_string() }.map_err(io::Error::other)
+}
+
+/// A descriptor owned by the user of this process, with a protected access list whose only
+/// entry is that user's: nothing is inherited from the folder.
+fn private_descriptor() -> io::Result<LocalMemory> {
+    let rule: Vec<u16> = format!("O:{0}D:P(A;;FA;;;{0})", user_sid()?)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `rule` is a terminated wide string alive during the call; `descriptor` receives
+    // a new allocation.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(rule.as_ptr()),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            None,
+        )
+    }
+    .map_err(system_error)?;
+    Ok(LocalMemory(descriptor.0))
+}
+
 /// Opens or creates `name` relative to the open folder `root`. An empty name opens `root`
 /// itself again, with another access.
 fn open_at(
@@ -148,6 +215,20 @@ fn open_at(
     share: FILE_SHARE_MODE,
     disposition: NTCREATEFILE_CREATE_DISPOSITION,
     options: NTCREATEFILE_CREATE_OPTIONS,
+) -> Result<File, Refusal> {
+    open_with(root, name, access, share, disposition, options, None)
+}
+
+/// Like [`open_at`]; an entry it creates gets `descriptor` instead of what the folder passes
+/// on.
+fn open_with(
+    root: &File,
+    name: &str,
+    access: FILE_ACCESS_RIGHTS,
+    share: FILE_SHARE_MODE,
+    disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    options: NTCREATEFILE_CREATE_OPTIONS,
+    descriptor: Option<&LocalMemory>,
 ) -> Result<File, Refusal> {
     let mut wide: Vec<u16> = name.encode_utf16().collect();
     let Ok(bytes) = u16::try_from(wide.len() * 2) else {
@@ -166,13 +247,14 @@ fn open_at(
         RootDirectory: raw(root),
         ObjectName: &text,
         Attributes: OBJECT_ATTRIBUTE_FLAGS(0),
-        SecurityDescriptor: std::ptr::null(),
+        SecurityDescriptor: descriptor
+            .map_or(std::ptr::null(), |memory| memory.0.cast_const().cast()),
         SecurityQualityOfService: std::ptr::null(),
     };
     let mut handle = HANDLE::default();
     let mut block = IO_STATUS_BLOCK::default();
-    // SAFETY: `attributes` points to `text`, which points to `wide`; the three live until the
-    // call returns, and `handle` and `block` are valid places to write to.
+    // SAFETY: `attributes` points to `text`, which points to `wide`, and to the descriptor;
+    // all live until the call returns, and `handle` and `block` are valid places to write to.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
@@ -580,13 +662,23 @@ impl Node {
     }
 
     /// Like [`Self::create_file`], with the meta of the handle returned: the object this call
-    /// created. The access list is the one the file inherits from the folder.
+    /// created. It is created owned by the user of this process with an access list of that
+    /// user alone, protected, so nothing the folder grants others reaches it.
     pub fn create_private_file(&self, name: &str) -> Result<(File, Meta), Error> {
         plain(name)?;
         let options =
             NTCREATEFILE_CREATE_OPTIONS(FILE_NON_DIRECTORY_FILE.0 | FILE_SYNCHRONOUS_IO_NONALERT.0);
         let access = FILE_ACCESS_RIGHTS(FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0);
-        let file = open_at(&self.file, name, access, SHARED, FILE_CREATE, options)?;
+        let descriptor = private_descriptor()?;
+        let file = open_with(
+            &self.file,
+            name,
+            access,
+            SHARED,
+            FILE_CREATE,
+            options,
+            Some(&descriptor),
+        )?;
         let meta = meta_of(&file)?;
         Ok((file, meta))
     }

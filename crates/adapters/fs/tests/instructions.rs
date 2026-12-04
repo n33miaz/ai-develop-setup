@@ -919,3 +919,40 @@ fn the_written_file_is_private_to_the_owner() {
         .unwrap();
     assert_eq!(mode(&file), 0o600, "replaced");
 }
+
+#[cfg(windows)]
+#[test]
+fn the_copy_and_the_written_file_take_no_access_from_the_folder() {
+    use std::process::Command;
+    let sandbox = Sandbox::new("instructions-access-list");
+    let (file, targets) = claude(&sandbox);
+    // Everyone may read what is created in the folder from now on.
+    let granted = Command::new("icacls")
+        .arg(file.parent().unwrap())
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(granted.status.success(), "{granted:?}");
+    fs::write(&file, BLOCK_V1).unwrap();
+
+    let applied = targets
+        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY, allow)
+        .unwrap();
+
+    for path in [applied.backup.unwrap(), file] {
+        let script = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display());
+        // A module path inherited from a newer PowerShell breaks `Get-Acl` in this one.
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env_remove("PSModulePath")
+            .output()
+            .unwrap();
+        let sddl = String::from_utf8_lossy(&out.stdout);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && sddl.contains("D:P"),
+            "{sddl}{error}"
+        );
+        assert!(!sddl.contains(";WD)"), "{}: {sddl}", path.display());
+    }
+}

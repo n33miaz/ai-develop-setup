@@ -11,7 +11,7 @@ use std::path::Path;
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, StatxAttributes, StatxFlags,
-    fstatfs, fsync, mkdirat, open, openat, renameat_with, statx, unlinkat,
+    fchmod, fstatfs, fsync, mkdirat, open, openat, renameat_with, statx, unlinkat,
 };
 
 use super::{Error, Identity, Kind, Meta, Mount, VolumeFacts, plain};
@@ -220,7 +220,10 @@ impl Node {
         plain(name)?;
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let fd = openat(&self.fd, name, flags, Mode::from_raw_mode(0o600))?;
+        let private = Mode::from_raw_mode(0o600);
+        let fd = openat(&self.fd, name, flags, private)?;
+        // The umask may have taken the owner's read right from the mode asked for.
+        fchmod(&fd, private)?;
         let stat = statx(&fd, "", AtFlags::EMPTY_PATH, WANTED)?;
         Ok((File::from(fd), meta_of(&stat)))
     }
