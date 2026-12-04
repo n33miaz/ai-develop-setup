@@ -7,6 +7,8 @@ mod first_run;
 #[cfg(test)]
 mod installer_defaults_tests;
 // Called by the installer steps, which are not wired yet.
+#[cfg(test)]
+mod installer_e2e_tests;
 #[allow(dead_code)]
 mod journal;
 mod plan;
