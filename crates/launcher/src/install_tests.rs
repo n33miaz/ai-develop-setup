@@ -327,25 +327,29 @@ fn planned_root_that_gains_a_file_survives_execution() {
     assert!(plan.entries().all(Path::exists));
 }
 
-#[cfg(unix)]
 #[test]
 fn unsupported_unlink_preserves_every_entry_and_offers_no_removal() {
     let root = root_in(&base());
     root.install_version("1", |dir| fs::write(dir.join("bin"), b"original"))
         .unwrap();
-    let inventory = root.inventory().unwrap();
-    let file = root.versions_dir().join("1/bin");
-    fs::rename(&file, root.path().join("original")).unwrap();
-    fs::write(&file, b"original").unwrap();
     assert_eq!(
-        root.plan_uninstall().unwrap_err().kind(),
+        root.plan_uninstall_with(Unlink::Unsupported)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::Unsupported
     );
+    let inventory = root.inventory().unwrap();
+    assert!(inventory.entries().any(|p| p == root.path()));
+    // The plan still matches, so only the missing unlink can refuse the removal.
+    assert!(root.inventory().unwrap() == inventory);
     assert_eq!(
-        root.uninstall(&inventory).unwrap_err().kind(),
+        root.uninstall_with(&inventory, Unlink::Unsupported)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::Unsupported
     );
     assert!(inventory.entries().all(Path::exists));
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
     assert_eq!(
         fs::read(root.versions_dir().join("1/bin")).unwrap(),
         b"original"
