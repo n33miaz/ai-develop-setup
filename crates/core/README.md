@@ -29,6 +29,15 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 [`refusal`](src/refusal.rs) monta a oferta de outro modelo após recusa ou filtro de segurança, a partir dos eventos `session.refusal_detected:1` do mesmo trabalho. Usa a ordem e as regras do roteador e a cota observada, nunca repete ferramenta e modelo que já recusaram e não oferece nada com orçamento parado, passagem em `off` ou [`defaults/refusal.toml`](../../defaults/refusal.toml) desligado. A rota só é aceita com um evento `accepted` de `session.handoff:4` para a mesma passagem e sessão, emitido por um aparelho do dono da linhagem no instante do aceite. O evento deve trazer o gatilho `model_refusal`, o canal e o `alternative_id` da rota escolhida entre as oferecidas. `detected` monta o evento de recusa só para ferramenta, provedor e modelo do catálogo. O núcleo não detecta a recusa nem abre a sessão.
 
+## Organização de pasta
+
+[`organize`](src/organize.rs) planeja a arrumação de uma pasta escolhida e não toca o disco. Recebe a pasta, a listagem dos itens de primeiro nível (sem seguir links) e a política de [`defaults/organize.toml`](../../defaults/organize.toml); devolve um `record.organize-plan:1` com um movimento por arquivo regular: origem, destino `<categoria>/<nome>`, cópia de segurança em `<backup_dir>/<id do plano>/<nome>` e o consentimento daquele item. Tudo é relativo à pasta escolhida.
+
+- A pasta escolhida passa pela mesma normalização textual do portão (`..`, caminho relativo, variável, rede, curinga e a raiz de um disco são recusados). Um nome da listagem que seja vazio, `.`, `..`, tenha separador ou caractere de controle recusa a listagem inteira: ela não seria os filhos diretos de uma pasta.
+- Link simbólico, pasta, arquivo especial, arquivo oculto (com `skip_hidden`), nome que colide com uma pasta de destino ou com outro nome da listagem (sem diferenciar maiúsculas) e nome inseguro no Windows ficam em `skipped`, com o motivo, e nunca viram movimento.
+- O plano nasce em ensaio (`dry_run = true`) e todo item nasce sem consentimento. `leave_dry_run` encerra o ensaio sem consentir nada; `grant_consent` marca só os itens nomeados e recusa durante o ensaio ou com nome que não é um movimento planejado; `executable` devolve vazio durante o ensaio e, depois dele, só os itens consentidos. O contrato recusa um plano em ensaio com item consentido.
+- A saída não depende da ordem da listagem. Quem executa (um adaptador) tem de abrir cada nome sem seguir link e conferir a cerca no momento do uso; o planejador não substitui essa conferência.
+
 ## Fila contínua
 
 A [política da fila](src/queue.rs) restaura a fila parada e calcula transições usando o registro atual e, quando exigido, o aparelho autenticado. O aparelho autenticado leva o dono a que pertence e o canal (`Channel`, do próprio núcleo, convertido no `via` de cada evento). A política confere esse dono contra o da fila. A partida, o teto de custo e a falta de recursos param a fila com os dados de `queue.stopped` do daemon. Na partida, a restauração considera o retrato e o último estado registrado no log, e registra a parada se qualquer um dos dois indicar a fila ligada.

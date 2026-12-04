@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "plan_id": "01JD0000000000000000000003",
+  "created_at": "2026-12-03T12:10:00Z",
+  "root": "/srv/empty",
+  "dry_run": true,
+  "moves": [],
+  "skipped": []
+}

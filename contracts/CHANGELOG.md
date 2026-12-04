@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-03
+
+- Contrato novo `record.organize-plan:1`: plano de organização de uma pasta, com origem, destino, cópia de segurança e consentimento por item, e `dry_run` como padrão.
+
 ## 2026-11-29
 
 - Tipo novo `manifest` e contrato novo `manifest.package:1`: o manifesto do pacote de instalação, com o SHA-256 obrigatório do zip e de cada arquivo (hexadecimal minúsculo, sem prefixo, diferente do `common.sha256:1`).
