@@ -738,16 +738,16 @@ fn an_unchanged_plan_succeeds_on_a_read_only_file() {
     fs::write(&file, &text).unwrap();
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
     assert_eq!(plan.change(), Change::Unchanged);
-    let mut permissions = fs::metadata(&file).unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&file, permissions.clone()).unwrap();
+    let original = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
     let folder = snapshot(file.parent().unwrap());
 
     let result = targets.apply(&plan, DAY, |step| panic!("nothing to ask: {step:?}"));
 
-    #[allow(clippy::permissions_set_readonly_false)]
-    permissions.set_readonly(false);
-    fs::set_permissions(&file, permissions).unwrap();
+    fs::set_permissions(&file, original.clone()).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().permissions(), original);
     let applied = result.unwrap();
     assert_eq!(applied.change, Change::Unchanged);
     assert!(applied.backup.is_none());
