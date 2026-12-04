@@ -197,8 +197,20 @@ pasta por versão em `versions/<versão>` e o arquivo `current`, o ponteiro de
 versão atual. Uma versão só aparece completa: é montada em
 `versions/.<versão>.partial` (o ponto inicial a separa dos nomes de versão
 aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava
-um temporário novo e renomeia). Nomes e limites ficam em
-[`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
+um temporário novo, sincroniza no disco e renomeia; se a sincronização falhar,
+o ponteiro anterior fica). Nomes e limites ficam em
+[`defaults/installer.toml`](../../defaults/installer.toml) (tabela `[layout]`), com padrão e explicação.
+
+A raiz, `versions`, cada pasta de versão e a montagem são criadas acessíveis só
+pela conta atual (no Unix, modo 0700; no Windows, dono e lista de acesso
+protegida só com a conta). Uma dessas pastas já existente com outro dono ou com
+acesso de outra conta além do sistema local faz a instalação, o dry-run e a leitura da versão atual
+devolverem `PermissionDenied` antes de gravar ou remover qualquer coisa. A
+conferência é a mesma da pasta de controle (`ControlDir::open_user_owned`, em
+`crates/private-dir`). Uma sessão elevada do Windows cria pastas com dono
+Administradores, que são recusadas; instale numa sessão comum. Para seguir,
+restrinja a pasta à própria conta, ou faça backup e mova-a para fora para o
+lançador recriá-la.
 
 Ao concluir a montagem, o lançador grava o recibo em um arquivo temporário
 exclusivo dentro da montagem. O recibo contém a versão, os caminhos relativos
@@ -207,18 +219,29 @@ sincronização, o lançador publica o recibo em `versions/.<versão>.pending`.
 Um recibo pendente existente é preservado. Depois de publicar a pasta e trocar
 `current`, o lançador renomeia o recibo para `.<versão>.receipt`. Se a ativação
 falhar, corrija a causa e instale a mesma versão de novo. O lançador monta o
-pacote novamente e exige que tanto a montagem quanto a pasta publicada
-coincidam com o recibo pendente antes de trocar o ponteiro. A versão anterior
-continua disponível. O recibo pressupõe a integridade dos metadados locais da
+pacote novamente em `versions/.<versão>.verify` e exige que tanto a montagem
+quanto a pasta publicada coincidam com o recibo pendente antes de trocar o
+ponteiro. A versão anterior continua disponível. O recibo pressupõe a integridade dos metadados locais da
 conta. A autenticidade do pacote depende da conferência do manifesto assinado.
 
 Se a montagem falhar ou o processo parar antes da publicação, a versão anterior
 continua atual. O lançador preserva a pasta parcial, inclusive um recibo
 temporário incompleto. Faça backup e mova essa pasta antes de repetir a
-instalação. Na retomada de uma versão já publicada, o lançador pode usar outra
-pasta de montagem. No Windows ele remove a montagem de conferência por
-identificadores abertos após validar o pacote. No Unix a montagem fica no
-disco. Um temporário de ponteiro já existente também é preservado.
+instalação. Um temporário de ponteiro já existente também é preservado.
+
+Na retomada de uma versão já publicada, a montagem de conferência tem nome fixo
+e é removida na mesma execução, com as conferências da desinstalação, tanto
+depois de o pacote coincidir quanto depois de divergir; repetir a retomada não
+acumula pastas. Se a remoção falhar (por exemplo, por um link dentro da
+montagem), a pasta fica e a próxima retomada recusa com `AlreadyExists` até o
+dono fazer backup e movê-la; enquanto ela existir, o dry-run da desinstalação
+também recusa. Antes de criar a montagem, o lançador confere se o volume
+oferece identificadores de arquivo e transação do NTFS. Sem esse suporte (Unix,
+ReFS e Dev Drive, FAT e exFAT, unidade de rede), a retomada devolve
+`Unsupported` sem criar nada, sempre. A opção segura nesse caso é fazer backup
+e mover `versions/<versão>` e `versions/.<versão>.pending` para fora da raiz e
+instalar de novo: a instalação nova não remove nada. O risco está registrado em
+[`docs/risks.md`](../../docs/risks.md#desinstalação-depende-de-transação-do-ntfs).
 
 Cabe ao programa que chama o módulo fazer backup da instalação, apresentar as
 entradas de `plan_uninstall` (dry-run) e obter confirmação sobre essa lista.

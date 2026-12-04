@@ -21,6 +21,20 @@ impl PartialEq for Identity {
 
 impl Eq for Identity {}
 
+/// Fails unless the volume holding `pending` supplies file identities and transacted
+/// removal. The receipt is opened in a transaction that is rolled back; nothing is staged.
+pub(super) fn check_volume(pending: &Path) -> io::Result<()> {
+    let path = fs::canonicalize(pending.parent().expect("versions directory"))?
+        .join(pending.file_name().expect("pending receipt"));
+    let identity = Identity::open(&path)?;
+    let transaction = RemovalTransaction::begin()?;
+    let entry = transaction.open(&path, true)?;
+    if ads_private_dir::file_id(entry.file())? != identity.id {
+        return Err(io::Error::other("pending receipt was replaced"));
+    }
+    Ok(())
+}
+
 impl Identity {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         let file = fs::OpenOptions::new()
