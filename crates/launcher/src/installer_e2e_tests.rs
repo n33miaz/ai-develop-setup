@@ -166,16 +166,30 @@ fn apply_keeps_existing_contents_and_never_follows_a_file_in_the_way() {
     assert_eq!(outside(&layout), outside_before);
 }
 
+/// Removes the probe folders (never recursively) even when an assertion fails.
+struct ProbeCleanup(PathBuf);
+
+impl Drop for ProbeCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(self.0.join("folder"));
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
 #[test]
 fn relative_paths_are_never_created_anywhere() {
     let layout = layout();
     let outside_before = outside(&layout);
-    let relative = PathBuf::from("installer-e2e-relative-probe/folder");
+    let probe = PathBuf::from(format!("installer-e2e-probe-{}", std::process::id()));
+    assert!(!probe.exists());
+    let _cleanup = ProbeCleanup(probe.clone());
+    let relative = probe.join("folder");
 
     let applied = first_run::apply(std::slice::from_ref(&relative), &[]);
 
     assert!(matches!(applied.folders[0].state, FolderState::Unusable(_)));
     assert!(!relative.exists());
+    assert!(!probe.exists());
     assert_eq!(outside(&layout), outside_before);
 }
 
