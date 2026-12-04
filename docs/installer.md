@@ -22,7 +22,7 @@ Os parâmetros de origem do pacote, pasta de instalação, atalhos e organizaç�
 |---|---|
 | Pacote e manifesto assinado no CI | O workflow `package.yml` gera um pacote de teste e um manifesto com SHA-256. A assinatura e a publicação do pacote instalável ainda faltam. |
 | Programa de instalação por usuário | Não existe. O lançador (`ads-launcher`) supervisiona daemon, host e casca, mas a troca de versão, o ponteiro atômico e o rollback dependem da entrega de atualização da ADR 0015. |
-| Desinstalação segura | Não existe. |
+| Desinstalação segura | Não existe. O plano puro de atalhos já existe em `ads-launcher` (módulo `shortcuts`): deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho e uma lista de remoção só com o que o instalador registrou. Ainda não cria nem remove arquivos. |
 | Primeiro uso (pastas, cofre, detecção por status) | Existem peças isoladas: `ads-private-dir` (pastas privadas), o adaptador do cofre do Windows e o adaptador de cada ferramenta com consulta de status. Não há um passo de primeiro uso que as componha. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
 | Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta autenticada do lançador. O ensaio completo depende do pacote, do instalador e do desinstalador. |
