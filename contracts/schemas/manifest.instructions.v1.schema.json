@@ -96,7 +96,7 @@
         "end": {
           "type": "string",
           "maxLength": 120,
-          "pattern": "^<!-- [^{}]* -->$"
+          "pattern": "^<!-- [^{} ][^{}]* -->$"
         },
         "version": {
           "type": "integer",

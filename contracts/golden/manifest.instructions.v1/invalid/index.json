@@ -102,5 +102,10 @@
     "rule": "O nome do arquivo do alvo não tem dois pontos seguidos.",
     "keyword": "not",
     "instancePath": "/targets/2/file_name"
+  },
+  "20-end-marker-blank.json": {
+    "rule": "O marcador de fechamento tem texto, não só espaços.",
+    "keyword": "pattern",
+    "instancePath": "/markers/end"
   }
 }

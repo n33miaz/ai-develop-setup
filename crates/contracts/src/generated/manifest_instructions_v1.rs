@@ -472,7 +472,8 @@ impl Serialize for ManifestInstructionsV1MarkersBegin {
     }
 }
 
-static MANIFEST_INSTRUCTIONS_V1_MARKERS_END_PATTERN: Pattern = Pattern::new(r"^<!-- [^{}]* -->$");
+static MANIFEST_INSTRUCTIONS_V1_MARKERS_END_PATTERN: Pattern =
+    Pattern::new(r"^<!-- [^{} ][^{}]* -->$");
 
 /// `markers.end` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]

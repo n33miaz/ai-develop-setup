@@ -32,6 +32,8 @@ pub enum InstructionsError {
     RepeatedTarget { id: String },
     /// Two targets share a `file_name`, compared without case as Windows does.
     RepeatedFileName { file_name: String },
+    /// The end marker equals the rendered begin marker, so the block would have no end.
+    MarkersAlike,
 }
 
 impl fmt::Display for InstructionsError {
@@ -58,6 +60,7 @@ impl fmt::Display for InstructionsError {
             Self::RepeatedFileName { file_name } => {
                 write!(f, "file name {file_name:?} appears more than once")
             }
+            Self::MarkersAlike => write!(f, "end marker equals the begin marker"),
         }
     }
 }
@@ -139,8 +142,16 @@ pub fn check_common_text<'a>(
 }
 
 /// Checks the rules the Schema cannot express across items: each target `id` and each
-/// `file_name` (without case) appears once.
+/// `file_name` (without case) appears once, and the end marker differs from the begin one.
 pub fn check_manifest(manifest: &ManifestInstructionsV1) -> Result<(), InstructionsError> {
+    let markers = &manifest.markers;
+    let begin = markers
+        .begin
+        .as_str()
+        .replace("{{version}}", &markers.version.get().to_string());
+    if markers.end.as_str() == begin {
+        return Err(InstructionsError::MarkersAlike);
+    }
     let mut ids = BTreeSet::new();
     let mut file_names = BTreeSet::new();
     for target in manifest.targets.as_slice() {

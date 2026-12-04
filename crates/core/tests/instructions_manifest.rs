@@ -352,3 +352,18 @@ fn a_rendered_text_over_the_limit_is_refused_not_cut() {
         text.len()
     );
 }
+
+#[test]
+fn an_end_marker_equal_to_the_rendered_begin_is_refused() {
+    let mut value = manifest_json();
+    value["markers"]["end"] = Value::from("<!-- ads:begin instructions v1 -->");
+    let typed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        instructions::check_manifest(&typed),
+        Err(InstructionsError::MarkersAlike)
+    );
+
+    let mut value = manifest_json();
+    value["markers"]["end"] = Value::from("<!--  -->");
+    assert!(serde_json::from_value::<ManifestInstructionsV1>(value).is_err());
+}

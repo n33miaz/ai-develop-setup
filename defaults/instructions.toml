@@ -55,7 +55,7 @@ placeholders = ["projects_root", "quarantine_dir", "authorship_rule", "restricte
 # "<!-- ads:begin instructions v{{version}} -->".
 begin = "<!-- ads:begin instructions v{{version}} -->"
 
-# Linha que fecha o bloco. Padrão "<!-- ads:end -->". Trocar um marcador deixa blocos já instalados órfãos; reinstale
+# Linha que fecha o bloco. Padrão "<!-- ads:end -->". Precisa ter texto e ser diferente do marcador de abertura. Trocar um marcador deixa blocos já instalados órfãos; reinstale
 # antes de apagar o antigo.
 end = "<!-- ads:end -->"
 
