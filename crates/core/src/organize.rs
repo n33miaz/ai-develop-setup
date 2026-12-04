@@ -266,7 +266,9 @@ pub fn plan(
     let mut name_counts = HashMap::new();
     for entry in entries {
         if plain_name(&entry.name) {
-            *name_counts.entry(entry.name.to_lowercase()).or_insert(0usize) += 1;
+            *name_counts
+                .entry(entry.name.to_lowercase())
+                .or_insert(0usize) += 1;
         }
     }
     let mut moves = Vec::new();

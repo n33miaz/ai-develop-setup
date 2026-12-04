@@ -420,7 +420,10 @@ fn policy_accepts_folder_names_the_planner_can_contractually_use() {
         .replace("other_folder = \"other\"", "other_folder = \"work files\"");
     let policy = OrganizePolicy::parse(&text).unwrap();
     let p = plan(&policy, ROOT, id(), ts(), &[file("notes.bin")]).unwrap();
-    assert_eq!(p.moves.as_slice()[0].destination.as_str(), "work files/notes.bin");
+    assert_eq!(
+        p.moves.as_slice()[0].destination.as_str(),
+        "work files/notes.bin"
+    );
 }
 
 fn golden(name: &str) -> serde_json::Value {
