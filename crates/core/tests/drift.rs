@@ -66,6 +66,42 @@ fn lost_end_marker_counts_as_edited() {
 }
 
 #[test]
+fn duplicate_end_marker_counts_as_edited() {
+    let installed = format!("{}<!-- ads:end -->\n", rendered());
+    assert_eq!(state_of(Some(&installed)).1, BlockState::Edited);
+}
+
+#[test]
+fn malformed_opening_marker_counts_as_edited() {
+    let installed = rendered().replace("instructions v3", "instructions 3");
+    assert_eq!(state_of(Some(&installed)).1, BlockState::Edited);
+}
+
+#[test]
+fn repeated_block_counts_as_edited() {
+    let installed = rendered().repeat(2);
+    assert_eq!(state_of(Some(&installed)).1, BlockState::Edited);
+}
+
+#[test]
+fn end_marker_before_opening_counts_as_edited() {
+    let installed = format!("<!-- ads:end -->\n{}", rendered());
+    assert_eq!(state_of(Some(&installed)).1, BlockState::Edited);
+}
+
+#[test]
+fn trailing_whitespace_and_absent_final_newline_are_current() {
+    let installed = rendered().lines().collect::<Vec<_>>().join(" \t\r\n") + " \t";
+    let (report, state) = state_of(Some(&installed));
+    assert_eq!(state, BlockState::Current);
+    let target = &report.targets[0];
+    assert_eq!(
+        target.installed_hash.as_deref(),
+        Some(target.expected_hash.as_str())
+    );
+}
+
+#[test]
 fn stale_phrase_is_found_by_source_line_and_phrase_only() {
     let sweeps = [
         Sweep {

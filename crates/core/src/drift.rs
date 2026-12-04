@@ -5,9 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::digest::sha256_text;
-
-const BEGIN_PREFIX: &str = "<!-- ads:begin instructions v";
-const END_MARKER: &str = "<!-- ads:end -->";
+use crate::instructions::{BEGIN_PREFIX, END_MARKER};
 
 /// Settings; the defaults live in `defaults/instructions-drift.toml`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -84,7 +82,7 @@ pub enum BlockState {
     Current,
     /// File or managed block absent.
     Missing,
-    /// Block present but different from the rendered one, or with a lost end marker.
+    /// Block differs from the rendered one, or the file has invalid managed markers.
     Edited,
 }
 
@@ -164,7 +162,7 @@ pub fn check(
         .map(|t| {
             let (state, installed_hash) = match t.content.map(block_of) {
                 None | Some(Found::None) => (BlockState::Missing, None),
-                Some(Found::Open(block)) => (BlockState::Edited, Some(block_hash(block))),
+                Some(Found::Invalid(block)) => (BlockState::Edited, Some(block_hash(block))),
                 Some(Found::Whole(block)) => {
                     let hash = block_hash(block);
                     let state = if hash == expected {
@@ -215,20 +213,40 @@ fn sweep(sweeps: &[Sweep<'_>], phrases: &[String]) -> Vec<StaleHit> {
 
 enum Found<'a> {
     None,
-    /// Begin marker without an end marker: the text from the begin marker to the end.
-    Open(&'a str),
+    /// Invalid markers: the text from the first marker line to the end of the file.
+    Invalid(&'a str),
     Whole(&'a str),
 }
 
-/// The first managed block, markers included.
+fn is_begin_marker(line: &str) -> bool {
+    line.strip_prefix(BEGIN_PREFIX)
+        .and_then(|rest| rest.strip_suffix(" -->"))
+        .is_some_and(|digits| {
+            digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u32>().is_ok()
+        })
+}
+
 fn block_of(text: &str) -> Found<'_> {
-    let Some(start) = text.find(BEGIN_PREFIX) else {
-        return Found::None;
-    };
-    let tail = &text[start..];
-    match tail.find(END_MARKER) {
-        Some(end) => Found::Whole(&tail[..end + END_MARKER.len()]),
-        None => Found::Open(tail),
+    let (mut start, mut end, mut offset) = (None, None, 0);
+    for line in text.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        if !line.contains("<!-- ads:begin") && !line.contains("<!-- ads:end") {
+            continue;
+        }
+        let marker = line.trim_end();
+        if start.is_none() && is_begin_marker(marker) {
+            start = Some(at);
+        } else if start.is_some() && end.is_none() && marker == END_MARKER {
+            end = Some(at + marker.len());
+        } else {
+            return Found::Invalid(&text[start.unwrap_or(at)..]);
+        }
+    }
+    match (start, end) {
+        (Some(start), Some(end)) => Found::Whole(&text[start..end]),
+        (Some(start), None) => Found::Invalid(&text[start..]),
+        (None, _) => Found::None,
     }
 }
 
