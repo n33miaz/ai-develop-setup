@@ -849,6 +849,10 @@ impl Serialize for ManifestInstructionsV1TargetsItemDisplayName {
 
 static MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_PATTERN: Pattern =
     Pattern::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$");
+static MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_EXCLUDED_1: Pattern = Pattern::new(
+    r"^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9])\.",
+);
+static MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_EXCLUDED_2: Pattern = Pattern::new(r"\.\.");
 
 /// `targets[].file_name` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -874,6 +878,8 @@ impl ManifestInstructionsV1TargetsItemFileName {
         let length = text.chars().count();
         length <= Self::MAX_CHARS
             && MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_PATTERN.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_EXCLUDED_1.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_EXCLUDED_2.matches(text)
     }
 
     pub fn as_str(&self) -> &str {

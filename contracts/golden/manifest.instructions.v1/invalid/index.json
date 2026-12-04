@@ -92,5 +92,15 @@
     "params": {
       "missingProperty": "restricted_paths_in_text"
     }
+  },
+  "18-file-name-device.json": {
+    "rule": "O nome do arquivo do alvo não é nome de dispositivo do Windows.",
+    "keyword": "not",
+    "instancePath": "/targets/2/file_name"
+  },
+  "19-file-name-double-dot.json": {
+    "rule": "O nome do arquivo do alvo não tem dois pontos seguidos.",
+    "keyword": "not",
+    "instancePath": "/targets/2/file_name"
   }
 }
