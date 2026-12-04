@@ -265,7 +265,8 @@ impl Targets {
                 return Err(Error::DuplicateTarget);
             }
             let folder = file.parent().and_then(|folder| folder.to_str());
-            let folder = AbsPath::parse(folder.ok_or(Error::BadPath)?).map_err(|_| Error::BadPath)?;
+            let folder =
+                AbsPath::parse(folder.ok_or(Error::BadPath)?).map_err(|_| Error::BadPath)?;
             let nested = |other: &AbsPath| {
                 folder.is_strictly_within(other) || other.is_strictly_within(&folder)
             };
@@ -520,7 +521,14 @@ impl Targets {
                 None => self.write_temp(folder, file, bytes, gate)?,
             };
             let into = file.with_file_name(&copy);
-            let moved = allowed(gate, Step::Backup { of: file, into: &into }).and_then(|()| {
+            let moved = allowed(
+                gate,
+                Step::Backup {
+                    of: file,
+                    into: &into,
+                },
+            )
+            .and_then(|()| {
                 claim_temp(folder, &temp)?
                     .move_to(folder, &copy)
                     .map(|()| true)
