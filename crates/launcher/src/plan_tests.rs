@@ -9,6 +9,7 @@ fn settings(consent: bool) -> Settings {
     Settings {
         dry_run: true,
         consent_before_creating_folders: consent,
+        first_run_tools: Vec::new(),
     }
 }
 
@@ -180,4 +181,98 @@ fn json_names_every_field_in_snake_case() {
     assert_eq!(step["needs_backup"], false);
     assert_eq!(step["needs_consent"], true);
     assert!(step["target"].is_string());
+}
+
+fn with_tools(names: &[&str]) -> Settings {
+    Settings {
+        first_run_tools: names.iter().map(|name| name.to_string()).collect(),
+        ..settings(false)
+    }
+}
+
+#[test]
+fn shipped_defaults_check_two_tools() {
+    let settings = Settings::parse(DEFAULTS).unwrap();
+    assert_eq!(settings.first_run_tools, ["claude", "codex"]);
+}
+
+#[test]
+fn each_configured_tool_adds_a_status_step_after_the_folders() {
+    let plan = first_run(vec![folder("/new", FolderState::Missing)]);
+    let report = compose(
+        &Inputs {
+            package_root: None,
+            first_run: Some(&plan),
+        },
+        &with_tools(&["tool-a", "tool-b"]),
+    );
+    let ids: Vec<_> = report.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["first_run.folder.0", "first_run.tool.0", "first_run.tool.1"]
+    );
+    let tool = &report.steps[2];
+    assert_eq!(tool.action, Action::CheckToolStatus);
+    assert_eq!(tool.target, "tool-b");
+    assert!(!tool.needs_backup && !tool.needs_consent);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["steps"][1]["action"], "check_tool_status");
+}
+
+#[test]
+fn tool_steps_do_not_depend_on_consent_and_need_the_first_run_input() {
+    let plan = first_run(Vec::new());
+    let mut consenting = with_tools(&["tool-a"]);
+    consenting.consent_before_creating_folders = true;
+    let report = compose(
+        &Inputs {
+            package_root: None,
+            first_run: Some(&plan),
+        },
+        &consenting,
+    );
+    assert_eq!(report.steps.len(), 1);
+    assert!(!report.steps[0].needs_consent);
+    let none = compose(
+        &Inputs {
+            package_root: None,
+            first_run: None,
+        },
+        &consenting,
+    );
+    assert!(none.steps.is_empty());
+}
+
+#[test]
+fn no_configured_tools_add_no_steps() {
+    let plan = first_run(Vec::new());
+    let report = compose(
+        &Inputs {
+            package_root: None,
+            first_run: Some(&plan),
+        },
+        &with_tools(&[]),
+    );
+    assert!(report.steps.is_empty());
+}
+
+#[test]
+fn overlay_can_replace_the_tool_list_and_rejects_bad_names() {
+    let settings =
+        Settings::parse_with_overlay(DEFAULTS, Some("first_run_tools = [\"tool-a\"]")).unwrap();
+    assert_eq!(settings.first_run_tools, ["tool-a"]);
+    for bad in [
+        "[\"\"]",
+        "[\"a\", \"a\"]",
+        "[\"A\"]",
+        "[\"../x\"]",
+        "[\"a b\"]",
+        "[\"1a\"]",
+    ] {
+        let overlay = format!("first_run_tools = {bad}");
+        assert!(
+            Settings::parse_with_overlay(DEFAULTS, Some(&overlay)).is_err(),
+            "{bad}"
+        );
+    }
 }

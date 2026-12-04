@@ -32,6 +32,17 @@ pub(crate) struct InstallerConfig {
     pub(crate) consent_before_creating_folders: bool,
     pub(crate) apply_folders: Vec<String>,
     pub(crate) apply_journal_file: String,
+    pub(crate) first_run_tools: Vec<String>,
+}
+
+pub(crate) fn valid_tool_names(names: &[String]) -> bool {
+    names.iter().enumerate().all(|(i, name)| {
+        name.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+            && !names[..i].contains(name)
+    })
 }
 
 fn unsafe_component(path: &str) -> bool {
@@ -56,6 +67,9 @@ impl InstallerConfig {
         let journal = &config.apply_journal_file;
         if journal.contains('/') || unsafe_component(journal) {
             return Err("apply_journal_file must be a plain file name".into());
+        }
+        if !valid_tool_names(&config.first_run_tools) {
+            return Err("first_run_tools must be unique plain tool names".into());
         }
         Ok(config)
     }
