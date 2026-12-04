@@ -102,7 +102,7 @@ pub(super) fn safe_relative_path(path: &str) -> bool {
                 && !segment.ends_with('.')
                 && !segment.ends_with(' ')
                 && !segment.contains(['\\', ':'])
-                && !crate::reserved_control_name(&segment.to_ascii_lowercase())
+                && !crate::reserved_control_name(segment)
         })
 }
 
