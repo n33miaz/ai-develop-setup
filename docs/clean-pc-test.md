@@ -1,39 +1,56 @@
 # Teste de instalação em um PC limpo
 
-Este roteiro descreve o ensaio manual em Windows Sandbox. A consulta de prontidão já pode ser exercitada com os binários do desktop. O ensaio completo depende da publicação do pacote instalável, do manifesto assinado e do desinstalador.
+Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos. Os comandos de instalação e remoção estão vazios e as etapas que exercitam o produto ficam pendentes.
 
 ## Pré-requisitos
 
-- Windows 10/11 x64 com Windows Sandbox habilitado.
-- Pacote de instalação e manifesto assinado obtidos previamente por um canal confiável, além da chave pública de verificação publicada pelo projeto.
-- Pasta `C:\clean-pc-test\input` no computador hospedeiro contendo somente esses arquivos. O Sandbox a monta em `C:\clean-pc-test\input`, somente para leitura; a rede fica desligada.
-- Use os caminhos de instalação e os comandos de verificação e remoção documentados para a versão testada.
+| Etapa | O que conferir antes de começar |
+|---|---|
+| Ambiente | Host Windows 10/11 x64 com o Windows Sandbox habilitado. Tenha Python no host para o teste da configuração. Registre a versão e a compilação do Windows. |
+| Instalação — bloqueada | Exige instalador por usuário que funcione offline, pacote e manifesto da mesma versão, assinatura do manifesto, chave pública obtida por canal confiável e instruções de verificação. O pacote instalável, o manifesto assinado e o programa de instalação estão pendentes. |
+| Saúde — disponível com binários desktop | Com os padrões do lançador, confira a presença de `ads-launcher.exe`, `ads-ptyhost.exe`, `ads-daemon.exe` e `ads-shell.exe` da mesma compilação. Registre a versão ou commit de origem. |
+| Desinstalação — bloqueada | Exige instalação concluída, desinstalador oficial e relação das pastas e atalhos que a versão deve remover. A implementação está pendente. |
 
-Não coloque credenciais, dados pessoais nem arquivos que não devam ser expostos ao ambiente de teste na pasta mapeada. O Sandbox é descartável, mas o compartilhamento permite que o convidado leia todo o conteúdo dessa pasta.
+O [estado do instalador](installer.md) acompanha essas dependências. Se faltar uma entrada, marque a etapa como **bloqueada** e registre qual entrada faltou.
 
 ## Abrir o ambiente
 
-1. Confirme no host que a pasta de entrada contém apenas o pacote e o manifesto da mesma versão e que ambos foram obtidos por canal confiável.
-2. Abra `tools/sandbox/clean-pc-install.wsb` com duplo clique. O Windows Sandbox deve iniciar sem conectividade de rede e com a pasta de entrada montada como somente leitura.
-3. No convidado, confira que os arquivos esperados estão em `C:\clean-pc-test\input`. Não baixe arquivos nem habilite rede.
+1. Na raiz do repositório, no host, execute `python -B tools/test_sandbox_config.py -v`. Espere `OK`. O teste lê o XML e exige rede desabilitada e todas as pastas mapeadas somente para leitura.
+2. No host, prepare a pasta de entrada indicada em [clean-pc-install.wsb](../tools/sandbox/clean-pc-install.wsb). O caminho é `C:\clean-pc-test\input` tanto no host quanto no convidado. Inclua somente as entradas da etapa escolhida. O convidado poderá ler tudo ali.
+3. Abra esse arquivo `.wsb` no host. No convidado, confira os nomes com `Get-ChildItem -LiteralPath 'C:\clean-pc-test\input' -Name` e mantenha a rede desligada. Confirme que o PowerShell do convidado roda sem elevação com o comando abaixo. Prossiga se o resultado for `False`. Se só houver sessão elevada, registre a falta de sessão comum como bloqueio.
+
+   ```powershell
+   $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+   $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+   ```
+
+4. Para o ciclo completo, anote antes da instalação se existem as pastas e os atalhos previstos pela versão. Eles devem estar ausentes. Crie um arquivo de teste com conteúdo sintético fora das pastas do produto, em uma pasta gravável do convidado. Anote seu SHA-256 com `Get-FileHash -LiteralPath <arquivo> -Algorithm SHA256`, substituindo `<arquivo>` pelo caminho entre aspas. Guarde essa referência para o teste de remoção.
 
 ## Instalar
 
-1. Use o comando de verificação de assinatura documentado para a versão para validar o manifesto e o SHA-256 de cada arquivo do pacote. Interrompa o teste se a assinatura ou qualquer hash falhar.
-2. Execute o instalador oficial validado no passo anterior, sem elevação administrativa, seguindo as opções padrão documentadas.
-3. Confirme que a instalação foi feita somente para o usuário do Sandbox, que o atalho esperado apareceu no menu Iniciar e que o lançador iniciou o aplicativo.
-4. Registre a versão e o resultado observado sem copiar tokens, credenciais ou conteúdo privado para o relatório.
+Quando as entradas estiverem disponíveis:
+
+1. Use o verificador indicado pela versão com a chave confiável para validar a assinatura do manifesto. Depois confira o SHA-256 de cada arquivo do pacote contra esse manifesto. Registre o identificador da versão e o resultado de cada conferência. Se alguma falhar, marque **falhou** e interrompa antes de executar o instalador.
+2. Execute o comando de instalação publicado para a versão com as opções padrão. Confira o resultado indicado pelo instalador, a pasta de versão dentro da raiz por usuário e o executável apontado pelo atalho do menu Iniciar. Os [padrões do instalador](../defaults/installer.toml) preveem esse atalho e deixam o da área de trabalho desligado.
+3. Confirme que o instalador iniciou o aplicativo como usuário comum. Se ele já estiver aberto, use o procedimento de parada da seção seguinte antes de testar a abertura pelo atalho. Registre o resultado das duas partidas, o caminho relativo da instalação e os atalhos observados. Um pedido de elevação ou de download impede a aprovação do ensaio offline por usuário.
 
 ## Iniciar e consultar a saúde do daemon
 
-Na pasta dos binários instalados, execute como usuário comum:
+Use os binários instalados. Para testar **somente a saúde**, copie o conjunto desktop de origem conhecida para uma pasta gravável do convidado e registre a medição como avulsa. O lançador precisa criar sua pasta privada de controle.
+
+Antes da medição, libere a instalação. Se o aplicativo já estiver aberto, feche as sessões de terminal e solicite a parada do lançador criando o arquivo vazio `stop` na pasta de controle (por padrão, `launcher-control` ao lado do lançador). Aguarde a saída do lançador, da casca e do daemon. A parada normal deixa o host de terminal ativo. Confira o processo da instalação de teste e encerre esse host antes de reutilizar o canal. Consulte o [ciclo de vida do lançador](../crates/launcher/README.md).
+
+No PowerShell do convidado, entre na pasta dos binários e execute:
 
 ```powershell
+$timer = [Diagnostics.Stopwatch]::StartNew()
 .\ads-launcher.exe --check-ready 60
-$LASTEXITCODE
+$code = $LASTEXITCODE
+$timer.Stop()
+[pscustomobject]@{ ExitCode = $code; ElapsedMs = $timer.ElapsedMilliseconds }
 ```
 
-O smoke usa esse comando para a partida de teste. Ele exige o modo desktop e a instalação livre para iniciar o lançador. Se o instalador já iniciou o aplicativo no Sandbox, conclua o teste do atalho e pare o lançador pelo [sinal de parada](../crates/launcher/README.md) antes da partida de teste. Para reproduzir uma instalação com configuração própria, acrescente `--config <arquivo.toml>`.
+O comando inicia o lançador em modo desktop (`shell_autostart = true`). Para reproduzir uma instalação com configuração própria, acrescente `--config <arquivo.toml>` após o prazo.
 
 O argumento é o prazo total de prontidão em segundos inteiros positivos. O smoke usa 60 s, incluindo a espera pelo host, pelo daemon e pelo pipe de inicialização. A casca roda sem janela, confere a prova do daemon, autentica com `auth.hello` e espera um `Pong` em resposta ao `Ping` vazio na mesma conexão WebSocket de loopback. A troca de rede tem ainda o limite de 5 s da ponte desktop.
 
@@ -42,17 +59,26 @@ O argumento é o prazo total de prontidão em segundos inteiros positivos. O smo
 | `0` | O daemon aceitou a sessão autenticada e respondeu dentro do prazo. |
 | `1` | A prontidão não foi confirmada. Inclui falha de partida, instalação em uso, recusa de autenticação, queda da conexão e prazo esgotado. |
 
-Ao sair, o lançador encerra os processos que iniciou para a consulta. O relatório precisa apenas do código e do tempo decorrido.
+Ao sair, o lançador encerra os processos que iniciou para a consulta.
 
 Um runner que já iniciou `ads-daemon --desktop` e controla o pipe de inicialização também pode ligá-lo diretamente à entrada de `ads-shell --check-ready` e aguardar o mesmo código de saída. Nesse caso, o runner aplica seu prazo desde a partida, inclusive à espera de dados no pipe. Conecte os descritores diretamente entre os processos para manter o token fora dos argumentos, de arquivos e do console.
 
 ## Desinstalar e conferir
 
-1. Feche o aplicativo pelo método documentado e execute o desinstalador oficial do produto, sem elevação administrativa.
-2. Confirme que o atalho e os arquivos exclusivos do produto foram removidos conforme a especificação da versão.
-3. Confirme que pastas compartilhadas, documentos do usuário e dados das ferramentas externas não foram alterados. Não remova manualmente itens cuja propriedade não esteja claramente identificada como pertencente ao produto.
-4. Feche o Windows Sandbox para descartar o ambiente de teste. O conteúdo da pasta de entrada no host permanece intacto.
+1. Após a instalação, com os processos do produto parados, execute no convidado o comando oficial de desinstalação da mesma versão, sem elevação. Registre o resultado informado pelo desinstalador.
+2. Confira cada pasta exclusiva e atalho criado na instalação com `Test-Path -LiteralPath <caminho>`, usando o caminho entre aspas. Espere `False` para cada item previsto para remoção. Anote eventuais remanescentes por caminho relativo e preserve-os até concluir a conferência.
+3. Repita o hash do arquivo sintético. Ele deve continuar presente com o mesmo SHA-256. No runner, o [verificador de arquivos](../tools/clean_pc_check.py) também compara o perfil sintético antes e depois da instalação e remoção, detectando mudanças fora da pasta do produto.
+4. Registre o resultado antes de fechar o Sandbox. O descarte do convidado encerra o ensaio.
 
 ## Resultado
 
-Registre versão do pacote, sucesso ou falha da verificação de assinatura, resultado da instalação, disponibilidade da consulta suportada de saúde, resultado da desinstalação e qualquer arquivo inesperado remanescente no Sandbox. Não inclua segredos, tokens ou dados pessoais.
+Identifique a compilação do Windows e a versão do pacote ou dos binários. Para cada etapa, marque **passou**, **falhou** ou **bloqueada**, com a evidência correspondente. Use somente caminhos relativos e dados sintéticos.
+
+| Etapa | Evidência a registrar |
+|---|---|
+| Ambiente | Resultado da suíte, abertura do convidado e presença das entradas esperadas. |
+| Instalação | Resultado da assinatura e dos hashes, saída do instalador, pasta de destino e abertura pelo atalho. |
+| Saúde | Origem dos binários (instalação ou avulsa), prazo, código de saída e duração em milissegundos. |
+| Desinstalação | Resultado do desinstalador, presença ou ausência de cada item esperado e comparação do arquivo de teste antes e depois. |
+
+O ciclo completo passa quando instalação, saúde dos binários instalados e remoção passam na mesma sessão do Sandbox.
