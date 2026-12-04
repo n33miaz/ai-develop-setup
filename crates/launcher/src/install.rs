@@ -306,12 +306,19 @@ impl ProductRoot {
 
     /// Lists what an uninstall would remove, without removing anything (dry run).
     pub(crate) fn plan_uninstall(&self) -> io::Result<UninstallPlan> {
+        self.plan_uninstall_with(Unlink::PLATFORM)
+    }
+
+    fn plan_uninstall_with(&self, unlink: Unlink) -> io::Result<UninstallPlan> {
         let plan = self.inventory()?;
         if plan.entries().next().is_some() {
-            #[cfg(windows)]
-            removal::Removal::prepare(&plan)?;
-            #[cfg(unix)]
-            return Err(unlink_unsupported());
+            match unlink {
+                #[cfg(windows)]
+                Unlink::Verified => {
+                    removal::Removal::prepare(&plan)?;
+                }
+                Unlink::Unsupported => return Err(unlink_unsupported()),
+            }
         }
         Ok(plan)
     }
@@ -395,12 +402,16 @@ impl ProductRoot {
 
     /// The caller backs up the installation and confirms the dry run before passing it here.
     pub(crate) fn uninstall(&self, plan: &UninstallPlan) -> io::Result<()> {
+        self.uninstall_with(plan, Unlink::PLATFORM)
+    }
+
+    fn uninstall_with(&self, plan: &UninstallPlan, unlink: Unlink) -> io::Result<()> {
         if plan.root != self.path || &self.inventory()? != plan {
             return Err(io::Error::other(
                 "installation changed since the confirmed plan",
             ));
         }
-        plan.remove()?;
+        plan.remove_with(unlink)?;
         for path in plan.entries() {
             if exists(path)? {
                 return Err(io::Error::other(
@@ -517,13 +528,18 @@ impl UninstallPlan {
     }
 
     fn remove(&self) -> io::Result<()> {
+        self.remove_with(Unlink::PLATFORM)
+    }
+
+    fn remove_with(&self, unlink: Unlink) -> io::Result<()> {
         if self.entries().next().is_none() {
             return Ok(());
         }
-        #[cfg(windows)]
-        return removal::Removal::prepare(self)?.execute();
-        #[cfg(unix)]
-        Err(unlink_unsupported())
+        match unlink {
+            #[cfg(windows)]
+            Unlink::Verified => removal::Removal::prepare(self)?.execute(),
+            Unlink::Unsupported => Err(unlink_unsupported()),
+        }
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Path> {
@@ -531,7 +547,23 @@ impl UninstallPlan {
     }
 }
 
-#[cfg(unix)]
+/// How removal unlinks an entry it has verified. Tests inject `Unsupported` on any platform.
+#[derive(Clone, Copy, Debug)]
+enum Unlink {
+    /// Each entry is removed through the open handle that verified it.
+    #[cfg(windows)]
+    Verified,
+    /// The platform cannot unlink the verified open entry, so nothing is removed.
+    Unsupported,
+}
+
+impl Unlink {
+    #[cfg(windows)]
+    const PLATFORM: Self = Self::Verified;
+    #[cfg(not(windows))]
+    const PLATFORM: Self = Self::Unsupported;
+}
+
 fn unlink_unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
