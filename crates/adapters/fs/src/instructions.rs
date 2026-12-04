@@ -89,6 +89,9 @@ pub enum Error {
     /// The file name is not the one the tool documents, letter by letter.
     WrongFileName,
     DuplicateTarget,
+    /// The folder of a target is inside the folder of another: reaching it would list that
+    /// folder on Windows, where every folder above is listed to check the spelling.
+    NestedTarget,
     /// The path is not one of the configured targets.
     NotListed,
     /// The registered folder, or a folder above it, is missing, a link or not a folder, or
@@ -244,9 +247,11 @@ fn parse_target(file: &Path) -> Result<AbsPath, Error> {
 
 impl Targets {
     /// Two paths that name one file on this system are one target: on Windows the case of
-    /// ASCII letters does not tell them apart.
+    /// ASCII letters does not tell them apart. Two targets may share a folder, but a folder
+    /// inside another is refused.
     pub fn new(list: Vec<(Tool, PathBuf)>, settings: Settings) -> Result<Self, Error> {
         let mut targets: Vec<Target> = Vec::with_capacity(list.len());
+        let mut folders: Vec<AbsPath> = Vec::with_capacity(list.len());
         for (tool, file) in list {
             if !file.is_absolute() || file.parent().is_none() {
                 return Err(Error::NotAbsolute);
@@ -259,6 +264,15 @@ impl Targets {
             if targets.iter().any(same) {
                 return Err(Error::DuplicateTarget);
             }
+            let folder = file.parent().and_then(|folder| folder.to_str());
+            let folder = AbsPath::parse(folder.ok_or(Error::BadPath)?).map_err(|_| Error::BadPath)?;
+            let nested = |other: &AbsPath| {
+                folder.is_strictly_within(other) || other.is_strictly_within(&folder)
+            };
+            if folders.iter().any(nested) {
+                return Err(Error::NestedTarget);
+            }
+            folders.push(folder);
             targets.push(Target { tool, file, path });
         }
         Ok(Self {

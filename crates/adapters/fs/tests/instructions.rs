@@ -176,6 +176,26 @@ fn only_the_documented_file_name_of_the_tool_is_accepted() {
 }
 
 #[test]
+fn a_folder_inside_another_registered_folder_is_refused() {
+    let sandbox = Sandbox::new("instructions-nested");
+    let outer = sandbox.dir("profile");
+    let inner = sandbox.dir("profile/nested");
+    let claude = (Tool::Claude, outer.join("CLAUDE.md"));
+    let codex = (Tool::Codex, inner.join("AGENTS.md"));
+    for list in [
+        vec![claude.clone(), codex.clone()],
+        vec![codex.clone(), claude.clone()],
+    ] {
+        assert!(matches!(
+            Targets::new(list, Settings::defaults()),
+            Err(Error::NestedTarget)
+        ));
+    }
+    let same_folder = vec![claude, (Tool::Codex, outer.join("AGENTS.md"))];
+    assert!(Targets::new(same_folder, Settings::defaults()).is_ok());
+}
+
+#[test]
 fn applying_twice_changes_nothing_the_second_time() {
     let sandbox = Sandbox::new("instructions-idempotent");
     let (file, targets) = claude(&sandbox);
