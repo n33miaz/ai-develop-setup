@@ -150,7 +150,7 @@ ligado ao instalador.
 Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
-alterado. Cada resultado é acrescentado ao diário `apply_journal_file`, um JSON por linha, na
+alterado, exceto o diário, que ganha uma linha por passo. Cada resultado é acrescentado ao diário `apply_journal_file`, um JSON por linha, na
 pasta de instalação. Os atalhos e o pacote ainda não fazem parte do plano. Este plano é próprio do
 comando e não é o de `--installer-plan`: usa só os padrões embutidos, sem a sobreposição da pasta
 de controle, e não lê `dry_run` nem `consent_before_creating_folders`.
