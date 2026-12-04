@@ -22,6 +22,11 @@ create_start_menu_shortcut = true
 # Desligado por padrão para evitar poluição visual; defina como true para habilitar.
 create_desktop_shortcut = false
 
+# Nome do arquivo do atalho, sem extensão (o instalador acrescenta .lnk). Um só componente,
+# sem separador, caractere de controle nem nome reservado do Windows. Só atalhos que o instalador
+# registrou ao criar entram no plano de remoção.
+shortcut_name = "ai-develop-setup"
+
 # Organização de arquivos no primeiro uso (R6).
 # Desligada por padrão: quando habilitada, exige escolha explícita da pasta pelo dono,
 # backup prévio, plano em dry-run e confirmação item a item antes de mover qualquer arquivo.

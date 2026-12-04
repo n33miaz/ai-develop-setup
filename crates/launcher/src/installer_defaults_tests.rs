@@ -23,6 +23,7 @@ struct InstallerConfig {
     install_dir_relative: String,
     create_start_menu_shortcut: bool,
     create_desktop_shortcut: bool,
+    shortcut_name: String,
     file_organization_enabled: bool,
     dry_run: bool,
     consent_before_creating_folders: bool,
@@ -49,6 +50,7 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.install_dir_relative, "ai-develop-setup");
     assert!(config.create_start_menu_shortcut);
     assert!(!config.create_desktop_shortcut);
+    assert_eq!(config.shortcut_name, "ai-develop-setup");
     assert!(!config.file_organization_enabled);
     assert!(config.dry_run);
     assert!(!config.consent_before_creating_folders);
