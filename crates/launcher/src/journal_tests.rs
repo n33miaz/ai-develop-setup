@@ -94,6 +94,14 @@ fn recording_a_step_again_changes_nothing() {
 }
 
 #[test]
+fn recording_a_duplicate_propagates_sync_errors() {
+    let error = io::Error::new(io::ErrorKind::Other, "duplicate sync failed");
+    let result = super::sync_duplicate(|| Err(error));
+
+    assert_eq!(result.unwrap_err().to_string(), "duplicate sync failed");
+}
+
+#[test]
 fn an_empty_file_records_no_step() {
     let dir = TestDir::new();
     let folder = private(&dir);

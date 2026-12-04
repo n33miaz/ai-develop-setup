@@ -48,6 +48,11 @@ pub(crate) fn append(dir: &ControlDir, file: &str, step: &str) -> io::Result<()>
         ));
     }
     // Checks owner and access before the file is opened for writing.
+    let missing = match dir.open_private_file(file) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(error),
+    };
     completed(dir, file)?;
     let mut journal = dir.lock_file(file)?;
     journal.try_lock().map_err(|error| match error {
@@ -64,7 +69,7 @@ pub(crate) fn append(dir: &ControlDir, file: &str, step: &str) -> io::Result<()>
         .iter()
         .any(|done| done == step)
     {
-        return Ok(());
+        return sync_duplicate(|| journal.sync_all());
     }
     let mut line = serde_json::to_vec(&Entry {
         schema_version: SCHEMA_VERSION,
@@ -72,7 +77,17 @@ pub(crate) fn append(dir: &ControlDir, file: &str, step: &str) -> io::Result<()>
     })?;
     line.push(b'\n');
     journal.write_all(&line)?;
-    journal.sync_all()
+    journal.sync_all().and_then(|()| {
+        if missing {
+            dir.sync_directory()
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn sync_duplicate(sync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    sync()
 }
 
 /// The steps of `plan` not yet recorded, in plan order.
