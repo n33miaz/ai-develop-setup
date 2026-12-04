@@ -6,6 +6,9 @@ mod console;
 mod first_run;
 #[cfg(test)]
 mod installer_defaults_tests;
+// Called by the installer, which is not wired yet.
+#[allow(dead_code)]
+mod shortcuts;
 mod supervisor;
 // Called by the version swap, which is not wired yet.
 #[allow(dead_code)]
@@ -162,8 +165,13 @@ fn reserved_control_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default();
     matches!(stem, "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix)
-                .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']))
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                let mut chars = suffix.chars();
+                matches!(
+                    (chars.next(), chars.next()),
+                    (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+                )
+            })
         })
 }
 
@@ -323,6 +331,8 @@ mod tests {
             "con",
             "nul.txt",
             "lpt1",
+            "com\u{b9}",
+            "lpt\u{b3}.txt",
         ] {
             let mut config = Config::load(None).unwrap();
             config.stop_file = name.into();
