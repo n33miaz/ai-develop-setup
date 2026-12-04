@@ -4,6 +4,8 @@ mod console;
 // Called by the installer first-run step, which is not wired yet.
 #[allow(dead_code)]
 mod first_run;
+mod installer_apply;
+mod installer_config;
 #[cfg(test)]
 mod installer_defaults_tests;
 #[cfg(test)]
@@ -27,6 +29,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan | --installer-apply --consent | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -254,7 +257,7 @@ fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let control = exe.parent().unwrap().join(&config.control_dir);
     let overlay = read_plan_overlay(&control)?;
     let settings = plan::Settings::parse_with_overlay(
-        include_str!("../../../defaults/installer.toml"),
+        installer_config::INSTALLER_DEFAULTS,
         overlay.as_deref(),
     )?;
     if !settings.dry_run {
@@ -274,6 +277,17 @@ fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|flag| flag == "--installer-apply") {
+        let consent = match &args[1..] {
+            [] => false,
+            [flag] if flag == installer_apply::CONSENT_FLAG => true,
+            _ => return Err(USAGE.into()),
+        };
+        for line in installer_apply::run_command(consent, env::var_os("LOCALAPPDATA"))? {
+            println!("{line}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let (deadline, args) = match args.as_slice() {
         [flag, seconds, rest @ ..] if flag == "--check-ready" => {
             let seconds = seconds
@@ -299,10 +313,7 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             return Ok(ExitCode::SUCCESS);
         }
         _ => {
-            return Err(
-                "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan | --version"
-                    .into(),
-            );
+            return Err(USAGE.into());
         }
     };
     let exe = env::current_exe()?;
