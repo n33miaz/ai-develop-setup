@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ads_adapter_fs::instructions::{Change, Error, Settings, Targets, Tool};
+use ads_adapter_fs::instructions::{Change, Error, Settings, Step, Targets, Tool};
+use ads_core::gate::Decision;
 use common::Sandbox;
 
 const DAY: &str = "2026-12-03";
@@ -31,6 +32,10 @@ fn snapshot(dir: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime)> {
             (name, (bytes, meta.modified().unwrap()))
         })
         .collect()
+}
+
+fn allow(_: Step<'_>) -> Decision {
+    Decision::Allowed
 }
 
 fn targets(list: &[(Tool, &Path)]) -> Targets {
@@ -62,7 +67,7 @@ fn text_outside_the_markers_is_kept_byte_for_byte() {
         "the diff shows only the block"
     );
     assert!(plan.diff().contains("- old rule") && plan.diff().contains("+ new rule"));
-    let applied = targets.apply(&plan, DAY).unwrap();
+    let applied = targets.apply(&plan, DAY, allow).unwrap();
 
     let written = fs::read_to_string(&file).unwrap();
     assert_eq!(written, format!("{head}{}{tail}", BLOCK_V2.trim_end()));
@@ -131,7 +136,10 @@ fn a_plan_for_another_target_list_is_refused_on_apply() {
     let (file, targets) = claude(&sandbox);
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
     let empty = Targets::new(Vec::new(), Settings::defaults()).unwrap();
-    assert!(matches!(empty.apply(&plan, DAY), Err(Error::NotListed)));
+    assert!(matches!(
+        empty.apply(&plan, DAY, allow),
+        Err(Error::NotListed)
+    ));
     assert!(!file.exists());
 }
 
@@ -175,14 +183,14 @@ fn applying_twice_changes_nothing_the_second_time() {
 
     let first = targets.plan(&file, BLOCK_V2).unwrap();
     assert_eq!(first.change(), Change::Append);
-    targets.apply(&first, DAY).unwrap();
+    targets.apply(&first, DAY, allow).unwrap();
     let once = fs::read(&file).unwrap();
     assert_eq!(once, format!("mine\n\n{BLOCK_V2}").into_bytes());
     let folder = snapshot(file.parent().unwrap());
 
     let second = targets.plan(&file, BLOCK_V2).unwrap();
     assert_eq!(second.change(), Change::Unchanged);
-    let applied = targets.apply(&second, DAY).unwrap();
+    let applied = targets.apply(&second, DAY, allow).unwrap();
     assert!(applied.backup.is_none());
     assert_eq!(folder, snapshot(file.parent().unwrap()));
 }
@@ -194,7 +202,7 @@ fn a_missing_file_is_created_with_only_the_block() {
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
     assert_eq!(plan.change(), Change::Create);
     assert!(plan.before().is_none());
-    let applied = targets.apply(&plan, DAY).unwrap();
+    let applied = targets.apply(&plan, DAY, allow).unwrap();
     assert!(applied.backup.is_none());
     assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V2);
     let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
@@ -280,7 +288,10 @@ fn a_file_changed_after_the_plan_is_not_written() {
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
     fs::write(&file, "edited by hand\n").unwrap();
 
-    assert!(matches!(targets.apply(&plan, DAY), Err(Error::Changed)));
+    assert!(matches!(
+        targets.apply(&plan, DAY, allow),
+        Err(Error::Changed)
+    ));
     assert_eq!(fs::read_to_string(&file).unwrap(), "edited by hand\n");
     let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
     assert_eq!(names, ["CLAUDE.md"], "no copy either");
@@ -292,7 +303,10 @@ fn a_file_that_appears_after_a_create_plan_is_not_overwritten() {
     let (file, targets) = claude(&sandbox);
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
     fs::write(&file, "mine").unwrap();
-    assert!(matches!(targets.apply(&plan, DAY), Err(Error::Changed)));
+    assert!(matches!(
+        targets.apply(&plan, DAY, allow),
+        Err(Error::Changed)
+    ));
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
 }
 
@@ -305,7 +319,7 @@ fn an_existing_copy_is_never_overwritten() {
     fs::write(&first, "earlier copy").unwrap();
 
     let applied = targets
-        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY)
+        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY, allow)
         .unwrap();
     assert_eq!(
         applied.backup.unwrap(),
@@ -320,7 +334,7 @@ fn an_existing_copy_is_never_overwritten() {
         .unwrap();
     let before = fs::read(&file).unwrap();
     assert!(matches!(
-        strict.apply(&plan, DAY),
+        strict.apply(&plan, DAY, allow),
         Err(Error::BackupsExhausted)
     ));
     assert_eq!(fs::read(&file).unwrap(), before);
@@ -339,7 +353,7 @@ fn a_bad_day_is_refused_before_anything() {
         "2026é1203",
     ] {
         assert!(
-            matches!(targets.apply(&plan, day), Err(Error::BadDay)),
+            matches!(targets.apply(&plan, day, allow), Err(Error::BadDay)),
             "{day}"
         );
     }
@@ -412,7 +426,7 @@ fn the_copy_is_private_to_the_owner() {
     let (file, targets) = claude(&sandbox);
     fs::write(&file, BLOCK_V1).unwrap();
     let applied = targets
-        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY)
+        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY, allow)
         .unwrap();
     let mode = fs::metadata(applied.backup.unwrap())
         .unwrap()
@@ -461,4 +475,88 @@ fn a_file_larger_than_the_limit_is_refused() {
         targets.plan(&file, BLOCK_V2),
         Err(Error::TooLarge)
     ));
+}
+
+#[test]
+fn nothing_is_moved_or_written_without_an_allowed_decision() {
+    for refusal in [Decision::Denied, Decision::RequiresApproval] {
+        let sandbox = Sandbox::new("instructions-gate-refused");
+        let (file, targets) = claude(&sandbox);
+        fs::write(&file, BLOCK_V1).unwrap();
+        let replace = targets.plan(&file, BLOCK_V2).unwrap();
+        let folder = snapshot(file.parent().unwrap());
+        let mut asked = Vec::new();
+        let result = targets.apply(&replace, DAY, |step| {
+            asked.push(format!("{step:?}"));
+            refusal
+        });
+        assert!(matches!(result, Err(Error::NotAuthorized)), "{refusal:?}");
+        assert_eq!(asked, [format!("{:?}", Step::Move { into: &file })]);
+        assert_eq!(folder, snapshot(file.parent().unwrap()), "no copy, no temp");
+
+        fs::remove_file(&file).unwrap();
+        let create = targets.plan(&file, BLOCK_V2).unwrap();
+        assert_eq!(create.change(), Change::Create);
+        assert!(matches!(
+            targets.apply(&create, DAY, |_| refusal),
+            Err(Error::NotAuthorized)
+        ));
+        assert!(snapshot(file.parent().unwrap()).is_empty(), "{refusal:?}");
+    }
+}
+
+#[test]
+fn the_move_is_asked_on_create_and_on_replace() {
+    let sandbox = Sandbox::new("instructions-gate-asked");
+    let (file, targets) = claude(&sandbox);
+    let mut steps = Vec::new();
+    let mut record = |step: Step<'_>| {
+        steps.push(format!("{step:?}"));
+        Decision::Allowed
+    };
+    let create = targets.plan(&file, BLOCK_V1).unwrap();
+    targets.apply(&create, DAY, &mut record).unwrap();
+    let replace = targets.plan(&file, BLOCK_V2).unwrap();
+    targets.apply(&replace, DAY, &mut record).unwrap();
+    let unchanged = targets.plan(&file, BLOCK_V2).unwrap();
+    targets.apply(&unchanged, DAY, &mut record).unwrap();
+    let mv = format!("{:?}", Step::Move { into: &file });
+    assert_eq!(steps, [mv.clone(), mv]);
+}
+
+#[test]
+fn a_refused_cleanup_leaves_the_temporary_file() {
+    let sandbox = Sandbox::new("instructions-gate-cleanup");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    fs::write(&file, "mine").unwrap();
+    let result = targets.apply(&plan, DAY, |step| match step {
+        Step::Move { .. } => Decision::Allowed,
+        Step::RemoveTemp { .. } => Decision::Denied,
+    });
+    assert!(matches!(result, Err(Error::Changed)));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].starts_with(".CLAUDE.md.tmp-"), "{names:?}");
+
+    let mut asked = Vec::new();
+    let result = targets.apply(&plan, DAY, |step| {
+        asked.push(format!("{step:?}"));
+        Decision::Allowed
+    });
+    assert!(matches!(result, Err(Error::Changed)));
+    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "the allowed cleanup removed only its own temp"
+    );
+    assert_eq!(
+        asked,
+        [
+            format!("{:?}", Step::Move { into: &file }),
+            format!("{:?}", Step::RemoveTemp { of: &file }),
+        ]
+    );
 }

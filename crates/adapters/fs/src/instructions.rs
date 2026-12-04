@@ -1,5 +1,6 @@
 //! The managed block in the instructions file of an AI tool (ADR 0031): `plan` shows the change
-//! of the block and writes nothing; `apply` writes only between the markers, after a copy.
+//! of the block and writes nothing; `apply` writes only between the markers, after a copy, and
+//! moves or removes a file only with an `Allowed` decision of the caller's gate for that step.
 //!
 //! Only the configured files are touched, each with the name the tool documents. The folder is
 //! never listed nor created, and nothing in it but the instructions file and its copies is
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ads_core::gate::Decision;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -103,6 +105,8 @@ pub enum Error {
     BackupsExhausted,
     /// What was read back after writing is not what was written.
     NotVerified,
+    /// The gate did not answer `Allowed` for a move or a removal.
+    NotAuthorized,
     Io(io::Error),
 }
 
@@ -180,6 +184,16 @@ impl fmt::Debug for Plan {
             .field("change", &self.change)
             .finish_non_exhaustive()
     }
+}
+
+/// A move or removal `apply` is about to make, for the caller's gate to decide. Nothing else
+/// is moved or removed, and nothing is written before the move of the plan is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step<'a> {
+    /// A new temporary file of the same folder takes the place of `into`, replacing it.
+    Move { into: &'a Path },
+    /// The temporary file written for `of` is removed after a failure.
+    RemoveTemp { of: &'a Path },
 }
 
 #[derive(Debug)]
@@ -263,7 +277,14 @@ impl Targets {
     }
 
     /// Writes the plan if the file is still the one it read. `day` (`AAAA-MM-DD`) names the copy.
-    pub fn apply(&self, plan: &Plan, day: &str) -> Result<Applied, Error> {
+    /// `gate` decides each [`Step`]; only [`Decision::Allowed`] lets it run, and the move is
+    /// asked before the copy or anything else is written.
+    pub fn apply(
+        &self,
+        plan: &Plan,
+        day: &str,
+        mut gate: impl FnMut(Step<'_>) -> Decision,
+    ) -> Result<Applied, Error> {
         self.tool_of(&plan.file)?;
         let bytes = day.as_bytes();
         if bytes.len() != 10
@@ -277,6 +298,9 @@ impl Targets {
         {
             return Err(Error::BadDay);
         }
+        if plan.change != Change::Unchanged {
+            allowed(&mut gate, Step::Move { into: &plan.file })?;
+        }
         let (folder, name) = self.open_folder(&plan.file)?;
         let mut backup = None;
         match plan.before {
@@ -284,7 +308,7 @@ impl Targets {
                 let temp = self.write_temp(&folder, name, &plan.after)?;
                 let (_, temp_meta) = folder.open_file(&temp, false)?;
                 if let Err(error) = folder.claim(&temp, temp_meta.id)?.move_to(&folder, name) {
-                    let _ = std::fs::remove_file(self.temp_path(&plan.file, &temp));
+                    self.discard(&mut gate, &plan.file, &temp);
                     return Err(match error {
                         sys::Error::Exists(_) => Error::Changed,
                         other => other.into(),
@@ -318,15 +342,16 @@ impl Targets {
                 file.rewind()?;
                 let text = self.read(&mut file, meta)?;
                 if sha(text.as_bytes()) != hash {
-                    let _ = std::fs::remove_file(self.temp_path(&plan.file, &temp));
+                    self.discard(&mut gate, &plan.file, &temp);
                     return Err(Error::Changed);
                 }
                 drop(file);
-                let temp_path = self.temp_path(&plan.file, &temp);
-                std::fs::rename(&temp_path, &plan.file).map_err(|error| {
-                    let _ = std::fs::remove_file(&temp_path);
-                    Error::Io(error)
-                })?;
+                // Replaced by name: an edit made between the last read and the rename is lost
+                // without notice (docs/risks.md, "Bloco de instruções na pasta da ferramenta").
+                if let Err(error) = std::fs::rename(self.temp_path(&plan.file, &temp), &plan.file) {
+                    self.discard(&mut gate, &plan.file, &temp);
+                    return Err(Error::Io(error));
+                }
             }
         }
         folder.sync()?;
@@ -427,6 +452,20 @@ impl Targets {
 
     fn temp_path(&self, file: &Path, temp: &str) -> PathBuf {
         file.with_file_name(temp)
+    }
+
+    /// Removes the temporary file `temp` of `file` if the gate allows it; otherwise it stays.
+    fn discard(&self, gate: &mut impl FnMut(Step<'_>) -> Decision, file: &Path, temp: &str) {
+        if allowed(gate, Step::RemoveTemp { of: file }).is_ok() {
+            let _ = std::fs::remove_file(self.temp_path(file, temp));
+        }
+    }
+}
+
+fn allowed(gate: &mut impl FnMut(Step<'_>) -> Decision, step: Step<'_>) -> Result<(), Error> {
+    match gate(step) {
+        Decision::Allowed => Ok(()),
+        Decision::RequiresApproval | Decision::Denied => Err(Error::NotAuthorized),
     }
 }
 
