@@ -42,6 +42,7 @@ impl Tool {
 pub struct Settings {
     pub max_file_bytes: u64,
     pub max_backups: u32,
+    pub max_diff_cells: u64,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +50,7 @@ pub struct Settings {
 struct Layer {
     max_file_bytes: Option<u64>,
     max_backups: Option<u32>,
+    max_diff_cells: Option<u64>,
 }
 
 impl Settings {
@@ -63,8 +65,12 @@ impl Settings {
         let settings = Self {
             max_file_bytes: user.max_file_bytes.or(shipped.max_file_bytes).unwrap_or(0),
             max_backups: user.max_backups.or(shipped.max_backups).unwrap_or(0),
+            max_diff_cells: user.max_diff_cells.or(shipped.max_diff_cells).unwrap_or(0),
         };
-        if settings.max_file_bytes == 0 || settings.max_backups == 0 {
+        if settings.max_file_bytes == 0
+            || settings.max_backups == 0
+            || settings.max_diff_cells == 0
+        {
             return Err(Error::BadSettings);
         }
         Ok(settings)
@@ -252,7 +258,7 @@ impl Targets {
             file: file.to_owned(),
             tool,
             change,
-            diff: diff(old_block, block),
+            diff: diff_limited(old_block, block, self.settings.max_diff_cells),
             before: existing.as_deref().map(|text| sha(text.as_bytes())),
             after: after.into_bytes(),
         })
@@ -485,7 +491,29 @@ fn locate(text: &str, newest: u32) -> Result<Option<std::ops::Range<usize>>, Err
 
 /// `-`, `+` and ` ` lines from the longest common subsequence of the two blocks.
 fn diff(old: &str, new: &str) -> String {
+    diff_limited(old, new, 1_000_000)
+}
+
+fn diff_limited(old: &str, new: &str, max_cells: u64) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let cells = (a.len() as u64)
+        .checked_add(1)
+        .and_then(|rows| (b.len() as u64).checked_add(1).and_then(|cols| rows.checked_mul(cols)))
+        .unwrap_or(u64::MAX);
+    if cells > max_cells {
+        let mut out = String::new();
+        for line in &a {
+            out.push_str("- ");
+            out.push_str(line);
+            out.push('\n');
+        }
+        for line in &b {
+            out.push_str("+ ");
+            out.push_str(line);
+            out.push('\n');
+        }
+        return out;
+    }
     let mut common = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -536,5 +564,15 @@ mod tests {
     #[test]
     fn the_diff_marks_removed_and_added_lines() {
         assert_eq!(diff("a\nb\nc", "a\nx\nc"), "  a\n- b\n+ x\n  c\n");
+    }
+
+    #[test]
+    fn the_diff_falls_back_before_allocating_a_quadratic_table() {
+        let old = (0..50_000).map(|_| "old").collect::<Vec<_>>().join("\n");
+        let new = (0..50_000).map(|_| "new").collect::<Vec<_>>().join("\n");
+        let limited = diff_limited(&old, &new, 1_000_000);
+        assert!(limited.starts_with("- old\n"));
+        assert!(limited.contains("+ new\n"));
+        assert_eq!(limited.lines().count(), 100_000);
     }
 }

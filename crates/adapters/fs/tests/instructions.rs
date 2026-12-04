@@ -432,13 +432,21 @@ fn settings_refuse_zero_and_unknown_keys() {
         Err(Error::BadSettings)
     ));
     assert!(matches!(
+        Settings::from_toml_str("max_diff_cells = 0"),
+        Err(Error::BadSettings)
+    ));
+    assert!(matches!(
         Settings::from_toml_str("other = 1"),
         Err(Error::BadSettings)
     ));
     let defaults = Settings::defaults();
     assert_eq!(
-        (defaults.max_file_bytes, defaults.max_backups),
-        (1_048_576, 99)
+        (
+            defaults.max_file_bytes,
+            defaults.max_backups,
+            defaults.max_diff_cells
+        ),
+        (1_048_576, 99, 1_000_000)
     );
 }
 
