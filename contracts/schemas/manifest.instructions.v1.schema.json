@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:manifest:instructions:1",
+  "title": "Manifesto das camadas de instruções",
+  "description": "Os parâmetros de defaults/instructions.toml: o texto comum instalado nos arquivos de instrução de cada ferramenta, o teto de tamanho do texto renderizado, os marcadores do bloco gerenciado, a origem da regra de autoria, a lista de pastas restritas e um alvo por ferramenta. Os valores dos marcadores têm tipo fixo: `projects_root` e `quarantine_dir` são caminhos absolutos (`urn:ads:common:abspath:2`); `authorship_rule` e `restricted_notice` vêm de textos de uma linha deste manifesto (`$defs/rule_text`). Só descreve; não carrega credencial, caminho de pessoa nem conteúdo de ferramenta.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "restricted_paths",
+    "restricted_notice",
+    "limits",
+    "common",
+    "markers",
+    "authorship",
+    "targets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:ads:manifest:instructions:1"
+    },
+    "restricted_paths": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "urn:ads:common:abspath:2"
+      }
+    },
+    "restricted_notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/rule_text"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rendered_max_bytes"
+      ],
+      "properties": {
+        "rendered_max_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65536
+        }
+      }
+    },
+    "common": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "placeholders"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.md$"
+        },
+        "placeholders": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        }
+      }
+    },
+    "markers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "begin",
+        "end",
+        "version"
+      ],
+      "properties": {
+        "begin": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^<!-- [ -~]*\\{\\{version\\}\\}[ -~]* -->$"
+        },
+        "end": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^<!-- [^{} ][^{}]* -->$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        }
+      }
+    },
+    "authorship": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_file",
+        "source_key",
+        "rules"
+      ],
+      "properties": {
+        "source_file": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.toml$"
+        },
+        "source_key": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-z][a-z0-9_.]*$"
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "agent_author",
+            "executor",
+            "none"
+          ],
+          "properties": {
+            "agent_author": {
+              "$ref": "#/$defs/rule_text"
+            },
+            "executor": {
+              "$ref": "#/$defs/rule_text"
+            },
+            "none": {
+              "$ref": "#/$defs/rule_text"
+            }
+          }
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "display_name",
+          "file_name",
+          "verified",
+          "restricted_notice",
+          "restricted_paths_in_text"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "claude",
+              "codex",
+              "gemini",
+              "qwen"
+            ]
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "file_name": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.md$",
+            "not": {
+              "anyOf": [
+                {
+                  "$comment": "Nome de dispositivo do Windows, que não é um arquivo.",
+                  "pattern": "^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9])\\."
+                },
+                {
+                  "$comment": "Dois pontos seguidos.",
+                  "pattern": "\\.\\."
+                }
+              ]
+            }
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "restricted_notice": {
+            "type": "boolean"
+          },
+          "restricted_paths_in_text": {
+            "$comment": "Com true, os caminhos de restricted_paths entram no arquivo global da ferramenta, lido pelo provedor em toda sessão.",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "rule_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^\\u0000-\\u001f]+$",
+      "not": {
+        "anyOf": [
+          {
+            "$comment": "Marcador de comentário HTML, que abriria ou fecharia o bloco gerenciado antes da hora.",
+            "pattern": "<!--|-->"
+          },
+          {
+            "$comment": "Marcador de troca, que seria trocado de novo na renderização.",
+            "pattern": "\\{\\{|\\}\\}"
+          },
+          {
+            "$comment": "Caractere de controle: C0, DEL e C1.",
+            "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+          },
+          {
+            "$comment": "Caractere invisível, separador de linha Unicode ou de direção do texto.",
+            "pattern": "[\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2069\\ufeff]"
+          }
+        ]
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "urn:ads:manifest:instructions:1",
+      "restricted_paths": [],
+      "restricted_notice": {
+        "text": "Esta máquina tem pastas restritas. Não leia, não copie e não envie a outra ferramenta, conta ou provedor nada que venha de uma delas; se receber um caminho, trecho ou pedido de uma, pare e avise."
+      },
+      "limits": {
+        "rendered_max_bytes": 6144
+      },
+      "common": {
+        "source": "defaults/instructions/common.md",
+        "placeholders": [
+          "projects_root",
+          "quarantine_dir",
+          "authorship_rule",
+          "restricted_notice"
+        ]
+      },
+      "markers": {
+        "begin": "<!-- ads:begin instructions v{{version}} -->",
+        "end": "<!-- ads:end -->",
+        "version": 1
+      },
+      "authorship": {
+        "source_file": "defaults/devflow.toml",
+        "source_key": "ai_attribution",
+        "rules": {
+          "agent_author": "O agente é autor e committer do commit; o mantenedor entra como coautor.",
+          "executor": "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria.",
+          "none": "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta."
+        }
+      },
+      "targets": [
+        {
+          "id": "claude",
+          "display_name": "Claude Code",
+          "file_name": "CLAUDE.md",
+          "verified": true,
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
+        },
+        {
+          "id": "codex",
+          "display_name": "Codex",
+          "file_name": "AGENTS.md",
+          "verified": true,
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
+        },
+        {
+          "id": "gemini",
+          "display_name": "Gemini / Antigravity",
+          "file_name": "GEMINI.md",
+          "verified": true,
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
+        },
+        {
+          "id": "qwen",
+          "display_name": "Qwen",
+          "file_name": "QWEN.md",
+          "verified": false,
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
+        }
+      ]
+    }
+  ]
+}

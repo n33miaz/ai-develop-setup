@@ -10,6 +10,7 @@ pub mod handoff_chain;
 pub mod handoff_document;
 pub mod handoff_proposal;
 pub mod instructions;
+pub mod instructions_manifest;
 pub mod queue;
 pub mod refusal;
 pub mod routing;

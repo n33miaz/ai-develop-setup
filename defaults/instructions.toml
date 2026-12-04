@@ -1,0 +1,128 @@
+# Parâmetros das camadas de instruções (P8): o texto comum que o produto instala nos arquivos de instrução de cada
+# ferramenta de IA, o limite de tamanho e os marcadores do bloco gerenciado. Cada chave abaixo traz padrão,
+# explicação e como trocar. Trocar um valor aqui não pede mudança de código: o esquema
+# `urn:ads:manifest:instructions:1` (contracts/schemas/manifest.instructions.v1.schema.json) descreve este arquivo
+# inteiro, e um valor fora do domínio é recusado pelo teste de contrato.
+#
+# Este arquivo só descreve; quem lê e grava os arquivos das ferramentas é outro módulo. As regras de privacidade (C1,
+# ADR 0022) continuam valendo: nada aqui abre login, configuração nem sessão de ferramenta.
+
+# Identifica o contrato que este arquivo cumpre. Não troque: só muda junto com uma versão nova do esquema.
+schema = "urn:ads:manifest:instructions:1"
+
+# Pastas que ferramentas fora de uma lista permitida nunca devem ler nem receber por delegação (a "trava"). Cada item é
+# um caminho absoluto. Padrão: lista vazia, porque o repositório público não conhece as pastas de ninguém. Quem
+# precisa da trava preenche na sobreposição local do usuário, nunca aqui. Máximo de 64 itens. Os caminhos não entram
+# no texto das ferramentas, só o aviso abaixo; a exceção é o alvo com `restricted_paths_in_text = true`.
+restricted_paths = []
+
+# ---- Aviso da trava -------------------------------------------------------------------------------------------
+[restricted_notice]
+# Modelo do texto que entra no marcador `restricted_notice` de cada alvo com `restricted_notice = true`, quando
+# `restricted_paths` não está vazia. Uma linha: sem quebra nem separador de linha, sem marcador de comentário HTML,
+# sem `{{` ou `}}` e sem caractere de controle, invisível ou de direção do texto (o mesmo `rule_text` da autoria).
+# Padrão: o texto abaixo. Para trocar a redação, edite aqui; nada no código repete este texto.
+text = "Esta máquina tem pastas restritas. Não leia, não copie e não envie a outra ferramenta, conta ou provedor nada que venha de uma delas; se receber um caminho, trecho ou pedido de uma, pare e avise."
+
+# ---- Limite de tamanho ----------------------------------------------------------------------------------------
+[limits]
+# Teto, em bytes (UTF-8), do texto comum já renderizado. O bloco global é lido em toda sessão de toda ferramenta;
+# quanto maior, mais tokens gastos antes da primeira pergunta. Padrão 6144 (6 KB). Para trocar: um inteiro de 1024 a
+# 65536. Baixar o teto reprova um texto comum que já passou; subir pede escrever o motivo no PR. Um texto renderizado
+# acima do teto é recusado inteiro, nunca cortado.
+rendered_max_bytes = 6144
+
+# ---- Fonte do texto comum -------------------------------------------------------------------------------------
+[common]
+# Caminho, a partir da raiz do repositório, do texto comum com marcadores `{{nome}}`. Padrão
+# "defaults/instructions/common.md". Para trocar: outro arquivo `.md` relativo, sem `..` e sem barra no começo.
+source = "defaults/instructions/common.md"
+
+# Marcadores que o texto comum usa e que a renderização precisa receber. Padrão: a lista abaixo. Um marcador no texto
+# que não está aqui, ou aqui e sem valor na renderização, é erro. Só letras minúsculas, dígitos e sublinhado. Cada
+# valor tem tipo fixo e nenhum tem quebra de linha; a renderização troca cada marcador uma vez só e recusa o texto
+# final que tenha marcador de comentário HTML, `{{`, `}}` ou caractere de controle, invisível ou de direção.
+# - projects_root: pasta onde ficam os projetos do usuário. Caminho absoluto (`urn:ads:common:abspath:2`).
+# - quarantine_dir: pasta de quarentena, onde se move em vez de apagar na dúvida. Caminho absoluto, como acima.
+# - authorship_rule: regra de autoria dos commits, escolhida em `authorship.rules` pelo `ai_attribution` do devflow.
+# - restricted_notice: `restricted_notice.text`; vazio quando `restricted_paths` está vazia ou o alvo não leva a trava.
+placeholders = ["projects_root", "quarantine_dir", "authorship_rule", "restricted_notice"]
+
+# ---- Marcadores do bloco gerenciado ---------------------------------------------------------------------------
+[markers]
+# Linha que abre o bloco gerenciado. Precisa conter `{{version}}`, trocado por `markers.version`. Só o que está entre
+# os dois marcadores é do produto; o resto do arquivo da ferramenta nunca é tocado. Padrão
+# "<!-- ads:begin instructions v{{version}} -->".
+begin = "<!-- ads:begin instructions v{{version}} -->"
+
+# Linha que fecha o bloco. Padrão "<!-- ads:end -->". Precisa ter texto e ser diferente do marcador de abertura. Trocar um marcador deixa blocos já instalados órfãos; reinstale
+# antes de apagar o antigo.
+end = "<!-- ads:end -->"
+
+# Versão do formato do bloco, inteiro a partir de 1. Padrão 1. Suba quando a forma do bloco mudar.
+version = 1
+
+# ---- Regra de autoria -----------------------------------------------------------------------------------------
+[authorship]
+# Arquivo e chave de onde vem o modo de atribuição de IA nos commits. Padrão: a chave `ai_attribution` de
+# "defaults/devflow.toml". O texto abaixo que corresponde ao valor lido entra no marcador `authorship_rule`.
+source_file = "defaults/devflow.toml"
+source_key = "ai_attribution"
+
+# Texto de cada modo, em uma linha. Tem de existir um para cada modo que o devflow aceita ("agent-author", "executor"
+# e "none"; a chave troca o hífen por sublinhado, `agent_author`). Para trocar a redação, edite aqui; para trocar o modo,
+# edite `ai_attribution` no devflow.
+[authorship.rules]
+agent_author = "O agente é autor e committer do commit; o mantenedor entra como coautor."
+executor = "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria."
+none = "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta."
+
+# ---- Alvos por ferramenta -------------------------------------------------------------------------------------
+# Um bloco [[targets]] por ferramenta. Chaves de cada alvo:
+# - id: "claude", "codex", "gemini" ou "qwen". Padrão: um alvo de cada. Um `id` repetido é recusado.
+# - display_name: nome para tela e relatório.
+# - file_name: nome do arquivo de instruções global da ferramenta, sem pasta. Dois alvos com o mesmo nome, mesmo
+#   com maiúsculas diferentes, são recusados, assim como nome de dispositivo do Windows (`NUL.md`, `CON.md`) e
+#   dois pontos seguidos.
+# - verified: true quando o nome do arquivo foi conferido na documentação oficial (docs/tools.md); false quando não.
+# - restricted_notice: true quando o texto desse alvo leva o aviso da trava (`restricted_notice.text`) sempre que
+#   `restricted_paths` não está vazia. Padrão true em todos, inclusive o Claude: todo perfil ou conta da ferramenta
+#   recebe o mesmo texto, inclusive os que não podem trabalhar nessas pastas, e o aviso é genérico.
+# - restricted_paths_in_text: true escreve os caminhos de `restricted_paths` no arquivo global da ferramenta, depois
+#   do aviso. Esse arquivo vai ao provedor em toda sessão, então os caminhos saem da máquina. Padrão false em todos:
+#   os caminhos ficam só na sobreposição local do usuário e nas guardas locais do produto, que os aplicam; o texto da
+#   ferramenta leva só o aviso. Ligue apenas para uma ferramenta que pode trabalhar nessas pastas.
+# Para desligar uma ferramenta, apague o seu bloco (a lista precisa de pelo menos um). Para acrescentar uma, copie um
+# bloco e troque o `id` por um dos quatro valores acima; um valor novo exige versão nova do esquema.
+
+[[targets]]
+id = "claude"
+display_name = "Claude Code"
+file_name = "CLAUDE.md"
+verified = true
+restricted_notice = true
+restricted_paths_in_text = false
+
+[[targets]]
+id = "codex"
+display_name = "Codex"
+file_name = "AGENTS.md"
+verified = true
+restricted_notice = true
+restricted_paths_in_text = false
+
+[[targets]]
+id = "gemini"
+display_name = "Gemini / Antigravity"
+file_name = "GEMINI.md"
+verified = true
+restricted_notice = true
+restricted_paths_in_text = false
+
+[[targets]]
+id = "qwen"
+display_name = "Qwen"
+file_name = "QWEN.md"
+verified = false
+restricted_notice = true
+restricted_paths_in_text = false
