@@ -127,5 +127,10 @@
     "rule": "O marcador de abertura não tem quebra de linha nem outro comentário.",
     "keyword": "pattern",
     "instancePath": "/markers/begin"
+  },
+  "25-begin-marker-extra-braces.json": {
+    "rule": "O marcador de abertura só tem a chave de versão, sem outra chave.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
   }
 }

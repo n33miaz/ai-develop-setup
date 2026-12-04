@@ -414,7 +414,7 @@ pub struct ManifestInstructionsV1Markers {
 }
 
 static MANIFEST_INSTRUCTIONS_V1_MARKERS_BEGIN_PATTERN: Pattern =
-    Pattern::new(r"^<!-- [ -;=?-~]*\{\{version\}\}[ -;=?-~]* -->$");
+    Pattern::new(r"^<!-- [ -;=?-z|~]*\{\{version\}\}[ -;=?-z|~]* -->$");
 
 /// `markers.begin` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]

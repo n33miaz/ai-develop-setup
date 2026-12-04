@@ -91,7 +91,7 @@
         "begin": {
           "type": "string",
           "maxLength": 120,
-          "pattern": "^<!-- [ -;=?-~]*\\{\\{version\\}\\}[ -;=?-~]* -->$"
+          "pattern": "^<!-- [ -;=?-z|~]*\\{\\{version\\}\\}[ -;=?-z|~]* -->$"
         },
         "end": {
           "type": "string",

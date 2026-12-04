@@ -383,6 +383,7 @@ fn a_marker_with_a_line_break_or_an_extra_comment_is_refused() {
  -->",
         ),
         ("begin", "<!-- {{version}} --> <!-- extra -->"),
+        ("begin", "<!-- {{version}} {{unknown}} -->"),
         (
             "begin",
             "<!-- ads:begin v{{version}} -->
