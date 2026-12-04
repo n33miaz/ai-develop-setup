@@ -224,20 +224,10 @@ fn the_restricted_notice_comes_from_the_manifest_when_the_list_is_filled() {
 }
 
 #[test]
-fn the_rendered_common_text_fits_the_limit_and_carries_nothing_personal() {
+fn the_rendered_common_text_carries_nothing_personal() {
     let typed = manifest();
-    let limit = manifest_json()["limits"]["rendered_max_bytes"]
-        .as_u64()
-        .unwrap() as usize;
-    assert!(limit <= 6144, "default limit is at most 6 KB");
-
     for mode in MODES {
         let text = render(&typed, &typed.targets.as_slice()[0], mode);
-        assert!(
-            text.len() <= limit,
-            "{mode}: {} bytes over the {limit} limit",
-            text.len()
-        );
         let lower = text.to_lowercase();
         for fragment in [
             "c:\\", "/users/", "/home/", "appdata", "onedrive", "@", "noreply",
@@ -287,4 +277,52 @@ fn a_target_that_lists_the_paths_gets_them_after_the_notice() {
         r"{notice} `/srv/sentinel-a`; `C:\sentinel\b`; `/srv/sentinel-c`"
     )));
     assert!(!render(&filled, &targets[0], "none").contains("sentinel"));
+}
+
+fn with_full_restricted_list(mut value: Value) -> Value {
+    let paths: Vec<String> = (0..64)
+        .map(|i| format!("/srv/{}{i:02}", "p".repeat(200)))
+        .collect();
+    value["restricted_paths"] = serde_json::json!(paths);
+    value
+}
+
+#[test]
+fn the_defaults_fit_the_limit_with_a_full_restricted_list() {
+    let filled: ManifestInstructionsV1 =
+        serde_json::from_value(with_full_restricted_list(manifest_json())).unwrap();
+    let limit = filled.limits.rendered_max_bytes.get() as usize;
+    for target in filled.targets.as_slice() {
+        for mode in MODES {
+            let text = render(&filled, target, mode);
+            assert!(text.len() <= limit, "{:?} {mode}", target.id);
+        }
+    }
+}
+
+#[test]
+fn a_rendered_text_over_the_limit_is_refused_not_cut() {
+    let mut value = with_full_restricted_list(manifest_json());
+    value["targets"][0]["restricted_paths_in_text"] = Value::from(true);
+    let over: ManifestInstructionsV1 = serde_json::from_value(value.clone()).unwrap();
+    let result = render_with(
+        &over,
+        &over.targets.as_slice()[0],
+        "none",
+        "/work/projects",
+        "/work/quarantine",
+    );
+    assert!(
+        matches!(result, Err(InstructionsError::TooLarge { limit: 6144, bytes }) if bytes > 6144),
+        "{result:?}"
+    );
+
+    value["limits"]["rendered_max_bytes"] = Value::from(65536);
+    let raised: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+    let text = render(&raised, &raised.targets.as_slice()[0], "none");
+    assert!(
+        text.len() > 6144 && text.ends_with("p63`\n"),
+        "{}",
+        text.len()
+    );
 }

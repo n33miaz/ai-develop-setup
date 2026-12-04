@@ -28,7 +28,8 @@ text = "Esta máquina tem pastas restritas. Não leia, não copie e não envie a
 [limits]
 # Teto, em bytes (UTF-8), do texto comum já renderizado. O bloco global é lido em toda sessão de toda ferramenta;
 # quanto maior, mais tokens gastos antes da primeira pergunta. Padrão 6144 (6 KB). Para trocar: um inteiro de 1024 a
-# 65536. Baixar o teto reprova um texto comum que já passou; subir pede escrever o motivo no PR.
+# 65536. Baixar o teto reprova um texto comum que já passou; subir pede escrever o motivo no PR. Um texto renderizado
+# acima do teto é recusado inteiro, nunca cortado.
 rendered_max_bytes = 6144
 
 # ---- Fonte do texto comum -------------------------------------------------------------------------------------

@@ -26,6 +26,8 @@ pub enum InstructionsError {
     MissingValue { name: String },
     /// A placeholder value carries a line break, which would add instruction lines.
     ValueLineBreak { name: String },
+    /// The rendered text is over `limits.rendered_max_bytes`; it is refused, never cut.
+    TooLarge { bytes: usize, limit: usize },
 }
 
 impl fmt::Display for InstructionsError {
@@ -45,6 +47,9 @@ impl fmt::Display for InstructionsError {
             }
             Self::MissingValue { name } => write!(f, "placeholder {name:?} has no value"),
             Self::ValueLineBreak { name } => write!(f, "value of {name:?} has a line break"),
+            Self::TooLarge { bytes, limit } => {
+                write!(f, "rendered text has {bytes} bytes, over the {limit} limit")
+            }
         }
     }
 }
@@ -169,7 +174,8 @@ fn restricted_notice(
 }
 
 /// Renders `common` for `target`: each placeholder is replaced once, in a single pass, so a
-/// value is never read again as text to replace; the result is checked like the common text.
+/// value is never read again as text to replace; the result is checked like the common text
+/// and refused, not cut, when it is over the size limit.
 pub fn render(
     manifest: &ManifestInstructionsV1,
     common: &str,
@@ -216,6 +222,13 @@ pub fn render(
     }
     text.push_str(rest);
     check_text(&text, false)?;
+    let limit = manifest.limits.rendered_max_bytes.get() as usize;
+    if text.len() > limit {
+        return Err(InstructionsError::TooLarge {
+            bytes: text.len(),
+            limit,
+        });
+    }
     Ok(text)
 }
 
