@@ -1,6 +1,4 @@
-import json
 import os
-import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -135,53 +133,6 @@ class ScanTest(unittest.TestCase):
 
         with mock.patch.object(check, "digest", digest):
             self.assertIn("Roaming/settings.ini", check.snapshot(self.base, [PRODUCT]))
-
-
-class WorkflowTest(unittest.TestCase):
-    def test_control_dir_sits_next_to_the_launcher_binary(self):
-        text = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "clean-pc.yml").read_text(
-            encoding="utf-8"
-        )
-        value = lambda key: re.search(rf'^\s*{key}: "([^"]+)"', text, re.M).group(1)
-        launcher_dir = value("CLEAN_PC_LAUNCHER").rsplit("/", 1)[0]
-        self.assertEqual(value("CLEAN_PC_CONTROL"), f"{launcher_dir}/launcher-control")
-
-
-class HealthTest(unittest.TestCase):
-    HEALTHY = {
-        "launcher_pid": 1,
-        "stopped": False,
-        "last_error": None,
-        "daemon": {"pid": 7, "gave_up": False, "last_error": None},
-    }
-
-    def test_healthy_state(self):
-        self.assertEqual(check.health_problems(self.HEALTHY), [])
-
-    def test_unhealthy_states(self):
-        for change, text in (
-            ({"stopped": True}, "launcher is stopped"),
-            ({"daemon": {"pid": None}}, "daemon is not running"),
-            ({"daemon": {"pid": 7, "gave_up": True}}, "launcher gave up on the daemon"),
-            ({"daemon": {"pid": 7, "last_error": "boom"}}, "daemon reported an error"),
-            ({"last_error": "boom"}, "launcher reported an error"),
-            ({"daemon": None}, "launcher state has no daemon entry"),
-        ):
-            with self.subTest(text):
-                self.assertIn(text, check.health_problems({**self.HEALTHY, **change}))
-
-    def test_wait_times_out_without_state(self):
-        with tempfile.TemporaryDirectory() as folder:
-            now = [0.0]
-            problems = check.wait_healthy(
-                folder, timeout=2, interval=1, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)
-            )
-        self.assertEqual(problems, ["launcher state not readable"])
-
-    def test_wait_succeeds_once_published(self):
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "state.json").write_text(json.dumps(self.HEALTHY))
-            self.assertEqual(check.wait_healthy(folder, timeout=0), [])
 
 
 if __name__ == "__main__":

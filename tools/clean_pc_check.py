@@ -3,7 +3,6 @@
 Read-only: nothing here deletes or moves a file.
 
     clean_pc_check.py snapshot --base DIR --product REL [--product REL ...] --out FILE
-    clean_pc_check.py health --control-dir DIR [--timeout SECONDS]
     clean_pc_check.py verify --base DIR --product REL [--product REL ...] --snapshot FILE
 """
 
@@ -12,7 +11,6 @@ import hashlib
 import json
 import os
 import sys
-import time
 from pathlib import Path
 
 
@@ -103,41 +101,6 @@ def verify(base, products, before):
     return problems + diff(before, snapshot(base, products))
 
 
-def health_problems(state):
-    """Why a launcher `state.json` does not show a healthy daemon, empty when it does."""
-    if not isinstance(state, dict) or not isinstance(state.get("daemon"), dict):
-        return ["launcher state has no daemon entry"]
-    daemon = state["daemon"]
-    problems = []
-    if state.get("stopped"):
-        problems.append("launcher is stopped")
-    if daemon.get("pid") is None:
-        problems.append("daemon is not running")
-    if daemon.get("gave_up"):
-        problems.append("launcher gave up on the daemon")
-    if daemon.get("last_error"):
-        problems.append("daemon reported an error")
-    if state.get("last_error"):
-        problems.append("launcher reported an error")
-    return problems
-
-
-def wait_healthy(
-    control_dir, state_file="state.json", timeout=60.0, interval=0.5, clock=time.monotonic, sleep=time.sleep
-):
-    """Poll the launcher state until the daemon looks healthy; return the last problems (empty on success)."""
-    path = Path(control_dir) / state_file
-    deadline = clock() + timeout
-    while True:
-        try:
-            problems = health_problems(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            problems = ["launcher state not readable"]
-        if not problems or clock() >= deadline:
-            return problems
-        sleep(interval)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -147,19 +110,13 @@ def main(argv=None):
         command.add_argument("--product", action="append", required=True)
     sub.choices["snapshot"].add_argument("--out", required=True)
     sub.choices["verify"].add_argument("--snapshot", required=True)
-    health = sub.add_parser("health")
-    health.add_argument("--control-dir", required=True)
-    health.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args(argv)
 
     if args.command == "snapshot":
         Path(args.out).write_text(json.dumps(snapshot(args.base, args.product), sort_keys=True), encoding="utf-8")
         return 0
-    if args.command == "verify":
-        before = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
-        problems = verify(args.base, args.product, before)
-    else:
-        problems = wait_healthy(args.control_dir, timeout=args.timeout)
+    before = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
+    problems = verify(args.base, args.product, before)
     for problem in problems:
         print(f"clean-pc: {problem}", file=sys.stderr)
     return 1 if problems else 0

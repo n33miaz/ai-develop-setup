@@ -1,6 +1,36 @@
+# Parâmetros do instalador por usuário para Windows (ADR 0029, P8).
+# Cada chave tem um padrão recomendado e pode ser sobreposta por configuração local.
+
+# O pacote vem do CI (ADR 0029). O endereço de download será definido com a publicação.
+# A assinatura do manifesto e o SHA-256 de cada arquivo são obrigatórios (ADR 0015).
+package_source = "ci"
+
+# Use "prerelease" para as versões de desenvolvimento. Selecione "stable" quando
+# a primeira versão estável com instalador estiver disponível (ADR 0025).
+package_channel = "prerelease"
+
+# Pasta de instalação por usuário, relativa a %LOCALAPPDATA% (sem privilégio de administrador).
+# Altere para mudar o subdiretório onde as versões e o ponteiro atual são gravados.
+# Use / entre componentes de um subdiretório aninhado.
+install_dir_relative = "ai-develop-setup"
+
+# Criação de atalho no menu Iniciar do usuário atual.
+# Defina como false para instalar sem criar atalho no menu Iniciar.
+create_start_menu_shortcut = true
+
+# Criação de atalho na área de trabalho do usuário atual.
+# Desligado por padrão para evitar poluição visual; defina como true para habilitar.
+create_desktop_shortcut = false
+
+# Organização de arquivos no primeiro uso (R6).
+# Desligada por padrão: quando habilitada, exige escolha explícita da pasta pelo dono,
+# backup prévio, plano em dry-run e confirmação item a item antes de mover qualquer arquivo.
+file_organization_enabled = false
+
 # Layout de instalação por usuário (ADR 0029). Lido por crates/launcher (módulo install).
 # A raiz do produto é <pasta de dados local do usuário>/<product_dir_name>:
 # no Windows, %LOCALAPPDATA%; em outros sistemas, XDG_DATA_HOME (se for absoluto) ou ~/.local/share.
+[layout]
 
 # Nome da pasta do produto dentro da pasta de dados local. A desinstalação só aceita uma raiz que termina neste
 # nome, o que impede apagar por engano outra pasta do usuário. Um só componente, sem separador nem "..".

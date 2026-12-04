@@ -2,6 +2,8 @@
 
 Supervisor dos processos locais de uma instalação.
 
+O [roteiro de instalação limpa](../../docs/clean-pc-test.md#iniciar-e-consultar-a-saúde-do-daemon) descreve a partida de teste com `--check-ready`, o prazo e os códigos de saída.
+
 Execute `ads-launcher [--config <arquivo>]` com os binários do daemon e do host
 ao lado do lançador. Os programas e `control_dir` relativos partem da pasta
 do executável. Com `--config`, só os caminhos `daemon_config` e
@@ -157,7 +159,7 @@ versão atual. Uma versão só aparece completa: é montada em
 `versions/.<versão>.partial` (o ponto inicial a separa dos nomes de versão
 aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava
 um temporário novo e renomeia). Nomes e limites ficam em
-[`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
+[`defaults/installer.toml`](../../defaults/installer.toml) (tabela `[layout]`), com padrão e explicação.
 
 Ao concluir a montagem, o lançador grava o recibo em um arquivo temporário
 exclusivo dentro da montagem. O recibo contém a versão, os caminhos relativos
@@ -206,7 +208,7 @@ No Unix, a operação de desvincular um nome da pasta não garante que a entrada
 seja o objeto aberto para conferência. Quando há entradas a remover, o dry-run
 e a desinstalação devolvem `Unsupported` e preservam a instalação.
 Links e junções na raiz ou na árvore da versão, entradas especiais e árvores
-mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
+mais profundas que `layout.uninstall_max_depth` impedem a remoção. A pasta de dados
 escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
 absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 

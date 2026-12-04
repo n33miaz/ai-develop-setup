@@ -1,13 +1,13 @@
 # Teste de instalação em um PC limpo
 
-Este roteiro descreve o ensaio manual em Windows Sandbox. O instalador v0.1.0 ainda não está disponível: o repositório ainda não publica pacote instalável, manifesto assinado, interface de saúde do daemon ou desinstalador. Execute os passos de instalação, saúde e remoção somente quando esses artefatos e comandos forem publicados; não substitua a verificação de assinatura por uma instalação sem validação.
+Este roteiro descreve o ensaio manual em Windows Sandbox. A consulta de prontidão já pode ser exercitada com os binários do desktop. O ensaio completo depende da publicação do pacote instalável, do manifesto assinado e do desinstalador.
 
 ## Pré-requisitos
 
 - Windows 10/11 x64 com Windows Sandbox habilitado.
 - Pacote de instalação e manifesto assinado obtidos previamente por um canal confiável, além da chave pública de verificação publicada pelo projeto.
 - Pasta `C:\clean-pc-test\input` no computador hospedeiro contendo somente esses arquivos. O Sandbox a monta em `C:\clean-pc-test\input`, somente para leitura; a rede fica desligada.
-- Os nomes e comandos exatos do instalador, verificador de assinatura, consulta de saúde e desinstalador devem vir das instruções da versão testada. Não os deduza pelo nome do arquivo.
+- Use os caminhos de instalação e os comandos de verificação e remoção documentados para a versão testada.
 
 Não coloque credenciais, dados pessoais nem arquivos que não devam ser expostos ao ambiente de teste na pasta mapeada. O Sandbox é descartável, mas o compartilhamento permite que o convidado leia todo o conteúdo dessa pasta.
 
@@ -26,9 +26,25 @@ Não coloque credenciais, dados pessoais nem arquivos que não devam ser exposto
 
 ## Iniciar e consultar a saúde do daemon
 
-1. Inicie o aplicativo pelo atalho criado pelo instalador e aguarde a janela terminar de carregar.
-2. Use a consulta de saúde local documentada para a versão. O daemon atual expõe uma API local autenticada por WebSocket com porta efêmera, não um endpoint HTTP público de health check; não use uma requisição HTTP inventada como prova de saúde. Até que exista um comando ou procedimento de saúde suportado, registre esta etapa como bloqueada, sem tentar ler o token de execução.
-3. Considere o daemon saudável somente quando o método suportado confirmar que o processo está ativo e aceita a conexão local autenticada. Registre apenas o resultado e o tempo decorrido.
+Na pasta dos binários instalados, execute como usuário comum:
+
+```powershell
+.\ads-launcher.exe --check-ready 60
+$LASTEXITCODE
+```
+
+O smoke usa esse comando para a partida de teste. Ele exige o modo desktop e a instalação livre para iniciar o lançador. Se o instalador já iniciou o aplicativo no Sandbox, conclua o teste do atalho e pare o lançador pelo [sinal de parada](../crates/launcher/README.md) antes da partida de teste. Para reproduzir uma instalação com configuração própria, acrescente `--config <arquivo.toml>`.
+
+O argumento é o prazo total de prontidão em segundos inteiros positivos. O smoke usa 60 s, incluindo a espera pelo host, pelo daemon e pelo pipe de inicialização. A casca roda sem janela, confere a prova do daemon, autentica com `auth.hello` e espera um `Pong` em resposta ao `Ping` vazio na mesma conexão WebSocket de loopback. A troca de rede tem ainda o limite de 5 s da ponte desktop.
+
+| Código | Resultado |
+|---|---|
+| `0` | O daemon aceitou a sessão autenticada e respondeu dentro do prazo. |
+| `1` | A prontidão não foi confirmada. Inclui falha de partida, instalação em uso, recusa de autenticação, queda da conexão e prazo esgotado. |
+
+Ao sair, o lançador encerra os processos que iniciou para a consulta. O relatório precisa apenas do código e do tempo decorrido.
+
+Um runner que já iniciou `ads-daemon --desktop` e controla o pipe de inicialização também pode ligá-lo diretamente à entrada de `ads-shell --check-ready` e aguardar o mesmo código de saída. Nesse caso, o runner aplica seu prazo desde a partida, inclusive à espera de dados no pipe. Conecte os descritores diretamente entre os processos para manter o token fora dos argumentos, de arquivos e do console.
 
 ## Desinstalar e conferir
 

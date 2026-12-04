@@ -36,12 +36,18 @@ pub(crate) struct Layout {
     uninstall_max_depth: usize,
 }
 
+/// The installer defaults file; only its `[layout]` table belongs to this module.
+#[derive(Deserialize)]
+struct InstallerDefaults {
+    layout: Layout,
+}
+
 impl Layout {
     pub(crate) fn load() -> io::Result<Self> {
-        let layout: Self = toml::from_str(INSTALLER_TOML)
+        let defaults: InstallerDefaults = toml::from_str(INSTALLER_TOML)
             .map_err(|_| io::Error::other("invalid installer defaults"))?;
-        layout.validate()?;
-        Ok(layout)
+        defaults.layout.validate()?;
+        Ok(defaults.layout)
     }
 
     fn validate(&self) -> io::Result<()> {
