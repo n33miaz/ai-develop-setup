@@ -16,6 +16,8 @@ Windows 10/11 x64, instalação por usuário, sem administrador. Ficam para depo
 
 Os parâmetros de origem do pacote, pasta de instalação, atalhos e organização de arquivos estão em [`defaults/installer.toml`](../defaults/installer.toml).
 
+`ads-launcher --installer-plan` imprime em JSON o plano de simulação: lista ordenada de passos, cada um com `id`, `action`, `target`, `needs_backup` e `needs_consent`. Hoje o plano reúne só a conferência do pacote (quando há pasta de pacote) e a criação das pastas privadas que faltam no primeiro uso; layout de instalação, atalhos e instruções entram quando seus módulos existirem. Nenhum passo atual substitui dado existente, então `needs_backup` é sempre falso. Chaves em `defaults/installer.toml`: `dry_run` (padrão `true`; com `false` o comando recusa, pois aplicar o plano ainda não existe) e `consent_before_creating_folders` (padrão `false`; marca `needs_consent` nos passos de criação de pasta).
+
 ## Estado de cada fatia
 
 | Fatia | Estado |

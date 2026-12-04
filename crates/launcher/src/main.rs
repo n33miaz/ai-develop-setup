@@ -6,6 +6,7 @@ mod console;
 mod first_run;
 #[cfg(test)]
 mod installer_defaults_tests;
+mod plan;
 // Called by the installer, which is not wired yet.
 #[allow(dead_code)]
 mod shortcuts;
@@ -232,6 +233,26 @@ fn installation_commands(
     (control, daemon, host)
 }
 
+fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let settings = plan::Settings::parse(include_str!("../../../defaults/installer.toml"))?;
+    if !settings.dry_run {
+        return Err("applying the installer plan is not available yet".into());
+    }
+    let exe = env::current_exe()?;
+    let config = Config::load(None)?;
+    let control = exe.parent().unwrap().join(&config.control_dir);
+    let first_run = first_run::plan(&[control], &[]);
+    let report = plan::compose(
+        &plan::Inputs {
+            package_root: None,
+            first_run: Some(&first_run),
+        },
+        &settings,
+    );
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (deadline, args) = match args.as_slice() {
@@ -251,13 +272,16 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
     let config_path = match args {
         [] => None,
         [flag, path] if flag == "--config" => Some(std::path::absolute(path)?),
+        [flag] if flag == "--installer-plan" && deadline.is_none() => {
+            return print_installer_plan();
+        }
         [flag] if flag == "--version" && deadline.is_none() => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
         _ => {
             return Err(
-                "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --version"
+                "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan | --version"
                     .into(),
             );
         }
