@@ -1,11 +1,13 @@
 use super::*;
 use crate::supervisor::tests::TestDir;
-use std::{cell::RefCell, ops::Deref, rc::Rc};
+use std::{ops::Deref, rc::Rc};
 
-/// Only entries recorded during setup are eligible for cleanup, even on a panic.
+const OWNED_PREFIX: &str = "launcher-test-";
+const CLEANUP_MAX_DEPTH: usize = 64;
+
+/// A test-owned folder under the repository `target`, emptied and removed when the last user drops it.
 pub(super) struct Workspace {
     path: PathBuf,
-    cleanup: RefCell<UninstallPlan>,
 }
 
 impl Deref for Workspace {
@@ -15,30 +17,24 @@ impl Deref for Workspace {
     }
 }
 
-pub(super) fn base() -> Rc<Workspace> {
-    let dir = TestDir::new();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn repository_target() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .unwrap()
         .join("target")
-        .join(dir.0.file_name().unwrap());
-    let mut cleanup = UninstallPlan {
-        root: path.clone(),
-        ..Default::default()
-    };
-    cleanup.dirs.insert(path.clone());
-    #[cfg(windows)]
-    cleanup.pin().unwrap();
+}
+
+pub(super) fn base() -> Rc<Workspace> {
+    let dir = TestDir::new();
     Rc::new(Workspace {
-        path,
-        cleanup: RefCell::new(cleanup),
+        path: repository_target().join(dir.0.file_name().unwrap()),
     })
 }
 
 pub(super) struct TestRoot {
     root: ProductRoot,
-    workspace: Rc<Workspace>,
+    _workspace: Rc<Workspace>,
 }
 
 impl Deref for TestRoot {
@@ -51,137 +47,100 @@ impl Deref for TestRoot {
 pub(super) fn root_in(workspace: &Rc<Workspace>) -> TestRoot {
     TestRoot {
         root: layout().root_in(workspace, &[]).unwrap(),
-        workspace: workspace.clone(),
-    }
-}
-
-impl TestRoot {
-    pub(super) fn install_version(
-        &self,
-        version: &str,
-        populate: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.root.install_version(version, populate)?;
-        if let Ok(plan) = self.root.plan_uninstall() {
-            let mut cleanup = self.workspace.cleanup.borrow_mut();
-            cleanup.files.extend(plan.files);
-            cleanup.dirs.extend(plan.dirs);
-            #[cfg(windows)]
-            cleanup.identities.extend(plan.identities);
-        }
-        Ok(())
-    }
-}
-
-impl Workspace {
-    #[cfg(windows)]
-    pub(super) fn write_neighbor(&self, relative: &str, text: &str) {
-        let mut plan = self.cleanup.borrow_mut();
-        let path = self.path.join(relative);
-        let parent = path.parent().unwrap();
-        if parent != self.path {
-            fs::create_dir(parent).unwrap();
-            plan.dirs.insert(parent.to_owned());
-            plan.identities
-                .insert(parent.to_owned(), removal::Identity::open(parent).unwrap());
-        }
-        let mut file = fs::File::create_new(&path).unwrap();
-        file.write_all(text.as_bytes()).unwrap();
-        plan.identities
-            .insert(path.clone(), removal::Identity::open(&path).unwrap());
-        plan.files.insert(path, digest(text.as_bytes()).unwrap());
+        _workspace: workspace.clone(),
     }
 }
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        let plan = self.cleanup.get_mut();
-        // A test may already have uninstalled or moved one of these entries.
-        plan.files.retain(|p, _| exists(p).unwrap_or(true));
-        plan.dirs.retain(|p| exists(p).unwrap_or(true));
-        // A test may leave unrecorded or altered entries on purpose. Remove each recorded
-        // entry on its own, so one preserved entry keeps only itself and its ancestors.
-        let mut preserved = None;
-        let files: Vec<_> = std::mem::take(&mut plan.files).into_iter().collect();
-        let dirs: Vec<_> = std::mem::take(&mut plan.dirs).into_iter().rev().collect();
-        let entries = files
-            .into_iter()
-            .map(|(path, hash)| (path, Some(hash)))
-            .chain(dirs.into_iter().map(|path| (path, None)));
-        for (path, hash) in entries {
-            if let Err(error) = remove_recorded(plan, &path, hash) {
-                preserved.get_or_insert(error);
-            }
+        // A panic here would abort an unwinding test, so a refusal is only reported.
+        if let Err(error) = owned(&self.path).and_then(|()| empty(&self.path, &self.path, 0)) {
+            eprintln!("kept installer test workspace {:?}: {error}", self.path);
+            return;
         }
-        if let Some(error) = preserved {
-            eprintln!(
-                "preserved installer test workspace {:?}: {error}",
-                self.path
-            );
+        if let Err(error) = fs::remove_dir(&self.path) {
+            eprintln!("kept installer test workspace {:?}: {error}", self.path);
         }
     }
 }
 
-/// Removes one recorded entry only if it is still the pinned object (and, for a file,
-/// has the recorded hash); a folder only if it is empty.
-#[cfg(windows)]
-fn remove_recorded(
-    plan: &mut UninstallPlan,
-    path: &Path,
-    hash: Option<[u8; 32]>,
-) -> io::Result<()> {
-    let identity = plan
-        .identities
-        .remove(path)
-        .ok_or_else(|| io::Error::other("entry was never pinned"))?;
-    let parent = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
-    let mut single = UninstallPlan {
-        root: parent.to_owned(),
-        ..Default::default()
-    };
-    single
-        .identities
-        .insert(parent.to_owned(), removal::Identity::open(parent)?);
-    single.identities.insert(path.to_owned(), identity);
-    match hash {
-        Some(hash) => {
-            single.files.insert(path.to_owned(), hash);
+/// Only a plain folder created by `base`: directly in the repository `target`, with the test prefix.
+fn owned(path: &Path) -> io::Result<()> {
+    let target = fs::canonicalize(repository_target())?;
+    let parent = fs::canonicalize(path.parent().ok_or_else(|| io::Error::other("no parent"))?)?;
+    let named = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(OWNED_PREFIX));
+    if parent != target || !named || !is_plain_dir(&fs::symlink_metadata(path)?) {
+        return Err(io::Error::other("not a test-owned workspace"));
+    }
+    Ok(())
+}
+
+/// Removes every entry under `dir` one at a time; a link is removed itself, never followed.
+fn empty(dir: &Path, top: &Path, depth: usize) -> io::Result<()> {
+    if depth > CLEANUP_MAX_DEPTH {
+        return Err(io::Error::other("workspace deeper than the cleanup limit"));
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path == top || !path.starts_with(top) {
+            return Err(io::Error::other("entry outside the workspace"));
         }
-        None => {
-            single.dirs.insert(path.to_owned());
+        let meta = fs::symlink_metadata(&path)?;
+        if is_plain_dir(&meta) {
+            empty(&path, top, depth + 1)?;
+            fs::remove_dir(&path)?;
+        } else if is_directory_link(&meta) {
+            fs::remove_dir(&path)?;
+        } else {
+            fs::remove_file(&path)?;
         }
     }
-    single.remove()
-}
-
-#[cfg(unix)]
-fn remove_recorded(_: &mut UninstallPlan, _: &Path, _: Option<[u8; 32]>) -> io::Result<()> {
-    Err(unlink_unsupported())
+    Ok(())
 }
 
 #[cfg(windows)]
+fn is_directory_link(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    meta.file_type().is_symlink_dir() || (meta.is_dir() && is_reparse(meta))
+}
+
+#[cfg(not(windows))]
+fn is_directory_link(_: &fs::Metadata) -> bool {
+    false
+}
+
 #[test]
-fn unwinding_cleans_recorded_entries_and_keeps_an_unrecorded_neighbor() {
-    for keep_neighbor in [false, true] {
-        let workspace = base();
-        let path = workspace.path.clone();
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                let root = root_in(&workspace);
-                root.install_version("1", |_| Ok(())).unwrap();
-                workspace.write_neighbor("recorded", "known");
-                if keep_neighbor {
-                    write(&workspace.join("keep"), "unrecorded");
-                }
-                panic!("exercise fixture unwinding");
-            }))
-            .is_err()
-        );
-        assert!(!path.join("recorded").exists());
-        assert!(!path.join(layout().product_dir_name).exists());
-        assert_eq!(path.exists(), keep_neighbor);
-        if keep_neighbor {
-            assert_eq!(fs::read(path.join("keep")).unwrap(), b"unrecorded");
-        }
+fn unwinding_removes_the_workspace_and_keeps_a_linked_outside_folder() {
+    let outside = base();
+    write(&outside.join("keep"), "mine");
+    let workspace = base();
+    let path = workspace.to_path_buf();
+    let target = outside.to_path_buf();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let root = root_in(&workspace);
+            root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+                .unwrap();
+            write(&workspace.join("notes/unrecorded"), "written by the test");
+            folder_link(&workspace.join("link"), &target);
+            panic!("exercise fixture unwinding");
+        }))
+        .is_err()
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"mine");
+}
+
+#[test]
+fn a_folder_not_created_by_the_fixture_is_kept() {
+    let base = base();
+    for name in ["victim", "launcher-test-nested"] {
+        let path = base.join(name);
+        write(&path.join("keep"), "mine");
+        drop(Workspace { path: path.clone() });
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"mine");
     }
 }
