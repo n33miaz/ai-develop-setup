@@ -6,6 +6,9 @@ mod console;
 mod first_run;
 #[cfg(test)]
 mod installer_defaults_tests;
+// Called by the installer, which is not wired yet.
+#[allow(dead_code)]
+mod shortcuts;
 mod supervisor;
 // Called by the version swap, which is not wired yet.
 #[allow(dead_code)]
