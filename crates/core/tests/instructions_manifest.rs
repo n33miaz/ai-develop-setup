@@ -250,3 +250,41 @@ fn the_rendered_common_text_fits_the_limit_and_carries_nothing_personal() {
         assert!(!text.contains("{{"), "{mode}: unresolved placeholder");
     }
 }
+
+fn with_sentinel_paths(mut value: Value) -> ManifestInstructionsV1 {
+    value["restricted_paths"] =
+        serde_json::json!(["/srv/sentinel-a", r"C:\sentinel\b", "/srv/sentinel-c"]);
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn restricted_paths_stay_out_of_every_tool_file_by_default() {
+    let filled = with_sentinel_paths(manifest_json());
+    let notice = filled.restricted_notice.text.as_str();
+    for target in filled.targets.as_slice() {
+        assert!(target.restricted_notice, "{:?}", target.id);
+        assert!(!target.restricted_paths_in_text, "{:?}", target.id);
+        for mode in MODES {
+            let text = render(&filled, target, mode);
+            assert!(text.contains(notice), "{:?} {mode}", target.id);
+            assert!(
+                !text.to_lowercase().contains("sentinel"),
+                "{:?} {mode}",
+                target.id
+            );
+        }
+    }
+}
+
+#[test]
+fn a_target_that_lists_the_paths_gets_them_after_the_notice() {
+    let mut value = manifest_json();
+    value["targets"][1]["restricted_paths_in_text"] = Value::from(true);
+    let filled = with_sentinel_paths(value);
+    let targets = filled.targets.as_slice();
+    let notice = filled.restricted_notice.text.as_str();
+    assert!(render(&filled, &targets[1], "none").contains(&format!(
+        r"{notice} `/srv/sentinel-a`; `C:\sentinel\b`; `/srv/sentinel-c`"
+    )));
+    assert!(!render(&filled, &targets[0], "none").contains("sentinel"));
+}

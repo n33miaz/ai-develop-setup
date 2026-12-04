@@ -84,5 +84,13 @@
     "params": {
       "missingProperty": "restricted_notice"
     }
+  },
+  "17-target-paths-choice-missing.json": {
+    "rule": "Cada alvo diz se os caminhos restritos entram no texto.",
+    "keyword": "required",
+    "instancePath": "/targets/3",
+    "params": {
+      "missingProperty": "restricted_paths_in_text"
+    }
   }
 }

@@ -153,10 +153,19 @@ fn restricted_notice(
     manifest: &ManifestInstructionsV1,
     target: &ManifestInstructionsV1TargetsItem,
 ) -> String {
-    if !target.restricted_notice || manifest.restricted_paths.as_slice().is_empty() {
+    let paths = manifest.restricted_paths.as_slice();
+    if !target.restricted_notice || paths.is_empty() {
         return String::new();
     }
-    manifest.restricted_notice.text.as_str().to_owned()
+    let mut notice = manifest.restricted_notice.text.as_str().to_owned();
+    if target.restricted_paths_in_text {
+        for (index, path) in paths.iter().enumerate() {
+            notice.push_str(if index == 0 { " `" } else { "; `" });
+            notice.push_str(path.as_str());
+            notice.push('`');
+        }
+    }
+    notice
 }
 
 /// Renders `common` for `target`: each placeholder is replaced once, in a single pass, so a

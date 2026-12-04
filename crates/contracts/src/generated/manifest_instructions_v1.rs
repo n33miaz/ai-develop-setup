@@ -764,6 +764,7 @@ pub struct ManifestInstructionsV1TargetsItem {
     pub file_name: ManifestInstructionsV1TargetsItemFileName,
     pub verified: bool,
     pub restricted_notice: bool,
+    pub restricted_paths_in_text: bool,
 }
 
 /// `targets[].id` in `urn:ads:manifest:instructions:1`.

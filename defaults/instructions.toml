@@ -12,7 +12,8 @@ schema = "urn:ads:manifest:instructions:1"
 
 # Pastas que ferramentas fora de uma lista permitida nunca devem ler nem receber por delegação (a "trava"). Cada item é
 # um caminho absoluto. Padrão: lista vazia, porque o repositório público não conhece as pastas de ninguém. Quem
-# precisa da trava preenche na sobreposição local do usuário, nunca aqui. Máximo de 64 itens.
+# precisa da trava preenche na sobreposição local do usuário, nunca aqui. Máximo de 64 itens. Os caminhos não entram
+# no texto das ferramentas, só o aviso abaixo; a exceção é o alvo com `restricted_paths_in_text = true`.
 restricted_paths = []
 
 # ---- Aviso da trava -------------------------------------------------------------------------------------------
@@ -81,8 +82,13 @@ none = "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de 
 # - display_name: nome para tela e relatório.
 # - file_name: nome do arquivo de instruções global da ferramenta, sem pasta.
 # - verified: true quando o nome do arquivo foi conferido na documentação oficial (docs/tools.md); false quando não.
-# - restricted_notice: true quando o texto desse alvo leva o aviso da trava de `restricted_paths`. Padrão true; o
-#   alvo do Claude é false porque a trava, para ele, é aplicada por quem o executa.
+# - restricted_notice: true quando o texto desse alvo leva o aviso da trava (`restricted_notice.text`) sempre que
+#   `restricted_paths` não está vazia. Padrão true em todos, inclusive o Claude: o arquivo global vale para toda conta
+#   e perfil da ferramenta, e o aviso é genérico.
+# - restricted_paths_in_text: true escreve os caminhos de `restricted_paths` no arquivo global da ferramenta, depois
+#   do aviso. Esse arquivo vai ao provedor em toda sessão, então os caminhos saem da máquina. Padrão false em todos:
+#   os caminhos ficam só na sobreposição local do usuário e nas guardas locais do produto, que os aplicam; o texto da
+#   ferramenta leva só o aviso. Ligue apenas para uma ferramenta que pode trabalhar nessas pastas.
 # Para desligar uma ferramenta, apague o seu bloco (a lista precisa de pelo menos um). Para acrescentar uma, copie um
 # bloco e troque o `id` por um dos quatro valores acima; um valor novo exige versão nova do esquema.
 
@@ -91,7 +97,8 @@ id = "claude"
 display_name = "Claude Code"
 file_name = "CLAUDE.md"
 verified = true
-restricted_notice = false
+restricted_notice = true
+restricted_paths_in_text = false
 
 [[targets]]
 id = "codex"
@@ -99,6 +106,7 @@ display_name = "Codex"
 file_name = "AGENTS.md"
 verified = true
 restricted_notice = true
+restricted_paths_in_text = false
 
 [[targets]]
 id = "gemini"
@@ -106,6 +114,7 @@ display_name = "Gemini / Antigravity"
 file_name = "GEMINI.md"
 verified = true
 restricted_notice = true
+restricted_paths_in_text = false
 
 [[targets]]
 id = "qwen"
@@ -113,3 +122,4 @@ display_name = "Qwen"
 file_name = "QWEN.md"
 verified = false
 restricted_notice = true
+restricted_paths_in_text = false

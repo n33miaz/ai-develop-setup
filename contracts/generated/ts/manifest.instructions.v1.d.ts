@@ -55,6 +55,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         }
       ]
     | [
@@ -64,6 +65,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         },
         {
           id: "claude" | "codex" | "gemini" | "qwen";
@@ -71,6 +73,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         }
       ]
     | [
@@ -80,6 +83,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         },
         {
           id: "claude" | "codex" | "gemini" | "qwen";
@@ -87,6 +91,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         },
         {
           id: "claude" | "codex" | "gemini" | "qwen";
@@ -94,6 +99,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         }
       ]
     | [
@@ -103,6 +109,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         },
         {
           id: "claude" | "codex" | "gemini" | "qwen";
@@ -110,6 +117,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         },
         {
           id: "claude" | "codex" | "gemini" | "qwen";
@@ -117,6 +125,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         },
         {
           id: "claude" | "codex" | "gemini" | "qwen";
@@ -124,6 +133,7 @@ export interface ManifestInstructionsV1 {
           file_name: string;
           verified: boolean;
           restricted_notice: boolean;
+          restricted_paths_in_text: boolean;
         }
       ];
 }

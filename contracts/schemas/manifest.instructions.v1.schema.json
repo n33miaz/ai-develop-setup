@@ -158,7 +158,8 @@
           "display_name",
           "file_name",
           "verified",
-          "restricted_notice"
+          "restricted_notice",
+          "restricted_paths_in_text"
         ],
         "properties": {
           "id": {
@@ -183,6 +184,10 @@
             "type": "boolean"
           },
           "restricted_notice": {
+            "type": "boolean"
+          },
+          "restricted_paths_in_text": {
+            "$comment": "Com true, os caminhos de restricted_paths entram no arquivo global da ferramenta, lido pelo provedor em toda sessão.",
             "type": "boolean"
           }
         }
@@ -256,28 +261,32 @@
           "display_name": "Claude Code",
           "file_name": "CLAUDE.md",
           "verified": true,
-          "restricted_notice": false
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
         },
         {
           "id": "codex",
           "display_name": "Codex",
           "file_name": "AGENTS.md",
           "verified": true,
-          "restricted_notice": true
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
         },
         {
           "id": "gemini",
           "display_name": "Gemini / Antigravity",
           "file_name": "GEMINI.md",
           "verified": true,
-          "restricted_notice": true
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
         },
         {
           "id": "qwen",
           "display_name": "Qwen",
           "file_name": "QWEN.md",
           "verified": false,
-          "restricted_notice": true
+          "restricted_notice": true,
+          "restricted_paths_in_text": false
         }
       ]
     }

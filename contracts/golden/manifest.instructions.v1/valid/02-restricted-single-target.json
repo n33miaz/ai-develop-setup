@@ -39,7 +39,8 @@
       "display_name": "Codex",
       "file_name": "AGENTS.md",
       "verified": true,
-      "restricted_notice": true
+      "restricted_notice": true,
+      "restricted_paths_in_text": false
     }
   ]
 }
