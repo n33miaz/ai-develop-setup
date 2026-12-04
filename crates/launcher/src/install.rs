@@ -39,16 +39,28 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn load() -> io::Result<Self> {
-        let defaults: toml::Table =
-            toml::from_str(INSTALLER_TOML)
-                .map_err(|_| io::Error::other("invalid installer defaults"))?;
+        let defaults: toml::Table = toml::from_str(INSTALLER_TOML)
+            .map_err(|_| io::Error::other("invalid installer defaults"))?;
         let layout_defaults = toml::Table::from_iter([
-            ("product_dir_name".into(), defaults["product_dir_name"].clone()),
-            ("versions_dir_name".into(), defaults["versions_dir_name"].clone()),
-            ("current_file_name".into(), defaults["current_file_name"].clone()),
-            ("uninstall_max_depth".into(), defaults["uninstall_max_depth"].clone()),
+            (
+                "product_dir_name".into(),
+                defaults["product_dir_name"].clone(),
+            ),
+            (
+                "versions_dir_name".into(),
+                defaults["versions_dir_name"].clone(),
+            ),
+            (
+                "current_file_name".into(),
+                defaults["current_file_name"].clone(),
+            ),
+            (
+                "uninstall_max_depth".into(),
+                defaults["uninstall_max_depth"].clone(),
+            ),
         ]);
-        let layout: Self = layout_defaults.try_into()
+        let layout: Self = layout_defaults
+            .try_into()
             .map_err(|_| io::Error::other("invalid installer defaults"))?;
         layout.validate()?;
         Ok(layout)

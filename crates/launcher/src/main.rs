@@ -4,6 +4,7 @@ mod console;
 // Called by the installer first-run step, which is not wired yet.
 #[allow(dead_code)]
 mod first_run;
+mod install;
 mod installer_apply;
 mod installer_config;
 #[cfg(test)]
@@ -14,7 +15,6 @@ mod plan;
 // Called by the installer, which is not wired yet.
 #[allow(dead_code)]
 mod shortcuts;
-mod install;
 mod supervisor;
 // Called by the version swap, which is not wired yet.
 #[allow(dead_code)]
