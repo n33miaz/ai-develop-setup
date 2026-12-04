@@ -15,6 +15,10 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.apply_folders, ["private", "profiles"]);
     assert_eq!(config.apply_journal_file, "installer-apply.jsonl");
     assert_eq!(config.first_run_tools, ["claude", "codex"]);
+    assert_eq!(config.product_dir_name, "ai-develop-setup");
+    assert_eq!(config.versions_dir_name, "versions");
+    assert_eq!(config.current_file_name, "current");
+    assert_eq!(config.uninstall_max_depth, 32);
 }
 
 #[test]
@@ -34,7 +38,12 @@ fn rejects_missing_or_mistyped_settings() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
 
-        config.insert(key.clone(), 42.into());
+        let mistyped = if key == "uninstall_max_depth" {
+            "32".into()
+        } else {
+            42.into()
+        };
+        config.insert(key.clone(), mistyped);
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
     }

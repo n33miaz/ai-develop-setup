@@ -199,7 +199,7 @@ versão atual. Uma versão só aparece completa: é montada em
 aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava
 um temporário novo, sincroniza no disco e renomeia; se a sincronização falhar,
 o ponteiro anterior fica). Nomes e limites ficam em
-[`defaults/installer.toml`](../../defaults/installer.toml) (tabela `[layout]`), com padrão e explicação.
+[`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
 
 A raiz, `versions`, cada pasta de versão e a montagem são criadas acessíveis só
 pela conta atual (no Unix, modo 0700; no Windows, dono e lista de acesso
