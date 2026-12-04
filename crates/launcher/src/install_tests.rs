@@ -50,7 +50,7 @@ fn a_directory_without_a_receipt_is_neither_activated_nor_uninstalled() {
 #[test]
 fn an_unowned_empty_root_is_not_a_removal_candidate() {
     let root = root_in(&base());
-    fs::create_dir_all(root.path()).unwrap();
+    create_dir(root.path(), &Identity::current().unwrap()).unwrap();
     let plan = root.plan_uninstall().unwrap();
     assert_eq!(plan.entries().count(), 0);
     root.uninstall(&plan).unwrap();
@@ -138,22 +138,27 @@ fn interrupted_activation() -> TestRoot {
     root
 }
 
+#[cfg(windows)]
 #[test]
 fn retry_after_failed_activation_verifies_the_package_and_switches_current() {
     let root = interrupted_activation();
     let reopened = layout().root(root.path(), &[]).unwrap();
     let partial = root.versions_dir().join(".2.partial/notes");
     write(&partial, "interrupted retry");
-    assert!(
-        reopened
-            .install_version("2", |dir| fs::write(dir.join("bin"), "wrong"))
-            .is_err()
-    );
+    for _ in 0..2 {
+        assert!(
+            reopened
+                .install_version("2", |dir| fs::write(dir.join("bin"), "wrong"))
+                .is_err()
+        );
+        assert!(!root.versions_dir().join(".2.verify").exists());
+    }
     assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
     reopened
         .install_version("2", |dir| fs::write(dir.join("bin"), "next"))
         .unwrap();
     assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "2");
+    assert!(!root.versions_dir().join(".2.verify").exists());
     assert_eq!(fs::read_to_string(partial).unwrap(), "interrupted retry");
     assert_eq!(
         fs::read_to_string(root.versions_dir().join("1/bin")).unwrap(),
@@ -166,12 +171,177 @@ fn retry_after_failed_activation_preserves_a_modified_published_version() {
     let root = interrupted_activation();
     let file = root.versions_dir().join("2/bin");
     write(&file, "mine");
-    assert!(
-        root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
-            .is_err()
-    );
+    for _ in 0..2 {
+        assert!(
+            root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+                .is_err()
+        );
+        assert!(!root.versions_dir().join(".2.verify").exists());
+    }
     assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
     assert_eq!(fs::read_to_string(file).unwrap(), "mine");
+}
+
+fn versions_listing(root: &ProductRoot) -> BTreeSet<OsString> {
+    fs::read_dir(root.versions_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect()
+}
+
+#[test]
+fn retry_without_removal_support_refuses_before_staging_every_time() {
+    let root = interrupted_activation();
+    let before = versions_listing(&root);
+    for _ in 0..3 {
+        let error = root
+            .install_with(
+                "2",
+                |dir| fs::write(dir.join("bin"), "next"),
+                Unlink::Unsupported,
+                fs::File::sync_all,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+    assert_eq!(versions_listing(&root), before);
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    // No leftover blocks the uninstall plan either.
+    assert!(root.inventory().is_ok());
+    #[cfg(windows)]
+    {
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "2");
+    }
+}
+
+#[test]
+fn a_leftover_verification_folder_is_kept_until_moved_by_the_owner() {
+    let root = interrupted_activation();
+    let leftover = root.versions_dir().join(".2.verify");
+    write(&leftover.join("notes"), "mine");
+    let error = root
+        .install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+        .unwrap_err();
+    #[cfg(windows)]
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    #[cfg(not(windows))]
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(root.plan_uninstall().is_err());
+    assert_eq!(fs::read_to_string(leftover.join("notes")).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    let saved = root.path().parent().unwrap().join("saved");
+    fs::rename(&leftover, &saved).unwrap();
+    #[cfg(windows)]
+    {
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "2");
+    }
+    assert_eq!(fs::read_to_string(saved.join("notes")).unwrap(), "mine");
+}
+
+#[test]
+fn moving_out_an_unactivated_version_lets_a_fresh_install_finish() {
+    let root = interrupted_activation();
+    let quarantine = root.path().parent().unwrap().join("quarantine");
+    fs::create_dir(&quarantine).unwrap();
+    for name in ["2", ".2.pending"] {
+        fs::rename(root.versions_dir().join(name), quarantine.join(name)).unwrap();
+    }
+    root.install_with(
+        "2",
+        |dir| fs::write(dir.join("bin"), "next"),
+        Unlink::Unsupported,
+        fs::File::sync_all,
+    )
+    .unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("2"));
+    assert_eq!(
+        fs::read_to_string(quarantine.join("2/bin")).unwrap(),
+        "next"
+    );
+}
+
+#[test]
+fn a_failed_pointer_sync_keeps_the_previous_version_current() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "previous"))
+        .unwrap();
+    let error = root
+        .install_with(
+            "2",
+            |dir| fs::write(dir.join("bin"), "next"),
+            Unlink::PLATFORM,
+            |_| Err(io::Error::other("sync failed")),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "sync failed");
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+    assert!(root.versions_dir().join(".2.pending").is_file());
+}
+
+fn grant_access_to_others(path: &Path) {
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)RX"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn a_root_open_to_other_accounts_is_refused_before_anything_is_written() {
+    let root = root_in(&base());
+    create_dir(root.path(), &Identity::current().unwrap()).unwrap();
+    grant_access_to_others(root.path());
+    let error = root
+        .install_version("1", |dir| fs::write(dir.join("bin"), "x"))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!root.versions_dir().exists());
+    assert!(!root.pointer().exists());
+    for refused in [
+        root.plan_uninstall().map(drop),
+        root.current_version().map(drop),
+    ] {
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    assert!(root.path().is_dir());
+}
+
+#[test]
+fn a_versions_folder_open_to_other_accounts_blocks_install_and_uninstall() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+        .unwrap();
+    grant_access_to_others(&root.versions_dir());
+    let error = root
+        .install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!root.versions_dir().join("2").exists());
+    assert!(!root.versions_dir().join(".2.partial").exists());
+    assert_eq!(
+        root.plan_uninstall().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    assert_eq!(
+        fs::read_to_string(root.versions_dir().join("1/bin")).unwrap(),
+        "installed"
+    );
 }
 
 fn layout() -> Layout {
@@ -691,7 +861,7 @@ fn a_stale_pointer_temp_linked_elsewhere_leaves_its_target_intact() {
     let outside = base.join("outside.txt");
     write(&outside, "mine");
     let root = root_in(&base);
-    fs::create_dir_all(root.path()).unwrap();
+    create_dir(root.path(), &Identity::current().unwrap()).unwrap();
     fs::hard_link(&outside, root.path().join("current.tmp")).unwrap();
 
     root.install_version("1.0.0", |dir| fs::write(dir.join("f"), "1"))

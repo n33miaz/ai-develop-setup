@@ -15,6 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use ads_private_dir::{ControlDir, Identity, create_dir};
 use serde::Deserialize;
 
 mod entry;
@@ -184,13 +185,23 @@ impl ProductRoot {
         version: &str,
         populate: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.install_with(version, populate, Unlink::PLATFORM, fs::File::sync_all)
+    }
+
+    fn install_with(
+        &self,
+        version: &str,
+        populate: impl FnOnce(&Path) -> io::Result<()>,
+        unlink: Unlink,
+        sync_pointer: impl FnOnce(&fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
         if !safe_name(version, MAX_VERSION_LEN) {
             return Err(io::Error::other("invalid version name"));
         }
-        self.root_is_plain_dir()?;
+        fs::create_dir_all(self.path.parent().expect("validated product root"))?;
+        let _root = ControlDir::open_user_owned(&self.path, true)?;
         let versions = self.versions_dir();
-        fs::create_dir_all(&versions)?;
-        self.check_planned_entry(&versions, EntryKind::Directory)?;
+        let _versions = ControlDir::open_user_owned(&versions, true)?;
         let target = versions.join(version);
         let pending = versions.join(format!(".{version}.pending"));
         let installed = versions.join(format!(".{version}.receipt"));
@@ -201,48 +212,92 @@ impl ProductRoot {
             ));
         }
 
-        let mut staging = versions.join(format!(".{version}.partial"));
-        // A killed retry can leave its own staging. Never reuse it.
-        for attempt in 0u64.. {
-            match fs::create_dir(&staging) {
-                Ok(()) => break,
-                Err(error) if published && error.kind() == io::ErrorKind::AlreadyExists => {
-                    staging = versions.join(format!(".{version}.partial.{attempt}"));
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        populate(&staging)?;
-        let expected = self.capture_receipt(&staging, version, None)?;
-        if published || exists(&pending)? {
-            if self.read_receipt(&pending)? != expected {
-                return Err(io::Error::other("package differs from pending activation"));
-            }
+        let _target = if published {
+            Some(ControlDir::open_user_owned(&target, false)?)
         } else {
-            receipt::publish_pending(&staging, &pending, |file| {
-                Ok(serde_json::to_writer(file, &expected)?)
-            })?;
+            None
+        };
+        // A retry checks the package in one fixed folder and removes it before switching, so
+        // it never piles up; a volume that cannot remove it is refused before it is created.
+        let staging = if published {
+            self.check_planned_file(&pending)?;
+            unlink.check_volume(&pending)?;
+            versions.join(format!(".{version}.verify"))
+        } else {
+            versions.join(format!(".{version}.partial"))
+        };
+        match create_dir(&staging, &Identity::current()?) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "staging folder {} is left from an interrupted install; back it up and \
+                         move it out of the installation, then install again",
+                        staging.display()
+                    ),
+                ));
+            }
+            result => result?,
         }
+        let staged = self.stage(&staging, version, populate, &pending, published);
         if published {
-            self.capture_receipt(&target, version, Some(&expected))?;
-            #[cfg(windows)]
-            {
-                let mut scratch = UninstallPlan {
-                    root: staging.clone(),
-                    ..Default::default()
-                };
-                scratch.record_version(&staging, expected);
-                scratch.pin()?;
-                scratch.remove()?;
-            }
+            let checked = staged.and_then(|expected| {
+                self.capture_receipt(&target, version, Some(&expected))
+                    .map(drop)
+            });
+            // Removed even when the check failed; if removal fails too, the folder is kept.
+            let removed = self.remove_scratch(&staging, version, unlink);
+            checked.and(removed)?;
         } else {
+            staged?;
             fs::rename(&staging, &target)?;
         }
-        self.activate(version)?;
+        self.activate(version, sync_pointer)?;
         fs::rename(pending, installed)
     }
 
-    fn activate(&self, version: &str) -> io::Result<()> {
+    /// Populates `staging` and returns its receipt, checked against the pending one or published.
+    fn stage(
+        &self,
+        staging: &Path,
+        version: &str,
+        populate: impl FnOnce(&Path) -> io::Result<()>,
+        pending: &Path,
+        published: bool,
+    ) -> io::Result<receipt::Receipt> {
+        let _held = ControlDir::open_user_owned(staging, false)?;
+        populate(staging)?;
+        let expected = self.capture_receipt(staging, version, None)?;
+        if published || exists(pending)? {
+            if self.read_receipt(pending)? != expected {
+                return Err(io::Error::other("package differs from pending activation"));
+            }
+        } else {
+            receipt::publish_pending(staging, pending, |file| {
+                Ok(serde_json::to_writer(file, &expected)?)
+            })?;
+        }
+        Ok(expected)
+    }
+
+    /// Removes a verification folder this run created, with the same checks as an uninstall.
+    fn remove_scratch(&self, staging: &Path, version: &str, unlink: Unlink) -> io::Result<()> {
+        let receipt = self.capture_receipt(staging, version, None)?;
+        let mut scratch = UninstallPlan {
+            root: staging.to_owned(),
+            ..Default::default()
+        };
+        scratch.record_version(staging, receipt);
+        #[cfg(windows)]
+        scratch.pin()?;
+        scratch.remove_with(unlink)
+    }
+
+    fn activate(
+        &self,
+        version: &str,
+        sync_pointer: impl FnOnce(&fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
         if exists(&self.pointer())? {
             self.recorded_pointer()?;
         }
@@ -251,6 +306,7 @@ impl ProductRoot {
             match fs::File::create_new(&temp) {
                 Ok(mut file) => {
                     file.write_all(version.as_bytes())?;
+                    sync_pointer(&file)?;
                     drop(file);
                     return fs::rename(&temp, self.pointer());
                 }
@@ -294,19 +350,29 @@ impl ProductRoot {
 
     /// The current version, or `None` when the pointer is missing or names no installed folder.
     pub(crate) fn current_version(&self) -> io::Result<Option<String>> {
+        let _root = match ControlDir::open_user_owned(&self.path, false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
         let text = match self.read_pointer() {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let version = text.trim();
+        let versions = self.versions_dir();
+        let _versions = match ControlDir::open_user_owned(&versions, false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
         if !safe_name(version, MAX_VERSION_LEN)
             || self
-                .check_planned_entry(&self.versions_dir().join(version), EntryKind::Directory)
+                .check_planned_entry(&versions.join(version), EntryKind::Directory)
                 .is_err()
         {
             return Ok(None);
         }
+        ControlDir::open_user_owned(&versions.join(version), false)?;
         Ok(Some(version.to_owned()))
     }
 
@@ -334,12 +400,13 @@ impl ProductRoot {
             root: self.path.clone(),
             ..UninstallPlan::default()
         };
-        if !self.root_is_plain_dir()? {
-            return Ok(plan);
-        }
+        let _root = match ControlDir::open_user_owned(&self.path, false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(plan),
+            result => result?,
+        };
         let versions = self.versions_dir();
         if exists(&versions)? {
-            self.check_planned_entry(&versions, EntryKind::Directory)?;
+            let _versions = ControlDir::open_user_owned(&versions, false)?;
             let mut members = BTreeSet::new();
             let mut accounted = BTreeSet::new();
             for entry in fs::read_dir(&versions)? {
@@ -355,6 +422,7 @@ impl ProductRoot {
                 if !safe_name(version, MAX_VERSION_LEN) {
                     return Err(io::Error::other("unrecognized version entry"));
                 }
+                let _version = ControlDir::open_user_owned(&path, false)?;
                 let installed = versions.join(format!(".{version}.receipt"));
                 let record = if exists(&installed)? {
                     installed
@@ -442,19 +510,6 @@ impl ProductRoot {
         CheckedEntry::open(&self.path, relative, kind)
     }
 
-    /// `false` when the root is missing; an error when it is a link, a junction or not a folder,
-    /// so nothing is ever removed through it.
-    fn root_is_plain_dir(&self) -> io::Result<bool> {
-        match fs::symlink_metadata(&self.path) {
-            Ok(meta) if is_plain_dir(&meta) => Ok(true),
-            Ok(_) => Err(io::Error::other(
-                "product root is a link or not a plain folder",
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// Collects files and folders under `dir` (the folder itself included in `dirs`, parents before children).
     /// A link or any other special entry is refused rather than followed.
     fn list(
@@ -533,10 +588,6 @@ impl UninstallPlan {
         Ok(())
     }
 
-    fn remove(&self) -> io::Result<()> {
-        self.remove_with(Unlink::PLATFORM)
-    }
-
     fn remove_with(&self, unlink: Unlink) -> io::Result<()> {
         if self.entries().next().is_none() {
             return Ok(());
@@ -568,6 +619,14 @@ impl Unlink {
     const PLATFORM: Self = Self::Verified;
     #[cfg(not(windows))]
     const PLATFORM: Self = Self::Unsupported;
+
+    fn check_volume(self, _pending: &Path) -> io::Result<()> {
+        match self {
+            #[cfg(windows)]
+            Self::Verified => removal::check_volume(_pending),
+            Self::Unsupported => Err(unlink_unsupported()),
+        }
+    }
 }
 
 fn unlink_unsupported() -> io::Error {
