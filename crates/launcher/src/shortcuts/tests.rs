@@ -96,7 +96,19 @@ fn planned_paths_stay_inside_their_folders() {
 fn rejects_names_that_could_leave_the_folder() {
     let mut table: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
     for name in [
-        "", "..", "../up", "a/b", r"a\b", "C:evil", "con", "name.", "name ", "bad?", "bad\u{1}",
+        "",
+        "..",
+        "../up",
+        "a/b",
+        r"a\b",
+        "C:evil",
+        "con",
+        "com\u{b9}",
+        "lpt\u{b3}",
+        "name.",
+        "name ",
+        "bad?",
+        "bad\u{1}",
     ] {
         table.insert("shortcut_name".into(), name.into());
         let error = ShortcutSettings::from_installer_toml(&table.to_string()).unwrap_err();
@@ -205,6 +217,7 @@ fn removal_rejects_records_that_escape_or_are_not_shortcuts() {
         record(ShortcutLocation::Desktop, "tool"),
         record(ShortcutLocation::Desktop, ".lnk"),
         record(ShortcutLocation::Desktop, "con.lnk"),
+        record(ShortcutLocation::Desktop, "com\u{b2}.lnk"),
         record(ShortcutLocation::Desktop, "C:tool.lnk"),
     ];
     let removal = plan_removal(&bad, &folders).unwrap();
