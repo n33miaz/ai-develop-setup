@@ -2,7 +2,7 @@
 
 Executa no sistema de arquivos, dentro de uma cerca, as ações que o portão do núcleo licenciou.
 
-Fora do portão, só uma escrita é aceita: o bloco gerenciado do arquivo de instruções de cada ferramenta de IA, em [Bloco de instruções](#bloco-de-instruções).
+Fora do executor do portão, só uma escrita é aceita: o bloco gerenciado do arquivo de instruções de cada ferramenta de IA, em [Bloco de instruções](#bloco-de-instruções); cada movimento ou remoção dela pede a decisão do portão de quem chama.
 
 O [portão](../../core/README.md#portão-de-ações-destrutivas-srcgate) decide com texto e não toca o disco. Este crate é onde o texto encontra o disco: é o único do workspace que move ou apaga arquivos do usuário, e só faz isso com a licença de execução do portão na mão.
 
@@ -20,7 +20,7 @@ O daemon compõe este executor em biblioteca. A [licença da composição local]
 | `executor.rs` | A entrada: `execute`, `rehearse` e `measure`. |
 | `reason.rs`, `report.rs` | Os motivos de recusa com os códigos de `action.failed`, e o relatório. |
 | `limits.rs` | Parâmetros; os padrões ficam só em [`defaults/fs-executor.toml`](../../../defaults/fs-executor.toml). |
-| `instructions.rs` | O bloco gerenciado dos arquivos de instruções: `plan` e `apply`, fora do portão. Padrões em [`defaults/fs-instructions.toml`](../../../defaults/fs-instructions.toml). |
+| `instructions.rs` | O bloco gerenciado dos arquivos de instruções: `plan` e `apply`, fora do executor do portão, com decisão do portão de quem chama para mover ou apagar. Padrões em [`defaults/fs-instructions.toml`](../../../defaults/fs-instructions.toml). |
 
 ## Entrada
 
@@ -316,7 +316,7 @@ targets.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Applied { chang
 - **Arquivo comum.** Link, junção, ponto de reanálise, algo que não seja arquivo comum, arquivo com mais de um vínculo físico, arquivo maior que `max_file_bytes` ou que não seja UTF-8: recusa. A conferência é feita no identificador aberto, o mesmo que é lido.
 - **Marcadores.** Sem marcador, o bloco é acrescentado ao fim; com um par, só o trecho entre eles muda e o resto fica byte a byte; arquivo ausente é criado só com o bloco. Marcador sem par, repetido, fora de ordem, no meio de uma linha ou de versão mais nova que a do texto renderizado: nada é gravado. O texto renderizado também precisa ser um bloco só.
 - **Ensaio.** `plan` lê o arquivo e devolve a mudança (`Create`, `Append`, `Replace`, `Unchanged`), o SHA-256 do que leu e o diff só do bloco: o texto fora dele nunca entra no plano, e o `Debug` do plano não mostra conteúdo.
-- **Decisão da trava.** Mover e apagar só acontecem com `Decision::Allowed` de quem chama, pedida a cada passo (`Step`): `Move { into }` antes de gravar qualquer coisa, inclusive a cópia, e `RemoveTemp { of }` na hora de apagar o temporário de uma falha. `RequiresApproval` e `Denied` recusam com `NotAuthorized`; a confirmação sobre a lista de alvos (ADR 0031, item 6) é resolvida por quem chama antes de responder `Allowed`. Sem permissão para o movimento, nada muda; sem permissão para a limpeza, o temporário `.<arquivo>.tmp-*` fica na pasta e o erro original é devolvido.
+- **Decisão do portão.** Mover e apagar só acontecem com `Decision::Allowed` de quem chama, pedida a cada passo (`Step`): `Move { into }` antes de gravar qualquer coisa, inclusive a cópia, e `RemoveTemp { of }` na hora de apagar o temporário de uma falha. `RequiresApproval` e `Denied` recusam com `NotAuthorized`; a confirmação sobre a lista de alvos (ADR 0031, item 6) é resolvida por quem chama antes de responder `Allowed`. Sem permissão para o movimento, nada muda; sem permissão para a limpeza, o temporário `.<arquivo>.tmp-*` fica na pasta e o erro original é devolvido.
 - **Aplicar.** `apply` reabre o arquivo para leitura e escrita, sem outro escritor no Windows, e confere o SHA-256 do ensaio; se o arquivo mudou, ou apareceu depois de um ensaio que o via ausente, nada é gravado. Antes de mudar um arquivo existente, grava ao lado a cópia `<arquivo>.antes-AAAA-MM-DD`, criada de forma exclusiva (depois `-2`, `-3`, até `max_backups`), e a sincroniza; se a cópia falha, nada é gravado. Depois grava, sincroniza e relê para conferir. Aplicar de novo o mesmo texto não muda nada, não cria cópia e não pede decisão. Nem o arquivo nem as cópias são apagados; só o temporário de uma falha.
 - **Cópia.** No Linux nasce com modo `0600`; no Windows herda a lista de acesso da pasta. `utc_day` dá a data UTC para o nome.
 - **Gravação.** O texto novo vai para um temporário exclusivo na mesma pasta, sincronizado; o arquivo é conferido pela última vez e então substituído pelo temporário, por nome (`rename`). Uma queda no meio deixa o arquivo antigo ou o novo, nunca um pedaço. Arquivo ausente é criado por um movimento que recusa destino existente.
@@ -340,7 +340,7 @@ Os testes Linux verificam que um arquivo substituído durante o movimento fica r
 |---|---|
 | `tests/effects.rs` | efeitos aprovados: entrada a mais, item a mais no manifesto, objeto preexistente movido para o nome, link trocado, arquivo apagado e recriado com o mesmo tamanho (no Linux, cenário com reaproveitamento imediato de inode, ignorado por padrão), e volume não classificado recusando purga e restauração e ainda fazendo quarentena |
 | `tests/sys.rs` | a camada de sistema sozinha: abrir sem seguir link, identidade, grafia, leitura limitada; criar, mover sem substituir e apagar pelo que está aberto; uma pasta segurada não sai do lugar (Windows) e uma só aberta sai (os dois) |
-| `tests/instructions.rs` | bloco de instruções em pastas temporárias: texto fora dos marcadores intacto, ensaio sem gravação (nomes, bytes e datas iguais), recusa de caminho fora dos alvos e de nome diferente do documentado, idempotência, arquivo ausente criado só com o bloco, pasta nunca criada, marcadores inválidos, arquivo mudado depois do ensaio, cópia que não sobrescreve, vínculo físico, link e junção, nada movido nem gravado sem decisão `Allowed` (criar e substituir), movimento pedido à trava em cada aplicação que muda o arquivo, temporário mantido quando a limpeza é recusada |
+| `tests/instructions.rs` | bloco de instruções em pastas temporárias: texto fora dos marcadores intacto, ensaio sem gravação (nomes, bytes e datas iguais), recusa de caminho fora dos alvos e de nome diferente do documentado, idempotência, arquivo ausente criado só com o bloco, pasta nunca criada, marcadores inválidos, arquivo mudado depois do ensaio, cópia que não sobrescreve, vínculo físico, link e junção, nada movido nem gravado sem decisão `Allowed` (criar e substituir), movimento pedido ao portão em cada aplicação que muda o arquivo, temporário mantido quando a limpeza é recusada |
 | `tests/fence.rs` | a cerca, só com conferências (`rehearse`, `measure`): nenhuma alteração |
 | `tests/execute.rs` | quarentena, restauração, apagar, falha no meio, ordem com o log |
 | `tests/review.rs` | concorrência e falhas: troca depois da última conferência, destino que aparece no último instante, entrada não aprovada, repositório aninhado, parada em cada passo, licença usada duas vezes |
