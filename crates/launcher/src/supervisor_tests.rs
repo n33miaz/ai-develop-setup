@@ -719,7 +719,7 @@ fn retries_publication_after_the_state_path_becomes_writable() {
 
 /// Grants every account of the machine full access to `path`; on a folder, also to what
 /// is created inside, as an inherited open list would.
-fn open_to_everyone(path: &Path) {
+pub(crate) fn open_to_everyone(path: &Path) {
     #[cfg(windows)]
     {
         let rule = if path.is_dir() {

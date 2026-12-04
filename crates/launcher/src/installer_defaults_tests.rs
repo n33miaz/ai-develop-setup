@@ -27,6 +27,7 @@ struct InstallerConfig {
     file_organization_enabled: bool,
     dry_run: bool,
     consent_before_creating_folders: bool,
+    journal_file: String,
 }
 
 impl InstallerConfig {
@@ -37,6 +38,12 @@ impl InstallerConfig {
             || path.contains(|ch: char| ch.is_control() || "<>\"|?*".contains(ch))
         {
             return Err("install_dir_relative must be a safe relative path".into());
+        }
+        let file = &config.journal_file;
+        if !crate::verify::safe_relative_path(file)
+            || file.contains(|ch: char| ch.is_control() || "/\\<>\"|?*".contains(ch))
+        {
+            return Err("journal_file must be a plain file name".into());
         }
         Ok(config)
     }
@@ -54,6 +61,7 @@ fn reads_the_shipped_defaults() {
     assert!(!config.file_organization_enabled);
     assert!(config.dry_run);
     assert!(!config.consent_before_creating_folders);
+    assert_eq!(config.journal_file, "install-journal.jsonl");
 }
 
 #[test]
@@ -113,6 +121,12 @@ fn rejects_invalid_sources_channels_and_install_paths() {
         ("install_dir_relative", "apps/../other"),
         ("install_dir_relative", "apps/NUL.txt"),
         ("install_dir_relative", "apps/invalid?"),
+        ("journal_file", ""),
+        ("journal_file", ".."),
+        ("journal_file", "logs/journal"),
+        ("journal_file", r"..\journal"),
+        ("journal_file", "C:journal"),
+        ("journal_file", "nul.jsonl"),
     ] {
         let mut config = defaults.clone();
         config.insert(key.into(), value.into());

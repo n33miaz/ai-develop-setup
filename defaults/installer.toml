@@ -34,3 +34,4 @@ file_organization_enabled = false
 
 dry_run = true
 consent_before_creating_folders = false
+journal_file = "install-journal.jsonl"

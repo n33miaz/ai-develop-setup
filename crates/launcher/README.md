@@ -142,6 +142,26 @@ nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usan
 status da ferramenta. As pastas e as fontes de status vêm de quem chama; o plano ainda não está
 ligado ao instalador.
 
+## Diário de instalação
+
+O módulo `journal` registra os passos de instalação concluídos num arquivo só-anexo da pasta
+privada aberta por `journal::open` (`ads-private-dir`): uma linha JSON por passo,
+`{"schema_version":1,"step":"<id>"}`, gravada em disco antes de a função voltar. Quem instala
+registra cada passo depois de concluí-lo; na reexecução, `remaining` devolve, na ordem do plano,
+só os passos ainda não registrados. Registrar de novo um passo não muda o arquivo, e arquivo
+ausente ou vazio significa nenhum passo concluído.
+
+A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
+ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravação interrompida),
+passo repetido ou versão de esquema desconhecida. Para recomeçar, mova o arquivo para outro
+lugar: todos os passos voltam a ficar pendentes.
+
+| Chave de [`defaults/installer.toml`](../../defaults/installer.toml) | Padrão | Uso |
+|---|---|---|
+| `journal_file` | `install-journal.jsonl` | Nome simples do arquivo do diário dentro da pasta privada. |
+
+O diário ainda não está ligado a um programa de instalação.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
