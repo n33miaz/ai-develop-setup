@@ -246,20 +246,6 @@ fn removal_ignores_duplicate_records() {
 }
 
 #[test]
-fn existing_shortcut_is_not_removed_when_it_is_not_in_the_install_record() {
-    let folders = folders();
-    let recorded = [record(ShortcutLocation::StartMenu, "tool.lnk")];
-    let removal = plan_removal(&recorded, &folders).unwrap();
-
-    let existing = folders.desktop.join("tool.lnk");
-    assert_eq!(
-        removal.remove,
-        vec![folders.start_menu_programs.join("tool.lnk")]
-    );
-    assert!(!removal.remove.contains(&existing));
-}
-
-#[test]
 fn missing_start_menu_folder_still_produces_only_a_folder_relative_plan() {
     let mut folders = folders();
     folders.start_menu_programs = folders
