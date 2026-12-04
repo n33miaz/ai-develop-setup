@@ -8,6 +8,7 @@
 use std::fmt;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -273,12 +274,18 @@ impl Targets {
         let mut backup = None;
         match plan.before {
             None => {
-                let mut file = folder.create_file(name).map_err(|error| match error {
-                    sys::Error::Exists(_) => Error::Changed,
-                    other => other.into(),
-                })?;
-                file.write_all(&plan.after)?;
-                file.sync_all()?;
+                let temp = self.write_temp(&folder, name, &plan.after)?;
+                let (_, temp_meta) = folder.open_file(&temp, false)?;
+                if let Err(error) = folder
+                    .claim(&temp, temp_meta.id)?
+                    .move_to(&folder, name)
+                {
+                    let _ = std::fs::remove_file(self.temp_path(&plan.file, &temp));
+                    return Err(match error {
+                        sys::Error::Exists(_) => Error::Changed,
+                        other => other.into(),
+                    });
+                }
             }
             Some(hash) => {
                 let (mut file, meta) =
@@ -296,12 +303,26 @@ impl Targets {
                         backup,
                     });
                 }
+                file.rewind()?;
+                let text = self.read(&mut file, meta)?;
+                if sha(text.as_bytes()) != hash {
+                    return Err(Error::Changed);
+                }
                 backup =
                     Some(self.write_backup(&folder, &plan.file, name, day, text.as_bytes())?);
+                let temp = self.write_temp(&folder, name, &plan.after)?;
                 file.rewind()?;
-                file.set_len(0)?;
-                file.write_all(&plan.after)?;
-                file.sync_all()?;
+                let text = self.read(&mut file, meta)?;
+                if sha(text.as_bytes()) != hash {
+                    let _ = std::fs::remove_file(self.temp_path(&plan.file, &temp));
+                    return Err(Error::Changed);
+                }
+                drop(file);
+                let temp_path = self.temp_path(&plan.file, &temp);
+                std::fs::rename(&temp_path, &plan.file).map_err(|error| {
+                    let _ = std::fs::remove_file(&temp_path);
+                    Error::Io(error)
+                })?;
             }
         }
         folder.sync()?;
@@ -376,6 +397,32 @@ impl Targets {
             return Ok(file.with_file_name(copy));
         }
         Err(Error::BackupsExhausted)
+    }
+
+    fn write_temp(&self, folder: &Node, name: &str, bytes: &[u8]) -> Result<String, Error> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..100 {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let temp = format!(".{name}.tmp-{}-{sequence}", std::process::id());
+            match folder.create_file(&temp) {
+                Ok(mut out) => {
+                    out.write_all(bytes)?;
+                    out.sync_all()?;
+                    folder.sync()?;
+                    return Ok(temp);
+                }
+                Err(sys::Error::Exists(_)) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(Error::Io(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a temporary instructions file",
+        )))
+    }
+
+    fn temp_path(&self, file: &Path, temp: &str) -> PathBuf {
+        file.with_file_name(temp)
     }
 }
 
