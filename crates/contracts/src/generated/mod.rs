@@ -143,6 +143,7 @@ pub mod record_api_usage_v1;
 pub mod record_api_usage_v2;
 pub mod record_api_usage_v3;
 pub mod record_approval_v1;
+pub mod record_first_run_status_v1;
 pub mod record_host_event_v1;
 pub mod record_host_sample_v1;
 pub mod record_parameter_v1;
@@ -298,6 +299,7 @@ pub use record_api_usage_v1::*;
 pub use record_api_usage_v2::*;
 pub use record_api_usage_v3::*;
 pub use record_approval_v1::*;
+pub use record_first_run_status_v1::*;
 pub use record_host_event_v1::*;
 pub use record_host_sample_v1::*;
 pub use record_parameter_v1::*;
@@ -725,6 +727,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("record.api_usage.v2", "urn:ads:record:api_usage:2"),
     ("record.api_usage.v3", "urn:ads:record:api_usage:3"),
     ("record.approval.v1", "urn:ads:record:approval:1"),
+    (
+        "record.first-run-status.v1",
+        "urn:ads:record:first-run-status:1",
+    ),
     ("record.host_event.v1", "urn:ads:record:host_event:1"),
     ("record.host_sample.v1", "urn:ads:record:host_sample:1"),
     ("record.parameter.v1", "urn:ads:record:parameter:1"),
@@ -1060,6 +1066,7 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:record:api_usage:2" => support::reencode::<RecordApiUsageV2>(value),
         "urn:ads:record:api_usage:3" => support::reencode::<RecordApiUsageV3>(value),
         "urn:ads:record:approval:1" => support::reencode::<RecordApprovalV1>(value),
+        "urn:ads:record:first-run-status:1" => support::reencode::<RecordFirstRunStatusV1>(value),
         "urn:ads:record:host_event:1" => support::reencode::<RecordHostEventV1>(value),
         "urn:ads:record:host_sample:1" => support::reencode::<RecordHostSampleV1>(value),
         "urn:ads:record:parameter:1" => support::reencode::<RecordParameterV1>(value),

@@ -25,7 +25,7 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0019](0019-descriptive-issue-and-pr-titles.md) | 0019. Descriptive issue and pull request titles | aceita |
 | [0020](0020-local-api-authentication.md) | 0020. Local API authentication | aceita em 24/11/2026 |
 | [0021](0021-storage-atomic-file-and-cipher.md) | 0021. Atomic storage file and authenticated column encryption | aceita em 24/11/2026 |
-| [0022](0022-account-profile-folders-and-automatic-switching.md) | 0022. Account profile folders and automatic account switching (substitui em parte a 0010) | aceita |
+| [0022](0022-account-profile-folders-and-automatic-switching.md) | 0022. Account profile folders and automatic account switching (substitui em parte a 0010) | substituída em parte pela 0031 |
 | [0023](0023-remote-session-encryption.md) | 0023. Remote session encryption | aceita em 24/11/2026; escolha da biblioteca Noise em aberto |
 | [0024](0024-agent-authored-commits.md) | 0024. Agent-authored commits (substitui em parte a 0011 e a 0014) | aceita |
 | [0025](0025-semver-dev-prereleases-until-first-installer.md) | 0025. SemVer dev pre-releases until the first installer (substitui a 0017) | aceita |
@@ -34,3 +34,4 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0028](0028-maintainer-push-exception.md) | 0028. Maintainer direct push exception | aceita em 28/11/2026 |
 | [0029](0029-installer-v0-1-0.md) | 0029. Installer for v0.1.0 | proposta |
 | [0030](0030-maintainer-only-commit-authorship.md) | 0030. Commits só do mantenedor | aceita em 30/11/2026 |
+| [0031](0031-managed-instructions-block-exception.md) | 0031. Managed block in tool instructions files (substitui em parte a 0022) | aceita em 03/12/2026 |

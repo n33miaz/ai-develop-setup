@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use ads_contracts::{CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem};
-use ads_core::instructions::{self, InstructionsError, RenderInput};
+use ads_core::instructions_manifest::{self as instructions, InstructionsError, RenderInput};
 use serde_json::Value;
 
 const MANIFEST: &str = include_str!("../../../defaults/instructions.toml");

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "checked_at": "2030-01-02T03:04:05.123456Z",
+  "tools": [
+    {
+      "harness": "harness-a",
+      "state": "observed",
+      "exit_code": 1,
+      "logged_in": false,
+      "auth_method": "none",
+      "config_directory": "/profiles/harness-a"
+    },
+    {
+      "harness": "harness-b",
+      "state": "observed",
+      "exit_code": 1,
+      "logged_in": false
+    },
+    {
+      "harness": "harness-c",
+      "state": "failed",
+      "error_code": "E_STATUS_UNPARSEABLE",
+      "exit_code": 2
+    }
+  ]
+}

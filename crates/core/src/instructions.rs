@@ -1,356 +1,247 @@
-//! Instruction layers: checks what the manifest of `defaults/instructions.toml`
-//! (`urn:ads:manifest:instructions:1`) cannot say in its Schema and renders the common text.
+//! Render the instruction layers into one managed block per tool, and a short one for requests.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::fmt;
 
-use ads_contracts::{CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem};
+const END_MARKER: &str = "<!-- ads:end -->";
+const OTHER_PROVIDER_TAG: &str = "@other-provider ";
+const LONG_ONLY_TAG: &str = "@long ";
 
-/// Why a manifest or common text is refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InstructionsError {
-    /// A line carries an HTML comment marker, which would open or close the managed block.
-    CommentMarker { line: usize },
-    /// A line carries `{{` or `}}` outside a well formed placeholder.
-    StrayBraces { line: usize },
-    /// A line carries a control, invisible, line separator or bidirectional character.
-    UnsafeChar { line: usize, char: char },
-    /// The placeholders the text uses differ from the ones the manifest declares.
-    PlaceholderMismatch {
-        undeclared: Vec<String>,
-        unused: Vec<String>,
-    },
-    /// The authorship mode is not one the manifest has a text for.
-    UnknownAuthorshipMode { mode: String },
-    /// A declared placeholder has no value the renderer knows how to fill.
-    MissingValue { name: String },
-    /// A placeholder value carries a line break, which would add instruction lines.
-    ValueLineBreak { name: String },
-    /// The rendered text is over `limits.rendered_max_bytes`; it is refused, never cut.
-    TooLarge { bytes: usize, limit: usize },
-    /// Two targets share an `id`.
-    RepeatedTarget { id: String },
-    /// Two targets share a `file_name`, compared without case as Windows does.
-    RepeatedFileName { file_name: String },
-    /// The end marker equals the rendered begin marker, so the block would have no end.
-    MarkersAlike,
+/// Where a rule comes from. Declaration order is precedence order, strongest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    Conversation,
+    Repository,
+    Restricted,
+    Personal,
+    Common,
 }
 
-impl fmt::Display for InstructionsError {
+impl Layer {
+    pub const STRONGEST_FIRST: [Layer; 5] = [
+        Layer::Conversation,
+        Layer::Repository,
+        Layer::Restricted,
+        Layer::Personal,
+        Layer::Common,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Layer::Conversation => "conversation",
+            Layer::Repository => "repository",
+            Layer::Restricted => "restricted",
+            Layer::Personal => "personal",
+            Layer::Common => "common",
+        }
+    }
+}
+
+/// The value of the strongest layer among conflicting candidates, if there is any.
+pub fn winner<T: Copy>(candidates: &[(Layer, T)]) -> Option<T> {
+    candidates
+        .iter()
+        .min_by_key(|(layer, _)| *layer)
+        .map(|(_, value)| *value)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Claude,
+    Agents,
+    Gemini,
+    Qwen,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 4] = [Tool::Claude, Tool::Agents, Tool::Gemini, Tool::Qwen];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Tool::Claude => "claude",
+            Tool::Agents => "agents",
+            Tool::Gemini => "gemini",
+            Tool::Qwen => "qwen",
+        }
+    }
+
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Tool::Claude => "CLAUDE.md",
+            Tool::Agents => "AGENTS.md",
+            Tool::Gemini => "GEMINI.md",
+            Tool::Qwen => "QWEN.md",
+        }
+    }
+}
+
+/// Rendering settings. The loader that fills them from the manifest lives elsewhere.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub version: u32,
+    pub max_bytes: usize,
+    /// Folders where no work goes to another provider. Resolved, absolute paths.
+    pub restricted_paths: Vec<String>,
+    /// Values for the `{{name}}` markers.
+    pub values: BTreeMap<String, String>,
+    /// Appended to the lines that send work to another provider.
+    pub other_provider_caveat: String,
+}
+
+impl Config {
+    pub fn new(version: u32, max_bytes: usize) -> Self {
+        Self {
+            version,
+            max_bytes,
+            restricted_paths: Vec::new(),
+            values: BTreeMap::new(),
+            other_provider_caveat: "fora de pasta restrita".to_owned(),
+        }
+    }
+}
+
+/// The text layers rendered here; the repository and the conversation layers never are.
+#[derive(Clone, Copy, Debug)]
+pub struct Sources<'a> {
+    pub common: &'a str,
+    pub personal: Option<&'a str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    MissingValue { layer: Layer, name: String },
+    MalformedMarker { layer: Layer, line: usize },
+    EmptyRestrictedPath,
+    TooLarge { len: usize, max: usize },
+}
+
+impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CommentMarker { line } => write!(f, "line {line}: HTML comment marker"),
-            Self::StrayBraces { line } => write!(f, "line {line}: braces outside a placeholder"),
-            Self::UnsafeChar { line, char } => {
-                write!(f, "line {line}: character U+{:04X}", u32::from(*char))
+            Error::MissingValue { layer, name } => {
+                write!(
+                    f,
+                    "no value for marker {{{{{name}}}}} in the {} layer",
+                    layer.id()
+                )
             }
-            Self::PlaceholderMismatch { undeclared, unused } => write!(
-                f,
-                "placeholders used but not declared: {undeclared:?}; declared but not used: {unused:?}"
-            ),
-            Self::UnknownAuthorshipMode { mode } => {
-                write!(f, "no authorship text for mode {mode:?}")
+            Error::MalformedMarker { layer, line } => {
+                write!(
+                    f,
+                    "malformed marker at line {line} of the {} layer",
+                    layer.id()
+                )
             }
-            Self::MissingValue { name } => write!(f, "placeholder {name:?} has no value"),
-            Self::ValueLineBreak { name } => write!(f, "value of {name:?} has a line break"),
-            Self::TooLarge { bytes, limit } => {
-                write!(f, "rendered text has {bytes} bytes, over the {limit} limit")
-            }
-            Self::RepeatedTarget { id } => write!(f, "target {id:?} appears more than once"),
-            Self::RepeatedFileName { file_name } => {
-                write!(f, "file name {file_name:?} appears more than once")
-            }
-            Self::MarkersAlike => write!(f, "end marker equals the begin marker"),
+            Error::EmptyRestrictedPath => f.write_str("a restricted path is empty"),
+            Error::TooLarge { len, max } => write!(f, "rendered block has {len} bytes, over {max}"),
         }
     }
 }
 
-impl std::error::Error for InstructionsError {}
+impl StdError for Error {}
 
-/// Control (C0 other than the line feed, DEL, C1), invisible, Unicode line separator or
-/// bidirectional character: the same set the Schema refuses in `$defs/rule_text`.
-pub fn is_unsafe_char(c: char) -> bool {
-    matches!(c,
-        '\u{0}'..='\u{9}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}'
-        | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2069}' | '\u{feff}')
+/// Managed block for one tool: common, then personal, then the restricted folders.
+pub fn render(tool: Tool, sources: &Sources, config: &Config) -> Result<String, Error> {
+    block(&format!("para {}", tool.id()), false, sources, config)
 }
 
-fn is_placeholder_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+/// Shorter block for executor requests: drops the lines tagged `@long`.
+pub fn render_request(sources: &Sources, config: &Config) -> Result<String, Error> {
+    block("para pedidos", true, sources, config)
 }
 
-/// Checks one line after its placeholders were taken out.
-fn check_line(line: &str, number: usize) -> Result<(), InstructionsError> {
-    if line.contains("<!--") || line.contains("-->") {
-        return Err(InstructionsError::CommentMarker { line: number });
+fn block(target: &str, short: bool, sources: &Sources, config: &Config) -> Result<String, Error> {
+    if config.restricted_paths.iter().any(|p| p.trim().is_empty()) {
+        return Err(Error::EmptyRestrictedPath);
     }
-    if line.contains("{{") || line.contains("}}") {
-        return Err(InstructionsError::StrayBraces { line: number });
+    let order: Vec<&str> = Layer::STRONGEST_FIRST.iter().map(|l| l.id()).collect();
+    let mut parts = vec![
+        format!("<!-- ads:begin instructions v{} -->", config.version),
+        format!("Gerado pelo ads {target}; edite a fonte, não este bloco."),
+        format!("Precedência, da mais forte: {}.", order.join(" > ")),
+        layer_text(Layer::Common, sources.common, short, config)?,
+    ];
+    if let Some(personal) = sources.personal {
+        parts.push(layer_text(Layer::Personal, personal, short, config)?);
     }
-    match line.chars().find(|c| is_unsafe_char(*c)) {
-        Some(char) => Err(InstructionsError::UnsafeChar { line: number, char }),
-        None => Ok(()),
+    if !config.restricted_paths.is_empty() {
+        let list: Vec<String> = config
+            .restricted_paths
+            .iter()
+            .map(|p| format!("- {p}"))
+            .collect();
+        parts.push(format!(
+            "## Pastas restritas\n\nNada destas pastas vai para outro provedor:\n\n{}",
+            list.join("\n")
+        ));
     }
-}
-
-/// Checks a text line by line (lines end in `\n`; a `\r` is refused) and returns the
-/// placeholder names it uses. With `allow_placeholders` false, any `{{` is refused.
-pub fn check_text(
-    text: &str,
-    allow_placeholders: bool,
-) -> Result<BTreeSet<String>, InstructionsError> {
-    let mut used = BTreeSet::new();
-    for (index, line) in text.split('\n').enumerate() {
-        let number = index + 1;
-        let mut rest = line;
-        let mut plain = String::with_capacity(line.len());
-        while let Some(start) = rest.find("{{").filter(|_| allow_placeholders) {
-            let after = &rest[start + 2..];
-            match after.find("}}") {
-                Some(end) if is_placeholder_name(&after[..end]) => {
-                    plain.push_str(&rest[..start]);
-                    plain.push(' ');
-                    used.insert(after[..end].to_owned());
-                    rest = &after[end + 2..];
-                }
-                _ => return Err(InstructionsError::StrayBraces { line: number }),
-            }
-        }
-        plain.push_str(rest);
-        check_line(&plain, number)?;
-    }
-    Ok(used)
-}
-
-/// Checks the common text and that the placeholders it uses are exactly `declared`.
-pub fn check_common_text<'a>(
-    text: &str,
-    declared: impl IntoIterator<Item = &'a str>,
-) -> Result<(), InstructionsError> {
-    let used = check_text(text, true)?;
-    let declared: BTreeSet<String> = declared.into_iter().map(str::to_owned).collect();
-    if used == declared {
-        return Ok(());
-    }
-    Err(InstructionsError::PlaceholderMismatch {
-        undeclared: used.difference(&declared).cloned().collect(),
-        unused: declared.difference(&used).cloned().collect(),
-    })
-}
-
-/// Checks the rules the Schema cannot express across items: each target `id` and each
-/// `file_name` (without case) appears once, and the end marker differs from the begin one.
-pub fn check_manifest(manifest: &ManifestInstructionsV1) -> Result<(), InstructionsError> {
-    let markers = &manifest.markers;
-    let begin = markers
-        .begin
-        .as_str()
-        .replace("{{version}}", &markers.version.get().to_string());
-    if markers.end.as_str() == begin {
-        return Err(InstructionsError::MarkersAlike);
-    }
-    let mut ids = BTreeSet::new();
-    let mut file_names = BTreeSet::new();
-    for target in manifest.targets.as_slice() {
-        if !ids.insert(target.id.as_str()) {
-            return Err(InstructionsError::RepeatedTarget {
-                id: target.id.as_str().to_owned(),
-            });
-        }
-        if !file_names.insert(target.file_name.as_str().to_ascii_lowercase()) {
-            return Err(InstructionsError::RepeatedFileName {
-                file_name: target.file_name.as_str().to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Placeholder values that do not come from the manifest.
-#[derive(Debug, Clone, Copy)]
-pub struct RenderInput<'a> {
-    pub projects_root: &'a CommonAbspathV2,
-    pub quarantine_dir: &'a CommonAbspathV2,
-    /// Value of the authorship source key: `agent-author`, `executor` or `none`.
-    pub authorship_mode: &'a str,
-}
-
-fn authorship_rule<'a>(
-    manifest: &'a ManifestInstructionsV1,
-    mode: &str,
-) -> Result<&'a str, InstructionsError> {
-    let rules = &manifest.authorship.rules;
-    match mode {
-        "agent-author" => Ok(rules.agent_author.as_str()),
-        "executor" => Ok(rules.executor.as_str()),
-        "none" => Ok(rules.none.as_str()),
-        _ => Err(InstructionsError::UnknownAuthorshipMode {
-            mode: mode.to_owned(),
-        }),
-    }
-}
-
-fn restricted_notice(
-    manifest: &ManifestInstructionsV1,
-    target: &ManifestInstructionsV1TargetsItem,
-) -> String {
-    let paths = manifest.restricted_paths.as_slice();
-    if !target.restricted_notice || paths.is_empty() {
-        return String::new();
-    }
-    let mut notice = manifest.restricted_notice.text.as_str().to_owned();
-    if target.restricted_paths_in_text {
-        for (index, path) in paths.iter().enumerate() {
-            notice.push_str(if index == 0 { " `" } else { "; `" });
-            notice.push_str(path.as_str());
-            notice.push('`');
-        }
-    }
-    notice
-}
-
-/// Renders `common` for `target`: each placeholder is replaced once, in a single pass, so a
-/// value is never read again as text to replace; the result is checked like the common text
-/// and refused, not cut, when it is over the size limit.
-pub fn render(
-    manifest: &ManifestInstructionsV1,
-    common: &str,
-    target: &ManifestInstructionsV1TargetsItem,
-    input: &RenderInput<'_>,
-) -> Result<String, InstructionsError> {
-    check_manifest(manifest)?;
-    let declared = manifest
-        .common
-        .placeholders
-        .as_slice()
-        .iter()
-        .map(|p| p.as_str());
-    check_common_text(common, declared)?;
-    let rule = authorship_rule(manifest, input.authorship_mode)?;
-    let notice = restricted_notice(manifest, target);
-    let value_of = |name: &str| -> Result<&str, InstructionsError> {
-        let value = match name {
-            "projects_root" => input.projects_root.as_str(),
-            "quarantine_dir" => input.quarantine_dir.as_str(),
-            "authorship_rule" => rule,
-            "restricted_notice" => notice.as_str(),
-            _ => {
-                return Err(InstructionsError::MissingValue {
-                    name: name.to_owned(),
-                });
-            }
-        };
-        if value.contains(['\n', '\r']) {
-            return Err(InstructionsError::ValueLineBreak {
-                name: name.to_owned(),
-            });
-        }
-        Ok(value)
-    };
-
-    let mut text = String::with_capacity(common.len());
-    let mut rest = common;
-    while let Some(start) = rest.find("{{") {
-        let after = &rest[start + 2..];
-        let end = after.find("}}").expect("checked by check_common_text");
-        text.push_str(&rest[..start]);
-        text.push_str(value_of(&after[..end])?);
-        rest = &after[end + 2..];
-    }
-    text.push_str(rest);
-    check_text(&text, false)?;
-    let limit = manifest.limits.rendered_max_bytes.get() as usize;
-    if text.len() > limit {
-        return Err(InstructionsError::TooLarge {
-            bytes: text.len(),
-            limit,
+    parts.push(END_MARKER.to_owned());
+    let out = parts.join("\n\n") + "\n";
+    if out.len() > config.max_bytes {
+        return Err(Error::TooLarge {
+            len: out.len(),
+            max: config.max_bytes,
         });
     }
-    Ok(text)
+    Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DECLARED: [&str; 2] = ["projects_root", "quarantine_dir"];
-
-    fn check(text: &str) -> Result<(), InstructionsError> {
-        check_common_text(text, DECLARED)
-    }
-
-    #[test]
-    fn a_text_with_its_declared_placeholders_passes() {
-        assert_eq!(
-            check("# Rules\n- Keep `{{projects_root}}`.\n- Move to {{quarantine_dir}}.\n"),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_comment_marker_is_refused() {
-        for text in [
-            "a {{projects_root}} {{quarantine_dir}}\n<!-- ads:end -->\nafter",
-            "a {{projects_root}} {{quarantine_dir}} -->",
-            "<!-- {{projects_root}} {{quarantine_dir}}",
-        ] {
-            assert!(
-                matches!(check(text), Err(InstructionsError::CommentMarker { .. })),
-                "{text:?}"
-            );
+fn layer_text(layer: Layer, text: &str, short: bool, config: &Config) -> Result<String, Error> {
+    let mut lines = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let (mut line, mut other, mut long) = (raw, false, false);
+        loop {
+            if let Some(rest) = line.strip_prefix(OTHER_PROVIDER_TAG) {
+                (line, other) = (rest, true);
+            } else if let Some(rest) = line.strip_prefix(LONG_ONLY_TAG) {
+                (line, long) = (rest, true);
+            } else {
+                break;
+            }
         }
-    }
-
-    #[test]
-    fn braces_outside_a_placeholder_are_refused() {
-        for text in [
-            "{{projects_root}} {{quarantine_dir}} }}",
-            "{{projects_root}} {{quarantine_dir}} {{",
-            "{{Projects}} {{projects_root}} {{quarantine_dir}}",
-            "{{projects_root}} {{quarantine_dir}} {{ restricted }}",
-        ] {
-            assert!(
-                matches!(check(text), Err(InstructionsError::StrayBraces { .. })),
-                "{text:?}"
-            );
+        if short && long {
+            continue;
         }
-    }
-
-    #[test]
-    fn control_invisible_and_bidirectional_chars_are_refused() {
-        for c in [
-            '\r', '\t', '\u{0}', '\u{7f}', '\u{85}', '\u{200b}', '\u{200f}', '\u{2028}',
-            '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}',
-        ] {
-            let text = format!("{{{{projects_root}}}} {{{{quarantine_dir}}}}\nok{c}\n");
-            assert_eq!(
-                check(&text),
-                Err(InstructionsError::UnsafeChar { line: 2, char: c }),
-                "U+{:04X}",
-                u32::from(c)
-            );
+        let mut expanded = expand(layer, index + 1, line, &config.values)?;
+        if other {
+            expanded = format!("{} ({})", expanded.trim_end(), config.other_provider_caveat);
         }
+        lines.push(expanded);
     }
+    Ok(lines.join("\n").trim().to_owned())
+}
 
-    #[test]
-    fn placeholders_must_match_the_declared_list() {
-        assert_eq!(
-            check("{{projects_root}} {{other}}"),
-            Err(InstructionsError::PlaceholderMismatch {
-                undeclared: vec!["other".into()],
-                unused: vec!["quarantine_dir".into()],
-            })
-        );
+/// One pass: a substituted value is never scanned again, so values cannot inject markers.
+fn expand(
+    layer: Layer,
+    line: usize,
+    text: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<String, Error> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after
+            .find("}}")
+            .ok_or(Error::MalformedMarker { layer, line })?;
+        let name = after[..end].trim();
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !valid {
+            return Err(Error::MalformedMarker { layer, line });
+        }
+        let value = values.get(name).ok_or_else(|| Error::MissingValue {
+            layer,
+            name: name.to_owned(),
+        })?;
+        out.push_str(value);
+        rest = &after[end + 2..];
     }
-
-    #[test]
-    fn without_placeholders_any_brace_pair_is_refused() {
-        assert_eq!(
-            check_text("x {{projects_root}}", false),
-            Err(InstructionsError::StrayBraces { line: 1 })
-        );
-    }
+    out.push_str(rest);
+    Ok(out)
 }

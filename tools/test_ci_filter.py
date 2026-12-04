@@ -86,6 +86,11 @@ class PathFilterTest(unittest.TestCase):
         self.assertEqual(selected["pty"], "true")
         self.assertEqual(selected["ui"], "false")
 
+    def test_installer_defaults_select_only_the_launcher_job(self):
+        selected, _ = self.run_filter("pull_request", "refs/pull/1/merge", files="defaults/installer.toml")
+        self.assertEqual(selected["launcher"], "true")
+        self.assertEqual({k for k, v in selected.items() if v == "true"}, {"launcher"}, selected)
+
     def test_push_to_another_branch_follows_the_pushed_range(self):
         for ref in ("refs/heads/main", "refs/heads/develop-next"):
             with self.subTest(ref):

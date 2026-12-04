@@ -1,6 +1,11 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
+// Called by the installer first-run step, which is not wired yet.
+#[allow(dead_code)]
+mod first_run;
+#[cfg(test)]
+mod installer_defaults_tests;
 mod supervisor;
 // Called by the version swap, which is not wired yet.
 #[allow(dead_code)]

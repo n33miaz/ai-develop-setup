@@ -2,10 +2,13 @@
 
   python3 tools/package/build_package.py build --source PASTA --version V --out PASTA_SAIDA
   python3 tools/package/build_package.py verify --manifest ARQUIVO --archive ARQUIVO
+  python3 tools/package/build_package.py inventory --manifest ARQUIVO [--component NOME ...]
 
 `build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
 existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
 falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
+`inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host e a casca do Windows (nomes
+de `defaults/launcher.toml`; `--component` troca a lista).
 Erro de entrada ou de conferência termina com código 1.
 """
 
@@ -24,7 +27,9 @@ SEMVER = re.compile(
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(-" + _PRERELEASE_ID + r"(\." + _PRERELEASE_ID + r")*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
 )
-FIXED_TIME = (1980, 1, 1, 0, 0, 0)
+WINDOWS_COMPONENTS = ("ads-launcher", "ads-daemon", "ads-ptyhost", "ads-shell")
+EXE_SUFFIX = ".exe"
+FIXED_TIME =(1980, 1, 1, 0, 0, 0)
 CHUNK = 1 << 20
 
 
@@ -192,6 +197,33 @@ def verify(manifest_path, archive_path):
     return manifest
 
 
+def _validate_component_name(name):
+    """Valida que o nome do componente é apenas um arquivo na raiz (sem separador de caminho)."""
+    if not isinstance(name, str) or not name:
+        raise PackageError("nome de componente inválido: vazio")
+    if "/" in name or "\\" in name:
+        raise PackageError("nome de componente inválido: %r (não use separador de caminho)" % (name,))
+    if ".." in name:
+        raise PackageError("nome de componente inválido: %r (não use '..')" % (name,))
+    if PurePosixPath(name).is_absolute() or re.match(r"^[A-Za-z]:", name):
+        raise PackageError("nome de componente inválido: %r (não use caminho absoluto)" % (name,))
+
+
+def check_inventory(manifest, components=WINDOWS_COMPONENTS, suffix=EXE_SUFFIX):
+    """Falha se algum componente obrigatório não estiver na raiz do pacote ou estiver vazio."""
+    if not components:
+        raise PackageError("a lista de componentes obrigatórios está vazia")
+    for name in components:
+        _validate_component_name(name)
+    sizes = {entry["path"]: entry["size"] for entry in manifest["files"]}
+    wanted = [name + suffix for name in components]
+    missing = [name for name in wanted if name not in sizes]
+    empty = [name for name in wanted if sizes.get(name) == 0]
+    if missing or empty:
+        raise PackageError("inventário incompleto (ausentes: %s; vazios: %s)" % (missing, empty))
+    return wanted
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -202,12 +234,18 @@ def main(argv=None):
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--manifest", required=True)
     verify_parser.add_argument("--archive", required=True)
+    inventory_parser = sub.add_parser("inventory")
+    inventory_parser.add_argument("--manifest", required=True)
+    inventory_parser.add_argument("--component", action="append")
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
             archive, manifest = build(args.source, args.version, args.out)
             verify(manifest, archive)
             print("pacote: %s\nmanifesto: %s" % (archive, manifest))
+        elif args.command == "inventory":
+            found = check_inventory(load_manifest(args.manifest), tuple(args.component or WINDOWS_COMPONENTS))
+            print("inventário completo: %s" % ", ".join(found))
         else:
             result = verify(args.manifest, args.archive)
             print("conferido: %d arquivos, versão %s" % (len(result["files"]), result["version"]))
