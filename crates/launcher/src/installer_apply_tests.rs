@@ -1,5 +1,6 @@
 use super::*;
 use crate::supervisor::tests::TestDir;
+use std::fs;
 
 fn config() -> InstallerConfig {
     InstallerConfig::defaults().unwrap()
@@ -176,4 +177,47 @@ fn needs_an_absolute_data_folder() {
     assert!(install_root(&config, Some("relative".into())).is_none());
     let error = run_command(true, None).unwrap_err();
     assert!(error.contains("LOCALAPPDATA"), "{error}");
+}
+
+#[test]
+fn a_failed_step_is_journaled_with_its_reason_and_not_completed() {
+    let dir = TestDir::new();
+    let root = dir.0.join(config().install_dir_relative);
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    fs::write(root.join("private"), b"a file, not a folder").unwrap();
+
+    run_command(true, local_app_data(&dir)).unwrap_err();
+
+    let folder = journal::open(&root).unwrap();
+    let file = config().apply_journal_file;
+    let text = fs::read_to_string(root.join(&file)).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last["schema_version"], 1);
+    assert_eq!(last["step"], "folder:private");
+    assert_eq!(last["outcome"], "failed");
+    assert!(last["detail"].is_string(), "{last}");
+    assert_eq!(
+        journal::completed(&folder, &file).unwrap(),
+        ["install_folder"]
+    );
+}
+
+#[test]
+fn a_damaged_journal_stops_the_command_and_is_left_unchanged() {
+    let dir = TestDir::new();
+    let root = dir.0.join(config().install_dir_relative);
+    let file = config().apply_journal_file;
+    // A line without a schema version, as written before the journal had one.
+    let old = b"{\"step\":\"install_folder\",\"outcome\":\"done\",\"detail\":null}\n";
+    ads_private_dir::ControlDir::open_user_owned(&root, true)
+        .unwrap()
+        .publish(&file, old)
+        .unwrap();
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("progress journal not written"), "{error}");
+    assert!(error.contains("line 1 is corrupt"), "{error}");
+    assert!(!root.join("private").exists());
+    assert_eq!(fs::read(root.join(&file)).unwrap(), old);
 }

@@ -2,14 +2,15 @@
 
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
+pub(crate) use crate::journal::Outcome;
 use crate::{
     first_run::{self, Ensured},
     installer_config::InstallerConfig,
+    journal,
 };
 
 pub(crate) const CONSENT_FLAG: &str = "--consent";
@@ -31,25 +32,6 @@ pub(crate) struct Step {
 impl Step {
     fn needs_backup(&self) -> bool {
         matches!(self.kind, StepKind::OrganizeFiles)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Outcome {
-    Done,
-    AlreadyDone,
-    SkippedNeedsBackup,
-    Failed,
-}
-
-impl Outcome {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::AlreadyDone => "already_done",
-            Self::SkippedNeedsBackup => "skipped_needs_backup",
-            Self::Failed => "failed",
-        }
     }
 }
 
@@ -182,22 +164,22 @@ impl Runner for FolderRunner {
     }
 }
 
-/// Append-only journal: one JSON object per line, inside the install folder.
-pub(crate) struct FileJournal(pub(crate) PathBuf);
+/// The installation journal (`journal`) in the install folder, which the first step creates.
+pub(crate) struct FileJournal {
+    pub(crate) folder: PathBuf,
+    pub(crate) file: String,
+}
 
 impl Journal for FileJournal {
     fn record(&mut self, result: &StepResult) -> io::Result<()> {
-        if fs::symlink_metadata(&self.0).is_ok_and(|meta| !meta.is_file()) {
-            return Err(io::Error::other("journal path is not a regular file"));
-        }
-        let line = serde_json::json!({
-            "step": result.id,
-            "outcome": result.outcome.label(),
-            "detail": result.detail,
-        });
-        let mut file = OpenOptions::new().create(true).append(true).open(&self.0)?;
-        writeln!(file, "{line}")?;
-        file.sync_all()
+        let dir = journal::open(&self.folder)?;
+        journal::append(
+            &dir,
+            &self.file,
+            &result.id,
+            result.outcome,
+            result.detail.as_deref(),
+        )
     }
 }
 
@@ -211,7 +193,10 @@ pub(crate) fn run_command(
     let root = install_root(&config, local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
     let steps = plan(&config, &root);
-    let mut journal = FileJournal(root.join(&config.apply_journal_file));
+    let mut journal = FileJournal {
+        folder: root,
+        file: config.apply_journal_file.clone(),
+    };
     let report = |results: &[StepResult]| -> Vec<String> {
         results
             .iter()

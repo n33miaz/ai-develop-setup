@@ -352,6 +352,18 @@ impl ControlDir {
         }
     }
 
+    /// Flushes directory entries created in this folder.
+    pub fn sync_directory(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            Ok(())
+        }
+        #[cfg(unix)]
+        {
+            rustix::fs::fsync(&self.dir).map_err(io::Error::from)
+        }
+    }
+
     /// Replaces the file `name` with `bytes` at once: a new private file is written, then
     /// moved over it.
     pub fn publish(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
