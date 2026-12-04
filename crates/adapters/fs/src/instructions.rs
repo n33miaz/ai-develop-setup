@@ -67,9 +67,7 @@ impl Settings {
             max_backups: user.max_backups.or(shipped.max_backups).unwrap_or(0),
             max_diff_cells: user.max_diff_cells.or(shipped.max_diff_cells).unwrap_or(0),
         };
-        if settings.max_file_bytes == 0
-            || settings.max_backups == 0
-            || settings.max_diff_cells == 0
+        if settings.max_file_bytes == 0 || settings.max_backups == 0 || settings.max_diff_cells == 0
         {
             return Err(Error::BadSettings);
         }
@@ -271,7 +269,10 @@ impl Targets {
         if bytes.len() != 10
             || bytes[4] != b'-'
             || bytes[7] != b'-'
-            || bytes[..4].iter().chain(&bytes[5..7]).chain(&bytes[8..])
+            || bytes[..4]
+                .iter()
+                .chain(&bytes[5..7])
+                .chain(&bytes[8..])
                 .any(|byte| !byte.is_ascii_digit())
         {
             return Err(Error::BadDay);
@@ -282,10 +283,7 @@ impl Targets {
             None => {
                 let temp = self.write_temp(&folder, name, &plan.after)?;
                 let (_, temp_meta) = folder.open_file(&temp, false)?;
-                if let Err(error) = folder
-                    .claim(&temp, temp_meta.id)?
-                    .move_to(&folder, name)
-                {
+                if let Err(error) = folder.claim(&temp, temp_meta.id)?.move_to(&folder, name) {
                     let _ = std::fs::remove_file(self.temp_path(&plan.file, &temp));
                     return Err(match error {
                         sys::Error::Exists(_) => Error::Changed,
@@ -499,7 +497,11 @@ fn diff_limited(old: &str, new: &str, max_cells: u64) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let cells = (a.len() as u64)
         .checked_add(1)
-        .and_then(|rows| (b.len() as u64).checked_add(1).and_then(|cols| rows.checked_mul(cols)))
+        .and_then(|rows| {
+            (b.len() as u64)
+                .checked_add(1)
+                .and_then(|cols| rows.checked_mul(cols))
+        })
         .unwrap_or(u64::MAX);
     if cells > max_cells {
         let mut out = String::new();
