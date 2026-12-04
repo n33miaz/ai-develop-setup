@@ -579,6 +579,28 @@ impl Node {
         )?)
     }
 
+    /// Like [`Self::create_file`], with the meta of the handle returned: the object this call
+    /// created. The access list is the one the file inherits from the folder.
+    pub fn create_private_file(&self, name: &str) -> Result<(File, Meta), Error> {
+        plain(name)?;
+        let options =
+            NTCREATEFILE_CREATE_OPTIONS(FILE_NON_DIRECTORY_FILE.0 | FILE_SYNCHRONOUS_IO_NONALERT.0);
+        let access = FILE_ACCESS_RIGHTS(FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0);
+        let file = open_at(&self.file, name, access, SHARED, FILE_CREATE, options)?;
+        let meta = meta_of(&file)?;
+        Ok((file, meta))
+    }
+
+    /// Removes the file `name` of this folder if it is the regular file `expected`, by the
+    /// handle that was compared (see [`Self::claim_to_remove`]).
+    pub fn remove_own_file(&self, name: &str, expected: Identity) -> Result<(), Error> {
+        let claim = self.claim_to_remove(name, expected)?;
+        if claim.meta().kind != Some(Kind::File) {
+            return Err(Error::Changed);
+        }
+        claim.remove()
+    }
+
     /// Reads the regular file `name`, at most `limit` bytes. What is checked is the file that
     /// was opened; a reparse point is not followed and a larger file is refused.
     pub fn read_file(&self, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
@@ -707,13 +729,24 @@ impl Claim<'_> {
     /// Moves the entry that is open to `name` in the open folder `to`. An existing
     /// destination is refused by the system itself.
     pub fn move_to(self, to: &Node, name: &str) -> Result<(), Error> {
+        self.rename(to, name, false)
+    }
+
+    /// Like [`Self::move_to`], replacing the entry `name` of `to` if there is one. The system
+    /// refuses it while the entry replaced is open.
+    pub fn replace(self, to: &Node, name: &str) -> Result<(), Error> {
+        self.rename(to, name, true)
+    }
+
+    fn rename(self, to: &Node, name: &str, replace: bool) -> Result<(), Error> {
         plain(name)?;
-        // FILE_RENAME_INFORMATION: the replace flag (left at zero), the root folder, the
-        // length of the name and the name. The offsets are checked against the structure of
-        // the system at compile time.
+        // FILE_RENAME_INFORMATION: the replace flag, the root folder, the length of the name
+        // and the name. The offsets are checked against the structure of the system at
+        // compile time.
         let units: Vec<u16> = name.encode_utf16().collect();
         let length = u32::try_from(units.len() * 2).map_err(io::Error::other)?;
         let mut bytes = vec![0u8; RENAME_NAME];
+        bytes[0] = u8::from(replace);
         bytes[RENAME_ROOT..RENAME_LENGTH].copy_from_slice(&(raw(&to.file).0 as u64).to_le_bytes());
         bytes[RENAME_LENGTH..RENAME_NAME].copy_from_slice(&length.to_le_bytes());
         bytes.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));

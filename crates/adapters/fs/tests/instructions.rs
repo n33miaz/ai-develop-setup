@@ -524,39 +524,271 @@ fn the_move_is_asked_on_create_and_on_replace() {
     assert_eq!(steps, [mv.clone(), mv]);
 }
 
+/// A folder link to `target`: a junction on Windows, a symbolic link elsewhere.
+fn folder_link(link: &Path, target: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        common::junction(link, target);
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        common::symlink(link, target)
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    snapshot(dir).into_keys().collect()
+}
+
 #[test]
 fn a_refused_cleanup_leaves_the_temporary_file() {
     let sandbox = Sandbox::new("instructions-gate-cleanup");
     let (file, targets) = claude(&sandbox);
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
-    fs::write(&file, "mine").unwrap();
+    // The file appears after the move is allowed and the temporary file is written.
+    let mut left = None;
     let result = targets.apply(&plan, DAY, |step| match step {
-        Step::Move { .. } => Decision::Allowed,
-        Step::RemoveTemp { .. } => Decision::Denied,
+        Step::Move { .. } => {
+            fs::write(&file, "mine").unwrap();
+            Decision::Allowed
+        }
+        Step::RemoveTemp { of, temp } => {
+            assert_eq!(of, file);
+            left = Some(temp.to_path_buf());
+            Decision::Denied
+        }
     });
-    assert!(matches!(result, Err(Error::Changed)));
+    assert!(matches!(result, Err(Error::Changed)), "{result:?}");
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
-    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
-    assert_eq!(names.len(), 2, "{names:?}");
-    assert!(names[0].starts_with(".CLAUDE.md.tmp-"), "{names:?}");
+    let left = left.expect("the cleanup was asked with the path of the temporary file");
+    assert_eq!(left.parent(), file.parent());
+    let temp_name = left.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(temp_name.starts_with(".CLAUDE.md.tmp-"), "{temp_name}");
+    assert_eq!(fs::read_to_string(&left).unwrap(), BLOCK_V2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&left).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the temporary file is private");
+    }
+    assert_eq!(
+        names(file.parent().unwrap()),
+        [temp_name.clone(), "CLAUDE.md".to_owned()]
+    );
 
+    fs::remove_file(&file).unwrap();
     let mut asked = Vec::new();
     let result = targets.apply(&plan, DAY, |step| {
-        asked.push(format!("{step:?}"));
+        match step {
+            Step::Move { into } => {
+                fs::write(into, "mine again").unwrap();
+                asked.push("move".to_owned());
+            }
+            Step::RemoveTemp { of, temp } => {
+                assert_eq!(of, file);
+                assert_ne!(temp, left, "another temporary file");
+                asked.push("remove".to_owned());
+            }
+        }
         Decision::Allowed
     });
     assert!(matches!(result, Err(Error::Changed)));
-    let names: Vec<_> = snapshot(file.parent().unwrap()).into_keys().collect();
+    assert_eq!(asked, ["move", "remove"]);
     assert_eq!(
-        names.len(),
-        2,
-        "the allowed cleanup removed only its own temp"
+        names(file.parent().unwrap()),
+        [temp_name, "CLAUDE.md".to_owned()],
+        "the allowed cleanup removed only its own temporary file"
     );
+}
+
+#[test]
+fn create_refuses_an_existing_target_before_writing_or_asking() {
+    let sandbox = Sandbox::new("instructions-create-exists");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(plan.change(), Change::Create);
+    fs::write(&file, "mine").unwrap();
+    let mut asked = Vec::new();
+    let result = targets.apply(&plan, DAY, |step| {
+        asked.push(format!("{step:?}"));
+        match step {
+            Step::Move { .. } => Decision::Allowed,
+            Step::RemoveTemp { .. } => Decision::Denied,
+        }
+    });
+    assert!(matches!(result, Err(Error::Changed)), "{result:?}");
+    assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(
-        asked,
-        [
-            format!("{:?}", Step::Move { into: &file }),
-            format!("{:?}", Step::RemoveTemp { of: &file }),
-        ]
+        names(file.parent().unwrap()),
+        ["CLAUDE.md"],
+        "no temporary file"
     );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
+fn an_unchanged_plan_succeeds_on_a_read_only_file() {
+    let sandbox = Sandbox::new("instructions-read-only");
+    let (file, targets) = claude(&sandbox);
+    let text = format!("mine\n\n{BLOCK_V2}");
+    fs::write(&file, &text).unwrap();
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(plan.change(), Change::Unchanged);
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions.clone()).unwrap();
+    let folder = snapshot(file.parent().unwrap());
+
+    let result = targets.apply(&plan, DAY, |step| panic!("nothing to ask: {step:?}"));
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&file, permissions).unwrap();
+    let applied = result.unwrap();
+    assert_eq!(applied.change, Change::Unchanged);
+    assert!(applied.backup.is_none());
+    assert_eq!(folder, snapshot(file.parent().unwrap()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn paths_with_parent_steps_are_refused() {
+    let sandbox = Sandbox::new("instructions-parent-step");
+    let dir = sandbox.dir("profile");
+    let file = dir.join("..").join("profile").join("CLAUDE.md");
+    assert!(matches!(
+        Targets::new(vec![(Tool::Claude, file)], Settings::defaults()),
+        Err(Error::BadPath)
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn network_and_device_paths_are_refused() {
+    for path in [
+        r"\\server\share\profile\CLAUDE.md",
+        r"\\?\C:\profile\CLAUDE.md",
+        r"\\.\C:\profile\CLAUDE.md",
+        r"\\?\UNC\server\share\CLAUDE.md",
+    ] {
+        let result = Targets::new(
+            vec![(Tool::Claude, PathBuf::from(path))],
+            Settings::defaults(),
+        );
+        assert!(matches!(result, Err(Error::BadPath)), "{path}");
+    }
+}
+
+#[test]
+fn a_duplicate_target_is_found_as_the_system_compares_names() {
+    let sandbox = Sandbox::new("instructions-duplicate-case");
+    let dir = sandbox.dir("profile");
+    let other_case = PathBuf::from(dir.to_str().unwrap().replace("profile", "PROFILE"));
+    let list = vec![
+        (Tool::Claude, dir.join("CLAUDE.md")),
+        (Tool::Claude, other_case.join("CLAUDE.md")),
+    ];
+    let result = Targets::new(list, Settings::defaults());
+    if cfg!(windows) {
+        assert!(matches!(result, Err(Error::DuplicateTarget)));
+    } else {
+        assert!(
+            result.is_ok(),
+            "two folders on a system that tells case apart"
+        );
+    }
+}
+
+#[test]
+fn a_link_above_the_registered_folder_is_refused() {
+    let sandbox = Sandbox::new("instructions-ancestor-link");
+    let deep = sandbox.outside.join("deep");
+    fs::create_dir(&deep).unwrap();
+    let link = sandbox.path("chain");
+    if !folder_link(&link, &sandbox.outside) {
+        return;
+    }
+    let file = link.join("deep").join("CLAUDE.md");
+    let targets = targets(&[(Tool::Claude, &file)]);
+    assert!(matches!(
+        targets.plan(&file, BLOCK_V2),
+        Err(Error::BadFolder)
+    ));
+    assert!(names(&deep).is_empty());
+    assert!(sandbox.sentinel_is_intact());
+}
+
+#[test]
+fn a_link_put_above_the_folder_after_the_plan_is_refused_on_apply() {
+    let sandbox = Sandbox::new("instructions-ancestor-swap");
+    let real = sandbox.dir("chain/deep");
+    let file = real.join("CLAUDE.md");
+    fs::write(&file, BLOCK_V1).unwrap();
+    let targets = targets(&[(Tool::Claude, &file)]);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    // The same text elsewhere: only the walk from the root tells the two folders apart.
+    let deep = sandbox.outside.join("deep");
+    fs::create_dir(&deep).unwrap();
+    fs::write(deep.join("CLAUDE.md"), BLOCK_V1).unwrap();
+    fs::rename(sandbox.path("chain"), sandbox.path("chain-real")).unwrap();
+    if !folder_link(&sandbox.path("chain"), &sandbox.outside) {
+        return;
+    }
+
+    assert!(matches!(
+        targets.apply(&plan, DAY, allow),
+        Err(Error::BadFolder)
+    ));
+    assert_eq!(names(&deep), ["CLAUDE.md"]);
+    assert_eq!(
+        fs::read_to_string(deep.join("CLAUDE.md")).unwrap(),
+        BLOCK_V1
+    );
+    assert!(sandbox.sentinel_is_intact());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_swapped_by_rename_before_the_replace_is_kept() {
+    let sandbox = Sandbox::new("instructions-swapped");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let edited = file.with_file_name("edited-elsewhere");
+    let result = targets.apply(&plan, DAY, |step| {
+        if let Step::Move { into } = step {
+            // An editor saving by rename, after the check of the plan and before the replace.
+            fs::write(&edited, "saved by an editor\n").unwrap();
+            fs::rename(&edited, into).unwrap();
+        }
+        Decision::Allowed
+    });
+    assert!(matches!(result, Err(Error::Changed)), "{result:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "saved by an editor\n");
+    let left = names(file.parent().unwrap());
+    assert!(
+        left.iter().all(|name| !name.contains(".tmp-")),
+        "the temporary file is removed: {left:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_written_file_is_private_to_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("instructions-file-mode");
+    let (file, targets) = claude(&sandbox);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    targets
+        .apply(&targets.plan(&file, BLOCK_V1).unwrap(), DAY, allow)
+        .unwrap();
+    assert_eq!(mode(&file), 0o600, "created");
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    targets
+        .apply(&targets.plan(&file, BLOCK_V2).unwrap(), DAY, allow)
+        .unwrap();
+    assert_eq!(mode(&file), 0o600, "replaced");
 }

@@ -1,5 +1,6 @@
-//! Linux: `openat`, `statx`, `mkdirat` and `renameat2`, always relative to an open
-//! folder and never following a link. No `unsafe`: the calls come from `rustix`.
+//! Linux: `openat`, `statx`, `mkdirat`, `renameat2` and, for the temporary file of the
+//! instructions block only, `unlinkat`, always relative to an open folder and never following
+//! a link. No `unsafe`: the calls come from `rustix`.
 //!
 //! A move acts on a name in an open folder. The caller verifies the identity on arrival.
 
@@ -10,7 +11,7 @@ use std::path::Path;
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, StatxAttributes, StatxFlags,
-    fstatfs, fsync, mkdirat, open, openat, renameat_with, statx,
+    fstatfs, fsync, mkdirat, open, openat, renameat_with, statx, unlinkat,
 };
 
 use super::{Error, Identity, Kind, Meta, Mount, VolumeFacts, plain};
@@ -213,6 +214,28 @@ impl Node {
         Ok(File::from(fd))
     }
 
+    /// Like [`Self::create_file`], readable and writable by its owner only from the instant it
+    /// exists, with the meta of the descriptor returned: the object this call created.
+    pub fn create_private_file(&self, name: &str) -> Result<(File, Meta), Error> {
+        plain(name)?;
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = openat(&self.fd, name, flags, Mode::from_raw_mode(0o600))?;
+        let stat = statx(&fd, "", AtFlags::EMPTY_PATH, WANTED)?;
+        Ok((File::from(fd), meta_of(&stat)))
+    }
+
+    /// Removes the file `name` of this folder if it is the regular file `expected`. The check
+    /// and the removal are two calls on the name of this open folder, never on a path.
+    pub fn remove_own_file(&self, name: &str, expected: Identity) -> Result<(), Error> {
+        plain(name)?;
+        let found = meta_of(&statx(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW, WANTED)?);
+        if found.id != expected || found.kind != Some(Kind::File) {
+            return Err(Error::Changed);
+        }
+        Ok(unlinkat(&self.fd, name, AtFlags::empty())?)
+    }
+
     /// Reads the regular file `name`, at most `limit` bytes. What is checked is the file that
     /// was opened; a link is not followed and a larger file is refused.
     pub fn read_file(&self, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
@@ -305,13 +328,22 @@ impl Claim<'_> {
     /// by the system itself (`RENAME_NOREPLACE`); a file system without it refuses the move.
     /// `Ok` means the system made the move; what arrived is for [`Node::arrived`] to say.
     pub fn move_to(self, to: &Node, name: &str) -> Result<(), Error> {
+        self.rename(to, name, RenameFlags::NOREPLACE)
+    }
+
+    /// Like [`Self::move_to`], replacing the entry `name` of `to` if there is one.
+    pub fn replace(self, to: &Node, name: &str) -> Result<(), Error> {
+        self.rename(to, name, RenameFlags::empty())
+    }
+
+    fn rename(self, to: &Node, name: &str, flags: RenameFlags) -> Result<(), Error> {
         plain(name)?;
         Ok(renameat_with(
             &self.parent.fd,
             &self.name,
             &to.fd,
             name,
-            RenameFlags::NOREPLACE,
+            flags,
         )?)
     }
 }

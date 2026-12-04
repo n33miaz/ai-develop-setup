@@ -3,8 +3,9 @@
 //! moves or removes a file only with an `Allowed` decision of the caller's gate for that step.
 //!
 //! Only the configured files are touched, each with the name the tool documents. The folder is
-//! never listed nor created, and nothing in it but the instructions file and its copies is
-//! opened. The text outside the block is kept byte for byte and never reaches the plan.
+//! reached from the root of its volume, name by name, never through a link; it is never listed
+//! nor created, and nothing in it but the instructions file, its copies and the temporary file
+//! is opened. The text outside the block is kept byte for byte and never reaches the plan.
 
 use std::fmt;
 use std::io::{self, Read, Seek, Write};
@@ -12,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ads_core::gate::Decision;
+use ads_core::gate::{AbsPath, Decision, PathStyle};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::sys::{self, Kind, Node};
+use crate::sys::{self, Identity, Kind, Node};
 
 const DEFAULTS_TOML: &str = include_str!("../../../../defaults/fs-instructions.toml");
 const BEGIN: &str = "<!-- ads:begin instructions v";
@@ -82,12 +83,16 @@ pub enum Error {
     /// A settings layer that is not TOML, has an unknown key or a zero.
     BadSettings,
     NotAbsolute,
+    /// The path is not a local absolute path in plain form: a `..`, a network or device path,
+    /// a short name, a variable, or a path of another system.
+    BadPath,
     /// The file name is not the one the tool documents, letter by letter.
     WrongFileName,
     DuplicateTarget,
     /// The path is not one of the configured targets.
     NotListed,
-    /// The registered folder is missing, a link or not a folder.
+    /// The registered folder, or a folder above it, is missing, a link or not a folder, or
+    /// (on Windows) is not spelled as its parent lists it.
     BadFolder,
     /// The target is a link, not a regular file, or has more than one hard link.
     NotPlainFile,
@@ -118,7 +123,10 @@ impl From<io::Error> for Error {
 
 impl From<sys::Error> for Error {
     fn from(error: sys::Error) -> Self {
-        Self::Io(io::Error::other(error))
+        match error {
+            sys::Error::Changed => Self::Changed,
+            other => Self::Io(io::Error::other(other)),
+        }
     }
 }
 
@@ -193,8 +201,8 @@ pub enum Step<'a> {
     /// A new temporary file of the same folder takes the place of `into`, replacing it if it
     /// exists.
     Move { into: &'a Path },
-    /// The temporary file written for `of` is removed after a failure.
-    RemoveTemp { of: &'a Path },
+    /// The temporary file `temp`, written for `of`, is removed after a failure.
+    RemoveTemp { of: &'a Path, temp: &'a Path },
 }
 
 #[derive(Debug)]
@@ -205,37 +213,66 @@ pub struct Applied {
 
 /// The closed list of files the user registered. Empty, it refuses everything.
 pub struct Targets {
-    list: Vec<(Tool, PathBuf)>,
+    list: Vec<Target>,
     settings: Settings,
 }
 
+struct Target {
+    tool: Tool,
+    file: PathBuf,
+    path: AbsPath,
+}
+
+/// One registered file as the system is asked for it: the root of its volume and the names
+/// of the folders down to it.
+fn parse_target(file: &Path) -> Result<AbsPath, Error> {
+    let path = AbsPath::parse(file.to_str().ok_or(Error::BadPath)?).map_err(|_| Error::BadPath)?;
+    let native = match path.style() {
+        PathStyle::Windows => cfg!(windows),
+        PathStyle::Posix => !cfg!(windows),
+    };
+    if !native || path.is_root() {
+        return Err(Error::BadPath);
+    }
+    Ok(path)
+}
+
 impl Targets {
+    /// Two paths that name one file on this system are one target: on Windows the case of
+    /// ASCII letters does not tell them apart.
     pub fn new(list: Vec<(Tool, PathBuf)>, settings: Settings) -> Result<Self, Error> {
-        for (i, (tool, file)) in list.iter().enumerate() {
+        let mut targets: Vec<Target> = Vec::with_capacity(list.len());
+        for (tool, file) in list {
             if !file.is_absolute() || file.parent().is_none() {
                 return Err(Error::NotAbsolute);
             }
             if file.file_name().and_then(|name| name.to_str()) != Some(tool.file_name()) {
                 return Err(Error::WrongFileName);
             }
-            if list[..i].iter().any(|(_, other)| other == file) {
+            let path = parse_target(&file)?;
+            let same = |other: &Target| other.path.is_within(&path) && path.is_within(&other.path);
+            if targets.iter().any(same) {
                 return Err(Error::DuplicateTarget);
             }
+            targets.push(Target { tool, file, path });
         }
-        Ok(Self { list, settings })
+        Ok(Self {
+            list: targets,
+            settings,
+        })
     }
 
     /// The change of the block of `file` to `rendered`. Reads that file and nothing else.
     pub fn plan(&self, file: &Path, rendered: &str) -> Result<Plan, Error> {
-        let tool = self.tool_of(file)?;
+        let target = self.target_of(file)?;
         let block = rendered.trim_end_matches(['\r', '\n']);
         let version =
             block_version(block.lines().next().unwrap_or("")).ok_or(Error::BadRendered)?;
         if !matches!(locate(block, version), Ok(Some(range)) if range == (0..block.len())) {
             return Err(Error::BadRendered);
         }
-        let (folder, name) = self.open_folder(file)?;
-        let existing = match folder.open_file(name, false) {
+        let folder = open_folder(&target.path)?;
+        let existing = match folder.open_file(target.tool.file_name(), false) {
             Err(sys::Error::Missing(_)) => None,
             other => {
                 let (mut file, meta) = other?;
@@ -269,7 +306,7 @@ impl Targets {
         }
         Ok(Plan {
             file: file.to_owned(),
-            tool,
+            tool: target.tool,
             change,
             diff: diff_limited(old_block, block, self.settings.max_diff_cells),
             before: existing.as_deref().map(|text| sha(text.as_bytes())),
@@ -278,15 +315,16 @@ impl Targets {
     }
 
     /// Writes the plan if the file is still the one it read. `day` (`AAAA-MM-DD`) names the copy.
-    /// `gate` decides each [`Step`]; only [`Decision::Allowed`] lets it run, and the move is
-    /// asked before the copy or anything else is written.
+    /// `gate` decides each [`Step`]; only [`Decision::Allowed`] lets it run. The move is asked
+    /// once the folder is open and the file is still the one of the plan, and before the copy
+    /// or anything else is written; a plan without change asks nothing and writes nothing.
     pub fn apply(
         &self,
         plan: &Plan,
         day: &str,
         mut gate: impl FnMut(Step<'_>) -> Decision,
     ) -> Result<Applied, Error> {
-        self.tool_of(&plan.file)?;
+        let target = self.target_of(&plan.file)?;
         let bytes = day.as_bytes();
         if bytes.len() != 10
             || bytes[4] != b'-'
@@ -299,26 +337,33 @@ impl Targets {
         {
             return Err(Error::BadDay);
         }
-        if plan.change != Change::Unchanged {
-            allowed(&mut gate, Step::Move { into: &plan.file })?;
-        }
-        let (folder, name) = self.open_folder(&plan.file)?;
-        let mut backup = None;
-        match plan.before {
+        let folder = open_folder(&target.path)?;
+        let name = target.tool.file_name();
+        let (temp, backup) = match plan.before {
             None => {
-                let temp = self.write_temp(&folder, name, &plan.after)?;
-                let (_, temp_meta) = folder.open_file(&temp, false)?;
-                if let Err(error) = folder.claim(&temp, temp_meta.id)?.move_to(&folder, name) {
-                    self.discard(&mut gate, &plan.file, &temp);
-                    return Err(match error {
+                match folder.listed(name) {
+                    Err(sys::Error::Missing(_)) => {}
+                    Ok(_) => return Err(Error::Changed),
+                    Err(error) => return Err(error.into()),
+                }
+                allowed(&mut gate, Step::Move { into: &plan.file })?;
+                let temp = self.write_temp(&folder, &plan.file, &plan.after, &mut gate)?;
+                let moved = claim_temp(&folder, &temp).and_then(|claim| {
+                    claim.move_to(&folder, name).map_err(|error| match error {
                         sys::Error::Exists(_) => Error::Changed,
                         other => other.into(),
-                    });
+                    })
+                });
+                if let Err(error) = moved {
+                    discard(&folder, &mut gate, &plan.file, &temp);
+                    return Err(error);
                 }
+                (temp, None)
             }
             Some(hash) => {
+                let write = plan.change != Change::Unchanged;
                 let (mut file, meta) =
-                    folder.open_file(name, true).map_err(|error| match error {
+                    folder.open_file(name, write).map_err(|error| match error {
                         sys::Error::Missing(_) => Error::Changed,
                         other => other.into(),
                     })?;
@@ -329,35 +374,33 @@ impl Targets {
                 if plan.change == Change::Unchanged {
                     return Ok(Applied {
                         change: Change::Unchanged,
-                        backup,
+                        backup: None,
                     });
                 }
-                file.rewind()?;
-                let text = self.read(&mut file, meta)?;
-                if sha(text.as_bytes()) != hash {
-                    return Err(Error::Changed);
-                }
-                backup =
-                    Some(self.write_backup(&folder, &plan.file, name, day, text.as_bytes())?);
-                let temp = self.write_temp(&folder, name, &plan.after)?;
-                file.rewind()?;
-                let text = self.read(&mut file, meta)?;
-                if sha(text.as_bytes()) != hash {
-                    self.discard(&mut gate, &plan.file, &temp);
-                    return Err(Error::Changed);
-                }
+                allowed(&mut gate, Step::Move { into: &plan.file })?;
+                let backup = self.write_backup(&folder, &plan.file, name, day, text.as_bytes())?;
+                let temp = self.write_temp(&folder, &plan.file, &plan.after, &mut gate)?;
+                // The name has to still be the object read: on Linux an editor that saves by
+                // renaming leaves the open descriptor on the old, unlinked file.
+                let still = self.still(&folder, name, &mut file, meta, hash);
                 drop(file);
-                // Replaced by name: an edit made between the last read and the rename is lost
-                // without notice (docs/risks.md, "Bloco de instruções na pasta da ferramenta").
-                if let Err(error) = std::fs::rename(self.temp_path(&plan.file, &temp), &plan.file) {
-                    self.discard(&mut gate, &plan.file, &temp);
-                    return Err(Error::Io(error));
+                // Replaced by name: an edit made after this last check is lost without notice
+                // (docs/risks.md, "Bloco de instruções na pasta da ferramenta").
+                let replaced = still.and_then(|()| {
+                    claim_temp(&folder, &temp)?
+                        .replace(&folder, name)
+                        .map_err(Error::from)
+                });
+                if let Err(error) = replaced {
+                    discard(&folder, &mut gate, &plan.file, &temp);
+                    return Err(error);
                 }
+                (temp, Some(backup))
             }
-        }
+        };
         folder.sync()?;
         let (mut file, meta) = folder.open_file(name, false)?;
-        if self.read(&mut file, meta)?.as_bytes() != plan.after {
+        if meta.id != temp.id || self.read(&mut file, meta)?.as_bytes() != plan.after {
             return Err(Error::NotVerified);
         }
         Ok(Applied {
@@ -366,22 +409,26 @@ impl Targets {
         })
     }
 
-    fn tool_of(&self, file: &Path) -> Result<Tool, Error> {
-        let found = self.list.iter().find(|(_, listed)| listed == file);
-        found.map(|(tool, _)| *tool).ok_or(Error::NotListed)
+    fn target_of(&self, file: &Path) -> Result<&Target, Error> {
+        let found = self.list.iter().find(|target| target.file == file);
+        found.ok_or(Error::NotListed)
     }
 
-    fn open_folder<'f>(&self, file: &'f Path) -> Result<(Node, &'f str), Error> {
-        let name = file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::NotListed)?;
-        let folder = file.parent().ok_or(Error::NotAbsolute)?;
-        let node = Node::anchor(folder).map_err(|_| Error::BadFolder)?;
-        if node.meta().map_err(|_| Error::BadFolder)?.kind != Some(Kind::Dir) {
-            return Err(Error::BadFolder);
+    /// Whether the open `file` still has the text of `hash` and is still the entry `name`.
+    fn still(
+        &self,
+        folder: &Node,
+        name: &str,
+        file: &mut std::fs::File,
+        meta: sys::Meta,
+        hash: [u8; 32],
+    ) -> Result<(), Error> {
+        file.rewind()?;
+        let same = sha(self.read(file, meta)?.as_bytes()) == hash;
+        if !same || !folder.holds(name, meta.id)? {
+            return Err(Error::Changed);
         }
-        Ok((node, name))
+        Ok(())
     }
 
     fn read(&self, file: &mut std::fs::File, meta: sys::Meta) -> Result<String, Error> {
@@ -412,15 +459,10 @@ impl Targets {
                 1 => format!("{name}.antes-{day}"),
                 n => format!("{name}.antes-{day}-{n}"),
             };
-            let mut out = match folder.create_file(&copy) {
+            let (mut out, _) = match folder.create_private_file(&copy) {
                 Err(sys::Error::Exists(_)) => continue,
                 other => other?,
             };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
             out.write_all(bytes)?;
             out.sync_all()?;
             folder.sync()?;
@@ -429,16 +471,39 @@ impl Targets {
         Err(Error::BackupsExhausted)
     }
 
-    fn write_temp(&self, folder: &Node, name: &str, bytes: &[u8]) -> Result<String, Error> {
+    /// Writes `bytes` to a new temporary file of `folder`, private to its owner from the
+    /// instant it exists, and keeps the identity of the object created. If writing it fails,
+    /// it is removed only as [`discard`] does.
+    fn write_temp(
+        &self,
+        folder: &Node,
+        file: &Path,
+        bytes: &[u8],
+        gate: &mut impl FnMut(Step<'_>) -> Decision,
+    ) -> Result<Temp, Error> {
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::NotListed)?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..100 {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let temp = format!(".{name}.tmp-{}-{sequence}", std::process::id());
-            match folder.create_file(&temp) {
-                Ok(mut out) => {
-                    out.write_all(bytes)?;
-                    out.sync_all()?;
-                    folder.sync()?;
+            match folder.create_private_file(&temp) {
+                Ok((mut out, meta)) => {
+                    let temp = Temp {
+                        name: temp,
+                        id: meta.id,
+                    };
+                    let written = out
+                        .write_all(bytes)
+                        .and_then(|()| out.sync_all())
+                        .and_then(|()| folder.sync());
+                    if let Err(error) = written {
+                        drop(out);
+                        discard(folder, gate, file, &temp);
+                        return Err(error.into());
+                    }
                     return Ok(temp);
                 }
                 Err(sys::Error::Exists(_)) => continue,
@@ -450,17 +515,97 @@ impl Targets {
             "could not allocate a temporary instructions file",
         )))
     }
+}
 
-    fn temp_path(&self, file: &Path, temp: &str) -> PathBuf {
-        file.with_file_name(temp)
+/// The temporary file of one `apply`: its name in the folder and the object created.
+struct Temp {
+    name: String,
+    id: Identity,
+}
+
+/// The temporary file, taken for its move only if its name is still the regular file created.
+fn claim_temp<'f>(folder: &'f Node, temp: &Temp) -> Result<sys::Claim<'f>, Error> {
+    let claim = folder.claim(&temp.name, temp.id)?;
+    let meta = claim.meta();
+    if meta.kind != Some(Kind::File) || meta.links != 1 {
+        return Err(Error::Changed);
     }
+    Ok(claim)
+}
 
-    /// Removes the temporary file `temp` of `file` if the gate allows it; otherwise it stays.
-    fn discard(&self, gate: &mut impl FnMut(Step<'_>) -> Decision, file: &Path, temp: &str) {
-        if allowed(gate, Step::RemoveTemp { of: file }).is_ok() {
-            let _ = std::fs::remove_file(self.temp_path(file, temp));
+/// Removes `temp`, written for `file`, if the gate allows it and its name is still the object
+/// created; otherwise it stays.
+fn discard(folder: &Node, gate: &mut impl FnMut(Step<'_>) -> Decision, file: &Path, temp: &Temp) {
+    let path = file.with_file_name(&temp.name);
+    if allowed(
+        gate,
+        Step::RemoveTemp {
+            of: file,
+            temp: &path,
+        },
+    )
+    .is_ok()
+    {
+        let _ = folder.remove_own_file(&temp.name, temp.id);
+    }
+}
+
+/// Opens the folder of `path` from the root of its volume, name by name, each one relative to
+/// the folder opened before it and never through a link, as the fence does. Where the system
+/// can (Windows), each folder is held in place as soon as it is open, so none of them can be
+/// renamed or moved while the last one is open. Everywhere, the names are then walked again
+/// and each one has to be the object of the first walk.
+fn open_folder(path: &AbsPath) -> Result<Node, Error> {
+    let text = path.to_string();
+    let (root, rest, separator) = match path.style() {
+        PathStyle::Windows => {
+            let (drive, rest) = text.split_at_checked(2).ok_or(Error::BadPath)?;
+            (format!("\\\\?\\{drive}\\"), rest, '\\')
+        }
+        PathStyle::Posix => ("/".to_owned(), text.as_str(), '/'),
+    };
+    let mut names: Vec<&str> = rest
+        .split(separator)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.pop();
+    let bad = |_| Error::BadFolder;
+    let anchor = || Node::anchor(Path::new(&root)).map_err(bad);
+    let mut node = anchor()?;
+    if sys::HOLDS {
+        node = node.hold().map_err(bad)?;
+    }
+    let mut held = Vec::with_capacity(names.len());
+    let mut ids = Vec::with_capacity(names.len());
+    for name in &names {
+        let child = node.child(name).map_err(|_| Error::BadFolder)?;
+        let meta = child.meta().map_err(bad)?;
+        if meta.kind != Some(Kind::Dir) {
+            return Err(Error::BadFolder);
+        }
+        let child = if sys::HOLDS {
+            let fixed = child.hold().map_err(bad)?;
+            if !node.holds(name, meta.id).map_err(|_| Error::BadFolder)? {
+                return Err(Error::BadFolder);
+            }
+            fixed
+        } else {
+            child
+        };
+        ids.push(meta.id);
+        held.push(std::mem::replace(&mut node, child));
+    }
+    let mut again = anchor()?;
+    for (name, id) in names.iter().zip(&ids) {
+        again = again.child(name).map_err(|_| Error::BadFolder)?;
+        let now = again.meta().map_err(bad)?;
+        if now.id != *id || now.kind != Some(Kind::Dir) {
+            return Err(Error::BadFolder);
         }
     }
+    // The last handle keeps the folder and the ones above it in place on Windows.
+    drop(held);
+    Ok(node)
 }
 
 fn allowed(gate: &mut impl FnMut(Step<'_>) -> Decision, step: Step<'_>) -> Result<(), Error> {

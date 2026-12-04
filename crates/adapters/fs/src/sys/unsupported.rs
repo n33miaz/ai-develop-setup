@@ -79,6 +79,14 @@ impl Node {
         match self.never {}
     }
 
+    pub fn create_private_file(&self, _name: &str) -> Result<(std::fs::File, Meta), Error> {
+        match self.never {}
+    }
+
+    pub fn remove_own_file(&self, _name: &str, _expected: Identity) -> Result<(), Error> {
+        match self.never {}
+    }
+
     pub fn read_file(&self, _name: &str, _limit: u64) -> Result<Vec<u8>, Error> {
         match self.never {}
     }
@@ -110,6 +118,10 @@ impl Claim<'_> {
     }
 
     pub fn move_to(self, _to: &Node, _name: &str) -> Result<(), Error> {
+        match self.parent.never {}
+    }
+
+    pub fn replace(self, _to: &Node, _name: &str) -> Result<(), Error> {
         match self.parent.never {}
     }
 }

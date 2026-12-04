@@ -48,7 +48,7 @@ A biblioteca padrão só abre, move e apaga por caminho, e um caminho é resolvi
 |---|---|---|---|
 | `open_at` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir ou criar uma entrada por um nome só, relativa a uma pasta aberta, sem seguir ponto de reanálise |
 | `query` | 1 | `GetFileInformationByHandleEx` | ler do identificador aberto os atributos, a identidade (volume e identificador de arquivo), o tamanho, o número de vínculos físicos e a lista de nomes de uma pasta |
-| `apply` | 1 | `NtSetInformationFile` | mover sem substituir o destino e apagar, os dois sobre o identificador aberto |
+| `apply` | 1 | `NtSetInformationFile` | mover sem substituir o destino, substituir o arquivo de instruções pelo temporário e apagar, todos sobre o identificador aberto |
 | `query_volume` | 1 | `NtQueryVolumeInformationFile` | ler do identificador aberto da cerca o sistema de arquivos do volume, se ele abre por identificador e se é remoto: só onde a identidade separa um objeto recriado do substituído o executor apaga de verdade e restaura |
 
 ## `ads-testkit` (`crates/testkit/src/win.rs`), só de teste
