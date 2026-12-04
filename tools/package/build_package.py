@@ -209,7 +209,10 @@ def verify_directory(manifest_path, root):
     base = root.resolve()
     wanted = {entry["path"]: entry for entry in manifest["files"]}
     found = set()
-    for current, dirs, names in os.walk(base, followlinks=False):
+    def walk_error(error):
+        raise PackageError("não foi possível enumerar a pasta do pacote: %s" % error)
+
+    for current, dirs, names in os.walk(base, topdown=True, onerror=walk_error, followlinks=False):
         for name in dirs + names:
             full = Path(current) / name
             if full.is_symlink():

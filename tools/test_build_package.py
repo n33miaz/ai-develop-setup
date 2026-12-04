@@ -194,6 +194,19 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(build_package.PackageError, "a menos"):
             build_package.verify_directory(manifest_path, target)
 
+    def test_directory_enumeration_error_fails_closed(self):
+        manifest_path, target = self.extracted()
+
+        def walk_with_error(*args, **kwargs):
+            onerror = kwargs.get("onerror")
+            if onerror is not None:
+                onerror(PermissionError("directory is unreadable"))
+            return iter(())
+
+        with mock.patch.object(build_package.os, "walk", side_effect=walk_with_error):
+            with self.assertRaisesRegex(build_package.PackageError, "enumerar a pasta do pacote"):
+                build_package.verify_directory(manifest_path, target)
+
     def test_directory_manifest_path_traversal_fails(self):
         manifest_path, target = self.extracted()
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
