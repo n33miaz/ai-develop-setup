@@ -23,7 +23,7 @@ Os parâmetros de origem do pacote, pasta de instalação, atalhos e organizaç�
 | Pacote e manifesto assinado no CI | O workflow `package.yml` gera um pacote de teste e um manifesto com SHA-256. A assinatura e a publicação do pacote instalável ainda faltam. |
 | Programa de instalação por usuário | Não existe. O lançador (`ads-launcher`) supervisiona daemon, host e casca, mas a troca de versão, o ponteiro atômico e o rollback dependem da entrega de atualização da ADR 0015. |
 | Desinstalação segura | Não existe. |
-| Primeiro uso (pastas, cofre, detecção por status) | Existem peças isoladas: `ads-private-dir` (pastas privadas), o adaptador do cofre do Windows e o adaptador de cada ferramenta com consulta de status. Não há um passo de primeiro uso que as componha. |
+| Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. Falta ligá-lo ao instalador, às fontes de status de cada ferramenta e ao cofre. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
 | Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta autenticada do lançador. O ensaio completo depende do pacote, do instalador e do desinstalador. |
 
@@ -38,7 +38,7 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 
 - Pacote e manifesto assinado gerados pelo CI.
 - Programa de instalação por usuário e desinstalação segura.
-- Passo de primeiro uso que componha pasta privada, cofre, perfis de conta e detecção por status.
+- Ligar o plano de primeiro uso ao instalador, com o cofre, os perfis de conta e as fontes de status de cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
 - Ensaio completo com atualização no runner limpo e aceite da ADR 0029 pelo mantenedor.
 
