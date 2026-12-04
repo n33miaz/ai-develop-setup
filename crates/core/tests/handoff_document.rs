@@ -1,9 +1,8 @@
 use std::num::NonZeroU64;
 
 use ads_contracts::{CommonIdV1, CommonTimestampV1, RecordSessionHandoffV2Trigger as Trigger};
-use ads_core::handoff::{
-    ChainError, Consent, ContextUsage, DEFAULT_POLICY, Decision, HandoffPolicy,
-};
+use ads_core::handoff::{Consent, ContextUsage, DEFAULT_POLICY, Decision, HandoffPolicy};
+use ads_core::handoff_chain::ChainError;
 use ads_core::handoff_document::{
     DocumentError, HandoffInput, Location, MAX_ITEM_CHARS, MAX_ITEMS, Section, generate,
 };

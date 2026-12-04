@@ -13,7 +13,7 @@ Estado: só lógica. Não há rede, e o adaptador nunca lê, guarda nem registra
 | `chat` | Monta o corpo do formato Chat Completions e o devolve (`build_request`, `parse_request_body`); lê a resposta (`parse_response`). Os erros não levam texto do pedido nem da resposta. |
 | `transport` | A porta de transporte (`Transport`): recebe o pedido pronto e devolve status e corpo, ou diz se o pedido com certeza não saiu ou se pode ter chegado ao provedor. Não há implementação de rede. |
 | `call` | O fluxo de uma chamada (`run_call`): monta, reserva, envia uma vez e liquida. |
-| `spend` | Liga a configuração do adaptador (ligado, teto mensal) à guarda de gasto do núcleo (`ads_core::spend`), que o crate reexporta. |
+| `spend` | Liga a configuração do adaptador (ligado, teto mensal) à guarda de gasto do núcleo (`ads_core::spend`), que o crate não reexporta: quem a usa depende do núcleo. |
 | `usage` | O registro `urn:ads:record:api_usage:3` de uma chamada: alias do provedor, modelo, tokens, custo estimado em micro-dólares e desfecho (`outcome`), sem conteúdo. O chamador o amplia para o `usage_event` do livro-caixa. |
 
 ## Fluxo de uma chamada

@@ -343,7 +343,10 @@ recebe `REMOTE_ORIGIN_REFUSED`. O dono e o aparelho vêm do daemon
   identidade do volume é estável; nos outros volumes (FAT, exFAT, rede, não
   classificado) o ensaio de apagar de verdade e de restaurar é recusado com
   `E_FS_IDENTITY_UNSTABLE` ([identidade por sistema de
-  arquivos](../adapters/fs/README.md#identidade-por-sistema-de-arquivos)).
+  arquivos](../adapters/fs/README.md#identidade-por-sistema-de-arquivos)). No
+  Linux, a recusa de contenção (`E_FS_DELETE_UNCONTAINED`) vem antes: todo
+  apagar definitivo é recusado com ela, em qualquer volume, e
+  `E_FS_IDENTITY_UNSTABLE` só chega à restauração.
 - A API só aprova ação cujo efeito concreto está fixado. `not_approvable`
   (`approvals::not_approvable`) lista por que não: `estimate_unknown` (sem
   estimativa e sem efeitos gravados), `wildcard_target` (alvo com curinga, que o
