@@ -190,7 +190,8 @@ impl fmt::Debug for Plan {
 /// is moved or removed, and nothing is written before the move of the plan is allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step<'a> {
-    /// A new temporary file of the same folder takes the place of `into`, replacing it.
+    /// A new temporary file of the same folder takes the place of `into`, replacing it if it
+    /// exists.
     Move { into: &'a Path },
     /// The temporary file written for `of` is removed after a failure.
     RemoveTemp { of: &'a Path },
