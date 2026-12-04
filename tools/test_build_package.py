@@ -199,6 +199,20 @@ class PackageTest(unittest.TestCase):
             line = next(row for row in text.splitlines() if row.startswith(key))
             self.assertIn(line.split('"')[1], build_package.WINDOWS_COMPONENTS)
 
+    def test_inventory_rejects_nested_component_names(self):
+        """Nomes de componente com separador de caminho, '..' ou absolutos são rejeitados."""
+        manifest = {
+            "schema": "urn:ads:manifest:package:1",
+            "version": "0.1.0",
+            "archive": {"name": "x.zip", "size": 0, "sha256": "0" * 64},
+            "files": [{"path": "ads-daemon.exe", "size": 5, "sha256": "0" * 64}],
+        }
+        for bad in ("bin/ads-daemon.exe", "bin\\ads-daemon.exe", "../ads-daemon.exe", "/ads-daemon.exe", "C:/ads-daemon.exe"):
+            with self.assertRaisesRegex(build_package.PackageError, "inválido", msg=bad):
+                build_package.check_inventory(manifest, components=(bad,))
+        with self.assertRaisesRegex(build_package.PackageError, "inválido"):
+            build_package.check_inventory(manifest, components=("",))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -197,10 +197,24 @@ def verify(manifest_path, archive_path):
     return manifest
 
 
+def _validate_component_name(name):
+    """Valida que o nome do componente é apenas um arquivo na raiz (sem separador de caminho)."""
+    if not isinstance(name, str) or not name:
+        raise PackageError("nome de componente inválido: vazio")
+    if "/" in name or "\\" in name:
+        raise PackageError("nome de componente inválido: %r (não use separador de caminho)" % (name,))
+    if ".." in name:
+        raise PackageError("nome de componente inválido: %r (não use '..')" % (name,))
+    if PurePosixPath(name).is_absolute() or re.match(r"^[A-Za-z]:", name):
+        raise PackageError("nome de componente inválido: %r (não use caminho absoluto)" % (name,))
+
+
 def check_inventory(manifest, components=WINDOWS_COMPONENTS, suffix=EXE_SUFFIX):
     """Falha se algum componente obrigatório não estiver na raiz do pacote ou estiver vazio."""
     if not components:
         raise PackageError("a lista de componentes obrigatórios está vazia")
+    for name in components:
+        _validate_component_name(name)
     sizes = {entry["path"]: entry["size"] for entry in manifest["files"]}
     wanted = [name + suffix for name in components]
     missing = [name for name in wanted if name not in sizes]
