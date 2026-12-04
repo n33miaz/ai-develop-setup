@@ -97,7 +97,8 @@ async function cleanSocketDirectory(paths, identities, report) {
   } catch (error) {
     notes = [cleanupFailure(error)]
   }
-  if (notes.length) report(`Browser test Unix socket directory: ${notes.join(', ')}`)
+  if (notes.length)
+    report(`Browser test Unix socket directory ${socketDirectory}: ${notes.join(', ')}`)
 }
 
 async function cleanScratch(parent, paths, identities, report) {
