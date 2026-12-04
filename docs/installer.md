@@ -20,7 +20,7 @@ Os parâmetros de origem do pacote, pasta de instalação, atalhos e organizaç�
 
 | Fatia | Estado |
 |---|---|
-| Pacote e manifesto assinado no CI | O workflow `package.yml` gera um pacote de teste e um manifesto com SHA-256. A assinatura e a publicação do pacote instalável ainda faltam. |
+| Pacote e manifesto assinado no CI | O workflow `package.yml` gera um pacote de teste e um manifesto com SHA-256, e confere o zip e a pasta extraída contra ele (`verify` e `verify-dir`; recusam arquivo alterado, truncado, faltando, sobrando, link simbólico e caminho fora da pasta). A assinatura e a publicação do pacote instalável ainda faltam. |
 | Programa de instalação por usuário | Não existe. O lançador (`ads-launcher`) supervisiona daemon, host e casca, mas a troca de versão, o ponteiro atômico e o rollback dependem da entrega de atualização da ADR 0015. |
 | Desinstalação segura | Não existe. |
 | Primeiro uso (pastas, cofre, detecção por status) | Existem peças isoladas: `ads-private-dir` (pastas privadas), o adaptador do cofre do Windows e o adaptador de cada ferramenta com consulta de status. Não há um passo de primeiro uso que as componha. |
