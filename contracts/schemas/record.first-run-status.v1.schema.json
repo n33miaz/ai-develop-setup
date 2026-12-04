@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:record:first-run-status:1",
+  "title": "Status das ferramentas no primeiro uso",
+  "description": "Resultado da consulta de status das ferramentas adaptadas no primeiro uso. Reaproveita os metadados não secretos permitidos por C1 quando o status é observado, registra a ausência de ferramenta sem saída nem caminho e registra falha de consulta só por código de erro estável e código de saída, nunca com saída bruta, credencial ou identificador de conta.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "checked_at",
+    "tools"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "checked_at": {
+      "$ref": "urn:ads:common:timestamp:1"
+    },
+    "tools": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/tool_status"
+      }
+    }
+  },
+  "$defs": {
+    "exit_code": {
+      "description": "Código de saída de 32 bits com ou sem sinal informado pelo sistema operacional.",
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 4294967295
+    },
+    "error_code": {
+      "description": "Código estável da falha da consulta de status, sem texto livre nem saída do processo.",
+      "type": "string",
+      "pattern": "^E_[A-Z0-9_]{1,60}$"
+    },
+    "tool_status": {
+      "description": "Estado observado, ausência da ferramenta ou falha da consulta de status.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "harness",
+            "state",
+            "exit_code",
+            "logged_in"
+          ],
+          "properties": {
+            "harness": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "state": {
+              "const": "observed"
+            },
+            "exit_code": {
+              "$ref": "#/$defs/exit_code"
+            },
+            "logged_in": {
+              "type": "boolean"
+            },
+            "auth_method": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "provider": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "plan_type": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "config_directory": {
+              "$ref": "urn:ads:common:abspath:2"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "harness",
+            "state"
+          ],
+          "properties": {
+            "harness": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "state": {
+              "const": "unavailable"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "harness",
+            "state",
+            "error_code",
+            "exit_code"
+          ],
+          "properties": {
+            "harness": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "state": {
+              "const": "failed"
+            },
+            "error_code": {
+              "$ref": "#/$defs/error_code"
+            },
+            "exit_code": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/exit_code"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "version": 1,
+      "checked_at": "2030-01-02T03:04:05Z",
+      "tools": [
+        {
+          "harness": "harness-a",
+          "state": "observed",
+          "exit_code": 0,
+          "logged_in": true,
+          "auth_method": "subscription",
+          "provider": "provider-a",
+          "plan_type": "standard",
+          "config_directory": "C:\\profiles\\harness-a"
+        },
+        {
+          "harness": "harness-b",
+          "state": "unavailable"
+        },
+        {
+          "harness": "harness-c",
+          "state": "failed",
+          "error_code": "E_STATUS_TIMEOUT",
+          "exit_code": null
+        }
+      ]
+    }
+  ]
+}
