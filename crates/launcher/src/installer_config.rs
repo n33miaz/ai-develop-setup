@@ -26,7 +26,10 @@ pub(crate) struct InstallerConfig {
     pub(crate) install_dir_relative: String,
     pub(crate) create_start_menu_shortcut: bool,
     pub(crate) create_desktop_shortcut: bool,
+    pub(crate) shortcut_name: String,
     pub(crate) file_organization_enabled: bool,
+    pub(crate) dry_run: bool,
+    pub(crate) consent_before_creating_folders: bool,
     pub(crate) apply_folders: Vec<String>,
     pub(crate) apply_journal_file: String,
 }

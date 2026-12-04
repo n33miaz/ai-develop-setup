@@ -8,9 +8,12 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.install_dir_relative, "ai-develop-setup");
     assert!(config.create_start_menu_shortcut);
     assert!(!config.create_desktop_shortcut);
+    assert_eq!(config.shortcut_name, "ai-develop-setup");
     assert!(!config.file_organization_enabled);
     assert_eq!(config.apply_folders, ["private", "profiles"]);
     assert_eq!(config.apply_journal_file, "installer-apply.jsonl");
+    assert!(config.dry_run);
+    assert!(!config.consent_before_creating_folders);
 }
 
 #[test]
