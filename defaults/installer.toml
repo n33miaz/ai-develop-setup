@@ -34,3 +34,11 @@ file_organization_enabled = false
 
 dry_run = true
 consent_before_creating_folders = false
+
+# Pastas privadas criadas por `ads-launcher --installer-apply --consent`, relativas à pasta de
+# instalação, na ordem dada. Só entram passos que não pedem backup. Use / entre componentes.
+apply_folders = ["private", "profiles"]
+
+# Diário de progresso do `--installer-apply`, um arquivo JSON por linha, dentro da pasta de
+# instalação. Cada passo grava seu resultado; só o nome do passo e o desfecho, nunca segredos.
+apply_journal_file = "installer-apply.jsonl"
