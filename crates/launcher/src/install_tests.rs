@@ -190,11 +190,76 @@ fn defaults_are_valid() {
 
 #[test]
 fn reserved_device_names_are_refused_in_layout_and_version_components() {
-    for name in ["NUL", "cOn.txt", "Com1.bin", "LPT9"] {
+    // Basic reserved names (case-insensitive)
+    for name in [
+        "NUL", "nul", "Con", "PRN", "Aux", "COM1", "com9", "LPT1", "lpt9",
+    ] {
         let mut layout = layout();
         layout.versions_dir_name = name.into();
-        assert!(layout.validate().is_err());
-        assert!(!safe_name(name, MAX_VERSION_LEN));
+        assert!(
+            layout.validate().is_err(),
+            "{name} should be rejected in layout"
+        );
+        assert!(
+            !safe_name(name, MAX_VERSION_LEN),
+            "{name} should be rejected as version"
+        );
+    }
+    // Reserved names with extensions
+    for name in [
+        "NUL.txt", "con.log", "COM1.exe", "LPT9.sys", "Prn.dat", "AUX.bin",
+    ] {
+        let mut layout = layout();
+        layout.versions_dir_name = name.into();
+        assert!(
+            layout.validate().is_err(),
+            "{name} should be rejected in layout"
+        );
+        assert!(
+            !safe_name(name, MAX_VERSION_LEN),
+            "{name} should be rejected as version"
+        );
+    }
+    // Reserved names with trailing spaces (Windows also reserves these)
+    for name in ["NUL ", "CON ", "PRN ", "AUX ", "COM1 ", "LPT9 "] {
+        let mut layout = layout();
+        layout.versions_dir_name = name.into();
+        assert!(
+            layout.validate().is_err(),
+            "{name:?} should be rejected in layout"
+        );
+        assert!(
+            !safe_name(name, MAX_VERSION_LEN),
+            "{name:?} should be rejected as version"
+        );
+    }
+    // Reserved names with extensions and trailing spaces
+    for name in ["NUL.txt ", "con.log ", "COM1.exe ", "LPT9.sys "] {
+        let mut layout = layout();
+        layout.versions_dir_name = name.into();
+        assert!(
+            layout.validate().is_err(),
+            "{name:?} should be rejected in layout"
+        );
+        assert!(
+            !safe_name(name, MAX_VERSION_LEN),
+            "{name:?} should be rejected as version"
+        );
+    }
+    // Names that should be allowed (not reserved)
+    for name in [
+        "COM10", "LPT10", "normal", "version1", "my-app", "NULX", "CONN",
+    ] {
+        let mut layout = layout();
+        layout.versions_dir_name = name.into();
+        assert!(
+            layout.validate().is_ok(),
+            "{name} should be allowed in layout"
+        );
+        assert!(
+            safe_name(name, MAX_VERSION_LEN),
+            "{name} should be allowed as version"
+        );
     }
 }
 

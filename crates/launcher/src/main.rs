@@ -158,9 +158,12 @@ impl Config {
 
 fn reserved_control_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default();
-    matches!(stem, "con" | "prn" | "aux" | "nul")
+    let stem = stem.trim_end_matches(' ');
+    let stem_lower = stem.to_ascii_lowercase();
+    matches!(stem_lower.as_str(), "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix)
+            stem_lower
+                .strip_prefix(prefix)
                 .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']))
         })
 }
