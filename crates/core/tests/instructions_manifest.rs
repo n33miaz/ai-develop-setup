@@ -147,16 +147,42 @@ fn an_authorship_text_with_a_marker_or_hidden_char_does_not_fit() {
 fn the_default_restricted_list_is_empty_and_targets_are_unique() {
     let value = manifest_json();
     assert!(value["restricted_paths"].as_array().unwrap().is_empty());
-    let targets = value["targets"].as_array().unwrap();
-    let ids: BTreeSet<_> = targets.iter().map(|t| t["id"].as_str().unwrap()).collect();
-    let files: BTreeSet<_> = targets
+    let typed = manifest();
+    assert_eq!(instructions::check_manifest(&typed), Ok(()));
+    let ids: BTreeSet<_> = typed
+        .targets
+        .as_slice()
         .iter()
-        .map(|t| t["file_name"].as_str().unwrap())
+        .map(|t| t.id.as_str())
         .collect();
-    assert_eq!(ids.len(), targets.len());
-    assert_eq!(files.len(), targets.len());
     for tool in ["claude", "codex", "gemini", "qwen"] {
         assert!(ids.contains(tool), "missing target {tool}");
+    }
+}
+
+#[test]
+fn a_repeated_target_id_or_file_name_is_refused() {
+    let mut value = manifest_json();
+    value["targets"][2]["id"] = Value::from("codex");
+    let typed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+    let expected = InstructionsError::RepeatedTarget { id: "codex".into() };
+    assert_eq!(instructions::check_manifest(&typed), Err(expected.clone()));
+    let target = &typed.targets.as_slice()[0];
+    assert_eq!(
+        render_with(&typed, target, "none", "/w", "/q"),
+        Err(expected)
+    );
+
+    for name in ["AGENTS.md", "agents.md"] {
+        let mut value = manifest_json();
+        value["targets"][2]["file_name"] = Value::from(name);
+        let typed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            instructions::check_manifest(&typed),
+            Err(InstructionsError::RepeatedFileName {
+                file_name: name.into()
+            })
+        );
     }
 }
 

@@ -28,6 +28,10 @@ pub enum InstructionsError {
     ValueLineBreak { name: String },
     /// The rendered text is over `limits.rendered_max_bytes`; it is refused, never cut.
     TooLarge { bytes: usize, limit: usize },
+    /// Two targets share an `id`.
+    RepeatedTarget { id: String },
+    /// Two targets share a `file_name`, compared without case as Windows does.
+    RepeatedFileName { file_name: String },
 }
 
 impl fmt::Display for InstructionsError {
@@ -49,6 +53,10 @@ impl fmt::Display for InstructionsError {
             Self::ValueLineBreak { name } => write!(f, "value of {name:?} has a line break"),
             Self::TooLarge { bytes, limit } => {
                 write!(f, "rendered text has {bytes} bytes, over the {limit} limit")
+            }
+            Self::RepeatedTarget { id } => write!(f, "target {id:?} appears more than once"),
+            Self::RepeatedFileName { file_name } => {
+                write!(f, "file name {file_name:?} appears more than once")
             }
         }
     }
@@ -130,6 +138,26 @@ pub fn check_common_text<'a>(
     })
 }
 
+/// Checks the rules the Schema cannot express across items: each target `id` and each
+/// `file_name` (without case) appears once.
+pub fn check_manifest(manifest: &ManifestInstructionsV1) -> Result<(), InstructionsError> {
+    let mut ids = BTreeSet::new();
+    let mut file_names = BTreeSet::new();
+    for target in manifest.targets.as_slice() {
+        if !ids.insert(target.id.as_str()) {
+            return Err(InstructionsError::RepeatedTarget {
+                id: target.id.as_str().to_owned(),
+            });
+        }
+        if !file_names.insert(target.file_name.as_str().to_ascii_lowercase()) {
+            return Err(InstructionsError::RepeatedFileName {
+                file_name: target.file_name.as_str().to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Placeholder values that do not come from the manifest.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderInput<'a> {
@@ -182,6 +210,7 @@ pub fn render(
     target: &ManifestInstructionsV1TargetsItem,
     input: &RenderInput<'_>,
 ) -> Result<String, InstructionsError> {
+    check_manifest(manifest)?;
     let declared = manifest
         .common
         .placeholders

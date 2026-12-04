@@ -79,9 +79,10 @@ none = "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de 
 
 # ---- Alvos por ferramenta -------------------------------------------------------------------------------------
 # Um bloco [[targets]] por ferramenta. Chaves de cada alvo:
-# - id: "claude", "codex", "gemini" ou "qwen". Padrão: um alvo de cada. Não repita.
+# - id: "claude", "codex", "gemini" ou "qwen". Padrão: um alvo de cada. Um `id` repetido é recusado.
 # - display_name: nome para tela e relatório.
-# - file_name: nome do arquivo de instruções global da ferramenta, sem pasta.
+# - file_name: nome do arquivo de instruções global da ferramenta, sem pasta. Dois alvos com o mesmo nome, mesmo
+#   com maiúsculas diferentes, são recusados.
 # - verified: true quando o nome do arquivo foi conferido na documentação oficial (docs/tools.md); false quando não.
 # - restricted_notice: true quando o texto desse alvo leva o aviso da trava (`restricted_notice.text`) sempre que
 #   `restricted_paths` não está vazia. Padrão true em todos, inclusive o Claude: o arquivo global vale para toda conta
