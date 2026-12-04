@@ -51,5 +51,25 @@
     "rule": "O campo schema é a URN deste contrato.",
     "keyword": "const",
     "instancePath": "/schema"
+  },
+  "11-rule-text-end-marker.json": {
+    "rule": "O texto de autoria não leva marcador de comentário HTML.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/none"
+  },
+  "12-rule-text-placeholder.json": {
+    "rule": "O texto de autoria não leva marcador de troca.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/executor"
+  },
+  "13-rule-text-bidi.json": {
+    "rule": "O texto de autoria não leva caractere invisível nem de direção do texto.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/agent_author"
+  },
+  "14-rule-text-c1-control.json": {
+    "rule": "O texto de autoria não leva caractere de controle C1.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/none"
   }
 }

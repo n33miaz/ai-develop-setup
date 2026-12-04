@@ -634,6 +634,12 @@ pub struct ManifestInstructionsV1AuthorshipRules {
 
 static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_PATTERN: Pattern =
     Pattern::new(r"^[^\x{0000}-\x{001f}]+$");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1: Pattern = Pattern::new(r"<!--|-->");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2: Pattern = Pattern::new(r"\{\{|\}\}");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3: Pattern =
+    Pattern::new(r"[\x{0000}-\x{001f}\x{007f}-\x{009f}]");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4: Pattern =
+    Pattern::new(r"[\x{200b}-\x{200f}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2060}-\x{2069}\x{feff}]");
 
 /// `$defs.rule_text` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -656,6 +662,10 @@ impl ManifestInstructionsV1RuleText {
         let length = text.chars().count();
         (1..=Self::MAX_CHARS).contains(&length)
             && MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_PATTERN.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3.matches(text)
+            && !MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4.matches(text)
     }
 
     pub fn as_str(&self) -> &str {

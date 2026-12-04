@@ -181,7 +181,27 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 300,
-      "pattern": "^[^\\u0000-\\u001f]+$"
+      "pattern": "^[^\\u0000-\\u001f]+$",
+      "not": {
+        "anyOf": [
+          {
+            "$comment": "Marcador de comentário HTML, que abriria ou fecharia o bloco gerenciado antes da hora.",
+            "pattern": "<!--|-->"
+          },
+          {
+            "$comment": "Marcador de troca, que seria trocado de novo na renderização.",
+            "pattern": "\\{\\{|\\}\\}"
+          },
+          {
+            "$comment": "Caractere de controle: C0, DEL e C1.",
+            "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+          },
+          {
+            "$comment": "Caractere invisível, separador de linha Unicode ou de direção do texto.",
+            "pattern": "[\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2069\\ufeff]"
+          }
+        ]
+      }
     }
   },
   "examples": [

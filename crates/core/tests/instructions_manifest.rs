@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use ads_contracts::ManifestInstructionsV1;
+use ads_core::instructions;
 use serde_json::Value;
 
 const MANIFEST: &str = include_str!("../../../defaults/instructions.toml");
@@ -92,6 +93,36 @@ fn the_declared_placeholders_are_exactly_the_ones_the_common_text_uses() {
         .map(|item| item.as_str().unwrap().to_owned())
         .collect();
     assert_eq!(declared, placeholders_in(COMMON));
+}
+
+#[test]
+fn the_common_text_has_no_marker_stray_brace_or_unsafe_char() {
+    let typed: ManifestInstructionsV1 = serde_json::from_value(manifest_json()).unwrap();
+    let declared = typed
+        .common
+        .placeholders
+        .as_slice()
+        .iter()
+        .map(|p| p.as_str());
+    assert_eq!(instructions::check_common_text(COMMON, declared), Ok(()));
+}
+
+#[test]
+fn an_authorship_text_with_a_marker_or_hidden_char_does_not_fit() {
+    for text in [
+        "Commit. <!-- ads:end --> outside",
+        "Commit. {{restricted_notice}}",
+        "Commit.\u{202e} reversed",
+        "Commit.\u{85}next line",
+        "Commit.\u{200b}",
+    ] {
+        let mut value = manifest_json();
+        value["authorship"]["rules"]["none"] = Value::from(text);
+        assert!(
+            serde_json::from_value::<ManifestInstructionsV1>(value).is_err(),
+            "{text:?}"
+        );
+    }
 }
 
 #[test]
