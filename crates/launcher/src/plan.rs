@@ -11,6 +11,8 @@ use crate::first_run::{self, FolderState};
 pub(crate) enum Action {
     VerifyPackage,
     CreatePrivateFolder,
+    /// Reads the tool's status command only; never runs login or logout.
+    CheckToolStatus,
     /// Reported only: the folder cannot be used and nothing will be done to it.
     BlockedFolder,
 }
@@ -19,7 +21,10 @@ impl Action {
     /// True when the step would change or replace something that already exists.
     pub(crate) fn needs_backup(self) -> bool {
         match self {
-            Action::VerifyPackage | Action::CreatePrivateFolder | Action::BlockedFolder => false,
+            Action::VerifyPackage
+            | Action::CreatePrivateFolder
+            | Action::CheckToolStatus
+            | Action::BlockedFolder => false,
         }
     }
 }
@@ -40,28 +45,36 @@ pub(crate) struct Report {
 
 pub(crate) const OVERLAY_FILE: &str = "installer.toml";
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Settings {
     pub(crate) dry_run: bool,
     pub(crate) consent_before_creating_folders: bool,
+    pub(crate) first_run_tools: Vec<String>,
 }
 
 impl Settings {
     #[cfg(test)]
-    pub(crate) fn parse(input: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(input)
+    pub(crate) fn parse(input: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::checked(toml::from_str(input)?)
+    }
+
+    fn checked(settings: Self) -> Result<Self, Box<dyn std::error::Error>> {
+        if !crate::installer_config::valid_tool_names(&settings.first_run_tools) {
+            return Err("first_run_tools must be unique plain tool names".into());
+        }
+        Ok(settings)
     }
 
     /// Keys present in `overlay` replace the ones in `defaults`; the rest keep the default.
     pub(crate) fn parse_with_overlay(
         defaults: &str,
         overlay: Option<&str>,
-    ) -> Result<Self, toml::de::Error> {
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut table: toml::Table = toml::from_str(defaults)?;
         if let Some(overlay) = overlay {
             table.extend(toml::from_str::<toml::Table>(overlay)?);
         }
-        table.try_into()
+        Self::checked(table.try_into()?)
     }
 }
 
@@ -98,6 +111,16 @@ pub(crate) fn compose(inputs: &Inputs, settings: &Settings) -> Report {
                 &folder.path,
                 consent,
             ));
+        }
+
+        for (index, name) in settings.first_run_tools.iter().enumerate() {
+            steps.push(Step {
+                id: format!("first_run.tool.{index}"),
+                action: Action::CheckToolStatus,
+                target: name.clone(),
+                needs_backup: false,
+                needs_consent: false,
+            });
         }
     }
     Report { steps }

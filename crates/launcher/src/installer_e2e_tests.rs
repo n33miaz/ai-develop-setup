@@ -86,12 +86,15 @@ fn dry_run_lists_the_steps_and_changes_nothing() {
     let plan = first_run::plan(&layout.folders, &[]);
     let report = report(&plan, &settings);
 
-    assert_eq!(report.steps.len(), 2);
-    assert!(
-        report
-            .steps
-            .iter()
-            .all(|step| step.action == Action::CreatePrivateFolder)
+    let actions: Vec<_> = report.steps.iter().map(|step| step.action).collect();
+    assert_eq!(
+        actions,
+        [
+            Action::CreatePrivateFolder,
+            Action::CreatePrivateFolder,
+            Action::CheckToolStatus,
+            Action::CheckToolStatus
+        ]
     );
     assert_eq!(snapshot(layout.home.parent().unwrap()), before);
     assert!(layout.folders.iter().all(|path| !path.exists()));
@@ -104,13 +107,16 @@ fn consent_setting_marks_every_folder_creation_step() {
     let with = Settings::parse_with_overlay(DEFAULTS, Some(CONSENT_OVERLAY)).unwrap();
     let without = Settings::parse_with_overlay(DEFAULTS, None).unwrap();
 
-    assert!(report(&plan, &with).steps.iter().all(|s| s.needs_consent));
-    assert!(
-        report(&plan, &without)
+    let creations = |settings: &Settings| -> Vec<bool> {
+        report(&plan, settings)
             .steps
             .iter()
-            .all(|s| !s.needs_consent)
-    );
+            .filter(|s| s.action == Action::CreatePrivateFolder)
+            .map(|s| s.needs_consent)
+            .collect()
+    };
+    assert_eq!(creations(&with), [true, true]);
+    assert_eq!(creations(&without), [false, false]);
 }
 
 #[test]
@@ -125,7 +131,12 @@ fn apply_creates_private_folders_and_a_second_run_changes_nothing() {
     for path in &layout.folders {
         ControlDir::open_user_owned(path, false).unwrap();
     }
-    assert!(report(&first, &settings).steps.is_empty());
+    assert!(
+        report(&first, &settings)
+            .steps
+            .iter()
+            .all(|s| s.action == Action::CheckToolStatus)
+    );
     let after_first = snapshot(&layout.home);
 
     let second = first_run::apply(&layout.folders, &[]);

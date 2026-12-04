@@ -139,8 +139,16 @@ nada dentro dela é aberto, listado nem conferido. Pasta relativa, que não é p
 que não pôde ser criada fica como inutilizável e é relatada. Ferramenta sem status, ou
 com `logged_in = false`, entra na lista de pendências; o plano nunca executa login nem logout e
 nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usando só o comando de
-status da ferramenta. As pastas e as fontes de status vêm de quem chama; o plano ainda não está
-ligado ao instalador.
+status da ferramenta. As pastas e as fontes de status vêm de quem chama.
+
+`ads-launcher --installer-plan` acrescenta ao relatório um passo `check_tool_status` por nome de
+`first_run_tools`, depois dos passos de pasta. O passo só nomeia a ferramenta cujo status será
+consultado: o plano não executa nenhum comando, não pede consentimento nem backup. O perfil
+inicial é a pasta `profiles` de `apply_folders`.
+
+| Chave de `defaults/installer.toml` | Padrão | Uso |
+|---|---|---|
+| `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
 
 ## Aplicação do plano do instalador
 
