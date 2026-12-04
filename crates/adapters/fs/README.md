@@ -308,22 +308,25 @@ Recusado inteiro, por falta de definição (o caminho mais restritivo): alvo com
 ```
 Targets::new(vec![(Tool::Claude, "<pasta>/CLAUDE.md")], Settings::defaults())
 targets.plan(arquivo, texto_renderizado) -> Plan { change, before, diff }   // nada é gravado
-targets.apply(&plan, "AAAA-MM-DD") -> Applied { change, backup }
+targets.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Applied { change, backup }
 ```
 
 - **Alvos fechados.** Só os caminhos absolutos da lista, comparados exatamente. O nome do arquivo tem de ser, letra por letra, o da ferramenta: `CLAUDE.md` (Claude Code), `AGENTS.md` (Codex) e `GEMINI.md` (Antigravity), fixos no código. Lista vazia recusa tudo.
 - **Só o arquivo.** A pasta é aberta pelo caminho registrado, sem seguir link, e tem de ser uma pasta. Dentro dela só o arquivo de instruções e as cópias dele são abertos, por nome, sem listar a pasta. A pasta nunca é criada.
-- **Arquivo comum.** Link, junção, ponto de reanálise, algo que não seja arquivo comum, arquivo com mais de um vínculo físico, arquivo maior que `max_file_bytes` ou que não seja UTF-8: recusa. A conferência é feita no identificador aberto, o mesmo que é lido e gravado.
+- **Arquivo comum.** Link, junção, ponto de reanálise, algo que não seja arquivo comum, arquivo com mais de um vínculo físico, arquivo maior que `max_file_bytes` ou que não seja UTF-8: recusa. A conferência é feita no identificador aberto, o mesmo que é lido.
 - **Marcadores.** Sem marcador, o bloco é acrescentado ao fim; com um par, só o trecho entre eles muda e o resto fica byte a byte; arquivo ausente é criado só com o bloco. Marcador sem par, repetido, fora de ordem, no meio de uma linha ou de versão mais nova que a do texto renderizado: nada é gravado. O texto renderizado também precisa ser um bloco só.
 - **Ensaio.** `plan` lê o arquivo e devolve a mudança (`Create`, `Append`, `Replace`, `Unchanged`), o SHA-256 do que leu e o diff só do bloco: o texto fora dele nunca entra no plano, e o `Debug` do plano não mostra conteúdo.
-- **Aplicar.** `apply` reabre o arquivo para leitura e escrita, sem outro escritor no Windows, e confere o SHA-256 do ensaio; se o arquivo mudou, ou apareceu depois de um ensaio que o via ausente, nada é gravado. Antes de mudar um arquivo existente, grava ao lado a cópia `<arquivo>.antes-AAAA-MM-DD`, criada de forma exclusiva (depois `-2`, `-3`, até `max_backups`), e a sincroniza; se a cópia falha, nada é gravado. Depois grava, sincroniza e relê para conferir. Aplicar de novo o mesmo texto não muda nada e não cria cópia. Nada é apagado.
+- **Decisão da trava.** Mover e apagar só acontecem com `Decision::Allowed` de quem chama, pedida a cada passo (`Step`): `Move { into }` antes de gravar qualquer coisa, inclusive a cópia, e `RemoveTemp { of }` na hora de apagar o temporário de uma falha. `RequiresApproval` e `Denied` recusam com `NotAuthorized`; a confirmação sobre a lista de alvos (ADR 0031, item 6) é resolvida por quem chama antes de responder `Allowed`. Sem permissão para o movimento, nada muda; sem permissão para a limpeza, o temporário `.<arquivo>.tmp-*` fica na pasta e o erro original é devolvido.
+- **Aplicar.** `apply` reabre o arquivo para leitura e escrita, sem outro escritor no Windows, e confere o SHA-256 do ensaio; se o arquivo mudou, ou apareceu depois de um ensaio que o via ausente, nada é gravado. Antes de mudar um arquivo existente, grava ao lado a cópia `<arquivo>.antes-AAAA-MM-DD`, criada de forma exclusiva (depois `-2`, `-3`, até `max_backups`), e a sincroniza; se a cópia falha, nada é gravado. Depois grava, sincroniza e relê para conferir. Aplicar de novo o mesmo texto não muda nada, não cria cópia e não pede decisão. Nem o arquivo nem as cópias são apagados; só o temporário de uma falha.
 - **Cópia.** No Linux nasce com modo `0600`; no Windows herda a lista de acesso da pasta. `utc_day` dá a data UTC para o nome.
-- **Gravação.** O arquivo é truncado e regravado no mesmo identificador: uma queda no meio deixa o arquivo incompleto, e a cópia do dia é a restauração.
+- **Gravação.** O texto novo vai para um temporário exclusivo na mesma pasta, sincronizado; o arquivo é conferido pela última vez e então substituído pelo temporário, por nome (`rename`). Uma queda no meio deixa o arquivo antigo ou o novo, nunca um pedaço. Arquivo ausente é criado por um movimento que recusa destino existente.
+- **Janela residual.** A substituição por nome não age sobre o objeto conferido: uma edição feita entre a última leitura e o `rename` (no Windows, só depois de o identificador ser fechado, logo antes do `rename`; no Linux, desde a última leitura) é descartada sem aviso, e a cópia do dia não a contém. Gatilho, limite e plano B em [riscos](../../../docs/risks.md#bloco-de-instruções-na-pasta-da-ferramenta).
 
 | Chave | Padrão | Uso |
 |---|---|---|
 | `max_file_bytes` | 1048576 | Maior arquivo lido ou gravado. |
 | `max_backups` | 99 | Cópias do mesmo dia antes de recusar. |
+| `max_diff_cells` | 1000000 | Tamanho máximo da tabela do diff do bloco; acima dele o diff lista o bloco velho como removido e o novo como acrescentado. |
 
 Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e chave desconhecida são recusados.
 
@@ -337,7 +340,7 @@ Os testes Linux verificam que um arquivo substituído durante o movimento fica r
 |---|---|
 | `tests/effects.rs` | efeitos aprovados: entrada a mais, item a mais no manifesto, objeto preexistente movido para o nome, link trocado, arquivo apagado e recriado com o mesmo tamanho (no Linux, cenário com reaproveitamento imediato de inode, ignorado por padrão), e volume não classificado recusando purga e restauração e ainda fazendo quarentena |
 | `tests/sys.rs` | a camada de sistema sozinha: abrir sem seguir link, identidade, grafia, leitura limitada; criar, mover sem substituir e apagar pelo que está aberto; uma pasta segurada não sai do lugar (Windows) e uma só aberta sai (os dois) |
-| `tests/instructions.rs` | bloco de instruções em pastas temporárias: texto fora dos marcadores intacto, ensaio sem gravação (nomes, bytes e datas iguais), recusa de caminho fora dos alvos e de nome diferente do documentado, idempotência, arquivo ausente criado só com o bloco, pasta nunca criada, marcadores inválidos, arquivo mudado depois do ensaio, cópia que não sobrescreve, vínculo físico, link e junção |
+| `tests/instructions.rs` | bloco de instruções em pastas temporárias: texto fora dos marcadores intacto, ensaio sem gravação (nomes, bytes e datas iguais), recusa de caminho fora dos alvos e de nome diferente do documentado, idempotência, arquivo ausente criado só com o bloco, pasta nunca criada, marcadores inválidos, arquivo mudado depois do ensaio, cópia que não sobrescreve, vínculo físico, link e junção, nada movido nem gravado sem decisão `Allowed` (criar e substituir), movimento pedido à trava em cada aplicação que muda o arquivo, temporário mantido quando a limpeza é recusada |
 | `tests/fence.rs` | a cerca, só com conferências (`rehearse`, `measure`): nenhuma alteração |
 | `tests/execute.rs` | quarentena, restauração, apagar, falha no meio, ordem com o log |
 | `tests/review.rs` | concorrência e falhas: troca depois da última conferência, destino que aparece no último instante, entrada não aprovada, repositório aninhado, parada em cada passo, licença usada duas vezes |
