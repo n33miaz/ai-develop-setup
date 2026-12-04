@@ -298,6 +298,41 @@ fn a_file_changed_after_the_plan_is_not_written() {
 }
 
 #[test]
+fn a_file_replaced_by_the_same_text_after_the_plan_is_not_written() {
+    let sandbox = Sandbox::new("instructions-same-text");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    // Another object with the same bytes: only its identity tells it from the one read.
+    let twin = file.with_file_name("twin");
+    fs::write(&twin, BLOCK_V1).unwrap();
+    fs::rename(&twin, &file).unwrap();
+
+    let mut asked = Vec::new();
+    let result = targets.apply(&plan, DAY, |step| {
+        asked.push(format!("{step:?}"));
+        Decision::Allowed
+    });
+    assert!(matches!(result, Err(Error::Changed)), "{result:?}");
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V1);
+    assert_eq!(names(file.parent().unwrap()), ["CLAUDE.md"], "no copy");
+}
+
+#[test]
+fn a_plan_larger_than_the_limit_of_apply_writes_nothing() {
+    let sandbox = Sandbox::new("instructions-apply-limit");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let small = Settings::from_toml_str("max_file_bytes = 32").unwrap();
+    let strict = Targets::new(vec![(Tool::Claude, file.clone())], small).unwrap();
+
+    let result = strict.apply(&plan, DAY, |step| panic!("nothing to ask: {step:?}"));
+    assert!(matches!(result, Err(Error::TooLarge)), "{result:?}");
+    assert!(names(file.parent().unwrap()).is_empty());
+}
+
+#[test]
 fn a_file_that_appears_after_a_create_plan_is_not_overwritten() {
     let sandbox = Sandbox::new("instructions-appeared");
     let (file, targets) = claude(&sandbox);
@@ -333,11 +368,13 @@ fn an_existing_copy_is_never_overwritten() {
         .plan(&file, BLOCK_V2.replace("second", "third").as_str())
         .unwrap();
     let before = fs::read(&file).unwrap();
+    let folder = snapshot(file.parent().unwrap());
     assert!(matches!(
         strict.apply(&plan, DAY, allow),
         Err(Error::BackupsExhausted)
     ));
     assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(folder, snapshot(file.parent().unwrap()), "nothing written");
 }
 
 #[test]
@@ -521,7 +558,50 @@ fn the_move_is_asked_on_create_and_on_replace() {
     let unchanged = targets.plan(&file, BLOCK_V2).unwrap();
     targets.apply(&unchanged, DAY, &mut record).unwrap();
     let mv = format!("{:?}", Step::Move { into: &file });
-    assert_eq!(steps, [mv.clone(), mv]);
+    let copy = file.with_file_name("CLAUDE.md.antes-2026-12-03");
+    let backup = format!(
+        "{:?}",
+        Step::Backup {
+            of: &file,
+            into: &copy
+        }
+    );
+    assert_eq!(steps, [mv.clone(), mv, backup]);
+}
+
+#[test]
+fn a_refused_copy_takes_no_name_of_the_day() {
+    let sandbox = Sandbox::new("instructions-copy-refused");
+    let file = sandbox.dir("profile").join("CLAUDE.md");
+    fs::write(&file, BLOCK_V1).unwrap();
+    let one_copy = Settings::from_toml_str("max_backups = 1").unwrap();
+    let targets = Targets::new(vec![(Tool::Claude, file.clone())], one_copy).unwrap();
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let copy = file.with_file_name("CLAUDE.md.antes-2026-12-03");
+
+    // A copy that does not reach its name, here because the gate refuses the move.
+    let mut asked = Vec::new();
+    let result = targets.apply(&plan, DAY, |step| {
+        asked.push(format!("{step:?}"));
+        match step {
+            Step::Backup { .. } => Decision::Denied,
+            _ => Decision::Allowed,
+        }
+    });
+    assert!(matches!(result, Err(Error::NotAuthorized)), "{result:?}");
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    let backup = Step::Backup {
+        of: &file,
+        into: &copy,
+    };
+    assert_eq!(asked[1], format!("{backup:?}"));
+    assert!(asked[2].starts_with("RemoveTemp"), "{asked:?}");
+    assert_eq!(names(file.parent().unwrap()), ["CLAUDE.md"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V1);
+
+    let applied = targets.apply(&plan, DAY, allow).unwrap();
+    assert_eq!(applied.backup.unwrap(), copy, "the only name of the day");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), BLOCK_V1);
 }
 
 /// A folder link to `target`: a junction on Windows, a symbolic link elsewhere.
@@ -553,6 +633,7 @@ fn a_refused_cleanup_leaves_the_temporary_file() {
             fs::write(&file, "mine").unwrap();
             Decision::Allowed
         }
+        Step::Backup { .. } => unreachable!("a create makes no copy"),
         Step::RemoveTemp { of, temp } => {
             assert_eq!(of, file);
             left = Some(temp.to_path_buf());
@@ -585,6 +666,7 @@ fn a_refused_cleanup_leaves_the_temporary_file() {
                 fs::write(into, "mine again").unwrap();
                 asked.push("move".to_owned());
             }
+            Step::Backup { .. } => unreachable!("a create makes no copy"),
             Step::RemoveTemp { of, temp } => {
                 assert_eq!(of, file);
                 assert_ne!(temp, left, "another temporary file");
@@ -614,6 +696,7 @@ fn create_refuses_an_existing_target_before_writing_or_asking() {
         asked.push(format!("{step:?}"));
         match step {
             Step::Move { .. } => Decision::Allowed,
+            Step::Backup { .. } => unreachable!("a create makes no copy"),
             Step::RemoveTemp { .. } => Decision::Denied,
         }
     });
@@ -757,8 +840,32 @@ fn a_file_swapped_by_rename_before_the_replace_is_kept() {
     let plan = targets.plan(&file, BLOCK_V2).unwrap();
     let edited = file.with_file_name("edited-elsewhere");
     let result = targets.apply(&plan, DAY, |step| {
+        if let Step::Backup { of, .. } = step {
+            // An editor saving by rename, after the copy is staged and before the replace.
+            fs::write(&edited, "saved by an editor\n").unwrap();
+            fs::rename(&edited, of).unwrap();
+        }
+        Decision::Allowed
+    });
+    assert!(matches!(result, Err(Error::Changed)), "{result:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "saved by an editor\n");
+    assert_eq!(
+        names(file.parent().unwrap()),
+        ["CLAUDE.md", "CLAUDE.md.antes-2026-12-03"],
+        "the temporary files are removed"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_swapped_while_the_gate_decides_gets_no_copy() {
+    let sandbox = Sandbox::new("instructions-swapped-at-gate");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let edited = file.with_file_name("edited-elsewhere");
+    let result = targets.apply(&plan, DAY, |step| {
         if let Step::Move { into } = step {
-            // An editor saving by rename, after the check of the plan and before the replace.
             fs::write(&edited, "saved by an editor\n").unwrap();
             fs::rename(&edited, into).unwrap();
         }
@@ -766,10 +873,10 @@ fn a_file_swapped_by_rename_before_the_replace_is_kept() {
     });
     assert!(matches!(result, Err(Error::Changed)), "{result:?}");
     assert_eq!(fs::read_to_string(&file).unwrap(), "saved by an editor\n");
-    let left = names(file.parent().unwrap());
-    assert!(
-        left.iter().all(|name| !name.contains(".tmp-")),
-        "the temporary file is removed: {left:?}"
+    assert_eq!(
+        names(file.parent().unwrap()),
+        ["CLAUDE.md"],
+        "no copy, no temporary file"
     );
 }
 

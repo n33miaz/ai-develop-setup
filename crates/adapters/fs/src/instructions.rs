@@ -4,8 +4,8 @@
 //!
 //! Only the configured files are touched, each with the name the tool documents. The folder is
 //! reached from the root of its volume, name by name, never through a link; it is never listed
-//! nor created, and nothing in it but the instructions file, its copies and the temporary file
-//! is opened. The text outside the block is kept byte for byte and never reaches the plan.
+//! nor created, and nothing in it but the instructions file, its copies and the temporary
+//! files is opened. The text outside the block is kept byte for byte and never reaches the plan.
 
 use std::fmt;
 use std::io::{self, Read, Seek, Write};
@@ -156,6 +156,8 @@ pub struct Plan {
     tool: Tool,
     change: Change,
     before: Option<[u8; 32]>,
+    /// The object read, so a later file with the same bytes is not taken for it.
+    read: Option<Identity>,
     diff: String,
     after: Vec<u8>,
 }
@@ -201,6 +203,9 @@ pub enum Step<'a> {
     /// A new temporary file of the same folder takes the place of `into`, replacing it if it
     /// exists.
     Move { into: &'a Path },
+    /// The copy of `of`, written to a new temporary file of the same folder, takes the free
+    /// name `into`. An existing entry is never replaced.
+    Backup { of: &'a Path, into: &'a Path },
     /// The temporary file `temp`, written for `of`, is removed after a failure.
     RemoveTemp { of: &'a Path, temp: &'a Path },
 }
@@ -272,11 +277,11 @@ impl Targets {
             return Err(Error::BadRendered);
         }
         let folder = open_folder(&target.path)?;
-        let existing = match folder.open_file(target.tool.file_name(), false) {
-            Err(sys::Error::Missing(_)) => None,
+        let (existing, read) = match folder.open_file(target.tool.file_name(), false) {
+            Err(sys::Error::Missing(_)) => (None, None),
             other => {
                 let (mut file, meta) = other?;
-                Some(self.read(&mut file, meta)?)
+                (Some(self.read(&mut file, meta)?), Some(meta.id))
             }
         };
         let (change, after, old_block) = match &existing {
@@ -310,11 +315,13 @@ impl Targets {
             change,
             diff: diff_limited(old_block, block, self.settings.max_diff_cells),
             before: existing.as_deref().map(|text| sha(text.as_bytes())),
+            read,
             after: after.into_bytes(),
         })
     }
 
-    /// Writes the plan if the file is still the one it read. `day` (`AAAA-MM-DD`) names the copy.
+    /// Writes the plan if the file is still the object it read, with the same text, and the new
+    /// text fits in `max_file_bytes`. `day` (`AAAA-MM-DD`) names the copy.
     /// `gate` decides each [`Step`]; only [`Decision::Allowed`] lets it run. The move is asked
     /// once the folder is open and the file is still the one of the plan, and before the copy
     /// or anything else is written; a plan without change asks nothing and writes nothing.
@@ -325,6 +332,9 @@ impl Targets {
         mut gate: impl FnMut(Step<'_>) -> Decision,
     ) -> Result<Applied, Error> {
         let target = self.target_of(&plan.file)?;
+        if plan.after.len() as u64 > self.settings.max_file_bytes {
+            return Err(Error::TooLarge);
+        }
         let bytes = day.as_bytes();
         if bytes.len() != 10
             || bytes[4] != b'-'
@@ -367,6 +377,9 @@ impl Targets {
                         sys::Error::Missing(_) => Error::Changed,
                         other => other.into(),
                     })?;
+                if plan.read != Some(meta.id) {
+                    return Err(Error::Changed);
+                }
                 let text = self.read(&mut file, meta)?;
                 if sha(text.as_bytes()) != hash {
                     return Err(Error::Changed);
@@ -378,7 +391,11 @@ impl Targets {
                     });
                 }
                 allowed(&mut gate, Step::Move { into: &plan.file })?;
-                let backup = self.write_backup(&folder, &plan.file, name, day, text.as_bytes())?;
+                // Checked again after the gate, which may take long, so a file changed meanwhile
+                // gets no copy.
+                self.still(&folder, name, &mut file, meta, hash)?;
+                let backup =
+                    self.write_backup(&folder, &plan.file, day, text.as_bytes(), &mut gate)?;
                 let temp = self.write_temp(&folder, &plan.file, &plan.after, &mut gate)?;
                 // The name has to still be the object read: on Linux an editor that saves by
                 // renaming leaves the open descriptor on the old, unlinked file.
@@ -446,29 +463,73 @@ impl Targets {
         String::from_utf8(bytes).map_err(|_| Error::NotText)
     }
 
+    /// Writes `bytes` to a temporary file and, only once it is complete and on disk, moves it
+    /// to the first free name of the day, never replacing one. A copy that fails takes no name.
     fn write_backup(
         &self,
         folder: &Node,
         file: &Path,
-        name: &str,
         day: &str,
         bytes: &[u8],
+        gate: &mut impl FnMut(Step<'_>) -> Decision,
     ) -> Result<PathBuf, Error> {
-        for n in 1..=self.settings.max_backups {
-            let copy = match n {
-                1 => format!("{name}.antes-{day}"),
-                n => format!("{name}.antes-{day}-{n}"),
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::NotListed)?;
+        let copy_name = |n| match n {
+            1 => format!("{name}.antes-{day}"),
+            n => format!("{name}.antes-{day}-{n}"),
+        };
+        let (mut n, mut staged) = (1, None);
+        loop {
+            let copy = loop {
+                if n > self.settings.max_backups {
+                    if let Some(temp) = &staged {
+                        discard(folder, gate, file, temp);
+                    }
+                    return Err(Error::BackupsExhausted);
+                }
+                match folder.listed(&copy_name(n)) {
+                    Err(sys::Error::Missing(_)) => break copy_name(n),
+                    Ok(_) => n += 1,
+                    Err(error) => {
+                        if let Some(temp) = &staged {
+                            discard(folder, gate, file, temp);
+                        }
+                        return Err(error.into());
+                    }
+                }
             };
-            let (mut out, _) = match folder.create_private_file(&copy) {
-                Err(sys::Error::Exists(_)) => continue,
-                other => other?,
+            let temp = match staged.take() {
+                Some(temp) => temp,
+                None => self.write_temp(folder, file, bytes, gate)?,
             };
-            out.write_all(bytes)?;
-            out.sync_all()?;
-            folder.sync()?;
-            return Ok(file.with_file_name(copy));
+            let into = file.with_file_name(&copy);
+            let moved = allowed(gate, Step::Backup { of: file, into: &into }).and_then(|()| {
+                claim_temp(folder, &temp)?
+                    .move_to(folder, &copy)
+                    .map(|()| true)
+                    .or_else(|error| match error {
+                        sys::Error::Exists(_) => Ok(false),
+                        other => Err(other.into()),
+                    })
+            });
+            match moved {
+                Ok(true) => {
+                    folder.sync()?;
+                    return Ok(into);
+                }
+                Ok(false) => {
+                    staged = Some(temp);
+                    n += 1;
+                }
+                Err(error) => {
+                    discard(folder, gate, file, &temp);
+                    return Err(error);
+                }
+            }
         }
-        Err(Error::BackupsExhausted)
     }
 
     /// Writes `bytes` to a new temporary file of `folder`, private to its owner from the
