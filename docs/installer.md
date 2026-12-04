@@ -16,6 +16,42 @@ Windows 10/11 x64, instalação por usuário, sem administrador. Ficam para depo
 
 Os parâmetros de origem do pacote, pasta de instalação, atalhos e organização de arquivos estão em [`defaults/installer.toml`](../defaults/installer.toml).
 
+Cada passo que já existe na develop está descrito em [Passos disponíveis](#passos-disponíveis), com o arquivo de parâmetros, o que muda e o que nunca é tocado.
+
+## Passos disponíveis
+
+Só entra aqui o que existe no código. Nenhum passo grava ainda fora das pastas privadas do primeiro uso.
+
+### Conferência do pacote
+
+- Arquivo: módulo `verify` do lançador; chaves `package_max_file_bytes` e `package_max_total_bytes` na configuração do lançador e `package_source`/`package_channel` em `defaults/installer.toml`.
+- O que muda: nada. Só lê a pasta extraída e a compara com o manifesto.
+- Nunca toca: arquivos fora da pasta conferida; recusa link, ponto de reanálise e caminho que saia dela. Regras e tetos em [Conferência do pacote](../crates/launcher/README.md#conferência-do-pacote).
+- Limite atual: não é chamada na troca de versão nem na inicialização.
+
+### Layout de instalação
+
+- Arquivo: `install_dir_relative` em `defaults/installer.toml` (padrão `ai-develop-setup`, relativo a `%LOCALAPPDATA%`; teste de formato em `installer_defaults_tests.rs`).
+- O que muda: nada; só existe o parâmetro validado. Não há módulo que crie as pastas de versão nem o ponteiro atômico.
+
+### Atalhos
+
+- Arquivo: `create_start_menu_shortcut`, `create_desktop_shortcut` e `shortcut_name` em `defaults/installer.toml`; módulo `shortcuts` do lançador.
+- O que muda: nada em disco. Calcula, como dado puro, os atalhos `.lnk` do menu Iniciar e da área de trabalho (só o do menu Iniciar vem ligado) e a lista de remoção.
+- Nunca toca: a lista de remoção traz só o que o instalador registrou. Registro que não seja um nome simples `.lnk` direto na pasta é rejeitado, e pasta relativa, nome inválido ou alvo fora da pasta de instalação dão erro.
+
+### Primeiro uso
+
+- Arquivo: módulo `first_run` do lançador; `consent_before_creating_folders` em `defaults/installer.toml`.
+- O que muda: em simulação, nada. Ao aplicar, cria só as pastas privadas que faltam.
+- Nunca toca: pasta que já existe nem o que há dentro dela; nunca abre credencial nem faz login ou logout (C1). Detalhes em [Plano de primeiro uso](../crates/launcher/README.md#plano-de-primeiro-uso).
+
+### Relatório de simulação
+
+- Arquivo: módulo `plan` do lançador; `dry_run`, `consent_before_creating_folders` e o `installer.toml` opcional da pasta de controle.
+- O que muda: nada; imprime JSON e não cria nem altera arquivo.
+- Nunca toca: o estado do usuário. Com `dry_run = false` o comando recusa.
+
 `ads-launcher --installer-plan` imprime em JSON o plano de simulação: lista ordenada de passos, cada um com `id`, `action`, `target`, `needs_backup` e `needs_consent`. O comando consulta só a pasta de controle do lançador (sem pasta de pacote), então hoje o plano traz apenas a criação das pastas privadas que faltam no primeiro uso; se a pasta de controle existir mas não for uma pasta privada utilizável (por exemplo, um arquivo no lugar), o plano traz um passo `blocked_folder` em vez dela. A função de composição (`compose`) já aceita uma pasta de pacote e, com ela, acrescenta o passo de conferência do pacote; o comando ainda não a informa. Layout de instalação, atalhos e instruções entram quando seus módulos existirem. Nenhum passo atual substitui dado existente, então `needs_backup` é sempre falso. Chaves em `defaults/installer.toml`: `dry_run` (padrão `true`; com `false` o comando recusa, pois aplicar o plano ainda não existe) e `consent_before_creating_folders` (padrão `false`; marca `needs_consent` nos passos de criação de pasta). Um arquivo opcional `installer.toml` na pasta de controle do lançador sobrepõe essas chaves em tempo de execução; chave ausente mantém o padrão, e sem o arquivo valem os padrões embutidos.
 
 ## Estado de cada fatia
