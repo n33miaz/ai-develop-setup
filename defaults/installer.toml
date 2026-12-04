@@ -26,3 +26,6 @@ create_desktop_shortcut = false
 # Desligada por padrão: quando habilitada, exige escolha explícita da pasta pelo dono,
 # backup prévio, plano em dry-run e confirmação item a item antes de mover qualquer arquivo.
 file_organization_enabled = false
+
+dry_run = true
+consent_before_creating_folders = false

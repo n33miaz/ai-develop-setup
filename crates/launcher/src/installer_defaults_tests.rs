@@ -24,6 +24,8 @@ struct InstallerConfig {
     create_start_menu_shortcut: bool,
     create_desktop_shortcut: bool,
     file_organization_enabled: bool,
+    dry_run: bool,
+    consent_before_creating_folders: bool,
 }
 
 impl InstallerConfig {
@@ -48,6 +50,8 @@ fn reads_the_shipped_defaults() {
     assert!(config.create_start_menu_shortcut);
     assert!(!config.create_desktop_shortcut);
     assert!(!config.file_organization_enabled);
+    assert!(config.dry_run);
+    assert!(!config.consent_before_creating_folders);
 }
 
 #[test]
