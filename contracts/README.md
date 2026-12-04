@@ -366,6 +366,16 @@ O alfabeto é fixo no Unicode 16. `corpus/title-chars.json` guarda as faixas exp
 
 O manifesto (`urn:ads:record:update-manifest:1`) é assinado no CI. A assinatura fica em arquivo à parte e cobre os bytes exatos do arquivo do manifesto, para não depender de forma canônica de JSON; o lançador a confere com a chave pública embutida antes de ler qualquer campo, e só então confere o digest de cada arquivo (ADR 0015).
 
+## Primeiro uso
+
+`urn:ads:record:first-run-status:1` registra o resultado da consulta de status das ferramentas adaptadas no primeiro uso ([ADR 0029](../docs/adr/0029-installer-v0-1-0.md)), sem executar login ou logout, sem abrir credenciais e sem gravar perfis. Cada ferramenta (`harness`) aparece no máximo uma vez em `tools` (`firstRunStatusErrors` em `tools/rules.mjs`), em um de três estados:
+
+- `observed`: o comando de status da ferramenta respondeu na forma esperada. Reaproveita de `account.status_observed:1` o estado `logged_in` (`true` ou `false`) e os campos opcionais `auth_method`, `provider`, `plan_type` e `config_directory` (`urn:ads:common:abspath:2`), mais o `exit_code` inteiro permitido pela regra C1. E-mail, organização, identificador de conta, tokens e caminhos de credencial são recusados.
+- `unavailable`: a ferramenta não está instalada nem configurada na máquina. Leva só `harness` e `state`, sem código de saída, caminho nem mensagem.
+- `failed`: a consulta de status não pôde ser concluída (falha ao iniciar o processo, tempo esgotado, encerramento anormal ou saída fora do formato esperado). Leva só `harness`, `state`, `error_code` estável (`E_...`) e `exit_code` (inteiro ou `null` quando o processo não chegou a produzir código de saída). Saída bruta (`stdout`, `stderr`) e mensagens em texto livre nunca entram no registro, para não vazar credenciais, caminhos da máquina nem dados do usuário impressos pela ferramenta.
+
+Quando `config_directory` está presente, o registro contém caminho do usuário e deve ser tratado como dado privado.
+
 ## Schemas
 
 ### Tipos comuns
@@ -592,6 +602,7 @@ regra do validador confere isso nos eventos, e o núcleo ainda não emite a
 | `urn:ads:record:update-manifest:1` | O que o CI publica a cada junção: qual build é, de qual commit saiu e o SHA-256 de cada arquivo. O lançador confere a assinatura do manifesto (arquivo à parte, sobre os bytes exatos deste JSON) com a chave pública embutida e depois o digest de cada arquivo, antes de trocar qualquer coisa. |
 | `urn:ads:manifest:package:1` | O manifesto que acompanha o zip do pacote de instalação: versão, nome, tamanho e SHA-256 do zip e, de cada arquivo dentro dele, caminho, tamanho e SHA-256 em hexadecimal minúsculo, sem prefixo. Sem SHA-256 o instalador não confere nada, por isso nenhum dos dois pode faltar. A assinatura fica em arquivo à parte. |
 | `urn:ads:record:update-status:1` | Estado visível da auto-atualização, escrito pelo lançador: o que está rodando, a versão anterior guardada, a candidata em andamento, a prova depois da troca, as quedas contadas e as versões bloqueadas. Baixando, conferindo e trocando têm candidata; em prova há prazo; falha traz código de erro. |
+| `urn:ads:record:first-run-status:1` | Resultado da consulta de status das ferramentas no primeiro uso: `observed` (só os metadados não secretos permitidos por C1), `unavailable` (ferramenta ausente) ou `failed` (código de erro estável e código de saída, sem saída bruta). |
 | `urn:ads:record:parameter:1` | Um parâmetro do produto como o núcleo o apresenta: a chave, o tipo, o padrão recomendado, o valor em vigor e a explicação. Todo comportamento com mais de uma escolha razoável é um registro destes. Parâmetro nunca guarda segredo: segredo fica no cofre. |
 | `urn:ads:record:queue-task:1` | Registro de uma tarefa da fila. |
 | `urn:ads:record:queue-task:2` | O mesmo registro, com o apelido e a origem nos tipos comuns e `version` 2. |

@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-03
+
+- Contrato novo `record.first-run-status:1`: resultado da consulta de status das ferramentas no primeiro uso, com os estados `observed` (reaproveitando os metadados permitidos por C1 de `account.status_observed:1` mais `exit_code`), `unavailable` (ferramenta ausente) e `failed` (código de erro estável e `exit_code` inteiro ou `null`, sem saída bruta), e unicidade de `harness` por relatório.
+
 ## 2026-11-29
 
 - Tipo novo `manifest` e contrato novo `manifest.package:1`: o manifesto do pacote de instalação, com o SHA-256 obrigatório do zip e de cada arquivo (hexadecimal minúsculo, sem prefixo, diferente do `common.sha256:1`).
