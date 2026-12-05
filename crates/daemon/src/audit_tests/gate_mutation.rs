@@ -14,9 +14,16 @@ fn a_refused_product_path_is_reported_with_its_text() {
 fn a_network_share_is_refused_as_a_product_path() {
     let message = spellings(Path::new(r"\\?\UNC\localhost\share\audit.db")).unwrap_err();
     assert!(message.contains("network share"), "{message}");
-    let plain = spellings(Path::new(r"\\?\C:\ads-product\audit.db"));
+    let root = fixture();
+    let extended = root.canonicalize().unwrap().join("audit.db");
+    assert!(
+        extended.to_str().unwrap().starts_with(r"\\?\"),
+        "{extended:?}"
+    );
+    let plain = spellings(&extended);
     assert!(plain.is_ok(), "{plain:?}");
     let kept = plain.unwrap();
+    assert!(!kept.is_empty());
     assert!(
         kept.iter()
             .all(|path| !path.to_string().starts_with(r"\\?\"))
