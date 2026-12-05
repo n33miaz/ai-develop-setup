@@ -1,0 +1,198 @@
+//! Builds the `--uninstall-plan` report without removing or creating anything.
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs, io,
+    path::Path,
+};
+
+use serde::Serialize;
+
+use crate::{installer_apply, installer_config::InstallerConfig, journal};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    RemoveFolder,
+    PreserveFolder,
+    NotRemovable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Item {
+    pub(crate) id: String,
+    pub(crate) action: Action,
+    pub(crate) target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Report {
+    pub(crate) items: Vec<Item>,
+}
+
+fn item(id: &str, action: Action, target: &Path, reason: Option<String>) -> Item {
+    Item {
+        id: id.to_owned(),
+        action,
+        target: target.display().to_string(),
+        reason,
+    }
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+fn folder_outside_root(root: &Path, path: &Path) -> bool {
+    path != root
+        && (!path.is_absolute()
+            || !path.starts_with(root)
+            || path.components().count() <= root.components().count())
+}
+
+/// Reads the installation journal and derives a read-only removal report.
+pub(crate) fn run_command(local_app_data: Option<OsString>) -> Result<Report, String> {
+    let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
+    let root = installer_apply::install_root(&config, local_app_data)
+        .ok_or_else(|| "LOCALAPPDATA must be set to an absolute path".to_owned())?;
+    if is_link(&root) {
+        return Ok(Report {
+            items: vec![item(
+                "install_folder",
+                Action::NotRemovable,
+                &root,
+                Some("the install folder is a link or junction".to_owned()),
+            )],
+        });
+    }
+
+    let dir = match journal::open(&root) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Report { items: Vec::new() });
+        }
+        Err(error) => {
+            return Err(format!("installation journal cannot be trusted: {error}"));
+        }
+    };
+    let completed = journal::completed(&dir, &config.apply_journal_file)
+        .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
+    plan(&config, &root, &completed)
+}
+
+fn root_has_unrecorded_entries(root: &Path, journal_file: &str) -> Result<bool, ()> {
+    let entries = fs::read_dir(root).map_err(|_| ())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| ())?;
+        if entry.file_name() != OsStr::new(journal_file) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn plan(config: &InstallerConfig, root: &Path, completed: &[String]) -> Result<Report, String> {
+    let mut items = Vec::new();
+    let mut preserved = false;
+    let mut unknown = false;
+
+    for step in completed {
+        if step == "install_folder" {
+            continue;
+        }
+        if let Some(folder) = step.strip_prefix("folder:") {
+            if !config.apply_folders.iter().any(|known| known == folder) {
+                unknown = true;
+                items.push(item(
+                    step,
+                    Action::NotRemovable,
+                    root,
+                    Some(format!("unrecognized installation step {step:?}")),
+                ));
+                continue;
+            }
+            let path = root.join(folder);
+            if folder_outside_root(root, &path) {
+                unknown = true;
+                items.push(item(
+                    step,
+                    Action::NotRemovable,
+                    &path,
+                    Some("the recorded folder is outside the installer root".to_owned()),
+                ));
+            } else if is_link(&path) {
+                unknown = true;
+                items.push(item(
+                    step,
+                    Action::NotRemovable,
+                    &path,
+                    Some("the user-data folder is a link or junction".to_owned()),
+                ));
+            } else {
+                preserved = true;
+                items.push(item(step, Action::PreserveFolder, &path, None));
+            }
+        } else {
+            unknown = true;
+            items.push(item(
+                step,
+                Action::NotRemovable,
+                root,
+                Some(format!("unrecognized installation step {step:?}")),
+            ));
+        }
+    }
+
+    if let Some(step) = completed
+        .iter()
+        .find(|step| step.as_str() == "install_folder")
+    {
+        if is_link(root) {
+            items.push(item(
+                step,
+                Action::NotRemovable,
+                root,
+                Some("the install folder is a link or junction".to_owned()),
+            ));
+        } else if fs::symlink_metadata(root).is_ok() {
+            if preserved {
+                items.push(item(
+                    step,
+                    Action::NotRemovable,
+                    root,
+                    Some("the install folder contains preserved user-data folders".to_owned()),
+                ));
+            } else if unknown {
+                items.push(item(
+                    step,
+                    Action::NotRemovable,
+                    root,
+                    Some("the report contains an unrecognized or unsafe step".to_owned()),
+                ));
+            } else {
+                match root_has_unrecorded_entries(root, &config.apply_journal_file) {
+                    Ok(false) => items.push(item(step, Action::RemoveFolder, root, None)),
+                    Ok(true) => items.push(item(
+                        step,
+                        Action::NotRemovable,
+                        root,
+                        Some("the install folder contains unrecorded entries".to_owned()),
+                    )),
+                    Err(()) => items.push(item(
+                        step,
+                        Action::NotRemovable,
+                        root,
+                        Some("the install folder contents could not be verified".to_owned()),
+                    )),
+                }
+            }
+        }
+    }
+    Ok(Report { items })
+}
+
+#[cfg(test)]
+#[path = "uninstall_tests.rs"]
+mod tests;

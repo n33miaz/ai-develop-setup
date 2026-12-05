@@ -52,6 +52,36 @@ pub struct Entry {
     pub kind: EntryKind,
 }
 
+/// Names seen so far, matched by the rule of [`same_name_loosely`]: equal in lower or upper case.
+#[derive(Default)]
+struct LooseNames {
+    lower: HashSet<String>,
+    upper: HashSet<String>,
+}
+
+impl LooseNames {
+    fn contains(&self, name: &str) -> bool {
+        self.lower.contains(&name.to_lowercase()) || self.upper.contains(&name.to_uppercase())
+    }
+
+    /// Adds `name` and tells whether no name already there matched it.
+    fn insert(&mut self, name: &str) -> bool {
+        let new_lower = self.lower.insert(name.to_lowercase());
+        let new_upper = self.upper.insert(name.to_uppercase());
+        new_lower && new_upper
+    }
+}
+
+impl<'a> FromIterator<&'a str> for LooseNames {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(names: I) -> Self {
+        let mut set = Self::default();
+        for name in names {
+            set.insert(name);
+        }
+        set
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPolicy {
@@ -79,7 +109,7 @@ pub enum PolicyError {
     Syntax(String),
     /// A folder name that is empty, has a separator, or is not safe on Windows and POSIX alike.
     FolderName(String),
-    /// Two folders (case-insensitively) share a name, the backup folder included.
+    /// Two folders (in lower or upper case) share a name, the backup folder included.
     FolderClash(String),
     DuplicateExtension(String),
     EmptyExtension(String),
@@ -108,7 +138,7 @@ impl OrganizePolicy {
         if raw.max_entries == 0 || raw.max_entries > MAX_LIST {
             return Err(PolicyError::MaxEntries(raw.max_entries));
         }
-        let mut folders = HashSet::new();
+        let mut folders = LooseNames::default();
         let names = [raw.backup_dir.as_str(), raw.other_folder.as_str()]
             .into_iter()
             .chain(raw.categories.keys().map(String::as_str));
@@ -116,7 +146,7 @@ impl OrganizePolicy {
             if !portable_name(name) {
                 return Err(PolicyError::FolderName(name.to_owned()));
             }
-            if !folders.insert(name.to_lowercase()) {
+            if !folders.insert(name) {
                 return Err(PolicyError::FolderClash(name.to_owned()));
             }
         }
@@ -161,11 +191,11 @@ impl OrganizePolicy {
             .map_or(self.other_folder.as_str(), String::as_str)
     }
 
-    fn reserved(&self) -> HashSet<String> {
+    fn reserved(&self) -> LooseNames {
         self.categories
             .iter()
             .chain([&self.backup_dir, &self.other_folder])
-            .map(|n| n.to_lowercase())
+            .map(String::as_str)
             .collect()
     }
 }
@@ -387,21 +417,20 @@ pub fn plan(
     }
     let root_text = root_path.to_string();
     let reserved = policy.reserved();
-    let mut name_counts = HashMap::new();
+    let mut listed = LooseNames::default();
+    let mut repeated = LooseNames::default();
     for entry in entries {
-        if plain_name(&entry.name) {
-            *name_counts
-                .entry(entry.name.to_lowercase())
-                .or_insert(0usize) += 1;
+        if plain_name(&entry.name) && !listed.insert(&entry.name) {
+            repeated.insert(&entry.name);
         }
     }
-    let blocked: HashSet<String> = entries
+    let blocked: LooseNames = entries
         .iter()
         .filter(|e| e.kind != EntryKind::Directory)
-        .map(|e| e.name.to_lowercase())
+        .map(|e| e.name.as_str())
         .filter(|name| reserved.contains(name))
         .collect();
-    let is_blocked = |folder: &str| blocked.contains(&folder.to_lowercase());
+    let is_blocked = |folder: &str| blocked.contains(folder);
     let mut moves = Vec::new();
     let mut skipped = Vec::new();
 
@@ -409,8 +438,7 @@ pub fn plan(
         if !plain_name(&entry.name) {
             return Err(PlanError::InvalidName { index });
         }
-        let lower = entry.name.to_lowercase();
-        let reason = if name_counts.get(&lower).copied().unwrap_or(0) > 1 {
+        let reason = if repeated.contains(&entry.name) {
             Some(Reason::NameConflict)
         } else {
             match entry.kind {
@@ -420,7 +448,7 @@ pub fn plan(
                 EntryKind::File if policy.skip_hidden && entry.name.starts_with('.') => {
                     Some(Reason::Hidden)
                 }
-                EntryKind::File if reserved.contains(&lower) => Some(Reason::NameConflict),
+                EntryKind::File if reserved.contains(&entry.name) => Some(Reason::NameConflict),
                 EntryKind::File if !movable_name(&root_path, &entry.name) => {
                     Some(Reason::UnsafeName)
                 }
@@ -509,20 +537,19 @@ pub fn verify(
         AbsPath::parse(plan.root.as_str()).map_err(|e| VerifyError::Root(PlanError::Root(e)))?;
     check_root(policy, &root, fence, &[]).map_err(VerifyError::Root)?;
     let reserved = policy.reserved();
-    let mut seen = HashSet::new();
+    let mut seen = LooseNames::default();
     for (index, item) in plan.moves.as_slice().iter().enumerate() {
         let source = item.source.as_str();
-        let lower = source.to_lowercase();
         let category = policy.category_of(source);
         let backup = format!("{}/{}/{source}", policy.backup_dir, plan.plan_id.as_str());
         let refused = !movable_name(&root, source)
             || (policy.skip_hidden && source.starts_with('.'))
             || is_credential_file(source)
-            || reserved.contains(&lower);
+            || reserved.contains(source);
         let planned = item.category.as_str() == category
             && item.destination.as_str() == format!("{category}/{source}")
             && item.backup.as_str() == backup;
-        if refused || !planned || !seen.insert(lower) {
+        if refused || !planned || !seen.insert(source) {
             return Err(VerifyError::Move { index });
         }
     }
