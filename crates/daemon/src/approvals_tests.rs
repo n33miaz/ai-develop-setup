@@ -785,6 +785,20 @@ fn only(pending: &[Value]) -> &Value {
     item
 }
 
+fn named_file_below(folder: &Path, name: &str) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            named_file_below(&path, name)
+        } else {
+            path.file_name().is_some_and(|found| found == name)
+        }
+    })
+}
+
 #[cfg(not(windows))]
 #[tokio::test]
 async fn definitive_delete_is_not_approvable_without_containment() {
@@ -859,6 +873,12 @@ async fn definitive_delete_is_not_approvable_without_containment() {
         State::AwaitingApproval { .. }
     ));
     assert_eq!(fs::read_to_string(&seen).unwrap(), "content");
+    assert!(
+        stream(&desk, &format!("action/{}", action.as_str()))
+            .iter()
+            .all(|(_, event)| event["type"] != "urn:ads:event:action.started:1"),
+        "no license was issued"
+    );
 }
 
 #[cfg(windows)]
@@ -887,6 +907,45 @@ fn an_entry_added_to_an_approved_purge_is_refused_before_the_disk() {
     assert_eq!(answers[0].1["data"]["effects_hash"], item["effects_hash"]);
 
     // Something the owner never saw lands in the tree after the approval.
+    let unseen = bench.at(&bench.at(&bench.work.clone(), "cache"), "unseen.txt");
+    bench.file(&unseen);
+    let outcome = run(&desk, &action);
+    let failure = outcome.operation.unwrap_err();
+    assert_eq!(failure.reason, ads_adapter_fs::Reason::EffectsChanged);
+    assert!(failure.report.untouched());
+    assert_eq!(outcome.recorded.unwrap().state, State::Failed);
+    assert!(Path::new(&seen).is_file() && Path::new(&unseen).is_file());
+    let started = stream(&desk, &format!("action/{}", action.as_str()));
+    assert!(
+        started
+            .iter()
+            .all(|(_, event)| event["type"] != "urn:ads:event:action.started:1"),
+        "no license was issued"
+    );
+    let failed = &started.last().unwrap().1;
+    assert_eq!(failed["data"]["error_code"], "E_FS_EFFECTS_CHANGED");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn an_entry_added_to_an_approved_quarantine_is_refused_before_the_disk() {
+    let mut bench = Bench::new();
+    let gate = bench.gate("");
+    let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-quarantine");
+    let desk = bench.desk(vec![gate]);
+    let session = session();
+
+    let pending = desk.pending(&session).unwrap().approvals;
+    let item = only(&pending);
+    let steps = item["effects"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["effect"], "quarantine");
+    let approve = params(&action, &approval, &hash, "approve");
+    assert_eq!(
+        desk.answer(&session, &approve, &new_id().unwrap()),
+        Ok(false)
+    );
+
     let unseen = bench.at(&bench.at(&bench.work.clone(), "cache"), "unseen.txt");
     bench.file(&unseen);
     let outcome = run(&desk, &action);
@@ -947,6 +1006,47 @@ fn the_effects_listed_are_the_ones_the_execution_reports() {
     assert_eq!(record["data"]["effects_hash"], listed["effects_hash"]);
 }
 
+#[test]
+fn the_quarantine_effects_listed_are_the_ones_the_execution_reports() {
+    let mut bench = Bench::new();
+    let gate = bench.gate("");
+    let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-quarantine-same");
+    let desk = bench.desk(vec![gate]);
+    let session = session();
+    let pending = desk.pending(&session).unwrap().approvals;
+    let listed = only(&pending).clone();
+    let approve = params(&action, &approval, &hash, "approve");
+    assert_eq!(
+        desk.answer(&session, &approve, &new_id().unwrap()),
+        Ok(false)
+    );
+
+    let outcome = run(&desk, &action);
+    let report = outcome.operation.unwrap();
+    assert_eq!(outcome.recorded.unwrap().state, State::Executed);
+    let steps = listed["effects"]["steps"].as_array().unwrap();
+    assert_eq!(report.steps.len(), steps.len());
+    for (step, listed) in report.steps.iter().zip(steps) {
+        assert_eq!(step.status, ads_adapter_fs::Status::Done);
+        assert_eq!(listed["target"], step.target.as_str());
+        assert_eq!(listed["effect"], "quarantine");
+        assert!(listed["stored"].is_string());
+        let entries = listed["entries"].as_array().unwrap();
+        assert_eq!(entries.len() as u64, step.facts.items);
+        let bytes: u64 = entries.iter().map(|e| e["bytes"].as_u64().unwrap()).sum();
+        assert_eq!(bytes, step.facts.bytes);
+    }
+    assert!(!Path::new(&seen).exists());
+    let answers = stream(&desk, &format!("answer/{}", approval.as_str()));
+    assert_eq!(answers[0].1["data"]["effects_hash"], listed["effects_hash"]);
+    let recorded = stream(&desk, &format!("effects/{}", action.as_str()));
+    let [(_, record)] = &recorded[..] else {
+        panic!("expected one record of effects: {recorded:?}");
+    };
+    assert_eq!(record["data"]["effects"], listed["effects"]);
+    assert_eq!(record["data"]["effects_hash"], listed["effects_hash"]);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_policy_changed_after_the_approval_is_recorded_as_such() {
@@ -965,6 +1065,50 @@ fn a_policy_changed_after_the_approval_is_recorded_as_such() {
     drop(desk);
     bench.log = Some(bench.reopen());
     let gate = bench.gate("");
+    let desk = bench.desk(vec![gate]);
+    let next = stream(&desk, &format!("action/{}", action.as_str())).len() as u64 + 1;
+    let now = now_ts().unwrap();
+    let outcome = desk.with_gates_ok(|log, gates| {
+        gates[0]
+            .execute(
+                log,
+                &action,
+                daemon_meta(next, &now),
+                daemon_meta(next, &now),
+            )
+            .map(|_| ())
+    });
+    assert_eq!(outcome, Err(JournalError::PolicyChanged));
+    let events = stream(&desk, &format!("action/{}", action.as_str()));
+    assert!(
+        events
+            .iter()
+            .all(|(_, event)| event["type"] != "urn:ads:event:action.started:1")
+    );
+    assert_eq!(
+        events.last().unwrap().1["data"]["error_code"],
+        "E_POLICY_CHANGED"
+    );
+    assert!(Path::new(&seen).is_file());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_linux_policy_changed_after_the_quarantine_approval_is_recorded_as_such() {
+    let mut bench = Bench::new();
+    let gate = bench.gate("");
+    let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-linux-policy-run");
+    let desk = bench.desk(vec![gate]);
+    let session = session();
+    let approve = params(&action, &approval, &hash, "approve");
+    assert_eq!(
+        desk.answer(&session, &approve, &new_id().unwrap()),
+        Ok(false)
+    );
+
+    drop(desk);
+    bench.log = Some(bench.reopen());
+    let gate = bench.gate("quarantine_enabled = false");
     let desk = bench.desk(vec![gate]);
     let next = stream(&desk, &format!("action/{}", action.as_str())).len() as u64 + 1;
     let now = now_ts().unwrap();
@@ -1393,6 +1537,15 @@ fn check_record_hashed_in_another_form(overrides: &str, definitive: bool) {
     outcome.operation.unwrap();
     assert_eq!(outcome.recorded.unwrap().state, State::Executed);
     assert!(!Path::new(&same_seen).exists());
+
+    if !definitive {
+        let quarantine = bench.at(&bench.work.clone(), ".ads/quarantine");
+        let found = named_file_below(Path::new(&quarantine), "seen.txt");
+        assert!(
+            found,
+            "the quarantine record file is not in a batch items folder"
+        );
+    }
 }
 
 #[cfg(windows)]
