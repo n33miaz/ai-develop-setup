@@ -28,6 +28,31 @@ mod fixture;
 #[cfg(any(test, feature = "test-support"))]
 pub use fixture::FixtureDir;
 
+#[cfg(windows)]
+pub use win::{RemovalEntry, RemovalTransaction, file_id};
+
+/// Publishes a completed open file under one new name in the open directory.
+#[cfg(windows)]
+pub fn publish_new(file: &File, directory: &File, name: &str) -> io::Result<()> {
+    check_child_name(name)?;
+    win::rename(file, directory, name, false)
+}
+
+/// Identifies a single name relative to a held directory without following a reparse point.
+#[cfg(windows)]
+pub fn child_file_id(directory: &File, name: &str) -> io::Result<[u64; 3]> {
+    check_child_name(name)?;
+    win::file_id(&win::open_for_inspection(directory, name)?)
+}
+
+#[cfg(windows)]
+fn check_child_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return Err(io::Error::other("expected one file name"));
+    }
+    Ok(())
+}
+
 /// Who runs the launcher. On Windows, security identifiers in text form; on Unix, the
 /// effective user id in decimal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -378,15 +403,11 @@ impl ControlDir {
         let temp = format!("{name}.{}-{stamp}.tmp", std::process::id());
         #[cfg(windows)]
         {
-            let mut file = win::create_new(&self.dir, &temp, &self.local)?;
-            let result = file
-                .write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .and_then(|()| win::rename(&file, &self.dir, name));
-            if result.is_err() {
-                let _ = win::remove(&file);
+            if self.try_publish_with_temp(name, &temp, bytes, File::sync_all)? {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::AlreadyExists.into())
             }
-            result
         }
         #[cfg(unix)]
         {
@@ -399,6 +420,32 @@ impl ControlDir {
             }
             result
         }
+    }
+
+    /// Publishes through a newly created temporary file. Returns false if its name is taken.
+    /// A failed write or rename can remove only the file opened by this attempt.
+    #[cfg(windows)]
+    pub fn try_publish_with_temp(
+        &self,
+        name: &str,
+        temp: &str,
+        bytes: &[u8],
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        check_child_name(name)?;
+        check_child_name(temp)?;
+        let mut file = match win::create_new(&self.dir, temp, &self.local) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            result => result?,
+        };
+        let result = file
+            .write_all(bytes)
+            .and_then(|()| sync(&file))
+            .and_then(|()| win::rename(&file, &self.dir, name, true));
+        if result.is_err() {
+            let _ = win::remove(&file);
+        }
+        result.map(|()| true)
     }
 
     /// Looks at the signal `name` and, when it is the user's own and `consume` is set,
