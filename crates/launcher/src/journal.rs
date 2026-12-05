@@ -55,8 +55,6 @@ pub(crate) fn open(folder: &Path) -> io::Result<ControlDir> {
 /// The steps whose latest result in `file` is `done` or `already_done`, in the order they first
 /// completed; none when the file does not exist. A file that is not the user's own, is damaged
 /// or has another schema version is an error.
-// Resuming from the journal is not wired into `--installer-apply` yet.
-#[allow(dead_code)]
 pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>> {
     let mut journal = match dir.open_private_file(file) {
         Ok(journal) => journal,
@@ -117,8 +115,6 @@ pub(crate) fn append(
 }
 
 /// The steps of `plan` not yet completed, in plan order.
-// Resuming from the journal is not wired into `--installer-apply` yet.
-#[allow(dead_code)]
 pub(crate) fn remaining<'a>(plan: &[&'a str], completed: &[String]) -> Vec<&'a str> {
     plan.iter()
         .copied()
