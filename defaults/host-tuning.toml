@@ -1,0 +1,67 @@
+# Parâmetros de ajuste do host para os executores de agentes (ADR 0032, P8).
+# Cada chave tem um padrão recomendado e pode ser sobreposta por configuração local.
+# Nenhum módulo lê estas chaves ainda; os consumidores entram em mudanças seguintes.
+
+# Prioridade dos executores dentro do horário de trabalho: Idle, BelowNormal, Normal ou AboveNormal.
+# Mantém o computador do usuário responsivo enquanto ele trabalha.
+executor_priority_work_hours = "BelowNormal"
+
+# Prioridade dos executores fora do horário de trabalho (mesmos valores).
+# Em CPU híbrida, BelowNormal prende a compilação aos núcleos de eficiência; Normal usa os de desempenho.
+executor_priority_off_hours = "Normal"
+
+# Horário de trabalho no formato "Dia-Dia HH:MM-HH:MM" (Mon a Sun, relógio local, início antes do fim).
+work_hours = "Mon-Fri 09:00-19:00"
+
+# Prioridade da tarefa agendada, de 0 (mais alta) a 10 (mais baixa). O padrão do agendador é 7 (BelowNormal);
+# 4 corresponde a Normal.
+scheduled_task_priority = 4
+
+# Memória, em GB, de uma árvore de executor leve.
+mem_light_executor_gb = 0.5
+
+# Memória, em GB, de uma árvore de executor pesado (pico com testes de Rust ou .NET).
+mem_heavy_executor_gb = 2.0
+
+# Memória livre, em GB, a preservar dentro do horário de trabalho para os aplicativos do usuário.
+mem_headroom_work_gb = 3.5
+
+# Memória livre, em GB, a preservar fora do horário de trabalho.
+mem_headroom_off_gb = 1.0
+
+# Máximo de executores pesados ao mesmo tempo dentro do horário de trabalho.
+max_heavy_work = 2
+
+# Máximo de executores pesados ao mesmo tempo fora do horário de trabalho.
+max_heavy_off = 3
+
+# Valor de CARGO_BUILD_JOBS definido no ambiente do executor; vale mesmo que o repositório peça mais.
+cargo_build_jobs = 2
+
+# Máximo de compilações Rust em paralelo na máquina.
+rust_max_parallel_builds = 2
+
+# Usa sccache nas compilações Rust. Desligado até haver medição de ganho.
+sccache_enabled = false
+
+# Tamanho máximo, em GB, do cache do sccache quando ligado.
+sccache_cache_gb = 10
+
+# Registra o percentual de cota no início e no fim de cada execução, para calcular o custo por PR.
+record_quota_per_run = true
+
+# Tempo máximo, em minutos, de uma execução em classe gratuita; acima disso a execução é encerrada.
+free_class_time_limit_min = 30
+
+# Máximo de execuções do modelo mais caro ao mesmo tempo por conta Pro.
+max_top_tier_runs_per_account = 1
+
+# Dev Drive: "off", "auto" (usa quando houver espaço livre suficiente) ou "on".
+# Sem ganho medido com menos de 150 GB livres e com a pasta de desenvolvimento já excluída do antivírus.
+dev_drive = "off"
+
+# Espaço livre mínimo, em GB, no disco de trabalho para iniciar um executor.
+min_free_disk_gb = 20
+
+# Exige caminhos longos habilitados no Windows antes de iniciar um executor.
+long_paths_enabled = true
