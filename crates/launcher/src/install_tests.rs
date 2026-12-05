@@ -387,6 +387,21 @@ fn a_version_folder_created_during_staging_is_preserved() {
     assert_eq!(root.current_version().unwrap(), None);
 }
 
+#[test]
+fn a_pointer_with_a_trailing_newline_is_current_for_no_reader() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+        .unwrap();
+    write(
+        &root.pointer(),
+        "1
+",
+    );
+    assert_eq!(root.current_version().unwrap(), None);
+    assert!(root.inventory().is_err());
+    assert!(root.recorded_pointer().is_err());
+}
+
 fn grant_access_to_others(path: &Path) {
     #[cfg(windows)]
     assert!(

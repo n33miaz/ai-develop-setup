@@ -378,6 +378,7 @@ impl ProductRoot {
     }
 
     /// The current version, or `None` when the pointer is missing or names no installed folder.
+    /// The pointer holds exactly the version name; any other byte, a newline included, names none.
     pub(crate) fn current_version(&self) -> io::Result<Option<String>> {
         let _root = match ControlDir::open_user_owned(&self.path, false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -388,7 +389,7 @@ impl ProductRoot {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let version = text.trim();
+        let version = text.as_str();
         let versions = self.versions_dir();
         let _versions = match ControlDir::open_user_owned(&versions, false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
