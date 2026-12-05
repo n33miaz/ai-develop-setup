@@ -785,20 +785,6 @@ fn only(pending: &[Value]) -> &Value {
     item
 }
 
-fn named_file_below(folder: &Path, name: &str) -> bool {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return false;
-    };
-    entries.filter_map(Result::ok).any(|entry| {
-        let path = entry.path();
-        if path.is_dir() {
-            named_file_below(&path, name)
-        } else {
-            path.file_name().is_some_and(|found| found == name)
-        }
-    })
-}
-
 #[cfg(not(windows))]
 #[tokio::test]
 async fn definitive_delete_is_not_approvable_without_containment() {
@@ -1540,10 +1526,16 @@ fn check_record_hashed_in_another_form(overrides: &str, definitive: bool) {
 
     if !definitive {
         let quarantine = bench.at(&bench.work.clone(), ".ads/quarantine");
-        let found = named_file_below(Path::new(&quarantine), "seen.txt");
+        let destination = Path::new(same_item["plan"]["destination"].as_str().unwrap());
+        assert!(destination.starts_with(&quarantine));
+        let stored = destination
+            .join(same.as_str())
+            .join(ads_adapter_fs::ITEMS_DIR)
+            .join(Path::new(&same_seen).strip_prefix(&bench.work).unwrap());
         assert!(
-            found,
-            "the quarantine record file is not in a batch items folder"
+            stored.is_file(),
+            "the file is not in the items folder of its batch: {}",
+            stored.display()
         );
     }
 }
