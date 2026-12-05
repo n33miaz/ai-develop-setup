@@ -699,8 +699,10 @@ fn block_version(line: &str) -> Option<u32> {
 /// The byte range of the one managed block of `text`, from its begin marker to the end of
 /// its end marker. Each marker has to be alone on its line.
 fn locate(text: &str, newest: u32) -> Result<Option<std::ops::Range<usize>>, Error> {
-    let (mut begin, mut end, mut offset) = (None, None, 0);
-    for line in text.split_inclusive('\n') {
+    // A byte order mark is not part of the first line; the range still counts its bytes.
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (mut begin, mut end, mut offset) = (None, None, text.len() - body.len());
+    for line in body.split_inclusive('\n') {
         let at = offset;
         offset += line.len();
         let content = line.trim_end_matches(['\r', '\n']);
