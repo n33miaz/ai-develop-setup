@@ -22,7 +22,29 @@ create_start_menu_shortcut = true
 # Desligado por padrão para evitar poluição visual; defina como true para habilitar.
 create_desktop_shortcut = false
 
+# Nome do arquivo do atalho, sem extensão (o instalador acrescenta .lnk). Um só componente,
+# sem separador, caractere de controle nem nome reservado do Windows. Só atalhos que o instalador
+# registrou ao criar entram no plano de remoção.
+shortcut_name = "ai-develop-setup"
+
 # Organização de arquivos no primeiro uso (R6).
 # Desligada por padrão: quando habilitada, exige escolha explícita da pasta pelo dono,
 # backup prévio, plano em dry-run e confirmação item a item antes de mover qualquer arquivo.
 file_organization_enabled = false
+
+dry_run = true
+consent_before_creating_folders = false
+
+# Pastas privadas criadas por `ads-launcher --installer-apply --consent`, relativas à pasta de
+# instalação, na ordem dada. Só entram passos que não pedem backup. Use / entre componentes.
+apply_folders = ["private", "profiles"]
+
+# Diário de progresso do `--installer-apply`, um arquivo JSON por linha, dentro da pasta de
+# instalação. Cada passo grava a versão do esquema, nome, desfecho e um detalhe; em falha o detalhe traz o motivo, que pode conter o
+# caminho absoluto e texto do sistema. O diário fica na pasta do usuário e nunca guarda segredos.
+apply_journal_file = "installer-apply.jsonl"
+
+# Ferramentas de IA cujo status entra no plano de primeiro uso (`--installer-plan`). Cada nome vira um
+# passo que só consulta o comando de status da ferramenta; o plano nunca faz login nem logout (C1).
+# Nomes simples (a-z, 0-9, - e _), sem repetição. Lista vazia: nenhuma ferramenta é consultada.
+first_run_tools = ["claude", "codex"]
