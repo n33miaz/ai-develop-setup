@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 
 use ads_contracts::{CommonIdV1, CommonTimestampV1};
 
-use crate::handoff::{ChainError, next_session_name};
+use crate::handoff::{PredecessorError, validate_predecessor};
+use crate::handoff_chain::{ChainError, next_session_name};
 
 pub const MAX_ITEMS: usize = 50;
 pub const MAX_ITEM_CHARS: usize = 500;
@@ -74,11 +75,12 @@ pub struct OpeningPrompt(pub String);
 pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt), DocumentError> {
     let session_name = next_session_name(&input.lineage, input.current_number, &input.created_at)
         .map_err(DocumentError::Chain)?;
-    match (input.current_number, &input.previous_document_id) {
-        (1, Some(_)) => return Err(DocumentError::UnexpectedPrevious),
-        (2.., None) => return Err(DocumentError::MissingPrevious),
-        _ => {}
-    }
+    validate_predecessor(input.current_number, input.previous_document_id.as_ref()).map_err(
+        |error| match error {
+            PredecessorError::Unexpected => DocumentError::UnexpectedPrevious,
+            PredecessorError::Missing => DocumentError::MissingPrevious,
+        },
+    )?;
     if input.previous_document_id.as_ref() == Some(&input.document_id) {
         return Err(DocumentError::SelfLink);
     }

@@ -1,0 +1,9 @@
+# Frases velhas ou proibidas que a checagem de deriva procura nos textos
+# varridos (passagens, regras de pedido, índices de memória). Sem diferenciar
+# maiúsculas de minúsculas; nenhuma frase pode ser vazia. Lista vazia desliga a
+# varredura; a comparação dos blocos instalados continua.
+stale_phrases = ["commit-as-agent.sh", "Co-authored-by"]
+
+# Horas entre duas execuções da checagem agendada, de 1 a 720. Uma vez por dia
+# é o padrão: uma troca de perfil ou uma edição à mão aparece em até 24 horas.
+interval_hours = 24

@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 
-const END_MARKER: &str = "<!-- ads:end -->";
+pub(crate) const BEGIN_PREFIX: &str = "<!-- ads:begin instructions v";
+pub(crate) const END_MARKER: &str = "<!-- ads:end -->";
 const OTHER_PROVIDER_TAG: &str = "@other-provider ";
 const LONG_ONLY_TAG: &str = "@long ";
 
@@ -157,7 +158,7 @@ fn block(target: &str, short: bool, sources: &Sources, config: &Config) -> Resul
     }
     let order: Vec<&str> = Layer::STRONGEST_FIRST.iter().map(|l| l.id()).collect();
     let mut parts = vec![
-        format!("<!-- ads:begin instructions v{} -->", config.version),
+        format!("{BEGIN_PREFIX}{} -->", config.version),
         format!("Gerado pelo ads {target}; edite a fonte, não este bloco."),
         format!("Precedência, da mais forte: {}.", order.join(" > ")),
         layer_text(Layer::Common, sources.common, short, config)?,

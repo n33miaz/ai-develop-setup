@@ -1,8 +1,20 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
+// Called by the installer first-run step, which is not wired yet.
+#[allow(dead_code)]
+mod first_run;
+mod installer_apply;
+mod installer_config;
 #[cfg(test)]
 mod installer_defaults_tests;
+#[cfg(test)]
+mod installer_e2e_tests;
+mod journal;
+mod plan;
+// Called by the installer, which is not wired yet.
+#[allow(dead_code)]
+mod shortcuts;
 mod supervisor;
 // Called by the version swap, which is not wired yet.
 #[allow(dead_code)]
@@ -18,6 +30,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan | --installer-apply --consent | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -155,12 +168,18 @@ impl Config {
     }
 }
 
-fn reserved_control_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default();
-    matches!(stem, "con" | "prn" | "aux" | "nul")
+/// Windows device names (with or without an extension, any case) that cannot be file names.
+pub(crate) fn reserved_control_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix)
-                .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']))
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                let mut chars = suffix.chars();
+                matches!(
+                    (chars.next(), chars.next()),
+                    (Some('0'..='9' | '¹' | '²' | '³'), None)
+                )
+            })
         })
 }
 
@@ -221,8 +240,55 @@ fn installation_commands(
     (control, daemon, host)
 }
 
+// A control path that is not a folder is left to the first-run plan, which reports it as blocked.
+fn read_plan_overlay(control: &Path) -> io::Result<Option<String>> {
+    if !control.is_dir() {
+        return Ok(None);
+    }
+    match fs::read_to_string(control.join(plan::OVERLAY_FILE)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let exe = env::current_exe()?;
+    let config = Config::load(None)?;
+    let control = exe.parent().unwrap().join(&config.control_dir);
+    let overlay = read_plan_overlay(&control)?;
+    let settings = plan::Settings::parse_with_overlay(
+        installer_config::INSTALLER_DEFAULTS,
+        overlay.as_deref(),
+    )?;
+    if !settings.dry_run {
+        return Err("applying the installer plan is not available yet".into());
+    }
+    let first_run = first_run::plan(&[control], &[]);
+    let report = plan::compose(
+        &plan::Inputs {
+            package_root: None,
+            first_run: Some(&first_run),
+        },
+        &settings,
+    );
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|flag| flag == "--installer-apply") {
+        let consent = match &args[1..] {
+            [] => false,
+            [flag] if flag == installer_apply::CONSENT_FLAG => true,
+            _ => return Err(USAGE.into()),
+        };
+        for line in installer_apply::run_command(consent, env::var_os("LOCALAPPDATA"))? {
+            println!("{line}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let (deadline, args) = match args.as_slice() {
         [flag, seconds, rest @ ..] if flag == "--check-ready" => {
             let seconds = seconds
@@ -240,15 +306,15 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
     let config_path = match args {
         [] => None,
         [flag, path] if flag == "--config" => Some(std::path::absolute(path)?),
+        [flag] if flag == "--installer-plan" && deadline.is_none() => {
+            return print_installer_plan();
+        }
         [flag] if flag == "--version" && deadline.is_none() => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
         _ => {
-            return Err(
-                "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --version"
-                    .into(),
-            );
+            return Err(USAGE.into());
         }
     };
     let exe = env::current_exe()?;
@@ -303,6 +369,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plan_overlay_is_skipped_when_control_path_is_a_file() {
+        let file = env::temp_dir().join(format!("ads-plan-overlay-{}", std::process::id()));
+        fs::write(&file, b"x").unwrap();
+        let result = read_plan_overlay(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[test]
     fn rejects_unsafe_and_repeated_control_names() {
         for name in [
             "",
@@ -320,6 +395,8 @@ mod tests {
             "con",
             "nul.txt",
             "lpt1",
+            "com\u{b9}",
+            "lpt\u{b3}.txt",
         ] {
             let mut config = Config::load(None).unwrap();
             config.stop_file = name.into();
@@ -334,6 +411,59 @@ mod tests {
         let mut config = Config::load(None).unwrap();
         config.package_max_total_bytes = config.package_max_file_bytes - 1;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn reserved_names_table() {
+        let reserved = [
+            "con",
+            "prn",
+            "aux",
+            "nul",
+            "com0",
+            "com1",
+            "com9",
+            "lpt0",
+            "lpt9",
+            "con.txt",
+            "nul.tar.gz",
+            "com1.log",
+            "lpt3.x",
+            "CON",
+            "Nul.TXT",
+            "CoM1",
+            "LpT9.Log",
+            "com¹",
+            "com²",
+            "com³",
+            "lpt¹",
+            "lpt³.txt",
+            "COM²",
+        ];
+        for name in reserved {
+            assert!(reserved_control_name(name), "{name:?}");
+        }
+        let allowed = [
+            "",
+            "com10",
+            "lpt10",
+            "console",
+            "lpt",
+            "com",
+            "conn",
+            "nu",
+            "auxx",
+            "prn1",
+            "com¹¹",
+            "com⁴",
+            "xcon",
+            "a.con",
+            ".con",
+            "state.json",
+        ];
+        for name in allowed {
+            assert!(!reserved_control_name(name), "{name:?}");
+        }
     }
 
     #[test]

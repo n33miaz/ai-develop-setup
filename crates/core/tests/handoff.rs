@@ -6,8 +6,10 @@ use ads_contracts::{
     RecordSessionHandoffV2Number, RecordSessionHandoffV2Trigger as Trigger,
 };
 use ads_core::handoff::{
-    AppendError, ChainError, Consent, ConsentError, ContextUsage, DEFAULT_POLICY, Decision,
-    HandoffPolicy, append_handoff, next_session_name, validate_chain, verify_consent,
+    Consent, ConsentError, ContextUsage, DEFAULT_POLICY, Decision, HandoffPolicy, verify_consent,
+};
+use ads_core::handoff_chain::{
+    AppendError, ChainError, append_handoff, next_session_name, validate_chain,
 };
 use serde_json::json;
 
