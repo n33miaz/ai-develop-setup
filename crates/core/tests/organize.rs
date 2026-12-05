@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use ads_contracts::{CommonTimestampV1, CommonUlidV1, RecordOrganizePlanV1};
+use ads_core::gate::{AbsPath, GatePolicy, HostFacts, Protection};
 use ads_core::organize::{
-    ConsentError, Entry, EntryKind, OrganizePolicy, PlanError, PolicyError, executable,
-    grant_consent, leave_dry_run, plan,
+    ConsentError, Entry, EntryKind, Fence, OrganizePolicy, PlanError, PolicyError, executable,
+    grant_consent, leave_dry_run,
 };
 
 const ROOT: &str = "C:\\Users\\me\\Downloads";
@@ -14,6 +15,31 @@ fn id() -> CommonUlidV1 {
 
 fn ts() -> CommonTimestampV1 {
     CommonTimestampV1::new("2026-12-03T12:00:00Z").unwrap()
+}
+
+fn gate(user_home: &str) -> GatePolicy {
+    GatePolicy::defaults(&HostFacts { user_home }).unwrap()
+}
+
+/// [`ads_core::organize::plan`] for a user whose home matches the style of `root`.
+fn plan(
+    policy: &OrganizePolicy,
+    root: &str,
+    plan_id: CommonUlidV1,
+    created_at: CommonTimestampV1,
+    entries: &[Entry],
+) -> Result<RecordOrganizePlanV1, PlanError> {
+    let home = if root.starts_with('/') {
+        "/home/me"
+    } else {
+        r"C:\Users\me"
+    };
+    let gate = gate(home);
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    ads_core::organize::plan(policy, &fence, root, plan_id, created_at, entries)
 }
 
 fn entry(name: &str, kind: EntryKind) -> Entry {
@@ -122,9 +148,6 @@ fn nothing_is_planned_outside_the_chosen_folder() {
         "$HOME.txt",
         "~tmp.txt",
         "a*b.jpg",
-        "images",
-        "OTHER",
-        ".ads-backup",
     ];
     let entries: Vec<_> = names.iter().map(|n| file(n)).collect();
     let p = make(&entries);
@@ -370,6 +393,14 @@ fn posix_root_plans_the_same_way() {
 #[test]
 fn policy_refuses_unsafe_or_ambiguous_settings() {
     let base = ads_core::organize::DEFAULT_POLICY;
+    for bad in [
+        "C:x", "a:b", "nul", "CON", "x.", "PROGRA~1", "$HOME", "~x", "a*",
+    ] {
+        let setting = format!("other_folder = \"{bad}\"");
+        let text = base.replace("other_folder = \"other\"", &setting);
+        let e = OrganizePolicy::parse(&text).unwrap_err();
+        assert!(matches!(e, PolicyError::FolderName(_)), "{bad}: {e}");
+    }
     let cases = [
         (
             base.replace("backup_dir = \".ads-backup\"", "backup_dir = \"../x\""),
@@ -451,4 +482,102 @@ fn consented_plan_matches_the_golden_file() {
         serde_json::to_value(&p).unwrap(),
         golden("02-consented.json")
     );
+}
+
+#[test]
+fn no_move_goes_into_a_target_folder_that_is_not_a_directory() {
+    for kind in [EntryKind::Symlink, EntryKind::File, EntryKind::Other] {
+        let p = make(&[entry("Images", kind), file("a.jpg"), file("b.pdf")]);
+        assert_eq!(sources(&p), ["b.pdf"], "{kind:?}");
+        let p = make(&[entry("other", kind), file("noext"), file("b.pdf")]);
+        assert_eq!(sources(&p), ["b.pdf"], "{kind:?}");
+        let p = make(&[entry(".ads-backup", kind), file("a.jpg"), file("b.pdf")]);
+        assert_eq!(sources(&p), Vec::<&str>::new(), "{kind:?}");
+    }
+    let p = make(&[
+        entry("images", EntryKind::Directory),
+        entry(".ads-backup", EntryKind::Directory),
+        file("a.jpg"),
+    ]);
+    assert_eq!(sources(&p), ["a.jpg"]);
+}
+
+#[test]
+fn contract_paths_refuse_colons() {
+    use ads_contracts::{RecordOrganizePlanV1EntryName, RecordOrganizePlanV1EntryPath};
+    for bad in ["D:x/a.jpg", ":", "images/a.jpg:s", "D:/x"] {
+        assert!(RecordOrganizePlanV1EntryPath::new(bad).is_err(), "{bad}");
+    }
+    for bad in [":", "D:x", "a.jpg:s"] {
+        assert!(RecordOrganizePlanV1EntryName::new(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn denied_and_cli_config_folders_are_refused() {
+    let policy = OrganizePolicy::recommended();
+    let refused = |root: &str, listing: &[Entry]| plan(&policy, root, id(), ts(), listing);
+    for bad in [
+        r"C:\Users\me",
+        r"C:\Users",
+        r"C:\Windows",
+        r"C:\Windows\System32",
+        r"C:\Users\other",
+        "/etc",
+        "/home/me",
+    ] {
+        let r = refused(bad, &[file("a.jpg")]);
+        assert!(matches!(r, Err(PlanError::RootProtected(_))), "{bad}");
+    }
+    for bad in [
+        r"C:\Users\me\.codex",
+        r"C:\Users\me\.Claude\projects",
+        r"D:\work\.gemini",
+        "/home/me/.qwen",
+        "/home/me/.copilot/logs",
+    ] {
+        let r = refused(bad, &[file("auth.json")]);
+        assert!(matches!(r, Err(PlanError::RootIsCliConfig)), "{bad}");
+    }
+    for (root, listed) in [
+        (r"D:\work\repo", entry(".git", EntryKind::Directory)),
+        (r"D:\work\tree", file(".GIT")),
+        (r"D:\work\repo\.git\hooks", file("a.jpg")),
+    ] {
+        let r = refused(root, &[listed]);
+        assert!(matches!(r, Err(PlanError::RootIsRepository)), "{root}");
+    }
+}
+
+#[test]
+fn configured_profiles_and_product_paths_are_refused() {
+    let policy = OrganizePolicy::recommended();
+    let abs = |raw: &str| AbsPath::parse(raw).unwrap();
+    let gate = gate(r"C:\Users\me").with_product_paths([abs(r"D:\product\state")]);
+    let profiles = [abs(r"D:\profiles\main")];
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &profiles,
+    };
+    let run =
+        |root: &str| ads_core::organize::plan(&policy, &fence, root, id(), ts(), &[file("a.jpg")]);
+    for bad in [r"D:\profiles\main", r"d:\Profiles\MAIN\sub", r"D:\profiles"] {
+        let r = run(bad);
+        assert!(matches!(r, Err(PlanError::RootIsCliConfig)), "{bad}");
+    }
+    for bad in [r"D:\product\state", r"D:\product"] {
+        let r = run(bad);
+        assert!(
+            matches!(r, Err(PlanError::RootProtected(Protection::ProductData))),
+            "{bad}"
+        );
+    }
+    assert!(run(r"D:\inbox").is_ok());
+}
+
+#[test]
+fn a_posix_name_with_a_colon_refuses_the_listing() {
+    let policy = OrganizePolicy::recommended();
+    let r = plan(&policy, "/home/me/inbox", id(), ts(), &[file("10:30.txt")]);
+    assert!(matches!(r, Err(PlanError::InvalidName { index: 0 })));
 }

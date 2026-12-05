@@ -13,11 +13,11 @@ export type CommonTimestampV1 = string;
  */
 export type CommonAbspathV2 = string;
 /**
- * Um nome só, sem separador de caminho, sem caractere de controle, e diferente de '.' e '..'.
+ * Um nome só, sem separador de caminho, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
  */
 export type EntryName = string;
 /**
- * Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem caractere de controle e sem segmento vazio, '.' ou '..'.
+ * Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem dois-pontos (prefixo de unidade ou fluxo alternativo), sem caractere de controle e sem segmento vazio, '.' ou '..'.
  */
 export type EntryPath = string;
 

@@ -16,12 +16,24 @@ use ads_contracts::{
 };
 use serde::Deserialize;
 
-use crate::gate::{AbsPath, PathStyle};
+use crate::gate::{AbsPath, GatePolicy, PathStyle, Protection, same_name_loosely};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/organize.toml");
 
 /// Most entries each list of the record holds.
 const MAX_LIST: usize = 10_000;
+
+// Not a parameter: these hold the login of AI CLIs, which the product never copies or moves.
+const CLI_CONFIG_DIRS: [&str; 5] = [".claude", ".codex", ".copilot", ".gemini", ".qwen"];
+
+/// What a chosen folder is checked against, besides its own text and listing.
+#[derive(Clone, Copy, Debug)]
+pub struct Fence<'a> {
+    /// The destructive action gate, bound to this user home and the product paths.
+    pub gate: &'a GatePolicy,
+    /// The configured profile folders of the AI CLIs, wherever they are.
+    pub cli_profiles: &'a [AbsPath],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
@@ -162,12 +174,18 @@ pub enum PlanError {
     Root(crate::gate::PathError),
     /// The chosen folder is the root of a drive or of the file system.
     RootIsFilesystemRoot,
+    /// The destructive action gate denies the chosen folder.
+    RootProtected(Protection),
+    /// The chosen folder is inside a configuration folder of an AI CLI, or overlaps a profile.
+    RootIsCliConfig,
+    /// The chosen folder is the root of a repository or is inside its metadata.
+    RootIsRepository,
     TooManyEntries {
         found: usize,
         limit: usize,
     },
-    /// A listed name is empty, `.`, `..`, has a separator or a control character: the listing is
-    /// not one folder's direct children, so no plan is made from it.
+    /// A listed name is empty, `.`, `..`, has a separator, a colon or a control character: no
+    /// plan is made from such a listing.
     InvalidName {
         index: usize,
     },
@@ -179,6 +197,9 @@ impl fmt::Display for PlanError {
         match self {
             Self::Root(e) => write!(f, "chosen folder refused: {e}"),
             Self::RootIsFilesystemRoot => f.write_str("chosen folder is a file system root"),
+            Self::RootProtected(p) => write!(f, "chosen folder is protected: {}", p.code()),
+            Self::RootIsCliConfig => f.write_str("chosen folder holds AI CLI configuration"),
+            Self::RootIsRepository => f.write_str("chosen folder is a repository"),
             Self::TooManyEntries { found, limit } => {
                 write!(f, "listing has {found} entries, the limit is {limit}")
             }
@@ -226,7 +247,7 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
-        && !name.contains(['/', '\\'])
+        && !name.contains(['/', '\\', ':'])
         && !name.chars().any(|c| c.is_control())
 }
 
@@ -234,23 +255,51 @@ fn portable_name(name: &str) -> bool {
     plain_name(name)
         && Name::new(name).is_ok()
         && RelPath::new(format!("{name}/placeholder")).is_ok()
+        && AbsPath::parse(&format!("C:\\{name}")).is_ok_and(|path| path.depth() == 1)
+}
+
+fn check_root(root: &AbsPath, fence: &Fence<'_>, entries: &[Entry]) -> Result<(), PlanError> {
+    if root.is_root() {
+        return Err(PlanError::RootIsFilesystemRoot);
+    }
+    if let Some(protection) = fence.gate.protection(root) {
+        return Err(PlanError::RootProtected(protection));
+    }
+    let inside = |name: &str| {
+        root.components()
+            .iter()
+            .any(|component| same_name_loosely(component, name))
+    };
+    let in_profile = fence
+        .cli_profiles
+        .iter()
+        .any(|profile| root.is_loosely_within(profile) || profile.is_loosely_within(root));
+    if in_profile || CLI_CONFIG_DIRS.iter().any(|name| inside(name)) {
+        return Err(PlanError::RootIsCliConfig);
+    }
+    // A worktree has a `.git` file, so any kind of entry counts.
+    if inside(".git") || entries.iter().any(|e| same_name_loosely(&e.name, ".git")) {
+        return Err(PlanError::RootIsRepository);
+    }
+    Ok(())
 }
 
 /// Plans the move of each regular file of `entries` into `<category>/<name>` inside `root`, with a
 /// backup location under `<backup_dir>/<plan_id>/<name>`. Every item starts without consent.
 /// Folders, links, special files, hidden files and names that clash with a target folder or
-/// with each other are listed as skipped and never moved.
+/// with each other are listed as skipped and never moved. So is a file whose target or backup
+/// folder is listed as something other than a directory. A chosen folder the `fence` denies, or
+/// one that is a repository, gets no plan at all.
 pub fn plan(
     policy: &OrganizePolicy,
+    fence: &Fence<'_>,
     root: &str,
     plan_id: CommonUlidV1,
     created_at: CommonTimestampV1,
     entries: &[Entry],
 ) -> Result<RecordOrganizePlanV1, PlanError> {
     let root_path = AbsPath::parse(root).map_err(PlanError::Root)?;
-    if root_path.is_root() {
-        return Err(PlanError::RootIsFilesystemRoot);
-    }
+    check_root(&root_path, fence, entries)?;
     if entries.len() > policy.max_entries {
         return Err(PlanError::TooManyEntries {
             found: entries.len(),
@@ -271,6 +320,13 @@ pub fn plan(
                 .or_insert(0usize) += 1;
         }
     }
+    let blocked: HashSet<String> = entries
+        .iter()
+        .filter(|e| e.kind != EntryKind::Directory)
+        .map(|e| e.name.to_lowercase())
+        .filter(|name| reserved.contains(name))
+        .collect();
+    let is_blocked = |folder: &str| blocked.contains(&folder.to_lowercase());
     let mut moves = Vec::new();
     let mut skipped = Vec::new();
 
@@ -295,6 +351,12 @@ pub fn plan(
                         .is_err() =>
                 {
                     Some(Reason::UnsafeName)
+                }
+                EntryKind::File
+                    if is_blocked(&policy.backup_dir)
+                        || is_blocked(policy.category_of(&entry.name)) =>
+                {
+                    Some(Reason::NameConflict)
                 }
                 EntryKind::File => None,
             }

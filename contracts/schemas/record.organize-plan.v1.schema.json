@@ -117,8 +117,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255,
-      "description": "Um nome só, sem separador de caminho, sem caractere de controle, e diferente de '.' e '..'.",
-      "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+      "description": "Um nome só, sem separador de caminho, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f]+$",
       "not": {
         "pattern": "^\\.\\.?$"
       }
@@ -127,10 +127,10 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "description": "Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem caractere de controle e sem segmento vazio, '.' ou '..'.",
-      "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+(/[^/\\\\\\u0000-\\u001f\\u007f]+)*$",
+      "description": "Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem dois-pontos (prefixo de unidade ou fluxo alternativo), sem caractere de controle e sem segmento vazio, '.' ou '..'.",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f]+(/[^/\\\\:\\u0000-\\u001f\\u007f]+)*$",
       "not": {
-        "pattern": "(^|/)\\.\\.?(/|$)|^[A-Za-z]:($|/)"
+        "pattern": "(^|/)\\.\\.?(/|$)"
       }
     }
   },

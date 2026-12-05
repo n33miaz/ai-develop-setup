@@ -176,10 +176,10 @@ pub struct RecordOrganizePlanV1MovesItem {
 }
 
 static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_PATTERN: Pattern =
-    Pattern::new(r"^[^/\\\x{0000}-\x{001f}\x{007f}]+$");
+    Pattern::new(r"^[^/\\:\x{0000}-\x{001f}\x{007f}]+$");
 static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED: Pattern = Pattern::new(r"^\.\.?$");
 
-/// Um nome só, sem separador de caminho, sem caractere de controle, e diferente de '.' e '..'.
+/// Um nome só, sem separador de caminho, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
 ///
 /// `$defs.entry_name` in `urn:ads:record:organize-plan:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -237,11 +237,10 @@ impl Serialize for RecordOrganizePlanV1EntryName {
 }
 
 static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_PATTERN: Pattern =
-    Pattern::new(r"^[^/\\\x{0000}-\x{001f}\x{007f}]+(/[^/\\\x{0000}-\x{001f}\x{007f}]+)*$");
-static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED: Pattern =
-    Pattern::new(r"(^|/)\.\.?(/|$)|^[A-Za-z]:($|/)");
+    Pattern::new(r"^[^/\\:\x{0000}-\x{001f}\x{007f}]+(/[^/\\:\x{0000}-\x{001f}\x{007f}]+)*$");
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED: Pattern = Pattern::new(r"(^|/)\.\.?(/|$)");
 
-/// Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem caractere de controle e sem segmento vazio, '.' ou '..'.
+/// Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem dois-pontos (prefixo de unidade ou fluxo alternativo), sem caractere de controle e sem segmento vazio, '.' ou '..'.
 ///
 /// `$defs.entry_path` in `urn:ads:record:organize-plan:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]

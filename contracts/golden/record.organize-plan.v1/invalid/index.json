@@ -52,7 +52,17 @@
   },
   "10-drive-prefix.json": {
     "rule": "O destino usa um caminho relativo sem prefixo de unidade.",
-    "keyword": "not",
+    "keyword": "pattern",
     "instancePath": "/moves/0/destination"
+  },
+  "11-drive-relative.json": {
+    "rule": "O destino não é relativo a outra unidade.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/destination"
+  },
+  "12-colon-source.json": {
+    "rule": "A origem não tem dois-pontos.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/source"
   }
 }
