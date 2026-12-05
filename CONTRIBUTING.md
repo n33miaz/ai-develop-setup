@@ -106,6 +106,10 @@ git config core.hooksPath .githooks
 bash .github/scripts/check-commits.test.sh
 ```
 
+### Correção exige teste de regressão
+
+O job `fix-tests` do CI (`.github/scripts/check-fix-tests.sh`) reprova o PR de correção (título ou branch começando com `fix`, `fix(...)` ou `fix/`) cujo diff não adiciona nem altera arquivo de teste. A única isenção é uma linha no corpo do PR começando por `No regression test:` seguida do motivo, para correção que não pode ter teste (só documentação ou só CI). Os padrões de detecção, os caminhos de teste e a marca ficam nas chaves `fixes.*` de `defaults/devflow.toml`; `fixes.require_test = false` desliga a conferência. Para testar o próprio checador: `bash .github/scripts/check-fix-tests.test.sh`.
+
 ## Pull requests
 
 - Título descritivo, na mesma regra do título da issue (em geral o mesmo). O padrão de mensagem vale para os commits da branch. Descrição em português: o que mudou, por que, como testar, checklist P1 a P8 e `Closes #n`.
