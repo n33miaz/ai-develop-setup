@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ads_adapter_fs::instructions::{Change, Error, Settings, Step, Targets, Tool};
+use ads_adapter_fs::{Midway, Mutation};
 use ads_core::gate::Decision;
-use common::Sandbox;
+use common::{Hook, Moment, Sandbox};
 
 const DAY: &str = "2026-12-03";
 const BLOCK_V1: &str = "<!-- ads:begin instructions v1 -->\nold rule\n<!-- ads:end -->";
@@ -233,6 +234,95 @@ fn a_folder_below_a_tool_folder_is_refused() {
             "{file:?}"
         );
     }
+}
+
+/// A failure once the new text has taken the name of the file is not "nothing written": the
+/// error says the file changed and names the copy of the text before.
+#[test]
+fn a_failure_after_the_write_tells_the_change_and_the_copy() {
+    for tamper in [false, true] {
+        let sandbox = Sandbox::new("instructions-unconfirmed");
+        let file = sandbox.dir("profile").join("CLAUDE.md");
+        let before = format!(
+            "mine
+{BLOCK_V1}
+"
+        );
+        fs::write(&file, &before).unwrap();
+        let hooked = file.clone();
+        let targets = targets(&[(Tool::Claude, &file)]).with_probe(Box::new(Hook(
+            move |moment, mutation: &Mutation| match (moment, mutation) {
+                (Moment::Midway(Midway::Moved), Mutation::Rename { to, .. }) if *to == hooked => {
+                    if tamper {
+                        fs::write(
+                            &hooked,
+                            "edited meanwhile
+",
+                        )
+                    } else {
+                        Err(std::io::Error::other("the disk did not confirm"))
+                    }
+                }
+                _ => Ok(()),
+            },
+        )));
+
+        let plan = targets.plan(&file, BLOCK_V2).unwrap();
+        let error = targets.apply(&plan, DAY, allow).unwrap_err();
+
+        let Error::Unconfirmed {
+            change,
+            backup,
+            cause,
+        } = &error
+        else {
+            panic!("tamper {tamper}: {error:?}");
+        };
+        assert_eq!(*change, Change::Replace);
+        let backup = backup.as_ref().expect("the copy is named");
+        assert_eq!(*backup, file.with_file_name("CLAUDE.md.antes-2026-12-03"));
+        assert_eq!(fs::read_to_string(backup).unwrap(), before);
+        if tamper {
+            assert!(matches!(**cause, Error::NotVerified), "{cause:?}");
+        } else {
+            assert!(matches!(**cause, Error::Io(_)), "{cause:?}");
+            let written = fs::read_to_string(&file).unwrap();
+            assert_eq!(
+                written,
+                format!(
+                    "mine
+{}
+",
+                    BLOCK_V2.trim_end()
+                )
+            );
+        }
+        assert!(error.to_string().contains("CLAUDE.md.antes-2026-12-03"));
+    }
+
+    let sandbox = Sandbox::new("instructions-unconfirmed-create");
+    let file = sandbox.dir("profile").join("CLAUDE.md");
+    let targets =
+        targets(&[(Tool::Claude, &file)]).with_probe(Box::new(Hook(|moment, _: &Mutation| {
+            match moment {
+                Moment::Midway(Midway::Moved) => Err(std::io::Error::other("no confirmation")),
+                _ => Ok(()),
+            }
+        })));
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let error = targets.apply(&plan, DAY, allow).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Unconfirmed {
+                change: Change::Create,
+                backup: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V2);
 }
 
 #[test]

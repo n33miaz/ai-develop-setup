@@ -11,12 +11,14 @@ use std::fmt;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ads_core::gate::{AbsPath, Decision, PathStyle};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::disk::{Midway, Mutation, Probe};
 use crate::sys::{self, Identity, Kind, Node};
 
 const DEFAULTS_TOML: &str = include_str!("../../../../defaults/fs-instructions.toml");
@@ -121,6 +123,14 @@ pub enum Error {
     NotVerified,
     /// The gate did not answer `Allowed` for a move or a removal.
     NotAuthorized,
+    /// The file was already created or replaced when a later step failed (the sync of the
+    /// folder, the read back or its check, in `cause`): it may hold the new text. `backup` is
+    /// the copy of the text before, `None` when the file was created.
+    Unconfirmed {
+        change: Change,
+        backup: Option<PathBuf>,
+        cause: Box<Error>,
+    },
     Io(io::Error),
 }
 
@@ -143,12 +153,34 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "instructions file: {error}"),
+            Self::Unconfirmed {
+                change,
+                backup,
+                cause,
+            } => {
+                write!(
+                    f,
+                    "instructions file changed ({change:?}), not confirmed: {cause}"
+                )?;
+                match backup {
+                    Some(backup) => write!(f, "; copy before: {}", backup.display()),
+                    None => write!(f, "; no copy, the file was created"),
+                }
+            }
             other => write!(f, "instructions file refused: {other:?}"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Unconfirmed { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -229,6 +261,7 @@ pub struct Applied {
 pub struct Targets {
     list: Vec<Target>,
     settings: Settings,
+    probe: Mutex<Option<Box<dyn Probe + Send>>>,
 }
 
 struct Target {
@@ -295,7 +328,17 @@ impl Targets {
         Ok(Self {
             list: targets,
             settings,
+            probe: Mutex::new(None),
         })
+    }
+
+    /// Told, through [`Probe::midway`] with [`Midway::Moved`], when the new text has taken the
+    /// name of the file: how a test fails `apply` or changes the file after that point.
+    pub fn with_probe(self, probe: Box<dyn Probe + Send>) -> Self {
+        Self {
+            probe: Mutex::new(Some(probe)),
+            ..self
+        }
     }
 
     /// The change of the block of `file` to `rendered`. Reads that file and nothing else.
@@ -446,15 +489,44 @@ impl Targets {
                 (temp, Some(backup))
             }
         };
-        folder.sync()?;
-        let (mut file, meta) = folder.open_file(name, false)?;
-        if meta.id != temp.id || self.read(&mut file, meta)?.as_bytes() != plan.after {
-            return Err(Error::NotVerified);
+        if let Err(cause) = self.confirm(&folder, &plan.file, &temp, &plan.after) {
+            return Err(Error::Unconfirmed {
+                change: plan.change,
+                backup,
+                cause: Box::new(cause),
+            });
         }
         Ok(Applied {
             change: plan.change,
             backup,
         })
+    }
+
+    /// After `temp` took the name of `file`: has the folder on disk and reads the file back,
+    /// which has to be `temp` with the text `after`.
+    fn confirm(&self, folder: &Node, file: &Path, temp: &Temp, after: &[u8]) -> Result<(), Error> {
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::NotListed)?;
+        if let Some(probe) = self
+            .probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            let moved = Mutation::Rename {
+                from: file.with_file_name(&temp.name),
+                to: file.to_owned(),
+            };
+            probe.midway(&moved, Midway::Moved)?;
+        }
+        folder.sync()?;
+        let (mut read, meta) = folder.open_file(name, false)?;
+        if meta.id != temp.id || self.read(&mut read, meta)?.as_bytes() != after {
+            return Err(Error::NotVerified);
+        }
+        Ok(())
     }
 
     fn target_of(&self, file: &Path) -> Result<&Target, Error> {
