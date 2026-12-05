@@ -1,6 +1,6 @@
 use super::*;
-use std::io::Write;
 use crate::supervisor::tests::folder_link;
+use std::io::Write;
 
 #[path = "install/test_workspace.rs"]
 mod test_workspace;
