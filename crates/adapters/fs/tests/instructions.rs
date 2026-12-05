@@ -372,6 +372,29 @@ fn the_folder_is_never_created() {
 }
 
 #[test]
+fn a_byte_order_mark_before_the_block_is_kept() {
+    let sandbox = Sandbox::new("instructions-bom");
+    let (file, targets) = claude(&sandbox);
+    let before = format!("\u{feff}{BLOCK_V1}\nmine\n");
+    fs::write(&file, &before).unwrap();
+
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(plan.change(), Change::Replace);
+    let applied = targets.apply(&plan, DAY, allow).unwrap();
+
+    let written = fs::read(&file).unwrap();
+    assert!(written.starts_with(b"\xef\xbb\xbf<!--"));
+    let expected = format!("\u{feff}{}\nmine\n", BLOCK_V2.trim_end());
+    assert_eq!(written, expected.into_bytes());
+    assert_eq!(
+        fs::read(applied.backup.unwrap()).unwrap(),
+        before.into_bytes()
+    );
+    let again = targets.plan(&file, BLOCK_V2).unwrap();
+    assert_eq!(again.change(), Change::Unchanged);
+}
+
+#[test]
 fn invalid_markers_in_the_file_are_refused_without_writing() {
     let sandbox = Sandbox::new("instructions-markers");
     let (file, targets) = claude(&sandbox);
@@ -389,6 +412,18 @@ fn invalid_markers_in_the_file_are_refused_without_writing() {
         (
             "text <!-- ads:begin instructions v1 -->\n<!-- ads:end -->\n",
             "inside a line",
+        ),
+        (
+            "mine\n\u{feff}<!-- ads:begin instructions v1 -->\n<!-- ads:end -->\n",
+            "byte order mark past the start",
+        ),
+        (
+            "\u{feff}\u{feff}<!-- ads:begin instructions v1 -->\n<!-- ads:end -->\n",
+            "two byte order marks",
+        ),
+        (
+            "\u{feff}text <!-- ads:begin instructions v1 -->\n<!-- ads:end -->\n",
+            "inside a line after a byte order mark",
         ),
     ];
     for (content, case) in cases {
@@ -422,6 +457,7 @@ fn rendered_text_that_is_not_one_block_is_refused() {
         "<!-- ads:begin instructions v1 -->\nno end",
         "prefix\n<!-- ads:begin instructions v1 -->\n<!-- ads:end -->",
         "<!-- ads:begin instructions v1 -->\n<!-- ads:end -->\nsuffix",
+        "\u{feff}<!-- ads:begin instructions v1 -->\n<!-- ads:end -->",
     ] {
         assert!(
             matches!(targets.plan(&file, rendered), Err(Error::BadRendered)),
