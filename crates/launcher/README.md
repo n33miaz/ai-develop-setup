@@ -292,9 +292,10 @@ dono fazer backup e movê-la; enquanto ela existir, o dry-run da desinstalação
 também recusa. Antes de criar a montagem, o lançador confere se o volume
 oferece identificadores de arquivo e transação do NTFS. Sem esse suporte (Unix,
 ReFS e Dev Drive, FAT e exFAT, unidade de rede), a retomada devolve
-`Unsupported` sem criar nada, sempre. A opção segura nesse caso é fazer backup
-e mover `versions/<versão>` e `versions/.<versão>.pending` para fora da raiz e
-instalar de novo: a instalação nova não remove nada. O risco está registrado em
+`Unsupported` sem criar nada, sempre. A opção segura nesse caso é fazer backup,
+listar os caminhos exatos de origem e destino da movimentação, confirmar essa
+lista, mover `versions/<versão>` e `versions/.<versão>.pending` para fora da raiz,
+conferir os caminhos de novo e instalar de novo: a instalação nova não remove nada. O risco está registrado em
 [`docs/risks.md`](../../docs/risks.md#desinstalação-depende-de-transação-do-ntfs).
 
 Cabe ao programa que chama o módulo fazer backup da instalação, apresentar as
