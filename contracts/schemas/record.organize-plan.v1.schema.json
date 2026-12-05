@@ -74,7 +74,7 @@
         ],
         "properties": {
           "name": {
-            "$ref": "#/$defs/entry_name"
+            "$ref": "#/$defs/listed_name"
           },
           "reason": {
             "enum": [
@@ -117,20 +117,56 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255,
-      "description": "Um nome só, sem separador de caminho, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.",
-      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f]+$",
+      "description": "Um nome só, que o Windows lê como está escrito: sem separador de caminho, sem dois-pontos, sem caractere de controle, sem ponto ou espaço no fim (o que exclui '.' e '..'), sem nome de dispositivo (com qualquer extensão) e sem nome curto 8.3.",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+$",
       "not": {
-        "pattern": "^\\.\\.?$"
+        "anyOf": [
+          {
+            "$comment": "Termina em ponto ou espaço, '.' e '..' incluídos.",
+            "pattern": "[. ]$"
+          },
+          {
+            "$comment": "Nome de dispositivo, com ou sem extensão.",
+            "pattern": "^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3])[ \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(\\.[^/]*)?$"
+          },
+          {
+            "$comment": "Nome curto 8.3.",
+            "pattern": "~[0-9]+(\\.|$)"
+          }
+        ]
       }
     },
     "entry_path": {
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "description": "Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem dois-pontos (prefixo de unidade ou fluxo alternativo), sem caractere de controle e sem segmento vazio, '.' ou '..'.",
-      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f]+(/[^/\\\\:\\u0000-\\u001f\\u007f]+)*$",
+      "description": "Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem segmento vazio, em que cada segmento obedece às regras de um nome só (entry_name).",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(/[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*$",
       "not": {
-        "pattern": "(^|/)\\.\\.?(/|$)"
+        "anyOf": [
+          {
+            "$comment": "Segmento que termina em ponto ou espaço, '.' e '..' incluídos.",
+            "pattern": "[. ](/|$)"
+          },
+          {
+            "$comment": "Segmento que é nome de dispositivo, com ou sem extensão.",
+            "pattern": "(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3])[ \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(\\.[^/]*)?(/|$)"
+          },
+          {
+            "$comment": "Segmento que é nome curto 8.3.",
+            "pattern": "~[0-9]+(\\.|/|$)"
+          }
+        ]
+      }
+    },
+    "listed_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Nome de um item listado e recusado, que nunca vira caminho: sem separador, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+$",
+      "not": {
+        "pattern": "^\\.\\.?$"
       }
     }
   },

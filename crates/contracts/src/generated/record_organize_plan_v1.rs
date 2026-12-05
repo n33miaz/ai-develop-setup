@@ -176,10 +176,14 @@ pub struct RecordOrganizePlanV1MovesItem {
 }
 
 static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_PATTERN: Pattern =
-    Pattern::new(r"^[^/\\:\x{0000}-\x{001f}\x{007f}]+$");
-static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED: Pattern = Pattern::new(r"^\.\.?$");
+    Pattern::new(r"^[^/\\:\x{0000}-\x{001f}\x{007f}-\x{009f}]+$");
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED_1: Pattern = Pattern::new(r"[. ]$");
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED_2: Pattern = Pattern::new(
+    r"^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\x{00b9}\x{00b2}\x{00b3}])[ \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*(\.[^/]*)?$",
+);
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED_3: Pattern = Pattern::new(r"~[0-9]+(\.|$)");
 
-/// Um nome só, sem separador de caminho, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
+/// Um nome só, que o Windows lê como está escrito: sem separador de caminho, sem dois-pontos, sem caractere de controle, sem ponto ou espaço no fim (o que exclui '.' e '..'), sem nome de dispositivo (com qualquer extensão) e sem nome curto 8.3.
 ///
 /// `$defs.entry_name` in `urn:ads:record:organize-plan:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -202,7 +206,9 @@ impl RecordOrganizePlanV1EntryName {
         let length = text.chars().count();
         (1..=Self::MAX_CHARS).contains(&length)
             && RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_PATTERN.matches(text)
-            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED_1.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED_2.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_NAME_EXCLUDED_3.matches(text)
     }
 
     pub fn as_str(&self) -> &str {
@@ -236,11 +242,16 @@ impl Serialize for RecordOrganizePlanV1EntryName {
     }
 }
 
-static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_PATTERN: Pattern =
-    Pattern::new(r"^[^/\\:\x{0000}-\x{001f}\x{007f}]+(/[^/\\:\x{0000}-\x{001f}\x{007f}]+)*$");
-static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED: Pattern = Pattern::new(r"(^|/)\.\.?(/|$)");
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_PATTERN: Pattern = Pattern::new(
+    r"^[^/\\:\x{0000}-\x{001f}\x{007f}-\x{009f}]+(/[^/\\:\x{0000}-\x{001f}\x{007f}-\x{009f}]+)*$",
+);
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED_1: Pattern = Pattern::new(r"[. ](/|$)");
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED_2: Pattern = Pattern::new(
+    r"(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\x{00b9}\x{00b2}\x{00b3}])[ \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*(\.[^/]*)?(/|$)",
+);
+static RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED_3: Pattern = Pattern::new(r"~[0-9]+(\.|/|$)");
 
-/// Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem dois-pontos (prefixo de unidade ou fluxo alternativo), sem caractere de controle e sem segmento vazio, '.' ou '..'.
+/// Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem segmento vazio, em que cada segmento obedece às regras de um nome só (entry_name).
 ///
 /// `$defs.entry_path` in `urn:ads:record:organize-plan:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -263,7 +274,9 @@ impl RecordOrganizePlanV1EntryPath {
         let length = text.chars().count();
         (1..=Self::MAX_CHARS).contains(&length)
             && RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_PATTERN.matches(text)
-            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED_1.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED_2.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_ENTRY_PATH_EXCLUDED_3.matches(text)
     }
 
     pub fn as_str(&self) -> &str {
@@ -349,8 +362,69 @@ impl Serialize for RecordOrganizePlanV1Skipped {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordOrganizePlanV1SkippedItem {
-    pub name: RecordOrganizePlanV1EntryName,
+    pub name: RecordOrganizePlanV1ListedName,
     pub reason: RecordOrganizePlanV1SkippedItemReason,
+}
+
+static RECORD_ORGANIZE_PLAN_V1_LISTED_NAME_PATTERN: Pattern =
+    Pattern::new(r"^[^/\\:\x{0000}-\x{001f}\x{007f}-\x{009f}]+$");
+static RECORD_ORGANIZE_PLAN_V1_LISTED_NAME_EXCLUDED: Pattern = Pattern::new(r"^\.\.?$");
+
+/// Nome de um item listado e recusado, que nunca vira caminho: sem separador, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
+///
+/// `$defs.listed_name` in `urn:ads:record:organize-plan:1`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RecordOrganizePlanV1ListedName(String);
+
+impl RecordOrganizePlanV1ListedName {
+    pub const MAX_CHARS: usize = 255;
+
+    pub fn new(text: impl Into<String>) -> Result<Self, ContractError> {
+        let text = text.into();
+        if Self::accepts(&text) {
+            Ok(Self(text))
+        } else {
+            Err(ContractError::new("RecordOrganizePlanV1ListedName", text))
+        }
+    }
+
+    fn accepts(text: &str) -> bool {
+        let length = text.chars().count();
+        (1..=Self::MAX_CHARS).contains(&length)
+            && RECORD_ORGANIZE_PLAN_V1_LISTED_NAME_PATTERN.matches(text)
+            && !RECORD_ORGANIZE_PLAN_V1_LISTED_NAME_EXCLUDED.matches(text)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RecordOrganizePlanV1ListedName {
+    type Error = ContractError;
+
+    fn try_from(text: String) -> Result<Self, ContractError> {
+        Self::new(text)
+    }
+}
+
+impl From<RecordOrganizePlanV1ListedName> for String {
+    fn from(value: RecordOrganizePlanV1ListedName) -> String {
+        value.0
+    }
+}
+
+impl fmt::Display for RecordOrganizePlanV1ListedName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for RecordOrganizePlanV1ListedName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
 }
 
 /// `skipped[].reason` in `urn:ads:record:organize-plan:1`.

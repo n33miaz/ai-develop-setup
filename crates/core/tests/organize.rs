@@ -3,8 +3,8 @@ use std::path::Path;
 use ads_contracts::{CommonTimestampV1, CommonUlidV1, RecordOrganizePlanV1};
 use ads_core::gate::{AbsPath, GatePolicy, HostFacts, Protection};
 use ads_core::organize::{
-    ConsentError, Entry, EntryKind, Fence, OrganizePolicy, PlanError, PolicyError, executable,
-    grant_consent, leave_dry_run,
+    ConsentError, Entry, EntryKind, Fence, OrganizePolicy, PlanError, PolicyError, VerifyError,
+    grant_consent, leave_dry_run, verify,
 };
 
 const ROOT: &str = "C:\\Users\\me\\Downloads";
@@ -17,8 +17,31 @@ fn ts() -> CommonTimestampV1 {
     CommonTimestampV1::new("2026-12-03T12:00:00Z").unwrap()
 }
 
+/// A gate whose allowed roots hold the folders these tests plan for.
 fn gate(user_home: &str) -> GatePolicy {
-    GatePolicy::defaults(&HostFacts { user_home }).unwrap()
+    let roots = if user_home.starts_with('/') {
+        r#"["/home/me/inbox"]"#
+    } else {
+        r#"['C:\Users\me\Downloads', 'D:\inbox', 'D:\proj', 'D:\work']"#
+    };
+    let text = format!("allowed_roots = {roots}");
+    GatePolicy::from_toml_str(&text, &HostFacts { user_home }).unwrap()
+}
+
+/// [`ads_core::organize::executable`] under the recommended policy and the gate of [`plan`].
+fn executable(p: &RecordOrganizePlanV1) -> Vec<&ads_contracts::RecordOrganizePlanV1MovesItem> {
+    let home = if p.root.as_str().starts_with('/') {
+        "/home/me"
+    } else {
+        r"C:\Users\me"
+    };
+    let gate = gate(home);
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    ads_core::organize::executable(p, &OrganizePolicy::recommended(), &fence)
+        .expect("the plan verifies")
 }
 
 /// [`ads_core::organize::plan`] for a user whose home matches the style of `root`.
@@ -580,4 +603,171 @@ fn a_posix_name_with_a_colon_refuses_the_listing() {
     let policy = OrganizePolicy::recommended();
     let r = plan(&policy, "/home/me/inbox", id(), ts(), &[file("10:30.txt")]);
     assert!(matches!(r, Err(PlanError::InvalidName { index: 0 })));
+}
+
+#[test]
+fn contract_paths_refuse_windows_aliases() {
+    use ads_contracts::{RecordOrganizePlanV1EntryName, RecordOrganizePlanV1EntryPath};
+    for bad in [
+        ".. ",
+        "... ",
+        ". ",
+        "x.",
+        "x ",
+        "CON",
+        "nul.txt",
+        "COM1 .log",
+        "a~1",
+        "A~12.txt",
+        "a\u{85}b",
+    ] {
+        assert!(RecordOrganizePlanV1EntryName::new(bad).is_err(), "{bad:?}");
+        for path in [bad.to_owned(), format!("{bad}/a"), format!("images/{bad}")] {
+            assert!(
+                RecordOrganizePlanV1EntryPath::new(path.as_str()).is_err(),
+                "{path:?}"
+            );
+        }
+    }
+    for good in ["console", "COM10", "my.NUL", "v~1x", "..x", " a", "a b.txt"] {
+        assert!(RecordOrganizePlanV1EntryName::new(good).is_ok(), "{good:?}");
+    }
+}
+
+#[test]
+fn windows_aliases_are_skipped_under_a_posix_root_too() {
+    let names = ["CON", "x.", "x ", "a~1", ".. "];
+    let entries: Vec<_> = names.iter().map(|n| file(n)).collect();
+    let policy = OrganizePolicy::recommended();
+    let p = plan(&policy, "/home/me/inbox", id(), ts(), &entries).unwrap();
+    assert!(p.moves.as_slice().is_empty());
+    assert_eq!(p.skipped.as_slice().len(), names.len());
+}
+
+#[test]
+fn a_tampered_record_runs_nothing() {
+    let consented = grant_consent(&leave_dry_run(make(&[file("a.jpg")])).unwrap(), &["a.jpg"]);
+    let good = serde_json::to_value(consented.unwrap()).unwrap();
+    let mut accepted = Vec::new();
+    for (pointer, value) in [
+        ("/root", r"C:\Users\me"),
+        ("/root", r"C:\Users\me\AppData\Roaming\App"),
+        ("/moves/0/destination", "images/b.jpg"),
+        ("/moves/0/destination", "elsewhere/a.jpg"),
+        ("/moves/0/category", "audio"),
+        (
+            "/moves/0/backup",
+            ".ads-backup/01JD0000000000000000000002/a.jpg",
+        ),
+        ("/moves/0/source", "b.jpg"),
+    ] {
+        let mut bad = good.clone();
+        *bad.pointer_mut(pointer).unwrap() = value.into();
+        let bad: RecordOrganizePlanV1 = serde_json::from_value(bad).unwrap();
+        let gate = gate(r"C:\Users\me");
+        let fence = Fence {
+            gate: &gate,
+            cli_profiles: &[],
+        };
+        let policy = OrganizePolicy::recommended();
+        let ready = ads_core::organize::executable(&bad, &policy, &fence);
+        if !ready.unwrap_or_default().is_empty() {
+            accepted.push((pointer, value));
+        }
+    }
+    assert_eq!(accepted, Vec::<(&str, &str)>::new());
+}
+
+#[test]
+fn backup_quarantine_and_unlisted_folders_are_refused() {
+    let policy = OrganizePolicy::recommended();
+    let mut accepted = Vec::new();
+    for bad in [
+        r"D:\inbox\.ads-backup",
+        r"D:\inbox\.ads-backup\01JD0000000000000000000001",
+        r"D:\proj\.ads\quarantine",
+        r"D:\proj\.ADS\Quarantine\0123",
+        r"C:\Users\me\AppData\Roaming\App",
+    ] {
+        if plan(&policy, bad, id(), ts(), &[file("a.jpg")]).is_ok() {
+            accepted.push(bad);
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
+#[test]
+fn renamed_cli_profiles_and_credential_files_are_refused() {
+    let policy = OrganizePolicy::recommended();
+    for (root, name) in [
+        (r"C:\Users\me\Downloads\.claude-alt", "a.jpg"),
+        (r"C:\Users\me\Downloads\.codex-work\x", "a.jpg"),
+        (ROOT, "auth.json"),
+        (ROOT, "OAuth_Creds.json"),
+    ] {
+        let r = plan(&policy, root, id(), ts(), &[file(name)]);
+        assert!(
+            matches!(r, Err(PlanError::RootIsCliConfig)),
+            "{root} {name}"
+        );
+    }
+}
+
+#[test]
+fn verify_names_what_it_refuses() {
+    let policy = OrganizePolicy::recommended();
+    let p = make(&[file("a.jpg"), file("b.pdf")]);
+    let work = gate(r"C:\Users\me").with_work_roots(vec![AbsPath::parse(ROOT).unwrap()]);
+    let bare = GatePolicy::defaults(&HostFacts {
+        user_home: r"C:\Users\me",
+    })
+    .unwrap();
+    let fence = |gate| Fence {
+        gate,
+        cli_profiles: &[],
+    };
+    assert!(verify(&p, &policy, &fence(&work)).is_ok());
+    assert!(matches!(
+        verify(&p, &policy, &fence(&bare)),
+        Err(VerifyError::Root(PlanError::RootOutsideAllowedRoots))
+    ));
+    let in_work_root = bare
+        .clone()
+        .with_work_roots(vec![AbsPath::parse(ROOT).unwrap()]);
+    assert!(verify(&p, &policy, &fence(&in_work_root)).is_ok());
+    let mut twice = serde_json::to_value(&p).unwrap();
+    twice["moves"][1] = twice["moves"][0].clone();
+    let twice: RecordOrganizePlanV1 = serde_json::from_value(twice).unwrap();
+    assert!(matches!(
+        verify(&twice, &policy, &fence(&work)),
+        Err(VerifyError::Move { index: 1 })
+    ));
+}
+
+#[test]
+fn verify_refuses_a_source_the_planner_never_moves() {
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    for (source, category) in [
+        ("auth.json", "other"),
+        (".env.txt", "documents"),
+        ("images", "other"),
+        ("100%.txt", "documents"),
+    ] {
+        let mut record = serde_json::to_value(make(&[file("a.jpg")])).unwrap();
+        record["dry_run"] = false.into();
+        record["moves"][0] = serde_json::json!({
+            "source": source,
+            "destination": format!("{category}/{source}"),
+            "backup": format!(".ads-backup/01JD0000000000000000000001/{source}"),
+            "category": category,
+            "consent": true,
+        });
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        let r = verify(&record, &OrganizePolicy::recommended(), &fence);
+        assert!(matches!(r, Err(VerifyError::Move { index: 0 })), "{source}");
+    }
 }

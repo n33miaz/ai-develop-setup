@@ -13,13 +13,17 @@ export type CommonTimestampV1 = string;
  */
 export type CommonAbspathV2 = string;
 /**
- * Um nome só, sem separador de caminho, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
+ * Um nome só, que o Windows lê como está escrito: sem separador de caminho, sem dois-pontos, sem caractere de controle, sem ponto ou espaço no fim (o que exclui '.' e '..'), sem nome de dispositivo (com qualquer extensão) e sem nome curto 8.3.
  */
 export type EntryName = string;
 /**
- * Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem dois-pontos (prefixo de unidade ou fluxo alternativo), sem caractere de controle e sem segmento vazio, '.' ou '..'.
+ * Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem segmento vazio, em que cada segmento obedece às regras de um nome só (entry_name).
  */
 export type EntryPath = string;
+/**
+ * Nome de um item listado e recusado, que nunca vira caminho: sem separador, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
+ */
+export type ListedName = string;
 
 /**
  * Plano de organização de uma pasta. Proposta de mover os arquivos de uma pasta escolhida para subpastas por categoria. Cada movimento traz a origem, o destino, o local da cópia de segurança e o consentimento daquele item. Todos os caminhos são relativos à pasta escolhida (root); nenhum sai dela. Com dry_run verdadeiro nenhum item pode estar consentido, e só um plano com dry_run falso e itens consentidos é executável. Os itens recusados no planejamento ficam em skipped, com o motivo.
@@ -44,7 +48,7 @@ export interface RecordOrganizePlanV1 {
    * @maxItems 10000
    */
   skipped: {
-    name: EntryName;
+    name: ListedName;
     reason: "directory" | "symlink" | "special" | "hidden" | "unsafe_name" | "name_conflict";
   }[];
 }

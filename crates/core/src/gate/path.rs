@@ -159,6 +159,15 @@ impl AbsPath {
                 .all(|(mine, theirs)| same_name(mine, theirs))
     }
 
+    /// Every folder above this one, from the root down.
+    pub(crate) fn ancestors(&self) -> impl Iterator<Item = AbsPath> + '_ {
+        (0..self.depth()).map(|depth| AbsPath {
+            style: self.style,
+            drive: self.drive,
+            components: self.components[..depth].to_vec(),
+        })
+    }
+
     pub(crate) fn join(&self, names: &[String]) -> AbsPath {
         let mut joined = self.clone();
         joined.components.extend(names.iter().cloned());

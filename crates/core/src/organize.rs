@@ -9,10 +9,10 @@ use std::fmt;
 use ads_contracts::{
     CommonAbspathV2, CommonTimestampV1, CommonUlidV1, ContractError, RecordOrganizePlanV1,
     RecordOrganizePlanV1EntryName as Name, RecordOrganizePlanV1EntryPath as RelPath,
-    RecordOrganizePlanV1Fields as Fields, RecordOrganizePlanV1Moves as Moves,
-    RecordOrganizePlanV1MovesItem as Move, RecordOrganizePlanV1Skipped as Skipped,
-    RecordOrganizePlanV1SkippedItem as Skip, RecordOrganizePlanV1SkippedItemReason as Reason,
-    RecordOrganizePlanV1Version as Version,
+    RecordOrganizePlanV1Fields as Fields, RecordOrganizePlanV1ListedName as ListedName,
+    RecordOrganizePlanV1Moves as Moves, RecordOrganizePlanV1MovesItem as Move,
+    RecordOrganizePlanV1Skipped as Skipped, RecordOrganizePlanV1SkippedItem as Skip,
+    RecordOrganizePlanV1SkippedItemReason as Reason, RecordOrganizePlanV1Version as Version,
 };
 use serde::Deserialize;
 
@@ -25,6 +25,8 @@ const MAX_LIST: usize = 10_000;
 
 // Not a parameter: these hold the login of AI CLIs, which the product never copies or moves.
 const CLI_CONFIG_DIRS: [&str; 5] = [".claude", ".codex", ".copilot", ".gemini", ".qwen"];
+// A profile folder may have any name: these files give it away.
+const CLI_CREDENTIAL_FILES: [&str; 3] = [".credentials.json", "auth.json", "oauth_creds.json"];
 
 /// What a chosen folder is checked against, besides its own text and listing.
 #[derive(Clone, Copy, Debug)]
@@ -176,10 +178,17 @@ pub enum PlanError {
     RootIsFilesystemRoot,
     /// The destructive action gate denies the chosen folder.
     RootProtected(Protection),
-    /// The chosen folder is inside a configuration folder of an AI CLI, or overlaps a profile.
+    /// The chosen folder is inside a configuration folder of an AI CLI, overlaps a profile or
+    /// lists a credential file of one.
     RootIsCliConfig,
     /// The chosen folder is the root of a repository or is inside its metadata.
     RootIsRepository,
+    /// The chosen folder is a backup folder or is inside one.
+    RootIsBackup,
+    /// The chosen folder is a quarantine folder of the gate or is inside one.
+    RootIsQuarantine,
+    /// The chosen folder is in no work root nor allowed root of the gate.
+    RootOutsideAllowedRoots,
     TooManyEntries {
         found: usize,
         limit: usize,
@@ -200,6 +209,9 @@ impl fmt::Display for PlanError {
             Self::RootProtected(p) => write!(f, "chosen folder is protected: {}", p.code()),
             Self::RootIsCliConfig => f.write_str("chosen folder holds AI CLI configuration"),
             Self::RootIsRepository => f.write_str("chosen folder is a repository"),
+            Self::RootIsBackup => f.write_str("chosen folder holds backups"),
+            Self::RootIsQuarantine => f.write_str("chosen folder holds quarantined items"),
+            Self::RootOutsideAllowedRoots => f.write_str("chosen folder is outside allowed roots"),
             Self::TooManyEntries { found, limit } => {
                 write!(f, "listing has {found} entries, the limit is {limit}")
             }
@@ -243,6 +255,41 @@ impl From<ContractError> for ConsentError {
     }
 }
 
+/// Why a record may not run.
+#[derive(Debug)]
+pub enum VerifyError {
+    /// The folder of the plan would get no plan now.
+    Root(PlanError),
+    /// This move is not the one the planner makes for its source.
+    Move { index: usize },
+}
+
+impl fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root(e) => e.fmt(f),
+            Self::Move { index } => write!(f, "move {index} does not match the policy"),
+        }
+    }
+}
+
+impl Error for VerifyError {}
+
+fn is_credential_file(name: &str) -> bool {
+    CLI_CREDENTIAL_FILES
+        .iter()
+        .any(|file| same_name_loosely(name, file))
+}
+
+/// Whether `name` is the same text for the contract and for the file system under `root`.
+fn movable_name(root: &AbsPath, name: &str) -> bool {
+    let separator = match root.style() {
+        PathStyle::Windows => '\\',
+        PathStyle::Posix => '/',
+    };
+    Name::new(name).is_ok() && AbsPath::parse(&format!("{root}{separator}{name}")).is_ok()
+}
+
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -258,7 +305,12 @@ fn portable_name(name: &str) -> bool {
         && AbsPath::parse(&format!("C:\\{name}")).is_ok_and(|path| path.depth() == 1)
 }
 
-fn check_root(root: &AbsPath, fence: &Fence<'_>, entries: &[Entry]) -> Result<(), PlanError> {
+fn check_root(
+    policy: &OrganizePolicy,
+    root: &AbsPath,
+    fence: &Fence<'_>,
+    entries: &[Entry],
+) -> Result<(), PlanError> {
     if root.is_root() {
         return Err(PlanError::RootIsFilesystemRoot);
     }
@@ -274,12 +326,39 @@ fn check_root(root: &AbsPath, fence: &Fence<'_>, entries: &[Entry]) -> Result<()
         .cli_profiles
         .iter()
         .any(|profile| root.is_loosely_within(profile) || profile.is_loosely_within(root));
-    if in_profile || CLI_CONFIG_DIRS.iter().any(|name| inside(name)) {
+    // By prefix: a second profile is often named after the first, as in `.codex-work`.
+    let config_dir = root.components().iter().any(|component| {
+        let (lower, upper) = (component.to_lowercase(), component.to_uppercase());
+        CLI_CONFIG_DIRS
+            .iter()
+            .any(|dir| lower.starts_with(dir) || upper.starts_with(&dir.to_uppercase()))
+    });
+    if in_profile || config_dir || entries.iter().any(|e| is_credential_file(&e.name)) {
         return Err(PlanError::RootIsCliConfig);
     }
     // A worktree has a `.git` file, so any kind of entry counts.
     if inside(".git") || entries.iter().any(|e| same_name_loosely(&e.name, ".git")) {
         return Err(PlanError::RootIsRepository);
+    }
+    // Sorting a backup or a quarantine would break the way back from an earlier action.
+    if inside(&policy.backup_dir) {
+        return Err(PlanError::RootIsBackup);
+    }
+    let quarantined = root
+        .ancestors()
+        .any(|above| root.is_loosely_within(&fence.gate.quarantine_root(&above)));
+    if quarantined {
+        return Err(PlanError::RootIsQuarantine);
+    }
+    let allowed = fence
+        .gate
+        .work_roots()
+        .unwrap_or_default()
+        .iter()
+        .chain(fence.gate.allowed_roots())
+        .any(|base| root.is_within(base));
+    if !allowed {
+        return Err(PlanError::RootOutsideAllowedRoots);
     }
     Ok(())
 }
@@ -288,8 +367,8 @@ fn check_root(root: &AbsPath, fence: &Fence<'_>, entries: &[Entry]) -> Result<()
 /// backup location under `<backup_dir>/<plan_id>/<name>`. Every item starts without consent.
 /// Folders, links, special files, hidden files and names that clash with a target folder or
 /// with each other are listed as skipped and never moved. So is a file whose target or backup
-/// folder is listed as something other than a directory. A chosen folder the `fence` denies, or
-/// one that is a repository, gets no plan at all.
+/// folder is listed as something other than a directory. A chosen folder outside the roots of the
+/// gate, one the `fence` denies, or a repository, backup or quarantine folder gets no plan at all.
 pub fn plan(
     policy: &OrganizePolicy,
     fence: &Fence<'_>,
@@ -299,7 +378,7 @@ pub fn plan(
     entries: &[Entry],
 ) -> Result<RecordOrganizePlanV1, PlanError> {
     let root_path = AbsPath::parse(root).map_err(PlanError::Root)?;
-    check_root(&root_path, fence, entries)?;
+    check_root(policy, &root_path, fence, entries)?;
     if entries.len() > policy.max_entries {
         return Err(PlanError::TooManyEntries {
             found: entries.len(),
@@ -307,10 +386,6 @@ pub fn plan(
         });
     }
     let root_text = root_path.to_string();
-    let separator = match root_path.style() {
-        PathStyle::Windows => '\\',
-        PathStyle::Posix => '/',
-    };
     let reserved = policy.reserved();
     let mut name_counts = HashMap::new();
     for entry in entries {
@@ -346,10 +421,7 @@ pub fn plan(
                     Some(Reason::Hidden)
                 }
                 EntryKind::File if reserved.contains(&lower) => Some(Reason::NameConflict),
-                EntryKind::File
-                    if AbsPath::parse(&format!("{root_text}{separator}{}", entry.name))
-                        .is_err() =>
-                {
+                EntryKind::File if !movable_name(&root_path, &entry.name) => {
                     Some(Reason::UnsafeName)
                 }
                 EntryKind::File
@@ -363,7 +435,7 @@ pub fn plan(
         };
         match reason {
             Some(reason) => skipped.push(Skip {
-                name: Name::new(entry.name.as_str())?,
+                name: ListedName::new(entry.name.as_str())?,
                 reason,
             }),
             None => {
@@ -425,10 +497,48 @@ pub fn grant_consent(
     Ok(RecordOrganizePlanV1::new(fields)?)
 }
 
-/// The moves that may run now: none during the dry run, and otherwise only the consented ones.
-pub fn executable(plan: &RecordOrganizePlanV1) -> Vec<&Move> {
-    if plan.dry_run {
-        return Vec::new();
+/// Checks a record that may have been changed since it was planned: its folder still passes the
+/// fence, and every move is the one the policy gives its source. It reads no disk, so it cannot
+/// see what the folder lists now.
+pub fn verify(
+    plan: &RecordOrganizePlanV1,
+    policy: &OrganizePolicy,
+    fence: &Fence<'_>,
+) -> Result<(), VerifyError> {
+    let root =
+        AbsPath::parse(plan.root.as_str()).map_err(|e| VerifyError::Root(PlanError::Root(e)))?;
+    check_root(policy, &root, fence, &[]).map_err(VerifyError::Root)?;
+    let reserved = policy.reserved();
+    let mut seen = HashSet::new();
+    for (index, item) in plan.moves.as_slice().iter().enumerate() {
+        let source = item.source.as_str();
+        let lower = source.to_lowercase();
+        let category = policy.category_of(source);
+        let backup = format!("{}/{}/{source}", policy.backup_dir, plan.plan_id.as_str());
+        let refused = !movable_name(&root, source)
+            || (policy.skip_hidden && source.starts_with('.'))
+            || is_credential_file(source)
+            || reserved.contains(&lower);
+        let planned = item.category.as_str() == category
+            && item.destination.as_str() == format!("{category}/{source}")
+            && item.backup.as_str() == backup;
+        if refused || !planned || !seen.insert(lower) {
+            return Err(VerifyError::Move { index });
+        }
     }
-    plan.moves.as_slice().iter().filter(|m| m.consent).collect()
+    Ok(())
+}
+
+/// The moves that may run now: none during the dry run, and otherwise only the consented ones.
+/// A record that fails [`verify`] gives an error and no move.
+pub fn executable<'a>(
+    plan: &'a RecordOrganizePlanV1,
+    policy: &OrganizePolicy,
+    fence: &Fence<'_>,
+) -> Result<Vec<&'a Move>, VerifyError> {
+    verify(plan, policy, fence)?;
+    if plan.dry_run {
+        return Ok(Vec::new());
+    }
+    Ok(plan.moves.as_slice().iter().filter(|m| m.consent).collect())
 }
