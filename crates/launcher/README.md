@@ -178,8 +178,9 @@ O módulo `journal` grava o resultado de cada passo de instalação num arquivo 
 `apply_journal_file`, dentro da pasta de instalação, que precisa já existir e ser privada da conta
 (`ads-private-dir`); o diário nunca cria a pasta. Cada tentativa vira uma linha JSON,
 `{"schema_version":1,"step":"<id>","outcome":"<desfecho>","detail":<texto ou null>}`. O anexo só
-volta com sucesso depois de descarregar em disco o arquivo e a entrada dele na pasta; a pasta é
-descarregada a cada anexo, então uma falha anterior é refeita no seguinte. Se a descarga falha
+volta com sucesso depois de descarregar em disco o arquivo; a entrada dele na pasta é descarregada
+só no Unix (no Windows essa etapa não faz nada), a cada anexo, então uma falha anterior é refeita
+no seguinte. Se a descarga falha
 depois de a linha ser gravada, o anexo relata o erro, mas a linha fica e conta como resultado do
 passo. Se outro processo está gravando o diário, o anexo recusa com `WouldBlock` e não altera o
 arquivo. `outcome` é `done`, `already_done`, `skipped_needs_backup` ou `failed`; em falha,
