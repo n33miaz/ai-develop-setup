@@ -2,12 +2,15 @@
 
   python3 tools/package/build_package.py build --source PASTA --version V --out PASTA_SAIDA
   python3 tools/package/build_package.py verify --manifest ARQUIVO --archive ARQUIVO
+  python3 tools/package/build_package.py verify-dir --manifest ARQUIVO --dir PASTA
   python3 tools/package/build_package.py inventory --manifest ARQUIVO [--component NOME ...]
 
 `build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
 existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
 falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
-`inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host e a casca do Windows (nomes
+`verify-dir` faz a mesma conferência numa pasta já extraída, antes de qualquer passo de instalação: recusa arquivo
+faltando, sobrando, de tamanho ou hash diferente, link simbólico e caminho que escape da pasta. Mantenha o manifesto
+fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host e a casca do Windows (nomes
 de `defaults/launcher.toml`; `--component` troca a lista).
 Erro de entrada ou de conferência termina com código 1.
 """
@@ -15,6 +18,7 @@ Erro de entrada ou de conferência termina com código 1.
 import argparse
 import hashlib
 import json
+import os
 import re
 import stat
 import sys
@@ -197,6 +201,41 @@ def verify(manifest_path, archive_path):
     return manifest
 
 
+def verify_directory(manifest_path, root):
+    manifest = load_manifest(manifest_path)
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise PackageError("pasta do pacote ausente ou inválida: %s" % root)
+    base = root.resolve()
+    wanted = {entry["path"]: entry for entry in manifest["files"]}
+    found = set()
+    def walk_error(error):
+        raise PackageError("não foi possível enumerar a pasta do pacote: %s" % error)
+
+    for current, dirs, names in os.walk(base, topdown=True, onerror=walk_error, followlinks=False):
+        for name in dirs + names:
+            full = Path(current) / name
+            if full.is_symlink():
+                raise PackageError("link simbólico no pacote: %s" % full.relative_to(base).as_posix())
+        for name in names:
+            found.add((Path(current) / name).relative_to(base).as_posix())
+    if found != set(wanted):
+        raise PackageError(
+            "arquivos divergem do manifesto (a mais: %s; a menos: %s)" % (sorted(found - set(wanted)), sorted(set(wanted) - found))
+        )
+    for name, entry in wanted.items():
+        path = base.joinpath(*name.split("/"))
+        if base not in path.resolve().parents or not path.is_file():
+            raise PackageError("caminho fora da pasta do pacote: %s" % name)
+        try:
+            matches = path.stat().st_size == entry["size"] and sha256_file(path) == entry["sha256"]
+        except OSError as error:
+            raise PackageError("não foi possível ler o arquivo do pacote %s: %s" % (name, error)) from error
+        if not matches:
+            raise PackageError("conteúdo diverge do manifesto: %s" % name)
+    return manifest
+
+
 def _validate_component_name(name):
     """Valida que o nome do componente é apenas um arquivo na raiz (sem separador de caminho)."""
     if not isinstance(name, str) or not name:
@@ -234,6 +273,9 @@ def main(argv=None):
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--manifest", required=True)
     verify_parser.add_argument("--archive", required=True)
+    dir_parser = sub.add_parser("verify-dir")
+    dir_parser.add_argument("--manifest", required=True)
+    dir_parser.add_argument("--dir", required=True)
     inventory_parser = sub.add_parser("inventory")
     inventory_parser.add_argument("--manifest", required=True)
     inventory_parser.add_argument("--component", action="append")
@@ -246,6 +288,9 @@ def main(argv=None):
         elif args.command == "inventory":
             found = check_inventory(load_manifest(args.manifest), tuple(args.component or WINDOWS_COMPONENTS))
             print("inventário completo: %s" % ", ".join(found))
+        elif args.command == "verify-dir":
+            result = verify_directory(args.manifest, args.dir)
+            print("conferido: %d arquivos, versão %s" % (len(result["files"]), result["version"]))
         else:
             result = verify(args.manifest, args.archive)
             print("conferido: %d arquivos, versão %s" % (len(result["files"]), result["version"]))

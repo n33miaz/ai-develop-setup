@@ -81,7 +81,7 @@ Co-authored-by: Nome do agente <noreply@exemplo.org>
 
 - Assunto de até 50 caracteres, imperativo, sem ponto final. A descrição vai inteira em minúsculas, não só a primeira letra: siglas e identificadores também (`add ci job`, não `add CI job`). Tipos: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`, `perf`, `build`, `ci`, `style`, `revert`.
 - **Sem corpo descritivo.** Só o assunto, uma linha em branco e os trailers. A explicação vai na descrição do PR.
-- Trailers só da lista permitida: `Signed-off-by` (obrigatório) e, no máximo, um `Co-authored-by`.
+- Trailers só da lista permitida: `Signed-off-by` (obrigatório). Com o padrão `ai_attribution = "none"`, `Co-authored-by` é recusado; os outros modos aceitam no máximo um.
 - O e-mail do autor é o endereço noreply do GitHub (`ID+usuario@users.noreply.github.com`).
 - Cada commit é uma entrega completa (contrato, código e teste juntos). Correção de revisão entra como commit novo; nada de `amend` em commit já enviado nem de force-push.
 
@@ -97,7 +97,7 @@ Cada commit leva `Signed-off-by`, atestando o [Developer Certificate of Origin 1
 
 ### Autoria
 
-Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências") e a exceção transitória para commits antigos em PRs já abertos. Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente; `tools/commit-as-agent.sh` não é mais usado. O modo `ai_attribution = "executor"` é transitório: aceita os commits antigos com coautor de PRs ainda abertos. Depois que eles forem juntados, o modo passa a `"none"`, que recusa qualquer `Co-authored-by`.
+Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências"). Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente; `tools/commit-as-agent.sh` não é mais usado. O padrão de `defaults/devflow.toml` é `ai_attribution = "none"`: o hook não acrescenta coautor e o checador recusa qualquer `Co-authored-by`.
 
 ### Ligar o hook e testar
 
@@ -106,9 +106,13 @@ git config core.hooksPath .githooks
 bash .github/scripts/check-commits.test.sh
 ```
 
+### Correção exige teste de regressão
+
+O job `fix-tests` do CI (`.github/scripts/check-fix-tests.sh`) reprova o PR de correção (título ou branch começando com `fix`, `fix(...)` ou `fix/`) cujo diff não adiciona nem altera arquivo de teste. A única isenção é uma linha no corpo do PR começando por `No regression test:` seguida do motivo, para correção que não pode ter teste (só documentação ou só CI). Os padrões de detecção, os caminhos de teste e a marca ficam nas chaves `fixes.*` de `defaults/devflow.toml`; `fixes.require_test = false` desliga a conferência. Para testar o próprio checador: `bash .github/scripts/check-fix-tests.test.sh`.
+
 ## Pull requests
 
-- Título descritivo, na mesma regra do título da issue (em geral o mesmo). O padrão de mensagem vale para os commits da branch. Descrição em português: o que mudou, por que, como testar, checklist P1 a P8 e `Closes #n`.
+- Título descritivo, na mesma regra do título da issue (em geral o mesmo). O padrão de mensagem vale para os commits da branch. Descrição em inglês, pelo modelo de PR: `What changed`, `Why`, `How to test`, checklist P1 a P8 e `Closes #n` (idioma de todo texto no GitHub em [AGENTS.md](AGENTS.md), "Git").
 - Todo PR recebe uma revisão automática (configurada em `.coderabbit.yaml`); apontamentos de severidade alta ou média são resolvidos, com teste, antes da junção.
 - No fluxo de autoria de agente, use merge commit depois do check `ci-ok` verde para preservar os commits e suas identidades. Apague a branch após a junção.
 - Antes de juntar, confira o `ci-ok` da execução mais recente do commit exato.

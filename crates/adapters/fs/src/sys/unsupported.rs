@@ -79,7 +79,15 @@ impl Node {
         match self.never {}
     }
 
+    pub fn create_private_file(&self, _name: &str) -> Result<(std::fs::File, Meta), Error> {
+        match self.never {}
+    }
+
     pub fn read_file(&self, _name: &str, _limit: u64) -> Result<Vec<u8>, Error> {
+        match self.never {}
+    }
+
+    pub fn open_file(&self, _name: &str, _write: bool) -> Result<(std::fs::File, Meta), Error> {
         match self.never {}
     }
 

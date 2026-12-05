@@ -116,7 +116,8 @@ allow = ["ads-contracts", "ads-core"]
 path = "crates/adapters/relay"
 allow = ["ads-contracts", "ads-core"]
 
-# Unico crate que altera arquivos do usuario: so com a licenca de execucao do portao do nucleo.
+# Unico crate que altera arquivos do usuario: com a licenca de execucao do portao do nucleo ou, fora dele,
+# so o bloco gerenciado de um arquivo de instrucoes da lista de alvos (ADR 0031).
 
 [crates.ads-adapter-fs]
 path = "crates/adapters/fs"

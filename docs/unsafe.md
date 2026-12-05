@@ -7,7 +7,7 @@ A contagem só sobe com justificativa aqui.
 | Crate | Blocos `unsafe` | Motivo |
 |---|---|---|
 | `ads-ptyhost` | 30 | chamadas da API do Windows, listadas abaixo |
-| `ads-adapter-fs` | 5 | chamadas da API do Windows para abrir, mover e apagar por identificador aberto e para classificar o volume, listadas abaixo; no Linux as mesmas operações vêm do `rustix`, sem `unsafe` |
+| `ads-adapter-fs` | 11 | chamadas da API do Windows para abrir, mover e apagar por identificador aberto, para classificar o volume e para criar a cópia e o arquivo novo do bloco de instruções só com o usuário na lista de acesso, listadas abaixo; no Linux as mesmas operações vêm do `rustix`, sem `unsafe` |
 | `ads-testkit` | 7 | só de teste, fora de qualquer binário do produto; listados abaixo |
 | `ads-adapter-vault` | 6 | operações por nome no cofre do Windows e tratamento da memória devolvida |
 | `ads-private-dir` | 21 | chamadas da API do Windows para criar pastas privadas e arquivos de controle só do usuário, conferir dono e lista de acesso e operar relativo à pasta aberta, listadas abaixo (3 delas habilitadas em testes ou com `test-support`); no Unix o mesmo vem da biblioteca padrão e do `rustix`, sem `unsafe` |
@@ -46,8 +46,11 @@ A biblioteca padrão só abre, move e apaga por caminho, e um caminho é resolvi
 
 | Onde | Blocos | Chamada | Motivo |
 |---|---|---|---|
-| `open_at` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir ou criar uma entrada por um nome só, relativa a uma pasta aberta, sem seguir ponto de reanálise |
-| `query` | 1 | `GetFileInformationByHandleEx` | ler do identificador aberto os atributos, a identidade (volume e identificador de arquivo), o tamanho e a lista de nomes de uma pasta |
+| `open_with` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir ou criar uma entrada por um nome só, relativa a uma pasta aberta, sem seguir ponto de reanálise, e criar a cópia e o arquivo novo do bloco de instruções já com o descritor privado |
+| `LocalMemory::drop` | 1 | `LocalFree` | liberar a memória que o sistema alocou (texto do identificador, descritor de segurança) |
+| `user_sid` | 4 | `GetTokenInformation` no pseudo identificador do token do próprio processo, leitura do ponteiro inicial do `TOKEN_USER` preenchido, `ConvertSidToStringSidW`, `PWSTR::to_string` | ler em texto (`S-1-...`) o usuário do próprio processo |
+| `private_descriptor` | 1 | `ConvertStringSecurityDescriptorToSecurityDescriptorW` | montar o descritor com dono e lista de acesso protegida de uma entrada só, a do usuário, para a cópia não ficar mais aberta que o original |
+| `query` | 1 | `GetFileInformationByHandleEx` | ler do identificador aberto os atributos, a identidade (volume e identificador de arquivo), o tamanho, o número de vínculos físicos e a lista de nomes de uma pasta |
 | `apply` | 1 | `NtSetInformationFile` | mover sem substituir o destino e apagar, os dois sobre o identificador aberto |
 | `query_volume` | 1 | `NtQueryVolumeInformationFile` | ler do identificador aberto da cerca o sistema de arquivos do volume, se ele abre por identificador e se é remoto: só onde a identidade separa um objeto recriado do substituído o executor apaga de verdade e restaura |
 
@@ -84,9 +87,12 @@ A biblioteca padrão não cria pasta nem arquivo com lista de acesso própria, n
 | `private_descriptor` | 1 | `ConvertStringSecurityDescriptorToSecurityDescriptorW` | montar o descritor com dono e lista de acesso protegida de uma entrada só, a do usuário |
 | `create_dir` | 1 | `CreateDirectoryW` | criar a pasta privada com esse descritor, entrada herdada pelos arquivos de dentro |
 | `is_network_path` | 1 | `GetDriveTypeW` | detectar unidade de rede pela raiz terminada em NUL antes de abrir o banco de auditoria |
-| `file_information` | 1 | `GetFileInformationByHandleEx` | ler o tipo da entrada pelo identificador aberto e, em testes, o volume e a identidade da pasta temporária |
+| `file_information` | 1 | `GetFileInformationByHandleEx` | ler o tipo, o volume e a identidade da entrada pelo identificador aberto na desinstalação e nos testes de pastas temporárias |
 | `open_at` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir os arquivos existentes da auditoria e abrir ou criar a trava, o estado temporário e os sinais por um nome só, relativos à pasta aberta, sem seguir ponto de reanálise, e criar arquivo já com o descritor privado |
-| `apply` | 1 | `NtSetInformationFile` | mover o estado temporário sobre o estado e apagar um sinal, os dois pelo identificador em que foram conferidos |
+| `apply` | 1 | `NtSetInformationFile` | publicar o estado e o recibo de instalação e remover sinais ou entradas da instalação pelo identificador conferido |
+| `RemovalTransaction::begin` (`win/removal.rs`) | 2 | `CreateTransaction`, `OwnedHandle::from_raw_handle` | abrir a transação que agrupa as remoções da desinstalação; fechada sem confirmação, desfaz todas |
+| `RemovalTransaction::open` (`win/removal.rs`) | 2 | `CreateFileTransactedW`, `OwnedHandle::from_raw_handle` | abrir cada entrada planejada dentro da transação, sem seguir ponto de reanálise e sem compartilhar gravação nem remoção, para conferir e remover o mesmo objeto |
+| `RemovalTransaction::commit` (`win/removal.rs`) | 1 | `CommitTransaction` | efetivar de uma vez as remoções conferidas |
 | `security` | 4 | `GetSecurityInfo` (dono e lista de acesso), `GetAclInformation`, `GetAce`, leitura do cabeçalho da entrada | conferir o dono e cada entrada da lista de acesso da pasta, dos arquivos da auditoria, da trava e de cada sinal, no identificador aberto |
 | `access_list_text`, `canonical_access_list` e `descriptor_text` (testes ou `test-support`) | 3 | `GetSecurityInfo`, conversões de descritor de segurança | comparar a lista de acesso com a forma de escrita do Windows, incluindo proteção, herança e abreviação de identificadores |
 
