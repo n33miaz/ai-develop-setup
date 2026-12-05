@@ -1,6 +1,10 @@
 //! Builds the `--uninstall-plan` report without removing or creating anything.
 
-use std::{ffi::OsString, fs, io, path::Path};
+use std::{
+    ffi::{OsStr, OsString},
+    fs, io,
+    path::Path,
+};
 
 use serde::Serialize;
 
@@ -76,6 +80,17 @@ pub(crate) fn run_command(local_app_data: Option<OsString>) -> Result<Report, St
     let completed = journal::completed(&dir, &config.apply_journal_file)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
     plan(&config, &root, &completed)
+}
+
+fn root_has_unrecorded_entries(root: &Path, journal_file: &str) -> Result<bool, ()> {
+    let entries = fs::read_dir(root).map_err(|_| ())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| ())?;
+        if entry.file_name() != OsStr::new(journal_file) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn plan(config: &InstallerConfig, root: &Path, completed: &[String]) -> Result<Report, String> {
@@ -157,7 +172,21 @@ fn plan(config: &InstallerConfig, root: &Path, completed: &[String]) -> Result<R
                     Some("the report contains an unrecognized or unsafe step".to_owned()),
                 ));
             } else {
-                items.push(item(step, Action::RemoveFolder, root, None));
+                match root_has_unrecorded_entries(root, &config.apply_journal_file) {
+                    Ok(false) => items.push(item(step, Action::RemoveFolder, root, None)),
+                    Ok(true) => items.push(item(
+                        step,
+                        Action::NotRemovable,
+                        root,
+                        Some("the install folder contains unrecorded entries".to_owned()),
+                    )),
+                    Err(()) => items.push(item(
+                        step,
+                        Action::NotRemovable,
+                        root,
+                        Some("the install folder contents could not be verified".to_owned()),
+                    )),
+                }
             }
         }
     }

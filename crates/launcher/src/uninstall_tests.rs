@@ -139,3 +139,81 @@ fn a_linked_install_folder_is_marked_not_removable() {
     );
     assert!(target.exists());
 }
+
+#[test]
+fn install_folder_with_unrecorded_entries_is_marked_not_removable() {
+    let dir = TestDir::new();
+    let root = root(&dir);
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    write_step(&dir, "install_folder");
+    let unrecorded = root.join("private");
+    fs::create_dir(&unrecorded).unwrap();
+    let user_file = unrecorded.join("data.txt");
+    fs::write(&user_file, b"keep").unwrap();
+
+    let report = run_command(Some(dir.0.clone().into_os_string())).unwrap();
+
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].id, "install_folder");
+    assert_eq!(report.items[0].action, Action::NotRemovable);
+    assert_eq!(report.items[0].target, root.display().to_string());
+    assert!(
+        report.items[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("unrecorded entries"))
+    );
+    assert!(user_file.exists());
+}
+
+#[test]
+fn install_folder_with_only_journal_file_is_marked_remove_folder() {
+    let dir = TestDir::new();
+    let root = root(&dir);
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    write_step(&dir, "install_folder");
+
+    let report = run_command(Some(dir.0.clone().into_os_string())).unwrap();
+
+    assert_eq!(
+        report.items,
+        vec![Item {
+            id: "install_folder".to_owned(),
+            action: Action::RemoveFolder,
+            target: root.display().to_string(),
+            reason: None,
+        }]
+    );
+}
+
+#[test]
+fn unknown_recorded_folder_is_marked_not_removable() {
+    let dir = TestDir::new();
+    let root = root(&dir);
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    write_step(&dir, "install_folder");
+    write_step(&dir, "folder:unexpected");
+
+    let report = run_command(Some(dir.0.clone().into_os_string())).unwrap();
+
+    assert!(report.items.iter().any(|item| {
+        item.id == "folder:unexpected"
+            && item.action == Action::NotRemovable
+            && item
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("unrecognized"))
+    }));
+    assert!(
+        report
+            .items
+            .iter()
+            .any(|item| { item.id == "install_folder" && item.action == Action::NotRemovable })
+    );
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| item.action != Action::RemoveFolder)
+    );
+}
