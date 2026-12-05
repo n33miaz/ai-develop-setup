@@ -303,7 +303,7 @@ impl ApiConfig {
         })
     }
 
-    /// Builds a `ProviderConfig` from a validated provider table.
+    /// Reads and validates one provider table and builds its `ProviderConfig`.
     fn build_provider_config(
         alias: &CommonIdV1,
         table: DeTable<'_>,
