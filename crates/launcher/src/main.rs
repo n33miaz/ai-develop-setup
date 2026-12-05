@@ -20,12 +20,12 @@ mod plan;
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
-// Called by the version swap, which is not wired yet.
-#[allow(dead_code)]
 mod verify;
 
 use std::{
-    env, fs, io,
+    env,
+    ffi::OsString,
+    fs, io,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
@@ -34,7 +34,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan | --installer-apply --consent | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>]] | --installer-apply --consent | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -143,7 +143,6 @@ impl Config {
         Ok(())
     }
 
-    #[allow(dead_code)]
     fn package_limits(&self) -> verify::PackageLimits {
         verify::PackageLimits {
             max_file_bytes: self.package_max_file_bytes,
@@ -257,7 +256,39 @@ fn read_plan_overlay(control: &Path) -> io::Result<Option<String>> {
     }
 }
 
-fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
+struct PackageArgs {
+    root: PathBuf,
+    manifest: Option<PathBuf>,
+}
+
+fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::error::Error>> {
+    let value = |value: &OsString| -> Result<PathBuf, Box<dyn std::error::Error>> {
+        if value.is_empty() || value.to_string_lossy().starts_with("--") {
+            return Err(USAGE.into());
+        }
+        Ok(std::path::absolute(value)?)
+    };
+    match args {
+        [] => Ok(None),
+        [flag, root] if flag == "--package" => Ok(Some(PackageArgs {
+            root: value(root)?,
+            manifest: None,
+        })),
+        [flag, root, manifest_flag, manifest]
+            if flag == "--package" && manifest_flag == "--manifest" =>
+        {
+            Ok(Some(PackageArgs {
+                root: value(root)?,
+                manifest: Some(value(manifest)?),
+            }))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn print_installer_plan(
+    package: Option<PackageArgs>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let config = Config::load(None)?;
     let control = exe.parent().unwrap().join(&config.control_dir);
@@ -275,9 +306,18 @@ fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
         app_data: env::var_os("APPDATA"),
         user_profile: env::var_os("USERPROFILE"),
     })?;
+    let package_failure = package.as_ref().and_then(|package| {
+        verify::check_folder(
+            &package.root,
+            package.manifest.as_deref(),
+            config.package_limits(),
+        )
+        .err()
+    });
     let report = plan::compose(
         &plan::Inputs {
-            package_root: None,
+            package_root: package.as_ref().map(|package| package.root.as_path()),
+            package_failure: package_failure.as_deref(),
             layout: layout.as_ref(),
             shortcuts: shortcuts.as_ref(),
             first_run: Some(&first_run),
@@ -318,8 +358,8 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
     let config_path = match args {
         [] => None,
         [flag, path] if flag == "--config" => Some(std::path::absolute(path)?),
-        [flag] if flag == "--installer-plan" && deadline.is_none() => {
-            return print_installer_plan();
+        [flag, rest @ ..] if flag == "--installer-plan" && deadline.is_none() => {
+            return print_installer_plan(package_args(rest)?);
         }
         [flag] if flag == "--version" && deadline.is_none() => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));

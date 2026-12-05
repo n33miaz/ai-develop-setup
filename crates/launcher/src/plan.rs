@@ -16,6 +16,8 @@ use crate::shortcuts::{ShortcutPlan, ShortcutSettings, UserFolders, plan_shortcu
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     VerifyPackage,
+    /// Reported only: the package failed the check and nothing will be done with it.
+    BlockedPackage,
     CreatePrivateFolder,
     CreateShortcut,
     /// Reads the tool's status command only; never runs login or logout.
@@ -29,6 +31,7 @@ impl Action {
     pub(crate) fn needs_backup(self) -> bool {
         match self {
             Action::VerifyPackage
+            | Action::BlockedPackage
             | Action::CreatePrivateFolder
             | Action::CreateShortcut
             | Action::CheckToolStatus
@@ -44,6 +47,8 @@ pub(crate) struct Step {
     pub(crate) target: String,
     pub(crate) needs_backup: bool,
     pub(crate) needs_consent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,6 +95,8 @@ impl Settings {
 #[derive(Default)]
 pub(crate) struct Inputs<'a> {
     pub(crate) package_root: Option<&'a Path>,
+    /// Why the package check failed; ignored without `package_root`.
+    pub(crate) package_failure: Option<&'a str>,
     /// The install folder and its private folders, checked without creating anything.
     pub(crate) layout: Option<&'a first_run::Plan>,
     pub(crate) shortcuts: Option<&'a ShortcutPlan>,
@@ -100,12 +107,13 @@ pub(crate) struct Inputs<'a> {
 pub(crate) fn compose(inputs: &Inputs, settings: &Settings) -> Report {
     let mut steps = Vec::new();
     if let Some(root) = inputs.package_root {
-        steps.push(step(
-            "verify_package".into(),
-            Action::VerifyPackage,
-            root,
-            false,
-        ));
+        let action = match inputs.package_failure {
+            None => Action::VerifyPackage,
+            Some(_) => Action::BlockedPackage,
+        };
+        let mut package = step("verify_package".into(), action, root, false);
+        package.reason = inputs.package_failure.map(str::to_owned);
+        steps.push(package);
     }
     if let Some(plan) = inputs.layout {
         folder_steps(&mut steps, "layout", plan, settings);
@@ -130,6 +138,7 @@ pub(crate) fn compose(inputs: &Inputs, settings: &Settings) -> Report {
                 target: name.clone(),
                 needs_backup: false,
                 needs_consent: false,
+                reason: None,
             });
         }
     }
@@ -210,6 +219,7 @@ fn step(id: String, action: Action, target: &Path, needs_consent: bool) -> Step 
         target: target.display().to_string(),
         needs_backup: action.needs_backup(),
         needs_consent,
+        reason: None,
     }
 }
 

@@ -93,6 +93,48 @@ pub(crate) fn verify_package(
     reject_unlisted(root, &listed)
 }
 
+const MANIFEST_SUFFIX: &str = ".manifest.json";
+
+/// Reads the manifest, by default the file named after `root` next to it, and runs
+/// `verify_package`. The error is the report text and never quotes the manifest content.
+/// The manifest signature is not checked here.
+pub(crate) fn check_folder(
+    root: &Path,
+    manifest: Option<&Path>,
+    limits: PackageLimits,
+) -> Result<(), String> {
+    fs::symlink_metadata(root)
+        .map_err(|error| format!("package folder cannot be read: {error}"))?;
+    let path = match manifest {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let mut name = root
+                .file_name()
+                .ok_or("package folder has no name to find its manifest by")?
+                .to_os_string();
+            name.push(MANIFEST_SUFFIX);
+            root.with_file_name(name)
+        }
+    };
+    let unreadable = |error: io::Error| format!("manifest cannot be read: {error}");
+    // Anything but a file is refused before opening, since opening a pipe could block.
+    if !fs::metadata(&path).map_err(unreadable)?.is_file() {
+        return Err("manifest is not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .map_err(unreadable)?
+        .take(limits.max_file_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > limits.max_file_bytes {
+        return Err("manifest is larger than the file size limit".into());
+    }
+    let manifest: RecordUpdateManifestV1 = serde_json::from_slice(&bytes)
+        .map_err(|_| "manifest is not a valid update manifest".to_string())?;
+    verify_package(&manifest, root, limits).map_err(|error| error.to_string())
+}
+
 pub(super) fn safe_relative_path(path: &str) -> bool {
     !path.is_empty()
         && path.split('/').all(|segment| {

@@ -306,6 +306,7 @@ fn layout_and_shortcuts_come_after_the_package_and_before_first_use() {
     let report = compose(
         &Inputs {
             package_root: Some(Path::new("/pkg")),
+            package_failure: None,
             layout: Some(&layout),
             shortcuts: Some(&shortcuts),
             first_run: Some(&first),
@@ -343,4 +344,26 @@ fn an_empty_shortcut_plan_adds_no_step() {
         &settings(false),
     );
     assert!(report.steps.is_empty());
+}
+
+#[test]
+fn a_failed_package_check_is_reported_with_its_reason() {
+    let report = |failure| {
+        let inputs = Inputs {
+            package_root: Some(Path::new("/pkg")),
+            package_failure: failure,
+            ..Default::default()
+        };
+        compose(&inputs, &settings(true))
+    };
+
+    let blocked = report(Some("x"));
+    assert_eq!(blocked.steps[0].action, Action::BlockedPackage);
+    assert!(!blocked.steps[0].needs_backup && !blocked.steps[0].needs_consent);
+    let json = serde_json::to_value(&blocked).unwrap();
+    assert_eq!(json["steps"][0]["action"], "blocked_package");
+    assert_eq!(json["steps"][0]["reason"], "x");
+
+    let json = serde_json::to_value(report(None)).unwrap();
+    assert!(json["steps"][0].get("reason").is_none());
 }
