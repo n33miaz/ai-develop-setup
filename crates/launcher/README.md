@@ -161,8 +161,8 @@ passos seguintes. É idempotente: pasta que já existe vira `already_done` e nad
 alterado. Se o diário não pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada
 ou o diário está em uso por outro processo), o comando para e relata o erro do diário, e o
 resultado daquele passo não fica registrado; a exceção, a descarga em disco que falha depois de a
-linha ser gravada, está no [diário](#diário-de-instalação). Os atalhos e o pacote ainda não fazem
-parte do plano. Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
+linha ser gravada, está no [diário](#diário-de-instalação). Os atalhos ainda não fazem parte do
+plano; o pacote entra com `--package` ([Instalação do pacote](#instalação-do-pacote)). Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
 embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
 `consent_before_creating_folders`.
 
@@ -180,6 +180,36 @@ ser lido (veja as condições abaixo) ou que é de outro plano, isto é, tem com
 que o plano atual não tem (por exemplo, uma pasta que saiu de `apply_folders`). O diário não guarda
 a identificação do plano: um passo novo no plano é só um passo pendente. Nos dois casos, mova o
 arquivo para outro lugar para rodar todos os passos de novo.
+
+### Instalação do pacote
+
+`ads-launcher --installer-apply --consent --package <dir> [--manifest <file>]` instala uma pasta
+de pacote já extraída. Antes de ler o diário ou rodar qualquer passo, o comando faz a
+[conferência do pacote](#conferência-do-pacote) com os tetos padrão do lançador e confere a raiz do
+produto; o manifesto padrão é o vizinho `<dir>.update.json`. Pacote bloqueado termina com erro
+(`package blocked, nothing was changed: <motivo>`) e código de saída diferente de zero, sem gravar
+nada. A assinatura do manifesto continua não conferida: o comando garante que a pasta bate com o
+manifesto informado, não que o pacote é confiável.
+
+Com o pacote íntegro, o plano ganha o passo `install_package` depois das pastas e antes de
+qualquer passo que pede backup. O passo copia cada arquivo listado para a montagem da versão
+(`build` do manifesto) pelo [layout por versão](#layout-de-instalação-por-usuário-e-desinstalação)
+e só então troca o ponteiro `current`. A cópia abre cada pasta do pacote sem seguir link nem
+junção, lê só os caminhos do manifesto e para no teto de tamanho. Depois confere a própria cópia
+contra o manifesto, então um arquivo trocado ou alterado entre a conferência e a cópia faz o passo
+falhar sem trocar a versão.
+
+O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
+`already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
+execução parou depois da troca do ponteiro e antes da linha do diário, a nova execução vê a versão
+já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
+no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
+
+Falha ou interrupção mantém a versão anterior como atual. A montagem
+`versions/.<versão>.partial` de uma cópia recusada ou interrompida fica no disco para inspeção, e a
+próxima tentativa da mesma versão recusa enquanto ela existir: faça backup dela e mova-a para fora
+da instalação antes de tentar de novo. A remoção automática dessa montagem e o `--uninstall-plan`
+ainda não existem.
 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
@@ -229,7 +259,9 @@ de cada arquivo; a conferência limita o tamanho lido, por arquivo e no total.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência sem conferir a assinatura
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
-A conferência ainda não está ligada à troca de versão. A consulta de saúde e a confirmação do
+`--installer-apply --consent --package <dir>` roda a mesma conferência antes de
+[instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
+ligada à atualização nem à inicialização. A consulta de saúde e a confirmação do
 commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).

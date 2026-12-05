@@ -18,10 +18,12 @@ use std::{
 use ads_private_dir::{ControlDir, Identity, create_dir};
 use serde::Deserialize;
 
+mod copy;
 mod entry;
 mod receipt;
 #[cfg(windows)]
 mod removal;
+pub(crate) use copy::copy_package;
 use entry::{CheckedEntry, EntryKind};
 use receipt::digest;
 
@@ -446,6 +448,12 @@ impl ProductRoot {
         }
         ControlDir::open_user_owned(&versions.join(version), false)?;
         Ok(Some(version.to_owned()))
+    }
+
+    /// Whether `version` is current and its receipt is finalized: nothing is left to install.
+    pub(crate) fn is_installed_current(&self, version: &str) -> io::Result<bool> {
+        Ok(self.current_version()?.as_deref() == Some(version)
+            && exists(&self.versions_dir().join(format!(".{version}.receipt")))?)
     }
 
     /// Lists what an uninstall would remove, without removing anything (dry run).

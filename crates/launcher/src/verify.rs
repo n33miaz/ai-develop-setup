@@ -103,6 +103,15 @@ pub(crate) fn check_folder(
     manifest: Option<&Path>,
     limits: PackageLimits,
 ) -> Result<(), String> {
+    checked_manifest(root, manifest, limits).map(drop)
+}
+
+/// `check_folder` that returns the manifest the folder matched.
+pub(crate) fn checked_manifest(
+    root: &Path,
+    manifest: Option<&Path>,
+    limits: PackageLimits,
+) -> Result<RecordUpdateManifestV1, String> {
     fs::symlink_metadata(root)
         .map_err(|error| format!("package folder cannot be read: {error}"))?;
     let path = match manifest {
@@ -132,7 +141,8 @@ pub(crate) fn check_folder(
     }
     let manifest: RecordUpdateManifestV1 = serde_json::from_slice(&bytes)
         .map_err(|_| "manifest is not a valid update manifest".to_string())?;
-    verify_package(&manifest, root, limits).map_err(|error| error.to_string())
+    verify_package(&manifest, root, limits).map_err(|error| error.to_string())?;
+    Ok(manifest)
 }
 
 pub(super) fn safe_relative_path(path: &str) -> bool {
@@ -247,4 +257,4 @@ fn reject_unlisted(root: &Path, listed: &HashSet<String>) -> Result<(), VerifyEr
 
 #[cfg(test)]
 #[path = "verify_tests.rs"]
-mod tests;
+pub(crate) mod tests;
