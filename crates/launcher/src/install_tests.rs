@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use crate::supervisor::tests::folder_link;
 
 #[path = "install/test_workspace.rs"]
