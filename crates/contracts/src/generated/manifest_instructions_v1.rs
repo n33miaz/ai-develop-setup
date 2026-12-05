@@ -849,7 +849,7 @@ impl Serialize for ManifestInstructionsV1TargetsItemDisplayName {
 static MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_PATTERN: Pattern =
     Pattern::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$");
 static MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_EXCLUDED_1: Pattern = Pattern::new(
-    r"^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9])\.",
+    r"^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\x{00b9}\x{00b2}\x{00b3}])[ \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*(\.[^/]*)?$",
 );
 static MANIFEST_INSTRUCTIONS_V1_TARGETS_ITEM_FILE_NAME_EXCLUDED_2: Pattern = Pattern::new(r"\.\.");
 

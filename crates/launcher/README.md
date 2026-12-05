@@ -158,14 +158,28 @@ inicial é a pasta `profiles` de `apply_folders`.
 Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
-alterado, exceto o [diário](#diário-de-instalação), que ganha uma linha por passo. Se o diário não
-pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada, o diário está
-danificado ou está em uso por outro processo), o comando para e relata o erro do diário, e o
+alterado. Se o diário não pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada
+ou o diário está em uso por outro processo), o comando para e relata o erro do diário, e o
 resultado daquele passo não fica registrado; a exceção, a descarga em disco que falha depois de a
 linha ser gravada, está no [diário](#diário-de-instalação). Os atalhos e o pacote ainda não fazem
 parte do plano. Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
 embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
 `consent_before_creating_folders`.
+
+### Retomada
+
+Rodar o comando de novo, sempre com `--consent`, retoma pelo [diário](#diário-de-instalação). Um
+passo concluído é só conferido: se a pasta continua lá e privada da conta, sai como `already_done`,
+sem rodar e sem linha nova no diário. Se não continua, roda de novo e o resultado é anexado: uma
+pasta removida é recriada, e uma que virou arquivo ou ficou acessível a outra conta faz o passo
+falhar, sem ser alterada. Passos pendentes rodam normalmente, inclusive o que terminou sem chegar a
+ser registrado.
+
+Antes de rodar qualquer passo, o comando recusa, sem criar nem alterar nada, um diário que não pode
+ser lido (veja as condições abaixo) ou que é de outro plano, isto é, tem como concluído um passo
+que o plano atual não tem (por exemplo, uma pasta que saiu de `apply_folders`). O diário não guarda
+a identificação do plano: um passo novo no plano é só um passo pendente. Nos dois casos, mova o
+arquivo para outro lugar para rodar todos os passos de novo.
 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
@@ -190,8 +204,7 @@ O diário fica na pasta do usuário e nunca guarda segredos.
 `completed` devolve os passos cujo resultado mais recente é `done` ou `already_done`; um passo que
 depois falhou ou foi pulado volta a ficar pendente. `remaining` devolve, na ordem do plano, só os
 passos ainda não concluídos. Arquivo ausente ou vazio significa nenhum passo concluído. O
-`--installer-apply` já grava o diário, mas ainda não usa `remaining` para pular passos: hoje
-confere cada pasta de novo.
+`--installer-apply` usa os dois na [retomada](#retomada).
 
 A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
 ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravação interrompida),

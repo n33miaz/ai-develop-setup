@@ -10,6 +10,8 @@ fn config() -> InstallerConfig {
 struct Recording {
     ran: Vec<String>,
     fail_on: Option<&'static str>,
+    verified: Vec<String>,
+    invalid: Option<&'static str>,
 }
 
 impl Runner for Recording {
@@ -20,6 +22,11 @@ impl Runner for Recording {
         } else {
             Ok(Outcome::Done)
         }
+    }
+
+    fn still_valid(&mut self, step: &Step) -> bool {
+        self.verified.push(step.id.clone());
+        self.invalid != Some(step.id.as_str())
     }
 }
 
@@ -54,7 +61,7 @@ fn runs_the_steps_in_plan_order() {
     let mut runner = Recording::default();
     let mut journal = Memory::default();
 
-    let results = apply(&steps, &mut runner, &mut journal).unwrap();
+    let results = apply(&steps, &[], &mut runner, &mut journal).unwrap();
 
     assert_eq!(
         runner.ran,
@@ -75,7 +82,7 @@ fn stops_at_the_first_failure_and_journals_it() {
     };
     let mut journal = Memory::default();
 
-    let failure = apply(&steps, &mut runner, &mut journal).unwrap_err();
+    let failure = apply(&steps, &[], &mut runner, &mut journal).unwrap_err();
 
     assert_eq!(runner.ran, ["install_folder", "folder:private"]);
     assert_eq!(failure.results.len(), 2);
@@ -135,7 +142,7 @@ fn running_twice_changes_nothing_the_second_time() {
 }
 
 #[test]
-fn each_step_result_is_appended_to_the_journal_file() {
+fn only_the_steps_that_ran_are_appended_to_the_journal_file() {
     let dir = TestDir::new();
     run_command(true, local_app_data(&dir)).unwrap();
     run_command(true, local_app_data(&dir)).unwrap();
@@ -146,11 +153,11 @@ fn each_step_result_is_appended_to_the_journal_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 6);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[0]["step"], "install_folder");
     assert_eq!(lines[0]["outcome"], "done");
-    assert_eq!(lines[5]["step"], "folder:profiles");
-    assert_eq!(lines[5]["outcome"], "already_done");
+    assert_eq!(lines[2]["step"], "folder:profiles");
+    assert_eq!(lines[2]["outcome"], "done");
 }
 
 #[test]
@@ -163,7 +170,7 @@ fn steps_that_need_a_backup_are_skipped_not_run() {
     let mut runner = Recording::default();
     let mut journal = Memory::default();
 
-    let results = apply(&steps, &mut runner, &mut journal).unwrap();
+    let results = apply(&steps, &[], &mut runner, &mut journal).unwrap();
 
     assert!(!runner.ran.contains(&"organize_files".to_string()));
     assert_eq!(results.last().unwrap().outcome, Outcome::SkippedNeedsBackup);
@@ -216,8 +223,214 @@ fn a_damaged_journal_stops_the_command_and_is_left_unchanged() {
 
     let error = run_command(true, local_app_data(&dir)).unwrap_err();
 
-    assert!(error.contains("progress journal not written"), "{error}");
+    assert!(error.contains("nothing was changed"), "{error}");
     assert!(error.contains("line 1 is corrupt"), "{error}");
     assert!(!root.join("private").exists());
     assert_eq!(fs::read(root.join(&file)).unwrap(), old);
+}
+
+/// The install folder with a journal holding `content`, as an earlier run would leave it.
+fn seeded(dir: &TestDir, content: &[u8]) -> PathBuf {
+    let root = dir.0.join(config().install_dir_relative);
+    ads_private_dir::ControlDir::open_user_owned(&root, true)
+        .unwrap()
+        .publish(&config().apply_journal_file, content)
+        .unwrap();
+    root
+}
+
+fn done_line(step: &str) -> String {
+    format!("{{\"schema_version\":1,\"step\":\"{step}\",\"outcome\":\"done\",\"detail\":null}}\n")
+}
+
+fn journal_text(root: &Path) -> String {
+    fs::read_to_string(root.join(config().apply_journal_file)).unwrap()
+}
+
+/// Records in memory until `capacity` results, then fails as an interrupted run would.
+struct Interrupted {
+    folder: FileJournal,
+    capacity: usize,
+}
+
+impl Journal for Interrupted {
+    fn record(&mut self, result: &StepResult) -> io::Result<()> {
+        if self.capacity == 0 {
+            return Err(io::Error::other("interrupted"));
+        }
+        self.capacity -= 1;
+        self.folder.record(result)
+    }
+}
+
+#[test]
+fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
+    let dir = TestDir::new();
+    let steps = plan(&config(), &dir.0.join("app"));
+    let completed = ["install_folder".to_string(), "folder:private".to_string()];
+    let mut runner = Recording::default();
+    let mut journal = Memory::default();
+
+    let results = apply(&steps, &completed, &mut runner, &mut journal).unwrap();
+
+    assert_eq!(runner.verified, completed);
+    assert_eq!(runner.ran, ["folder:profiles"]);
+    let outcomes: Vec<_> = results.iter().map(|r| r.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [Outcome::AlreadyDone, Outcome::AlreadyDone, Outcome::Done]
+    );
+    assert_eq!(journal.0, results[2..]);
+}
+
+#[test]
+fn a_completed_step_that_is_no_longer_valid_runs_again_and_is_journaled() {
+    let dir = TestDir::new();
+    let steps = plan(&config(), &dir.0.join("app"));
+    let completed: Vec<String> = steps.iter().map(|step| step.id.clone()).collect();
+    let mut runner = Recording {
+        invalid: Some("folder:private"),
+        ..Recording::default()
+    };
+    let mut journal = Memory::default();
+
+    apply(&steps, &completed, &mut runner, &mut journal).unwrap();
+
+    assert_eq!(runner.ran, ["folder:private"]);
+    assert_eq!(journal.0.len(), 1);
+    assert_eq!(journal.0[0].id, "folder:private");
+}
+
+#[test]
+fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
+    let dir = TestDir::new();
+    let root = dir.0.join(config().install_dir_relative);
+    let steps = plan(&config(), &root);
+    let mut journal = Interrupted {
+        folder: FileJournal {
+            folder: root.clone(),
+            file: config().apply_journal_file,
+        },
+        capacity: 1,
+    };
+    apply(&steps, &[], &mut FolderRunner, &mut journal).unwrap_err();
+    assert!(root.join("private").is_dir());
+    assert!(!root.join("profiles").exists());
+    assert_eq!(journal_text(&root), done_line("install_folder"));
+
+    let resumed = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert_eq!(
+        resumed,
+        [
+            "install_folder: already_done",
+            "folder:private: already_done",
+            "folder:profiles: done"
+        ]
+    );
+    assert!(root.join("profiles").is_dir());
+    // The unrecorded step ran again and is recorded now.
+    let text = journal_text(&root);
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(
+        text.contains("\"folder:private\",\"outcome\":\"already_done\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_completed_folder_that_was_removed_is_created_again() {
+    let dir = TestDir::new();
+    run_command(true, local_app_data(&dir)).unwrap();
+    let root = dir.0.join(config().install_dir_relative);
+    fs::remove_dir(root.join("private")).unwrap();
+
+    let resumed = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert_eq!(
+        resumed,
+        [
+            "install_folder: already_done",
+            "folder:private: done",
+            "folder:profiles: already_done"
+        ]
+    );
+    assert!(root.join("private").is_dir());
+    assert_eq!(journal_text(&root).lines().count(), 4);
+}
+
+#[test]
+fn a_completed_folder_replaced_by_a_file_fails_and_becomes_pending() {
+    let dir = TestDir::new();
+    run_command(true, local_app_data(&dir)).unwrap();
+    let root = dir.0.join(config().install_dir_relative);
+    fs::remove_dir(root.join("private")).unwrap();
+    fs::write(root.join("private"), b"a file, not a folder").unwrap();
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("step folder:private failed"), "{error}");
+    assert_eq!(
+        fs::read(root.join("private")).unwrap(),
+        b"a file, not a folder"
+    );
+    let folder = journal::open(&root).unwrap();
+    assert_eq!(
+        journal::completed(&folder, &config().apply_journal_file).unwrap(),
+        ["install_folder", "folder:profiles"]
+    );
+}
+
+#[test]
+fn a_journal_of_another_plan_is_refused_and_nothing_changes() {
+    let dir = TestDir::new();
+    let content = done_line("install_folder") + &done_line("folder:other");
+    let root = seeded(&dir, content.as_bytes());
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("another plan"), "{error}");
+    assert!(error.contains("folder:other"), "{error}");
+    assert_eq!(journal_text(&root), content);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
+fn an_unfinished_last_line_is_refused_and_nothing_changes() {
+    let dir = TestDir::new();
+    let content = done_line("install_folder") + "{\"schema_version\":1,";
+    let root = seeded(&dir, content.as_bytes());
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("line 2 is incomplete"), "{error}");
+    assert_eq!(journal_text(&root), content);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
+fn resuming_still_needs_consent() {
+    let dir = TestDir::new();
+    let content = done_line("install_folder");
+    let root = seeded(&dir, content.as_bytes());
+
+    let error = run_command(false, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains(CONSENT_FLAG), "{error}");
+    assert_eq!(journal_text(&root), content);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
+fn an_install_folder_other_accounts_can_use_is_refused_before_any_step() {
+    let dir = TestDir::new();
+    let content = done_line("install_folder");
+    let root = seeded(&dir, content.as_bytes());
+    crate::supervisor::tests::open_to_everyone(&root);
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("nothing was changed"), "{error}");
+    assert_eq!(journal_text(&root), content);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
 }
