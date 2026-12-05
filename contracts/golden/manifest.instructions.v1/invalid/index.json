@@ -88,7 +88,7 @@
   "17-target-paths-choice-missing.json": {
     "rule": "Cada alvo diz se os caminhos restritos entram no texto.",
     "keyword": "required",
-    "instancePath": "/targets/3",
+    "instancePath": "/targets/2",
     "params": {
       "missingProperty": "restricted_paths_in_text"
     }
@@ -132,5 +132,15 @@
     "rule": "O marcador de abertura só tem a chave de versão, sem outra chave.",
     "keyword": "pattern",
     "instancePath": "/markers/begin"
+    },
+  "26-rule-text-tag-character.json": {
+    "rule": "O texto de autoria não leva caractere de tag, que é invisível.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/none"
+  },
+  "27-tool-outside-table.json": {
+    "rule": "Ferramenta fora da tabela fechada de alvos não é aceita.",
+    "keyword": "enum",
+    "instancePath": "/targets/2/id"
   }
 }

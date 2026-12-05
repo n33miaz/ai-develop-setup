@@ -155,7 +155,7 @@ fn the_default_restricted_list_is_empty_and_targets_are_unique() {
         .iter()
         .map(|t| t.id.as_str())
         .collect();
-    for tool in ["claude", "codex", "gemini", "qwen"] {
+    for tool in ["claude", "codex", "gemini"] {
         assert!(ids.contains(tool), "missing target {tool}");
     }
 }
@@ -360,7 +360,7 @@ fn an_end_marker_equal_to_the_rendered_begin_is_refused() {
     let typed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
     assert_eq!(
         instructions::check_manifest(&typed),
-        Err(InstructionsError::MarkersAlike)
+        Err(InstructionsError::MarkerMismatch { marker: "end" })
     );
 
     let mut value = manifest_json();
@@ -401,4 +401,109 @@ fn a_marker_with_a_line_break_or_an_extra_comment_is_refused() {
     }
     let typed = manifest();
     assert_eq!(instructions::check_manifest(&typed), Ok(()));
+}
+
+#[test]
+fn a_file_name_outside_the_closed_table_is_refused() {
+    for changes in [
+        &[(1, "AGENTS.override.md")][..],
+        &[(0, "AGENTS.md"), (1, "CLAUDE.md")][..],
+        &[(2, "NOTES.md")][..],
+    ] {
+        let mut value = manifest_json();
+        for (index, name) in changes {
+            value["targets"][*index]["file_name"] = Value::from(*name);
+        }
+        let typed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+        assert!(instructions::check_manifest(&typed).is_err(), "{changes:?}");
+    }
+}
+
+#[test]
+fn a_tool_outside_the_closed_table_does_not_fit() {
+    let mut value = manifest_json();
+    value["targets"][2]["id"] = Value::from("qwen");
+    value["targets"][2]["file_name"] = Value::from("QWEN.md");
+    assert!(serde_json::from_value::<ManifestInstructionsV1>(value).is_err());
+}
+
+#[test]
+fn a_marker_the_renderer_and_the_drift_check_do_not_use_is_refused() {
+    for (key, text) in [
+        ("end", "<!-- ads:fim -->"),
+        ("end", "<!-- ads:end\u{2028}x -->"),
+        ("begin", "<!-- ads:begin rules v{{version}} -->"),
+    ] {
+        let mut value = manifest_json();
+        value["markers"][key] = Value::from(text);
+        if let Ok(typed) = serde_json::from_value::<ManifestInstructionsV1>(value) {
+            assert!(
+                instructions::check_manifest(&typed).is_err(),
+                "{key}: {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hidden_chars_are_refused_by_the_code_and_the_schema() {
+    for c in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{17b4}',
+        '\u{180e}',
+        '\u{206a}',
+        '\u{206f}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{ffa0}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{1bca0}',
+        '\u{1d173}',
+        '\u{e0000}',
+        '\u{e0049}',
+        '\u{e007f}',
+        '\u{e0100}',
+    ] {
+        let code = u32::from(c);
+        let text = format!("Commit.{c}");
+        assert!(
+            instructions::check_text(&text, false).is_err(),
+            "code accepts U+{code:04X}"
+        );
+        let mut value = manifest_json();
+        value["authorship"]["rules"]["none"] = Value::from(text);
+        assert!(
+            serde_json::from_value::<ManifestInstructionsV1>(value).is_err(),
+            "schema accepts U+{code:04X}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_restricted_path_with_a_backtick_is_refused() {
+    let mut value = manifest_json();
+    value["restricted_paths"] = serde_json::json!(["/srv/a`b"]);
+    let unlisted: ManifestInstructionsV1 = serde_json::from_value(value.clone()).unwrap();
+    render(&unlisted, &unlisted.targets.as_slice()[0], "none");
+
+    value["targets"][0]["restricted_paths_in_text"] = Value::from(true);
+    let listed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+    let result = render_with(&listed, &listed.targets.as_slice()[0], "none", "/w", "/q");
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn the_direct_git_rule_does_not_reach_the_agent_author_mode() {
+    let typed = manifest();
+    let target = &typed.targets.as_slice()[0];
+    let clause = "não use script que troque o autor";
+    assert!(!render(&typed, target, "agent-author").contains(clause));
+    for mode in ["executor", "none"] {
+        assert!(render(&typed, target, mode).contains(clause), "{mode}");
+    }
 }

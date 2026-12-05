@@ -107,8 +107,9 @@ static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_1: Pattern = Pattern::new(r"<
 static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_2: Pattern = Pattern::new(r"\{\{|\}\}");
 static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_3: Pattern =
     Pattern::new(r"[\x{0000}-\x{001f}\x{007f}-\x{009f}]");
-static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4: Pattern =
-    Pattern::new(r"[\x{200b}-\x{200f}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2060}-\x{2069}\x{feff}]");
+static MANIFEST_INSTRUCTIONS_V1_RULE_TEXT_EXCLUDED_4: Pattern = Pattern::new(
+    r"[\x{00ad}\x{034f}\x{061c}\x{115f}\x{1160}\x{17b4}\x{17b5}\x{180b}-\x{180f}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{206f}\x{3164}\x{fe00}-\x{fe0f}\x{feff}\x{ffa0}\x{fff0}-\x{fffb}\x{1bca0}-\x{1bca3}\x{1d173}-\x{1d17a}\x{e0000}-\x{e0fff}]",
+);
 
 /// `$defs.rule_text` in `urn:ads:manifest:instructions:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -714,7 +715,7 @@ pub struct ManifestInstructionsV1AuthorshipRules {
 pub struct ManifestInstructionsV1Targets(Vec<ManifestInstructionsV1TargetsItem>);
 
 impl ManifestInstructionsV1Targets {
-    pub const MAX_ITEMS: usize = 4;
+    pub const MAX_ITEMS: usize = 3;
 
     pub fn new(items: Vec<ManifestInstructionsV1TargetsItem>) -> Result<Self, ContractError> {
         if (1..=Self::MAX_ITEMS).contains(&items.len()) {
@@ -777,8 +778,6 @@ pub enum ManifestInstructionsV1TargetsItemId {
     Codex,
     #[serde(rename = "gemini")]
     Gemini,
-    #[serde(rename = "qwen")]
-    Qwen,
 }
 
 impl ManifestInstructionsV1TargetsItemId {
@@ -787,7 +786,6 @@ impl ManifestInstructionsV1TargetsItemId {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Gemini => "gemini",
-            Self::Qwen => "qwen",
         }
     }
 }

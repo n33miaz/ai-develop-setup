@@ -52,14 +52,6 @@
       "display_name": "Gemini / Antigravity",
       "file_name": "GEMINI.md",
       "verified": true,
-      "restricted_notice": true,
-      "restricted_paths_in_text": false
-    },
-    {
-      "id": "qwen",
-      "display_name": "Qwen",
-      "file_name": "QWEN.md",
-      "verified": false,
       "restricted_notice": true
     }
   ]

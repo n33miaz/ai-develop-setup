@@ -29,8 +29,8 @@
     "source_key": "workflow.ai_attribution",
     "rules": {
       "agent_author": "O agente é autor e committer do commit; o mantenedor entra como coautor.",
-      "executor": "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria.",
-      "none": "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta."
+      "executor": "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria. Use o Git diretamente; não use script que troque o autor.",
+      "none": "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta. Use o Git diretamente; não use script que troque o autor."
     }
   },
   "targets": [

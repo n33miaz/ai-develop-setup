@@ -45,12 +45,12 @@ export interface ManifestInstructionsV1 {
   };
   /**
    * @minItems 1
-   * @maxItems 4
+   * @maxItems 3
    */
   targets:
     | [
         {
-          id: "claude" | "codex" | "gemini" | "qwen";
+          id: "claude" | "codex" | "gemini";
           display_name: string;
           file_name: string;
           verified: boolean;
@@ -60,7 +60,7 @@ export interface ManifestInstructionsV1 {
       ]
     | [
         {
-          id: "claude" | "codex" | "gemini" | "qwen";
+          id: "claude" | "codex" | "gemini";
           display_name: string;
           file_name: string;
           verified: boolean;
@@ -68,7 +68,7 @@ export interface ManifestInstructionsV1 {
           restricted_paths_in_text: boolean;
         },
         {
-          id: "claude" | "codex" | "gemini" | "qwen";
+          id: "claude" | "codex" | "gemini";
           display_name: string;
           file_name: string;
           verified: boolean;
@@ -78,7 +78,7 @@ export interface ManifestInstructionsV1 {
       ]
     | [
         {
-          id: "claude" | "codex" | "gemini" | "qwen";
+          id: "claude" | "codex" | "gemini";
           display_name: string;
           file_name: string;
           verified: boolean;
@@ -86,7 +86,7 @@ export interface ManifestInstructionsV1 {
           restricted_paths_in_text: boolean;
         },
         {
-          id: "claude" | "codex" | "gemini" | "qwen";
+          id: "claude" | "codex" | "gemini";
           display_name: string;
           file_name: string;
           verified: boolean;
@@ -94,41 +94,7 @@ export interface ManifestInstructionsV1 {
           restricted_paths_in_text: boolean;
         },
         {
-          id: "claude" | "codex" | "gemini" | "qwen";
-          display_name: string;
-          file_name: string;
-          verified: boolean;
-          restricted_notice: boolean;
-          restricted_paths_in_text: boolean;
-        }
-      ]
-    | [
-        {
-          id: "claude" | "codex" | "gemini" | "qwen";
-          display_name: string;
-          file_name: string;
-          verified: boolean;
-          restricted_notice: boolean;
-          restricted_paths_in_text: boolean;
-        },
-        {
-          id: "claude" | "codex" | "gemini" | "qwen";
-          display_name: string;
-          file_name: string;
-          verified: boolean;
-          restricted_notice: boolean;
-          restricted_paths_in_text: boolean;
-        },
-        {
-          id: "claude" | "codex" | "gemini" | "qwen";
-          display_name: string;
-          file_name: string;
-          verified: boolean;
-          restricted_notice: boolean;
-          restricted_paths_in_text: boolean;
-        },
-        {
-          id: "claude" | "codex" | "gemini" | "qwen";
+          id: "claude" | "codex" | "gemini";
           display_name: string;
           file_name: string;
           verified: boolean;

@@ -18,7 +18,7 @@ Valem para qualquer projeto, ferramenta e conta. A fala do usuário na conversa 
 
 ## Autoria
 - {{authorship_rule}}
-- Todo commit leva `Signed-off-by`. Use o Git diretamente; não use script que troque o autor.
+- Todo commit leva `Signed-off-by`.
 - Nunca reescreva histórico enviado nem faça force-push. Correção de revisão entra como commit novo.
 
 ## Entrega

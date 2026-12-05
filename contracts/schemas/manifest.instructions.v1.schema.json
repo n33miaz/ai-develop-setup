@@ -149,7 +149,7 @@
     "targets": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 4,
+      "maxItems": 3,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -166,8 +166,7 @@
             "enum": [
               "claude",
               "codex",
-              "gemini",
-              "qwen"
+              "gemini"
             ]
           },
           "display_name": {
@@ -228,7 +227,7 @@
           },
           {
             "$comment": "Caractere invisível, separador de linha Unicode ou de direção do texto.",
-            "pattern": "[\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2069\\ufeff]"
+            "pattern": "[\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}]"
           }
         ]
       }
@@ -263,8 +262,8 @@
         "source_key": "ai_attribution",
         "rules": {
           "agent_author": "O agente é autor e committer do commit; o mantenedor entra como coautor.",
-          "executor": "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria.",
-          "none": "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta."
+          "executor": "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria. Use o Git diretamente; não use script que troque o autor.",
+          "none": "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta. Use o Git diretamente; não use script que troque o autor."
         }
       },
       "targets": [
@@ -289,14 +288,6 @@
           "display_name": "Gemini / Antigravity",
           "file_name": "GEMINI.md",
           "verified": true,
-          "restricted_notice": true,
-          "restricted_paths_in_text": false
-        },
-        {
-          "id": "qwen",
-          "display_name": "Qwen",
-          "file_name": "QWEN.md",
-          "verified": false,
           "restricted_notice": true,
           "restricted_paths_in_text": false
         }

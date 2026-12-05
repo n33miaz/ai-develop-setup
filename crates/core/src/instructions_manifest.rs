@@ -4,7 +4,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use ads_contracts::{CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem};
+use ads_contracts::{
+    CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem,
+    ManifestInstructionsV1TargetsItemId as TargetId,
+};
+
+use crate::instructions::{BEGIN_PREFIX, END_MARKER, Tool};
 
 /// Why a manifest or common text is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,10 +37,12 @@ pub enum InstructionsError {
     RepeatedTarget { id: String },
     /// Two targets share a `file_name`, compared without case as Windows does.
     RepeatedFileName { file_name: String },
-    /// The end marker equals the rendered begin marker, so the block would have no end.
-    MarkersAlike,
-    /// A marker carries a line break or a second comment delimiter.
-    MarkerShape { marker: &'static str },
+    /// A marker differs from the one the renderer writes and the drift check looks for.
+    MarkerMismatch { marker: &'static str },
+    /// A target's `file_name` is not the one fixed for its tool.
+    FileNameMismatch { id: String, file_name: String },
+    /// A path to be listed carries a backtick, which would close its code span.
+    BacktickInPath,
 }
 
 impl fmt::Display for InstructionsError {
@@ -62,13 +69,13 @@ impl fmt::Display for InstructionsError {
             Self::RepeatedFileName { file_name } => {
                 write!(f, "file name {file_name:?} appears more than once")
             }
-            Self::MarkersAlike => write!(f, "end marker equals the begin marker"),
-            Self::MarkerShape { marker } => {
-                write!(
-                    f,
-                    "{marker} marker has a line break or an extra comment delimiter"
-                )
+            Self::MarkerMismatch { marker } => {
+                write!(f, "{marker} marker differs from the managed block marker")
             }
+            Self::FileNameMismatch { id, file_name } => {
+                write!(f, "target {id:?} cannot use file name {file_name:?}")
+            }
+            Self::BacktickInPath => write!(f, "a listed restricted path has a backtick"),
         }
     }
 }
@@ -80,8 +87,11 @@ impl std::error::Error for InstructionsError {}
 pub fn is_unsafe_char(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{9}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}'
-        | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 fn is_placeholder_name(name: &str) -> bool {
@@ -149,36 +159,24 @@ pub fn check_common_text<'a>(
     })
 }
 
-/// A marker is one line holding exactly one comment: it opens with `<!-- ` and closes with
-/// ` -->`, and neither delimiter nor a line break appears in between.
-fn marker_has_one_comment(text: &str) -> bool {
-    let Some(body) = text
-        .strip_prefix("<!-- ")
-        .and_then(|rest| rest.strip_suffix(" -->"))
-    else {
-        return false;
-    };
-    !body.contains("<!--") && !body.contains("-->") && !body.chars().any(char::is_control)
+/// The file each tool loads, from the closed table of the managed block (ADR 0031).
+fn tool_of(id: TargetId) -> Tool {
+    match id {
+        TargetId::Claude => Tool::Claude,
+        TargetId::Codex => Tool::Agents,
+        TargetId::Gemini => Tool::Gemini,
+    }
 }
 
-/// Checks the rules the Schema cannot express across items: each target `id` and each
-/// `file_name` (without case) appears once, and the end marker differs from the begin one.
+/// Checks what the Schema leaves open: the markers are the ones the renderer and the drift
+/// check use, each target `id` and `file_name` appears once, and the name is the tool's own.
 pub fn check_manifest(manifest: &ManifestInstructionsV1) -> Result<(), InstructionsError> {
     let markers = &manifest.markers;
-    for (name, text) in [
-        ("begin", markers.begin.as_str()),
-        ("end", markers.end.as_str()),
-    ] {
-        if !marker_has_one_comment(text) {
-            return Err(InstructionsError::MarkerShape { marker: name });
-        }
+    if markers.begin.as_str() != format!("{BEGIN_PREFIX}{{{{version}}}} -->") {
+        return Err(InstructionsError::MarkerMismatch { marker: "begin" });
     }
-    let begin = markers
-        .begin
-        .as_str()
-        .replace("{{version}}", &markers.version.get().to_string());
-    if markers.end.as_str() == begin {
-        return Err(InstructionsError::MarkersAlike);
+    if markers.end.as_str() != END_MARKER {
+        return Err(InstructionsError::MarkerMismatch { marker: "end" });
     }
     let mut ids = BTreeSet::new();
     let mut file_names = BTreeSet::new();
@@ -190,6 +188,12 @@ pub fn check_manifest(manifest: &ManifestInstructionsV1) -> Result<(), Instructi
         }
         if !file_names.insert(target.file_name.as_str().to_ascii_lowercase()) {
             return Err(InstructionsError::RepeatedFileName {
+                file_name: target.file_name.as_str().to_owned(),
+            });
+        }
+        if target.file_name.as_str() != tool_of(target.id).file_name() {
+            return Err(InstructionsError::FileNameMismatch {
+                id: target.id.as_str().to_owned(),
                 file_name: target.file_name.as_str().to_owned(),
             });
         }
@@ -224,20 +228,23 @@ fn authorship_rule<'a>(
 fn restricted_notice(
     manifest: &ManifestInstructionsV1,
     target: &ManifestInstructionsV1TargetsItem,
-) -> String {
+) -> Result<String, InstructionsError> {
     let paths = manifest.restricted_paths.as_slice();
     if !target.restricted_notice || paths.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let mut notice = manifest.restricted_notice.text.as_str().to_owned();
     if target.restricted_paths_in_text {
         for (index, path) in paths.iter().enumerate() {
+            if path.as_str().contains('`') {
+                return Err(InstructionsError::BacktickInPath);
+            }
             notice.push_str(if index == 0 { " `" } else { "; `" });
             notice.push_str(path.as_str());
             notice.push('`');
         }
     }
-    notice
+    Ok(notice)
 }
 
 /// Renders `common` for `target`: each placeholder is replaced once, in a single pass, so a
@@ -258,7 +265,7 @@ pub fn render(
         .map(|p| p.as_str());
     check_common_text(common, declared)?;
     let rule = authorship_rule(manifest, input.authorship_mode)?;
-    let notice = restricted_notice(manifest, target);
+    let notice = restricted_notice(manifest, target)?;
     let value_of = |name: &str| -> Result<&str, InstructionsError> {
         let value = match name {
             "projects_root" => input.projects_root.as_str(),

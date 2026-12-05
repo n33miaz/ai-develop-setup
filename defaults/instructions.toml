@@ -1,8 +1,9 @@
 # Parâmetros das camadas de instruções (P8): o texto comum que o produto instala nos arquivos de instrução de cada
 # ferramenta de IA, o limite de tamanho e os marcadores do bloco gerenciado. Cada chave abaixo traz padrão,
-# explicação e como trocar. Trocar um valor aqui não pede mudança de código: o esquema
-# `urn:ads:manifest:instructions:1` (contracts/schemas/manifest.instructions.v1.schema.json) descreve este arquivo
-# inteiro, e um valor fora do domínio é recusado pelo teste de contrato.
+# explicação e como trocar. Fora os marcadores e os nomes de arquivo, fixos
+# pela ADR 0031, trocar um valor aqui não pede mudança de código: o esquema `urn:ads:manifest:instructions:1`
+# (contracts/schemas/manifest.instructions.v1.schema.json) descreve este arquivo inteiro, e um valor fora do domínio é
+# recusado pelo teste de contrato.
 #
 # Este arquivo só descreve; quem lê e grava os arquivos das ferramentas é outro módulo. As regras de privacidade (C1,
 # ADR 0022) continuam valendo: nada aqui abre login, configuração nem sessão de ferramenta.
@@ -51,12 +52,11 @@ placeholders = ["projects_root", "quarantine_dir", "authorship_rule", "restricte
 # ---- Marcadores do bloco gerenciado ---------------------------------------------------------------------------
 [markers]
 # Linha que abre o bloco gerenciado. Precisa conter `{{version}}`, trocado por `markers.version`. Só o que está entre
-# os dois marcadores é do produto; o resto do arquivo da ferramenta nunca é tocado. Padrão
-# "<!-- ads:begin instructions v{{version}} -->".
+# os dois marcadores é do produto; o resto do arquivo da ferramenta nunca é tocado. Valor fixo pela ADR 0031 e pelo
+# código que renderiza e confere a deriva: "<!-- ads:begin instructions v{{version}} -->". Outro texto é recusado.
 begin = "<!-- ads:begin instructions v{{version}} -->"
 
-# Linha que fecha o bloco. Padrão "<!-- ads:end -->". Precisa ter texto e ser diferente do marcador de abertura. Trocar um marcador deixa blocos já instalados órfãos; reinstale
-# antes de apagar o antigo.
+# Linha que fecha o bloco. Valor fixo, como o de abertura: "<!-- ads:end -->". Outro texto é recusado.
 end = "<!-- ads:end -->"
 
 # Versão do formato do bloco, inteiro a partir de 1. Padrão 1. Suba quando a forma do bloco mudar.
@@ -74,26 +74,27 @@ source_key = "ai_attribution"
 # edite `ai_attribution` no devflow.
 [authorship.rules]
 agent_author = "O agente é autor e committer do commit; o mantenedor entra como coautor."
-executor = "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria."
-none = "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta."
+executor = "O commit é do mantenedor; coautor só se o fluxo do repositório mandar, nunca por conta própria. Use o Git diretamente; não use script que troque o autor."
+none = "O commit é só do mantenedor: nenhum Co-authored-by e nenhuma linha de autoria de ferramenta. Use o Git diretamente; não use script que troque o autor."
 
 # ---- Alvos por ferramenta -------------------------------------------------------------------------------------
 # Um bloco [[targets]] por ferramenta. Chaves de cada alvo:
-# - id: "claude", "codex", "gemini" ou "qwen". Padrão: um alvo de cada. Um `id` repetido é recusado.
+# - id: "claude", "codex" ou "gemini" (Antigravity). Padrão: um alvo de cada. Um `id` repetido é recusado.
 # - display_name: nome para tela e relatório.
-# - file_name: nome do arquivo de instruções global da ferramenta, sem pasta. Dois alvos com o mesmo nome, mesmo
-#   com maiúsculas diferentes, são recusados, assim como nome de dispositivo do Windows (`NUL.md`, `CON.md`) e
-#   dois pontos seguidos.
+# - file_name: nome do arquivo de instruções global da ferramenta, fixo pela tabela fechada da ADR 0031: `CLAUDE.md`
+#   para "claude", `AGENTS.md` para "codex" e `GEMINI.md` para "gemini". Qualquer outro nome, ou nome trocado entre
+#   alvos, é recusado.
 # - verified: true quando o nome do arquivo foi conferido na documentação oficial (docs/tools.md); false quando não.
 # - restricted_notice: true quando o texto desse alvo leva o aviso da trava (`restricted_notice.text`) sempre que
 #   `restricted_paths` não está vazia. Padrão true em todos, inclusive o Claude: todo perfil ou conta da ferramenta
 #   recebe o mesmo texto, inclusive os que não podem trabalhar nessas pastas, e o aviso é genérico.
 # - restricted_paths_in_text: true escreve os caminhos de `restricted_paths` no arquivo global da ferramenta, depois
-#   do aviso. Esse arquivo vai ao provedor em toda sessão, então os caminhos saem da máquina. Padrão false em todos:
-#   os caminhos ficam só na sobreposição local do usuário e nas guardas locais do produto, que os aplicam; o texto da
+#   do aviso; com true, um caminho com crase é recusado. Esse arquivo vai ao provedor em toda sessão, então os
+#   caminhos saem da máquina. Padrão false em todos: os caminhos ficam só na sobreposição local do usuário e nas guardas locais do produto, que os aplicam; o texto da
 #   ferramenta leva só o aviso. Ligue apenas para uma ferramenta que pode trabalhar nessas pastas.
 # Para desligar uma ferramenta, apague o seu bloco (a lista precisa de pelo menos um). Para acrescentar uma, copie um
-# bloco e troque o `id` por um dos quatro valores acima; um valor novo exige versão nova do esquema.
+# bloco com o `id` e o `file_name` da tabela. Outra ferramenta ou outro nome pede o registro em docs/tools.md, uma ADR
+# nova e uma versão nova do esquema (ADR 0031).
 
 [[targets]]
 id = "claude"
@@ -116,13 +117,5 @@ id = "gemini"
 display_name = "Gemini / Antigravity"
 file_name = "GEMINI.md"
 verified = true
-restricted_notice = true
-restricted_paths_in_text = false
-
-[[targets]]
-id = "qwen"
-display_name = "Qwen"
-file_name = "QWEN.md"
-verified = false
 restricted_notice = true
 restricted_paths_in_text = false
