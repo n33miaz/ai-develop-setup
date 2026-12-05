@@ -125,6 +125,11 @@ pub(crate) fn ensure_folder(path: &Path) -> Result<Ensured, String> {
     }
 }
 
+/// Whether `path` is a folder private to the current user. Creates nothing.
+pub(crate) fn is_private_folder(path: &Path) -> bool {
+    folder_state(path) == FolderState::Present
+}
+
 fn folder_state(path: &Path) -> FolderState {
     if !path.is_absolute() {
         return FolderState::Unusable("path must be absolute".into());
