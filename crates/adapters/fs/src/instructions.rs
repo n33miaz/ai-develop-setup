@@ -9,7 +9,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,9 @@ use crate::sys::{self, Identity, Kind, Node};
 const DEFAULTS_TOML: &str = include_str!("../../../../defaults/fs-instructions.toml");
 const BEGIN: &str = "<!-- ads:begin instructions v";
 const END: &str = "<!-- ads:end -->";
+/// The folders the tools keep in the home folder. Only a target right inside one is accepted:
+/// one below it would list it on Windows, and the tool keeps its login and settings there.
+const TOOL_HOMES: [&str; 3] = [".claude", ".codex", ".gemini"];
 
 /// The tools whose instructions file may be written, with the name each one documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +95,9 @@ pub enum Error {
     /// The folder of a target is inside the folder of another: reaching it would list that
     /// folder on Windows, where every folder above is listed to check the spelling.
     NestedTarget,
+    /// A folder above the folder of the target is a tool folder (`.claude`, `.codex`,
+    /// `.gemini`, in any case): reaching the target would list it on Windows.
+    InsideToolFolder,
     /// The path is not one of the configured targets.
     NotListed,
     /// The registered folder, or a folder above it, is missing, a link or not a folder, or
@@ -248,7 +254,7 @@ fn parse_target(file: &Path) -> Result<AbsPath, Error> {
 impl Targets {
     /// Two paths that name one file on this system are one target: on Windows the case of
     /// ASCII letters does not tell them apart. Two targets may share a folder, but a folder
-    /// inside another is refused.
+    /// inside another, or below a tool folder, is refused.
     pub fn new(list: Vec<(Tool, PathBuf)>, settings: Settings) -> Result<Self, Error> {
         let mut targets: Vec<Target> = Vec::with_capacity(list.len());
         let mut folders: Vec<AbsPath> = Vec::with_capacity(list.len());
@@ -260,6 +266,16 @@ impl Targets {
                 return Err(Error::WrongFileName);
             }
             let path = parse_target(&file)?;
+            let above = file.parent().and_then(Path::parent).into_iter();
+            let tool_home = above.flat_map(Path::components).any(|part| match part {
+                Component::Normal(name) => name
+                    .to_str()
+                    .is_some_and(|name| TOOL_HOMES.iter().any(|h| name.eq_ignore_ascii_case(h))),
+                _ => false,
+            });
+            if tool_home {
+                return Err(Error::InsideToolFolder);
+            }
             let same = |other: &Target| other.path.is_within(&path) && path.is_within(&other.path);
             if targets.iter().any(same) {
                 return Err(Error::DuplicateTarget);

@@ -195,6 +195,46 @@ fn a_folder_inside_another_registered_folder_is_refused() {
     assert!(Targets::new(same_folder, Settings::defaults()).is_ok());
 }
 
+/// A profile below an unregistered tool folder would have that folder listed on Windows,
+/// where every folder above the target is listed to check its spelling.
+#[test]
+fn a_folder_below_a_tool_folder_is_refused() {
+    let sandbox = Sandbox::new("instructions-tool-home");
+    let below = [
+        (
+            Tool::Codex,
+            sandbox.path(".codex/profiles/p").join("AGENTS.md"),
+        ),
+        (Tool::Codex, sandbox.path(".CODEX/p").join("AGENTS.md")),
+        (Tool::Claude, sandbox.path(".claude/p").join("CLAUDE.md")),
+        (
+            Tool::Antigravity,
+            sandbox.path(".gemini/config").join("GEMINI.md"),
+        ),
+    ];
+    for (tool, file) in below {
+        assert!(
+            matches!(
+                Targets::new(vec![(tool, file.clone())], Settings::defaults()),
+                Err(Error::InsideToolFolder)
+            ),
+            "{file:?}"
+        );
+    }
+    let accepted = [
+        (Tool::Codex, sandbox.path(".codex").join("AGENTS.md")),
+        (Tool::Claude, sandbox.path(".claude").join("CLAUDE.md")),
+        (Tool::Codex, sandbox.path(".codex-work/p").join("AGENTS.md")),
+        (Tool::Claude, sandbox.path("p.claude/p").join("CLAUDE.md")),
+    ];
+    for (tool, file) in accepted {
+        assert!(
+            Targets::new(vec![(tool, file.clone())], Settings::defaults()).is_ok(),
+            "{file:?}"
+        );
+    }
+}
+
 #[test]
 fn applying_twice_changes_nothing_the_second_time() {
     let sandbox = Sandbox::new("instructions-idempotent");
