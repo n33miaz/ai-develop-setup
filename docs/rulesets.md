@@ -2,7 +2,7 @@
 
 Regras de proteção das branches `develop`, `homolog` e `main`, **como estão aplicadas no repositório**. Este documento descreve o estado real e guarda os comandos; mudar a proteção é decisão do mantenedor. Os comandos usam o `gh` e a API de rulesets do GitHub; troque `<dono>/<repo>` pelo repositório.
 
-Ruleset conferido em 15/11/2026 e opções de junção do repositório conferidas em 20/11/2026 pela API. Veja os comandos de leitura em [Conferir](#conferir). Se a resposta deles divergir deste texto, o que vale é a resposta, e este arquivo tem de ser corrigido.
+Ruleset conferido em 15/11/2026 e opções de junção do repositório conferidas em 20/11/2026 pela API. O bypass do administrador foi conferido de novo em 05/12/2026. Veja os comandos de leitura em [Conferir](#conferir). Se a resposta deles divergir deste texto, o que vale é a resposta, e este arquivo tem de ser corrigido.
 
 ## Resumo
 
@@ -16,9 +16,9 @@ Há **um** ruleset, `protected-branches-base`, ativo, que cobre as três branche
 | Exclusão da branch | bloqueada |
 | Force-push | bloqueado |
 | Forma de junção | o ruleset e o repositório permitem rebase e merge commit. PRs com commits de autoria de agente são juntados com merge commit ([ADR 0024](adr/0024-agent-authored-commits.md)) |
-| Exceção (bypass) | o papel de **administrador do repositório**, sempre |
+| Exceção (bypass) | o papel de **administrador do repositório**, só na junção de pull request |
 
-A exceção do administrador é decisão do mantenedor, de 15/11/2026, para ele poder fazer push direto quando precisar. Ela **diverge da ADR 0014**, que registra a regra valendo também para o administrador; a substituição parcial da ADR trata apenas da forma de junção. A exceção é do mantenedor: agentes nunca a usam, seguem sempre por PR com `ci-ok` verde, sem `--admin` e sem push direto (ver `AGENTS.md`).
+A exceção do administrador é do mantenedor e vale só para pull request ([ADR 0033](adr/0033-maintainer-bypass-limited-to-pull-requests.md)): push direto nas três branches é recusado também para ele. Ela **diverge da ADR 0014**, que registra a regra valendo também para o administrador; a substituição parcial da ADR trata apenas da forma de junção. A exceção é do mantenedor: agentes nunca a usam, seguem sempre por PR com `ci-ok` verde, sem `--admin` e sem push direto (ver `AGENTS.md`).
 
 No modo expresso (`profile = "express"` em `defaults/devflow.toml`) a `develop` é a produção; `homolog` e `main` existem, sob a mesma proteção, e ficam sem uso. Elas não estão travadas contra atualização: um PR com `ci-ok` verde entraria. Sair do modo expresso é religar as promoções develop → homolog → main; a proteção já serve. Gatilho para exigir "branch atualizada": a `develop` ficar vermelha duas vezes por PRs incompatíveis entre si.
 
@@ -34,7 +34,7 @@ Quando a `main` voltar a receber mudanças, a regra é:
 
 - `main` só recebe mudanças a partir de `homolog` (PR `homolog` → `main` com `ci-ok` verde).
 - `homolog` só recebe mudanças a partir de `develop` (PR `develop` → `homolog` com `ci-ok` verde).
-- Push direto nas três branches segue bloqueado para todos, exceto a exceção do administrador (ADR 0028).
+- Push direto nas três branches segue bloqueado para todos, inclusive o administrador (ADR 0033).
 
 Aplicar esta regra na plataforma (ruleset ou branch protection separada por branch) é outro passo; **este documento não declara que está aplicada**.
 
@@ -77,7 +77,7 @@ Transcrição do que a API devolve para o ruleset (sem os campos de identificaç
   "target": "branch",
   "enforcement": "active",
   "bypass_actors": [
-    { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }
+    { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request" }
   ],
   "conditions": {
     "ref_name": {
@@ -115,7 +115,7 @@ Transcrição do que a API devolve para o ruleset (sem os campos de identificaç
 
 Como ler:
 
-- `bypass_actors`: `RepositoryRole` com `actor_id` 5 é o papel de administrador do repositório; `always` vale para push direto e para junção de PR. Lista vazia faria a regra valer também para o administrador.
+- `bypass_actors`: `RepositoryRole` com `actor_id` 5 é o papel de administrador do repositório; `pull_request` vale só para a junção de um PR; push direto continua recusado. Lista vazia faria a regra valer também para o administrador.
 - `integration_id: 15368` é o app do GitHub Actions: só o check ou o status `ci-ok` publicado por um workflow do repositório satisfaz a regra.
 - `strict_required_status_checks_policy: false` é o "sem exigir branch atualizada".
 - `do_not_enforce_on_create: true` deixa criar a branch sem o check.
