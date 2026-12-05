@@ -1,14 +1,17 @@
 //! Adapter that runs gate-permitted file system actions inside a fence.
 //!
 //! The gate of `ads-core` decides with text; this crate is where the text meets the disk. The
-//! only way in is the execution permit of the gate, and every path is opened name by name
-//! from a fence given at construction, following no link; what is read, moved or removed is
-//! what is open, never what a path happens to mean at that instant.
+//! executor's only way in is the execution permit of the gate, and every path is opened name
+//! by name from a fence given at construction, following no link; what is read, moved or
+//! removed is what is open, never what a path happens to mean at that instant. Outside the
+//! gate's executor, [`instructions`] writes only the managed block of a listed instructions file,
+//! and its copy, each only with an `Allowed` decision of the caller's gate.
 
 mod disk;
 mod effects;
 mod executor;
 mod fence;
+pub mod instructions;
 mod journal;
 mod limits;
 mod manifest;

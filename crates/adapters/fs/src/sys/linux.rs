@@ -10,7 +10,7 @@ use std::path::Path;
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, StatxAttributes, StatxFlags,
-    fstatfs, fsync, mkdirat, open, openat, renameat_with, statx,
+    fchmod, fstatfs, fsync, mkdirat, open, openat, renameat_with, statx,
 };
 
 use super::{Error, Identity, Kind, Meta, Mount, VolumeFacts, plain};
@@ -81,6 +81,7 @@ fn meta_of(stat: &rustix::fs::Statx) -> Meta {
             ),
         },
         size: stat.stx_size,
+        links: stat.stx_nlink,
         mount: Mount {
             id: told.contains(StatxFlags::MNT_ID).then_some(stat.stx_mnt_id),
             root: stat
@@ -212,6 +213,20 @@ impl Node {
         Ok(File::from(fd))
     }
 
+    /// Like [`Self::create_file`], readable and writable by its owner only from the instant it
+    /// exists, with the meta of the descriptor returned: the object this call created.
+    pub fn create_private_file(&self, name: &str) -> Result<(File, Meta), Error> {
+        plain(name)?;
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let private = Mode::from_raw_mode(0o600);
+        let fd = openat(&self.fd, name, flags, private)?;
+        // The umask may have taken the owner's read right from the mode asked for.
+        fchmod(&fd, private)?;
+        let stat = statx(&fd, "", AtFlags::EMPTY_PATH, WANTED)?;
+        Ok((File::from(fd), meta_of(&stat)))
+    }
+
     /// Reads the regular file `name`, at most `limit` bytes. What is checked is the file that
     /// was opened; a link is not followed and a larger file is refused.
     pub fn read_file(&self, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
@@ -236,6 +251,17 @@ impl Node {
             )));
         }
         Ok(bytes)
+    }
+
+    /// Opens the existing entry `name` to read it or, with `write`, to read and rewrite it.
+    /// A link is not followed. The meta is the one of the descriptor returned.
+    pub fn open_file(&self, name: &str, write: bool) -> Result<(File, Meta), Error> {
+        plain(name)?;
+        let access = if write { OFlags::RDWR } else { OFlags::RDONLY };
+        let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = openat(&self.fd, name, flags, Mode::empty())?;
+        let stat = statx(&fd, "", AtFlags::EMPTY_PATH, WANTED)?;
+        Ok((File::from(fd), meta_of(&stat)))
     }
 
     /// Has the entries of this folder (names created, moved, removed) on disk.

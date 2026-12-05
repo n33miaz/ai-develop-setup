@@ -587,4 +587,22 @@ mod tests {
             .unwrap();
         assert_eq!(incoming.try_recv().unwrap(), "command");
     }
+
+    #[test]
+    fn ending_sends_closed_frame_only_once_across_clones() {
+        let (frames, received) = counted_channel();
+        let ending = Ending::new(frames);
+        let relay_ending = ending.clone();
+        relay_ending.close();
+        ending.close();
+        assert_eq!(*received.lock().unwrap(), [r#"{"kind":"closed"}"#]);
+    }
+
+    #[test]
+    fn smoke_reply_rejects_invalid_json() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAD";
+        for malformed in ["invalid", "", "{"] {
+            assert!(!is_smoke_reply(malformed, Some(ID)), "{malformed:?}");
+        }
+    }
 }

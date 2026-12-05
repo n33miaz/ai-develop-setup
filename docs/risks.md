@@ -44,7 +44,7 @@ Estado da mitigação, em cada risco:
 | [Gasto de IA sem teto](#gasto-de-ia-sem-teto) | núcleo (orçamento) | parcial |
 | [Reserva de gasto presa por falha no transporte](#reserva-de-gasto-presa-por-falha-no-transporte) | adaptador de API | parcial: a guarda em uso retém o valor no mês; sem registro de uso |
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
-| [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e módulo de escrita | decidida, não implementada |
+| [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -382,11 +382,13 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 
 - **Descrição.** A gravação permitida pela [ADR 0031](adr/0031-managed-instructions-block-exception.md) alcança outro arquivo, estraga o texto do usuário, espalha uma instrução errada ou é ignorada pela ferramenta.
 - **Impacto.** Quebra da regra C1, perda de instruções pessoais ou agente seguindo regra errada em toda sessão.
-- **Dono.** Mantenedor e o módulo que vier a gravar o bloco.
+- **Dono.** Mantenedor e o módulo `instructions` do `ads-adapter-fs`.
 - **Teto.** Um arquivo por pasta registrada, só os nomes da tabela da ADR; escrita desligada por padrão.
-- **Mitigação existente.** Só decisão: nenhum módulo grava o arquivo.
-- **Plano B.** Restaurar a cópia feita antes da escrita e desligar a gravação (condição de reversão da ADR 0031).
-- **O que falta.** O módulo, com os testes que a ADR exige, inclusive o do arquivo sentinela.
+- **Mitigação existente.** O [módulo de escrita](../crates/adapters/fs/README.md#bloco-de-instruções) aceita só caminhos absolutos da lista, com o nome fixo da ferramenta, e recusa `..`, caminho de rede ou de dispositivo e alvo repetido em outra grafia; abre a pasta nome a nome desde a raiz do volume, recusando link ou junção em qualquer pasta do caminho, e age só por essa pasta aberta, nunca por caminho; não lista nem cria a pasta registrada; recusa link, junção, vínculo físico múltiplo e marcador inválido; mostra no ensaio só o diff do bloco; grava só com decisão `Allowed` do portão de quem chama, pedida depois de conferir pasta e arquivo e antes de qualquer gravação; não move, não apaga e não cria outro arquivo além do alvo e das cópias; grava só entre os marcadores, depois da cópia privada (`0600` no Linux; no Windows, lista de acesso protegida só com o usuário), no próprio arquivo, se ele ainda é, em texto e identidade, o do ensaio, mantendo dono e permissões, e relê para conferir. Arquivos sentinela na pasta, fechados ao processo durante a aplicação, provam que nada além do alvo e das cópias é aberto. Testado em pastas temporárias, no Linux e no Windows.
+- **Janela residual (edição concorrente).** Gatilho: outro programa (editor, a própria ferramenta) grava no arquivo de instruções entre a última conferência do hash e a gravação. No Windows não há janela: o identificador conferido fica aberto sem outro escritor até o fim da gravação. No Linux, sem trava obrigatória, uma gravação no lugar feita nesse intervalo é sobrescrita; uma troca atômica feita pelo editor nesse intervalo deixa o produto gravando no objeto antigo, e a releitura pelo nome acusa (`Unconfirmed`), com a edição do usuário intacta. Consequência: a edição no lugar é descartada sem aviso, porque a releitura compara só com o texto planejado. Limite do backup: a cópia `.antes-AAAA-MM-DD` tem o texto lido antes da janela, não a edição perdida. Teto: entre a conferência final e a gravação não há outra chamada ao sistema.
+- **Gravação interrompida.** Gatilho: queda de energia ou processo encerrado durante a gravação no próprio arquivo. Consequência: o arquivo fica com parte do texto novo. Teto: um arquivo; a cópia do texto anterior já está completa e sincronizada antes de a gravação começar. Um arquivo criado pela metade fica com marcador sem par e é recusado até ser corrigido à mão; uma cópia interrompida fica com o nome, porque cópias nunca são apagadas.
+- **Plano B.** Restaurar a cópia feita antes da escrita e desligar a gravação (condição de reversão da ADR 0031). Para a janela residual: aplicar com as ferramentas e editores do arquivo fechados; uma edição perdida volta pelo histórico do editor ou é refeita sobre a cópia. Para a gravação interrompida: restaurar a cópia do dia ou, num arquivo criado, apagar o bloco pela metade à mão.
+- **O que falta.** O comando que liga a renderização, a lista de alvos da configuração e a confirmação sobre essa lista (R6); o portão real que responde a cada passo de `apply` (hoje só os testes respondem); o registro de alvo, resultado e hash.
 
 ## Repositório e processo
 

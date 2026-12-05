@@ -1,6 +1,6 @@
 # Parâmetros do fluxo de desenvolvimento (P8): tudo que a esteira de commits poderia fazer de outro jeito
 # fica aqui, com padrão recomendado e explicação. Quem lê este arquivo: `.githooks/commit-msg`,
-# `.github/scripts/check-commits.sh` e `.github/scripts/check-commits.test.sh`.
+# `.github/scripts/check-commits.sh`, `.github/scripts/check-commits.test.sh` e `.github/scripts/check-fix-tests.sh`.
 #
 # O checador valida este arquivo inteiro antes de olhar qualquer mensagem: valor de tipo errado ou fora do domínio
 # (número entre aspas, booleano que não é true/false, opção desconhecida, lista vazia onde precisa de item, expressão
@@ -95,3 +95,21 @@ commits.internal_code_patterns = ['(^|[^a-z0-9])[a-z]{2}-[0-9]{2}([^a-z0-9]|$)',
 # "warn": só avisa no CI quando o commit não tem assinatura verificada (padrão até existir a chave de assinatura).
 # "block": reprova. "off": não confere. O CI verifica os commits do PR.
 signature.mode = "warn"
+
+# ---- Correção de defeito exige teste de regressão ----------------------------------------------------------
+# Lido por `.github/scripts/check-fix-tests.sh` (job `fix-tests` do CI). PR de correção cujo diff não adiciona nem altera
+# nenhum arquivo de teste é reprovado, salvo se o corpo do PR trouxer uma linha com a marca de exceção e um motivo.
+# false desliga a conferência.
+fixes.require_test = true
+
+# Regex estendida, sem diferença de maiúscula, aplicada ao título do PR e ao nome da branch: é correção quando um dos
+# dois começa com `fix`, `fix(...)`, `fix:` ou `fix/` (e não `fixture`). Os títulos de PR daqui costumam não ter prefixo
+# de tipo, por isso a branch `fix/*` também vale.
+fixes.detect_regex = '^fix([^[:alnum:]]|$)'
+
+# Regex estendida aplicada a cada caminho adicionado, alterado ou renomeado no PR (apagar teste não conta).
+fixes.test_path_regex = '(^|/)tests/|(^|/)tests\.rs$|_tests?\.rs$|(^|/)test_[^/]*\.py$|_test\.py$|\.test\.(ts|tsx|mjs|sh)$|\.spec\.(ts|tsx)$'
+
+# Linha do corpo do PR, começando por esta marca e seguida de um motivo não vazio, isenta a correção que não pode ter
+# teste (só documentação ou só CI, por exemplo).
+fixes.exception_marker = "No regression test:"

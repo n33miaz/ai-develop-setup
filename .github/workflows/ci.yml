@@ -4,6 +4,7 @@ name: CI
 on:
   pull_request:
     branches: [develop, homolog, main]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -36,6 +37,31 @@ jobs:
           # O nome da branch vem de fora: entra por variável de ambiente, nunca interpolado no comando.
           HEAD_REF: ${{ github.head_ref }}
         run: bash .github/scripts/check-commits.sh "$BASE_SHA" "$HEAD_SHA" --branch "$HEAD_REF"
+
+  fix-tests:
+    name: fix-tests
+    # Só em PR para a develop. Robôs ficam de fora (as correções deles são de dependências).
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Testar o próprio checador
+        run: bash .github/scripts/check-fix-tests.test.sh
+      - name: Conferir que a correção traz teste de regressão
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Título, corpo e branch vêm de fora: entram por variável de ambiente, nunca interpolados no comando.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          bash .github/scripts/check-fix-tests.sh --title "$PR_TITLE" --branch "$HEAD_REF" --body-file "$RUNNER_TEMP/pr-body.md" "$BASE_SHA" "$HEAD_SHA"
 
   secrets:
     name: secrets
@@ -183,16 +209,16 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.sha }}
           # Casca: janela, interface, processos do teste, dependências e entradas da compilação.
-          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|daemon|fs-executor|launcher|ptyhost|storage|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|daemon|fs-executor|launcher|ptyhost|storage|instructions|devflow|fs-instructions)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Interface: ela mesma e o que ela lê dos contratos (tipos gerados e os Schemas do teste de contrato).
           UI_PATHS: '^(ui/|contracts/generated/|contracts/schemas/)'
           # Contratos: os Schemas e as ferramentas, os tipos Rust gerados deles e o que muda a forma como o rustfmt os escreve.
           CONTRACTS_PATHS: '^(contracts/|crates/contracts/|rust-toolchain\.toml$|rustfmt\.toml$)'
           # PTY: host, daemon, adaptadores ligados a ele, núcleo, contratos, parâmetros, workflow e entradas da compilação.
-          PTY_PATHS: '^(crates/ptyhost/|crates/daemon/|crates/testkit/|crates/contracts/|crates/adapters/(claude|codex|vault|fs)/|crates/storage/|crates/(child-env|core)/|crates/private-dir/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|daemon|fs-executor|ptyhost|storage|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          PTY_PATHS: '^(crates/ptyhost/|crates/daemon/|crates/testkit/|crates/contracts/|crates/adapters/(claude|codex|vault|fs)/|crates/storage/|crates/(child-env|core)/|crates/private-dir/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|daemon|fs-executor|ptyhost|storage|instructions|devflow|fs-instructions)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Executor de arquivos: o crate, o portão que ele julga de novo, os parâmetros dos dois, este workflow e
           # tudo que muda o resultado da compilação.
-          FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|fs-executor|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|fs-executor|instructions|devflow|fs-instructions)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           STORAGE_PATHS: '^(crates/storage/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|storage|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Cofre: o crate, as dependências dele no workspace, este workflow e as entradas da compilação.
           VAULT_PATHS: '^(crates/adapters/vault/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|harnesses|instructions-drift|queue|refusal|routing|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
@@ -614,7 +640,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [commits, secrets, terms, changes, contracts, rust, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
+    needs: [commits, fix-tests, secrets, terms, changes, contracts, rust, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

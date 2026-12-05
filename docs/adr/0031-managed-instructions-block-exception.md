@@ -1,6 +1,6 @@
 # 0031. Managed block in tool instructions files
 
-Status: aceita em 03/12/2026. Substitui em parte a [ADR 0022](0022-account-profile-folders-and-automatic-switching.md): abre uma exceção à proibição de abrir, conferir e criar arquivos dentro da pasta de configuração de uma ferramenta. Nenhum módulo a usa ainda.
+Status: aceita em 03/12/2026. Substitui em parte a [ADR 0022](0022-account-profile-folders-and-automatic-switching.md): abre uma exceção à proibição de abrir, conferir e criar arquivos dentro da pasta de configuração de uma ferramenta. Usada pelo módulo `instructions` do `ads-adapter-fs`.
 
 ## Contexto
 
