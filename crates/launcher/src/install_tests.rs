@@ -283,6 +283,61 @@ fn a_failed_pointer_sync_keeps_the_previous_version_current() {
     assert!(root.versions_dir().join(".2.pending").is_file());
 }
 
+#[test]
+fn a_failed_receipt_rename_is_finished_by_installing_again_without_staging() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "previous"))
+        .unwrap();
+    let blocker = root.versions_dir().join(".2.receipt");
+    let error = root
+        .install_with(
+            "2",
+            |dir| fs::write(dir.join("bin"), "next"),
+            Unlink::PLATFORM,
+            |_| fs::create_dir(&blocker),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("again to finish"), "{error}");
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("2"));
+    assert!(root.versions_dir().join(".2.pending").is_file());
+    fs::remove_dir(&blocker).unwrap();
+    root.install_with(
+        "2",
+        |_| panic!("the package must not be staged again"),
+        Unlink::Unsupported,
+        |_| panic!("the pointer already names the version"),
+    )
+    .unwrap();
+    assert!(blocker.is_file());
+    assert!(!root.versions_dir().join(".2.pending").exists());
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "2");
+    assert!(root.inventory().is_ok());
+}
+
+#[test]
+fn finishing_a_pending_receipt_refuses_a_modified_version() {
+    let root = root_in(&base());
+    let blocker = root.versions_dir().join(".2.receipt");
+    root.install_with(
+        "2",
+        |dir| fs::write(dir.join("bin"), "next"),
+        Unlink::PLATFORM,
+        |_| fs::create_dir(&blocker),
+    )
+    .unwrap_err();
+    fs::remove_dir(&blocker).unwrap();
+    write(&root.versions_dir().join("2/bin"), "mine");
+    let error = root
+        .install_with("2", |_| Ok(()), Unlink::Unsupported, |_| Ok(()))
+        .unwrap_err();
+    assert_ne!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(root.versions_dir().join(".2.pending").is_file());
+    assert_eq!(
+        fs::read_to_string(root.versions_dir().join("2/bin")).unwrap(),
+        "mine"
+    );
+}
+
 fn grant_access_to_others(path: &Path) {
     #[cfg(windows)]
     assert!(

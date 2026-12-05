@@ -226,6 +226,13 @@ impl ProductRoot {
                 "version already installed without a pending activation",
             ));
         }
+        if published && exists(&pending)? && self.pointer_names(version)? {
+            // The pointer already switched and only the receipt rename failed: nothing to stage.
+            let expected = self.read_receipt(&pending)?;
+            let _target = ControlDir::open_user_owned(&target, false)?;
+            self.capture_receipt(&target, version, Some(&expected))?;
+            return seal_receipt(&pending, &installed, version);
+        }
 
         let _target = if published {
             Some(ControlDir::open_user_owned(&target, false)?)
@@ -268,7 +275,11 @@ impl ProductRoot {
             fs::rename(&staging, &target)?;
         }
         self.activate(version, sync_pointer)?;
-        fs::rename(pending, installed)
+        seal_receipt(&pending, &installed, version)
+    }
+
+    fn pointer_names(&self, version: &str) -> io::Result<bool> {
+        Ok(exists(&self.pointer())? && self.read_pointer()? == version)
     }
 
     /// Populates `staging` and returns its receipt, checked against the pending one or published.
@@ -642,6 +653,19 @@ impl Unlink {
             Self::Unsupported => Err(unlink_unsupported()),
         }
     }
+}
+
+/// The version is already current here, so a failure is reported as a pending finalization that
+/// installing the same version again completes without staging the package.
+fn seal_receipt(pending: &Path, installed: &Path, version: &str) -> io::Result<()> {
+    fs::rename(pending, installed).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "version {version} is now current but its receipt is not finalized ({error}); install the same version again to finish"
+            ),
+        )
+    })
 }
 
 fn unlink_unsupported() -> io::Error {
