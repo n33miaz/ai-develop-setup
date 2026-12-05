@@ -14,22 +14,34 @@ use common::Sandbox;
 use rustix::fs::Mode;
 use rustix::process::umask;
 
-const BLOCK: &str = "<!-- ads:begin instructions v1 -->\nrule\n<!-- ads:end -->\n";
+const BLOCK: &str = "<!-- ads:begin instructions v1 -->
+rule
+<!-- ads:end -->
+";
+const NEXT: &str = "<!-- ads:begin instructions v1 -->
+next rule
+<!-- ads:end -->
+";
 
 #[test]
 fn private_files_stay_readable_by_the_owner_under_any_umask() {
     let sandbox = Sandbox::new("instructions-umask");
     let file = sandbox.dir("profile").join("CLAUDE.md");
-    fs::write(&file, "mine\n").unwrap();
     let targets = Targets::new(vec![(Tool::Claude, file.clone())], Settings::defaults()).unwrap();
-    let plan = targets.plan(&file, BLOCK).unwrap();
+    let allow = |_: Step<'_>| Decision::Allowed;
 
     let before = umask(Mode::from_raw_mode(0o400));
-    let result = targets.apply(&plan, "2026-12-03", |_: Step<'_>| Decision::Allowed);
+    let created = targets
+        .plan(&file, BLOCK)
+        .and_then(|plan| targets.apply(&plan, "2026-12-03", allow));
+    let replaced = targets
+        .plan(&file, NEXT)
+        .and_then(|plan| targets.apply(&plan, "2026-12-03", allow));
     umask(before);
 
-    let applied = result.unwrap();
+    created.unwrap();
+    let applied = replaced.unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&file), 0o600, "the written file");
+    assert_eq!(mode(&file), 0o600, "the created file");
     assert_eq!(mode(&applied.backup.unwrap()), 0o600, "the copy");
 }

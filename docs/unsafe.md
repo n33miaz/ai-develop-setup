@@ -7,7 +7,7 @@ A contagem só sobe com justificativa aqui.
 | Crate | Blocos `unsafe` | Motivo |
 |---|---|---|
 | `ads-ptyhost` | 30 | chamadas da API do Windows, listadas abaixo |
-| `ads-adapter-fs` | 11 | chamadas da API do Windows para abrir, mover e apagar por identificador aberto, para classificar o volume e para criar a cópia e o temporário do bloco de instruções só com o usuário na lista de acesso, listadas abaixo; no Linux as mesmas operações vêm do `rustix`, sem `unsafe` |
+| `ads-adapter-fs` | 11 | chamadas da API do Windows para abrir, mover e apagar por identificador aberto, para classificar o volume e para criar a cópia e o arquivo novo do bloco de instruções só com o usuário na lista de acesso, listadas abaixo; no Linux as mesmas operações vêm do `rustix`, sem `unsafe` |
 | `ads-testkit` | 7 | só de teste, fora de qualquer binário do produto; listados abaixo |
 | `ads-adapter-vault` | 6 | operações por nome no cofre do Windows e tratamento da memória devolvida |
 | `ads-private-dir` | 21 | chamadas da API do Windows para criar pastas privadas e arquivos de controle só do usuário, conferir dono e lista de acesso e operar relativo à pasta aberta, listadas abaixo (3 delas habilitadas em testes ou com `test-support`); no Unix o mesmo vem da biblioteca padrão e do `rustix`, sem `unsafe` |
@@ -46,12 +46,12 @@ A biblioteca padrão só abre, move e apaga por caminho, e um caminho é resolvi
 
 | Onde | Blocos | Chamada | Motivo |
 |---|---|---|---|
-| `open_with` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir ou criar uma entrada por um nome só, relativa a uma pasta aberta, sem seguir ponto de reanálise, e criar a cópia e o temporário do bloco de instruções já com o descritor privado |
+| `open_with` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir ou criar uma entrada por um nome só, relativa a uma pasta aberta, sem seguir ponto de reanálise, e criar a cópia e o arquivo novo do bloco de instruções já com o descritor privado |
 | `LocalMemory::drop` | 1 | `LocalFree` | liberar a memória que o sistema alocou (texto do identificador, descritor de segurança) |
 | `user_sid` | 4 | `GetTokenInformation` no pseudo identificador do token do próprio processo, leitura do ponteiro inicial do `TOKEN_USER` preenchido, `ConvertSidToStringSidW`, `PWSTR::to_string` | ler em texto (`S-1-...`) o usuário do próprio processo |
 | `private_descriptor` | 1 | `ConvertStringSecurityDescriptorToSecurityDescriptorW` | montar o descritor com dono e lista de acesso protegida de uma entrada só, a do usuário, para a cópia não ficar mais aberta que o original |
 | `query` | 1 | `GetFileInformationByHandleEx` | ler do identificador aberto os atributos, a identidade (volume e identificador de arquivo), o tamanho, o número de vínculos físicos e a lista de nomes de uma pasta |
-| `apply` | 1 | `NtSetInformationFile` | mover sem substituir o destino, substituir o arquivo de instruções pelo temporário e apagar, todos sobre o identificador aberto |
+| `apply` | 1 | `NtSetInformationFile` | mover sem substituir o destino e apagar, os dois sobre o identificador aberto |
 | `query_volume` | 1 | `NtQueryVolumeInformationFile` | ler do identificador aberto da cerca o sistema de arquivos do volume, se ele abre por identificador e se é remoto: só onde a identidade separa um objeto recriado do substituído o executor apaga de verdade e restaura |
 
 ## `ads-testkit` (`crates/testkit/src/win.rs`), só de teste
