@@ -235,8 +235,13 @@ o ponteiro anterior fica). Nomes e limites ficam em
 A raiz, `versions`, cada pasta de versão e a montagem são criadas acessíveis só
 pela conta atual (no Unix, modo 0700; no Windows, dono e lista de acesso
 protegida só com a conta). Uma dessas pastas já existente com outro dono ou com
-acesso de outra conta além do sistema local faz a instalação, o dry-run e a leitura da versão atual
-devolverem `PermissionDenied` antes de gravar ou remover qualquer coisa. A
+acesso de outra conta além do sistema local faz a operação que a usa devolver
+`PermissionDenied` antes de gravar ou remover qualquer coisa. Cada operação confere só as
+pastas que usa: a instalação confere a raiz, `versions` e, numa retomada, a pasta da versão
+publicada; a leitura da versão atual confere a raiz, `versions` e a pasta da versão que
+`current` aponta; o dry-run e a desinstalação conferem a raiz, `versions` e todas as pastas
+de versão. Assim, uma versão antiga com acesso aberto não impede a instalação de outra versão
+nem a leitura da atual, mas impede o dry-run e a desinstalação. A
 conferência é a mesma da pasta de controle (`ControlDir::open_user_owned`, em
 `crates/private-dir`). Uma sessão elevada do Windows cria pastas com dono
 Administradores, que são recusadas; instale numa sessão comum. Para seguir,
