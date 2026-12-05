@@ -123,7 +123,7 @@ Como ler:
 
 ## Fixar o `ci-ok` ao GitHub Actions
 
-Sem `integration_id`, qualquer check run ou status de commit chamado `ci-ok`, vindo de qualquer app ou token com escrita em checks ou statuses, satisfaz a regra. Com `integration_id: 15368`, só vale o que o app do GitHub Actions publica. No repositório, isso é o job `ci-ok` do `ci.yml` e o status `ci-ok` que o `dependabot-coauthor.yml` copia, com o token do workflow, para o commit reescrito de um PR do Dependabot; o teste abaixo reprova um terceiro.
+Sem `integration_id`, qualquer check run ou status de commit chamado `ci-ok`, vindo de qualquer app ou token com escrita em checks ou statuses, satisfaz a regra. Com `integration_id: 15368`, só vale o que o app do GitHub Actions publica. No repositório, isso é o job `ci-ok` do `ci.yml`; já o status `ci-ok` que o `dependabot-coauthor.yml` copia para o commit reescrito de um PR do Dependabot é um commit status postado com o token do workflow (`GITHUB_TOKEN`), sem atribuição do app GitHub Actions (ver o passo 4 de verificação e a instrução de rollback abaixo); o teste abaixo reprova um terceiro.
 
 O 15368 é o `app.id` dos check runs `ci-ok` dos commits da `develop`:
 

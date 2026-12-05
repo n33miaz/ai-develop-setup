@@ -125,6 +125,18 @@ test('the reported error output hides access links and tokens', async () => {
   ])
 })
 
+for (const [length, shown] of [
+  [43, '[redacted]'],
+  [42, 'A'.repeat(42)],
+]) {
+  test(`a ${length}-character run token is ${shown === '[redacted]' ? 'hidden' : 'kept'}`, async () => {
+    // A run token is 32 random bytes in base64url: 43 characters without padding.
+    const token = 'A'.repeat(length)
+    const message = await startupFailure(`console.error('token ${token}'); process.exitCode = 1`)
+    assert.equal(message.split(String.fromCharCode(10)).at(-1), `token ${shown}`)
+  })
+}
+
 test('a token cut by the capture limit is not reported', async () => {
   const token = 'Ab0_-'.repeat(9)
   // The last 64 KiB of this output start inside the token.
@@ -216,6 +228,33 @@ test(
         await rmdir(directory)
       }
     })
+  },
+)
+
+test(
+  'the browser temporary directory left in the socket directory is reported',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const fixture = await createScratchFixture()
+    const reports = []
+    let leftover
+    let socketDirectory
+    t.after(async () => {
+      await ignoreMissing(rmdir(leftover))
+      await ignoreMissing(rmdir(socketDirectory))
+      await removeScratchFixture(fixture)
+    })
+    await withTestDirectory(
+      fixture,
+      async (paths) => {
+        socketDirectory = paths.socketDirectory
+        leftover = join(socketDirectory, 'org.chromium.Chromium.scoped_dir.test')
+        await mkdir(leftover)
+      },
+      (message) => reports.push(message),
+    )
+    assert.deepEqual(await readdir(socketDirectory), ['org.chromium.Chromium.scoped_dir.test'])
+    assert.deepEqual(reports, [`Browser test Unix socket directory ${socketDirectory}: 1 retained`])
   },
 )
 
@@ -577,6 +616,39 @@ test('polling asks again when a navigation drops an evaluation', { timeout: 2000
   )
   assert.equal(result, 'loaded')
   assert.equal(polls, 2)
+})
+
+test(
+  'a polling timeout reports the last swallowed error as its cause',
+  { timeout: 2000 },
+  async () => {
+    const ws = new TestSocket()
+    const send = cdpRequests(ws)
+    const dropped = { code: -32000, message: 'Inspected target navigated or closed' }
+    await assert.rejects(
+      until(
+        () => {
+          const request = send('Runtime.evaluate')
+          ws.reply(ws.lastId, undefined, dropped)
+          return request
+        },
+        'Page did not load',
+        2,
+      ),
+      (error) => {
+        assert.equal(error.message, 'Page did not load')
+        assert.equal(error.cause.cause.message, 'Inspected target navigated or closed')
+        return true
+      },
+    )
+  },
+)
+
+test('a polling timeout without errors has no cause', { timeout: 2000 }, async () => {
+  await assert.rejects(
+    until(() => false, 'Never ready', 1),
+    (error) => error.message === 'Never ready' && error.cause === undefined,
+  )
 })
 
 test('polling stops on any other protocol error', { timeout: 2000 }, async () => {

@@ -2,7 +2,9 @@
 
 import json
 import re
+import tempfile
 import unittest
+from pathlib import Path
 
 from check_deps import ROOT
 
@@ -19,11 +21,11 @@ def documented_ruleset():
     raise AssertionError("ruleset JSON not found in docs/rulesets.md")
 
 
-def ci_ok_publishers():
+def ci_ok_publishers(workflows_dir=WORKFLOWS):
     found = set()
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+    for path in sorted(workflows_dir.glob("*.y*ml")):
         for line in path.read_text(encoding="utf-8").splitlines():
-            if re.fullmatch(r"\s+(name:\s*)?['\"]?ci-ok['\"]?:?\s*", line):
+            if re.fullmatch(r"\s+(name:\s*)?['\"]?ci-ok['\"]?:?\s*(#.*)?", line):
                 found.add((path.name, "job"))
             if re.search(r"\b(context|name)=['\"]?ci-ok\b", line):
                 found.add((path.name, "api"))
@@ -41,6 +43,15 @@ class RulesetDocTest(unittest.TestCase):
             ci_ok_publishers(),
             {("ci.yml", "job"), ("dependabot-coauthor.yml", "api")},
         )
+
+    def test_ci_ok_job_name_matches_trailing_yaml_comment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workflows = Path(tmp)
+            (workflows / "commented.yml").write_text(
+                "jobs:\n  gate:\n    name: ci-ok # required gate\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ci_ok_publishers(workflows), {("commented.yml", "job")})
 
 
 if __name__ == "__main__":

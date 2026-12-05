@@ -1,43 +1,4 @@
-use serde::Deserialize;
-
-const INSTALLER_DEFAULTS: &str = include_str!("../../../defaults/installer.toml");
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum PackageSource {
-    Ci,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum PackageChannel {
-    Prerelease,
-    Stable,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallerConfig {
-    package_source: PackageSource,
-    package_channel: PackageChannel,
-    install_dir_relative: String,
-    create_start_menu_shortcut: bool,
-    create_desktop_shortcut: bool,
-    file_organization_enabled: bool,
-}
-
-impl InstallerConfig {
-    fn parse(input: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let config: Self = toml::from_str(input)?;
-        let path = &config.install_dir_relative;
-        if !crate::verify::safe_relative_path(path)
-            || path.contains(|ch: char| ch.is_control() || "<>\"|?*".contains(ch))
-        {
-            return Err("install_dir_relative must be a safe relative path".into());
-        }
-        Ok(config)
-    }
-}
+use crate::installer_config::{INSTALLER_DEFAULTS, InstallerConfig, PackageChannel, PackageSource};
 
 #[test]
 fn reads_the_shipped_defaults() {
@@ -47,7 +8,13 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.install_dir_relative, "ai-develop-setup");
     assert!(config.create_start_menu_shortcut);
     assert!(!config.create_desktop_shortcut);
+    assert_eq!(config.shortcut_name, "ai-develop-setup");
     assert!(!config.file_organization_enabled);
+    assert!(config.dry_run);
+    assert!(!config.consent_before_creating_folders);
+    assert_eq!(config.apply_folders, ["private", "profiles"]);
+    assert_eq!(config.apply_journal_file, "installer-apply.jsonl");
+    assert_eq!(config.first_run_tools, ["claude", "codex"]);
 }
 
 #[test]
@@ -113,4 +80,59 @@ fn rejects_invalid_sources_channels_and_install_paths() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
     }
+}
+
+#[test]
+fn rejects_unsafe_apply_folders_and_journal_names() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for (key, value) in [
+        ("apply_folders", vec!["../outside"]),
+        ("apply_folders", vec!["/abs"]),
+        ("apply_folders", vec!["C:/abs"]),
+        ("apply_folders", vec!["a", "a"]),
+        ("apply_folders", vec![""]),
+        ("apply_folders", vec!["a?"]),
+        ("apply_journal_file", vec!["sub/file.jsonl"]),
+        ("apply_journal_file", vec![""]),
+        ("apply_journal_file", vec![".."]),
+        ("apply_journal_file", vec![r"logs\journal"]),
+        ("apply_journal_file", vec![r"..\journal"]),
+        ("apply_journal_file", vec!["C:journal"]),
+        ("apply_journal_file", vec!["nul.jsonl"]),
+    ] {
+        let mut config = defaults.clone();
+        let value: toml::Value = if key == "apply_folders" {
+            value.into()
+        } else {
+            value[0].into()
+        };
+        config.insert(key.into(), value);
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{error}");
+    }
+}
+
+#[test]
+fn rejects_invalid_first_run_tool_names() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for names in [
+        vec![""],
+        vec!["claude", "claude"],
+        vec!["Claude"],
+        vec!["a/b"],
+        vec!["a b"],
+    ] {
+        let mut config = defaults.clone();
+        config.insert("first_run_tools".into(), names.into());
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains("first_run_tools"), "{error}");
+    }
+    let mut config = defaults;
+    config.insert("first_run_tools".into(), Vec::<String>::new().into());
+    assert!(
+        InstallerConfig::parse(&config.to_string())
+            .unwrap()
+            .first_run_tools
+            .is_empty()
+    );
 }
