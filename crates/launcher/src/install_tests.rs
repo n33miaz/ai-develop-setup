@@ -80,18 +80,25 @@ fn confirmed_plan_refuses_a_later_version_or_changed_payload() {
 }
 
 #[test]
-fn uninstall_preserves_unrecorded_and_modified_files() {
+fn uninstall_refuses_a_version_with_foreign_or_modified_content() {
     for (name, contents) in [("notes.txt", "notes"), ("bin", "user replacement")] {
         let root = root_in(&base());
-        root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
-            .unwrap();
-        let foreign = root.versions_dir().join("1").join(name);
+        root.install_version("1", |dir| {
+            fs::write(dir.join("bin"), "installed")?;
+            fs::write(dir.join("data"), "untouched")
+        })
+        .unwrap();
+        let version = root.versions_dir().join("1");
+        let foreign = version.join(name);
         write(&foreign, contents);
-        if let Ok(plan) = root.plan_uninstall() {
-            assert!(!plan.entries().any(|entry| entry == foreign));
-            root.uninstall(&plan).unwrap();
-        }
+        assert!(root.inventory().is_err());
+        assert!(root.plan_uninstall().is_err());
         assert_eq!(fs::read_to_string(foreign).unwrap(), contents);
+        assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+        assert_eq!(
+            fs::read_to_string(version.join("data")).unwrap(),
+            "untouched"
+        );
     }
 }
 
