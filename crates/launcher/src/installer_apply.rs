@@ -1,4 +1,5 @@
-//! `--installer-apply`: runs the installer plan steps that need no backup, in plan order.
+//! `--installer-apply`: runs the installer plan steps that need no backup, in plan order,
+//! resuming from the installation journal.
 
 use std::{
     ffi::OsString,
@@ -45,6 +46,9 @@ pub(crate) struct StepResult {
 pub(crate) trait Runner {
     /// `Err` is the reason the step failed.
     fn run(&mut self, step: &Step) -> Result<Outcome, String>;
+
+    /// Whether what a completed step left behind is still in place. Changes nothing.
+    fn still_valid(&mut self, step: &Step) -> bool;
 }
 
 pub(crate) trait Journal {
@@ -98,15 +102,55 @@ pub(crate) fn require_consent(consent: bool) -> Result<(), String> {
     }
 }
 
+/// The steps the journal in `root` records as completed; none before the folder or the file
+/// exists. A journal that cannot be trusted, or that completed a step outside `steps`, is an
+/// error. Creates and changes nothing.
+fn recorded_progress(root: &Path, file: &str, steps: &[Step]) -> Result<Vec<String>, String> {
+    let completed = match journal::open(root) {
+        Ok(dir) => journal::completed(&dir, file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+    .map_err(|error| {
+        format!("installation progress cannot be read, nothing was changed: {error}")
+    })?;
+    if let Some(unknown) = completed
+        .iter()
+        .find(|done| steps.iter().all(|step| step.id != **done))
+    {
+        return Err(format!(
+            "installation journal {} belongs to another plan: it completed step {unknown:?}, \
+             which this plan does not have; nothing was changed: move the file elsewhere to run \
+             every step again",
+            root.join(file).display()
+        ));
+    }
+    Ok(completed)
+}
+
 /// Runs the steps in order and stops at the first failure. Steps that need a backup are skipped
-/// and reported. Each result goes to the journal before the next step starts.
+/// and reported. A step in `completed` that is still valid is reported as already done, without
+/// running it or adding to the journal. Every other result goes to the journal before the next
+/// step starts.
 pub(crate) fn apply(
     steps: &[Step],
+    completed: &[String],
     runner: &mut dyn Runner,
     journal: &mut dyn Journal,
 ) -> Result<Vec<StepResult>, Failure> {
+    let ids: Vec<&str> = steps.iter().map(|step| step.id.as_str()).collect();
+    let pending = journal::remaining(&ids, completed);
     let mut results = Vec::new();
     for step in steps {
+        if !step.needs_backup() && !pending.contains(&step.id.as_str()) && runner.still_valid(step)
+        {
+            results.push(StepResult {
+                id: step.id.clone(),
+                outcome: Outcome::AlreadyDone,
+                detail: None,
+            });
+            continue;
+        }
         let result = if step.needs_backup() {
             StepResult {
                 id: step.id.clone(),
@@ -162,6 +206,13 @@ impl Runner for FolderRunner {
             StepKind::OrganizeFiles => Err("step needs a backup".into()),
         }
     }
+
+    fn still_valid(&mut self, step: &Step) -> bool {
+        match &step.kind {
+            StepKind::PrivateFolder(path) => first_run::is_private_folder(path),
+            StepKind::OrganizeFiles => false,
+        }
+    }
 }
 
 /// The installation journal (`journal`) in the install folder, which the first step creates.
@@ -193,6 +244,7 @@ pub(crate) fn run_command(
     let root = install_root(&config, local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
     let steps = plan(&config, &root);
+    let completed = recorded_progress(&root, &config.apply_journal_file, &steps)?;
     let mut journal = FileJournal {
         folder: root,
         file: config.apply_journal_file.clone(),
@@ -203,7 +255,7 @@ pub(crate) fn run_command(
             .map(|result| format!("{}: {}", result.id, result.outcome.label()))
             .collect()
     };
-    match apply(&steps, &mut FolderRunner, &mut journal) {
+    match apply(&steps, &completed, &mut FolderRunner, &mut journal) {
         Ok(results) => Ok(report(&results)),
         Err(failure) => {
             let mut lines = report(&failure.results);

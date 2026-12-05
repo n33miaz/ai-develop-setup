@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:record:organize-plan:1",
+  "title": "Plano de organização de uma pasta",
+  "description": "Proposta de mover os arquivos de uma pasta escolhida para subpastas por categoria. Cada movimento traz a origem, o destino, o local da cópia de segurança e o consentimento daquele item. Todos os caminhos são relativos à pasta escolhida (root); nenhum sai dela. Com dry_run verdadeiro nenhum item pode estar consentido, e só um plano com dry_run falso e itens consentidos é executável. Os itens recusados no planejamento ficam em skipped, com o motivo.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "plan_id",
+    "created_at",
+    "root",
+    "dry_run",
+    "moves",
+    "skipped"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "plan_id": {
+      "$ref": "urn:ads:common:ulid:1"
+    },
+    "created_at": {
+      "$ref": "urn:ads:common:timestamp:1"
+    },
+    "root": {
+      "$ref": "urn:ads:common:abspath:2"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "moves": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "destination",
+          "backup",
+          "category",
+          "consent"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/$defs/entry_name"
+          },
+          "destination": {
+            "$ref": "#/$defs/entry_path"
+          },
+          "backup": {
+            "$ref": "#/$defs/entry_path"
+          },
+          "category": {
+            "$ref": "#/$defs/entry_name"
+          },
+          "consent": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/$defs/listed_name"
+          },
+          "reason": {
+            "enum": [
+              "directory",
+              "symlink",
+              "special",
+              "hidden",
+              "unsafe_name",
+              "name_conflict"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "dry_run": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "moves": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "consent": {
+              "const": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "entry_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Um nome só, que o Windows lê como está escrito: sem separador de caminho, sem dois-pontos, sem caractere de controle, sem ponto ou espaço no fim (o que exclui '.' e '..'), sem nome de dispositivo (com qualquer extensão) e sem nome curto 8.3.",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+$",
+      "not": {
+        "anyOf": [
+          {
+            "$comment": "Termina em ponto ou espaço, '.' e '..' incluídos.",
+            "pattern": "[. ]$"
+          },
+          {
+            "$comment": "Nome de dispositivo, com ou sem extensão.",
+            "pattern": "^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3])[ \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(\\.[^/]*)?$"
+          },
+          {
+            "$comment": "Nome curto 8.3.",
+            "pattern": "~[0-9]+(\\.|$)"
+          }
+        ]
+      }
+    },
+    "entry_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem segmento vazio, em que cada segmento obedece às regras de um nome só (entry_name).",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(/[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*$",
+      "not": {
+        "anyOf": [
+          {
+            "$comment": "Segmento que termina em ponto ou espaço, '.' e '..' incluídos.",
+            "pattern": "[. ](/|$)"
+          },
+          {
+            "$comment": "Segmento que é nome de dispositivo, com ou sem extensão.",
+            "pattern": "(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3])[ \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(\\.[^/]*)?(/|$)"
+          },
+          {
+            "$comment": "Segmento que é nome curto 8.3.",
+            "pattern": "~[0-9]+(\\.|/|$)"
+          }
+        ]
+      }
+    },
+    "listed_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Nome de um item listado e recusado, que nunca vira caminho: sem separador, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+$",
+      "not": {
+        "pattern": "^\\.\\.?$"
+      }
+    }
+  },
+  "examples": [
+    {
+      "version": 1,
+      "plan_id": "01JD0000000000000000000001",
+      "created_at": "2026-12-03T12:00:00Z",
+      "root": "C:\\Users\\me\\Downloads",
+      "dry_run": true,
+      "moves": [
+        {
+          "source": "photo.jpg",
+          "destination": "images/photo.jpg",
+          "backup": ".ads-backup/01JD0000000000000000000001/photo.jpg",
+          "category": "images",
+          "consent": false
+        }
+      ],
+      "skipped": [
+        {
+          "name": "link.lnk",
+          "reason": "symlink"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "01-consent-in-dry-run.json": {
+    "rule": "Com dry_run verdadeiro nenhum item pode estar consentido.",
+    "keyword": "const",
+    "instancePath": "/moves/0/consent"
+  },
+  "02-parent-destination.json": {
+    "rule": "O destino não sai da pasta escolhida.",
+    "keyword": "not",
+    "instancePath": "/moves/0/destination"
+  },
+  "03-parent-source.json": {
+    "rule": "A origem é um nome só, nunca '..'.",
+    "keyword": "not",
+    "instancePath": "/moves/0/source"
+  },
+  "04-nested-source.json": {
+    "rule": "A origem é um nome só, sem separador de caminho.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/source"
+  },
+  "05-absolute-backup.json": {
+    "rule": "O local da cópia de segurança é relativo à pasta escolhida.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/backup"
+  },
+  "06-backslash-destination.json": {
+    "rule": "O destino usa barra normal, sem barra invertida.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/destination"
+  },
+  "07-consent-not-boolean.json": {
+    "rule": "O consentimento é verdadeiro ou falso, nunca outro valor.",
+    "keyword": "type",
+    "instancePath": "/moves/0/consent"
+  },
+  "08-unknown-field.json": {
+    "rule": "O plano não aceita campo fora do contrato.",
+    "keyword": "additionalProperties",
+    "instancePath": "",
+    "params": {
+      "additionalProperty": "extra"
+    }
+  },
+  "09-no-consent-field.json": {
+    "rule": "Todo item traz o seu consentimento.",
+    "keyword": "required",
+    "instancePath": "/moves/0",
+    "params": {
+      "missingProperty": "consent"
+    }
+  },
+  "10-drive-prefix.json": {
+    "rule": "O destino usa um caminho relativo sem prefixo de unidade.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/destination"
+  },
+  "11-drive-relative.json": {
+    "rule": "O destino não é relativo a outra unidade.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/destination"
+  },
+  "12-colon-source.json": {
+    "rule": "A origem não tem dois-pontos.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/source"
+  },
+  "13-dot-space-source.json": {
+    "rule": "A origem não é '..' com espaço no fim, que o Windows lê como '..'.",
+    "keyword": "not",
+    "instancePath": "/moves/0/source"
+  },
+  "14-trailing-dot-destination.json": {
+    "rule": "Nenhum segmento do destino termina em ponto.",
+    "keyword": "not",
+    "instancePath": "/moves/0/destination"
+  },
+  "15-device-destination.json": {
+    "rule": "O destino não usa nome de dispositivo do Windows.",
+    "keyword": "not",
+    "instancePath": "/moves/0/destination"
+  },
+  "16-device-source.json": {
+    "rule": "A origem não é nome de dispositivo, com ou sem extensão.",
+    "keyword": "not",
+    "instancePath": "/moves/0/source"
+  },
+  "17-short-name-source.json": {
+    "rule": "A origem não é um nome curto 8.3.",
+    "keyword": "not",
+    "instancePath": "/moves/0/source"
+  },
+  "18-c1-control-destination.json": {
+    "rule": "O destino não tem caractere de controle C1.",
+    "keyword": "pattern",
+    "instancePath": "/moves/0/destination"
+  }
+}
