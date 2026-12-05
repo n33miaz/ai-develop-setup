@@ -14,6 +14,7 @@ max_file_bytes = 1048576
 # copias do dia ja ocupadas, nada e gravado: apague as copias velhas a mao ou espere o dia seguinte.
 max_backups = 99
 
-# Teto de pares de linhas usados pelo diff do bloco gerenciado. Acima dele, o diff cai para
-# substituicao completa do bloco, sem matriz quadratica. Valor em pares de linhas, de cada lado.
+# Teto da tabela do diff do bloco gerenciado, em celulas: (linhas do bloco velho + 1) vezes
+# (linhas do bloco novo + 1). Acima dele, o diff cai para substituicao completa do bloco, sem matriz
+# quadratica. 1000000 equivale a cerca de 1000 linhas de cada lado.
 max_diff_cells = 1000000
