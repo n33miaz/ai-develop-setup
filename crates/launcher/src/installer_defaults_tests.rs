@@ -15,6 +15,10 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.apply_folders, ["private", "profiles"]);
     assert_eq!(config.apply_journal_file, "installer-apply.jsonl");
     assert_eq!(config.first_run_tools, ["claude", "codex"]);
+    assert_eq!(config.product_dir_name, "ai-develop-setup");
+    assert_eq!(config.versions_dir_name, "versions");
+    assert_eq!(config.current_file_name, "current");
+    assert_eq!(config.uninstall_max_depth, 32);
 }
 
 #[test]
@@ -34,7 +38,12 @@ fn rejects_missing_or_mistyped_settings() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
 
-        config.insert(key.clone(), 42.into());
+        let mistyped = if key == "uninstall_max_depth" {
+            "32".into()
+        } else {
+            42.into()
+        };
+        config.insert(key.clone(), mistyped);
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
     }
@@ -135,4 +144,35 @@ fn rejects_invalid_first_run_tool_names() {
             .first_run_tools
             .is_empty()
     );
+}
+
+#[test]
+fn rejects_layout_values_the_install_layout_refuses() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    let cases: [(&str, toml::Value); 9] = [
+        ("product_dir_name", "..".into()),
+        ("product_dir_name", "a/b".into()),
+        ("versions_dir_name", "..".into()),
+        ("versions_dir_name", "current".into()),
+        ("current_file_name", ".hidden".into()),
+        ("current_file_name", "versions".into()),
+        ("uninstall_max_depth", 0.into()),
+        ("uninstall_max_depth", 257.into()),
+        ("uninstall_max_depth", (-1).into()),
+    ];
+    for (key, value) in cases {
+        let mut config = defaults.clone();
+        config.insert(key.into(), value);
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{key}: {error}");
+    }
+    for (key, value) in [
+        ("versions_dir_name", toml::Value::from(3)),
+        ("uninstall_max_depth", "32".into()),
+    ] {
+        let mut config = defaults.clone();
+        config.insert(key.into(), value);
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{key}: {error}");
+    }
 }

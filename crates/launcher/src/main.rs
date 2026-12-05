@@ -4,6 +4,10 @@ mod console;
 // Called by the installer first-run step, which is not wired yet.
 #[allow(dead_code)]
 mod first_run;
+mod host_tuning;
+#[cfg(test)]
+mod host_tuning_tests;
+mod install;
 mod installer_apply;
 mod installer_config;
 #[cfg(test)]
@@ -168,12 +172,13 @@ impl Config {
     }
 }
 
-/// Windows device names (with or without an extension, any case) that cannot be file names.
+/// Windows device names (with or without an extension or trailing spaces, any case) that cannot be file names.
 pub(crate) fn reserved_control_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().to_lowercase();
-    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+    let stem = name.split('.').next().unwrap_or_default();
+    let stem_lower = stem.trim_end_matches(' ').to_lowercase();
+    matches!(stem_lower.as_str(), "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|suffix| {
+            stem_lower.strip_prefix(prefix).is_some_and(|suffix| {
                 let mut chars = suffix.chars();
                 matches!(
                     (chars.next(), chars.next()),

@@ -1,17 +1,18 @@
-name: Tarefa
-description: Uma entrega do projeto (uma issue por entrega, aberta antes do trabalho).
+name: Task
+description: One project delivery (one issue per delivery, opened before the work).
 body:
   - type: markdown
     attributes:
       value: |
-        **Esta issue é pública.** Não cole dados pessoais, nomes de pessoas ou de empresas, e-mails, caminhos da sua máquina, tokens ou segredos. Descreva o pedido em termos genéricos.
-        **Título:** em inglês, descreve o problema ou o resultado esperado, no imperativo ou como frase nominal, com inicial maiúscula, sem prefixo `tipo(escopo):` (isso é de commit), sem ponto final, até 72 caracteres. Exemplos: "Prevent deletions outside the workspace", "Terminal host loses output when the client reconnects".
-        **Classificação:** escolha o tipo e a área abaixo e aplique os rótulos correspondentes (`type: ...` e `area: ...`) ao abrir a issue; o formulário não aplica rótulo sozinho. A lista está no CONTRIBUTING.md.
+        **This issue is public.** Do not paste personal data, names of people or companies, e-mail addresses, paths from your machine, tokens or secrets. Describe the request in generic terms.
+        **Language:** write the title, the body and the comments in English.
+        **Title:** describes the problem or the expected result, in the imperative or as a noun phrase, starting with a capital letter, with no `type(scope):` prefix (that is for commits), no trailing period, up to 72 characters. Examples: "Prevent deletions outside the workspace", "Terminal host loses output when the client reconnects".
+        **Classification:** choose the type and area below and apply the matching labels (`type: ...` and `area: ...`) when opening the issue; the form does not apply labels by itself. The list is in CONTRIBUTING.md.
   - type: dropdown
     id: type
     attributes:
-      label: Tipo
-      description: O rótulo `type:` desta entrega.
+      label: Type
+      description: The `type:` label of this delivery.
       options:
         - "type: feature"
         - "type: fix"
@@ -24,8 +25,8 @@ body:
   - type: dropdown
     id: area
     attributes:
-      label: Área
-      description: O rótulo `area:` de cada módulo que a entrega toca (ver docs/modules.md).
+      label: Area
+      description: The `area:` label of each module the delivery touches (see docs/modules.md).
       multiple: true
       options:
         - "area: contracts"
@@ -44,36 +45,36 @@ body:
   - type: textarea
     id: objective
     attributes:
-      label: Objetivo
-      description: O que esta entrega resolve, em poucas linhas.
+      label: Objective
+      description: What this delivery solves, in a few lines.
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
-      label: Critério de aceite
-      description: Como saberemos que está pronto, de forma verificável (teste, comando, comportamento observado). Miudezas da mesma entrega entram aqui como checklist.
+      label: Acceptance criteria
+      description: How we will know it is done, in a verifiable way (test, command, observed behavior). Small items of the same delivery go here as a checklist.
       placeholder: "- [ ] ..."
     validations:
       required: true
   - type: checkboxes
     id: principles
     attributes:
-      label: Princípios tocados
-      description: Marque os que esta entrega afeta (detalhes em AGENTS.md).
+      label: Principles touched
+      description: Check the ones this delivery affects (details in AGENTS.md).
       options:
-        - label: P1 Coesão
-        - label: P2 Acoplamento
-        - label: P3 Segurança
-        - label: P4 Prevenção
-        - label: P5 Mitigação de riscos
-        - label: P6 Reparo
-        - label: P7 Melhora contínua
-        - label: P8 Parametrização
+        - label: P1 Cohesion
+        - label: P2 Coupling
+        - label: P3 Security
+        - label: P4 Prevention
+        - label: P5 Risk mitigation
+        - label: P6 Repair
+        - label: P7 Continuous improvement
+        - label: P8 Parameterization
   - type: textarea
     id: notes
     attributes:
-      label: Notas
-      description: Riscos, dependências ou decisões pendentes. Opcional.
+      label: Notes
+      description: Risks, dependencies or pending decisions. Optional.
     validations:
       required: false

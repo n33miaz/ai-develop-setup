@@ -37,6 +37,9 @@ jobs:
           python3 tools/package/build_package.py build --source tools/package/fixture \
             --version "0.1.0-ci.${GITHUB_RUN_ID}+${GITHUB_SHA::7}" --out "$out"
           python3 tools/package/build_package.py verify --manifest "$out"/*.manifest.json --archive "$out"/*.zip
+          mkdir "$RUNNER_TEMP/extracted"
+          unzip -q "$out"/*.zip -d "$RUNNER_TEMP/extracted"
+          python3 tools/package/build_package.py verify-dir --manifest "$out"/*.manifest.json --dir "$RUNNER_TEMP/extracted"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package

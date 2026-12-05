@@ -35,3 +35,4 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0029](0029-installer-v0-1-0.md) | 0029. Installer for v0.1.0 | proposta |
 | [0030](0030-maintainer-only-commit-authorship.md) | 0030. Commits só do mantenedor | aceita em 30/11/2026 |
 | [0031](0031-managed-instructions-block-exception.md) | 0031. Managed block in tool instructions files (substitui em parte a 0022) | aceita em 03/12/2026 |
+| [0032](0032-host-tuning-defaults-for-executors.md) | 0032. Host tuning defaults for agent executors | proposta |
