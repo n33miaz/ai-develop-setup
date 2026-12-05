@@ -17,7 +17,9 @@ default_cfg="$root/defaults/devflow.toml"
 agent_cfg="$tmp/agent-author.toml"
 sed 's/^ai_attribution = .*/ai_attribution = "agent-author"/' "$default_cfg" > "$agent_cfg" || exit 2
 legacy_cfg="$tmp/executor.toml"
-sed 's/^ai_attribution = .*/ai_attribution = "executor"/' "$default_cfg" > "$legacy_cfg" || exit 2
+sed -e 's/^ai_attribution = .*/ai_attribution = "executor"/' \
+  -e 's/^coauthors.allowed = .*/coauthors.allowed = ["noreply@anthropic.com", "noreply@openai.com", "130704790+n33miaz@users.noreply.github.com"]/' \
+  "$default_cfg" > "$legacy_cfg" || exit 2
 export ADS_DEVFLOW_TOML="$legacy_cfg"
 
 author='12345+usuario@users.noreply.github.com'
@@ -202,6 +204,18 @@ expect_branch 1 "feature/9-m1-contracts"
 expect_branch 1 "feature/20-T-012-gaps"
 
 # ---- Parâmetros: o arquivo de configuração manda (P8)
+# Padrão enviado: commits só do mantenedor, sem coautor de IA
+for name in p-claude p-codex; do
+  if ADS_DEVFLOW_TOML="$default_cfg" bash "$checker" --message "$tmp/$name.txt" --author "$author" > /dev/null 2>&1; then
+    failed=$((failed + 1)); echo "FALHA o padrão enviado aceita coautor de IA: $name"
+  else
+    passed=$((passed + 1)); echo "ok    reprova: coautor de IA com a configuração padrão ($name)"
+  fi
+done
+msg d-mantenedor "feat(core): add thing\n\n$sob\nCo-authored-by: Fulano <$author>\n"
+expect_rc 1 "coautor do mantenedor recusado com a configuração padrão" d-mantenedor "$default_cfg"
+msg d-solo "feat(core): add thing\n\n$sob\n"
+expect_rc 0 "commit só do mantenedor passa com a configuração padrão" d-solo "$default_cfg"
 sed -e 's/^ai_attribution = .*/ai_attribution = "none"/' "$legacy_cfg" > "$tmp/none.toml"
 if ADS_DEVFLOW_TOML="$tmp/none.toml" bash "$checker" --message "$tmp/p-claude.txt" --author "$author" > /dev/null 2>&1; then
   failed=$((failed + 1)); echo "FALHA ai_attribution=none deveria barrar coautor"
@@ -314,6 +328,11 @@ msg h6 "feat(core): add thing\n"
 if hook_run h6 claude "$tmp/none.toml" && ! grep -qi '^Co-authored-by' "$tmp/h6.txt"; then
   hook_ok "hook: ai_attribution=none ignora ADS_AI_AUTHOR"
 else hook_bad "hook none"; fi
+
+msg h6d "feat(core): add thing\n"
+if hook_run h6d claude "$default_cfg" && ! grep -qi '^Co-authored-by' "$tmp/h6d.txt"; then
+  hook_ok "hook: a configuração padrão não acrescenta coautor"
+else hook_bad "hook padrão"; fi
 
 msg h7 "Feat: Bad subject\n"
 if hook_run h7 claude; then hook_bad "hook deveria reprovar assunto ruim"; else hook_ok "hook: reprova assunto fora do padrão"; fi

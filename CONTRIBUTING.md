@@ -81,7 +81,7 @@ Co-authored-by: Nome do agente <noreply@exemplo.org>
 
 - Assunto de até 50 caracteres, imperativo, sem ponto final. A descrição vai inteira em minúsculas, não só a primeira letra: siglas e identificadores também (`add ci job`, não `add CI job`). Tipos: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`, `perf`, `build`, `ci`, `style`, `revert`.
 - **Sem corpo descritivo.** Só o assunto, uma linha em branco e os trailers. A explicação vai na descrição do PR.
-- Trailers só da lista permitida: `Signed-off-by` (obrigatório) e, no máximo, um `Co-authored-by`.
+- Trailers só da lista permitida: `Signed-off-by` (obrigatório). Com o padrão `ai_attribution = "none"`, `Co-authored-by` é recusado; os outros modos aceitam no máximo um.
 - O e-mail do autor é o endereço noreply do GitHub (`ID+usuario@users.noreply.github.com`).
 - Cada commit é uma entrega completa (contrato, código e teste juntos). Correção de revisão entra como commit novo; nada de `amend` em commit já enviado nem de force-push.
 
@@ -97,7 +97,7 @@ Cada commit leva `Signed-off-by`, atestando o [Developer Certificate of Origin 1
 
 ### Autoria
 
-Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências") e a exceção transitória para commits antigos em PRs já abertos. Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente; `tools/commit-as-agent.sh` não é mais usado. O modo `ai_attribution = "executor"` é transitório: aceita os commits antigos com coautor de PRs ainda abertos. Depois que eles forem juntados, o modo passa a `"none"`, que recusa qualquer `Co-authored-by`.
+Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências"). Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente; `tools/commit-as-agent.sh` não é mais usado. O padrão de `defaults/devflow.toml` é `ai_attribution = "none"`: o hook não acrescenta coautor e o checador recusa qualquer `Co-authored-by`.
 
 ### Ligar o hook e testar
 

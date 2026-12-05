@@ -25,9 +25,9 @@ workflow.issue_per_task = true
 # "agent-author": o agente é autor e committer, e o mantenedor é coautor. Use tools/commit-as-agent.sh.
 # "executor": o hook acrescenta o agente como coautor via ADS_AI_AUTHOR (claude ou codex).
 # "none": o hook não acrescenta coautoria e o checador recusa qualquer Co-authored-by.
-# 30/11/2026 (ADR 0030): commits só do mantenedor. "executor" sem ADS_AI_AUTHOR não acrescenta coautor e ainda aceita os
-# commits antigos com coautor de PRs abertos; depois que eles forem juntados, mude para "none".
-ai_attribution = "executor"
+# Padrão recomendado: "none" (commits só do mantenedor, ADR 0030). "executor" e "agent-author" existem para quem
+# quiser registrar o agente em um fork ou perfil próprio (ADS_DEVFLOW_TOML).
+ai_attribution = "none"
 
 agent.claude = "Claude <81847+claude@users.noreply.github.com>"
 agent.codex = "Codex <267193182+codex@users.noreply.github.com>"
@@ -39,7 +39,7 @@ coauthor.claude = "Claude <noreply@anthropic.com>"
 coauthor.codex = "Codex <noreply@openai.com>"
 
 # Lista de e-mails de coautor aceitos pelo checador (precisa conter os de `coauthor.*` que estiverem em uso).
-coauthors.allowed = ["noreply@anthropic.com", "noreply@openai.com", "130704790+n33miaz@users.noreply.github.com"]
+coauthors.allowed = ["130704790+n33miaz@users.noreply.github.com"]
 
 # No máximo quantos `Co-authored-by` por commit (inteiro de 0 a 99). Padrão 1: quem escreveu a maior parte.
 commits.max_coauthors = 1
