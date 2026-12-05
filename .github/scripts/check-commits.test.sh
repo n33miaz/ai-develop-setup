@@ -217,7 +217,13 @@ expect_rc 1 "coautor do mantenedor recusado com a configuração padrão" d-mant
 msg d-solo "feat(core): add thing\n\n$sob\n"
 expect_rc 0 "commit só do mantenedor passa com a configuração padrão" d-solo "$default_cfg"
 sed -e 's/^ai_attribution = .*/ai_attribution = "none"/' "$legacy_cfg" > "$tmp/none.toml"
-if ADS_DEVFLOW_TOML="$tmp/none.toml" bash "$checker" --message "$tmp/p-claude.txt" --author "$author" > /dev/null 2>&1; then
+msg n-owner "docs: describe update flow
+
+$sob
+Co-authored-by: Neemias Cormino Manso <130704790+n33miaz@users.noreply.github.com>
+"
+expect_rc 0 "coautor permitido passa fora do modo none" n-owner "$legacy_cfg"
+if ADS_DEVFLOW_TOML="$tmp/none.toml" bash "$checker" --message "$tmp/n-owner.txt" --author "$author" > /dev/null 2>&1; then
   failed=$((failed + 1)); echo "FALHA ai_attribution=none deveria barrar coautor"
 else
   passed=$((passed + 1)); echo "ok    reprova: coautor com ai_attribution=none"
