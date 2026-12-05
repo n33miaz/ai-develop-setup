@@ -257,6 +257,50 @@ fn a_recorded_expiry_resumes_after_the_clock_moves_back() {
 }
 
 #[test]
+fn a_resumed_denial_keeps_the_recorded_time() {
+    let mut bench = Bench::new();
+    let gate = bench.gate(OVER_LIMIT);
+    // Still within its validity: only an expiry may take a new time when it resumes.
+    let (action, approvals) = unreadable_since(&mut bench, &gate, "act-denial", 0, None);
+    let desk = bench.desk(vec![gate]);
+    let close = close_params(&action, "deny");
+    let streams: Vec<_> = approvals
+        .iter()
+        .map(|approval| format!("approval/{approval}"))
+        .collect();
+    let denied = "urn:ads:event:approval.denied:2";
+    let recorded_at = now_ts().unwrap();
+
+    // The record and the first decision are written; the next one is not.
+    bench.vault.fail_after(2);
+    assert_eq!(
+        desk.close_unreadable(&close, &new_id().unwrap(), || Ok(recorded_at.clone())),
+        Err(ApiError::Storage)
+    );
+    bench.vault.accept_all();
+    let records = stream(&desk, "closure/act-denial");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].1["ts"], recorded_at.as_str());
+    assert_eq!(of_type(&desk, &streams, denied).len(), 1);
+
+    drop(desk);
+    bench.log = Some(bench.reopen());
+    let gate = bench.gate(OVER_LIMIT);
+    let desk = bench.desk(vec![gate]);
+    let later = || Ok("2099-01-01T00:00:00Z".to_owned());
+    assert_eq!(
+        desk.close_unreadable(&close, &new_id().unwrap(), later),
+        Ok(true)
+    );
+    assert_eq!(stream(&desk, "closure/act-denial"), records);
+    let decisions = of_type(&desk, &streams, denied);
+    assert_eq!(decisions.len(), approvals.len());
+    for (_, decision) in decisions {
+        assert_eq!(decision["ts"], recorded_at.as_str());
+    }
+}
+
+#[test]
 fn a_legacy_expiry_resumes_once_the_remaining_requests_are_due() {
     let mut bench = Bench::new();
     let gate = bench.gate(OVER_LIMIT);
