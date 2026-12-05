@@ -72,6 +72,12 @@ impl InstallerConfig {
         if journal.contains('/') || unsafe_component(journal) {
             return Err("apply_journal_file must be a plain file name".into());
         }
+        crate::install::Layout::from_settings(
+            &config.product_dir_name,
+            &config.versions_dir_name,
+            &config.current_file_name,
+            config.uninstall_max_depth,
+        )?;
         if !valid_tool_names(&config.first_run_tools) {
             return Err("first_run_tools must be unique plain tool names".into());
         }

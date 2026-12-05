@@ -66,24 +66,52 @@ impl Layout {
         Ok(layout)
     }
 
+    /// Checks the four layout settings of a parsed config with the same rules `load` applies.
+    pub(crate) fn from_settings(
+        product_dir_name: &str,
+        versions_dir_name: &str,
+        current_file_name: &str,
+        uninstall_max_depth: usize,
+    ) -> io::Result<Self> {
+        let layout = Self {
+            product_dir_name: product_dir_name.to_owned(),
+            versions_dir_name: versions_dir_name.to_owned(),
+            current_file_name: current_file_name.to_owned(),
+            uninstall_max_depth,
+        };
+        layout.validate()?;
+        Ok(layout)
+    }
+
     fn validate(&self) -> io::Result<()> {
+        let invalid = |key: &str, other: Option<&str>| {
+            Err(io::Error::other(match other {
+                Some(other) => format!("{key} repeats {other}"),
+                None => format!("{key} is not a safe name"),
+            }))
+        };
         let names = [
-            &self.product_dir_name,
-            &self.versions_dir_name,
-            &self.current_file_name,
+            ("product_dir_name", &self.product_dir_name),
+            ("versions_dir_name", &self.versions_dir_name),
+            ("current_file_name", &self.current_file_name),
         ];
-        for (i, name) in names.iter().enumerate() {
-            if !safe_name(name, 64) || names[..i].iter().any(|other| same_name(other, name)) {
-                return Err(io::Error::other("invalid or repeated installer name"));
+        for (i, (key, name)) in names.iter().enumerate() {
+            if !safe_name(name, 64) {
+                return invalid(key, None);
+            }
+            if let Some((other, _)) = names[..i].iter().find(|(_, other)| same_name(other, name)) {
+                return invalid(key, Some(other));
             }
         }
         // The pointer's temporary file is a sibling too; it must not take another entry's name.
         let temp = self.pointer_temp_name();
-        if names.iter().any(|name| same_name(name, &temp)) {
-            return Err(io::Error::other("invalid or repeated installer name"));
+        if let Some((other, _)) = names.iter().find(|(_, name)| same_name(name, &temp)) {
+            return invalid("current_file_name", Some(other));
         }
         if !(1..=256).contains(&self.uninstall_max_depth) {
-            return Err(io::Error::other("invalid uninstall depth limit"));
+            return Err(io::Error::other(
+                "uninstall_max_depth must be between 1 and 256",
+            ));
         }
         Ok(())
     }
