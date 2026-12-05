@@ -13,6 +13,9 @@ mod anchor_edges;
 #[path = "audit_tests/database_paths.rs"]
 mod database_paths;
 
+#[path = "audit_tests/gate_mutation.rs"]
+mod gate_mutation;
+
 #[derive(Clone, Default)]
 struct MemoryVault(Arc<Mutex<BTreeMap<String, Secret>>>);
 
