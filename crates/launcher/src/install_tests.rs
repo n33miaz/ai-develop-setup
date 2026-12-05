@@ -288,9 +288,11 @@ fn a_failed_pointer_sync_keeps_the_previous_version_current() {
     assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
     assert!(root.versions_dir().join(".2.pending").is_file());
-    assert!(!root.pointer_temp().exists());
+    #[cfg(not(windows))]
+    assert_eq!(fs::read_to_string(root.pointer_temp()).unwrap(), "2");
     #[cfg(windows)]
     {
+        assert!(!root.pointer_temp().exists());
         root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
             .unwrap();
         let plan = root.plan_uninstall().unwrap();
@@ -299,6 +301,7 @@ fn a_failed_pointer_sync_keeps_the_previous_version_current() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_pointer_temp_replaced_after_a_failed_sync_is_kept() {
     let root = root_in(&base());
@@ -317,6 +320,36 @@ fn a_pointer_temp_replaced_after_a_failed_sync_is_kept() {
     )
     .unwrap_err();
     assert_eq!(fs::read_to_string(&temp).unwrap(), "someone else's file");
+}
+
+#[test]
+fn a_same_content_replacement_of_a_failed_pointer_temp_is_never_removed() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "previous"))
+        .unwrap();
+    let temp = root.pointer_temp();
+    let mut replaced = false;
+    let error = root
+        .install_with(
+            "2",
+            |dir| fs::write(dir.join("bin"), "next"),
+            Unlink::PLATFORM,
+            |_| {
+                if fs::remove_file(&temp).is_ok() {
+                    fs::write(&temp, "2")?;
+                    replaced = true;
+                }
+                Err(io::Error::other("sync failed"))
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "sync failed");
+    assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
+    if replaced {
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "2");
+    } else {
+        assert!(!temp.exists());
+    }
 }
 
 #[test]

@@ -277,9 +277,11 @@ versão publicada e segue o procedimento de retomada acima.
 Se só a troca do recibo falhar depois de `current` já apontar para a versão, a
 instalação devolve um erro que diz isso. Instalar a mesma versão de novo confere a
 pasta publicada contra o recibo pendente e termina a troca, sem montar o pacote outra
-vez e sem exigir remoção no volume. Uma falha na gravação ou na sincronização do
-temporário do ponteiro remove esse temporário, desde que ele ainda tenha o
-conteúdo gravado pela própria tentativa.
+vez e sem exigir remoção no volume. No Windows, se a publicação do ponteiro
+falhar, o lançador tenta remover somente o temporário que abriu para essa
+tentativa, pelo próprio identificador aberto. No Unix, o temporário fica
+preservado para recuperação manual, pois a remoção por nome poderia alcançar
+um arquivo substituto.
 
 Na retomada de uma versão já publicada, a montagem de conferência tem nome fixo
 e é removida na mesma execução, com as conferências da desinstalação, tanto

@@ -236,7 +236,7 @@ impl ProductRoot {
         version: &str,
         populate: impl FnOnce(&Path) -> io::Result<()>,
         unlink: Unlink,
-        sync_pointer: impl FnOnce(&fs::File) -> io::Result<()>,
+        sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
     ) -> io::Result<()> {
         if !safe_name(version, MAX_VERSION_LEN) {
             return Err(io::Error::other("invalid version name"));
@@ -302,7 +302,7 @@ impl ProductRoot {
             staged?;
             publish_version(&staging, &target)?;
         }
-        self.activate(version, sync_pointer)?;
+        self.activate(&_root, version, sync_pointer)?;
         seal_receipt(&pending, &installed, version)
     }
 
@@ -349,34 +349,48 @@ impl ProductRoot {
 
     fn activate(
         &self,
+        _root: &ControlDir,
         version: &str,
-        sync_pointer: impl FnOnce(&fs::File) -> io::Result<()>,
+        mut sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
     ) -> io::Result<()> {
         if exists(&self.pointer())? {
             self.recorded_pointer()?;
         }
         let mut temp = self.pointer_temp();
         for attempt in 0u64.. {
+            #[cfg(windows)]
+            {
+                let name = temp
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .expect("validated temp name");
+                if _root.try_publish_with_temp(
+                    &self.layout.current_file_name,
+                    name,
+                    version.as_bytes(),
+                    &mut sync_pointer,
+                )? {
+                    return Ok(());
+                }
+            }
+            #[cfg(not(windows))]
             match fs::File::create_new(&temp) {
                 Ok(mut file) => {
-                    let written = file
-                        .write_all(version.as_bytes())
-                        .and_then(|()| sync_pointer(&file));
+                    // Unix cannot unlink an open file by identity. Keep a failed temp in place.
+                    file.write_all(version.as_bytes())?;
+                    sync_pointer(&file)?;
                     drop(file);
-                    return written
-                        .and_then(|()| fs::rename(&temp, self.pointer()))
-                        .inspect_err(|_| discard_own_temp(&temp, version));
+                    return fs::rename(&temp, self.pointer());
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if !is_plain_file(&fs::symlink_metadata(&temp)?) {
-                        return Err(io::Error::other("unexpected pointer temporary entry"));
-                    }
-                    temp = self
-                        .path
-                        .join(format!(".{}.{attempt}.tmp", self.layout.current_file_name));
-                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
+            if !is_plain_file(&fs::symlink_metadata(&temp)?) {
+                return Err(io::Error::other("unexpected pointer temporary entry"));
+            }
+            temp = self
+                .path
+                .join(format!(".{}.{attempt}.tmp", self.layout.current_file_name));
         }
         Err(io::Error::other("no available pointer temporary name"))
     }
@@ -684,16 +698,6 @@ impl Unlink {
             Self::Verified => removal::check_volume(_pending),
             Self::Unsupported => Err(unlink_unsupported()),
         }
-    }
-}
-
-/// Removes the pointer temporary a failed attempt created, so no foreign-looking file is left
-/// behind. A replacement or any content that is not a prefix of what was written stays.
-fn discard_own_temp(temp: &Path, version: &str) {
-    let ours = fs::symlink_metadata(temp).is_ok_and(|meta| is_plain_file(&meta))
-        && fs::read(temp).is_ok_and(|bytes| version.as_bytes().starts_with(&bytes));
-    if ours {
-        let _ = fs::remove_file(temp);
     }
 }
 
