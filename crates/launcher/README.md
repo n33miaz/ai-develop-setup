@@ -265,6 +265,22 @@ continua atual. O lançador preserva a pasta parcial, inclusive um recibo
 temporário incompleto. Faça backup e mova essa pasta antes de repetir a
 instalação. Um temporário de ponteiro já existente também é preservado.
 
+Se o processo parar depois de publicar `versions/.<versão>.pending` e antes de
+renomear `versions/.<versão>.partial` para `versions/<versão>`, o recibo
+pendente fica órfão: existe `.<versão>.pending`, não existe `versions/<versão>`, e o
+dry-run da desinstalação o recusa como entrada não registrada. Nesse caso, faça backup
+e mova a pasta parcial junto com o recibo pendente órfão para fora da raiz,
+antes do dry-run ou de repetir a instalação. Mova só um recibo pendente sem pasta
+`versions/<versão>` correspondente; se a pasta existir, o recibo pertence a uma
+versão publicada e segue o procedimento de retomada acima.
+
+Se só a troca do recibo falhar depois de `current` já apontar para a versão, a
+instalação devolve um erro que diz isso. Instalar a mesma versão de novo confere a
+pasta publicada contra o recibo pendente e termina a troca, sem montar o pacote outra
+vez e sem exigir remoção no volume. Uma falha na gravação ou na sincronização do
+temporário do ponteiro remove esse temporário, desde que ele ainda tenha o
+conteúdo gravado pela própria tentativa.
+
 Na retomada de uma versão já publicada, a montagem de conferência tem nome fixo
 e é removida na mesma execução, com as conferências da desinstalação, tanto
 depois de o pacote coincidir quanto depois de divergir; repetir a retomada não
