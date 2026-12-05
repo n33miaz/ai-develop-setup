@@ -11,7 +11,8 @@ existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrad
 falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
 Com `--commit` (40 hexadecimais minúsculos) e `--created-at` (instante UTC do contrato), sempre os dois juntos, grava
 também `ads-<versão>.update.json` (`urn:ads:record:update-manifest:1`), o manifesto que o lançador lê, e recusa antes
-de gravar qualquer coisa os caminhos fora de `urn:ads:common:relpath:1`.
+de gravar qualquer coisa os caminhos fora de `urn:ads:common:relpath:1`, os que o lançador recusa
+(`crates/launcher/src/verify.rs`) e os que só diferem em maiúsculas.
 `verify-dir` faz a mesma conferência numa pasta já extraída, antes de qualquer passo de instalação: recusa arquivo
 faltando, sobrando, de tamanho ou hash diferente, link simbólico e caminho que escape da pasta. Mantenha o manifesto
 fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host e a casca do Windows (nomes
@@ -41,9 +42,10 @@ EXE_SUFFIX = ".exe"
 FIXED_TIME =(1980, 1, 1, 0, 0, 0)
 CHUNK = 1 << 20
 COMMIT = re.compile(r"[0-9a-f]{40}")
-TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{1,6})?Z")
+TIMESTAMP = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,6})?Z")
 RELPATH = re.compile(r"[A-Za-z0-9._-][A-Za-z0-9._/-]*")
 RELPATH_MAX = 260
+DEVICE_NAME = re.compile(r"con|prn|aux|nul|(?:com|lpt)[0-9]")
 
 
 class PackageError(Exception):
@@ -82,15 +84,26 @@ def update_header(commit, created_at):
     try:
         if not match:
             raise ValueError
-        moment = datetime.datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S")
+        year, month, day, hour, minute, second = map(int, match.groups())
+        # O calendário se repete a cada 400 anos; `date` não aceita o ano 0000, que o contrato aceita.
+        datetime.date(2000 + year % 400, month, day)
+        leap_second = (hour, minute, second) == (23, 59, 60)
+        if not leap_second and (hour > 23 or minute > 59 or second > 59):
+            raise ValueError
     except ValueError:
         raise PackageError("instante inválido (RFC 3339 em UTC, com Z): %r" % (created_at,)) from None
-    day = moment.date().isoformat().replace("-", "")
+    day = created_at[:10].replace("-", "")
     return {"version": 1, "build": "dev-%s-%s" % (day, commit[:12]), "commit": commit, "created_at": created_at}
 
 
+def launcher_refuses(segment):
+    """Mesma regra de `safe_relative_path`; o que RELPATH já recusa não se repete aqui."""
+    stem = segment.split(".")[0].lower()
+    return not segment or segment.endswith(".") or DEVICE_NAME.fullmatch(stem) is not None
+
+
 def check_update_path(name):
-    if len(name) > RELPATH_MAX or not RELPATH.fullmatch(name) or ".." in name.split("/"):
+    if len(name) > RELPATH_MAX or not RELPATH.fullmatch(name) or any(map(launcher_refuses, name.split("/"))):
         raise PackageError("caminho que o manifesto de atualização não aceita: %r" % (name,))
 
 
@@ -138,8 +151,12 @@ def build(source, version, out, commit=None, created_at=None):
         raise PackageError("a pasta de saída tem de estar vazia ou não existir: %s" % out)
     files = collect(source)
     if update:
+        listed = set()
         for name, _ in files:
             check_update_path(name)
+            if name.lower() in listed:
+                raise PackageError("caminho repetido sem diferenciar maiúsculas: %r" % (name,))
+            listed.add(name.lower())
     out.mkdir(parents=True, exist_ok=True)
     archive_path = out / ("ads-%s.zip" % version)
     entries = []

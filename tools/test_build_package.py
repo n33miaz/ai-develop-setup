@@ -22,6 +22,18 @@ def sha(data):
 CONTRACTS = Path(__file__).resolve().parent.parent / "contracts"
 COMMIT = "89abcdef0123456789abcdef0123456789abcdef"
 CREATED_AT = "2030-01-03T10:00:00Z"
+# Same cases as the date-time test in crates/contracts/src/support.rs.
+REAL_TIMES = ("2026-01-31T00:00:00Z", "2024-02-29T23:59:59.123456Z", "2026-12-31T23:59:60Z", "0000-02-29T00:00:00Z")
+UNREAL_TIMES = (
+    "2026-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-04-31T00:00:00Z", "2026-01-00T00:00:00Z",
+    "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z", "2026-01-01T00:00:60Z", "2026-12-31T23:59:61Z",
+    "2026-01-01", "",
+)
+# Paths the relpath contract allows but crates/launcher/src/verify.rs refuses.
+LAUNCHER_REFUSED = (
+    "bin//daemon", "bin/./daemon", "./daemon", "bin/", "bin/daemon.", "bin./daemon", "bin/con", "bin/nul.txt",
+    "bin/aux.exe", "PRN", "con/readme.txt", "COM0", "com1.log", "bin/LpT9.x",
+)
 
 
 def load_json(path):
@@ -51,8 +63,14 @@ def schema_errors(value, schema):
         if "not" in schema and re.search(schema["not"]["pattern"], value):
             errors.append("not")
         if schema.get("format") == "date-time":
+            text = value[:19]
+            if text.endswith("T23:59:60"):
+                text = text[:-2] + "59"
+            # `datetime` não tem o ano 0000; 2000 tem o mesmo calendário.
+            if text.startswith("0000"):
+                text = "2000" + text[4:]
             try:
-                datetime.datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S")
+                datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S")
             except ValueError:
                 errors.append("format")
     if isinstance(value, list):
@@ -441,6 +459,42 @@ class PackageTest(unittest.TestCase):
             self.make_update("refused")
         self.assertFalse((self.root / "refused").exists())
         self.make("plain")
+
+    def test_update_timestamp_matches_the_contract(self):
+        for good in REAL_TIMES:
+            header = build_package.update_header(COMMIT, good)
+            self.assertEqual(header["created_at"], good)
+            self.assertEqual(header["build"], "dev-%s-%s" % (good[:10].replace("-", ""), COMMIT[:12]))
+        for bad in UNREAL_TIMES:
+            with self.assertRaises(build_package.PackageError, msg=repr(bad)):
+                build_package.update_header(COMMIT, bad)
+
+    def test_schema_check_timestamp_matches_the_contract(self):
+        schema = load_json(CONTRACTS / "schemas" / "common.timestamp.v1.schema.json")
+        for good in REAL_TIMES:
+            self.assertEqual(schema_errors(good, schema), [], good)
+        for bad in UNREAL_TIMES:
+            self.assertNotEqual(schema_errors(bad, schema), [], repr(bad))
+
+    def test_update_path_follows_the_launcher_rules(self):
+        for bad in LAUNCHER_REFUSED:
+            with self.assertRaises(build_package.PackageError, msg=bad):
+                build_package.check_update_path(bad)
+        for good in ("bin/ads-daemon.exe", "com10", "lpt", "console", "conn", "prn1", "a.con", ".con", "xcon/a"):
+            build_package.check_update_path(good)
+
+    def test_launcher_refused_names_write_nothing_only_with_update_arguments(self):
+        # Windows cannot create most of these names, so the file listing is replaced.
+        real = self.source / "empty.dat"
+        cases = [[name] for name in ("bin/daemon.", "bin/aux.exe", "con/readme.txt")]
+        cases.append(["bin/DAEMON", "bin/daemon"])
+        for index, names in enumerate(cases):
+            listed = [(name, real) for name in names]
+            with mock.patch.object(build_package, "collect", return_value=listed):
+                with self.assertRaisesRegex(build_package.PackageError, names[-1], msg=repr(names)):
+                    self.make_update("refused")
+                self.assertFalse((self.root / "refused").exists())
+                self.make("plain-%d" % index)
 
     def test_update_cli(self):
         out = self.root / "cli"
