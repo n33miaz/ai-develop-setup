@@ -57,6 +57,8 @@ pub struct Meta {
     pub id: Identity,
     /// Bytes of a regular file.
     pub size: u64,
+    /// Hard links (names) of the object.
+    pub links: u32,
     pub mount: Mount,
 }
 
