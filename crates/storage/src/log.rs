@@ -34,6 +34,9 @@ const GATE_ROW_FORMAT: i64 = 3;
 mod legacy_approval;
 mod restart;
 
+#[cfg(test)]
+mod mutant_killers;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct GateData {
     event: Map<String, Value>,
