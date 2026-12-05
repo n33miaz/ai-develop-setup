@@ -55,6 +55,8 @@ pub(crate) fn open(folder: &Path) -> io::Result<ControlDir> {
 /// The steps whose latest result in `file` is `done` or `already_done`, in the order they first
 /// completed; none when the file does not exist. A file that is not the user's own, is damaged
 /// or has another schema version is an error.
+// Resuming from the journal is not wired into `--installer-apply` yet.
+#[allow(dead_code)]
 pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>> {
     let mut journal = match dir.open_private_file(file) {
         Ok(journal) => journal,
@@ -67,7 +69,8 @@ pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>>
 }
 
 /// Adds the result of `step` to the end of the journal and flushes it to disk. Earlier lines are
-/// never rewritten, every attempt gets its own line, and a refused journal is left as it is.
+/// never rewritten, every attempt gets its own line, and a refused journal is left as it is. A
+/// line whose flush failed stays in the file and counts, although the call returns the error.
 pub(crate) fn append(
     dir: &ControlDir,
     file: &str,
@@ -81,13 +84,13 @@ pub(crate) fn append(
             "an installation step needs an id",
         ));
     }
-    // Checks owner, access and content before the file is opened for writing.
-    let missing = match dir.open_private_file(file) {
-        Ok(_) => false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+    // Checks owner and access before the file is opened for writing; its content is read only
+    // under the lock, since Windows refuses to read bytes another writer has locked.
+    match dir.open_private_file(file) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
-    };
-    completed(dir, file)?;
+    }
     let mut journal = dir.lock_file(file)?;
     journal.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => io::Error::new(
@@ -109,10 +112,8 @@ pub(crate) fn append(
     line.push(b'\n');
     journal.write_all(&line)?;
     journal.sync_all()?;
-    if missing {
-        dir.sync_directory()?;
-    }
-    Ok(())
+    // Every append, not only the one that created the file: an earlier flush may have failed.
+    dir.sync_directory()
 }
 
 /// The steps of `plan` not yet completed, in plan order.

@@ -217,3 +217,56 @@ fn a_journal_other_accounts_can_use_is_refused_and_left_unchanged() {
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), line("layout"));
 }
+
+#[test]
+fn a_journal_held_by_another_writer_is_refused_as_busy_and_left_unchanged() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+    done(&folder, "layout");
+    let holder = folder.lock_file(FILE).unwrap();
+    holder.try_lock().unwrap();
+
+    let error = append(&folder, FILE, "shortcuts", Outcome::Done, None).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+    drop(holder);
+    assert_eq!(
+        fs::read_to_string(dir.0.join(FILE)).unwrap(),
+        line("layout")
+    );
+    done(&folder, "shortcuts");
+    assert_eq!(completed(&folder, FILE).unwrap(), ["layout", "shortcuts"]);
+}
+
+fn fail_next_directory_sync() {
+    ads_private_dir::SYNC_DIRECTORY_FAILURE
+        .with(|failure| *failure.borrow_mut() = Some(io::Error::other("directory flush failed")));
+}
+
+#[test]
+fn an_append_after_a_failed_directory_sync_syncs_the_directory_again() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+
+    fail_next_directory_sync();
+    let error = append(&folder, FILE, "layout", Outcome::Done, None).unwrap_err();
+    assert!(
+        error.to_string().contains("directory flush failed"),
+        "{error}"
+    );
+    // The line was written before the flush failed and stays recorded.
+    assert_eq!(completed(&folder, FILE).unwrap(), ["layout"]);
+
+    fail_next_directory_sync();
+    let error = append(&folder, FILE, "shortcuts", Outcome::Done, None).unwrap_err();
+    assert!(
+        error.to_string().contains("directory flush failed"),
+        "{error}"
+    );
+
+    done(&folder, "first-run");
+    assert_eq!(
+        completed(&folder, FILE).unwrap(),
+        ["layout", "shortcuts", "first-run"]
+    );
+}
