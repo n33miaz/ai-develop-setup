@@ -9,7 +9,15 @@ root="$(cd "$here/../.." && pwd)"
 checker="$here/check-fix-tests.sh"
 tmp="$root/.test-tmp/check-fix-tests"
 mkdir -p "$tmp" || exit 2
-export ADS_DEVFLOW_TOML="$root/defaults/devflow.toml"
+repo_toml="$root/defaults/devflow.toml"
+# A suíte de comportamento usa uma configuração fixa, para não depender dos valores que o repositório escolher.
+export ADS_DEVFLOW_TOML="$tmp/fixture.toml"
+cat > "$ADS_DEVFLOW_TOML" <<'TOML'
+fixes.require_test = true
+fixes.detect_regex = '^fix([^[:alnum:]]|$)'
+fixes.test_path_regex = '(^|/)tests/|(^|/)tests\.rs$|_tests?\.rs$|(^|/)test_[^/]*\.py$|_test\.py$|\.test\.(ts|tsx|mjs|sh)$|\.spec\.(ts|tsx)$'
+fixes.exception_marker = "No regression test:"
+TOML
 
 passed=0
 failed=0
@@ -39,6 +47,7 @@ run_case 1 "marcador sem motivo" "Fix crash on empty input" "fix/12-x" "No regre
 run_case 1 "marcador só com espaços" "Fix crash on empty input" "fix/12-x" "No regression test:   \n" "$code"
 run_case 1 "marcador no meio da frase não vale" "Fix crash" "fix/12-x" "see: No regression test: later\n" "$code"
 run_case 1 "caminho parecido com teste não conta" "Fix crash" "fix/12-x" "" "$code core/src/contest.rs docs/latest.md"
+run_case 1 "nomes parecidos com teste não contam" "Fix crash" "fix/12-x" "" "$code core/src/attests.rs tools/latest_ci.py tools/contest.py ui/src/a.tsx"
 
 # ---- Passam
 run_case 0 "fix com teste em tests/" "Fix crash on empty input" "fix/12-x" "" "$code core/tests/empty.rs"
@@ -47,6 +56,11 @@ run_case 0 "fix com _tests.rs" "Fix crash" "fix/12-x" "" "$code core/src/empty_t
 run_case 0 "fix com .test.ts" "Fix crash" "fix/12-x" "" "ui/src/a.ts ui/src/a.test.ts"
 run_case 0 "fix com .test.mjs" "Fix crash" "fix/12-x" "" "tools/a.test.mjs"
 run_case 0 "fix com .test.sh" "Fix crash" "fix/12-x" "" ".github/scripts/a.test.sh"
+run_case 0 "fix com .test.tsx" "Fix crash" "fix/12-x" "" "ui/src/components/QueueApprovals.test.tsx"
+run_case 0 "fix com tests.rs" "Fix crash" "fix/12-x" "" "crates/core/src/gate/policy/tests.rs"
+run_case 0 "fix com test_*.py" "Fix crash" "fix/12-x" "" "tools/test_ci_filter.py"
+run_case 0 "fix com *_test.py" "Fix crash" "fix/12-x" "" "tools/ci_filter_test.py"
+run_case 0 "fix com .spec.tsx" "Fix crash" "fix/12-x" "" "ui/e2e/a.spec.tsx"
 run_case 0 "fix com .spec.ts" "Fix crash" "fix/12-x" "" "ui/e2e/a.spec.ts"
 run_case 0 "marcador com motivo" "Fix typo in docs" "fix/12-x" "Summary\nNo regression test: docs only\n" "docs/a.md"
 run_case 0 "marcador com motivo e CRLF" "Fix typo in docs" "fix/12-x" "No regression test: ci only\r\n" ".github/workflows/ci.yml"
@@ -83,6 +97,17 @@ run_case 2 "regex que não compila é erro de configuração" "Fix crash" "fix/1
 no_keys="$tmp/no-keys.toml"
 grep -v '^fixes\.' "$ADS_DEVFLOW_TOML" > "$no_keys"
 run_case 1 "chave ausente cai no padrão embutido" "Fix crash" "fix/12-x" "" "$code" "$no_keys"
+for f in ui/src/components/QueueApprovals.test.tsx crates/core/src/gate/policy/tests.rs tools/test_ci_filter.py; do
+  run_case 0 "padrão embutido reconhece $f" "Fix crash" "fix/12-x" "" "$f" "$no_keys"
+  run_case 0 "devflow.toml do repositório reconhece $f" "Fix crash" "fix/12-x" "" "$f" "$repo_toml"
+done
+
+for key in detect_regex test_path_regex exception_marker; do
+  nonstr="$tmp/nonstring-$key.toml"
+  sed "s/^fixes\.$key = .*/fixes.$key = true/" "$ADS_DEVFLOW_TOML" > "$nonstr" || exit 2
+  run_case 2 "$key sem aspas é erro de configuração" "Fix crash" "fix/12-x" "" "core/tests/a.rs" "$nonstr"
+  grep -q "fixes.$key" "$tmp/out.txt" || { failed=$((failed + 1)); echo "FALHA a mensagem não cita fixes.$key"; }
+done
 
 # ---- Modo git: só arquivo adicionado, alterado ou renomeado conta (apagar teste não conta)
 repo="$tmp/repo.$$"

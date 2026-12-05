@@ -108,7 +108,7 @@ fixes.require_test = true
 fixes.detect_regex = '^fix([^[:alnum:]]|$)'
 
 # Regex estendida aplicada a cada caminho adicionado, alterado ou renomeado no PR (apagar teste não conta).
-fixes.test_path_regex = '(^|/)tests/|_tests?\.rs$|\.test\.(ts|mjs|sh)$|\.spec\.ts$'
+fixes.test_path_regex = '(^|/)tests/|(^|/)tests\.rs$|_tests?\.rs$|(^|/)test_[^/]*\.py$|_test\.py$|\.test\.(ts|tsx|mjs|sh)$|\.spec\.(ts|tsx)$'
 
 # Linha do corpo do PR, começando por esta marca e seguida de um motivo não vazio, isenta a correção que não pode ter
 # teste (só documentação ou só CI, por exemplo).

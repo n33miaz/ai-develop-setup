@@ -51,8 +51,15 @@ case "${raw:-true}" in
   *) echo "erro de configuração: fixes.require_test: esperado true ou false, sem aspas." >&2; exit 2 ;;
 esac
 detect_re="$(cfg_str fixes.detect_regex '^fix([^[:alnum:]]|$)')"
-path_re="$(cfg_str fixes.test_path_regex '(^|/)tests/|_tests?\.rs$|\.test\.(ts|mjs|sh)$|\.spec\.ts$')"
+path_re="$(cfg_str fixes.test_path_regex '(^|/)tests/|(^|/)tests\.rs$|_tests?\.rs$|(^|/)test_[^/]*\.py$|_test\.py$|\.test\.(ts|tsx|mjs|sh)$|\.spec\.(ts|tsx)$')"
 marker="$(cfg_str fixes.exception_marker 'No regression test:')"
+for key in detect_regex test_path_regex exception_marker; do
+  v="$(cfg_raw "fixes.$key")"
+  case "$v" in
+    "" | \"* | \'*) ;;
+    *) echo "erro de configuração: fixes.$key: esperado texto entre aspas." >&2; exit 2 ;;
+  esac
+done
 for pair in "detect_regex:$detect_re" "test_path_regex:$path_re"; do
   if [ -z "${pair#*:}" ] || ! regex_ok "${pair#*:}"; then
     echo "erro de configuração: fixes.${pair%%:*}: expressão regular vazia ou inválida." >&2
