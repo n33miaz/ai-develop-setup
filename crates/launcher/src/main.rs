@@ -265,9 +265,16 @@ fn print_installer_plan() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Err("applying the installer plan is not available yet".into());
     }
     let first_run = first_run::plan(&[control], &[]);
+    let (layout, shortcuts) = plan::layout_and_shortcuts(plan::UserEnv {
+        local_app_data: env::var_os("LOCALAPPDATA"),
+        app_data: env::var_os("APPDATA"),
+        user_profile: env::var_os("USERPROFILE"),
+    })?;
     let report = plan::compose(
         &plan::Inputs {
             package_root: None,
+            layout: layout.as_ref(),
+            shortcuts: shortcuts.as_ref(),
             first_run: Some(&first_run),
         },
         &settings,

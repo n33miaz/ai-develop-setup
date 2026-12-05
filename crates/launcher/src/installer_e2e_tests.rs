@@ -63,6 +63,7 @@ fn report(plan: &Plan, settings: &Settings) -> Report {
         &Inputs {
             package_root: None,
             first_run: Some(plan),
+            ..Default::default()
         },
         settings,
     )
@@ -225,4 +226,69 @@ fn a_tool_without_status_does_not_block_folder_creation() {
 
     assert!(applied.missing_folders().is_empty());
     assert_eq!(applied.tools_to_attend(), ["tool-a"]);
+}
+
+fn user_env(root: &Path) -> plan::UserEnv {
+    plan::UserEnv {
+        local_app_data: Some(root.join("local").into()),
+        app_data: Some(root.join("roaming").into()),
+        user_profile: Some(root.join("profile").into()),
+    }
+}
+
+#[test]
+fn the_full_dry_run_report_names_every_change_and_writes_nothing() {
+    let layout = layout();
+    let root = layout.home.clone();
+    let before = snapshot(layout.home.parent().unwrap());
+    let settings = Settings::parse_with_overlay(DEFAULTS, None).unwrap();
+
+    let (install, shortcuts) = plan::layout_and_shortcuts(user_env(&root)).unwrap();
+    let first_run = first_run::plan(&layout.folders, &[]);
+    let report = plan::compose(
+        &Inputs {
+            layout: install.as_ref(),
+            shortcuts: shortcuts.as_ref(),
+            first_run: Some(&first_run),
+            ..Default::default()
+        },
+        &settings,
+    );
+
+    let ids: Vec<_> = report.steps.iter().map(|step| step.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "layout.folder.0",
+            "layout.folder.1",
+            "layout.folder.2",
+            "shortcut.0",
+            "first_run.folder.0",
+            "first_run.folder.1",
+            "first_run.tool.0",
+            "first_run.tool.1"
+        ]
+    );
+    let shortcut = &report.steps[3];
+    assert_eq!(shortcut.action, Action::CreateShortcut);
+    assert!(
+        shortcut.target.ends_with("ai-develop-setup.lnk"),
+        "{shortcut:?}"
+    );
+    assert!(report.steps.iter().all(|step| !step.needs_backup));
+    assert_eq!(snapshot(layout.home.parent().unwrap()), before);
+    assert!(!root.join("local").exists() && !root.join("roaming").exists());
+}
+
+#[test]
+fn without_the_user_locations_the_layout_and_shortcut_steps_are_left_out() {
+    let (install, shortcuts) = plan::layout_and_shortcuts(plan::UserEnv::default()).unwrap();
+    assert!(install.is_none() && shortcuts.is_none());
+    let root = TestDir::new();
+    let (install, shortcuts) = plan::layout_and_shortcuts(plan::UserEnv {
+        local_app_data: Some(root.0.join("local").into()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(install.is_some() && shortcuts.is_none());
 }
