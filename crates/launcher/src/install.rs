@@ -331,10 +331,13 @@ impl ProductRoot {
         for attempt in 0u64.. {
             match fs::File::create_new(&temp) {
                 Ok(mut file) => {
-                    file.write_all(version.as_bytes())?;
-                    sync_pointer(&file)?;
+                    let written = file
+                        .write_all(version.as_bytes())
+                        .and_then(|()| sync_pointer(&file));
                     drop(file);
-                    return fs::rename(&temp, self.pointer());
+                    return written
+                        .and_then(|()| fs::rename(&temp, self.pointer()))
+                        .inspect_err(|_| discard_own_temp(&temp, version));
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     if !is_plain_file(&fs::symlink_metadata(&temp)?) {
@@ -652,6 +655,16 @@ impl Unlink {
             Self::Verified => removal::check_volume(_pending),
             Self::Unsupported => Err(unlink_unsupported()),
         }
+    }
+}
+
+/// Removes the pointer temporary a failed attempt created, so no foreign-looking file is left
+/// behind. A replacement or any content that is not a prefix of what was written stays.
+fn discard_own_temp(temp: &Path, version: &str) {
+    let ours = fs::symlink_metadata(temp).is_ok_and(|meta| is_plain_file(&meta))
+        && fs::read(temp).is_ok_and(|bytes| version.as_bytes().starts_with(&bytes));
+    if ours {
+        let _ = fs::remove_file(temp);
     }
 }
 

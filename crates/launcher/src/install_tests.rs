@@ -281,6 +281,35 @@ fn a_failed_pointer_sync_keeps_the_previous_version_current() {
     assert_eq!(fs::read_to_string(root.pointer()).unwrap(), "1");
     assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
     assert!(root.versions_dir().join(".2.pending").is_file());
+    assert!(!root.pointer_temp().exists());
+    #[cfg(windows)]
+    {
+        root.install_version("2", |dir| fs::write(dir.join("bin"), "next"))
+            .unwrap();
+        let plan = root.plan_uninstall().unwrap();
+        root.uninstall(&plan).unwrap();
+        assert!(!root.path().exists());
+    }
+}
+
+#[test]
+fn a_pointer_temp_replaced_after_a_failed_sync_is_kept() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "previous"))
+        .unwrap();
+    let temp = root.pointer_temp();
+    root.install_with(
+        "2",
+        |dir| fs::write(dir.join("bin"), "next"),
+        Unlink::PLATFORM,
+        |_| {
+            fs::remove_file(&temp)?;
+            fs::write(&temp, "someone else's file")?;
+            Err(io::Error::other("sync failed"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(fs::read_to_string(&temp).unwrap(), "someone else's file");
 }
 
 #[test]
