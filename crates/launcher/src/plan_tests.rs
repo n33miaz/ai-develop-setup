@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::first_run::{FolderCheck, Plan};
+use crate::shortcuts::ShortcutPlan;
 
 const DEFAULTS: &str = include_str!("../../../defaults/installer.toml");
 
@@ -72,6 +73,7 @@ fn no_inputs_give_an_empty_plan() {
         &Inputs {
             package_root: None,
             first_run: None,
+            ..Default::default()
         },
         &settings(true),
     );
@@ -86,6 +88,7 @@ fn a_complete_first_run_adds_no_steps() {
         &Inputs {
             package_root: None,
             first_run: Some(&plan),
+            ..Default::default()
         },
         &settings(true),
     );
@@ -103,6 +106,7 @@ fn steps_keep_the_order_verify_then_folders() {
         &Inputs {
             package_root: Some(Path::new("/pkg")),
             first_run: Some(&plan),
+            ..Default::default()
         },
         &settings(false),
     );
@@ -135,6 +139,7 @@ fn consent_follows_the_setting_and_only_for_folder_creation() {
     let inputs = Inputs {
         package_root: Some(Path::new("/pkg")),
         first_run: Some(&plan),
+        ..Default::default()
     };
     let flags = |consent| {
         compose(&inputs, &settings(consent))
@@ -157,6 +162,7 @@ fn no_step_needs_a_backup_because_none_replaces_existing_data() {
         &Inputs {
             package_root: Some(Path::new("/pkg")),
             first_run: Some(&plan),
+            ..Default::default()
         },
         &settings(true),
     );
@@ -171,6 +177,7 @@ fn json_names_every_field_in_snake_case() {
         &Inputs {
             package_root: None,
             first_run: Some(&plan),
+            ..Default::default()
         },
         &settings(true),
     );
@@ -203,6 +210,7 @@ fn each_configured_tool_adds_a_status_step_after_the_folders() {
         &Inputs {
             package_root: None,
             first_run: Some(&plan),
+            ..Default::default()
         },
         &with_tools(&["tool-a", "tool-b"]),
     );
@@ -228,6 +236,7 @@ fn tool_steps_do_not_depend_on_consent_and_need_the_first_run_input() {
         &Inputs {
             package_root: None,
             first_run: Some(&plan),
+            ..Default::default()
         },
         &consenting,
     );
@@ -237,6 +246,7 @@ fn tool_steps_do_not_depend_on_consent_and_need_the_first_run_input() {
         &Inputs {
             package_root: None,
             first_run: None,
+            ..Default::default()
         },
         &consenting,
     );
@@ -250,6 +260,7 @@ fn no_configured_tools_add_no_steps() {
         &Inputs {
             package_root: None,
             first_run: Some(&plan),
+            ..Default::default()
         },
         &with_tools(&[]),
     );
@@ -275,4 +286,61 @@ fn overlay_can_replace_the_tool_list_and_rejects_bad_names() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn layout_and_shortcuts_come_after_the_package_and_before_first_use() {
+    let layout = first_run(vec![
+        folder("/root", FolderState::Missing),
+        folder("/root/done", FolderState::Present),
+        folder("/root/blocked", FolderState::Unusable("a file".into())),
+    ]);
+    let shortcuts = ShortcutPlan {
+        shortcuts: vec![crate::shortcuts::Shortcut {
+            location: crate::shortcuts::ShortcutLocation::StartMenu,
+            path: PathBuf::from("/menu/app.lnk"),
+            target: PathBuf::from("/root/current/app.exe"),
+        }],
+    };
+    let first = first_run(vec![folder("/control", FolderState::Missing)]);
+    let report = compose(
+        &Inputs {
+            package_root: Some(Path::new("/pkg")),
+            layout: Some(&layout),
+            shortcuts: Some(&shortcuts),
+            first_run: Some(&first),
+        },
+        &settings(true),
+    );
+    let seen: Vec<_> = report
+        .steps
+        .iter()
+        .map(|s| (s.id.as_str(), s.action, s.needs_consent))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("verify_package", Action::VerifyPackage, false),
+            ("layout.folder.0", Action::CreatePrivateFolder, true),
+            ("layout.folder.2", Action::BlockedFolder, false),
+            ("shortcut.0", Action::CreateShortcut, false),
+            ("first_run.folder.0", Action::CreatePrivateFolder, true),
+        ]
+    );
+    assert_eq!(
+        report.steps[3].target,
+        PathBuf::from("/menu/app.lnk").display().to_string()
+    );
+}
+
+#[test]
+fn an_empty_shortcut_plan_adds_no_step() {
+    let report = compose(
+        &Inputs {
+            shortcuts: Some(&ShortcutPlan::default()),
+            ..Default::default()
+        },
+        &settings(false),
+    );
+    assert!(report.steps.is_empty());
 }
