@@ -11,7 +11,7 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -377,7 +377,7 @@ impl ProductRoot {
             match fs::File::create_new(&temp) {
                 Ok(mut file) => {
                     // Unix cannot unlink an open file by identity. Keep a failed temp in place.
-                    file.write_all(version.as_bytes())?;
+                    io::Write::write_all(&mut file, version.as_bytes())?;
                     sync_pointer(&file)?;
                     drop(file);
                     return fs::rename(&temp, self.pointer());
