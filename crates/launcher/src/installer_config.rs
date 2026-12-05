@@ -33,6 +33,10 @@ pub(crate) struct InstallerConfig {
     pub(crate) apply_folders: Vec<String>,
     pub(crate) apply_journal_file: String,
     pub(crate) first_run_tools: Vec<String>,
+    pub(crate) product_dir_name: String,
+    pub(crate) versions_dir_name: String,
+    pub(crate) current_file_name: String,
+    pub(crate) uninstall_max_depth: usize,
 }
 
 pub(crate) fn valid_tool_names(names: &[String]) -> bool {
@@ -68,6 +72,12 @@ impl InstallerConfig {
         if journal.contains('/') || unsafe_component(journal) {
             return Err("apply_journal_file must be a plain file name".into());
         }
+        crate::install::Layout::from_settings(
+            &config.product_dir_name,
+            &config.versions_dir_name,
+            &config.current_file_name,
+            config.uninstall_max_depth,
+        )?;
         if !valid_tool_names(&config.first_run_tools) {
             return Err("first_run_tools must be unique plain tool names".into());
         }

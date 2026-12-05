@@ -84,9 +84,12 @@ A biblioteca padrão não cria pasta nem arquivo com lista de acesso própria, n
 | `private_descriptor` | 1 | `ConvertStringSecurityDescriptorToSecurityDescriptorW` | montar o descritor com dono e lista de acesso protegida de uma entrada só, a do usuário |
 | `create_dir` | 1 | `CreateDirectoryW` | criar a pasta privada com esse descritor, entrada herdada pelos arquivos de dentro |
 | `is_network_path` | 1 | `GetDriveTypeW` | detectar unidade de rede pela raiz terminada em NUL antes de abrir o banco de auditoria |
-| `file_information` | 1 | `GetFileInformationByHandleEx` | ler o tipo da entrada pelo identificador aberto e, em testes, o volume e a identidade da pasta temporária |
+| `file_information` | 1 | `GetFileInformationByHandleEx` | ler o tipo, o volume e a identidade da entrada pelo identificador aberto na desinstalação e nos testes de pastas temporárias |
 | `open_at` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir os arquivos existentes da auditoria e abrir ou criar a trava, o estado temporário e os sinais por um nome só, relativos à pasta aberta, sem seguir ponto de reanálise, e criar arquivo já com o descritor privado |
-| `apply` | 1 | `NtSetInformationFile` | mover o estado temporário sobre o estado e apagar um sinal, os dois pelo identificador em que foram conferidos |
+| `apply` | 1 | `NtSetInformationFile` | publicar o estado e o recibo de instalação e remover sinais ou entradas da instalação pelo identificador conferido |
+| `RemovalTransaction::begin` (`win/removal.rs`) | 2 | `CreateTransaction`, `OwnedHandle::from_raw_handle` | abrir a transação que agrupa as remoções da desinstalação; fechada sem confirmação, desfaz todas |
+| `RemovalTransaction::open` (`win/removal.rs`) | 2 | `CreateFileTransactedW`, `OwnedHandle::from_raw_handle` | abrir cada entrada planejada dentro da transação, sem seguir ponto de reanálise e sem compartilhar gravação nem remoção, para conferir e remover o mesmo objeto |
+| `RemovalTransaction::commit` (`win/removal.rs`) | 1 | `CommitTransaction` | efetivar de uma vez as remoções conferidas |
 | `security` | 4 | `GetSecurityInfo` (dono e lista de acesso), `GetAclInformation`, `GetAce`, leitura do cabeçalho da entrada | conferir o dono e cada entrada da lista de acesso da pasta, dos arquivos da auditoria, da trava e de cada sinal, no identificador aberto |
 | `access_list_text`, `canonical_access_list` e `descriptor_text` (testes ou `test-support`) | 3 | `GetSecurityInfo`, conversões de descritor de segurança | comparar a lista de acesso com a forma de escrita do Windows, incluindo proteção, herança e abreviação de identificadores |
 
