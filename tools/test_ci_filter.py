@@ -91,6 +91,12 @@ class PathFilterTest(unittest.TestCase):
         self.assertEqual(selected["launcher"], "true")
         self.assertEqual({k for k, v in selected.items() if v == "true"}, {"launcher"}, selected)
 
+    def test_instruction_drift_defaults_select_core_dependents(self):
+        selected, _ = self.run_filter("pull_request", "refs/pull/1/merge", files="defaults/instructions-drift.toml")
+        self.assertEqual(
+            {k for k, v in selected.items() if v == "true"}, {"shell", "pty", "fs", "storage", "vault"}, selected,
+        )
+
     def test_push_to_another_branch_follows_the_pushed_range(self):
         for ref in ("refs/heads/main", "refs/heads/develop-next"):
             with self.subTest(ref):
