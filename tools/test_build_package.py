@@ -343,6 +343,32 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(found, ["ads-launcher.exe", "ads-daemon.exe", "ads-ptyhost.exe", "ads-shell.exe"])
         self.assertEqual(build_package.main(["inventory", "--manifest", str(manifest_path)]), 0)
 
+    def test_stage_copies_only_selected_release_binaries(self):
+        source = self.inventory_source("release")
+        (source / "ads-daemon.pdb").write_bytes(b"symbols")
+        out = self.root / "staged"
+        components = ("ads-launcher", "ads-daemon", "ads-ptyhost")
+        argv = ["stage", "--source", str(source), "--out", str(out)]
+        for name in components:
+            argv.extend(["--component", name])
+        self.assertEqual(build_package.main(argv), 0)
+        expected = {name + ".exe" for name in components}
+        self.assertEqual({path.name for path in out.iterdir()}, expected)
+        for name in expected:
+            self.assertEqual((out / name).read_bytes(), (source / name).read_bytes())
+        self.assertEqual(build_package.main(argv), 1)
+
+    def test_stage_rejects_incomplete_release_before_copying(self):
+        for case, source in (
+            ("missing", self.inventory_source("missing", skip="ads-daemon.exe")),
+            ("empty", self.inventory_source("empty", empty="ads-daemon.exe")),
+        ):
+            with self.subTest(case=case):
+                out = self.root / ("staged-" + case)
+                with self.assertRaisesRegex(build_package.PackageError, "ads-daemon.exe"):
+                    build_package.stage(source, out, ("ads-launcher", "ads-daemon", "ads-ptyhost"))
+                self.assertFalse(out.exists())
+
     def test_inventory_fails_when_any_component_is_missing(self):
         for name in build_package.WINDOWS_COMPONENTS:
             skip = name + ".exe"
