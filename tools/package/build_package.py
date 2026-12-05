@@ -1,6 +1,7 @@
 """Monta o pacote versionado e o manifesto com SHA-256 por arquivo (ADR 0029, ADR 0015).
 
   python3 tools/package/build_package.py build --source PASTA --version V --out PASTA_SAIDA
+      [--commit SHA --created-at INSTANTE]
   python3 tools/package/build_package.py verify --manifest ARQUIVO --archive ARQUIVO
   python3 tools/package/build_package.py verify-dir --manifest ARQUIVO --dir PASTA
   python3 tools/package/build_package.py inventory --manifest ARQUIVO [--component NOME ...]
@@ -8,6 +9,10 @@
 `build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
 existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
 falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
+Com `--commit` (40 hexadecimais minúsculos) e `--created-at` (instante UTC do contrato), sempre os dois juntos, grava
+também `ads-<versão>.update.json` (`urn:ads:record:update-manifest:1`), o manifesto que o lançador lê, e recusa antes
+de gravar qualquer coisa os caminhos fora de `urn:ads:common:relpath:1`, os que o lançador recusa
+(`crates/launcher/src/verify.rs`) e os que só diferem em maiúsculas.
 `verify-dir` faz a mesma conferência numa pasta já extraída, antes de qualquer passo de instalação: recusa arquivo
 faltando, sobrando, de tamanho ou hash diferente, link simbólico e caminho que escape da pasta. Mantenha o manifesto
 fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host e a casca do Windows (nomes
@@ -16,6 +21,7 @@ Erro de entrada ou de conferência termina com código 1.
 """
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -35,6 +41,11 @@ WINDOWS_COMPONENTS = ("ads-launcher", "ads-daemon", "ads-ptyhost", "ads-shell")
 EXE_SUFFIX = ".exe"
 FIXED_TIME =(1980, 1, 1, 0, 0, 0)
 CHUNK = 1 << 20
+COMMIT = re.compile(r"[0-9a-f]{40}")
+TIMESTAMP = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,6})?Z")
+RELPATH = re.compile(r"[A-Za-z0-9._-][A-Za-z0-9._/-]*")
+RELPATH_MAX = 260
+DEVICE_NAME = re.compile(r"con|prn|aux|nul|(?:com|lpt)[0-9]")
 
 
 class PackageError(Exception):
@@ -61,6 +72,43 @@ def check_entry_path(name):
         raise PackageError("caminho inválido no pacote: %r" % (name,))
     if any(part in ("", ".", "..") for part in name.split("/")):
         raise PackageError("caminho inválido no pacote: %r" % (name,))
+
+
+def update_header(commit, created_at):
+    """Campos do manifesto de atualização que não dependem dos arquivos."""
+    if commit is None or created_at is None:
+        raise PackageError("--commit e --created-at só valem juntos")
+    if not COMMIT.fullmatch(commit):
+        raise PackageError("commit inválido (40 hexadecimais minúsculos): %r" % (commit,))
+    match = TIMESTAMP.fullmatch(created_at)
+    try:
+        if not match:
+            raise ValueError
+        year, month, day, hour, minute, second = map(int, match.groups())
+        # O calendário se repete a cada 400 anos; `date` não aceita o ano 0000, que o contrato aceita.
+        datetime.date(2000 + year % 400, month, day)
+        leap_second = (hour, minute, second) == (23, 59, 60)
+        if not leap_second and (hour > 23 or minute > 59 or second > 59):
+            raise ValueError
+    except ValueError:
+        raise PackageError("instante inválido (RFC 3339 em UTC, com Z): %r" % (created_at,)) from None
+    day = created_at[:10].replace("-", "")
+    return {"version": 1, "build": "dev-%s-%s" % (day, commit[:12]), "commit": commit, "created_at": created_at}
+
+
+def launcher_refuses(segment):
+    """Mesma regra de `safe_relative_path`; o que RELPATH já recusa não se repete aqui."""
+    stem = segment.split(".")[0].lower()
+    return not segment or segment.endswith(".") or DEVICE_NAME.fullmatch(stem) is not None
+
+
+def check_update_path(name):
+    if len(name) > RELPATH_MAX or not RELPATH.fullmatch(name) or any(map(launcher_refuses, name.split("/"))):
+        raise PackageError("caminho que o manifesto de atualização não aceita: %r" % (name,))
+
+
+def write_json(path, document):
+    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
 def collect(source):
@@ -90,8 +138,9 @@ def collect(source):
     return found
 
 
-def build(source, version, out):
+def build(source, version, out, commit=None, created_at=None):
     check_version(version)
+    update = None if commit is None and created_at is None else update_header(commit, created_at)
     if Path(source).is_symlink():
         raise PackageError("a origem não pode ser um link simbólico: %s" % source)
     source = Path(source).resolve()
@@ -101,6 +150,13 @@ def build(source, version, out):
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise PackageError("a pasta de saída tem de estar vazia ou não existir: %s" % out)
     files = collect(source)
+    if update:
+        listed = set()
+        for name, _ in files:
+            check_update_path(name)
+            if name.lower() in listed:
+                raise PackageError("caminho repetido sem diferenciar maiúsculas: %r" % (name,))
+            listed.add(name.lower())
     out.mkdir(parents=True, exist_ok=True)
     archive_path = out / ("ads-%s.zip" % version)
     entries = []
@@ -129,7 +185,10 @@ def build(source, version, out):
         "files": entries,
     }
     manifest_path = out / ("ads-%s.manifest.json" % version)
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    write_json(manifest_path, manifest)
+    if update:
+        update["files"] = [{"path": e["path"], "sha256": "sha256:" + e["sha256"]} for e in entries]
+        write_json(out / ("ads-%s.update.json" % version), update)
     return archive_path, manifest_path
 
 
@@ -270,6 +329,8 @@ def main(argv=None):
     build_parser.add_argument("--source", required=True)
     build_parser.add_argument("--version", required=True)
     build_parser.add_argument("--out", required=True)
+    build_parser.add_argument("--commit")
+    build_parser.add_argument("--created-at")
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--manifest", required=True)
     verify_parser.add_argument("--archive", required=True)
@@ -282,9 +343,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
-            archive, manifest = build(args.source, args.version, args.out)
+            archive, manifest = build(args.source, args.version, args.out, args.commit, args.created_at)
             verify(manifest, archive)
             print("pacote: %s\nmanifesto: %s" % (archive, manifest))
+            if args.commit is not None:
+                print("manifesto de atualização: %s" % (archive.parent / ("ads-%s.update.json" % args.version)))
         elif args.command == "inventory":
             found = check_inventory(load_manifest(args.manifest), tuple(args.component or WINDOWS_COMPONENTS))
             print("inventário completo: %s" % ", ".join(found))
