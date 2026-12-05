@@ -206,9 +206,45 @@ mod tests {
             format!("80 {token}"),
             format!("80 !{token}\n"),
             format!("80 {token}a\n"),
+            "".into(),
+            format!("80  {token}\n"),
+            format!("-1 {token}\n"),
         ] {
-            assert!(read_bootstrap(invalid.as_bytes()).is_err());
+            assert!(
+                read_bootstrap(invalid.as_bytes()).is_err(),
+                "should reject: {invalid:?}"
+            );
         }
+    }
+
+    #[test]
+    fn bootstrap_read_leaves_byte_51_unread() {
+        let token = "a".repeat(43);
+        let line = format!("065535 {token}\n");
+        let mut input = line.as_bytes();
+        assert!(read_bootstrap(&mut input).is_err());
+        assert_eq!(input, b"\n");
+    }
+
+    #[test]
+    fn bootstrap_read_stops_at_the_first_newline() {
+        let token = "a".repeat(43);
+        let line = format!("80 {token}\nnext");
+        let mut input = line.as_bytes();
+        let bootstrap = read_bootstrap(&mut input).unwrap();
+        assert_eq!(bootstrap.url, "ws://127.0.0.1:80");
+        assert!(bootstrap.token == token);
+        assert_eq!(input, b"next");
+    }
+
+    #[test]
+    fn dimension_accepts_positive_u16() {
+        assert_eq!(dimension("1024"), Some(1024.0));
+        assert_eq!(dimension("65535"), Some(65535.0));
+        assert_eq!(dimension("0"), None);
+        assert_eq!(dimension("-1"), None);
+        assert_eq!(dimension("65536"), None);
+        assert_eq!(dimension("abc"), None);
     }
 
     /// The IPC check reads the main document URL, not the caller's origin, so no frame or
