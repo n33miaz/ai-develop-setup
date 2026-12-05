@@ -272,7 +272,7 @@ impl ProductRoot {
             checked.and(removed)?;
         } else {
             staged?;
-            fs::rename(&staging, &target)?;
+            publish_version(&staging, &target)?;
         }
         self.activate(version, sync_pointer)?;
         seal_receipt(&pending, &installed, version)
@@ -652,6 +652,55 @@ impl Unlink {
             Self::Verified => removal::check_volume(_pending),
             Self::Unsupported => Err(unlink_unsupported()),
         }
+    }
+}
+
+/// Renames the finished staging folder to `target` and never replaces an existing entry, so a
+/// folder another process created meanwhile survives and the staging data stays recoverable.
+fn publish_version(staging: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        Ok(renameat_with(
+            CWD,
+            staging,
+            CWD,
+            target,
+            RenameFlags::NOREPLACE,
+        )?)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        };
+        let open = |path: &Path, access: u32| {
+            let handle = fs::OpenOptions::new()
+                .access_mode(access)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(path)?;
+            if is_plain_dir(&handle.metadata()?) {
+                Ok(handle)
+            } else {
+                Err(io::Error::other("version publication needs plain folders"))
+            }
+        };
+        let folder = open(staging, FILE_GENERIC_READ.0 | DELETE.0)?;
+        let versions = open(
+            target.parent().expect("versions directory"),
+            FILE_GENERIC_READ.0,
+        )?;
+        let name = target.file_name().and_then(|s| s.to_str());
+        ads_private_dir::publish_new(&folder, &versions, name.expect("validated version"))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (staging, target);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "exclusive version publication unavailable",
+        ))
     }
 }
 

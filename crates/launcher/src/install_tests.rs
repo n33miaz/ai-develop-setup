@@ -338,6 +338,26 @@ fn finishing_a_pending_receipt_refuses_a_modified_version() {
     );
 }
 
+#[test]
+fn a_version_folder_created_during_staging_is_preserved() {
+    let root = root_in(&base());
+    let target = root.versions_dir().join("2");
+    let error = root
+        .install_version("2", |dir| {
+            fs::create_dir(&target)?;
+            fs::write(dir.join("bin"), "next")
+        })
+        .unwrap_err();
+    assert!(error.kind() != io::ErrorKind::Unsupported, "{error}");
+    assert!(target.is_dir());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_to_string(root.versions_dir().join(".2.partial/bin")).unwrap(),
+        "next"
+    );
+    assert_eq!(root.current_version().unwrap(), None);
+}
+
 fn grant_access_to_others(path: &Path) {
     #[cfg(windows)]
     assert!(
