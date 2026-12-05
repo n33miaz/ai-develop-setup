@@ -14,6 +14,7 @@ fn reads_the_shipped_defaults() {
     assert!(!config.consent_before_creating_folders);
     assert_eq!(config.apply_folders, ["private", "profiles"]);
     assert_eq!(config.apply_journal_file, "installer-apply.jsonl");
+    assert_eq!(config.first_run_tools, ["claude", "codex"]);
 }
 
 #[test]
@@ -103,4 +104,29 @@ fn rejects_unsafe_apply_folders_and_journal_names() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
     }
+}
+
+#[test]
+fn rejects_invalid_first_run_tool_names() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for names in [
+        vec![""],
+        vec!["claude", "claude"],
+        vec!["Claude"],
+        vec!["a/b"],
+        vec!["a b"],
+    ] {
+        let mut config = defaults.clone();
+        config.insert("first_run_tools".into(), names.into());
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains("first_run_tools"), "{error}");
+    }
+    let mut config = defaults;
+    config.insert("first_run_tools".into(), Vec::<String>::new().into());
+    assert!(
+        InstallerConfig::parse(&config.to_string())
+            .unwrap()
+            .first_run_tools
+            .is_empty()
+    );
 }
