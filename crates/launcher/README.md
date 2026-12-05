@@ -228,7 +228,7 @@ de cada arquivo; a conferência limita o tamanho lido, por arquivo e no total.
 | `package_max_total_bytes` | 2147483648 (2 GiB) | Soma máxima dos arquivos de um pacote; não pode ser menor que o teto por arquivo. |
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência sem conferir a assinatura
-e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)).
+e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
 A conferência ainda não está ligada à troca de versão. A consulta de saúde e a confirmação do
 commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
 para a entrega de atualização da

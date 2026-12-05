@@ -385,6 +385,13 @@ class PackageTest(unittest.TestCase):
         build_package.build(self.source, "0.1.0", self.root / name, commit, created_at)
         return self.root / name / "ads-0.1.0.update.json"
 
+    def test_update_manifest_name_is_the_launcher_default(self):
+        source = Path(__file__).resolve().parent.parent / "crates" / "launcher" / "src" / "verify.rs"
+        suffix = re.search(r'const MANIFEST_SUFFIX: &str = "([^"]+)";', source.read_text(encoding="utf-8"))[1]
+        update = self.make_update()
+        # The launcher looks beside the extracted folder, which takes the archive name.
+        self.assertEqual(update.name, "ads-0.1.0" + suffix)
+
     def test_update_manifest_follows_the_contract(self):
         manifest = load_json(self.make_update())
         schema = load_json(CONTRACTS / "schemas" / "record.update-manifest.v1.schema.json")

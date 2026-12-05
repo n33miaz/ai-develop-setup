@@ -93,7 +93,7 @@ pub(crate) fn verify_package(
     reject_unlisted(root, &listed)
 }
 
-const MANIFEST_SUFFIX: &str = ".manifest.json";
+const MANIFEST_SUFFIX: &str = ".update.json";
 
 /// Reads the manifest, by default the file named after `root` next to it, and runs
 /// `verify_package`. The error is the report text and never quotes the manifest content.
