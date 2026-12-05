@@ -66,7 +66,12 @@ def _strip_yaml_comments(text):
                 elif char == "'":
                     quote = None
             elif char in ("'", '"'):
-                quote = char
+                # Only open quote if at value start: after :, -, ,, [, {, or start of line (ignoring spaces)
+                prev = index - 1
+                while prev >= 0 and line[prev].isspace():
+                    prev -= 1
+                if prev < 0 or line[prev] in (":", "-", ",", "[", "{"):
+                    quote = char
             elif char == "#" and (index == 0 or line[index - 1].isspace()):
                 line = line[:index]
                 break

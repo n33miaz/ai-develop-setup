@@ -153,6 +153,12 @@ class WriteGrantsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(write_grants(text), expected)
 
+    def test_apostrophe_in_value_does_not_open_quote(self):
+        # The apostrophe in "Don't" should NOT open a YAML quote,
+        # so the inline comment should be stripped and not count as a grant.
+        text = "name: Don't publish # statuses: write"
+        self.assertEqual(write_grants(text), [])
+
 
 def ci_run(**changes):
     run = {
