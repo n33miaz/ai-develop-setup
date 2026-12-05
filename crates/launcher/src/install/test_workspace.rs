@@ -5,7 +5,7 @@ use std::{ops::Deref, rc::Rc};
 const OWNED_PREFIX: &str = "launcher-test-";
 const CLEANUP_MAX_DEPTH: usize = 64;
 
-/// A test-owned folder under the repository `target`, emptied and removed when the last user drops it.
+/// A test-owned folder under the repository scratch directory.
 pub(super) struct Workspace {
     path: PathBuf,
 }
@@ -17,19 +17,9 @@ impl Deref for Workspace {
     }
 }
 
-fn repository_target() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .join("target")
-}
-
 pub(super) fn base() -> Rc<Workspace> {
     let dir = TestDir::new();
-    Rc::new(Workspace {
-        path: repository_target().join(dir.0.file_name().unwrap()),
-    })
+    Rc::new(Workspace { path: dir.0 })
 }
 
 pub(super) struct TestRoot {
@@ -64,9 +54,9 @@ impl Drop for Workspace {
     }
 }
 
-/// Only a plain folder created by `base`: directly in the repository `target`, with the test prefix.
+/// Only a plain folder created by `base`, directly in the scratch directory with the test prefix.
 fn owned(path: &Path) -> io::Result<()> {
-    let target = fs::canonicalize(repository_target())?;
+    let target = fs::canonicalize(TestDir::scratch_root())?;
     let parent = fs::canonicalize(path.parent().ok_or_else(|| io::Error::other("no parent"))?)?;
     let named = path
         .file_name()

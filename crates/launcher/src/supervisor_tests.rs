@@ -57,12 +57,18 @@ impl TestDir {
     }
 
     fn with_stamp(stamp: u128) -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(test_dir_name(stamp));
+        let path = Self::scratch_root().join(test_dir_name(stamp));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         private::create_dir(&path, &Identity::current().unwrap()).unwrap();
         Self(path)
+    }
+
+    pub(crate) fn scratch_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join(".test-tmp")
     }
 }
 

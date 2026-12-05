@@ -12,6 +12,8 @@ use crate::{
     first_run::{self, Ensured},
     installer_config::InstallerConfig,
     journal,
+    plan::UserEnv,
+    shortcuts::ShortcutPlan,
 };
 
 pub(crate) const CONSENT_FLAG: &str = "--consent";
@@ -105,7 +107,12 @@ pub(crate) fn require_consent(consent: bool) -> Result<(), String> {
 /// The steps the journal in `root` records as completed; none before the folder or the file
 /// exists. A journal that cannot be trusted, or that completed a step outside `steps`, is an
 /// error. Creates and changes nothing.
-fn recorded_progress(root: &Path, file: &str, steps: &[Step]) -> Result<Vec<String>, String> {
+fn recorded_progress(
+    root: &Path,
+    file: &str,
+    steps: &[Step],
+    shortcuts: &ShortcutPlan,
+) -> Result<Vec<String>, String> {
     let completed = match journal::open(root) {
         Ok(dir) => journal::completed(&dir, file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -114,10 +121,13 @@ fn recorded_progress(root: &Path, file: &str, steps: &[Step]) -> Result<Vec<Stri
     .map_err(|error| {
         format!("installation progress cannot be read, nothing was changed: {error}")
     })?;
-    if let Some(unknown) = completed
-        .iter()
-        .find(|done| steps.iter().all(|step| step.id != **done))
-    {
+    if let Some(unknown) = completed.iter().find(|done| {
+        steps.iter().all(|step| step.id != **done)
+            && shortcuts
+                .shortcuts
+                .iter()
+                .all(|link| link.step_id() != **done)
+    }) {
         return Err(format!(
             "installation journal {} belongs to another plan: it completed step {unknown:?}, \
              which this plan does not have; nothing was changed: move the file elsewhere to run \
@@ -235,16 +245,19 @@ impl Journal for FileJournal {
 }
 
 /// Entry point of the command. Returns the printable report lines.
-pub(crate) fn run_command(
-    consent: bool,
-    local_app_data: Option<OsString>,
-) -> Result<Vec<String>, String> {
+pub(crate) fn run_command(consent: bool, env: UserEnv) -> Result<Vec<String>, String> {
     require_consent(consent)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
-    let root = install_root(&config, local_app_data)
+    let root = install_root(&config, env.local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
+    #[cfg(windows)]
+    let shortcuts = crate::plan::configured_shortcuts(root.clone(), env.app_data, env.user_profile)
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let shortcuts = ShortcutPlan::default();
     let steps = plan(&config, &root);
-    let completed = recorded_progress(&root, &config.apply_journal_file, &steps)?;
+    let completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
     let mut journal = FileJournal {
         folder: root,
         file: config.apply_journal_file.clone(),
@@ -256,7 +269,38 @@ pub(crate) fn run_command(
             .collect()
     };
     match apply(&steps, &completed, &mut FolderRunner, &mut journal) {
-        Ok(results) => Ok(report(&results)),
+        Ok(results) => {
+            let mut lines = report(&results);
+            #[cfg(windows)]
+            for link in &shortcuts.shortcuts {
+                let id = link.step_id();
+                let outcome = journal::open(&journal.folder)
+                    .map_err(crate::shortcuts::win::StepError::Journal)
+                    .and_then(|dir| crate::shortcuts::win::apply(link, &dir, &journal.file));
+                match outcome {
+                    Ok(outcome) => lines.push(format!("{id}: {}", outcome.label())),
+                    Err(crate::shortcuts::win::StepError::Journal(error)) => {
+                        lines.push(format!("progress journal not written: {error}"));
+                        return Err(lines.join("\n"));
+                    }
+                    Err(crate::shortcuts::win::StepError::JournalAfterDone(error)) => {
+                        lines.push(format!("{id}: {}", Outcome::Done.label()));
+                        lines.push(format!("progress journal not written: {error}"));
+                        return Err(lines.join("\n"));
+                    }
+                    Err(crate::shortcuts::win::StepError::Step { reason, journal }) => {
+                        lines.push(format!("{id}: {}", Outcome::Failed.label()));
+                        let mut message = format!("step {id} failed: {reason}");
+                        if let Some(error) = journal {
+                            message = format!("{message}; progress journal not written: {error}");
+                        }
+                        lines.push(message);
+                        return Err(lines.join("\n"));
+                    }
+                }
+            }
+            Ok(lines)
+        }
         Err(failure) => {
             let mut lines = report(&failure.results);
             lines.push(failure.reason);

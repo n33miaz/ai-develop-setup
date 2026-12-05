@@ -20,7 +20,7 @@ Cada passo que já existe na develop está descrito em [Passos disponíveis](#pa
 
 ## Passos disponíveis
 
-Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só `--installer-apply --consent` grava: cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` dentro dela e o diário `installer-apply.jsonl`.
+Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só `--installer-apply --consent` grava: cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` dentro dela, o diário `installer-apply.jsonl` e, no Windows, os atalhos `.lnk` habilitados.
 
 ### Conferência do pacote
 
@@ -37,8 +37,8 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 ### Atalhos
 
 - Arquivo: `create_start_menu_shortcut`, `create_desktop_shortcut` e `shortcut_name` em `defaults/installer.toml`; módulo `shortcuts` do lançador.
-- O que muda: nada em disco. Calcula, como dado puro, os atalhos `.lnk` do menu Iniciar e da área de trabalho (só o do menu Iniciar vem ligado) e a lista de remoção.
-- Nunca toca: a lista de remoção traz só o que o instalador registrou. Registro que não seja um nome simples `.lnk` direto na pasta é rejeitado, e pasta relativa, nome inválido ou alvo fora da pasta de instalação dão erro.
+- O que muda: em simulação (`--installer-plan`), nada em disco; calcula como dado puro os atalhos `.lnk` do menu Iniciar e da área de trabalho (só o do menu Iniciar vem ligado) e a lista de remoção. No Windows, com `--installer-apply --consent` (quando `APPDATA` e `USERPROFILE` são absolutos), cria os atalhos `.lnk` habilitados apontando para `current\ads-launcher.exe` dentro da pasta de instalação e registra o recibo de cada um no diário.
+- Nunca toca: arquivo já existente que o instalador não criou (inclusive cópia substituta com bytes idênticos) nem subpasta que seja link ou ponto de reanálise. A lista de remoção traz só o que o instalador registrou, mas a remoção de atalhos ainda não está ligada a comando de desinstalação. Registro que não seja um nome simples `.lnk` direto na pasta é rejeitado, e pasta relativa, unidade de rede, nome inválido ou alvo fora da pasta de instalação dão erro.
 
 ### Primeiro uso
 
@@ -48,10 +48,10 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 
 ### Aplicação e retomada
 
-- Arquivo: módulos `installer_apply` e `journal` do lançador; `install_dir_relative`, `apply_folders`, `apply_journal_file` e `file_organization_enabled` em `defaults/installer.toml`.
-- O que muda: com `--installer-apply --consent`, cria a pasta de instalação e as `apply_folders` que faltam e anexa ao diário o resultado de cada passo executado ou pulado. Detalhes em [Aplicação do plano do instalador](../crates/launcher/README.md#aplicação-do-plano-do-instalador).
-- Retomada: rodar de novo confere cada passo concluído; se a pasta continua lá e privada da conta, sai como `already_done` sem linha nova no diário, e senão o passo roda de novo. Diário ilegível ou de outro plano é recusado antes de qualquer passo ([Retomada](../crates/launcher/README.md#retomada)).
-- Nunca toca: o conteúdo de pasta que já existe. Passo que pede backup (organização de arquivos) é pulado.
+- Arquivo: módulos `installer_apply`, `journal` e `shortcuts` do lançador; `install_dir_relative`, `apply_folders`, `apply_journal_file`, `create_start_menu_shortcut`, `create_desktop_shortcut`, `shortcut_name` e `file_organization_enabled` em `defaults/installer.toml`.
+- O que muda: com `--installer-apply --consent`, cria a pasta de instalação, as `apply_folders` que faltam e, no Windows, os atalhos `.lnk` habilitados, anexando ao diário o resultado de cada passo executado ou pulado. Detalhes em [Aplicação do plano do instalador](../crates/launcher/README.md#aplicação-do-plano-do-instalador).
+- Retomada: rodar de novo confere cada passo concluído; se a pasta continua lá e privada da conta, ou se o atalho continua lá como arquivo comum com a mesma identidade, tamanho e SHA-256 do recibo, sai como `already_done` sem linha nova no diário, e senão o passo roda de novo (recriando item removido ou falhando se o item no disco mudou). Diário ilegível ou de outro plano é recusado antes de qualquer passo ([Retomada](../crates/launcher/README.md#retomada)).
+- Nunca toca: o conteúdo de pasta que já existe nem arquivo no caminho do atalho que o instalador não tenha criado. Passo que pede backup (organização de arquivos) é pulado.
 
 ### Relatório de simulação
 
@@ -69,8 +69,8 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 |---|---|
 | Pacote e manifesto assinado no CI | O workflow `package.yml` gera um pacote de teste a partir de uma pasta de fixture, com manifesto com SHA-256 por arquivo, e confere o zip e a pasta extraída contra ele com os comandos `verify` e `verify-dir` de `tools/package/build_package.py` (recusam arquivo alterado, truncado, faltando, sobrando, link simbólico e caminho fora da pasta). O comando `inventory` do mesmo script confere que o manifesto lista o lançador, o daemon, o host e a casca na raiz, mas o workflow ainda não o executa. O esquema do manifesto está em `contracts/`. A assinatura do manifesto, o pacote com os binários reais e a publicação ainda faltam. |
 | Programa de instalação por usuário | Não existe. O lançador (`ads-launcher`) supervisiona daemon, host e casca e já tem o verificador de pacote contra o manifesto (SHA-256, arquivos faltando ou sobrando, caminhos inseguros), chamado só por `--installer-plan --package`, e não pelo `--installer-apply`, na troca de versão nem na inicialização. O módulo `install` já tem a pasta por versão e o ponteiro atômico, mas nenhum comando o chama; a troca de versão na atualização e o rollback dependem da entrega de atualização da ADR 0015. Os parâmetros do instalador existem em `defaults/installer.toml`, com testes no lançador. O `--installer-apply` registra os passos no [diário de instalação](../crates/launcher/README.md#diário-de-instalação) e [retoma](#aplicação-e-retomada) por ele. |
-| Desinstalação segura | Não há desinstalador nem comando. O módulo `install` já tem o dry-run e a [remoção](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) do layout por versão, chamados só pelos testes. O plano puro de atalhos já existe em `ads-launcher` (módulo `shortcuts`): deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho e uma lista de remoção só com o que o instalador registrou. Ainda não cria nem remove arquivos. |
-| Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação e as pastas privadas de `apply_folders`, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). Falta ligá-lo ao programa de instalação, executar a consulta de status de cada ferramenta e criar o cofre. |
+| Desinstalação segura | Não há desinstalador nem comando. O módulo `install` já tem o dry-run e a [remoção](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) do layout por versão, chamados só pelos testes. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; ainda não há comando que remova os atalhos. |
+| Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação, as pastas privadas de `apply_folders` e, no Windows, os atalhos `.lnk` configurados, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). Falta ligá-lo ao programa de instalação, executar a consulta de status de cada ferramenta e criar o cofre. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
 | Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta de prontidão do lançador (`--check-ready`). Os comandos de instalação e desinstalação do job estão vazios, então hoje só o script de conferência é testado. O ensaio completo depende do pacote, do instalador e do desinstalador. |
 
