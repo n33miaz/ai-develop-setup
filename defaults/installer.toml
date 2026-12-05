@@ -48,3 +48,24 @@ apply_journal_file = "installer-apply.jsonl"
 # passo que só consulta o comando de status da ferramenta; o plano nunca faz login nem logout (C1).
 # Nomes simples (a-z, 0-9, - e _), sem repetição. Lista vazia: nenhuma ferramenta é consultada.
 first_run_tools = ["claude", "codex"]
+
+# Layout de instalação por usuário (ADR 0029). Lido por crates/launcher (módulo install).
+# A raiz do produto é <pasta de dados local do usuário>/<product_dir_name>:
+# no Windows, %LOCALAPPDATA%; em outros sistemas, XDG_DATA_HOME (se for absoluto) ou ~/.local/share.
+
+# Nome da pasta do produto dentro da pasta de dados local. A desinstalação só aceita uma raiz que termina neste
+# nome, o que impede apagar por engano outra pasta do usuário. Um só componente, sem separador nem "..".
+product_dir_name = "ai-develop-setup"
+
+# Pasta, dentro da raiz, com uma subpasta por versão instalada. Trocar de versão nunca sobrescreve a anterior.
+versions_dir_name = "versions"
+
+# Arquivo, dentro da raiz, com o nome da versão atual. É trocado de forma atômica (grava um temporário e renomeia),
+# então uma instalação interrompida deixa o ponteiro na versão anterior.
+# O primeiro temporário é "<current_file_name>.tmp", reservado nesta lista. Se esse arquivo já existir, a troca
+# usa um nome alternativo sem sobrescrever o arquivo existente.
+current_file_name = "current"
+
+# Profundidade máxima percorrida ao registrar ou conferir uma versão, contando a pasta da versão como 1.
+# Passou disso, a montagem ou o plano de desinstalação é recusado. Aceito: 1 a 256.
+uninstall_max_depth = 32

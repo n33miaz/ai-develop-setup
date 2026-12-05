@@ -28,6 +28,31 @@ mod fixture;
 #[cfg(any(test, feature = "test-support"))]
 pub use fixture::FixtureDir;
 
+#[cfg(windows)]
+pub use win::{RemovalEntry, RemovalTransaction, file_id};
+
+/// Publishes a completed open file under one new name in the open directory.
+#[cfg(windows)]
+pub fn publish_new(file: &File, directory: &File, name: &str) -> io::Result<()> {
+    check_child_name(name)?;
+    win::rename(file, directory, name, false)
+}
+
+/// Identifies a single name relative to a held directory without following a reparse point.
+#[cfg(windows)]
+pub fn child_file_id(directory: &File, name: &str) -> io::Result<[u64; 3]> {
+    check_child_name(name)?;
+    win::file_id(&win::open_for_inspection(directory, name)?)
+}
+
+#[cfg(windows)]
+fn check_child_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return Err(io::Error::other("expected one file name"));
+    }
+    Ok(())
+}
+
 /// Who runs the launcher. On Windows, security identifiers in text form; on Unix, the
 /// effective user id in decimal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -382,7 +407,7 @@ impl ControlDir {
             let result = file
                 .write_all(bytes)
                 .and_then(|()| file.sync_all())
-                .and_then(|()| win::rename(&file, &self.dir, name));
+                .and_then(|()| win::rename(&file, &self.dir, name, true));
             if result.is_err() {
                 let _ = win::remove(&file);
             }

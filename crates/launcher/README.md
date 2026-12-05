@@ -218,3 +218,93 @@ A conferência ainda não está ligada à troca de versão. A consulta de saúde
 commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
+
+## Layout de instalação por usuário e desinstalação
+
+O módulo `install` define onde uma instalação mora: a raiz do produto é
+`<pasta de dados local>/ai-develop-setup` (no Windows, `%LOCALAPPDATA%`; nos
+outros sistemas, `XDG_DATA_HOME` se for absoluto, senão `~/.local/share`), com uma
+pasta por versão em `versions/<versão>` e o arquivo `current`, o ponteiro de
+versão atual. Uma versão só aparece completa: é montada em
+`versions/.<versão>.partial` (o ponto inicial a separa dos nomes de versão
+aceitos) e renomeada, e o ponteiro é trocado por último, de forma atômica (grava
+um temporário novo, sincroniza no disco e renomeia; se a sincronização falhar,
+o ponteiro anterior fica). Nomes e limites ficam em
+[`defaults/installer.toml`](../../defaults/installer.toml), com padrão e explicação.
+
+A raiz, `versions`, cada pasta de versão e a montagem são criadas acessíveis só
+pela conta atual (no Unix, modo 0700; no Windows, dono e lista de acesso
+protegida só com a conta). Uma dessas pastas já existente com outro dono ou com
+acesso de outra conta além do sistema local faz a instalação, o dry-run e a leitura da versão atual
+devolverem `PermissionDenied` antes de gravar ou remover qualquer coisa. A
+conferência é a mesma da pasta de controle (`ControlDir::open_user_owned`, em
+`crates/private-dir`). Uma sessão elevada do Windows cria pastas com dono
+Administradores, que são recusadas; instale numa sessão comum. Para seguir,
+restrinja a pasta à própria conta, ou faça backup e mova-a para fora para o
+lançador recriá-la.
+
+Ao concluir a montagem, o lançador grava o recibo em um arquivo temporário
+exclusivo dentro da montagem. O recibo contém a versão, os caminhos relativos
+das pastas e o SHA-256 de cada arquivo. Só depois de terminar a escrita e a
+sincronização, o lançador publica o recibo em `versions/.<versão>.pending`.
+Um recibo pendente existente é preservado. Depois de publicar a pasta e trocar
+`current`, o lançador renomeia o recibo para `.<versão>.receipt`. Se a ativação
+falhar, corrija a causa e instale a mesma versão de novo. O lançador monta o
+pacote novamente em `versions/.<versão>.verify` e exige que tanto a montagem
+quanto a pasta publicada coincidam com o recibo pendente antes de trocar o
+ponteiro. A versão anterior continua disponível. O recibo pressupõe a integridade dos metadados locais da
+conta. A autenticidade do pacote depende da conferência do manifesto assinado.
+
+Se a montagem falhar ou o processo parar antes da publicação, a versão anterior
+continua atual. O lançador preserva a pasta parcial, inclusive um recibo
+temporário incompleto. Faça backup e mova essa pasta antes de repetir a
+instalação. Um temporário de ponteiro já existente também é preservado.
+
+Na retomada de uma versão já publicada, a montagem de conferência tem nome fixo
+e é removida na mesma execução, com as conferências da desinstalação, tanto
+depois de o pacote coincidir quanto depois de divergir; repetir a retomada não
+acumula pastas. Se a remoção falhar (por exemplo, por um link dentro da
+montagem), a pasta fica e a próxima retomada recusa com `AlreadyExists` até o
+dono fazer backup e movê-la; enquanto ela existir, o dry-run da desinstalação
+também recusa. Antes de criar a montagem, o lançador confere se o volume
+oferece identificadores de arquivo e transação do NTFS. Sem esse suporte (Unix,
+ReFS e Dev Drive, FAT e exFAT, unidade de rede), a retomada devolve
+`Unsupported` sem criar nada, sempre. A opção segura nesse caso é fazer backup
+e mover `versions/<versão>` e `versions/.<versão>.pending` para fora da raiz e
+instalar de novo: a instalação nova não remove nada. O risco está registrado em
+[`docs/risks.md`](../../docs/risks.md#desinstalação-depende-de-transação-do-ntfs).
+
+Cabe ao programa que chama o módulo fazer backup da instalação, apresentar as
+entradas de `plan_uninstall` (dry-run) e obter confirmação sobre essa lista.
+`uninstall` recebe o plano confirmado, refaz a conferência de todos os recibos,
+arquivos e pastas e exige o mesmo plano antes da primeira remoção. Um arquivo
+alheio dentro da versão, conteúdo modificado, uma pasta parcial ou uma versão
+antiga sem recibo interrompe a operação. O usuário pode guardar o conteúdo em
+outro local e gerar um novo plano. Arquivos alheios diretamente na raiz ficam
+fora do plano e mantêm a raiz no disco.
+
+No Windows o plano mantém identificadores abertos para reconhecer cada objeto
+até a confirmação. Na execução, o lançador reabre os filhos em relação às
+pastas conferidas, compara as identidades e calcula o hash de todos os arquivos
+antes da primeira remoção. A leitura e a remoção usam o mesmo identificador,
+com gravação e troca bloqueadas. Uma substituição com bytes idênticos também
+invalida o plano. A raiz entra na lista quando a remoção da instalação registrada
+a deixaria vazia. Uma raiz vazia sem instalação registrada é preservada.
+O sistema só permite remover pastas vazias, inclusive se aparecer um arquivo
+novo depois da confirmação. Ao final, o lançador confere os caminhos do plano.
+As remoções correm numa transação do NTFS: uma falha antes da confirmação
+desfaz todas e é comunicada ao chamador, que dispõe do backup se algo falhar
+depois. Em volume sem esse suporte (ReFS, FAT, unidade de rede), o dry-run
+devolve erro e nada é removido.
+
+No Unix, a operação de desvincular um nome da pasta não garante que a entrada
+seja o objeto aberto para conferência. Quando há entradas a remover, o dry-run
+e a desinstalação devolvem `Unsupported` e preservam a instalação.
+Links e junções na raiz ou na árvore da versão, entradas especiais e árvores
+mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
+escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
+absoluto, terminar no nome do produto e respeitar as pastas protegidas.
+
+O programa de instalação que chama essas funções, o atalho do menu Iniciar e o
+manifesto assinado são entregas seguintes da
+ADR 0029 (em revisão).
