@@ -103,7 +103,7 @@ jobs:
           fi
           # A tag nasce antes da release, no commit avaliado; se o nome já existir, a criação falha e nada é publicado.
           gh api -X POST "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$HEAD_SHA" > /dev/null
-          notes="Versão \`$VERSION\`, do commit $HEAD_SHA. Pré-lançamento de desenvolvimento: só tag e notas, ainda sem binário."
+          notes="Version \`$VERSION\`, from commit $HEAD_SHA. Development pre-release: tag and notes only, no binary yet."
           start=()
           if [ -n "$PREVIOUS" ]; then start=(--notes-start-tag "$PREVIOUS"); fi
           gh release create "$TAG" --repo "$REPO" --verify-tag --title "$VERSION" \

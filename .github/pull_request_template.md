@@ -1,21 +1,21 @@
-<!-- Título do PR: descritivo, em inglês, como o da issue (sem prefixo tipo(escopo):, sem ponto final, até 72 caracteres). O padrão de commit vale só para os commits. -->
+<!-- PR title: descriptive, in English, like the issue title (no type(scope): prefix, no trailing period, up to 72 characters). The commit format applies to commits only. -->
 
-## O que mudou
+## What changed
 
-## Por que
+## Why
 
-## Como testar
+## How to test
 
 ## Checklist
-- [ ] P1 Coesão: cada módulo tocado tem uma responsabilidade só, dita numa frase
-- [ ] P2 Acoplamento: só contratos entre módulos; `core/` não importa `adapters/`
-- [ ] P3 Segurança: nenhum segredo, credencial ou dado de outro usuário exposto
-- [ ] P4 Prevenção: o que impede este erro de voltar está no código, no hook ou no CI
-- [ ] P5 Mitigação: pior caso, teto e plano B conhecidos
-- [ ] P6 Reparo: dá para desfazer e detectar a falha; bug corrigido traz teste de regressão
-- [ ] P7 Melhora contínua: sei o que medir para saber se melhorou
-- [ ] P8 Parametrização: escolha com mais de uma opção razoável virou chave com padrão e instrução
-- [ ] testes rodados e comportamento exercitado (compilar não basta)
-- [ ] sem dados pessoais, de empregador ou códigos internos do planejamento
+- [ ] P1 Cohesion: each module touched has a single responsibility, stated in one sentence
+- [ ] P2 Coupling: only contracts between modules; `core/` does not import `adapters/`
+- [ ] P3 Security: no secret, credential or other user's data exposed
+- [ ] P4 Prevention: what stops this error from coming back is in the code, the hook or CI
+- [ ] P5 Mitigation: worst case, ceiling and plan B are known
+- [ ] P6 Repair: the change can be undone and the failure detected; a fixed bug comes with a regression test
+- [ ] P7 Continuous improvement: I know what to measure to tell whether it got better
+- [ ] P8 Parameterization: a choice with more than one reasonable option became a key with a default and instructions
+- [ ] tests run and behavior exercised (compiling is not enough)
+- [ ] no personal or employer data, and no internal planning codes
 
 Closes #
