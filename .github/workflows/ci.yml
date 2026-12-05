@@ -4,6 +4,7 @@ name: CI
 on:
   pull_request:
     branches: [develop, homolog, main]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -36,6 +37,31 @@ jobs:
           # O nome da branch vem de fora: entra por variável de ambiente, nunca interpolado no comando.
           HEAD_REF: ${{ github.head_ref }}
         run: bash .github/scripts/check-commits.sh "$BASE_SHA" "$HEAD_SHA" --branch "$HEAD_REF"
+
+  fix-tests:
+    name: fix-tests
+    # Só em PR para a develop. Robôs ficam de fora (as correções deles são de dependências).
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Testar o próprio checador
+        run: bash .github/scripts/check-fix-tests.test.sh
+      - name: Conferir que a correção traz teste de regressão
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Título, corpo e branch vêm de fora: entram por variável de ambiente, nunca interpolados no comando.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          bash .github/scripts/check-fix-tests.sh --title "$PR_TITLE" --branch "$HEAD_REF" --body-file "$RUNNER_TEMP/pr-body.md" "$BASE_SHA" "$HEAD_SHA"
 
   secrets:
     name: secrets
@@ -614,7 +640,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [commits, secrets, terms, changes, contracts, rust, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
+    needs: [commits, fix-tests, secrets, terms, changes, contracts, rust, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
