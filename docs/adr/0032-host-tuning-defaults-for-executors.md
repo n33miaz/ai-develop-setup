@@ -8,7 +8,7 @@ Os executores de agentes rodam no mesmo computador que o usuário usa. Mediçõe
 
 - **Prioridade.** Executores iniciados pelo Agendador de Tarefas herdam a prioridade 7 (BelowNormal). Na CPU híbrida, isso prendeu as compilações aos 4 núcleos de eficiência (100%) enquanto as 12 threads de desempenho ficaram perto de 21%. Subir os executores para Normal fora do horário de trabalho dobrou o uso dos núcleos de desempenho (17% para 34%).
 - **Memória.** Cada árvore de executor usa cerca de 0,5 GB quando leve e cerca de 2,0 GB no pico, com testes de Rust ou .NET. Com 3,5 GB livres no horário de trabalho, os aplicativos do usuário continuam abrindo; fora dele, 1 GB livre bastou.
-- **Compilação.** `CARGO_BUILD_JOBS=2` faz valer a regra de duas compilações em paralelo mesmo quando um repositório pede mais tarefas.
+- **Compilação.** `CARGO_BUILD_JOBS=2` limita as compilações em paralelo a duas quando o limite vem de arquivo de configuração do repositório; um `-j` explícito na linha de comando tem precedência sobre a variável.
 - **Custo.** Execuções sem o percentual de cota registrado no início e no fim não podem ter o custo calculado por PR.
 - **Cota.** Execuções de classe gratuita de 140 e 209 minutos desperdiçaram vagas. Uma execução do modelo mais caro por vez e por conta Pro evita gastar a janela de 5 horas em minutos.
 - **Disco.** O Dev Drive não deu ganho mensurável com menos de 150 GB livres e com a pasta de desenvolvimento já excluída do antivírus.

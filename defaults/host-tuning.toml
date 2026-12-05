@@ -35,7 +35,7 @@ max_heavy_work = 2
 # Máximo de executores pesados ao mesmo tempo fora do horário de trabalho.
 max_heavy_off = 3
 
-# Valor de CARGO_BUILD_JOBS definido no ambiente do executor; vale mesmo que o repositório peça mais.
+# Valor de CARGO_BUILD_JOBS definido no ambiente do executor; vale para a configuração do repositório, mas um -j explícito na linha de comando tem precedência.
 cargo_build_jobs = 2
 
 # Máximo de compilações Rust em paralelo na máquina.
