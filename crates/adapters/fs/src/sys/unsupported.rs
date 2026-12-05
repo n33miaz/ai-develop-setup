@@ -9,6 +9,13 @@ use super::{Error, Identity, Meta, VolumeFacts};
 
 pub const HOLDS: bool = false;
 
+pub fn file_meta(_file: &std::fs::File) -> io::Result<Meta> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this system is not supported",
+    ))
+}
+
 #[derive(Debug)]
 pub struct Node {
     never: std::convert::Infallible,

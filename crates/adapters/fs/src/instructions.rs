@@ -525,7 +525,9 @@ impl Targets {
         found.ok_or(Error::NotListed)
     }
 
-    /// Whether the open `file` still has the text of `hash` and is still the entry `name`.
+    /// Whether the open `file` is still the object `meta` with the text of `hash`, still the
+    /// entry `name`, and, read on the handle again, still a regular file with one name: a hard
+    /// link made meanwhile would share the rewrite with another path.
     fn still(
         &self,
         folder: &Node,
@@ -534,8 +536,12 @@ impl Targets {
         meta: sys::Meta,
         hash: [u8; 32],
     ) -> Result<(), Error> {
+        let now = sys::file_meta(file)?;
+        if now.id != meta.id {
+            return Err(Error::Changed);
+        }
         file.rewind()?;
-        let same = sha(self.read(file, meta)?.as_bytes()) == hash;
+        let same = sha(self.read(file, now)?.as_bytes()) == hash;
         if !same || !folder.holds(name, meta.id)? {
             return Err(Error::Changed);
         }
