@@ -1,0 +1,35 @@
+# Parametros do planejador de organizacao de pasta (P8). Lido por `ads-core` (embutido na compilacao como padrao;
+# outra politica pode ser carregada no lugar, com todas as chaves).
+#
+# O que NAO e parametro, porque vale sempre: todo item nasce sem consentimento; nada sai da pasta escolhida;
+# link simbolico, pasta e arquivo especial nunca entram num movimento; e so um plano fora do ensaio, com item
+# consentido, e executavel.
+
+# Ensaio: o plano nasce em ensaio (`true`) e nenhum item pode ser consentido enquanto ele durar. Sair do ensaio
+# e um passo explicito, depois de o dono ver a lista. Trocar para `false` so muda o estado em que o plano nasce:
+# o consentimento continua sendo dado item a item.
+dry_run = true
+
+# Pasta, dentro da pasta escolhida, onde cada item tem o seu local de copia de seguranca:
+# `<backup_dir>/<id do plano>/<nome>`. Um nome so, sem separador.
+backup_dir = ".ads-backup"
+
+# Pasta de destino dos arquivos cuja extensao nenhuma categoria cobre.
+other_folder = "other"
+
+# Ignora nomes que comecam com ponto. Ligado, arquivos ocultos ficam onde estao e entram no plano como
+# recusados com o motivo `hidden`.
+skip_hidden = true
+
+# Teto de entradas aceitas na listagem. Listagem maior e recusada inteira, sem plano parcial. O contrato
+# comporta no maximo 10000 itens de cada lista.
+max_entries = 10000
+
+# Categorias: o nome da categoria e o da subpasta de destino; a lista traz as extensoes (sem ponto,
+# comparadas sem diferenciar maiusculas). Uma extensao so pode estar numa categoria.
+[categories]
+images = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic"]
+documents = ["pdf", "doc", "docx", "odt", "txt", "rtf", "md", "xls", "xlsx", "ods", "csv", "ppt", "pptx"]
+audio = ["mp3", "wav", "flac", "ogg", "m4a", "aac"]
+video = ["mp4", "mkv", "avi", "mov", "webm"]
+archives = ["zip", "7z", "rar", "tar", "gz", "bz2", "xz"]
