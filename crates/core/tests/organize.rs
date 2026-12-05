@@ -864,3 +864,87 @@ fn policy_folders_equal_in_upper_case_clash() {
     let r = OrganizePolicy::parse(&text);
     assert!(matches!(r, Err(PolicyError::FolderClash(_))), "{r:?}");
 }
+
+#[test]
+fn verify_and_executable_refuse_git_source_even_when_hidden_files_are_allowed() {
+    let text =
+        ads_core::organize::DEFAULT_POLICY.replace("skip_hidden = true", "skip_hidden = false");
+    let policy = OrganizePolicy::parse(&text).unwrap();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    for source in [".git", ".GIT"] {
+        let mut record = serde_json::to_value(make(&[file("a.jpg")])).unwrap();
+        record["dry_run"] = false.into();
+        record["moves"][0] = serde_json::json!({
+            "source": source,
+            "destination": format!("other/{source}"),
+            "backup": format!(".ads-backup/01JD0000000000000000000001/{source}"),
+            "category": "other",
+            "consent": true,
+        });
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        let v = verify(&record, &policy, &fence);
+        assert!(
+            matches!(v, Err(VerifyError::Root(PlanError::RootIsRepository))),
+            "{source}: {v:?}"
+        );
+        let e = ads_core::organize::executable(&record, &policy, &fence);
+        assert!(
+            matches!(e, Err(VerifyError::Root(PlanError::RootIsRepository))),
+            "{source}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn verify_and_executable_refuse_plans_exceeding_max_entries() {
+    let text = ads_core::organize::DEFAULT_POLICY.replace("max_entries = 10000", "max_entries = 2");
+    let policy = OrganizePolicy::parse(&text).unwrap();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+
+    let three_moves = leave_dry_run(make(&[file("a.jpg"), file("b.jpg"), file("c.jpg")])).unwrap();
+    let three_moves = grant_consent(&three_moves, &["a.jpg", "b.jpg", "c.jpg"]).unwrap();
+    assert!(matches!(
+        verify(&three_moves, &policy, &fence),
+        Err(VerifyError::Root(PlanError::TooManyEntries {
+            found: 3,
+            limit: 2
+        }))
+    ));
+    assert!(matches!(
+        ads_core::organize::executable(&three_moves, &policy, &fence),
+        Err(VerifyError::Root(PlanError::TooManyEntries {
+            found: 3,
+            limit: 2
+        }))
+    ));
+
+    let moves_plus_skipped = leave_dry_run(make(&[
+        file("a.jpg"),
+        file("b.jpg"),
+        entry("sub", EntryKind::Directory),
+    ]))
+    .unwrap();
+    let moves_plus_skipped = grant_consent(&moves_plus_skipped, &["a.jpg", "b.jpg"]).unwrap();
+    assert!(matches!(
+        verify(&moves_plus_skipped, &policy, &fence),
+        Err(VerifyError::Root(PlanError::TooManyEntries {
+            found: 3,
+            limit: 2
+        }))
+    ));
+    assert!(matches!(
+        ads_core::organize::executable(&moves_plus_skipped, &policy, &fence),
+        Err(VerifyError::Root(PlanError::TooManyEntries {
+            found: 3,
+            limit: 2
+        }))
+    ));
+}
