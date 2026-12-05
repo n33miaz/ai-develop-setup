@@ -144,6 +144,10 @@ class WriteGrantsTest(unittest.TestCase):
             "permissions: write-all": ["write-all"],
             "permissions:\n  contents: read\n": [],
             "# statuses: write\n  contents: read": [],
+            "permissions:\n  contents: read # statuses: write\n": [],
+            "permissions: { contents: read } # statuses: write": [],
+            "permissions: { statuses: write } # actions: write": ["statuses"],
+            "permissions: write-all # contents: write": ["write-all"],
         }
         for text, expected in cases.items():
             with self.subTest(text=text):

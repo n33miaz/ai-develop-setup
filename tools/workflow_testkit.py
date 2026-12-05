@@ -45,9 +45,39 @@ def run_bodies(text):
         yield "\n".join(body)
 
 
+def _strip_yaml_comments(text):
+    code_lines = []
+    for line in text.splitlines():
+        quote = None
+        escaped = False
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if quote == '"':
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quote = None
+            elif quote == "'":
+                if char == "'" and index + 1 < len(line) and line[index + 1] == "'":
+                    index += 1
+                elif char == "'":
+                    quote = None
+            elif char in ("'", '"'):
+                quote = char
+            elif char == "#" and (index == 0 or line[index - 1].isspace()):
+                line = line[:index]
+                break
+            index += 1
+        code_lines.append(line)
+    return "\n".join(code_lines)
+
+
 def write_grants(text):
     """Scopes granted `write` in the text, as block lines or inline mappings; `write-all` counts as a scope."""
-    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    code = _strip_yaml_comments(text)
     return _WRITE_GRANT.findall(code) + ["write-all"] * len(_WRITE_ALL.findall(code))
 
 
