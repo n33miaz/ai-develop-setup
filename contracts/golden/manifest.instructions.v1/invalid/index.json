@@ -1,0 +1,146 @@
+{
+  "01-relative-restricted-path.json": {
+    "rule": "Pasta restrita é caminho absoluto já normalizado.",
+    "keyword": "pattern",
+    "instancePath": "/restricted_paths/0"
+  },
+  "02-limit-too-small.json": {
+    "rule": "O teto de tamanho é de 1024 a 65536 bytes.",
+    "keyword": "minimum",
+    "instancePath": "/limits/rendered_max_bytes"
+  },
+  "03-source-escapes-repo.json": {
+    "rule": "A fonte do texto comum não sai da raiz do repositório.",
+    "keyword": "pattern",
+    "instancePath": "/common/source"
+  },
+  "04-begin-without-version.json": {
+    "rule": "O marcador de abertura leva {{version}}.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
+  },
+  "05-missing-authorship-mode.json": {
+    "rule": "Há um texto de autoria para cada modo.",
+    "keyword": "required",
+    "instancePath": "/authorship/rules",
+    "params": {
+      "missingProperty": "none"
+    }
+  },
+  "06-unknown-tool.json": {
+    "rule": "O alvo é uma das ferramentas conhecidas.",
+    "keyword": "enum",
+    "instancePath": "/targets/0/id"
+  },
+  "07-no-targets.json": {
+    "rule": "Pelo menos um alvo.",
+    "keyword": "minItems",
+    "instancePath": "/targets"
+  },
+  "08-file-name-with-folder.json": {
+    "rule": "O nome do arquivo não leva pasta.",
+    "keyword": "pattern",
+    "instancePath": "/targets/0/file_name"
+  },
+  "09-uppercase-placeholder.json": {
+    "rule": "Marcador só com minúsculas, dígitos e sublinhado.",
+    "keyword": "pattern",
+    "instancePath": "/common/placeholders/0"
+  },
+  "10-other-schema.json": {
+    "rule": "O campo schema é a URN deste contrato.",
+    "keyword": "const",
+    "instancePath": "/schema"
+  },
+  "11-rule-text-end-marker.json": {
+    "rule": "O texto de autoria não leva marcador de comentário HTML.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/none"
+  },
+  "12-rule-text-placeholder.json": {
+    "rule": "O texto de autoria não leva marcador de troca.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/executor"
+  },
+  "13-rule-text-bidi.json": {
+    "rule": "O texto de autoria não leva caractere invisível nem de direção do texto.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/agent_author"
+  },
+  "14-rule-text-c1-control.json": {
+    "rule": "O texto de autoria não leva caractere de controle C1.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/none"
+  },
+  "15-notice-line-break.json": {
+    "rule": "O aviso da trava é uma linha, sem separador de linha Unicode.",
+    "keyword": "not",
+    "instancePath": "/restricted_notice/text"
+  },
+  "16-notice-missing.json": {
+    "rule": "O modelo do aviso da trava é parâmetro do manifesto.",
+    "keyword": "required",
+    "instancePath": "",
+    "params": {
+      "missingProperty": "restricted_notice"
+    }
+  },
+  "17-target-paths-choice-missing.json": {
+    "rule": "Cada alvo diz se os caminhos restritos entram no texto.",
+    "keyword": "required",
+    "instancePath": "/targets/2",
+    "params": {
+      "missingProperty": "restricted_paths_in_text"
+    }
+  },
+  "18-file-name-device.json": {
+    "rule": "O nome do arquivo do alvo não é nome de dispositivo do Windows.",
+    "keyword": "not",
+    "instancePath": "/targets/2/file_name"
+  },
+  "19-file-name-double-dot.json": {
+    "rule": "O nome do arquivo do alvo não tem dois pontos seguidos.",
+    "keyword": "not",
+    "instancePath": "/targets/2/file_name"
+  },
+  "20-end-marker-blank.json": {
+    "rule": "O marcador de fechamento tem texto, não só espaços.",
+    "keyword": "pattern",
+    "instancePath": "/markers/end"
+  },
+  "21-end-marker-line-break.json": {
+    "rule": "O marcador de fechamento não tem quebra de linha nem outro comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/end"
+  },
+  "22-end-marker-extra-comment.json": {
+    "rule": "O marcador de fechamento não tem outro delimitador de comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/end"
+  },
+  "23-begin-marker-extra-comment.json": {
+    "rule": "O marcador de abertura não tem outro delimitador de comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
+  },
+  "24-begin-marker-line-break.json": {
+    "rule": "O marcador de abertura não tem quebra de linha nem outro comentário.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
+  },
+  "25-begin-marker-extra-braces.json": {
+    "rule": "O marcador de abertura só tem a chave de versão, sem outra chave.",
+    "keyword": "pattern",
+    "instancePath": "/markers/begin"
+    },
+  "26-rule-text-tag-character.json": {
+    "rule": "O texto de autoria não leva caractere de tag, que é invisível.",
+    "keyword": "not",
+    "instancePath": "/authorship/rules/none"
+  },
+  "27-tool-outside-table.json": {
+    "rule": "Ferramenta fora da tabela fechada de alvos não é aceita.",
+    "keyword": "enum",
+    "instancePath": "/targets/2/id"
+  }
+}
