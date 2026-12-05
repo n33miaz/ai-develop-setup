@@ -20,7 +20,7 @@ Cada passo que já existe na develop está descrito em [Passos disponíveis](#pa
 
 ## Passos disponíveis
 
-Só entra aqui o que existe no código. Nenhum passo grava ainda fora das pastas privadas do primeiro uso.
+Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só `--installer-apply --consent` grava: cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` dentro dela e o diário `installer-apply.jsonl`.
 
 ### Conferência do pacote
 
