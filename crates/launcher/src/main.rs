@@ -4,6 +4,9 @@ mod console;
 // Called by the installer first-run step, which is not wired yet.
 #[allow(dead_code)]
 mod first_run;
+mod host_tuning;
+#[cfg(test)]
+mod host_tuning_tests;
 mod install;
 mod installer_apply;
 mod installer_config;
