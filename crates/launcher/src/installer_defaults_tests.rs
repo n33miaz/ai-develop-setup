@@ -93,6 +93,12 @@ fn rejects_unsafe_apply_folders_and_journal_names() {
         ("apply_folders", vec![""]),
         ("apply_folders", vec!["a?"]),
         ("apply_journal_file", vec!["sub/file.jsonl"]),
+        ("apply_journal_file", vec![""]),
+        ("apply_journal_file", vec![".."]),
+        ("apply_journal_file", vec![r"logs\journal"]),
+        ("apply_journal_file", vec![r"..\journal"]),
+        ("apply_journal_file", vec!["C:journal"]),
+        ("apply_journal_file", vec!["nul.jsonl"]),
     ] {
         let mut config = defaults.clone();
         let value: toml::Value = if key == "apply_folders" {
