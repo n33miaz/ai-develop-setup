@@ -10,25 +10,12 @@ import textwrap
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = ROOT / ".github" / "workflows"
+from workflow_testkit import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_files, workflow_jobs, write_grants
+
 WORKFLOW = WORKFLOWS / "dependabot-coauthor.yml"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 BRANCH = "dependabot/cargo/example-1.2.3"
 REPO = "example/project"
-
-
-def workflow_jobs(path=WORKFLOW):
-    """Cabeçalho e corpo de cada job do workflow, pelo recuo de duas colunas sob `jobs:`."""
-    header, body = path.read_text(encoding="utf-8").split("\njobs:\n", 1)
-    jobs, name = {}, None
-    for line in body.splitlines():
-        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
-            name = line.strip()[:-1]
-            jobs[name] = []
-        elif name:
-            jobs[name].append(line)
-    return header, {key: "\n".join(lines) for key, lines in jobs.items()}
 
 
 def block(job, key):
@@ -54,29 +41,9 @@ def condition(job):
     return {part.strip() for part in text.split("&&")}
 
 
-def run_bodies(text):
-    """Corpo de cada `run: |` do texto."""
-    lines = text.splitlines()
-    for at, line in enumerate(lines):
-        key = re.match(r"^( *)(?:- )?run: \|", line)
-        if not key:
-            continue
-        indent = len(key[1])
-        body = []
-        for inner in lines[at + 1 :]:
-            if inner.strip() and len(inner) - len(inner.lstrip(" ")) <= indent:
-                break
-            body.append(inner)
-        yield "\n".join(body)
-
-
-def workflow_files():
-    return sorted(WORKFLOWS.glob("*.yml"))
-
-
 class WorkflowContractTest(unittest.TestCase):
     def setUp(self):
-        self.header, self.jobs = workflow_jobs()
+        self.header, self.jobs = workflow_jobs(WORKFLOW)
 
     def test_only_trigger_is_a_completed_ci_run(self):
         self.assertIn(
@@ -136,33 +103,51 @@ class WorkflowContractTest(unittest.TestCase):
                     self.assertNotIn("${{", body)
 
     def test_only_the_report_job_can_publish_statuses(self):
-        grants = re.compile(r"^\s*(statuses|checks): write\s*$|write-all", re.M)
+        def grants(text):
+            return [scope for scope in write_grants(text) if scope in ("statuses", "checks", "write-all")]
+
         for path in workflow_files():
             _, jobs = workflow_jobs(path)
             header = path.read_text(encoding="utf-8").split("\njobs:\n", 1)[0]
             with self.subTest(workflow=path.name):
-                self.assertIsNone(grants.search(header))
+                self.assertEqual(grants(header), [])
                 for name, job in jobs.items():
                     allowed = path == WORKFLOW and name == "report"
-                    self.assertEqual(bool(grants.search(job)), allowed, name)
+                    self.assertEqual(bool(grants(job)), allowed, name)
                     if allowed:
-                        self.assertEqual(grants.findall(job), ["statuses"])
+                        self.assertEqual(grants(job), ["statuses"])
 
     def test_only_the_coauthor_job_can_dispatch_workflows(self):
         for path in workflow_files():
             text = path.read_text(encoding="utf-8")
             _, jobs = workflow_jobs(path)
             with self.subTest(workflow=path.name):
-                self.assertNotRegex(text.split("\njobs:\n", 1)[0], r"(?m)^\s*actions: write\s*$")
+                self.assertNotIn("actions", write_grants(text.split("\njobs:\n", 1)[0]))
                 for name, job in jobs.items():
                     allowed = path == WORKFLOW and name == "coauthor"
-                    self.assertEqual(bool(re.search(r"(?m)^\s*actions: write\s*$", job)), allowed, name)
+                    self.assertEqual("actions" in write_grants(job), allowed, name)
 
     def test_actions_are_pinned_by_commit(self):
         for path in workflow_files():
             for ref in re.findall(r"^\s*(?:- )?uses: (\S+)", path.read_text(encoding="utf-8"), re.M):
                 with self.subTest(workflow=path.name, action=ref):
                     self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+
+
+class WriteGrantsTest(unittest.TestCase):
+    def test_finds_block_and_inline_grants(self):
+        cases = {
+            "permissions:\n  statuses: write\n": ["statuses"],
+            "permissions: { statuses: write, contents: read }": ["statuses"],
+            "permissions: {actions: write}": ["actions"],
+            "permissions: {'checks': 'write'}": ["checks"],
+            "permissions: write-all": ["write-all"],
+            "permissions:\n  contents: read\n": [],
+            "# statuses: write\n  contents: read": [],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(write_grants(text), expected)
 
 
 def ci_run(**changes):
@@ -234,19 +219,10 @@ jq() { command jq "$@" | tr -d '\r'; }
 '''
 
 
-def bash_path():
-    bash = shutil.which("bash")
-    if os.name == "nt":
-        git_bash = Path(shutil.which("git")).resolve().parents[1] / "bin" / "bash.exe"
-        if git_bash.is_file():
-            bash = str(git_bash)
-    return bash
-
-
 @unittest.skipUnless(shutil.which("jq") and bash_path(), "requires bash and jq")
 class ReportScriptTest(unittest.TestCase):
     def run_report(self, runs, jobs=None, prs=None, run_after=1, sha=SHA, poll_limit=3, fail_first=False):
-        _, workflow = workflow_jobs()
+        _, workflow = workflow_jobs(WORKFLOW)
         script = textwrap.dedent(next(run_bodies(workflow["report"])))
         scratch = ROOT / ".test-tmp"
         scratch.mkdir(exist_ok=True)

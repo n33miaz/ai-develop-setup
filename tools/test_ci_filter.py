@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from test_dependabot_coauthor import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_jobs
+from workflow_testkit import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_jobs
 
 BEFORE = "1" * 40
 AFTER = "2" * 40
