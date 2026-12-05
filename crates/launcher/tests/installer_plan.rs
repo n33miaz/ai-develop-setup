@@ -34,7 +34,7 @@ impl Scratch {
             "created_at": "2030-01-02T03:04:05Z",
             "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
         });
-        fs::write(root.join("pkg.manifest.json"), manifest.to_string()).unwrap();
+        fs::write(root.join("pkg.update.json"), manifest.to_string()).unwrap();
         Self(root)
     }
 
@@ -66,7 +66,7 @@ impl Scratch {
 impl Drop for Scratch {
     // Removes only the entries the fixture is known to create; anything else stays behind.
     fn drop(&mut self) {
-        for file in ["pkg/bin/daemon", "pkg.manifest.json", "other.json"] {
+        for file in ["pkg/bin/daemon", "pkg.update.json", "other.json"] {
             let _ = fs::remove_file(self.0.join(file));
         }
         for folder in ["pkg/bin", "pkg", "local", "roaming", "profile", "temp", ""] {
@@ -138,7 +138,7 @@ fn a_missing_folder_blocks_the_package() {
 #[test]
 fn the_manifest_can_be_named_and_a_bad_one_is_not_quoted() {
     let scratch = Scratch::new("manifest");
-    let named = scratch.steps(&["--package", "pkg", "--manifest", "pkg.manifest.json"]);
+    let named = scratch.steps(&["--package", "pkg", "--manifest", "pkg.update.json"]);
     assert_eq!(named[0]["action"], "verify_package");
 
     let absent = scratch.steps(&["--package", "pkg", "--manifest", "other.json"]);
@@ -158,7 +158,7 @@ fn incomplete_arguments_print_the_usage_and_no_report() {
         &["--package", ""],
         &["--package", "--manifest"],
         &["--package", "pkg", "--manifest"],
-        &["--manifest", "pkg.manifest.json"],
+        &["--manifest", "pkg.update.json"],
     ];
     for args in cases {
         let output = scratch.run(args);
