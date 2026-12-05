@@ -8,6 +8,8 @@ use ads_storage::cipher::{CipherError, KeyId, SecretKey};
 
 use super::*;
 
+#[path = "audit_tests/anchor_edges.rs"]
+mod anchor_edges;
 #[path = "audit_tests/database_paths.rs"]
 mod database_paths;
 
