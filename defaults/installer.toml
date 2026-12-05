@@ -10,7 +10,8 @@ package_source = "ci"
 package_channel = "prerelease"
 
 # Pasta de instalação por usuário, relativa a %LOCALAPPDATA% (sem privilégio de administrador).
-# Altere para mudar o subdiretório onde as versões e o ponteiro atual são gravados.
+# Altere para mudar a pasta usada pela instalação (`--installer-apply`). As versões e o ponteiro
+# atual ficam na raiz do produto definida por `product_dir_name`, e não nesta pasta.
 # Use / entre componentes de um subdiretório aninhado.
 install_dir_relative = "ai-develop-setup"
 
