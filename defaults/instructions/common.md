@@ -4,7 +4,7 @@ Valem para qualquer projeto, ferramenta e conta. A fala do usuário na conversa 
 
 ## Exclusão segura
 - Nunca rode exclusão recursiva (`rm -r`, `Remove-Item -Recurse`, `rd /s`, `git clean -fdx`, `shutil.rmtree`, `fs.rm` recursivo) sem imprimir antes o caminho absoluto já resolvido e conferir que ele está dentro da pasta do projeto ou de uma pasta temporária criada por você na sessão.
-- Nunca apague a partir de variável não conferida (`$HOME`, `~`, variável possivelmente vazia). Use caminho literal ou valide com `test -n` e comparação de prefixo.
+- Nunca apague a partir de variável não conferida (`$HOME`, `~`, variável possivelmente vazia). Use caminho literal ou valide com `test -n` e comparação de prefixo de caminhos absolutos normalizados (igualdade com a raiz ou prefixo terminado em separador, para não aceitar pastas irmãs).
 - Nunca apague na pasta do perfil do usuário, na raiz do disco, em dados de aplicativo nem no nível superior de `{{projects_root}}`. Se a tarefa parecer exigir isso, pare e pergunte.
 - Remova worktree com `git worktree remove`, sem `--force`.
 - Na dúvida, mova para `{{quarantine_dir}}` em vez de apagar.
