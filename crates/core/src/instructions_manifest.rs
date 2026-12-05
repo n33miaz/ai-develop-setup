@@ -43,6 +43,12 @@ pub enum InstructionsError {
     FileNameMismatch { id: String, file_name: String },
     /// A path to be listed carries a backtick, which would close its code span.
     BacktickInPath,
+    /// A path value carries a backtick, which would close the code span the common text puts it in.
+    BacktickInValue { name: &'static str },
+    /// A path value is, is inside or contains a restricted path the target does not list.
+    RestrictedPathInValue { name: &'static str },
+    /// The manifest has no target with this `id`.
+    UnknownTarget { id: &'static str },
 }
 
 impl fmt::Display for InstructionsError {
@@ -76,6 +82,11 @@ impl fmt::Display for InstructionsError {
                 write!(f, "target {id:?} cannot use file name {file_name:?}")
             }
             Self::BacktickInPath => write!(f, "a listed restricted path has a backtick"),
+            Self::BacktickInValue { name } => write!(f, "value of {name:?} has a backtick"),
+            Self::RestrictedPathInValue { name } => {
+                write!(f, "value of {name:?} overlaps a restricted path")
+            }
+            Self::UnknownTarget { id } => write!(f, "the manifest has no target {id:?}"),
         }
     }
 }
@@ -247,16 +258,78 @@ fn restricted_notice(
     Ok(notice)
 }
 
-/// Renders `common` for `target`: each placeholder is replaced once, in a single pass, so a
-/// value is never read again as text to replace; the result is checked like the common text
-/// and refused, not cut, when it is over the size limit.
+/// Components of an absolute path, with `/` and `\` as separators and empty ones dropped, so a
+/// trailing or repeated separator does not count.
+fn components(path: &str, fold_case: bool) -> Vec<String> {
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if fold_case {
+                part.to_lowercase()
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn is_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// True when `value` is `restricted`, is inside it or carries it whole: the restricted components
+/// appear in a row in the value. A sibling with the same prefix (`/work/ab` for `/work/a`) does not
+/// overlap. Case is ignored when either path is a Windows path.
+fn overlaps(value: &str, restricted: &str) -> bool {
+    let fold_case = is_windows_path(value) || is_windows_path(restricted);
+    let value = components(value, fold_case);
+    let restricted = components(restricted, fold_case);
+    restricted.is_empty()
+        || value
+            .windows(restricted.len())
+            .any(|run| run == restricted.as_slice())
+}
+
+/// Refuses a path value that would close its code span or print a restricted path the target
+/// does not list.
+fn check_path_value(
+    manifest: &ManifestInstructionsV1,
+    target: &ManifestInstructionsV1TargetsItem,
+    name: &'static str,
+    value: &CommonAbspathV2,
+) -> Result<(), InstructionsError> {
+    let value = value.as_str();
+    if value.contains('`') {
+        return Err(InstructionsError::BacktickInValue { name });
+    }
+    if target.restricted_notice && target.restricted_paths_in_text {
+        return Ok(());
+    }
+    let restricted = manifest.restricted_paths.as_slice();
+    if restricted.iter().any(|path| overlaps(value, path.as_str())) {
+        return Err(InstructionsError::RestrictedPathInValue { name });
+    }
+    Ok(())
+}
+
+/// Renders `common` for the manifest target `id`: the target and its flags come from the checked
+/// manifest, never from the caller. Each placeholder is replaced once, in a single pass, so a value
+/// is never read again as text to replace; the result is checked like the common text and refused,
+/// not cut, when it is over the size limit.
 pub fn render(
     manifest: &ManifestInstructionsV1,
     common: &str,
-    target: &ManifestInstructionsV1TargetsItem,
+    id: TargetId,
     input: &RenderInput<'_>,
 ) -> Result<String, InstructionsError> {
     check_manifest(manifest)?;
+    let target = manifest
+        .targets
+        .as_slice()
+        .iter()
+        .find(|target| target.id == id)
+        .ok_or(InstructionsError::UnknownTarget { id: id.as_str() })?;
     let declared = manifest
         .common
         .placeholders
@@ -264,6 +337,8 @@ pub fn render(
         .iter()
         .map(|p| p.as_str());
     check_common_text(common, declared)?;
+    check_path_value(manifest, target, "projects_root", input.projects_root)?;
+    check_path_value(manifest, target, "quarantine_dir", input.quarantine_dir)?;
     let rule = authorship_rule(manifest, input.authorship_mode)?;
     let notice = restricted_notice(manifest, target)?;
     let value_of = |name: &str| -> Result<&str, InstructionsError> {
@@ -379,6 +454,31 @@ mod tests {
                 unused: vec!["quarantine_dir".into()],
             })
         );
+    }
+
+    #[test]
+    fn overlap_compares_whole_components_with_either_separator() {
+        for (value, restricted) in [
+            ("/work/a", "/work/a"),
+            ("/work/a/", "/work/a"),
+            ("/work/a", "/work/a/"),
+            ("/work//a/b", "/work/a"),
+            ("/work/a/b", r"\work\a"),
+            ("/mnt/work/a/b", "/work/a"),
+            (r"C:\Work\A\b", r"c:\work\a"),
+            ("/any", "/"),
+        ] {
+            assert!(overlaps(value, restricted), "{value:?} {restricted:?}");
+        }
+        for (value, restricted) in [
+            ("/work/ab", "/work/a"),
+            ("/work/a", "/work/ab"),
+            ("/work", "/work/a"),
+            ("/Work/A", "/work/a"),
+            (r"C:\work\ab", r"C:\work\a"),
+        ] {
+            assert!(!overlaps(value, restricted), "{value:?} {restricted:?}");
+        }
     }
 
     #[test]

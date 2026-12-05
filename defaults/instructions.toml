@@ -45,6 +45,8 @@ source = "defaults/instructions/common.md"
 # final que tenha marcador de comentário HTML, `{{`, `}}` ou caractere de controle, invisível ou de direção.
 # - projects_root: pasta onde ficam os projetos do usuário. Caminho absoluto (`urn:ads:common:abspath:2`).
 # - quarantine_dir: pasta de quarentena, onde se move em vez de apagar na dúvida. Caminho absoluto, como acima.
+#   Nos dois caminhos, crase é recusada, e também o valor que é uma pasta de `restricted_paths`, fica dentro dela ou a
+#   contém (pasta irmã com o mesmo prefixo não conta), salvo no alvo que já escreve os caminhos no texto.
 # - authorship_rule: regra de autoria dos commits, escolhida em `authorship.rules` pelo `ai_attribution` do devflow.
 # - restricted_notice: `restricted_notice.text`; vazio quando `restricted_paths` está vazia ou o alvo não leva a trava.
 placeholders = ["projects_root", "quarantine_dir", "authorship_rule", "restricted_notice"]

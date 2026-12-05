@@ -4,7 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use ads_contracts::{CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItem};
+use ads_contracts::{
+    CommonAbspathV2, ManifestInstructionsV1, ManifestInstructionsV1TargetsItemId as TargetId,
+};
 use ads_core::instructions_manifest::{self as instructions, InstructionsError, RenderInput};
 use serde_json::Value;
 
@@ -43,7 +45,7 @@ fn path(text: &str) -> CommonAbspathV2 {
 
 fn render_with(
     manifest: &ManifestInstructionsV1,
-    target: &ManifestInstructionsV1TargetsItem,
+    id: TargetId,
     mode: &str,
     projects_root: &str,
     quarantine_dir: &str,
@@ -55,17 +57,13 @@ fn render_with(
         quarantine_dir: &quarantine_dir,
         authorship_mode: mode,
     };
-    instructions::render(manifest, COMMON, target, &input)
+    instructions::render(manifest, COMMON, id, &input)
 }
 
-fn render(
-    manifest: &ManifestInstructionsV1,
-    target: &ManifestInstructionsV1TargetsItem,
-    mode: &str,
-) -> String {
+fn render(manifest: &ManifestInstructionsV1, id: TargetId, mode: &str) -> String {
     render_with(
         manifest,
-        target,
+        id,
         mode,
         "/work/projects",
         "/work/quarantine/2030-01-01",
@@ -169,7 +167,7 @@ fn a_repeated_target_id_or_file_name_is_refused() {
     assert_eq!(instructions::check_manifest(&typed), Err(expected.clone()));
     let target = &typed.targets.as_slice()[0];
     assert_eq!(
-        render_with(&typed, target, "none", "/w", "/q"),
+        render_with(&typed, target.id, "none", "/w", "/q"),
         Err(expected)
     );
 
@@ -192,7 +190,7 @@ fn the_authorship_text_covers_every_mode_and_the_devflow_mode_is_one_of_them() {
     let target = &typed.targets.as_slice()[0];
     assert!(MODES.contains(&devflow_mode().as_str()));
     for mode in MODES {
-        let rendered = render(&typed, target, mode);
+        let rendered = render(&typed, target.id, mode);
         let rule = serde_json::to_value(&typed.authorship.rules).unwrap()[mode.replace('-', "_")]
             .as_str()
             .unwrap()
@@ -200,7 +198,7 @@ fn the_authorship_text_covers_every_mode_and_the_devflow_mode_is_one_of_them() {
         assert!(rendered.contains(&format!("- {rule}\n")), "mode {mode}");
     }
     assert_eq!(
-        render_with(&typed, target, "other", "/w", "/q"),
+        render_with(&typed, target.id, "other", "/w", "/q"),
         Err(InstructionsError::UnknownAuthorshipMode {
             mode: "other".into()
         })
@@ -218,7 +216,7 @@ fn a_placeholder_value_cannot_add_a_line_a_marker_or_a_new_placeholder() {
         "/work/{{quarantine_dir}}",
         "/work/\u{202e}x",
     ] {
-        let result = render_with(&typed, target, "none", root, "/work/quarantine");
+        let result = render_with(&typed, target.id, "none", root, "/work/quarantine");
         assert!(
             matches!(
                 result,
@@ -241,19 +239,19 @@ fn the_restricted_notice_comes_from_the_manifest_when_the_list_is_filled() {
         .iter()
         .find(|t| t.restricted_notice)
         .expect("a target with the notice");
-    assert!(!render(&typed, target, "none").contains(notice));
+    assert!(!render(&typed, target.id, "none").contains(notice));
 
     let mut value = manifest_json();
     value["restricted_paths"] = serde_json::json!(["/srv/restricted"]);
     let filled: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
-    assert!(render(&filled, target, "none").contains(notice));
+    assert!(render(&filled, target.id, "none").contains(notice));
 }
 
 #[test]
 fn the_rendered_common_text_carries_nothing_personal() {
     let typed = manifest();
     for mode in MODES {
-        let text = render(&typed, &typed.targets.as_slice()[0], mode);
+        let text = render(&typed, typed.targets.as_slice()[0].id, mode);
         let lower = text.to_lowercase();
         for fragment in [
             "c:\\", "/users/", "/home/", "appdata", "onedrive", "@", "noreply",
@@ -281,7 +279,7 @@ fn restricted_paths_stay_out_of_every_tool_file_by_default() {
         assert!(target.restricted_notice, "{:?}", target.id);
         assert!(!target.restricted_paths_in_text, "{:?}", target.id);
         for mode in MODES {
-            let text = render(&filled, target, mode);
+            let text = render(&filled, target.id, mode);
             assert!(text.contains(notice), "{:?} {mode}", target.id);
             assert!(
                 !text.to_lowercase().contains("sentinel"),
@@ -299,10 +297,10 @@ fn a_target_that_lists_the_paths_gets_them_after_the_notice() {
     let filled = with_sentinel_paths(value);
     let targets = filled.targets.as_slice();
     let notice = filled.restricted_notice.text.as_str();
-    assert!(render(&filled, &targets[1], "none").contains(&format!(
+    assert!(render(&filled, targets[1].id, "none").contains(&format!(
         r"{notice} `/srv/sentinel-a`; `C:\sentinel\b`; `/srv/sentinel-c`"
     )));
-    assert!(!render(&filled, &targets[0], "none").contains("sentinel"));
+    assert!(!render(&filled, targets[0].id, "none").contains("sentinel"));
 }
 
 fn with_full_restricted_list(mut value: Value) -> Value {
@@ -320,7 +318,7 @@ fn the_defaults_fit_the_limit_with_a_full_restricted_list() {
     let limit = filled.limits.rendered_max_bytes.get() as usize;
     for target in filled.targets.as_slice() {
         for mode in MODES {
-            let text = render(&filled, target, mode);
+            let text = render(&filled, target.id, mode);
             assert!(text.len() <= limit, "{:?} {mode}", target.id);
         }
     }
@@ -333,7 +331,7 @@ fn a_rendered_text_over_the_limit_is_refused_not_cut() {
     let over: ManifestInstructionsV1 = serde_json::from_value(value.clone()).unwrap();
     let result = render_with(
         &over,
-        &over.targets.as_slice()[0],
+        over.targets.as_slice()[0].id,
         "none",
         "/work/projects",
         "/work/quarantine",
@@ -345,7 +343,7 @@ fn a_rendered_text_over_the_limit_is_refused_not_cut() {
 
     value["limits"]["rendered_max_bytes"] = Value::from(65536);
     let raised: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
-    let text = render(&raised, &raised.targets.as_slice()[0], "none");
+    let text = render(&raised, raised.targets.as_slice()[0].id, "none");
     assert!(
         text.len() > 6144 && text.ends_with("p63`\n"),
         "{}",
@@ -489,11 +487,11 @@ fn a_listed_restricted_path_with_a_backtick_is_refused() {
     let mut value = manifest_json();
     value["restricted_paths"] = serde_json::json!(["/srv/a`b"]);
     let unlisted: ManifestInstructionsV1 = serde_json::from_value(value.clone()).unwrap();
-    render(&unlisted, &unlisted.targets.as_slice()[0], "none");
+    render(&unlisted, unlisted.targets.as_slice()[0].id, "none");
 
     value["targets"][0]["restricted_paths_in_text"] = Value::from(true);
     let listed: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
-    let result = render_with(&listed, &listed.targets.as_slice()[0], "none", "/w", "/q");
+    let result = render_with(&listed, listed.targets.as_slice()[0].id, "none", "/w", "/q");
     assert!(result.is_err(), "{result:?}");
 }
 
@@ -502,8 +500,102 @@ fn the_direct_git_rule_does_not_reach_the_agent_author_mode() {
     let typed = manifest();
     let target = &typed.targets.as_slice()[0];
     let clause = "não use script que troque o autor";
-    assert!(!render(&typed, target, "agent-author").contains(clause));
+    assert!(!render(&typed, target.id, "agent-author").contains(clause));
     for mode in ["executor", "none"] {
-        assert!(render(&typed, target, mode).contains(clause), "{mode}");
+        assert!(render(&typed, target.id, mode).contains(clause), "{mode}");
     }
+}
+
+#[test]
+fn the_target_and_its_flags_come_from_the_manifest_by_id() {
+    let filled = with_sentinel_paths(manifest_json());
+    for target in filled.targets.as_slice() {
+        assert!(!render(&filled, target.id, "none").contains("sentinel"));
+    }
+
+    let mut value = manifest_json();
+    value["targets"].as_array_mut().unwrap().remove(2);
+    let without: ManifestInstructionsV1 = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        render_with(&without, TargetId::Gemini, "none", "/w", "/q"),
+        Err(InstructionsError::UnknownTarget { id: "gemini" })
+    );
+    assert!(render_with(&without, TargetId::Codex, "none", "/w", "/q").is_ok());
+}
+
+#[test]
+fn a_path_value_that_overlaps_a_restricted_path_is_refused() {
+    let filled = with_sentinel_paths(manifest_json());
+    let target = &filled.targets.as_slice()[0];
+    let refused = [
+        "/srv/sentinel-a",
+        "/srv/sentinel-a/projects",
+        r"C:\sentinel\b",
+        r"C:\Sentinel\B\x",
+        "/mnt/srv/sentinel-c/q",
+        "/mnt/C:/SENTINEL/b",
+    ];
+    for value in refused {
+        for (name, root, quarantine) in [
+            ("projects_root", value, "/work/q"),
+            ("quarantine_dir", "/work/p", value),
+        ] {
+            assert_eq!(
+                render_with(&filled, target.id, "none", root, quarantine),
+                Err(InstructionsError::RestrictedPathInValue { name }),
+                "{name} = {value:?}"
+            );
+        }
+    }
+    for value in [
+        "/srv/sentinel-ab",
+        "/srv/Sentinel-a",
+        r"C:\sentinel\bc",
+        "/srv",
+    ] {
+        assert!(
+            render_with(&filled, target.id, "none", value, value).is_ok(),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_path_value_inside_a_restricted_path_passes_only_where_the_paths_are_listed() {
+    let mut value = manifest_json();
+    value["targets"][1]["restricted_paths_in_text"] = Value::from(true);
+    value["targets"][2]["restricted_paths_in_text"] = Value::from(true);
+    value["targets"][2]["restricted_notice"] = Value::from(false);
+    let filled = with_sentinel_paths(value);
+    let targets = filled.targets.as_slice();
+    let root = "/srv/sentinel-a/projects";
+    assert!(render_with(&filled, targets[1].id, "none", root, "/work/q").is_ok());
+    for target in [&targets[0], &targets[2]] {
+        assert_eq!(
+            render_with(&filled, target.id, "none", root, "/work/q"),
+            Err(InstructionsError::RestrictedPathInValue {
+                name: "projects_root"
+            }),
+            "{:?}",
+            target.id
+        );
+    }
+}
+
+#[test]
+fn a_path_value_with_a_backtick_is_refused() {
+    let typed = manifest();
+    let target = &typed.targets.as_slice()[0];
+    assert_eq!(
+        render_with(&typed, target.id, "none", "/work/a`b", "/work/q"),
+        Err(InstructionsError::BacktickInValue {
+            name: "projects_root"
+        })
+    );
+    assert_eq!(
+        render_with(&typed, target.id, "none", "/work/p", "/work/q`"),
+        Err(InstructionsError::BacktickInValue {
+            name: "quarantine_dir"
+        })
+    );
 }
