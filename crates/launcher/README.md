@@ -158,15 +158,46 @@ inicial é a pasta `profiles` de `apply_folders`.
 Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
-alterado, exceto o diário, que ganha uma linha por passo. Cada resultado só é acrescentado ao diário `apply_journal_file`, um JSON por linha, na
-pasta de instalação, e só quando a gravação do diário tem sucesso: se a pasta de instalação não pode ser criada, o diário não pode ser gravado, o comando relata o erro do diário e o resultado da falha não fica registrado. Os atalhos e o pacote ainda não fazem parte do plano. Este plano é próprio do
-comando e não é o de `--installer-plan`: usa só os padrões embutidos, sem a sobreposição da pasta
-de controle, e não lê `dry_run` nem `consent_before_creating_folders`.
+alterado, exceto o [diário](#diário-de-instalação), que ganha uma linha por passo. Se o diário não
+pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada, o diário está
+danificado ou está em uso por outro processo), o comando para e relata o erro do diário, e o
+resultado daquele passo não fica registrado; a exceção, a descarga em disco que falha depois de a
+linha ser gravada, está no [diário](#diário-de-instalação). Os atalhos e o pacote ainda não fazem
+parte do plano. Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
+embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
+`consent_before_creating_folders`.
 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `apply_folders` | `["private", "profiles"]` | Pastas privadas criadas, relativas à pasta de instalação, na ordem dada. |
-| `apply_journal_file` | `installer-apply.jsonl` | Nome do diário de progresso. |
+| `apply_journal_file` | `installer-apply.jsonl` | Nome simples do arquivo do diário dentro da pasta de instalação. |
+
+## Diário de instalação
+
+O módulo `journal` grava o resultado de cada passo de instalação num arquivo só-anexo,
+`apply_journal_file`, dentro da pasta de instalação, que precisa já existir e ser privada da conta
+(`ads-private-dir`); o diário nunca cria a pasta. Cada tentativa vira uma linha JSON,
+`{"schema_version":1,"step":"<id>","outcome":"<desfecho>","detail":<texto ou null>}`. O anexo só
+volta com sucesso depois de descarregar em disco o arquivo; a entrada dele na pasta é descarregada
+só no Unix (no Windows essa etapa não faz nada), a cada anexo, então uma falha anterior é refeita
+no seguinte. Se a descarga falha
+depois de a linha ser gravada, o anexo relata o erro, mas a linha fica e conta como resultado do
+passo. Se outro processo está gravando o diário, o anexo recusa com `WouldBlock` e não altera o
+arquivo. `outcome` é `done`, `already_done`, `skipped_needs_backup` ou `failed`; em falha,
+`detail` traz o motivo, que pode conter o caminho absoluto e texto do sistema.
+O diário fica na pasta do usuário e nunca guarda segredos.
+
+`completed` devolve os passos cujo resultado mais recente é `done` ou `already_done`; um passo que
+depois falhou ou foi pulado volta a ficar pendente. `remaining` devolve, na ordem do plano, só os
+passos ainda não concluídos. Arquivo ausente ou vazio significa nenhum passo concluído. O
+`--installer-apply` já grava o diário, mas ainda não usa `remaining` para pular passos: hoje
+confere cada pasta de novo.
+
+A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
+ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravação interrompida),
+desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário gravado antes de as
+linhas terem `schema_version` é recusado assim. Para recomeçar, mova o arquivo para outro lugar:
+todos os passos voltam a ficar pendentes.
 
 ## Conferência do pacote
 
