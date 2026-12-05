@@ -1,6 +1,6 @@
 # 0014. Pull request with auto-merge into develop
 
-Status: aceita em 14/11/2026; substituída em parte pela [ADR 0024](0024-agent-authored-commits.md) em 19/11/2026, quanto à forma de junção dos PRs com commits de autoria de agente; a exceção de push direto do administrador está na [ADR 0028](0028-maintainer-push-exception.md) desde 15/11/2026
+Status: aceita em 14/11/2026; substituída em parte pela [ADR 0024](0024-agent-authored-commits.md) em 19/11/2026, quanto à forma de junção dos PRs com commits de autoria de agente; a exceção de push direto do administrador esteve na [ADR 0028](0028-maintainer-push-exception.md) de 15/11/2026 a 05/12/2026; desde então o bypass do administrador vale só para pull request ([ADR 0033](0033-maintainer-bypass-limited-to-pull-requests.md))
 
 ## Contexto
 O fluxo é develop → homolog → main, e por enquanto a develop é a produção: o que entra nela é o que o computador do mantenedor passa a rodar.

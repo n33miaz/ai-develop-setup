@@ -1,6 +1,6 @@
 # 0028. Maintainer direct push exception
 
-Status: aceita em 28/11/2026; em vigor desde 15/11/2026
+Status: aceita em 28/11/2026; em vigor de 15/11/2026 a 05/12/2026; substituída pela [ADR 0033](0033-maintainer-bypass-limited-to-pull-requests.md)
 
 ## Contexto
 

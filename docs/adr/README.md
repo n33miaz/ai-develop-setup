@@ -31,8 +31,9 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0025](0025-semver-dev-prereleases-until-first-installer.md) | 0025. SemVer dev pre-releases until the first installer (substitui a 0017) | aceita |
 | [0026](0026-operating-system-vault.md) | 0026. Operating system vault for product secrets | aceita em 28/11/2026 |
 | [0027](0027-session-handoff.md) | 0027. Session handoff | aceita em 28/11/2026 |
-| [0028](0028-maintainer-push-exception.md) | 0028. Maintainer direct push exception | aceita em 28/11/2026 |
+| [0028](0028-maintainer-push-exception.md) | 0028. Maintainer direct push exception | substituída pela 0033 |
 | [0029](0029-installer-v0-1-0.md) | 0029. Installer for v0.1.0 | proposta |
 | [0030](0030-maintainer-only-commit-authorship.md) | 0030. Commits só do mantenedor | aceita em 30/11/2026 |
 | [0031](0031-managed-instructions-block-exception.md) | 0031. Managed block in tool instructions files (substitui em parte a 0022) | aceita em 03/12/2026 |
 | [0032](0032-host-tuning-defaults-for-executors.md) | 0032. Host tuning defaults for agent executors | proposta |
+| [0033](0033-maintainer-bypass-limited-to-pull-requests.md) | 0033. Maintainer bypass limited to pull requests (substitui a 0028) | aceita em 05/12/2026 |
