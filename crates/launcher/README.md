@@ -212,6 +212,20 @@ desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário 
 linhas terem `schema_version` é recusado assim. Para recomeçar, mova o arquivo para outro lugar:
 todos os passos voltam a ficar pendentes.
 
+## Plano de desinstalação
+
+`ads-launcher --uninstall-plan` deriva uma lista JSON somente dos passos concluídos no diário
+`installer-apply.jsonl`. O comando não cria, move nem apaga nada. Cada item tem `id`, `action`,
+`target` e, quando necessário, `reason`; a ação é `remove_folder`, `preserve_folder` ou
+`not_removable`.
+
+Só `install_folder` e `folder:<nome>` reconhecidos em `apply_folders` entram como remoções ou
+preservação. Pastas de dados configuradas em `apply_folders` são preservadas por padrão e nunca
+aparecem como removíveis. Um diário ausente ou vazio não conclui nenhuma remoção. Diário corrompido,
+de outra conta, de esquema desconhecido, incompleto ou com passo não reconhecido recusa o relatório
+ou marca o item como `not_removable`. Caminhos relativos, fora da raiz, links e junções também são
+marcados como não removíveis.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
