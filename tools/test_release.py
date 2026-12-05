@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
+from workflow_testkit import WORKFLOWS, bash_path, workflow_jobs  # noqa: E402
 
 CONFIG = {
     "enabled": "on",
@@ -261,41 +262,22 @@ class PrunePlanTest(unittest.TestCase):
                 self.assertEqual(str(error.exception), f"release {oldest} sem id numérico")
 
 
-WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "prerelease.yml"
-
-
-def workflow_jobs():
-    """Corpo de cada job do workflow, pelo recuo de duas colunas sob `jobs:`."""
-    text = WORKFLOW.read_text(encoding="utf-8")
-    header, body = text.split("\njobs:\n", 1)
-    jobs, name = {}, None
-    for line in body.splitlines():
-        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
-            name = line.strip()[:-1]
-            jobs[name] = []
-        elif name:
-            jobs[name].append(line)
-    return header, {key: "\n".join(lines) for key, lines in jobs.items()}
+WORKFLOW = WORKFLOWS / "prerelease.yml"
 
 
 def run_job_script(job, doubles, folder, env):
     """Executa o script do job, com os comandos externos trocados pelos dublês."""
-    _, jobs = workflow_jobs()
+    _, jobs = workflow_jobs(WORKFLOW)
     step = textwrap.dedent(jobs[job].split("        run: |\n", 1)[1])
-    bash = shutil.which("bash")
-    if os.name == "nt":
-        git_bash = Path(shutil.which("git")).resolve().parents[1] / "bin" / "bash.exe"
-        if git_bash.is_file():
-            bash = str(git_bash)
     return subprocess.run(
-        [bash, "-c", doubles + step], cwd=folder, env=dict(os.environ, **env), capture_output=True,
+        [bash_path(), "-c", doubles + step], cwd=folder, env=dict(os.environ, **env), capture_output=True,
         encoding="utf-8",
     )
 
 
 class WorkflowContractTest(unittest.TestCase):
     def setUp(self):
-        self.header, self.jobs = workflow_jobs()
+        self.header, self.jobs = workflow_jobs(WORKFLOW)
 
     def test_jobs_are_the_expected_ones(self):
         self.assertEqual(list(self.jobs), ["plan", "publish", "prune-plan", "prune"])
@@ -498,7 +480,7 @@ sleep() { echo "sleep $1" >> calls; }
         return [line for line in calls if line.startswith("DELETE ")]
 
     def test_wait_settings_come_from_the_configuration(self):
-        prune = workflow_jobs()[1]["prune"]
+        prune = workflow_jobs(WORKFLOW)[1]["prune"]
         for line in (
             "WAIT_ATTEMPTS: ${{ needs.plan.outputs.wait_attempts }}",
             "WAIT_INTERVAL_SECONDS: ${{ needs.plan.outputs.wait_interval_seconds }}",

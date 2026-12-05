@@ -8,9 +8,8 @@ use ads_contracts::{
     RecordTaskPacketV1,
 };
 use ads_core::budget::{BudgetDecision, Dimension};
-use ads_core::handoff::{
-    AppendError, ChainError, ConsentError, HandoffPolicy, append_refusal_handoff,
-};
+use ads_core::handoff::{ConsentError, HandoffPolicy};
+use ads_core::handoff_chain::{AppendError, ChainError, append_refusal_handoff};
 use ads_core::refusal::{
     AcceptError, DEFAULT_POLICY, DetectError, Offer, RefusalPolicy, RouteContext, detected,
 };

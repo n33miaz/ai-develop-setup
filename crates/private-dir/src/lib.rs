@@ -352,6 +352,22 @@ impl ControlDir {
         }
     }
 
+    /// Flushes directory entries created in this folder.
+    pub fn sync_directory(&self) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = SYNC_DIRECTORY_FAILURE.with(|failure| failure.borrow_mut().take()) {
+            return Err(error);
+        }
+        #[cfg(windows)]
+        {
+            Ok(())
+        }
+        #[cfg(unix)]
+        {
+            rustix::fs::fsync(&self.dir).map_err(io::Error::from)
+        }
+    }
+
     /// Replaces the file `name` with `bytes` at once: a new private file is written, then
     /// moved over it.
     pub fn publish(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -493,6 +509,9 @@ impl ControlDir {
 thread_local! {
     /// Runs once between the check of a signal and its removal, to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once by the next `sync_directory`, to stand in for a failed flush.
+    pub static SYNC_DIRECTORY_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
 }
 

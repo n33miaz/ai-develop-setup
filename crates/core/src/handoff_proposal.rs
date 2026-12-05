@@ -8,10 +8,9 @@ use ads_contracts::{
     EventSessionHandoffProposedV2DataContextPct as ContextPct,
     EventSessionHandoffProposedV2DataFields, EventSessionHandoffProposedV2DataNumber as Number,
     EventSessionHandoffProposedV2DataThresholdPct as ThresholdPct,
-    RecordSessionHandoffV2Trigger as Trigger,
 };
 
-use crate::handoff::{Consent, ContextUsage, Decision, HandoffPolicy};
+use crate::handoff::{ContextUsage, HandoffPolicy, PredecessorError, validate_predecessor};
 
 #[derive(Debug)]
 pub enum ProposalError {
@@ -50,11 +49,12 @@ pub fn proposed(
     number: Number,
     previous_document_id: Option<CommonIdV1>,
 ) -> Result<Option<EventSessionHandoffProposedV2Data>, ProposalError> {
-    match (number.get(), &previous_document_id) {
-        (1, Some(_)) => return Err(ProposalError::FirstWithPredecessor),
-        (2.., None) => return Err(ProposalError::MissingPredecessor),
-        _ => {}
-    }
+    validate_predecessor(number.get(), previous_document_id.as_ref()).map_err(
+        |error| match error {
+            PredecessorError::Unexpected => ProposalError::FirstWithPredecessor,
+            PredecessorError::Missing => ProposalError::MissingPredecessor,
+        },
+    )?;
     let Some(usage) = usage.filter(|usage| proposes(policy, *usage)) else {
         return Ok(None);
     };
@@ -74,5 +74,7 @@ pub fn proposed(
 }
 
 fn proposes(policy: &HandoffPolicy, usage: ContextUsage) -> bool {
-    policy.evaluate(Trigger::ContextLimit, Some(usage), Consent::Pending) == Decision::Propose
+    policy.is_enabled()
+        && u128::from(usage.used) * 100
+            >= u128::from(usage.capacity.get()) * u128::from(policy.context_threshold_pct())
 }
