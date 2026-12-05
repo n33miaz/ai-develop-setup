@@ -194,6 +194,33 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(build_package.PackageError, "a menos"):
             build_package.verify_directory(manifest_path, target)
 
+    def test_directory_enumeration_error_fails_closed(self):
+        manifest_path, target = self.extracted()
+        hidden = target / "hidden"
+        hidden.mkdir()
+        (hidden / "extra.bin").write_bytes(b"x")
+        real_scandir = build_package.os.scandir
+
+        def scandir_denying_hidden(path="."):
+            if Path(path) == hidden.resolve():
+                raise PermissionError(13, "access denied", str(path))
+            return real_scandir(path)
+
+        with mock.patch.object(build_package.os, "scandir", side_effect=scandir_denying_hidden) as scandir:
+            with self.assertRaisesRegex(build_package.PackageError, "enumerar a pasta do pacote"):
+                build_package.verify_directory(manifest_path, target)
+            argv = ["verify-dir", "--manifest", str(manifest_path), "--dir", str(target)]
+            self.assertEqual(build_package.main(argv), 1)
+        self.assertTrue(any(Path(call.args[0]) == hidden.resolve() for call in scandir.call_args_list))
+
+    def test_directory_unreadable_file_fails_closed(self):
+        manifest_path, target = self.extracted()
+        with mock.patch.object(build_package, "sha256_file", side_effect=PermissionError(13, "access denied")):
+            with self.assertRaisesRegex(build_package.PackageError, "não foi possível ler o arquivo do pacote"):
+                build_package.verify_directory(manifest_path, target)
+            argv = ["verify-dir", "--manifest", str(manifest_path), "--dir", str(target)]
+            self.assertEqual(build_package.main(argv), 1)
+
     def test_directory_manifest_path_traversal_fails(self):
         manifest_path, target = self.extracted()
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

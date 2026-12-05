@@ -209,7 +209,10 @@ def verify_directory(manifest_path, root):
     base = root.resolve()
     wanted = {entry["path"]: entry for entry in manifest["files"]}
     found = set()
-    for current, dirs, names in os.walk(base, followlinks=False):
+    def walk_error(error):
+        raise PackageError("não foi possível enumerar a pasta do pacote: %s" % error)
+
+    for current, dirs, names in os.walk(base, topdown=True, onerror=walk_error, followlinks=False):
         for name in dirs + names:
             full = Path(current) / name
             if full.is_symlink():
@@ -224,7 +227,11 @@ def verify_directory(manifest_path, root):
         path = base.joinpath(*name.split("/"))
         if base not in path.resolve().parents or not path.is_file():
             raise PackageError("caminho fora da pasta do pacote: %s" % name)
-        if path.stat().st_size != entry["size"] or sha256_file(path) != entry["sha256"]:
+        try:
+            matches = path.stat().st_size == entry["size"] and sha256_file(path) == entry["sha256"]
+        except OSError as error:
+            raise PackageError("não foi possível ler o arquivo do pacote %s: %s" % (name, error)) from error
+        if not matches:
             raise PackageError("conteúdo diverge do manifesto: %s" % name)
     return manifest
 
