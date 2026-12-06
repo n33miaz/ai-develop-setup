@@ -80,3 +80,31 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - Qwen Code: use `.qwen/QWEN.local.md`; ele soma e já está no `.gitignore`. Não repita as regras do `AGENTS.md` nem as contradiga.
 - Copilot CLI: nenhum arquivo local de projeto está documentado. Regra pessoal vai em `~/.copilot/copilot-instructions.md` (ou em `COPILOT_HOME`) e soma ao `AGENTS.md`; não crie arquivo de instruções no repositório para isso.
 - Ferramenta que não está nesta página: não presuma que o arquivo local soma. Comece o arquivo importando o `AGENTS.md` de forma explícita, como manda o [AGENTS.md](../AGENTS.md).
+
+## Guarda de captura da memória
+
+`tools/memory_capture_guard.py` fica na frente do hook do gravador de memória de sessão e descarta, em silêncio, os eventos que pertencem a uma pasta de trabalho protegida. Um marcador por repositório só parava os eventos de ferramenta; prompts e limites de sessão da pasta ainda chegavam ao armazenamento compartilhado. Medido numa estação do mantenedor: 25 de 66 projetos gravados e 79% das observações guardadas vinham de uma só pasta de trabalho. Com a guarda, 12 de 12 casos passaram, com cerca de 85 ms a mais por evento.
+
+**Uso.** O hook passa a chamar a guarda, e o comando real vai depois de `--`:
+
+```
+python tools/memory_capture_guard.py -- <comando-do-gravador> [argumentos]
+```
+
+A guarda lê o evento (JSON no stdin) e faz uma de duas coisas: descarta (código 0, sem saída, nada repassado) ou repassa os bytes sem alteração ao comando real, devolvendo a saída e o código de saída dele.
+
+**Parâmetros (variáveis de ambiente).**
+
+| Variável | Padrão | O que faz |
+|---|---|---|
+| `ADS_CAPTURE_GUARD_FOLDERS` | vazio (guarda inativa) | Pastas protegidas, separadas por `;` |
+| `ADS_CAPTURE_GUARD_HOOK` | vazio | Comando real do gravador, usado quando não vem como argumento; também é o que o modo de conferência procura |
+| `ADS_CAPTURE_GUARD_DIR_VARS` | `CLAUDE_PROJECT_DIR` | Variáveis com a pasta do projeto, separadas por `;` |
+
+**Quando descarta.** A pasta atual ou a variável da pasta do projeto está dentro de uma pasta protegida, ou o texto do evento cita uma pasta protegida em uma destas formas: caminho com unidade e barra comum ou invertida, barras invertidas escapadas (`C:\pasta`), caminho de montagem POSIX (`/c/`, `/mnt/c/`, `/cygdrive/c/`) ou o nome com traços que algumas ferramentas derivam do caminho (`C--pasta-nome`). A comparação ignora maiúsculas. Uma pasta cujo nome só começa com o nome protegido (`Acme2`, `Acme-old`) não casa; a exceção é a forma com traços, em que `-` depois do nome conta como subpasta, porque ela não distingue uma subpasta de um nome mais longo.
+
+**Falha fechada.** Qualquer erro dentro da guarda descarta o evento. Comando real ausente ou que não abre termina com código 0 sem saída, para não quebrar a ferramenta que chamou. O código de saída do comando real, quando ele roda, é repassado.
+
+**Modo de conferência.** `ADS_CAPTURE_GUARD_HOOK=<gravador> python tools/memory_capture_guard.py --check <settings.json> [...]` lista as entradas de hook que ainda chamam o gravador direto, sem a guarda. Código 0 = nenhuma, 1 = achou, 2 = arquivo ilegível ou parâmetro ausente.
+
+Testes: `python -m unittest discover -s tools -p 'test_memory_capture_guard.py'`.
