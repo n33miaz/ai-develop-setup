@@ -61,6 +61,77 @@ impl Scratch {
     }
 }
 
+impl Scratch {
+    fn run_with_input(&self, args: &[&str], input: &str) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ads-launcher"))
+            .args(args)
+            .current_dir(&self.0)
+            .env("LOCALAPPDATA", self.0.join("local"))
+            .env("APPDATA", self.0.join("roaming"))
+            .env("USERPROFILE", self.0.join("profile"))
+            .env("HOME", self.0.join("home"))
+            .env("XDG_DATA_HOME", self.0.join("local"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+}
+
+#[test]
+fn install_asks_once_then_applies_and_prints_the_summary() {
+    let scratch = Scratch::new("install-yes");
+
+    let output = scratch.run_with_input(
+        &["--install", "--package", "pkg"],
+        "y
+",
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.matches("[y/N]").count(), 1, "{stdout}");
+    assert!(stdout.contains("install_package: done"), "{stdout}");
+    assert!(
+        stdout
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("summary: ")
+    );
+}
+
+#[test]
+fn install_without_consent_or_package_writes_nothing() {
+    let scratch = Scratch::new("install-no");
+
+    let declined = scratch.run_with_input(
+        &["--install", "--package", "pkg"],
+        "n
+",
+    );
+    let no_package = scratch.run_with_input(
+        &["--install"],
+        "y
+",
+    );
+
+    assert!(!declined.status.success(), "{declined:?}");
+    assert!(!no_package.status.success(), "{no_package:?}");
+    assert_eq!(scratch.local_entries(), 0);
+}
+
 impl Drop for Scratch {
     // Removes the scratch folder entry by entry; a link is removed itself, never followed.
     fn drop(&mut self) {
