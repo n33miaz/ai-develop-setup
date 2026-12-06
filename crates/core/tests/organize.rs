@@ -900,6 +900,40 @@ fn verify_and_executable_refuse_git_source_even_when_hidden_files_are_allowed() 
 }
 
 #[test]
+fn verify_refuses_repository_and_credential_names_in_skipped_entries() {
+    let policy = OrganizePolicy::recommended();
+    let gate = gate("/home/me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let planned = plan(
+        &policy,
+        "/home/me/inbox",
+        id(),
+        ts(),
+        &[file("a.jpg"), entry("sub", EntryKind::Directory)],
+    )
+    .unwrap();
+    let results = [".GIT", "Auth.JSON"].map(|name| {
+        let mut record = serde_json::to_value(&planned).unwrap();
+        record["skipped"][0]["name"] = name.into();
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        verify(&record, &policy, &fence)
+    });
+    assert!(
+        matches!(
+            results,
+            [
+                Err(VerifyError::Root(PlanError::RootIsRepository)),
+                Err(VerifyError::Root(PlanError::RootIsCliConfig)),
+            ]
+        ),
+        "{results:?}"
+    );
+}
+
+#[test]
 fn verify_and_executable_refuse_plans_exceeding_max_entries() {
     let text = ads_core::organize::DEFAULT_POLICY.replace("max_entries = 10000", "max_entries = 2");
     let policy = OrganizePolicy::parse(&text).unwrap();
@@ -908,6 +942,9 @@ fn verify_and_executable_refuse_plans_exceeding_max_entries() {
         gate: &gate,
         cli_profiles: &[],
     };
+
+    let at_limit = make(&[file("a.jpg"), entry("sub", EntryKind::Directory)]);
+    assert!(verify(&at_limit, &policy, &fence).is_ok());
 
     let three_moves = leave_dry_run(make(&[file("a.jpg"), file("b.jpg"), file("c.jpg")])).unwrap();
     let three_moves = grant_consent(&three_moves, &["a.jpg", "b.jpg", "c.jpg"]).unwrap();
