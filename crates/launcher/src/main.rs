@@ -1,7 +1,7 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
-// Called by the installer first-run step, which is not wired yet.
+// `apply` and the plan summaries are only used by tests until a status source is wired.
 #[allow(dead_code)]
 mod first_run;
 mod host_tuning;
@@ -37,7 +37,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>]] | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -394,11 +394,21 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         });
     }
     if args.first().is_some_and(|flag| flag == "--installer-apply") {
-        let (consent, rest) = match &args[1..] {
-            [flag, rest @ ..] if flag == installer_apply::CONSENT_FLAG => (true, rest),
-            [] => (false, &[][..]),
-            _ => return Err(USAGE.into()),
-        };
+        let (mut consent, mut dry_run) = (false, false);
+        let mut rest = &args[1..];
+        while let [flag, tail @ ..] = rest {
+            if flag == installer_apply::CONSENT_FLAG && !consent {
+                consent = true;
+            } else if flag == installer_apply::DRY_RUN_FLAG && !dry_run {
+                dry_run = true;
+            } else {
+                break;
+            }
+            rest = tail;
+        }
+        if !consent && !dry_run && !rest.is_empty() {
+            return Err(USAGE.into());
+        }
         let package = match package_args(rest)? {
             Some(package) => Some(installer_apply::PackageRequest {
                 root: package.root,
@@ -409,6 +419,7 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         };
         for line in installer_apply::run_install(
             consent,
+            dry_run,
             installer_env(),
             package,
             &install::protected_folders(),

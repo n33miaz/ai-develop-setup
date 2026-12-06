@@ -161,3 +161,40 @@ fn a_package_without_consent_is_refused_and_writes_nothing() {
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(scratch.local_entries(), 0);
 }
+
+#[test]
+fn a_dry_run_lists_the_steps_and_writes_nothing() {
+    let scratch = Scratch::new("dry-run");
+
+    let output = scratch.run(&["--installer-apply", "--dry-run", "--package", "pkg"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "install_folder: would_run",
+        "tool_status:claude: would_run",
+        "install_package: would_run",
+    ] {
+        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    }
+    assert_eq!(scratch.local_entries(), 0);
+}
+
+#[test]
+fn the_apply_journals_the_tool_status_steps() {
+    let scratch = Scratch::new("tool-status");
+
+    let output = scratch.run(&["--installer-apply", "--consent"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let journal = fs::read_to_string(
+        scratch
+            .0
+            .join("local/ai-develop-setup/installer-apply.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        journal.contains("\"step\":\"tool_status:claude\""),
+        "{journal}"
+    );
+}
