@@ -526,8 +526,9 @@ pub fn grant_consent(
 }
 
 /// Checks a record that may have been changed since it was planned: its folder still passes the
-/// fence, and every move is the one the policy gives its source. It reads no disk, so it cannot
-/// see what the folder lists now.
+/// fence, its entries are within the policy limit and name no repository marker or credential
+/// file, and every move is the one the policy gives its source. It reads no disk, so it cannot see
+/// what the folder lists now.
 pub fn verify(
     plan: &RecordOrganizePlanV1,
     policy: &OrganizePolicy,
@@ -565,6 +566,15 @@ pub fn verify(
             && item.backup.as_str() == backup;
         if refused || !planned || !seen.insert(source) {
             return Err(VerifyError::Move { index });
+        }
+    }
+    for item in plan.skipped.as_slice() {
+        let name = item.name.as_str();
+        if same_name_loosely(name, ".git") {
+            return Err(VerifyError::Root(PlanError::RootIsRepository));
+        }
+        if is_credential_file(name) {
+            return Err(VerifyError::Root(PlanError::RootIsCliConfig));
         }
     }
     Ok(())
