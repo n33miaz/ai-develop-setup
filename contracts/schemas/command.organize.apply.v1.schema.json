@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:organize.apply:1",
+  "title": "Aplicar a organização de uma pasta",
+  "description": "O dono consente, item a item e pelo nome de origem, os movimentos do plano de organização que viu. O núcleo descarta qualquer consentimento que o plano traga, confere que a pasta é a mesma do plano e que não mudou desde o ensaio, e só então copia cada item consentido para a cópia de segurança, move e confere. Lista de consentidos vazia é recusada. Não entra na cache de idempotência: repetir o pedido depois de aplicado é recusado porque a pasta mudou. A resposta aceita é command.organize.apply.response:1; a recusa volta como command.response:2 com error.",
+  "allOf": [
+    {
+      "$ref": "urn:ads:command:request:1"
+    },
+    {
+      "type": "object",
+      "required": [
+        "method",
+        "params"
+      ],
+      "properties": {
+        "method": {
+          "const": "organize.apply"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "plan",
+            "consented",
+            "_meta"
+          ],
+          "properties": {
+            "root": {
+              "$ref": "urn:ads:common:abspath:2"
+            },
+            "plan": {
+              "$ref": "urn:ads:record:organize-plan:1"
+            },
+            "consented": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10000,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "_meta": true
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "method": "organize.apply",
+      "params": {
+        "root": "C:\\Users\\me\\Downloads",
+        "plan": {
+          "version": 1,
+          "plan_id": "01JD0000000000000000000001",
+          "created_at": "2026-12-03T12:00:00Z",
+          "root": "C:\\Users\\me\\Downloads",
+          "dry_run": true,
+          "moves": [
+            {
+              "source": "photo.jpg",
+              "destination": "images/photo.jpg",
+              "backup": ".ads-backup/01JD0000000000000000000001/photo.jpg",
+              "category": "images",
+              "consent": false
+            }
+          ],
+          "skipped": [
+            {
+              "name": "link.lnk",
+              "reason": "symlink"
+            }
+          ]
+        },
+        "consented": [
+          "photo.jpg"
+        ],
+        "_meta": {
+          "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+          "origin": "local"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:organize.apply.response:1",
+  "title": "Resposta de organize.apply",
+  "description": "Resposta JSON-RPC 2.0 aceita de organize.apply: o que foi movido, cada item com a cópia de segurança feita antes e conferido depois. Uma aplicação que parou no meio volta como command.response:2 com error e, em error.data, o mesmo resultado parcial (moved, failed, not_attempted).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jsonrpc",
+    "id",
+    "result"
+  ],
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0"
+    },
+    "id": {
+      "$ref": "urn:ads:common:ulid:1"
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "moved",
+        "failed",
+        "not_attempted"
+      ],
+      "properties": {
+        "moved": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "destination",
+              "backup"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "destination": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "backup": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            }
+          }
+        },
+        "failed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "not_attempted": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "result": {
+        "moved": [
+          {
+            "source": "photo.jpg",
+            "destination": "images/photo.jpg",
+            "backup": ".ads-backup/01JD0000000000000000000001/photo.jpg"
+          }
+        ],
+        "failed": null,
+        "not_attempted": []
+      }
+    }
+  ]
+}
