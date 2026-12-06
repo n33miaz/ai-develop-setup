@@ -322,7 +322,7 @@ static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_1: Pattern = Pattern::new(r"[^\x{
 static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_2: Pattern = Pattern::new(r"(^|/)\.{1,2}(/|$)");
 static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_3: Pattern = Pattern::new(r"[. ](/|$)");
 static MANIFEST_PACKAGE_V1_ENTRY_PATH_EXCLUDED_4: Pattern = Pattern::new(
-    r"(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\.[^/]*)?(/|$)",
+    r"(^|/)([Cc][Oo][Nn](([Ii][Nn]|[Oo][Uu][Tt])\$)?|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\.[^/]*)?(/|$)",
 );
 
 /// Caminho relativo dentro do zip, em ASCII imprimível com barra normal; sem raiz, barra invertida, caracteres de controle ou inválidos no Windows (: < > " | ? *), segmento vazio, '.' ou '..', segmento terminado em '.' ou espaço, nem nome de dispositivo do Windows.
