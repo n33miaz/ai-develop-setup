@@ -70,6 +70,28 @@ fn removes_the_journal_and_the_install_folder_when_only_they_remain() {
 }
 
 #[test]
+fn a_recorded_powershell_check_does_not_block_removing_the_install_folder() {
+    let dir = TestDir::new();
+    let root = create_root(&dir);
+    for step in ["install_folder", installer_apply::POWERSHELL_STEP] {
+        write_step(&dir, step);
+    }
+
+    let report = apply_to(&dir, true).unwrap();
+
+    assert_eq!(status_of(&report, "install_folder").status, Status::Removed);
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| item.id != installer_apply::POWERSHELL_STEP),
+        "{report:?}"
+    );
+    assert!(!report.has_blocked());
+    assert!(!root.exists());
+}
+
+#[test]
 fn a_second_run_reports_already_absent() {
     let dir = TestDir::new();
     create_root(&dir);
