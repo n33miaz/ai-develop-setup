@@ -297,6 +297,16 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.
 
+### Comando único de desinstalação
+
+`ads-launcher --uninstall` pede confirmação uma única vez (`[y/N]` na entrada padrão; só `y` ou
+`yes` segue, e entrada fechada ou outra resposta recusa com código de saída diferente de zero sem
+remover nada) e depois executa a mesma lógica de `--uninstall-apply --consent`. Imprime uma linha
+por item (`removed`, `already_absent`, `preserved` ou `blocked`, com o caminho e o motivo quando
+houver) e termina com uma linha `summary:` trazendo a contagem do que foi removido, preservado e
+bloqueado. Pastas de dados do usuário e arquivos fora do diário nunca são removidos. Qualquer item
+`blocked` mantém o código de saída diferente de zero.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto

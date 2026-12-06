@@ -23,6 +23,7 @@ mod shortcuts;
 mod supervisor;
 mod uninstall;
 mod uninstall_apply;
+mod uninstall_command;
 mod verify;
 
 use std::{
@@ -37,7 +38,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --uninstall | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -397,6 +398,28 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
                 ExitCode::SUCCESS
             },
         );
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == uninstall_command::FLAG)
+    {
+        if args.len() > 1 {
+            return Err(USAGE.into());
+        }
+        let outcome = uninstall_command::run(
+            &mut io::stdin().lock(),
+            &mut io::stdout(),
+            env::var_os("LOCALAPPDATA"),
+            &install::protected_folders(),
+        )?;
+        for line in outcome.lines {
+            println!("{line}");
+        }
+        return Ok(if outcome.has_blocked {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        });
     }
     if args.first().is_some_and(|flag| flag == "--uninstall-apply") {
         let consent = match &args[1..] {
