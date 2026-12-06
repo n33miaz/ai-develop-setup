@@ -1,4 +1,4 @@
-# 0035. Memory layers: one source per kind of information
+# 0036. Memory layers: one source per kind of information
 
 Status: proposta. Complementa a [ADR 0027](0027-session-handoff.md) e a [ADR 0031](0031-managed-instructions-block-exception.md).
 

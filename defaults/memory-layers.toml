@@ -1,4 +1,4 @@
-# Camadas de memória e gravador de sessões opcional (ADR 0035). Só decide e
+# Camadas de memória e gravador de sessões opcional (ADR 0036). Só decide e
 # confere contagens; nenhum código fala com um gravador nesta entrega.
 
 [recorder]

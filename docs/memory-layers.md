@@ -1,6 +1,6 @@
 # Camadas de memória
 
-Uma fonte por tipo de informação ([ADR 0035](adr/0035-memory-layers.md)). O que um tipo guarda não é copiado para outro: as demais camadas apontam para a fonte.
+Uma fonte por tipo de informação ([ADR 0036](adr/0036-memory-layers.md)). O que um tipo guarda não é copiado para outro: as demais camadas apontam para a fonte.
 
 ## Tabela
 
