@@ -24,19 +24,21 @@ function errorTail(captured, truncated) {
 const droppedByNavigation = 'Inspected target navigated or closed'
 
 export async function until(check, message, attempts = 150) {
-  let swallowed
+  let lastSwallowedMessage
   for (let attempt = 0; attempt < attempts; attempt++) {
     let result
     try {
       result = await check()
     } catch (error) {
       if (error.cause?.message !== droppedByNavigation) throw error
-      swallowed = error
+      lastSwallowedMessage = error.message
     }
     if (result) return result
     await delay(100)
   }
-  throw new Error(message, swallowed && { cause: swallowed })
+  if (lastSwallowedMessage === undefined) throw new Error(message)
+  const cause = new Error(errorTail(lastSwallowedMessage, false))
+  throw new Error(`${message}: ${cause.message}`, { cause })
 }
 
 export async function withTestProcesses(run) {

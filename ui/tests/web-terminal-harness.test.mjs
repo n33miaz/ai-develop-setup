@@ -110,38 +110,31 @@ test('the reported error output has a size limit', async () => {
   assert.ok(message.length < 4200)
 })
 
-test('the reported error output hides access links and tokens', async () => {
-  const token = 'Ab0_-'.repeat(9)
+// The daemon encodes 32 bytes as unpadded base64url.
+const runToken = Buffer.alloc(32, 0xfb).toString('base64url')
+
+test('the reported error output hides links and 43-character tokens', async () => {
+  assert.equal(runToken.length, 43)
+  const shorter = runToken.slice(0, 42)
   const message = await startupFailure(`
-    console.error('open http://127.0.0.1:5173/#core=ws://127.0.0.1:1&token=${token} now')
+    console.error('open http://127.0.0.1:5173/#core=ws://127.0.0.1:1&token=${runToken} now')
     console.error('listening on ws://127.0.0.1:1234/devtools')
-    console.error('bootstrap 1234 ${token}')
+    console.error('bootstrap 1234 ${runToken}')
+    console.error('short value ${shorter}')
     process.exitCode = 1
   `)
   assert.deepEqual(message.split('\n').slice(2), [
     'open [redacted] now',
     'listening on [redacted]',
     'bootstrap 1234 [redacted]',
+    `short value ${shorter}`,
   ])
 })
 
-for (const [length, shown] of [
-  [43, '[redacted]'],
-  [42, 'A'.repeat(42)],
-]) {
-  test(`a ${length}-character run token is ${shown === '[redacted]' ? 'hidden' : 'kept'}`, async () => {
-    // A run token is 32 random bytes in base64url: 43 characters without padding.
-    const token = 'A'.repeat(length)
-    const message = await startupFailure(`console.error('token ${token}'); process.exitCode = 1`)
-    assert.equal(message.split(String.fromCharCode(10)).at(-1), `token ${shown}`)
-  })
-}
-
 test('a token cut by the capture limit is not reported', async () => {
-  const token = 'Ab0_-'.repeat(9)
   // The last 64 KiB of this output start inside the token.
   const message = await startupFailure(`
-    process.stderr.write('x '.repeat(10) + '${token}' + ' http://h/' + 'a'.repeat(65510) + '\\nlast\\n')
+    process.stderr.write('x '.repeat(10) + '${runToken}' + ' http://h/' + 'a'.repeat(65510) + '\\nlast\\n')
     process.exitCode = 1
   `)
   assert.deepEqual(message.split('\n').slice(2), ['last'])
@@ -622,22 +615,22 @@ test(
   'a polling timeout reports the last swallowed error as its cause',
   { timeout: 2000 },
   async () => {
-    const ws = new TestSocket()
-    const send = cdpRequests(ws)
-    const dropped = { code: -32000, message: 'Inspected target navigated or closed' }
+    const dropped = { message: 'Inspected target navigated or closed', data: runToken }
+    let polls = 0
     await assert.rejects(
       until(
         () => {
-          const request = send('Runtime.evaluate')
-          ws.reply(ws.lastId, undefined, dropped)
-          return request
+          if (++polls === 3) return false
+          throw new Error(`Evaluation ${polls} dropped: ${runToken}`, { cause: dropped })
         },
         'Page did not load',
-        2,
+        3,
       ),
       (error) => {
-        assert.equal(error.message, 'Page did not load')
-        assert.equal(error.cause.cause.message, 'Inspected target navigated or closed')
+        const message = 'Evaluation 2 dropped: [redacted]'
+        assert.equal(error.message, `Page did not load: ${message}`)
+        assert.equal(error.cause.message, message)
+        assert.equal(error.cause.cause, undefined)
         return true
       },
     )
