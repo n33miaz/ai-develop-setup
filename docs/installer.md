@@ -27,7 +27,7 @@ Ordem de uso do `ads-launcher` na develop, conferida com a mensagem de uso do pr
 |---|---|---|---|
 | Resumo da instalação | `--installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]]` ou `--installer-apply --dry-run [--package <dir> ...]` | Não | O primeiro imprime o plano em JSON ([Relatório de simulação](#relatório-de-simulação)); o segundo lista, por passo, o que rodaria ou já está feito ([Aplicação e retomada](#aplicação-e-retomada)). |
 | Instalar | `--installer-apply --consent [--package <dir> [--manifest <file>] [--public-key <file>]]` | Sim | Linhas por passo e o diário `installer-apply.jsonl` ([Aplicação e retomada](#aplicação-e-retomada)). Com `--package`, confere o pacote antes de qualquer passo. |
-| Atualizar | Não existe comando | - | A troca de versão na atualização depende da entrega de atualização da [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md) ([Estado de cada fatia](#estado-de-cada-fatia)). |
+| Atualizar | `--update --dry-run --package <dir> [--manifest <file>] [--public-key <file>]`, depois `--update --consent --package <dir> ...` | Só com `--consent` | `update: would_run (<atual> -> <nova>)` na simulação e `update: done (<atual> -> <nova>)` ao aplicar ([Atualização de versão](#atualização-de-versão)). A consulta de saúde depois da troca depende da [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md). |
 | Rollback | `--rollback-apply --dry-run`, depois `--rollback-apply --consent` | Só com `--consent` | `rollback: would_run (<atual> -> <anterior>)` na simulação e `rollback: done (<atual> -> <anterior>)` ao aplicar ([Rollback](#rollback)). |
 | Resumo da desinstalação | `--uninstall-plan` | Não | Relatório em JSON do que seria removido ([README](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação)). |
 | Desinstalar | `--uninstall-apply --consent` | Sim | Relatório em JSON; código de saída 1 enquanto o passo `shortcut:*` deixar a pasta de instalação `blocked` ([Estado de cada fatia](#estado-de-cada-fatia)). |
@@ -36,14 +36,14 @@ Fora da sequência: `--check-ready <segundos>` mede a prontidão do daemon, `--p
 
 ## Passos disponíveis
 
-`--installer-apply --consent` cria a instalação em `%LOCALAPPDATA%` e registra os passos executados. A atualização de pacote e o rollback registram as trocas de versão no mesmo diário.
+Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só gravam os comandos com `--consent`. `--installer-apply --consent` cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` e as pastas de perfil de conta dentro dela e o diário `installer-apply.jsonl`, e, com `--package`, a pasta da versão e o ponteiro `current`, e, no Windows, os atalhos `.lnk` habilitados. `--update --consent` grava a pasta da nova versão em `versions/`, troca o ponteiro `current` e anexa a ativação ao diário. `--rollback-apply --consent` troca o ponteiro `current` e anexa a troca ao diário. `--uninstall-apply --consent` remove o que o diário registrou ([Desinstalação segura](#estado-de-cada-fatia)).
 
 ### Conferência do pacote
 
 - Arquivo: módulo `verify` do lançador; chaves `package_max_file_bytes` e `package_max_total_bytes` na configuração do lançador e `package_source`/`package_channel`, `manifest_public_key_file` e `manifest_signature_suffix` em `defaults/installer.toml`.
 - O que muda: nada. Só lê a chave pública, o manifesto e sua assinatura, confere a [assinatura](../crates/launcher/README.md#assinatura-do-manifesto) e compara a pasta extraída com o manifesto.
 - Nunca toca: arquivos fora da pasta conferida; recusa link, ponto de reanálise e caminho que saia dela. Regras e tetos em [Conferência do pacote](../crates/launcher/README.md#conferência-do-pacote).
-- Limite atual: chamada pelo relatório de simulação (`--installer-plan --package`), pelo `--installer-apply --consent --package` e pelo `--update --package`, antes de tocar na pasta de instalação; não é chamada na inicialização. O CI ainda não assina o manifesto e nenhuma chave pública acompanha o lançador, então hoje só passa um pacote assinado por uma chave indicada com `--public-key`.
+- Limite atual: chamada pelo relatório de simulação (`--installer-plan --package`), pelo `--installer-apply --consent --package` e pelo `--update --package` (com `--consent` ou `--dry-run`), antes de tocar na pasta de instalação; não é chamada na inicialização. O CI ainda não assina o manifesto e nenhuma chave pública acompanha o lançador, então hoje só passa um pacote assinado por uma chave indicada com `--public-key`.
 
 ### Layout de instalação
 
@@ -75,7 +75,7 @@ Fora da sequência: `--check-ready <segundos>` mede a prontidão do daemon, `--p
 ### Atualização de versão
 
 - Arquivo: módulo `update_command` do lançador, que reaproveita a aplicação de pacotes e a troca de ponteiro do rollback.
-- O que muda: `ads-launcher --update --package <dir> [--manifest <file>] [--public-key <file>]` confere a assinatura Ed25519 do manifesto e o SHA-256 de cada arquivo antes de tocar na instalação. Exige uma versão atual que confira com seu recibo final e um `build` diferente dela. Instala a nova versão ao lado da anterior, troca o ponteiro `current` de forma atômica e registra a ativação no diário.
+- O que muda: `ads-launcher --update --consent --package <dir> [--manifest <file>] [--public-key <file>]` confere a assinatura Ed25519 do manifesto e o SHA-256 de cada arquivo antes de tocar na instalação. Exige uma versão atual que confira com seu recibo final e um `build` diferente dela. Instala a nova versão ao lado da anterior, troca o ponteiro `current` de forma atômica e registra a ativação no diário. Sem `--consent` recusa sem ler nada; com `--dry-run` faz as mesmas conferências, só lê o diário e imprime `update: would_run (<atual> -> <nova>)`.
 - Recuperação: se a aplicação falhar antes da troca, o ponteiro continua na versão atual. Se a falha ocorrer depois da troca, o comando tenta restaurar a versão anterior e relata o resultado. As pastas das versões ficam disponíveis para inspeção. Veja [Atualização de versão](../crates/launcher/README.md#atualização-de-versão).
 
 ### Rollback

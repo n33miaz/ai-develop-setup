@@ -242,22 +242,20 @@ fn the_apply_journals_the_tool_status_steps() {
     );
 }
 
-#[test]
-fn update_command_switches_to_a_new_package_and_allows_rollback() {
-    let scratch = Scratch::new("update-cli");
-    assert!(scratch.apply(&["--consent"]).status.success());
+const NEXT_BUILD: &str = "dev-20300103-0123457";
+const NEXT_CONTENT: &[u8] = b"daemon v2 bytes";
 
-    let next_content = b"daemon v2 bytes";
+/// Writes the package `pkg2` of `NEXT_BUILD` with its signed sibling manifest.
+fn write_next_package(scratch: &Scratch) {
     fs::create_dir_all(scratch.0.join("pkg2/bin")).unwrap();
-    fs::write(scratch.0.join("pkg2/bin/daemon"), next_content).unwrap();
-    let digest: String = Sha256::digest(next_content)
+    fs::write(scratch.0.join("pkg2/bin/daemon"), NEXT_CONTENT).unwrap();
+    let digest: String = Sha256::digest(NEXT_CONTENT)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let next_build = "dev-20300103-0123457";
     let manifest = json!({
         "version": 1,
-        "build": next_build,
+        "build": NEXT_BUILD,
         "commit": "abcdef0123456789abcdef0123456789abcdef01",
         "created_at": "2030-01-03T03:04:05Z",
         "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
@@ -267,24 +265,88 @@ fn update_command_switches_to_a_new_package_and_allows_rollback() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let sig = key.sign(manifest.as_bytes()).to_bytes();
     fs::write(scratch.0.join("pkg2.update.json.sig"), STANDARD.encode(sig)).unwrap();
+}
+
+#[test]
+fn update_without_consent_changes_nothing() {
+    let scratch = Scratch::new("update-no-consent");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    write_next_package(&scratch);
+    let product = scratch.0.join("local/ai-develop-setup");
+    let journal = product.join("installer-apply.jsonl");
+    let (current, entries) = (
+        fs::read(product.join("current")).unwrap(),
+        fs::read(&journal).unwrap(),
+    );
+
+    let output = scratch.run(&["--update", "--package", "pkg2", "--public-key", "test.pub"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--update changes the current version and needs explicit consent"),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(product.join("current")).unwrap(), current);
+    assert_eq!(fs::read(&journal).unwrap(), entries);
+    assert!(!product.join("versions").join(NEXT_BUILD).exists());
+}
+
+#[test]
+fn update_command_switches_to_a_new_package_and_allows_rollback() {
+    let scratch = Scratch::new("update-cli");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    write_next_package(&scratch);
+    let (next_build, next_content) = (NEXT_BUILD, NEXT_CONTENT);
 
     for bad in [
         &["--update"][..],
-        &["--update", "--package", "pkg2", "--config", "c.toml"][..],
+        &["--update", "--consent"][..],
+        &[
+            "--update",
+            "--consent",
+            "--package",
+            "pkg2",
+            "--config",
+            "c.toml",
+        ][..],
     ] {
         let output = scratch.run(bad);
         assert!(!output.status.success(), "{bad:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("usage: ads-launcher"));
     }
 
-    let output = scratch.run(&["--update", "--package", "pkg2", "--public-key", "test.pub"]);
+    let product = scratch.0.join("local/ai-develop-setup");
+    let output = scratch.run(&[
+        "--update",
+        "--dry-run",
+        "--package",
+        "pkg2",
+        "--public-key",
+        "test.pub",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("update: would_run ({BUILD} -> {next_build})")
+    );
+    assert_eq!(fs::read(product.join("current")).unwrap(), BUILD.as_bytes());
+    assert!(!product.join("versions").join(next_build).exists());
+
+    let output = scratch.run(&[
+        "--update",
+        "--consent",
+        "--package",
+        "pkg2",
+        "--public-key",
+        "test.pub",
+    ]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         stdout.trim(),
         format!("update: done ({BUILD} -> {next_build})")
     );
-    let product = scratch.0.join("local/ai-develop-setup");
     assert_eq!(
         fs::read(product.join("current")).unwrap(),
         next_build.as_bytes()

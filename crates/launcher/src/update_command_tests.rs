@@ -79,7 +79,7 @@ fn seed_install(data: &TestDir, build: &str, content: &[u8]) {
 }
 
 fn update(data: &TestDir, package: &TestDir) -> Result<String, String> {
-    run_command(data_local(data), request_for(package), &[])
+    run_command(true, false, data_local(data), request_for(package), &[])
 }
 
 fn product(data: &TestDir) -> ProductRoot {
@@ -197,7 +197,7 @@ fn accepts_an_explicit_manifest_path() {
     let mut request = request_for(&package);
     request.manifest = Some(custom);
 
-    let line = run_command(data_local(&data), request, &[]).unwrap();
+    let line = run_command(true, false, data_local(&data), request, &[]).unwrap();
 
     assert_eq!(line, format!("update: done ({V1} -> {V2})"));
     assert_eq!(
@@ -263,7 +263,7 @@ fn refuses_an_invalid_manifest_signature_before_touching_the_installation() {
     let wrong_key = package_of(V2, b"daemon two");
     let mut wrong_key_req = request_for(&wrong_key);
     wrong_key_req.trust = crate::verify::tests::trust_with(&wrong_key.0, [8; 32]);
-    let error = run_command(data_local(&data), wrong_key_req, &[]).unwrap_err();
+    let error = run_command(true, false, data_local(&data), wrong_key_req, &[]).unwrap_err();
     assert_eq!(
         error,
         "package blocked, nothing was changed: manifest signature does not match the public key"
@@ -395,4 +395,97 @@ fn updated_installation_remains_compatible_with_installer_resume() {
         resumed.iter().all(|line| line.ends_with("already_done")),
         "{resumed:?}"
     );
+}
+
+#[test]
+fn refuses_without_consent_before_reading_anything() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+
+    let error = run_command(
+        false,
+        false,
+        data_local(&data),
+        request_for(&package_of(V2, b"daemon two")),
+        &[],
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        "--update changes the current version and needs explicit consent: pass --consent \
+         (or --dry-run to check the update only)"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+    // The refusal comes before the environment or the package is read.
+    let blocked = TestDir::new();
+    let error = run_command(false, false, None, request_for(&blocked), &[]).unwrap_err();
+    assert!(error.contains("needs explicit consent"), "{error}");
+}
+
+#[test]
+fn dry_run_checks_the_update_without_writing() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+    let package = package_of(V2, b"daemon two");
+
+    let line = run_command(false, true, data_local(&data), request_for(&package), &[]).unwrap();
+
+    assert_eq!(line, format!("update: would_run ({V1} -> {V2})"));
+    assert_eq!(snapshot(&data_of(&data)), before);
+    // With both flags the run stays a dry run.
+    let line = run_command(true, true, data_local(&data), request_for(&package), &[]).unwrap();
+    assert_eq!(line, format!("update: would_run ({V1} -> {V2})"));
+    assert_eq!(snapshot(&data_of(&data)), before);
+}
+
+#[test]
+fn dry_run_refuses_what_the_update_would_refuse() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+    let dry_run = |package: &TestDir| {
+        run_command(false, true, data_local(&data), request_for(package), &[]).unwrap_err()
+    };
+
+    assert_eq!(
+        dry_run(&package_of(V1, b"daemon one")),
+        format!("version {V1} is already current; nothing was changed")
+    );
+    let tampered = package_of(V2, b"daemon two");
+    fs::write(tampered.0.join("pkg/bin/daemon"), b"daemon tampered").unwrap();
+    assert_eq!(
+        dry_run(&tampered),
+        "package blocked, nothing was changed: digest does not match manifest: bin/daemon"
+    );
+    let cfg = config();
+    let journal_path = data_of(&data)
+        .join(&cfg.install_dir_relative)
+        .join(&cfg.apply_journal_file);
+    let mut content = fs::read_to_string(&journal_path).unwrap();
+    content.push_str("{\"schema_version\":1,");
+    fs::write(&journal_path, content).unwrap();
+    let damaged = snapshot(&data_of(&data));
+    assert!(
+        dry_run(&package_of(V2, b"daemon two"))
+            .starts_with("installation journal cannot be trusted, nothing was changed:")
+    );
+    assert_eq!(snapshot(&data_of(&data)), damaged);
+    assert_ne!(damaged, before);
+
+    let empty = TestDir::new();
+    assert_eq!(
+        run_command(
+            false,
+            true,
+            data_local(&empty),
+            request_for(&package_of(V2, b"two")),
+            &[]
+        )
+        .unwrap_err(),
+        "no current version is installed; nothing was changed"
+    );
+    assert_eq!(fs::read_dir(data_of(&empty)).unwrap().count(), 0);
 }

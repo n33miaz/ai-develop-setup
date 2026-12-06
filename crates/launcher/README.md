@@ -299,6 +299,13 @@ depois falhou ou foi pulado volta a ficar pendente. `remaining` devolve, na orde
 passos ainda não concluídos. Arquivo ausente ou vazio significa nenhum passo concluído. O
 `--installer-apply` usa os dois na [retomada](#retomada).
 
+`completion_details` devolve, da mais antiga para a mais recente, as versões que `install_package`
+ativou, e é o histórico que o [rollback](#rollback) lê. Uma linha `failed` com o mesmo `detail` da
+última ativação desse histórico cancela essa ativação; com outro `detail` ou sem `detail`, não muda
+o histórico. O `--update` usa essa regra quando a ativação da nova versão ficou no arquivo, mas a
+descarga falhou e o ponteiro voltou para a anterior: anexa `failed` com a versão nova e
+`already_done` com a anterior, sem reescrever linhas.
+
 A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
 ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravação interrompida),
 desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário gravado antes de as
@@ -307,13 +314,20 @@ todos os passos voltam a ficar pendentes.
 
 ## Atualização de versão
 
-`ads-launcher --update --package <dir> [--manifest <file>] [--public-key <file>]` atualiza uma
+`ads-launcher --update --consent --package <dir> [--manifest <file>] [--public-key <file>]` atualiza uma
 instalação já existente para a versão (`build`) do pacote extraído. Antes de abrir ou alterar a
 pasta de instalação, o comando faz a [conferência do pacote](#conferência-do-pacote) — assinatura
 Ed25519 do manifesto incluída — com os tetos padrão do lançador; sem `--manifest`, usa o arquivo
 vizinho `<dir>.update.json`, e sem `--public-key`, usa `manifest_public_key_file` relativo à pasta
 do lançador. Pacote bloqueado termina com erro (`package blocked, nothing was changed: <motivo>`) e
 código de saída diferente de zero, sem tocar na instalação.
+
+Sem `--consent` nem `--dry-run`, o comando recusa antes de ler o ambiente ou o pacote
+(`--update changes the current version and needs explicit consent`). Com `--dry-run`, roda as
+mesmas conferências (pacote, versão atual e seu recibo final, `build` diferente, diário íntegro e
+privado), só lê o diário, sem travá-lo, não grava nada e imprime
+`update: would_run (<anterior> -> <nova>)`; com os dois, vale a simulação. A simulação não confere se
+a nova versão já tem pasta ou recibo em `versions/`; isso só é recusado ao aplicar.
 
 Depois da conferência do pacote e antes de gravar qualquer coisa, o comando exige que exista uma
 versão atual que confira com seu recibo final, que `build` difira da versão atual e que o diário
@@ -422,7 +436,7 @@ chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
-`--installer-apply --consent --package <dir>` e `--update --package <dir>` rodam a mesma
+`--installer-apply --consent --package <dir>` e `--update --consent --package <dir>` rodam a mesma
 conferência antes de [instalar](#instalação-do-pacote) ou [atualizar](#atualização-de-versão) o
 pacote e conferem de novo a cópia. A conferência ainda não está ligada à inicialização. A consulta
 de saúde e a confirmação da ativação pelo daemon ficam para as entregas seguintes da

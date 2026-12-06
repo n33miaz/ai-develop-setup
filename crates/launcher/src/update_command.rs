@@ -1,15 +1,30 @@
 //! `--update`: checks the signed manifest and package digests, installs the new version alongside
 //! the current one to keep the previous version for rollback, switches `current` atomically and
-//! records the activation in the installation journal.
+//! records the activation in the installation journal. Needs `--consent`; `--dry-run` only checks.
 
 use std::{ffi::OsString, path::PathBuf};
 
 use crate::{
     install::ProductRoot,
-    installer_apply::{self, Outcome, PACKAGE_STEP, PackageRequest, journal_error_message},
+    installer_apply::{
+        self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
+        journal_error_message,
+    },
     installer_config::InstallerConfig,
     journal,
 };
+
+/// Consent must be given explicitly unless the run is a dry run; nothing is read without it.
+pub(crate) fn require_consent(consent: bool, dry_run: bool) -> Result<(), String> {
+    if consent || dry_run {
+        Ok(())
+    } else {
+        Err(format!(
+            "--update changes the current version and needs explicit consent: pass \
+             {CONSENT_FLAG} (or {DRY_RUN_FLAG} to check the update only)"
+        ))
+    }
+}
 
 fn current_for_update(product: &ProductRoot, target: &str) -> Result<String, String> {
     let current = product
@@ -43,12 +58,16 @@ fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> Resul
 /// Checks the manifest signature and every listed file before inspecting or modifying the
 /// installation, refuses when no version is current or when the package names the current version,
 /// installs the new version next to the previous one, switches `current` atomically and appends
-/// the step to the installation journal.
+/// the step to the installation journal. With `dry_run` the same checks run, the journal is only
+/// read and nothing is written.
 pub(crate) fn run_command(
+    consent: bool,
+    dry_run: bool,
     local_app_data: Option<OsString>,
     request: PackageRequest,
     protected: &[PathBuf],
 ) -> Result<String, String> {
+    require_consent(consent, dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let data = installer_apply::data_dir(local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
@@ -66,6 +85,11 @@ pub(crate) fn run_command(
     let untrusted_journal =
         |error| format!("installation journal cannot be trusted, nothing was changed: {error}");
     let dir = journal::open(&root).map_err(untrusted_journal)?;
+    if dry_run {
+        journal::completion_details(&dir, &config.apply_journal_file, PACKAGE_STEP)
+            .map_err(untrusted_journal)?;
+        return Ok(format!("update: would_run ({previous} -> {target})"));
+    }
     let mut locked =
         journal::Locked::open(&dir, &config.apply_journal_file).map_err(untrusted_journal)?;
     if current_for_update(product, target)? != previous {
