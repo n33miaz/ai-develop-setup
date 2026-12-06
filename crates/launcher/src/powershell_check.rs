@@ -11,6 +11,7 @@ use serde::Serialize;
 const PWSH: &str = "pwsh.exe";
 const STORE_ALIAS_DIR: &str = "WindowsApps";
 const INSTALL_VERSION_DIRS: [&str; 2] = ["7", "7-preview"];
+pub(crate) const STORE_ALIAS_MESSAGE: &str = "pwsh on PATH is only the Store alias and no PowerShell is installed under Program Files; the Codex sandbox cannot start it. Install PowerShell 7 with the MSI or winget.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +19,16 @@ pub(crate) enum Status {
     Ready,
     StoreAliasOnly,
     NotFound,
+}
+
+impl Status {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::StoreAliasOnly => "store_alias_only",
+            Self::NotFound => "not_found",
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -65,10 +76,7 @@ pub(crate) fn check(probe: &Probe) -> Report {
             "PowerShell is available outside the Store alias.",
         )
     } else if first.is_some() {
-        (
-            Status::StoreAliasOnly,
-            "pwsh on PATH is only the Store alias and no PowerShell is installed under Program Files; the Codex sandbox cannot start it. Install PowerShell 7 with the MSI or winget.",
-        )
+        (Status::StoreAliasOnly, STORE_ALIAS_MESSAGE)
     } else {
         (
             Status::NotFound,
