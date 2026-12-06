@@ -19,10 +19,22 @@ pub(crate) struct PackageLimits {
     pub(crate) max_total_bytes: u64,
 }
 
-/// The public key trusted to sign manifests and where each manifest's signature sits.
+/// Where the keys trusted to sign manifests come from. The sources never mix: a key file beside
+/// the launcher could ship inside the package it is meant to check.
+#[derive(Debug, Clone)]
+pub(crate) enum TrustedKeys {
+    /// One key read from this file at check time.
+    File(PathBuf),
+    /// The release keys built into the launcher.
+    Embedded(Vec<VerifyingKey>),
+}
+
+/// The keys trusted to sign manifests and where each manifest's signature sits.
 #[derive(Debug, Clone)]
 pub(crate) struct Trust {
-    pub(crate) public_key: PathBuf,
+    pub(crate) keys: TrustedKeys,
+    /// Keys refused whatever their source.
+    pub(crate) revoked: Vec<[u8; 32]>,
     /// Appended to the manifest path to name its signature file.
     pub(crate) signature_suffix: String,
 }
@@ -146,7 +158,7 @@ pub(crate) fn checked_manifest(
     let mut signature = path.into_os_string();
     signature.push(&trust.signature_suffix);
     // The signature covers these exact bytes, which are parsed without reading the file again.
-    verify_signature(&bytes, Path::new(&signature), &trust.public_key)?;
+    verify_signature(&bytes, Path::new(&signature), trust)?;
     let manifest: RecordUpdateManifestV1 = serde_json::from_slice(&bytes)
         .map_err(|_| "manifest is not a valid update manifest".to_string())?;
     verify_package(&manifest, root, limits).map_err(|error| error.to_string())?;
@@ -176,11 +188,33 @@ fn decode_base64<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
     STANDARD.decode(text).ok()?.try_into().ok()
 }
 
+/// Decodes one Ed25519 public key written as 32 bytes in standard base64.
+pub(crate) fn decode_public_key(text: &[u8]) -> Option<VerifyingKey> {
+    decode_base64(text).and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
+}
+
 /// Checks the Ed25519 signature in `signature` over the exact `manifest` bytes.
-fn verify_signature(manifest: &[u8], signature: &Path, public_key: &Path) -> Result<(), String> {
-    let key = decode_base64(&read_capped(public_key, SMALL_FILE_BYTES, "public key")?)
-        .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
-        .ok_or("public key is not a base64 Ed25519 public key")?;
+fn verify_signature(manifest: &[u8], signature: &Path, trust: &Trust) -> Result<(), String> {
+    let keys = match &trust.keys {
+        TrustedKeys::File(path) => {
+            vec![
+                decode_public_key(&read_capped(path, SMALL_FILE_BYTES, "public key")?)
+                    .ok_or("public key is not a base64 Ed25519 public key")?,
+            ]
+        }
+        TrustedKeys::Embedded(keys) if keys.is_empty() => {
+            return Err(
+                "no release public key is embedded in the launcher; pass --public-key".into(),
+            );
+        }
+        TrustedKeys::Embedded(keys) => keys.clone(),
+    };
+    if keys
+        .iter()
+        .any(|key| trust.revoked.contains(key.as_bytes()))
+    {
+        return Err("public key is revoked".into());
+    }
     let signature = decode_base64(&read_capped(
         signature,
         SMALL_FILE_BYTES,
@@ -188,8 +222,18 @@ fn verify_signature(manifest: &[u8], signature: &Path, public_key: &Path) -> Res
     )?)
     .map(|bytes| Signature::from_bytes(&bytes))
     .ok_or("manifest signature is not a base64 Ed25519 signature")?;
-    key.verify_strict(manifest, &signature)
-        .map_err(|_| "manifest signature does not match the public key".into())
+    if keys
+        .iter()
+        .any(|key| key.verify_strict(manifest, &signature).is_ok())
+    {
+        return Ok(());
+    }
+    Err(match trust.keys {
+        TrustedKeys::File(_) => "manifest signature does not match the public key".into(),
+        TrustedKeys::Embedded(_) => {
+            "manifest signature does not match any embedded release public key".into()
+        }
+    })
 }
 
 pub(super) fn safe_relative_path(path: &str) -> bool {
