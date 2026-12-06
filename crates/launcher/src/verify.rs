@@ -8,6 +8,8 @@ use std::{
 };
 
 use ads_contracts::RecordUpdateManifestV1;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 /// Ceilings that bound the work done on a package nobody has trusted yet.
@@ -16,6 +18,17 @@ pub(crate) struct PackageLimits {
     pub(crate) max_file_bytes: u64,
     pub(crate) max_total_bytes: u64,
 }
+
+/// The public key trusted to sign manifests and where each manifest's signature sits.
+#[derive(Debug, Clone)]
+pub(crate) struct Trust {
+    pub(crate) public_key: PathBuf,
+    /// Appended to the manifest path to name its signature file.
+    pub(crate) signature_suffix: String,
+}
+
+/// Largest public key or signature file read; each holds one base64 line.
+const SMALL_FILE_BYTES: u64 = 1024;
 
 #[derive(Debug)]
 pub(crate) enum VerifyError {
@@ -97,15 +110,16 @@ pub(crate) fn verify_package(
 
 const MANIFEST_SUFFIX: &str = ".update.json";
 
-/// Reads the manifest, by default the file named after `root` next to it, and runs
-/// `verify_package`. The error is the report text and never quotes the manifest content.
-/// The manifest signature is not checked here.
+/// Reads the manifest, by default the file named after `root` next to it, checks its
+/// signature against `trust` and runs `verify_package`. The error is the report text and
+/// never quotes the content of the manifest, the signature or the key.
 pub(crate) fn check_folder(
     root: &Path,
     manifest: Option<&Path>,
     limits: PackageLimits,
+    trust: &Trust,
 ) -> Result<(), String> {
-    checked_manifest(root, manifest, limits).map(drop)
+    checked_manifest(root, manifest, limits, trust).map(drop)
 }
 
 /// `check_folder` that returns the manifest the folder matched.
@@ -113,6 +127,7 @@ pub(crate) fn checked_manifest(
     root: &Path,
     manifest: Option<&Path>,
     limits: PackageLimits,
+    trust: &Trust,
 ) -> Result<RecordUpdateManifestV1, String> {
     fs::symlink_metadata(root)
         .map_err(|error| format!("package folder cannot be read: {error}"))?;
@@ -127,24 +142,54 @@ pub(crate) fn checked_manifest(
             root.with_file_name(name)
         }
     };
-    let unreadable = |error: io::Error| format!("manifest cannot be read: {error}");
-    // Anything but a file is refused before opening, since opening a pipe could block.
-    if !fs::metadata(&path).map_err(unreadable)?.is_file() {
-        return Err("manifest is not a regular file".into());
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(&path)
-        .map_err(unreadable)?
-        .take(limits.max_file_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() as u64 > limits.max_file_bytes {
-        return Err("manifest is larger than the file size limit".into());
-    }
+    let bytes = read_capped(&path, limits.max_file_bytes, "manifest")?;
+    let mut signature = path.into_os_string();
+    signature.push(&trust.signature_suffix);
+    // The signature covers these exact bytes, which are parsed without reading the file again.
+    verify_signature(&bytes, Path::new(&signature), &trust.public_key)?;
     let manifest: RecordUpdateManifestV1 = serde_json::from_slice(&bytes)
         .map_err(|_| "manifest is not a valid update manifest".to_string())?;
     verify_package(&manifest, root, limits).map_err(|error| error.to_string())?;
     Ok(manifest)
+}
+
+fn read_capped(path: &Path, cap: u64, what: &str) -> Result<Vec<u8>, String> {
+    let unreadable = |error: io::Error| format!("{what} cannot be read: {error}");
+    // Anything but a file is refused before opening, since opening a pipe could block.
+    if !fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(format!("{what} is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(unreadable)?
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > cap {
+        return Err(format!("{what} is larger than the file size limit"));
+    }
+    Ok(bytes)
+}
+
+fn decode_base64<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    STANDARD.decode(text).ok()?.try_into().ok()
+}
+
+/// Checks the Ed25519 signature in `signature` over the exact `manifest` bytes.
+fn verify_signature(manifest: &[u8], signature: &Path, public_key: &Path) -> Result<(), String> {
+    let key = decode_base64(&read_capped(public_key, SMALL_FILE_BYTES, "public key")?)
+        .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
+        .ok_or("public key is not a base64 Ed25519 public key")?;
+    let signature = decode_base64(&read_capped(
+        signature,
+        SMALL_FILE_BYTES,
+        "manifest signature",
+    )?)
+    .map(|bytes| Signature::from_bytes(&bytes))
+    .ok_or("manifest signature is not a base64 Ed25519 signature")?;
+    key.verify_strict(manifest, &signature)
+        .map_err(|_| "manifest signature does not match the public key".into())
 }
 
 pub(super) fn safe_relative_path(path: &str) -> bool {
