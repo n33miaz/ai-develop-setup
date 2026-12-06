@@ -1487,11 +1487,11 @@ fn console_interrupt_closes_a_running_window() {
     const NAME: &str = "supervisor::tests::console_interrupt_closes_a_running_window";
     if std::env::var_os(CHILD).is_none() {
         use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME])
             .env(CHILD, "1")
-            .creation_flags(CREATE_NEW_CONSOLE)
+            .creation_flags(CREATE_NO_WINDOW.0)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -1499,6 +1499,10 @@ fn console_interrupt_closes_a_running_window() {
         return;
     }
 
+    assert!(
+        !ads_testkit::console_window_visible(),
+        "the Ctrl+C test process created a visible console"
+    );
     console::install_console_handler().unwrap();
     let dir = TestDir::new();
     let control = dir.0.clone();

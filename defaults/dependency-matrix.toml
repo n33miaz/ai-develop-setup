@@ -72,7 +72,7 @@ allow = []
 # Supervisor estável e independente do núcleo (ADR 0015).
 [crates.ads-launcher]
 path = "crates/launcher"
-allow = ["ads-contracts", "ads-child-env", "ads-private-dir"]
+allow = ["ads-contracts", "ads-child-env", "ads-private-dir", "ads-testkit"]
 
 # Casca fina: so contratos e a sessao cifrada. Nada de politica, banco ou PTY.
 

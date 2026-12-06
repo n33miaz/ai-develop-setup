@@ -1,44 +1,93 @@
-use super::{Fixture, authenticated, bounded, call, open_params, receive};
+use super::{Fixture, authenticated, bounded, call, new_id, open_params, receive, temp::Scratch};
 use ads_contracts::CommandSessionOpenV1Params;
 use ads_daemon::api::{ApiConfig, ApiError, Launcher, LocalApi};
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
 use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server, wire::OpenParams};
 use serde_json::{Value, json};
+use std::fs;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
-/// A real shell that starts a second interpreter in a console of its own, then exits after 3 s.
-/// The second one waits 60 s: closing the shell's console does not end it, only its Job Object does.
-struct LeftBehindLauncher;
+const ROLE: &str = "ADS_TEST_SESSION_TREE_ROLE";
+const HELPER_ARGS: [&str; 3] = [
+    "--exact",
+    "windows_sessions::session_tree_helper",
+    "--ignored",
+];
+const POLL: Duration = Duration::from_millis(20);
+const HELPER_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct LeftBehindLauncher(PathBuf);
 impl Launcher for LeftBehindLauncher {
     fn prepare(&self, request: &CommandSessionOpenV1Params) -> Result<OpenParams, ApiError> {
-        // Only what a system command needs to run; nothing else reaches the shell.
-        let env: serde_json::Map<String, Value> = std::env::vars()
-            .filter(|(name, _)| {
-                ["SystemRoot", "windir", "ComSpec", "PATH", "PATHEXT"]
-                    .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(name))
-            })
-            .map(|(name, value)| (name, Value::String(value)))
-            .collect();
-        let system = r"%SystemRoot%\System32";
-        let line = format!(
-            r"start /min {system}\cmd.exe /d /c {system}\timeout.exe /t 60 /nobreak & {system}\timeout.exe /t 3 /nobreak >nul"
-        );
         serde_json::from_value(json!({
             "session_id": request.session_id, "cols": request.cols, "rows": request.rows,
-            "program": "cmd.exe", "args": ["/d", "/c", line], "cwd": null, "env": env
+            "program": std::env::current_exe().unwrap(), "args": HELPER_ARGS, "cwd": self.0,
+            "env": { (ROLE): "shell", "SystemRoot": std::env::var("SystemRoot").unwrap() }
         }))
         .map_err(|_| ApiError::Invalid)
     }
 }
 
+fn helper(role: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(HELPER_ARGS).env(ROLE, role);
+    command
+}
+
+fn wait_for_signal(name: &str) {
+    let deadline = Instant::now() + HELPER_TIMEOUT;
+    while !Path::new(name).is_file() {
+        assert!(Instant::now() < deadline, "timed out waiting for {name}");
+        thread::sleep(POLL);
+    }
+}
+
+#[test]
+#[ignore = "helper started by the Windows session tree test"]
+fn session_tree_helper() {
+    match std::env::var(ROLE).as_deref() {
+        Ok("shell") => {
+            // Wait until ConPTY's root process has been assigned to the job.
+            wait_for_signal("start");
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut child = helper("console")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            wait_for_signal("exit");
+            assert!(child.try_wait().unwrap().is_none());
+        }
+        Ok("console") => {
+            let visible = ads_testkit::console_window_visible();
+            let mut child = helper("leaf").spawn().unwrap();
+            fs::write(
+                "report.tmp",
+                serde_json::to_vec(&([std::process::id(), child.id()], visible)).unwrap(),
+            )
+            .unwrap();
+            fs::rename("report.tmp", "report.json").unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+        Ok("leaf") => thread::sleep(HELPER_TIMEOUT),
+        _ => panic!("session tree helper requires a role"),
+    }
+}
+
 #[tokio::test]
 async fn ended_session_leaves_no_child_behind_on_windows() {
-    use ads_ptyhost::{
-        PortablePtyBackend,
-        win::{ProcessProbe, process_table},
-    };
+    use ads_ptyhost::{PortablePtyBackend, win::ProcessProbe};
+    let scratch = Scratch::with_files(
+        &new_id().unwrap(),
+        &["start", "exit", "report.tmp", "report.json"],
+    );
     let host =
         Arc::new(PtyHost::new(Arc::new(PortablePtyBackend), HostConfig::defaults()).unwrap());
     let (near, far) = tokio::io::duplex(262144);
@@ -52,7 +101,7 @@ async fn ended_session_leaves_no_child_behind_on_windows() {
     let api = LocalApi::bind(
         ApiConfig::from_toml_str("max_sessions = 1").unwrap(),
         client,
-        Arc::new(LeftBehindLauncher),
+        Arc::new(LeftBehindLauncher(scratch.path().to_owned())),
     )
     .await
     .unwrap();
@@ -85,38 +134,17 @@ async fn ended_session_leaves_no_child_behind_on_windows() {
         true
     );
     let id = ads_ptyhost::wire::SessionId::new("tree").unwrap();
-    // The shell is the session process whose parent is this test, which runs the host.
-    let me = std::process::id();
-    let children_of = |parent: u32| -> Vec<u32> {
-        process_table()
-            .unwrap()
-            .into_iter()
-            .filter(|entry| entry.parent_process_id == parent)
-            .map(|entry| entry.process_id)
-            .collect()
-    };
-    let mut shell = None;
-    let mut left = Vec::new();
-    bounded(async {
-        while left.len() < 2 {
-            let tree = host.tree_process_ids(&id).unwrap_or_default();
-            shell = shell.or_else(|| {
-                tree.iter()
-                    .copied()
-                    .find(|pid| children_of(me).contains(pid))
-            });
-            // Found by parent, not by the Job Object's list: the interpreter the shell started in a
-            // console of its own (the shell's child that has children) and its 60 s wait.
-            left = shell
-                .into_iter()
-                .flat_map(&children_of)
-                .filter_map(|pid| {
-                    let below = children_of(pid);
-                    (!below.is_empty()).then(|| [vec![pid], below].concat())
-                })
-                .next()
-                .unwrap_or_default();
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    fs::write(scratch.path().join("start"), []).unwrap();
+    let report = scratch.path().join("report.json");
+    let (left, visible): ([u32; 2], bool) = bounded(async {
+        loop {
+            match fs::read(&report) {
+                Ok(bytes) => break serde_json::from_slice(&bytes).unwrap(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    tokio::time::sleep(POLL).await;
+                }
+                Err(error) => panic!("read the session tree report: {error}"),
+            }
         }
     })
     .await;
@@ -129,10 +157,13 @@ async fn ended_session_leaves_no_child_behind_on_windows() {
         assert!(probe.is_alive().expect("query a left-behind process"));
         assert!(tree.contains(pid), "{pid} outside the job: {tree:?}");
     }
+    assert!(!visible, "the session descendant created a visible console");
+    fs::write(scratch.path().join("exit"), []).unwrap();
     loop {
         let event = receive(&mut ws).await;
         if event["type"] == "urn:ads:event:session.ended:1" {
             assert_eq!(event["data"]["reason"], "exit");
+            assert_eq!(event["data"]["exit_code"], 0);
             break;
         }
     }
@@ -144,7 +175,7 @@ async fn ended_session_leaves_no_child_behind_on_windows() {
     };
     bounded(async {
         while !host.sessions().is_empty() || alive() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(POLL).await;
         }
     })
     .await;

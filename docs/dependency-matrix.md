@@ -19,11 +19,11 @@ Regra (P2): cada crate só importa os crates internos da coluna "Pode depender d
 | `ads-core` | `crates/core` | `ads-child-env`, `ads-contracts` | `ads-adapter-antigravity`, `ads-adapter-api`, `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-collectors`, `ads-adapter-fs`, `ads-adapter-relay`, `ads-adapter-vault`, `ads-daemon`, `ads-storage` | `axum`, `hyper`, `portable-pty`, `reqwest`, `rusqlite`, `sqlx`, `tokio-tungstenite`, `tungstenite` |
 | `ads-daemon` | `crates/daemon` | `ads-adapter-antigravity`, `ads-adapter-api`, `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-collectors`, `ads-adapter-fs`, `ads-adapter-relay`, `ads-adapter-vault`, `ads-contracts`, `ads-core`, `ads-e2e`, `ads-private-dir`, `ads-ptyhost`, `ads-storage`, `ads-testkit` | ninguém | nenhuma listada |
 | `ads-e2e` | `crates/e2e` | `ads-contracts` | `ads-daemon`, `ads-shell` | nenhuma listada |
-| `ads-launcher` | `crates/launcher` | `ads-child-env`, `ads-contracts`, `ads-private-dir` | ninguém | nenhuma listada |
+| `ads-launcher` | `crates/launcher` | `ads-child-env`, `ads-contracts`, `ads-private-dir`, `ads-testkit` | ninguém | nenhuma listada |
 | `ads-private-dir` | `crates/private-dir` | nada interno | `ads-daemon`, `ads-launcher` | nenhuma listada |
 | `ads-ptyhost` | `crates/ptyhost` | `ads-contracts`, `ads-testkit` | `ads-daemon` | nenhuma listada |
 | `ads-shell` | `crates/shell` | `ads-contracts`, `ads-e2e` | ninguém | nenhuma listada |
 | `ads-storage` | `crates/storage` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
-| `ads-testkit` | `crates/testkit` | nada interno | `ads-daemon`, `ads-ptyhost` | nenhuma listada |
+| `ads-testkit` | `crates/testkit` | nada interno | `ads-daemon`, `ads-launcher`, `ads-ptyhost` | nenhuma listada |
 
 Para permitir uma dependência nova, edite a matriz no mesmo PR que a introduz e justifique no corpo do PR.

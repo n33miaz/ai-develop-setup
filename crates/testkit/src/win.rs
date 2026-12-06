@@ -1,4 +1,4 @@
-//! The one system call of the kit: closing this process, or its token, to every other process.
+//! Windows helpers for test processes.
 //! Every `unsafe` block of the crate lives here and is listed in `docs/unsafe.md`.
 #![allow(unsafe_code)]
 
@@ -15,7 +15,17 @@ use windows::Win32::Security::{
     PSECURITY_DESCRIPTOR, TOKEN_ACCESS_MASK,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::{System::Console::GetConsoleWindow, UI::WindowsAndMessaging::IsWindowVisible};
 use windows::core::PCWSTR;
+
+/// Checks this process's console window, including a minimized but visible console.
+pub fn console_window_visible() -> bool {
+    // SAFETY: these calls only query visibility of the current console's window handle.
+    unsafe {
+        let window = GetConsoleWindow();
+        !window.is_invalid() && IsWindowVisible(window).as_bool()
+    }
+}
 
 /// Memory the system allocated for the caller, released with `LocalFree` when dropped.
 struct LocalMemory(*mut core::ffi::c_void);
