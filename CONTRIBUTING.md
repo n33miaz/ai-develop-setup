@@ -151,7 +151,7 @@ Depois do CI verde num PR do Dependabot, o workflow `dependabot-coauthor.yml` ac
 
 ## Versões
 
-Até a primeira versão estável, quando o CI de uma junção na `develop` termina verde, sai um pré-lançamento (junções muito próximas podem sair num só) em SemVer, `0.1.0-dev.<AAAAMMDD>.<N>+<commit curto>`, com tag `v0.1.0-dev.<AAAAMMDD>.<N>` e notas geradas dos PRs; ficam os dez mais novos ([ADR 0025](docs/adr/0025-semver-dev-prereleases-until-first-installer.md)). Os parâmetros estão em `defaults/release.toml`. Ninguém cria tag nem release à mão: o workflow `prerelease.yml` faz isso.
+Até a primeira versão estável, quando o CI de uma junção na `develop` termina verde, sai um pré-lançamento (junções muito próximas podem sair num só) em SemVer, `0.1.0-dev.<AAAAMMDD>.<N>+<commit curto>`, com tag `v0.1.0-dev.<AAAAMMDD>.<N>` e notas geradas dos PRs; ficam os dez mais novos ([ADR 0025](docs/adr/0025-semver-dev-prereleases-until-first-installer.md)). Os parâmetros estão em `defaults/release.toml`. Ninguém cria tag nem release à mão: o workflow `prerelease.yml` faz isso. A versão com pacote assinado sai do workflow manual `release-draft.yml`, que só cria rascunho; publicá-lo é do mantenedor ([Rascunho de versão](docs/installer.md#rascunho-de-versão)).
 
 ## Segredos e dados
 

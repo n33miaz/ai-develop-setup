@@ -25,6 +25,8 @@ CONFIG = {
     "prune": "apply",
     "wait_attempts": 6,
     "wait_interval_seconds": 5,
+    "draft_mode": "create",
+    "draft_asset_stem": "ads-{version}",
 }
 SHA = "abc1234def5678abc1234def5678abc1234def56"
 

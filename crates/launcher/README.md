@@ -445,8 +445,8 @@ a nova antes de aposentar a antiga. Chave revogada é recusada em qualquer fonte
 | `manifest_signature_suffix` (`defaults/installer.toml`) | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
 
 Uma lista inválida, repetida ou contraditória reprova a leitura das chaves e encerra o comando. Hoje
-`trusted` está vazia: a chave de lançamento do mantenedor ainda não foi publicada e o CI ainda não
-assina o manifesto, então só passa um pacote assinado por uma chave indicada com `--public-key`.
+`trusted` está vazia: a chave de lançamento do mantenedor ainda não foi publicada (o CI já assina o rascunho de
+versão), então só passa um pacote assinado por uma chave indicada com `--public-key`.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.

@@ -44,7 +44,7 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 - Chave confiável: `--public-key <file>` substitui as demais numa execução; sem ela, valem as chaves embutidas no lançador (`source = "embedded"`, padrão) ou o arquivo `manifest_public_key_file` (`source = "file"`), nunca as duas fontes juntas. Chave revogada (`revoked`) é recusada em qualquer fonte. Detalhes em [Assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto).
 - O que muda: nada. Só lê a chave pública, o manifesto e sua assinatura, confere a [assinatura](../crates/launcher/README.md#assinatura-do-manifesto) e compara a pasta extraída com o manifesto.
 - Nunca toca: arquivos fora da pasta conferida; recusa link, ponto de reanálise e caminho que saia dela. Regras e tetos em [Conferência do pacote](../crates/launcher/README.md#conferência-do-pacote).
-- Limite atual: chamada pelo relatório de simulação (`--installer-plan --package`), pelo `--installer-apply --consent --package` e pelo `--update --package` (com `--consent` ou `--dry-run`), antes de tocar na pasta de instalação; não é chamada na inicialização. O CI ainda não assina o manifesto e a lista de chaves embutidas (`trusted`) ainda está vazia, então hoje só passa um pacote assinado por uma chave indicada com `--public-key`.
+- Limite atual: chamada pelo relatório de simulação (`--installer-plan --package`), pelo `--installer-apply --consent --package` e pelo `--update --package` (com `--consent` ou `--dry-run`), antes de tocar na pasta de instalação; não é chamada na inicialização. O [rascunho de versão](#rascunho-de-versão) assina o manifesto no CI, mas a lista de chaves embutidas (`trusted`) ainda está vazia, então hoje só passa um pacote assinado por uma chave indicada com `--public-key`.
 
 ### Layout de instalação
 
@@ -101,12 +101,31 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 
 | Fatia | Estado |
 |---|---|
-| Pacote e manifesto assinado no CI | O workflow `package.yml` testa o empacotador com uma fixture e gera o artefato `package-windows` com o lançador, o daemon, o host de terminal e a casca desktop (Tauri, com a interface compilada embutida) em release. O artefato contém o ZIP, o manifesto com SHA-256 por arquivo e o manifesto de atualização com o commit e sua data em UTC. Antes de disponibilizá-lo, `verify` confere o ZIP, `verify-dir` confere a pasta extraída e `inventory` exige os quatro executáveis na raiz. O workflow roda manualmente e em PRs que alteram o empacotador, seus testes ou o próprio workflow. A assinatura do manifesto no CI e a publicação de versões ainda faltam. |
+| Pacote e manifesto assinado no CI | O workflow `package.yml` testa o empacotador com uma fixture e gera o artefato `package-windows` com o lançador, o daemon, o host de terminal e a casca desktop (Tauri, com a interface compilada embutida) em release. O artefato contém o ZIP, o manifesto com SHA-256 por arquivo e o manifesto de atualização com o commit e sua data em UTC. Antes de disponibilizá-lo, `verify` confere o ZIP, `verify-dir` confere a pasta extraída e `inventory` exige os quatro executáveis na raiz. O workflow roda manualmente e em PRs que alteram o empacotador, seus testes ou o próprio workflow. O [rascunho de versão](#rascunho-de-versão) reaproveita esse build, assina o manifesto e cria a release como rascunho; a chave pública publicada no repositório e a publicação ficam com o mantenedor. |
 | Programa de instalação por usuário | Não existe. O lançador já oferece [instalação](#aplicação-e-retomada), [atualização verificada](#atualização-de-versão) e [rollback manual](#rollback). A consulta de saúde pós-troca ainda depende do contrato com o daemon da ADR 0015. No Windows, `--installer-apply --consent` cria os atalhos `.lnk` habilitados. Os parâmetros do instalador estão em `defaults/installer.toml`. |
 | Desinstalação segura | `--uninstall-apply --consent` remove versões, ponteiro, diário e pasta de instalação só quando tudo foi registrado, e preserva pastas de dados ([detalhes](../crates/launcher/README.md#aplicação-da-desinstalação)); a remoção de versões só funciona no Windows. Não há programa desinstalador. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; `--uninstall-apply` ainda não remove os atalhos: o passo `shortcut:*` deixa a pasta de instalação `blocked`. |
 | Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação, as pastas privadas de `apply_folders`, a raiz e as pastas dos perfis de conta e, no Windows, os atalhos `.lnk` configurados, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). O mesmo comando executa o passo de status de cada ferramenta ([Primeiro uso](#primeiro-uso)). O módulo `vault_check` confere se o cofre do sistema responde, sem gravar nem ler segredo, e o resultado entra no plano de primeiro uso. Falta ligá-lo ao programa de instalação, ligar uma fonte real de status e criar o cofre; as pastas de perfil de conta já são criadas. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
 | Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta de prontidão do lançador (`--check-ready`). O job também compila o lançador e roda `--installer-apply --consent` e `--uninstall-apply --consent` num perfil falso, conferindo o diário, as pastas de dados preservadas (com arquivos sintéticos intactos), o código de saída 1 por causa do atalho ainda não removível e que nada mudou fora do produto (`tools/clean_pc_e2e.py`). Os comandos de instalação e desinstalação do pacote continuam vazios: o ensaio completo, com remoção total, depende do pacote, do instalador e da remoção dos atalhos. |
+
+## Rascunho de versão
+
+O workflow `release-draft.yml` roda só por disparo manual na `develop`, com a tag da versão (`v0.1.0`, `v0.1.0-rc.1`). Ele nunca publica: cria a release como rascunho, e quem publica é o mantenedor, na interface do GitHub.
+
+1. **Plano.** `python3 tools/release.py draft --tag <tag>` confere a tag e calcula a versão (a tag sem o prefixo) e os nomes dos ativos. Recusa tag do canal de pré-lançamento (`v0.1.0-dev.*`), que já tem release publicada, e tag com metadados (`+`). Se a tag já existe, ela tem de ser leve e apontar para um commit da `develop`, e o pacote sai desse commit; senão, sai do commit do disparo, e a tag nasce nele quando o rascunho for publicado.
+2. **Chave.** O job `preflight` confere, sem ler o valor, que o segredo `UPDATE_SIGNING_KEY` existe no ambiente `update-signing`; sem ele, para antes do build.
+3. **Pacote.** O job `build` chama o `package.yml` com o commit e a versão do plano e gera o artefato `package-windows`, com as mesmas conferências do build de CI.
+4. **Assinatura.** O job `sign`, sem checkout e sem código do repositório, copia o zip e o manifesto de atualização para os nomes do plano, assina com `openssl` os bytes exatos do manifesto (Ed25519, 64 bytes em base64 numa linha, o formato da [assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto)), confere a assinatura gravada com a chave pública derivada e põe no resumo da execução a chave pública em base64, o SHA-256 dela e o de cada ativo. Chave ausente, que não é Ed25519 em PEM ou pacote incompleto encerram sem assinar. Os três ativos ficam no artefato `release-assets`.
+5. **Rascunho.** O job `draft`, o único com escrita no repositório e também sem código do repositório, recusa a tag que já tem release (publicada ou rascunho) e a tag que aponta para outro commit, cria o rascunho com `--draft` e confere na listagem que a release é rascunho e tem exatamente os três ativos, com os tamanhos enviados.
+
+| Chave de `defaults/release.toml` | Padrão | Uso |
+|---|---|---|
+| `draft_mode` | `create` | `create` cria o rascunho; `dry-run` monta e assina igual, mas só deixa os ativos no artefato da execução. Não há valor que publique. |
+| `draft_asset_stem` | `ads-{version}` | Nome dos ativos sem extensão: `<nome>.zip`, `<nome>.update.json` e `<nome>.update.json` mais o `manifest_signature_suffix` de `defaults/installer.toml`. |
+
+`wait_attempts` e `wait_interval_seconds`, do mesmo arquivo, limitam a espera até o rascunho aparecer na listagem.
+
+Preparação, feita uma vez pelo mantenedor: gerar a chave Ed25519 fora do repositório (`openssl genpkey -algorithm ed25519`), criar o ambiente `update-signing` liberado só para a `develop` e guardar nele o PEM como segredo `UPDATE_SIGNING_KEY`. Os jobs `preflight` e `sign` usam esse ambiente; se ele exigir aprovação, cada execução pede duas. Antes de publicar, compare a chave pública do resumo com a publicada no repositório. Para refazer um rascunho, apague o anterior na interface do GitHub e dispare de novo.
 
 ## Teste em PC limpo
 
@@ -117,7 +136,7 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 
 ## O que falta
 
-- Assinar o manifesto de atualização e publicar a versão.
+- Publicar a chave pública confiável no repositório e a primeira versão a partir do rascunho assinado.
 - Programa de instalação por usuário e desinstalação segura.
 - Ligar o plano de primeiro uso ao instalador, com o cofre e uma fonte real de status para cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.

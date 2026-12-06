@@ -1,6 +1,8 @@
 name: Package
 
 # Confere o empacotador com a fixture e monta o pacote de desenvolvimento para Windows (ADR 0029).
+# O release-draft.yml chama este workflow com o commit e a versão do rascunho; sem eles, vale o commit do disparo e
+# a versão de CI.
 on:
   pull_request:
     branches: [develop]
@@ -9,6 +11,14 @@ on:
       - tools/test_build_package.py
       - .github/workflows/package.yml
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
+      version:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -56,9 +66,11 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      PACKAGE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Instalar a versão fixada em rust-toolchain.toml
         run: rustup toolchain install
@@ -91,7 +103,7 @@ jobs:
           $epoch = git show -s --format=%ct $commit
           $createdAt = [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).UtcDateTime.ToString(
             "yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
-          $version = "0.1.0-ci.$env:GITHUB_RUN_ID+$($commit.Substring(0, 7))"
+          $version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.1.0-ci.$env:GITHUB_RUN_ID+$($commit.Substring(0, 7))" }
           $archive = Join-Path $out "ads-$version.zip"
           $manifest = Join-Path $out "ads-$version.manifest.json"
           $components = @('--component', 'ads-launcher', '--component', 'ads-daemon',
