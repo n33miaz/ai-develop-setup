@@ -1,11 +1,15 @@
 """Numera e poda os pré-lançamentos de desenvolvimento (ADR 0025).
 
-Só calcula, a partir de inventários em arquivo, e roda só em jobs de leitura; quem cria e apaga releases e tags é o
-workflow `prerelease.yml`, em jobs que não executam código do repositório.
+Só calcula, a partir de inventários em arquivo, e roda só em jobs de leitura; quem cria e apaga releases e tags são os
+workflows `prerelease.yml` e `release-draft.yml`, em jobs que não executam código do repositório.
 
   python3 tools/release.py config
   python3 tools/release.py next --sha S [--date AAAAMMDD] --releases R --tags T --merged M --points-at P
   python3 tools/release.py prune --releases R --remote-tags RT [--require TAG --require-sha S]
+  python3 tools/release.py draft --tag TAG
+
+`draft` confere a tag de um rascunho de versão e imprime a versão e os nomes dos ativos; o sufixo da assinatura vem
+de `defaults/installer.toml`, o mesmo que o lançador usa.
 
 `--tags`, `--merged` e `--points-at` têm um nome de tag por linha (todas; alcançáveis a partir do commit; apontando
 para ele). `--remote-tags` tem "nome commit" por linha. `--releases` tem um objeto JSON por linha:
@@ -21,11 +25,22 @@ import tomllib
 from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parent.parent / "defaults" / "release.toml"
+INSTALLER_CONFIG = CONFIG.with_name("installer.toml")
 
 SEMVER_CORE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 CHANNEL = re.compile(r"^[a-z][a-z0-9]*$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
-KEYS = {"enabled", "base_version", "channel", "tag_prefix", "keep", "prune", "wait_attempts", "wait_interval_seconds"}
+KEYS = {
+    "enabled", "base_version", "channel", "tag_prefix", "keep", "prune", "wait_attempts", "wait_interval_seconds",
+    "draft_mode", "draft_asset_stem",
+}
+_PRERELEASE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+DRAFT_VERSION = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-%s(\.%s)*)?$" % (_PRERELEASE_ID, _PRERELEASE_ID)
+)
+ASSET_STEM = re.compile(r"^(?=[A-Za-z0-9{])[A-Za-z0-9._-]*\{version\}[A-Za-z0-9._-]*$")
+SIGNATURE_SUFFIX = re.compile(r"^\.[A-Za-z0-9]+$")
+MANIFEST_SUFFIX = ".update.json"
 
 
 class ConfigError(Exception):
@@ -62,7 +77,25 @@ def validate_config(raw):
             raise ConfigError(f"{key} deve ser um inteiro de 1 a {maximum}")
     if raw["prune"] not in ("apply", "dry-run", "off"):
         raise ConfigError('prune deve ser "apply", "dry-run" ou "off"')
+    if raw["draft_mode"] not in ("create", "dry-run"):
+        raise ConfigError('draft_mode deve ser "create" ou "dry-run"')
+    stem = raw["draft_asset_stem"]
+    valid = isinstance(stem, str) and len(stem) <= 100 and ASSET_STEM.fullmatch(stem)
+    if not valid or stem.count("{version}") != 1:
+        raise ConfigError("draft_asset_stem deve ter {version} uma vez e só letras, dígitos, ponto, hífen e sublinhado")
     return dict(raw)
+
+
+def load_signature_suffix(path=INSTALLER_CONFIG):
+    """Sufixo da assinatura do manifesto, lido da configuração do instalador para não haver duas cópias."""
+    try:
+        with open(path, "rb") as handle:
+            suffix = tomllib.load(handle).get("manifest_signature_suffix")
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError("não foi possível ler %s: %s" % (path, error)) from error
+    if not isinstance(suffix, str) or not SIGNATURE_SUFFIX.fullmatch(suffix):
+        raise ConfigError("manifest_signature_suffix deve ser um ponto seguido de letras e dígitos")
+    return suffix
 
 
 def tag_pattern(config):
@@ -127,6 +160,30 @@ def next_release(config, sha, date, releases, tags, merged, points_at):
         "tag": config["tag_prefix"] + prerelease,
         "version": "%s+%s" % (prerelease, sha[:7]),
         "previous": max(reachable)[1] if reachable else "",
+    }
+
+
+def draft_plan(config, tag, suffix):
+    """Versão e nomes dos ativos do rascunho para `tag`. Recusa as tags do canal de pré-lançamento, que já têm
+    release publicada e entram na numeração do `prerelease.yml`."""
+    prefix = config["tag_prefix"]
+    version = tag[len(prefix) :] if isinstance(tag, str) and tag.startswith(prefix) else ""
+    if not DRAFT_VERSION.fullmatch(version):
+        raise ValueError("tag deve ser %sMAIOR.MENOR.CORREÇÃO, com pré-lançamento opcional e sem metadados" % prefix)
+    if tag_pattern(config).match(tag):
+        raise ValueError("a tag %s é do canal %s, que já tem release publicada" % (tag, config["channel"]))
+    stem = config["draft_asset_stem"].replace("{version}", version)
+    manifest = stem + MANIFEST_SUFFIX
+    return {
+        "mode": config["draft_mode"],
+        "tag": tag,
+        "version": version,
+        "prerelease": "yes" if "-" in version else "no",
+        "archive": stem + ".zip",
+        "manifest": manifest,
+        "signature": manifest + suffix,
+        "wait_attempts": config["wait_attempts"],
+        "wait_interval_seconds": config["wait_interval_seconds"],
     }
 
 
@@ -222,12 +279,15 @@ def main(argv=None):
     prune.add_argument("--remote-tags", required=True)
     prune.add_argument("--require", default="")
     prune.add_argument("--require-sha", default="")
+    draft = sub.add_parser("draft")
+    draft.add_argument("--tag", required=True)
     args = parser.parse_args(argv)
 
     try:
         config = load_config()
+        suffix = load_signature_suffix() if args.command == "draft" else ""
     except ConfigError as error:
-        print("release.toml inválido: %s" % error, file=sys.stderr)
+        print("configuração inválida: %s" % error, file=sys.stderr)
         return 2
 
     try:
@@ -245,6 +305,9 @@ def main(argv=None):
                 read_lines(args.points_at),
             )
             for key, value in result.items():
+                print("%s=%s" % (key, value))
+        elif args.command == "draft":
+            for key, value in draft_plan(config, args.tag, suffix).items():
                 print("%s=%s" % (key, value))
         else:
             targets, orphans = prune_plan(

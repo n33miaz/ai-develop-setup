@@ -431,7 +431,7 @@ Não existe chave para desligar a conferência.
 | `manifest_signature_suffix` | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
 
 A [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md) prevê a chave
-embutida no lançador; enquanto o CI não gera nem publica a chave e a assinatura, o lançador lê a
+embutida no lançador; enquanto a chave pública não é publicada (o CI já assina o rascunho de versão), o lançador lê a
 chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,

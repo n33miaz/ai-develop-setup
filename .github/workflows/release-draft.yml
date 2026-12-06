@@ -1,0 +1,256 @@
+name: Release draft
+
+# Rascunho de versão assinada (ADR 0029): monta o pacote Windows no commit da tag, assina o manifesto de atualização e
+# cria a release como rascunho com o zip, o manifesto e a assinatura. Nunca publica; quem publica é o mantenedor, na
+# interface do GitHub. Parâmetros em defaults/release.toml; nomes e conferência da tag em tools/release.py.
+# A chave privada (segredo UPDATE_SIGNING_KEY, Ed25519 em PEM) fica no ambiente update-signing, liberado só para a
+# develop. Só os jobs preflight e sign entram nele, e nenhum dos dois executa código do repositório; o job que escreve
+# no repositório também não. Sem a chave, o workflow para antes de montar o pacote e de novo antes de assinar.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v0.1.0 or v0.1.0-rc.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-draft
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      archive: ${{ steps.plan.outputs.archive }}
+      manifest: ${{ steps.plan.outputs.manifest }}
+      signature: ${{ steps.plan.outputs.signature }}
+      wait_attempts: ${{ steps.plan.outputs.wait_attempts }}
+      wait_interval_seconds: ${{ steps.plan.outputs.wait_interval_seconds }}
+      sha: ${{ steps.plan.outputs.sha }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Conferir a tag e calcular os nomes
+        id: plan
+        run: |
+          set -euo pipefail
+          python3 tools/release.py draft --tag "$TAG" | tee -a "$GITHUB_OUTPUT"
+          # Tag existente: o pacote sai do commit dela, que tem de estar na develop. Sem tag: sai do commit do disparo,
+          # e a tag nasce nele quando o mantenedor publicar o rascunho.
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            if [ "$(git cat-file -t "refs/tags/$TAG")" != commit ]; then
+              echo "::error::the tag $TAG is annotated; use a lightweight tag on the commit to release."
+              exit 1
+            fi
+            sha=$(git rev-parse "refs/tags/$TAG")
+            if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA"; then
+              echo "::error::the tag $TAG points to $sha, which is not in the develop history."
+              exit 1
+            fi
+          else
+            sha=$GITHUB_SHA
+          fi
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
+
+  preflight:
+    name: preflight
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: update-signing
+    permissions: {}
+    steps:
+      - name: Conferir que a chave de assinatura existe
+        env:
+          KEY_PRESENT: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
+        run: |
+          if [ "$KEY_PRESENT" != "true" ]; then
+            echo "::error::the UPDATE_SIGNING_KEY secret is not available to this run; nothing was built or signed."
+            exit 1
+          fi
+
+  build:
+    name: build
+    needs: [plan, preflight]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
+  sign:
+    name: sign
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: update-signing
+    permissions: {}
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCHIVE: ${{ needs.plan.outputs.archive }}
+      MANIFEST: ${{ needs.plan.outputs.manifest }}
+      SIGNATURE: ${{ needs.plan.outputs.signature }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-windows
+          path: package
+      - name: Assinar o manifesto de atualização
+        env:
+          SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "::error::the UPDATE_SIGNING_KEY secret is not available to this run; nothing was signed."
+            exit 1
+          fi
+          name='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          for value in "$ARCHIVE" "$MANIFEST" "$SIGNATURE"; do
+            [[ "$value" =~ $name ]] || { echo "::error::invalid asset name: $value"; exit 1; }
+          done
+          [[ "$MANIFEST" == *.update.json && "$SIGNATURE" == "$MANIFEST".* ]] \
+            || { echo "::error::the manifest and signature names do not match"; exit 1; }
+          built="package/ads-$VERSION"
+          for file in "$built.zip" "$built.update.json"; do
+            [[ -f "$file" && ! -L "$file" ]] || { echo "::error::the package build did not produce $file"; exit 1; }
+          done
+          mkdir assets
+          cp "$built.zip" "assets/$ARCHIVE"
+          cp "$built.update.json" "assets/$MANIFEST"
+          # A chave vai para um arquivo legível só por este usuário, numa pasta nova, e sai ao fim do passo.
+          umask 077
+          keydir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          key="$keydir/key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          public=$(openssl pkey -in "$key" -pubout -outform DER 2> /dev/null | od -An -v -tx1 | tr -d ' \n') || true
+          if ! [[ "$public" =~ ^302a300506032b6570032100[0-9a-f]{64}$ ]]; then
+            echo "::error::UPDATE_SIGNING_KEY is not an Ed25519 private key in PEM; nothing was signed."
+            exit 1
+          fi
+          openssl pkeyutl -sign -rawin -inkey "$key" -in "assets/$MANIFEST" -out "$keydir/signature.bin"
+          openssl pkey -in "$key" -pubout -out "$keydir/public.pem" 2> /dev/null
+          rm -f "$key"
+          [ "$(wc -c < "$keydir/signature.bin")" -eq 64 ] || { echo "::error::the signature is not 64 bytes"; exit 1; }
+          printf '%s\n' "$(base64 -w0 "$keydir/signature.bin")" > "assets/$SIGNATURE"
+          # Confere o arquivo gravado, não o binário intermediário, como o lançador fará.
+          base64 -d "assets/$SIGNATURE" > "$keydir/written.bin"
+          openssl pkeyutl -verify -pubin -inkey "$keydir/public.pem" -rawin -in "assets/$MANIFEST" \
+            -sigfile "$keydir/written.bin" > /dev/null
+          raw() { openssl pkey -pubin -in "$keydir/public.pem" -outform DER | tail -c 32; }
+          {
+            echo "### Signed assets (mode $MODE)"
+            echo
+            echo "Public key (base64): \`$(raw | base64 -w0)\`"
+            echo
+            echo "Public key SHA-256: \`$(raw | sha256sum | cut -d' ' -f1)\`"
+            echo
+            for file in "$ARCHIVE" "$MANIFEST" "$SIGNATURE"; do
+              echo "- \`$file\`: $(sha256sum "assets/$file" | cut -d' ' -f1)"
+            done
+            if [ "$MODE" != create ]; then
+              echo
+              echo "Dry run: no release was created; the assets are in the release-assets artifact."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: assets
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: draft
+    needs: [plan, sign]
+    if: needs.plan.outputs.mode == 'create'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      ARCHIVE: ${{ needs.plan.outputs.archive }}
+      MANIFEST: ${{ needs.plan.outputs.manifest }}
+      SIGNATURE: ${{ needs.plan.outputs.signature }}
+      WAIT_ATTEMPTS: ${{ needs.plan.outputs.wait_attempts }}
+      WAIT_INTERVAL_SECONDS: ${{ needs.plan.outputs.wait_interval_seconds }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: assets
+      - name: Criar o rascunho, sem publicar
+        run: |
+          set -euo pipefail
+          version='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?'
+          name='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid commit"; exit 1; }
+          [[ "$VERSION" =~ ^${version}$ && ("$TAG" == "$VERSION" || "$TAG" == "v$VERSION") ]] \
+            || { echo "::error::invalid tag or version: $TAG $VERSION"; exit 1; }
+          [[ "$PRERELEASE" =~ ^(yes|no)$ ]] || { echo "::error::invalid prerelease flag"; exit 1; }
+          [[ "$WAIT_ATTEMPTS" =~ ^([1-9]|10)$ && "$WAIT_INTERVAL_SECONDS" =~ ^([1-9]|1[0-5])$ ]] \
+            || { echo "::error::invalid wait settings"; exit 1; }
+          for value in "$ARCHIVE" "$MANIFEST" "$SIGNATURE"; do
+            [[ "$value" =~ $name && -f "assets/$value" && ! -L "assets/$value" ]] \
+              || { echo "::error::missing or invalid asset: $value"; exit 1; }
+          done
+          shopt -s dotglob nullglob
+          present=(assets/*)
+          (( ${#present[@]} == 3 )) || { echo "::error::unexpected files among the assets"; exit 1; }
+          # A listagem inclui os rascunhos, que a consulta por tag não mostra.
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > existing.txt
+          if grep -Fxq -- "$TAG" existing.txt; then
+            echo "::error::the tag $TAG already has a release (draft or published); nothing was created."
+            exit 1
+          fi
+          if ref=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' 2>&1); then
+            [ "$ref" = "commit $SHA" ] || { echo "::error::the tag $TAG points to $ref, not to $SHA."; exit 1; }
+          elif [[ "$ref" != *"HTTP 404"* ]]; then
+            echo "::error::failed to read the tag $TAG: $ref"
+            exit 1
+          fi
+          notes="Version \`$VERSION\`, built from commit $SHA. The update manifest is signed with the release key."
+          flags=(--draft --target "$SHA" --title "$VERSION" --notes "$notes")
+          if [ "$PRERELEASE" = yes ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --repo "$REPO" "${flags[@]}" \
+            "assets/$ARCHIVE" "assets/$MANIFEST" "assets/$SIGNATURE"
+          expected=$(for file in "$ARCHIVE" "$MANIFEST" "$SIGNATURE"; do
+            echo "$file:$(stat -c %s "assets/$file")"
+          done | sort | paste -sd, -)
+          for ((attempt=1; attempt<=WAIT_ATTEMPTS; attempt++)); do
+            gh api --paginate "repos/$REPO/releases?per_page=100" > releases.json
+            found=$(jq -rs --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)
+              | "\(.draft) \([.assets[] | "\(.name):\(.size)"] | sort | join(","))"] | join(";")' releases.json)
+            if [ -n "$found" ]; then break; fi
+            echo "Attempt $attempt/$WAIT_ATTEMPTS: the draft for $TAG is not listed yet."
+            if (( attempt < WAIT_ATTEMPTS )); then sleep "$WAIT_INTERVAL_SECONDS"; fi
+          done
+          if [ "$found" != "true $expected" ]; then
+            echo "::error::the release for $TAG is not the expected draft: ${found:-not listed}"
+            exit 1
+          fi
+          echo "Draft release for \`$TAG\` created with $expected. Publish it in the GitHub interface." \
+            >> "$GITHUB_STEP_SUMMARY"
