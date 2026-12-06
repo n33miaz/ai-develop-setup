@@ -1,0 +1,29 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "result": {
+    "tools": [
+      {
+        "harness": "claude",
+        "profiles": [
+          {
+            "account_alias": "acct-01",
+            "logged_in": true,
+            "auth_method": "oauth",
+            "provider": "anthropic",
+            "plan_type": "max",
+            "quota": {
+              "five_hour_pct": 42.5,
+              "weekly_pct": null
+            }
+          },
+          {
+            "account_alias": "acct-02",
+            "logged_in": false,
+            "quota": null
+          }
+        ]
+      }
+    ]
+  }
+}

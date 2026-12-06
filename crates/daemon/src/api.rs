@@ -48,6 +48,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+pub use usage::{
+    DisabledUsage, UsageBudget, UsageProfile, UsageQuota, UsageSnapshot, UsageSource, UsageTool,
+};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,6 +398,7 @@ struct Service {
     launcher: Arc<dyn Launcher>,
     queue: Arc<dyn QueueControl>,
     approvals: Arc<dyn ApprovalControl>,
+    usage: Arc<dyn UsageSource>,
     config: ApiConfig,
     log: Arc<Mutex<EventLog>>,
     sessions: HashMap<String, Session>,
@@ -1155,6 +1159,7 @@ impl LocalApi {
             launcher,
             queue: Arc::new(DisabledQueue),
             approvals: Arc::new(DisabledApprovals),
+            usage: Arc::new(DisabledUsage),
             config: config.clone(),
             log,
             sessions: HashMap::new(),
@@ -1183,6 +1188,11 @@ impl LocalApi {
     /// `APPROVAL_NOT_CONFIGURED`.
     pub fn with_approvals(mut self, approvals: Arc<dyn ApprovalControl>) -> Self {
         self.service.approvals = approvals;
+        self
+    }
+    /// Serves `usage.get` from `usage`; without it the answer has no tools and no budget.
+    pub fn with_usage(mut self, usage: Arc<dyn UsageSource>) -> Self {
+        self.service.usage = usage;
         self
     }
     #[doc(hidden)]
@@ -1223,6 +1233,7 @@ impl LocalApi {
         let log = service.log.clone();
         let queue = service.queue.clone();
         let approvals = service.approvals.clone();
+        let usage = service.usage.clone();
         let permits = Arc::new(Semaphore::new(config.max_connections));
         let admitter = Admitter {
             listener: &listener,
@@ -1289,10 +1300,10 @@ impl LocalApi {
                 }
                 admission = &mut accepting => {
                     accepting.set(admitter.admit());
-                    let (token, config, commands, log, hooks, catalog, queue, approvals) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone());
+                    let (token, config, commands, log, hooks, catalog, queue, approvals, usage) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), usage.clone());
                     let authenticated = permits.clone();
                     connections.spawn(async move {
-                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals)).await;
+                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, usage)).await;
                     });
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => (),
@@ -1371,6 +1382,7 @@ fn validate_command(value: Value) -> Result<Value, ApiError> {
             | "approval.list"
             | "approval.answer"
             | "approval.close"
+            | "usage.get"
     ) {
         return Err(ApiError::Method);
     }
@@ -1393,6 +1405,7 @@ type Shared = (
     Arc<Value>,
     Arc<dyn QueueControl>,
     Arc<dyn ApprovalControl>,
+    Arc<dyn UsageSource>,
 );
 
 #[allow(clippy::result_large_err)] // A assinatura do callback é definida pela biblioteca WebSocket.
@@ -1403,7 +1416,7 @@ async fn connection(
     config: Arc<ApiConfig>,
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
-    (authenticated, hooks, catalog, queue, approvals): Shared,
+    (authenticated, hooks, catalog, queue, approvals, usage): Shared,
 ) -> Result<(), ApiError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
     let ws_config = WebSocketConfig::default()
@@ -1549,6 +1562,28 @@ async fn connection(
                             json!({"jsonrpc": "2.0", "id": id, "result": *catalog})
                         } else {
                             response(&id, Err(ApiError::Remote))
+                        };
+                        send(&mut ws, reply, &config).await?;
+                        continue;
+                    }
+                    if command["method"] == "usage.get" {
+                        // Só leitura, como harness.list: fora da cache de idempotência, origem conferida aqui.
+                        let result = if command["params"]["_meta"]["origin"] == "local" {
+                            let (usage, id) = (usage.clone(), id.clone());
+                            tokio::task::spawn_blocking(move || {
+                                let reply = json!({"jsonrpc": "2.0", "id": id, "result": usage.snapshot().result()});
+                                ads_contracts::reencode("urn:ads:command:usage.get.response:1", reply)
+                                    .and_then(Result::ok)
+                                    .ok_or(ApiError::Storage)
+                            })
+                            .await
+                            .unwrap_or(Err(ApiError::Storage))
+                        } else {
+                            Err(ApiError::Remote)
+                        };
+                        let reply = match result {
+                            Ok(reply) => reply,
+                            Err(error) => response(&id, Err(error)),
                         };
                         send(&mut ws, reply, &config).await?;
                         continue;
@@ -1749,7 +1784,7 @@ async fn send<S>(ws: &mut S, value: Value, config: &ApiConfig) -> Result<(), Api
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    let value = checked("urn:ads:contract:local-api.server-message:10", value)?;
+    let value = checked("urn:ads:contract:local-api.server-message:11", value)?;
     timeout(
         Duration::from_millis(config.send_timeout_ms),
         ws.send(Message::Text(value.to_string().into())),
@@ -1758,6 +1793,8 @@ where
     .map_err(|_| ApiError::Unavailable)?
     .map_err(|_| ApiError::Unavailable)
 }
+
+mod usage;
 
 #[cfg(test)]
 mod tests;

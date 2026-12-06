@@ -7,6 +7,7 @@ import { createFakeCoreClient } from './fake'
 import type { CommandRequestV1 } from './contracts'
 import { HARNESS_NOT_CONFIGURED } from '../../../contracts/generated/ts/contract.local-api.error-code.v4.constants'
 import { queueApprovals } from './queueApprovals'
+import { usageApi } from './usage'
 import { createWsCoreClient } from './ws'
 
 const schemas = import.meta.glob<AnySchema>('../../../contracts/schemas/*.schema.json', {
@@ -33,7 +34,7 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event('close'))
   }
   receive(message: unknown) {
-    valid('urn:ads:contract:local-api.server-message:10', message)
+    valid('urn:ads:contract:local-api.server-message:11', message)
     this.receiveRaw(message)
   }
   /** Entrega sem conferir: simula um núcleo que manda o que o contrato não aceita. */
@@ -102,6 +103,30 @@ function event(seq: number, stream = 'session/session-a') {
 }
 
 describe('local WebSocket client', () => {
+  it('reads usage, quota and budget', async () => {
+    const { client, socket } = await connected()
+    const api = usageApi(client)
+    const result = {
+      tools: [
+        {
+          harness: 'claude',
+          profiles: [
+            {
+              account_alias: 'acct-01',
+              logged_in: true,
+              quota: { five_hour_pct: 4, weekly_pct: null },
+            },
+          ],
+        },
+      ],
+      budget: null,
+    }
+    const usage = api.get()
+    expect(socket.sent.at(-1)).toMatchObject({ method: 'usage.get', params: {} })
+    socket.receive({ jsonrpc: '2.0', id: socket.sent.at(-1)?.id, result })
+    await expect(usage).resolves.toEqual(result)
+  })
+
   it('sends the queue and approval commands and validates their replies', async () => {
     const { client, socket } = await connected()
     const api = queueApprovals(client)

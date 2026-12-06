@@ -93,6 +93,14 @@ export const ptBR = {
   'usage.taskBudget': 'Orçamento restante da tarefa {task} — {amount}',
   'usage.noProfile': 'sem perfil',
   'usage.proposal': 'Sugestão de roteamento (somente observação) — {alias}, {provider}, {model}',
+  'usage.empty': 'Nenhuma ferramenta nem orçamento de gasto ligados ao núcleo.',
+  'usage.signedIn': 'Conta conectada',
+  'usage.signedOut': 'Conta desconectada',
+  'usage.plan': 'plano {plan}',
+  'usage.monthBudget': 'Gasto do mês {month} — {spent} de {cap}',
+  'usage.monthNoCap':
+    'Gasto do mês {month} — {spent}; sem teto definido, as chamadas são recusadas',
+  'usage.monthOff': 'Gasto do mês {month} — {spent}; gasto desligado',
   'usage.unavailable':
     'Uso, orçamento, sugestões e perfis de conta ainda não estão disponíveis na API local.',
   'session.open': 'Abrir {harness}',
@@ -270,6 +278,13 @@ export const en: Record<MessageKey, string> = {
   'usage.taskBudget': 'Remaining budget for task {task} — {amount}',
   'usage.noProfile': 'no profile',
   'usage.proposal': 'Routing suggestion (observation only) — {alias}, {provider}, {model}',
+  'usage.empty': 'No tool or spend budget is connected to the core.',
+  'usage.signedIn': 'Signed in',
+  'usage.signedOut': 'Signed out',
+  'usage.plan': 'plan {plan}',
+  'usage.monthBudget': 'Spend for {month} — {spent} of {cap}',
+  'usage.monthNoCap': 'Spend for {month} — {spent}; no cap set, calls are refused',
+  'usage.monthOff': 'Spend for {month} — {spent}; spending is off',
   'usage.unavailable':
     'Usage, budgets, suggestions and account profiles are not yet available from the local API.',
   'session.open': 'Open {harness}',
