@@ -985,3 +985,27 @@ fn verify_and_executable_refuse_plans_exceeding_max_entries() {
         }))
     ));
 }
+
+#[test]
+fn verify_accepts_exactly_max_entries_and_refuses_one_more() {
+    let policy = OrganizePolicy::recommended();
+    let limit = 10_000;
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let entries: Vec<Entry> = (0..limit).map(|i| file(&format!("f{i}.jpg"))).collect();
+    let at_limit = make(&entries);
+    assert_eq!(at_limit.moves.as_slice().len(), limit);
+    assert!(verify(&at_limit, &policy, &fence).is_ok());
+
+    let mut record = serde_json::to_value(&at_limit).unwrap();
+    record["skipped"] = serde_json::json!([{ "name": "extra", "reason": "directory" }]);
+    let over: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+    assert!(matches!(
+        verify(&over, &policy, &fence),
+        Err(VerifyError::Root(PlanError::TooManyEntries { found, limit: l }))
+            if found == limit + 1 && l == limit
+    ));
+}

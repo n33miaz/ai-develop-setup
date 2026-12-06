@@ -363,14 +363,15 @@ impl Runner for PackageRunner {
     }
 }
 
-/// `--package <dir> [--manifest <file>]` of the command.
+/// `--package <dir> [--manifest <file>] [--public-key <file>]` of the command.
 pub(crate) struct PackageRequest {
     pub(crate) root: PathBuf,
     pub(crate) manifest: Option<PathBuf>,
     pub(crate) limits: PackageLimits,
+    pub(crate) trust: verify::Trust,
 }
 
-/// Checks the package without writing anything; the manifest signature is not checked here.
+/// Checks the manifest signature and the package without writing anything.
 fn check_package(
     config: &InstallerConfig,
     data: &Path,
@@ -378,9 +379,13 @@ fn check_package(
     protected: &[PathBuf],
 ) -> Result<CheckedPackage, String> {
     let blocked = |reason: String| format!("package blocked, nothing was changed: {reason}");
-    let manifest =
-        verify::checked_manifest(&request.root, request.manifest.as_deref(), request.limits)
-            .map_err(blocked)?;
+    let manifest = verify::checked_manifest(
+        &request.root,
+        request.manifest.as_deref(),
+        request.limits,
+        &request.trust,
+    )
+    .map_err(blocked)?;
     let product = install::Layout::from_settings(
         &config.product_dir_name,
         &config.versions_dir_name,

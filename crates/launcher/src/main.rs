@@ -38,7 +38,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>]] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -263,7 +263,18 @@ fn read_plan_overlay(control: &Path) -> io::Result<Option<String>> {
 struct PackageArgs {
     root: PathBuf,
     manifest: Option<PathBuf>,
+    public_key: Option<PathBuf>,
     config: Option<PathBuf>,
+}
+
+impl PackageArgs {
+    /// The configured key beside the launcher, unless `--public-key` names another.
+    fn trust(&mut self) -> Result<verify::Trust, Box<dyn std::error::Error>> {
+        let exe = env::current_exe()?;
+        let launcher_dir = exe.parent().ok_or("launcher has no folder")?;
+        Ok(installer_config::InstallerConfig::defaults()?
+            .trust(launcher_dir, self.public_key.take()))
+    }
 }
 
 fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::error::Error>> {
@@ -285,12 +296,14 @@ fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::e
     let mut package = PackageArgs {
         root: value(root)?,
         manifest: None,
+        public_key: None,
         config: None,
     };
     let mut options = options;
     while let [flag, path, remaining @ ..] = options {
         let option = match flag {
             flag if flag == "--manifest" => &mut package.manifest,
+            flag if flag == "--public-key" => &mut package.public_key,
             flag if flag == "--config" => &mut package.config,
             _ => return Err(USAGE.into()),
         };
@@ -307,7 +320,7 @@ fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::e
 }
 
 fn print_installer_plan(
-    package: Option<PackageArgs>,
+    mut package: Option<PackageArgs>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let config = Config::load(None)?;
@@ -329,9 +342,19 @@ fn print_installer_plan(
     }
     let first_run = first_run::plan(&[control], &[]);
     let (layout, shortcuts) = plan::layout_and_shortcuts(installer_env())?;
-    let package_failure = package.as_ref().and_then(|package| {
-        verify::check_folder(&package.root, package.manifest.as_deref(), package_limits).err()
-    });
+    let package_failure = match package.as_mut() {
+        Some(package) => {
+            let trust = package.trust()?;
+            verify::check_folder(
+                &package.root,
+                package.manifest.as_deref(),
+                package_limits,
+                &trust,
+            )
+            .err()
+        }
+        None => None,
+    };
     let report = plan::compose(
         &plan::Inputs {
             package_root: package.as_ref().map(|package| package.root.as_path()),
@@ -428,7 +451,8 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             return Err(USAGE.into());
         }
         let package = match package_args(rest)? {
-            Some(package) => Some(installer_apply::PackageRequest {
+            Some(mut package) => Some(installer_apply::PackageRequest {
+                trust: package.trust()?,
                 root: package.root,
                 manifest: package.manifest,
                 limits: Config::load(None)?.package_limits(),

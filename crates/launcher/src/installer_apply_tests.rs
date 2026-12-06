@@ -504,7 +504,7 @@ const PACKAGE_LIMITS: PackageLimits = PackageLimits {
     max_total_bytes: 4096,
 };
 
-/// A package folder `pkg` of `build` holding `bin/daemon`, with its manifest next to it.
+/// A package folder `pkg` of `build` holding `bin/daemon`, with its signed manifest next to it.
 fn package_of(build: &str, content: &[u8]) -> TestDir {
     let dir = TestDir::new();
     fs::create_dir_all(dir.0.join("pkg/bin")).unwrap();
@@ -515,6 +515,7 @@ fn package_of(build: &str, content: &[u8]) -> TestDir {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
+    crate::verify::tests::sign(&dir.0.join("pkg.update.json"));
     dir
 }
 
@@ -545,6 +546,7 @@ fn request(package: &TestDir) -> Option<PackageRequest> {
         root: package.0.join("pkg"),
         manifest: None,
         limits: PACKAGE_LIMITS,
+        trust: crate::verify::tests::test_trust(&package.0),
     })
 }
 
@@ -606,6 +608,22 @@ fn a_blocked_package_writes_nothing_and_fails() {
     assert!(
         error.starts_with("package blocked, nothing was changed: digest does not match"),
         "{error}"
+    );
+    assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_package_whose_manifest_signature_does_not_match_writes_nothing_and_fails() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+    let mut request = request(&package).unwrap();
+    request.trust = crate::verify::tests::trust_with(&package.0, [8; 32]);
+
+    let error = run_install(true, false, data_env(&data), Some(request), &[]).unwrap_err();
+
+    assert_eq!(
+        error,
+        "package blocked, nothing was changed: manifest signature does not match the public key"
     );
     assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
 }
@@ -696,8 +714,13 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
     let data = TestDir::new();
     install(&data, &package_of(V1, b"daemon one")).unwrap();
     let package = package_of(V2, b"daemon two");
-    let manifest =
-        crate::verify::checked_manifest(&package.0.join("pkg"), None, PACKAGE_LIMITS).unwrap();
+    let manifest = crate::verify::checked_manifest(
+        &package.0.join("pkg"),
+        None,
+        PACKAGE_LIMITS,
+        &crate::verify::tests::test_trust(&package.0),
+    )
+    .unwrap();
     fs::write(package.0.join("pkg/bin/daemon"), b"daemon 2!!").unwrap();
     let mut runner = PackageRunner(
         CheckedPackage {
