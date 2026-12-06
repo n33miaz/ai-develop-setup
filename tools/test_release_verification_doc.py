@@ -38,6 +38,56 @@ class ReleaseVerificationDocTest(unittest.TestCase):
         self.assertIsNone(re.search(r"[A-Za-z0-9+/]{43}=", self.text))
         self.assertIsNone(re.search(r"\b[0-9a-fA-F]{64}\b", self.text))
 
+    def _command_lines(self, flag):
+        return [
+            line
+            for line in self.text.splitlines()
+            if flag in line and "ads-launcher.exe" in line
+        ]
+
+    def test_plan_command_is_explicit(self):
+        lines = self._command_lines("--installer-plan")
+        self.assertTrue(lines, "no explicit --installer-plan command")
+        for line in lines:
+            self.assertIn("--package", line)
+            self.assertIn("--public-key", line)
+
+    def test_apply_repeats_package_and_key(self):
+        plans = self._command_lines("--installer-plan")
+        applies = self._command_lines("--installer-apply")
+        self.assertTrue(applies, "no explicit --installer-apply command")
+        for line in applies:
+            self.assertIn("--consent", line)
+            for flag in ("--package", "--public-key"):
+                self.assertRegex(line, flag + r" \S+")
+        def args(line):
+            return re.findall(r"--(?:package|public-key) (\S+)", line)
+        self.assertEqual(args(plans[0]), args(applies[0]))
+
+    def test_checks_verify_action_before_apply(self):
+        self.assertIn('"id": "verify_package"', self.text)
+        self.assertIn('"action": "verify_package"', self.text)
+        self.assertIn("blocked_package", self.text)
+        self.assertLess(
+            self.text.index('"action": "verify_package"'),
+            self.text.index("--installer-apply"),
+        )
+
+    def test_cancel_explorer_launch(self):
+        self.assertIn("Explorer", self.text)
+        self.assertRegex(self.text, r"(?i)cancele")
+        self.assertNotRegex(self.text, r"(?i)escolha \*\*executar assim mesmo")
+
+    def test_extraction_layout_is_inside_download_folder(self):
+        self.assertNotIn("irmã", self.text)
+        self.assertRegex(self.text, r"dentro da pasta de downloads")
+        self.assertIn(".update.json", self.text)
+
+    def test_no_personal_data(self):
+        self.assertIsNone(re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", self.text))
+        self.assertIsNone(re.search(r"(?i)[a-z]:[\\/]+users[\\/]", self.text))
+        self.assertIsNone(re.search(r"/(?:home|Users)/\w+", self.text))
+
     def test_clean_pc_links_to_guide(self):
         self.assertIn("release-verification.md", CLEAN_PC.read_text(encoding="utf-8"))
 

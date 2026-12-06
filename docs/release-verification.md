@@ -23,7 +23,7 @@ A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de de
 ## Conferir os SHA-256
 
 1. Baixe os três ativos (`ads-<versão>.zip`, `ads-<versão>.update.json`, `ads-<versão>.update.json.sig`) para uma pasta nova e vazia.
-2. Extraia o ZIP numa pasta irmã `ads-<versão>`. Não execute nada de dentro dela ainda.
+2. Extraia o ZIP numa pasta `ads-<versão>` dentro da pasta de downloads, ao lado do `.update.json` e do `.sig`; o lançador procura o manifesto nessa pasta, com o nome da pasta de extração. Não execute nada de dentro dela ainda, e não abra nenhum `.exe` pelo Explorer (duplo clique): sem argumentos, o lançador não confere o manifesto e inicia os executáveis da pasta extraída.
 3. Calcule o SHA-256 da chave pública que você salvou:
 
    ```powershell
@@ -37,16 +37,23 @@ A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de de
    ```
 
 5. Compare cada resultado com o valor publicado nesta página. Só continue se forem idênticos. O lançador é quem confere o resto, mas vem do mesmo download: sem esta comparação, um pacote adulterado inteiro passaria.
-6. Rode a simulação, que não grava nada: `--installer-plan --package ... --public-key ...`. Sem erro, rode `--installer-apply --consent`.
+6. Na pasta de downloads, rode a simulação, que não grava nada. O comando é explícito, com o pacote e a chave:
+
+   ```powershell
+   .\ads-<versão>\ads-launcher.exe --installer-plan --package .\ads-<versão> --public-key .\update-signing.pub
+   ```
+
+7. A saída é JSON e o código de saída é zero mesmo quando o pacote é rejeitado. Confira que o passo com `"id": "verify_package"` tem `"action": "verify_package"`. Se a ação for `blocked_package`, ou se o passo não existir, pare e não instale.
+8. Só então aplique, repetindo os mesmos caminhos de pacote e de chave da simulação; sem eles, a aplicação não verifica nem instala o pacote baixado:
+
+   ```powershell
+   .\ads-<versão>\ads-launcher.exe --installer-apply --consent --package .\ads-<versão> --public-key .\update-signing.pub
+   ```
 
 ## Aviso do Windows
 
 O instalador não tem certificado de código. O Windows (SmartScreen) pode mostrar "O Windows protegeu o computador" ou "Editor desconhecido". O aviso não indica adulteração: ele existe porque não há certificado. A proteção do conteúdo vem do manifesto assinado e dos SHA-256, não do aviso.
 
-Para continuar de propósito, só depois de conferir os hashes da seção anterior:
-
-1. Na janela de aviso, escolha **Mais informações**.
-2. Confira que o nome do arquivo é o esperado.
-3. Escolha **Executar assim mesmo**.
+Se o aviso aparecer depois de abrir um `.exe` pelo Explorer, cancele: feche a janela de aviso sem escolher **Executar assim mesmo**. Aberto assim, o lançador não confere o manifesto assinado e inicia os executáveis da pasta extraída. Cancele a abertura e siga a verificação explícita da seção anterior, pelo PowerShell, com `--installer-plan` e `--installer-apply`.
 
 Se algum hash divergir, não continue. Não há instalação sem administrador a desfazer: o instalador não eleva privilégios, não altera `PATH` nem registro.
