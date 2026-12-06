@@ -354,8 +354,12 @@ impl Runner for PackageRunner {
         }
     }
 
+    // The version is the journal's record of what became current, which a rollback reads back.
     fn detail(&mut self, step: &Step) -> Option<String> {
-        self.1.detail(step)
+        match &step.kind {
+            StepKind::InstallPackage(version) => Some(version.clone()),
+            _ => self.1.detail(step),
+        }
     }
 }
 
