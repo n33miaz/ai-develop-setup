@@ -396,6 +396,30 @@ fn assert_user_state_intact(product: &Path) {
     }
 }
 
+/// The builds `install_package` completed with, oldest first, a repeat of the previous one
+/// dropped: the history `--rollback-apply` plans from.
+fn effective_history(product: &Path) -> Vec<String> {
+    let journal = fs::read_to_string(product.join("installer-apply.jsonl")).unwrap();
+    let mut history: Vec<String> = Vec::new();
+    for entry in journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|entry| entry["step"] == "install_package")
+    {
+        let Some(detail) = entry["detail"].as_str() else {
+            continue;
+        };
+        let done = matches!(entry["outcome"].as_str(), Some("done" | "already_done"));
+        if done && history.last().map(String::as_str) != Some(detail) {
+            history.push(detail.to_string());
+        } else if entry["outcome"] == "failed" && history.last().map(String::as_str) == Some(detail)
+        {
+            history.pop();
+        }
+    }
+    history
+}
+
 fn assert_healthy(product: &Path, version: &str, content: &[u8]) {
     assert_eq!(
         fs::read(product.join("current")).unwrap(),
@@ -415,6 +439,7 @@ fn a_failed_update_keeps_the_previous_healthy_version_and_user_state() {
     let product = scratch.0.join("local/ai-develop-setup");
     seed_user_state(&product);
     let journal = fs::read(product.join("installer-apply.jsonl")).unwrap();
+    assert_eq!(effective_history(&product), [BUILD]);
     fs::create_dir_all(product.join("versions").join(NEXT_BUILD)).unwrap();
 
     let output = scratch.run(&[
@@ -443,7 +468,7 @@ fn a_failed_update_keeps_the_previous_healthy_version_and_user_state() {
     );
     let after = fs::read(product.join("installer-apply.jsonl")).unwrap();
     assert!(after.starts_with(&journal));
-    assert!(!String::from_utf8_lossy(&after).contains(NEXT_BUILD));
+    assert_eq!(effective_history(&product), [BUILD]);
 }
 
 #[test]
@@ -461,8 +486,10 @@ fn a_rollback_after_an_update_restores_the_previous_version_and_keeps_user_state
         "--public-key",
         "test.pub",
     ];
+    assert_eq!(effective_history(&product), [BUILD]);
     assert!(scratch.run(&update).status.success());
     assert_healthy(&product, NEXT_BUILD, NEXT_CONTENT);
+    assert_eq!(effective_history(&product), [BUILD, NEXT_BUILD]);
 
     let plan = scratch.run(&["--rollback-apply", "--dry-run"]);
     assert!(plan.status.success(), "{plan:?}");
@@ -471,11 +498,13 @@ fn a_rollback_after_an_update_restores_the_previous_version_and_keeps_user_state
         format!("rollback: would_run ({NEXT_BUILD} -> {BUILD})")
     );
     assert_healthy(&product, NEXT_BUILD, NEXT_CONTENT);
+    assert_eq!(effective_history(&product), [BUILD, NEXT_BUILD]);
 
     let output = scratch.run(&["--rollback-apply", "--consent"]);
 
     assert!(output.status.success(), "{output:?}");
     assert_healthy(&product, BUILD, CONTENT);
+    assert_eq!(effective_history(&product), [BUILD, NEXT_BUILD, BUILD]);
     assert_eq!(
         fs::read(product.join("versions").join(NEXT_BUILD).join("bin/daemon")).unwrap(),
         NEXT_CONTENT
