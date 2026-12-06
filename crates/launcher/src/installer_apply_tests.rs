@@ -72,6 +72,8 @@ fn runs_the_steps_in_plan_order() {
             "install_folder",
             "folder:private",
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "tool_status:claude",
             "tool_status:codex"
         ]
@@ -137,6 +139,8 @@ fn running_twice_changes_nothing_the_second_time() {
             "install_folder: done",
             "folder:private: done",
             "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
@@ -147,6 +151,8 @@ fn running_twice_changes_nothing_the_second_time() {
             "install_folder: already_done",
             "folder:private: already_done",
             "folder:profiles: already_done",
+            "profile:claude-main: already_done",
+            "profile:codex-main: already_done",
             "tool_status:claude: already_done",
             "tool_status:codex: already_done"
         ]
@@ -166,7 +172,7 @@ fn only_the_steps_that_ran_are_appended_to_the_journal_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 5);
+    assert_eq!(lines.len(), 7);
     assert_eq!(lines[0]["step"], "install_folder");
     assert_eq!(lines[0]["outcome"], "done");
     assert_eq!(lines[2]["step"], "folder:profiles");
@@ -289,7 +295,13 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
     assert_eq!(runner.verified, completed);
     assert_eq!(
         runner.ran,
-        ["folder:profiles", "tool_status:claude", "tool_status:codex"]
+        [
+            "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
     );
     let outcomes: Vec<_> = results.iter().map(|r| r.outcome).collect();
     assert_eq!(
@@ -297,6 +309,8 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
         [
             Outcome::AlreadyDone,
             Outcome::AlreadyDone,
+            Outcome::Done,
+            Outcome::Done,
             Outcome::Done,
             Outcome::Done,
             Outcome::Done
@@ -349,6 +363,8 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
             "install_folder: already_done",
             "folder:private: already_done",
             "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
@@ -356,7 +372,7 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
     assert!(root.join("profiles").is_dir());
     // The unrecorded step ran again and is recorded now.
     let text = journal_text(&root);
-    assert_eq!(text.lines().count(), 5, "{text}");
+    assert_eq!(text.lines().count(), 7, "{text}");
     assert!(
         text.contains("\"folder:private\",\"outcome\":\"already_done\""),
         "{text}"
@@ -386,11 +402,13 @@ fn journal_file_sync_failure_is_reported_and_the_written_step_is_resumed() {
             "install_folder: already_done",
             "folder:private: done",
             "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
     );
-    assert_eq!(journal_text(&root).lines().count(), 5);
+    assert_eq!(journal_text(&root).lines().count(), 7);
 }
 
 #[test]
@@ -408,12 +426,14 @@ fn a_completed_folder_that_was_removed_is_created_again() {
             "install_folder: already_done",
             "folder:private: done",
             "folder:profiles: already_done",
+            "profile:claude-main: already_done",
+            "profile:codex-main: already_done",
             "tool_status:claude: already_done",
             "tool_status:codex: already_done"
         ]
     );
     assert!(root.join("private").is_dir());
-    assert_eq!(journal_text(&root).lines().count(), 6);
+    assert_eq!(journal_text(&root).lines().count(), 8);
 }
 
 #[test]
@@ -437,6 +457,8 @@ fn a_completed_folder_replaced_by_a_file_fails_and_becomes_pending() {
         [
             "install_folder",
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "tool_status:claude",
             "tool_status:codex"
         ]
@@ -592,7 +614,9 @@ fn a_checked_package_is_installed_and_made_current() {
     );
     assert_eq!(installed_file(&data, V1), b"daemon one");
     let root = data_of(&data).join(config().install_dir_relative);
-    assert!(journal_text(&root).ends_with(&done_line(PACKAGE_STEP)));
+    assert!(journal_text(&root).ends_with(&format!(
+        "{{\"schema_version\":1,\"step\":\"{PACKAGE_STEP}\",\"outcome\":\"done\",\"detail\":\"{V1}\"}}\n"
+    )));
 }
 
 #[test]
@@ -753,6 +777,81 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
     );
 }
 
+#[test]
+fn profile_folders_are_created_private_and_journaled() {
+    let dir = TestDir::new();
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert!(
+        lines.contains(&"profile:claude-main: done".to_owned()),
+        "{lines:?}"
+    );
+    let profiles = dir.0.join("ai-develop-setup/profiles");
+    for slot in ["claude-main", "codex-main"] {
+        assert!(first_run::is_private_folder(&profiles.join(slot)));
+        assert_eq!(fs::read_dir(profiles.join(slot)).unwrap().count(), 0);
+    }
+    assert!(journal_text(&dir.0.join("ai-develop-setup")).contains("profile:codex-main"));
+}
+
+#[test]
+fn an_existing_profile_folder_is_never_opened_or_changed() {
+    let dir = TestDir::new();
+    let slot = dir.0.join("ai-develop-setup/profiles/claude-main");
+    run_command(true, local_app_data(&dir)).unwrap();
+    fs::write(slot.join("sentinel"), b"keep").unwrap();
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert!(
+        lines.contains(&"profile:claude-main: already_done".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(fs::read(slot.join("sentinel")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&slot).unwrap().count(), 1);
+}
+
+#[test]
+fn a_profile_slot_that_is_a_file_fails_the_step() {
+    let dir = TestDir::new();
+    let root = dir.0.join("ai-develop-setup");
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    let profiles = root.join("profiles");
+    ads_private_dir::ControlDir::open_user_owned(&profiles, true).unwrap();
+    fs::write(profiles.join("claude-main"), b"x").unwrap();
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("profile:claude-main"), "{error}");
+    assert!(!profiles.join("codex-main").exists());
+}
+
+#[test]
+fn the_profile_root_is_added_when_it_is_not_an_apply_folder() {
+    let mut config = config();
+    config.apply_folders = vec!["private".into()];
+    config.profile_root = "accounts".into();
+    config.profile_accounts = vec!["codex-work".into()];
+
+    let ids: Vec<_> = plan(&config, Path::new("/app"))
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+
+    assert_eq!(
+        ids,
+        [
+            "install_folder",
+            "folder:private",
+            "folder:accounts",
+            "profile:codex-work",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
+    );
+}
+
 struct Reports(&'static str, Option<bool>);
 
 impl StatusSource for Reports {
@@ -836,6 +935,8 @@ fn the_status_query_comes_after_the_folders_and_runs_without_a_package_check() {
             "install_folder",
             "folder:private",
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "tool_status:claude",
             "tool_status:codex"
         ]
@@ -865,11 +966,13 @@ fn a_dry_run_reports_every_step_and_writes_nothing() {
     let lines = run_install(false, true, local_app_data(&dir), None, &[]).unwrap();
 
     assert_eq!(
-        &lines[..5],
+        &lines[..7],
         [
             "install_folder: would_run",
             "folder:private: would_run",
             "folder:profiles: would_run",
+            "profile:claude-main: would_run",
+            "profile:codex-main: would_run",
             "tool_status:claude: would_run",
             "tool_status:codex: would_run"
         ]
@@ -888,7 +991,7 @@ fn a_dry_run_after_an_apply_reports_everything_as_already_done_and_adds_no_line(
     assert!(
         lines
             .iter()
-            .take(5)
+            .take(7)
             .all(|line| line.ends_with("already_done"))
     );
     assert_eq!(journal_lines(&dir).len(), before);

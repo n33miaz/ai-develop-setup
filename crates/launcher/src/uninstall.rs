@@ -121,8 +121,25 @@ pub(crate) fn plan(
         if step == "install_folder" || step.starts_with(installer_apply::TOOL_STEP_PREFIX) {
             continue;
         }
-        if let Some(folder) = step.strip_prefix("folder:") {
-            if !config.apply_folders.iter().any(|known| known == folder) {
+        let recorded = step
+            .strip_prefix("folder:")
+            .filter(|folder| {
+                config.apply_folders.iter().any(|known| known == folder)
+                    || *folder == config.profile_root
+            })
+            .map(str::to_owned)
+            .or_else(|| {
+                let slot = step.strip_prefix(crate::installer_apply::PROFILE_STEP_PREFIX)?;
+                config
+                    .profile_accounts
+                    .iter()
+                    .any(|known| known == slot)
+                    .then(|| format!("{}/{slot}", config.profile_root))
+            });
+        if step.starts_with("folder:")
+            || step.starts_with(crate::installer_apply::PROFILE_STEP_PREFIX)
+        {
+            let Some(folder) = recorded.as_deref() else {
                 unknown = true;
                 items.push(item(
                     step,
@@ -131,7 +148,7 @@ pub(crate) fn plan(
                     Some(format!("unrecognized installation step {step:?}")),
                 ));
                 continue;
-            }
+            };
             let path = root.join(folder);
             if folder_outside_root(root, &path) {
                 unknown = true;
