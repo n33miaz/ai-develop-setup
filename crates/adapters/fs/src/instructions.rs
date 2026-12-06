@@ -527,7 +527,8 @@ impl Targets {
 
     /// Whether the open `file` is still the object `meta` with the text of `hash`, still the
     /// entry `name`, and, read on the handle again, still a regular file with one name: a hard
-    /// link made meanwhile would share the rewrite with another path.
+    /// link made meanwhile would share the rewrite with another path. An object left with no
+    /// name (replaced by a rename, or removed) is `Changed`, as the entry is.
     fn still(
         &self,
         folder: &Node,
@@ -537,7 +538,7 @@ impl Targets {
         hash: [u8; 32],
     ) -> Result<(), Error> {
         let now = sys::file_meta(file)?;
-        if now.id != meta.id {
+        if now.id != meta.id || now.links == 0 {
             return Err(Error::Changed);
         }
         file.rewind()?;

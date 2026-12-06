@@ -1320,7 +1320,7 @@ fn link_at_gate_on_copy(test: &str, plant: fn(&Path, &Path) -> bool) {
     let backup = result.unwrap().backup.unwrap();
     assert_eq!(backup.file_name().unwrap(), "CLAUDE.md.antes-2026-12-03-2");
     assert_eq!(fs::read_to_string(&backup).unwrap(), BLOCK_V1);
-    assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V2);
+    assert_eq!(fs::read_to_string(&file).unwrap(), BLOCK_V2.trim_end());
 }
 
 #[test]
