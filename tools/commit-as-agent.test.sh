@@ -85,6 +85,21 @@ for pair in "claude:$fixture_agent_one" "codex:$fixture_agent_two"; do
   else bad "$who: happy path"; fi
 done
 
+repo="$(new_repo inherited-git-env-target)" || exit 2
+caller="$(new_repo inherited-git-env-caller)" || exit 2
+rc=0
+in_repo "$caller" env GIT_DIR="$caller/.git" GIT_WORK_TREE="$caller" \
+  GIT_INDEX_FILE="$caller/.git/index" GIT_OBJECT_DIRECTORY="$caller/.git/objects" \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES="$repo/.git/objects" \
+  bash "$repo/tools/commit-as-agent.sh" claude "test(tools): add sample file" || rc=$?
+repo_commits="$(commit_count "$repo")"
+caller_commits="$(commit_count "$caller")"
+if [ "$rc" -eq 0 ] && [ "$repo_commits" -eq 1 ] && [ "$caller_commits" -eq 0 ]; then
+  ok "inherited-git-repository-env"
+else
+  bad "inherited-git-repository-env (helper exit $rc, target commits $repo_commits, caller commits $caller_commits)"
+fi
+
 # ---- Identity that does not match agent.<who>: the hook refuses and nothing is committed.
 repo="$(new_repo mismatch-author)" || bad "setup mismatch-author"
 if ! in_repo "$repo" env ADS_AI_AUTHOR=claude git commit -q -m "test(tools): add sample file" &&
