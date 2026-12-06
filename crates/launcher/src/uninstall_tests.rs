@@ -217,3 +217,19 @@ fn unknown_recorded_folder_is_marked_not_removable() {
             .all(|item| item.action != Action::RemoveFolder)
     );
 }
+
+#[test]
+fn recorded_tool_status_queries_leave_nothing_to_remove_and_do_not_block_the_report() {
+    let dir = TestDir::new();
+    let root = root(&dir);
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    for step in ["install_folder", "tool_status:claude", "tool_status:codex"] {
+        write_step(&dir, step);
+    }
+
+    let report = run_command(Some(dir.0.clone().into_os_string())).unwrap();
+
+    assert_eq!(report.items.len(), 1, "{report:?}");
+    assert_eq!(report.items[0].id, "install_folder");
+    assert_eq!(report.items[0].action, Action::RemoveFolder);
+}

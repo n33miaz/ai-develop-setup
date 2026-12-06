@@ -68,7 +68,13 @@ fn runs_the_steps_in_plan_order() {
 
     assert_eq!(
         runner.ran,
-        ["install_folder", "folder:private", "folder:profiles"]
+        [
+            "install_folder",
+            "folder:private",
+            "folder:profiles",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
     );
     let journaled: Vec<_> = journal.0.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(journaled, runner.ran);
@@ -130,7 +136,9 @@ fn running_twice_changes_nothing_the_second_time() {
         [
             "install_folder: done",
             "folder:private: done",
-            "folder:profiles: done"
+            "folder:profiles: done",
+            "tool_status:claude: done",
+            "tool_status:codex: done"
         ]
     );
     assert_eq!(
@@ -138,7 +146,9 @@ fn running_twice_changes_nothing_the_second_time() {
         [
             "install_folder: already_done",
             "folder:private: already_done",
-            "folder:profiles: already_done"
+            "folder:profiles: already_done",
+            "tool_status:claude: already_done",
+            "tool_status:codex: already_done"
         ]
     );
     assert_eq!(fs::read(&marker).unwrap(), b"unchanged");
@@ -156,7 +166,7 @@ fn only_the_steps_that_ran_are_appended_to_the_journal_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 5);
     assert_eq!(lines[0]["step"], "install_folder");
     assert_eq!(lines[0]["outcome"], "done");
     assert_eq!(lines[2]["step"], "folder:profiles");
@@ -277,11 +287,20 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
     let results = apply(&steps, &completed, &mut runner, &mut journal).unwrap();
 
     assert_eq!(runner.verified, completed);
-    assert_eq!(runner.ran, ["folder:profiles"]);
+    assert_eq!(
+        runner.ran,
+        ["folder:profiles", "tool_status:claude", "tool_status:codex"]
+    );
     let outcomes: Vec<_> = results.iter().map(|r| r.outcome).collect();
     assert_eq!(
         outcomes,
-        [Outcome::AlreadyDone, Outcome::AlreadyDone, Outcome::Done]
+        [
+            Outcome::AlreadyDone,
+            Outcome::AlreadyDone,
+            Outcome::Done,
+            Outcome::Done,
+            Outcome::Done
+        ]
     );
     assert_eq!(journal.0, results[2..]);
 }
@@ -316,7 +335,7 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
         },
         capacity: 1,
     };
-    let failure = apply(&steps, &[], &mut FolderRunner, &mut journal).unwrap_err();
+    let failure = apply(&steps, &[], &mut FolderRunner::default(), &mut journal).unwrap_err();
     assert_eq!(failure.reason, "progress journal not written: interrupted");
     assert!(root.join("private").is_dir());
     assert!(!root.join("profiles").exists());
@@ -329,13 +348,15 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
         [
             "install_folder: already_done",
             "folder:private: already_done",
-            "folder:profiles: done"
+            "folder:profiles: done",
+            "tool_status:claude: done",
+            "tool_status:codex: done"
         ]
     );
     assert!(root.join("profiles").is_dir());
     // The unrecorded step ran again and is recorded now.
     let text = journal_text(&root);
-    assert_eq!(text.lines().count(), 3, "{text}");
+    assert_eq!(text.lines().count(), 5, "{text}");
     assert!(
         text.contains("\"folder:private\",\"outcome\":\"already_done\""),
         "{text}"
@@ -364,10 +385,12 @@ fn journal_file_sync_failure_is_reported_and_the_written_step_is_resumed() {
         [
             "install_folder: already_done",
             "folder:private: done",
-            "folder:profiles: done"
+            "folder:profiles: done",
+            "tool_status:claude: done",
+            "tool_status:codex: done"
         ]
     );
-    assert_eq!(journal_text(&root).lines().count(), 3);
+    assert_eq!(journal_text(&root).lines().count(), 5);
 }
 
 #[test]
@@ -384,11 +407,13 @@ fn a_completed_folder_that_was_removed_is_created_again() {
         [
             "install_folder: already_done",
             "folder:private: done",
-            "folder:profiles: already_done"
+            "folder:profiles: already_done",
+            "tool_status:claude: already_done",
+            "tool_status:codex: already_done"
         ]
     );
     assert!(root.join("private").is_dir());
-    assert_eq!(journal_text(&root).lines().count(), 4);
+    assert_eq!(journal_text(&root).lines().count(), 6);
 }
 
 #[test]
@@ -409,7 +434,12 @@ fn a_completed_folder_replaced_by_a_file_fails_and_becomes_pending() {
     let folder = journal::open(&root).unwrap();
     assert_eq!(
         journal::completed(&folder, &config().apply_journal_file).unwrap(),
-        ["install_folder", "folder:profiles"]
+        [
+            "install_folder",
+            "folder:profiles",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
     );
 }
 
@@ -519,7 +549,7 @@ fn request(package: &TestDir) -> Option<PackageRequest> {
 }
 
 fn install(data: &TestDir, package: &TestDir) -> Result<Vec<String>, String> {
-    run_install(true, data_env(data), request(package), &[])
+    run_install(true, false, data_env(data), request(package), &[])
 }
 
 fn product(data: &TestDir) -> ProductRoot {
@@ -667,12 +697,15 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
     let manifest =
         crate::verify::checked_manifest(&package.0.join("pkg"), None, PACKAGE_LIMITS).unwrap();
     fs::write(package.0.join("pkg/bin/daemon"), b"daemon 2!!").unwrap();
-    let mut runner = PackageRunner(CheckedPackage {
-        product: product(&data),
-        manifest,
-        source: package.0.join("pkg"),
-        limits: PACKAGE_LIMITS,
-    });
+    let mut runner = PackageRunner(
+        CheckedPackage {
+            product: product(&data),
+            manifest,
+            source: package.0.join("pkg"),
+            limits: PACKAGE_LIMITS,
+        },
+        FolderRunner::default(),
+    );
     let step = Step {
         id: PACKAGE_STEP.into(),
         kind: StepKind::InstallPackage(V2.into()),
@@ -695,4 +728,157 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
         product(&data).current_version().unwrap().as_deref(),
         Some(V1)
     );
+}
+
+struct Reports(&'static str, Option<bool>);
+
+impl StatusSource for Reports {
+    fn harness(&self) -> &str {
+        self.0
+    }
+
+    fn read(&self) -> Option<ads_contracts::EventAccountStatusObservedV1Data> {
+        self.1.map(|logged_in| {
+            serde_json::from_value(serde_json::json!({
+                "harness": self.0,
+                "account_alias": "primary",
+                "logged_in": logged_in,
+            }))
+            .unwrap()
+        })
+    }
+}
+
+fn journal_lines(dir: &TestDir) -> Vec<serde_json::Value> {
+    let root = dir.0.join(config().install_dir_relative);
+    journal_text(&root)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn each_tool_status_is_journaled_and_never_fails_the_command() {
+    let dir = TestDir::new();
+    let root = dir.0.join("app");
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    let steps = plan(&config(), &root);
+    let mut runner = FolderRunner {
+        sources: vec![Box::new(Reports("claude", Some(false)))],
+        ..Default::default()
+    };
+    let mut journal = Memory::default();
+
+    let results = apply(&steps, &[], &mut runner, &mut journal).unwrap();
+
+    let tools: Vec<_> = results
+        .iter()
+        .filter(|result| result.id.starts_with(TOOL_STEP_PREFIX))
+        .map(|result| (result.id.as_str(), result.outcome, result.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("tool_status:claude", Outcome::Done, Some("not_logged_in")),
+            ("tool_status:codex", Outcome::Done, Some("no_status")),
+        ]
+    );
+    assert_eq!(results, journal.0);
+}
+
+#[test]
+fn a_logged_in_tool_is_reported_as_such() {
+    let mut runner = FolderRunner {
+        sources: vec![Box::new(Reports("codex", Some(true)))],
+        ..Default::default()
+    };
+    let step = Step {
+        id: "tool_status:codex".into(),
+        kind: StepKind::ToolStatus("codex".into()),
+    };
+
+    assert_eq!(runner.run(&step), Ok(Outcome::Done));
+    assert_eq!(runner.detail(&step).as_deref(), Some("logged_in"));
+}
+
+#[test]
+fn the_status_query_comes_after_the_folders_and_runs_without_a_package_check() {
+    let ids: Vec<_> = plan(&config(), Path::new("/x"))
+        .into_iter()
+        .map(|step| step.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "install_folder",
+            "folder:private",
+            "folder:profiles",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
+    );
+}
+
+#[test]
+fn the_command_journals_a_status_line_for_each_first_run_tool() {
+    let dir = TestDir::new();
+
+    run_command(true, local_app_data(&dir)).unwrap();
+
+    let lines = journal_lines(&dir);
+    let tools: Vec<_> = lines
+        .iter()
+        .filter(|line| line["step"].as_str().unwrap().starts_with(TOOL_STEP_PREFIX))
+        .collect();
+    assert_eq!(tools.len(), 2);
+    assert!(tools.iter().all(|line| line["outcome"] == "done"));
+    assert!(tools.iter().all(|line| line["detail"] == "no_status"));
+}
+
+#[test]
+fn a_dry_run_reports_every_step_and_writes_nothing() {
+    let dir = TestDir::new();
+
+    let lines = run_install(false, true, local_app_data(&dir), None, &[]).unwrap();
+
+    assert_eq!(
+        &lines[..5],
+        [
+            "install_folder: would_run",
+            "folder:private: would_run",
+            "folder:profiles: would_run",
+            "tool_status:claude: would_run",
+            "tool_status:codex: would_run"
+        ]
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_dry_run_after_an_apply_reports_everything_as_already_done_and_adds_no_line() {
+    let dir = TestDir::new();
+    run_command(true, local_app_data(&dir)).unwrap();
+    let before = journal_lines(&dir).len();
+
+    let lines = run_install(true, true, local_app_data(&dir), None, &[]).unwrap();
+
+    assert!(
+        lines
+            .iter()
+            .take(5)
+            .all(|line| line.ends_with("already_done"))
+    );
+    assert_eq!(journal_lines(&dir).len(), before);
+}
+
+#[test]
+fn a_dry_run_does_not_query_any_tool() {
+    let dir = TestDir::new();
+    let steps = plan(&config(), &dir.0.join("app"));
+    let mut runner = Recording::default();
+
+    let lines = dry_run_lines(&steps, &[], &ShortcutPlan::default(), &mut runner);
+
+    assert!(runner.ran.is_empty());
+    assert_eq!(lines.len(), steps.len());
 }
