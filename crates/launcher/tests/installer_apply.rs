@@ -241,3 +241,68 @@ fn the_apply_journals_the_tool_status_steps() {
         "{journal}"
     );
 }
+
+#[test]
+fn update_command_switches_to_a_new_package_and_allows_rollback() {
+    let scratch = Scratch::new("update-cli");
+    assert!(scratch.apply(&["--consent"]).status.success());
+
+    let next_content = b"daemon v2 bytes";
+    fs::create_dir_all(scratch.0.join("pkg2/bin")).unwrap();
+    fs::write(scratch.0.join("pkg2/bin/daemon"), next_content).unwrap();
+    let digest: String = Sha256::digest(next_content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let next_build = "dev-20300103-0123457";
+    let manifest = json!({
+        "version": 1,
+        "build": next_build,
+        "commit": "abcdef0123456789abcdef0123456789abcdef01",
+        "created_at": "2030-01-03T03:04:05Z",
+        "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
+    })
+    .to_string();
+    fs::write(scratch.0.join("pkg2.update.json"), &manifest).unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let sig = key.sign(manifest.as_bytes()).to_bytes();
+    fs::write(scratch.0.join("pkg2.update.json.sig"), STANDARD.encode(sig)).unwrap();
+
+    for bad in [
+        &["--update"][..],
+        &["--update", "--package", "pkg2", "--config", "c.toml"][..],
+    ] {
+        let output = scratch.run(bad);
+        assert!(!output.status.success(), "{bad:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: ads-launcher"));
+    }
+
+    let output = scratch.run(&["--update", "--package", "pkg2", "--public-key", "test.pub"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout.trim(),
+        format!("update: done ({BUILD} -> {next_build})")
+    );
+    let product = scratch.0.join("local/ai-develop-setup");
+    assert_eq!(
+        fs::read(product.join("current")).unwrap(),
+        next_build.as_bytes()
+    );
+    assert_eq!(
+        fs::read(product.join("versions").join(BUILD).join("bin/daemon")).unwrap(),
+        CONTENT
+    );
+    assert_eq!(
+        fs::read(product.join("versions").join(next_build).join("bin/daemon")).unwrap(),
+        next_content
+    );
+
+    let output = scratch.run(&["--rollback-apply", "--consent"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("rollback: done ({next_build} -> {BUILD})")
+    );
+    assert_eq!(fs::read(product.join("current")).unwrap(), BUILD.as_bytes());
+}

@@ -288,7 +288,7 @@ depois de a linha ser gravada, o anexo relata o erro, mas a linha fica e conta c
 passo. Se outro processo está gravando o diário, o anexo recusa com `WouldBlock` e não altera o
 arquivo. `outcome` é `done`, `already_done`, `skipped_needs_backup` ou `failed`; em atalho concluído (`done`),
 `detail` guarda o recibo do arquivo
-(`volume:id:id:tamanho:sha256:destino`, com o caminho resolvido; recibos antigos param no SHA-256), e em falha
+(`volume:id:id:tamanho:sha256:destino`, com o caminho resolvido; recibos antigos param no SHA-256), em `install_package` gravado por `--update` guarda a versão ativada, e em falha
 traz o motivo, que pode conter o caminho absoluto e texto do sistema.
 O diário fica na pasta do usuário e nunca guarda segredos.
 
@@ -302,6 +302,32 @@ ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravaç
 desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário gravado antes de as
 linhas terem `schema_version` é recusado assim. Para recomeçar, mova o arquivo para outro lugar:
 todos os passos voltam a ficar pendentes.
+
+## Atualização de versão
+
+`ads-launcher --update --package <dir> [--manifest <file>] [--public-key <file>]` atualiza uma
+instalação já existente para a versão (`build`) do pacote extraído. Antes de abrir ou alterar a
+pasta de instalação, o comando faz a [conferência do pacote](#conferência-do-pacote) — assinatura
+Ed25519 do manifesto incluída — com os tetos padrão do lançador; sem `--manifest`, usa o arquivo
+vizinho `<dir>.update.json`, e sem `--public-key`, usa `manifest_public_key_file` relativo à pasta
+do lançador. Pacote bloqueado termina com erro (`package blocked, nothing was changed: <motivo>`) e
+código de saída diferente de zero, sem tocar na instalação.
+
+Depois da conferência do pacote e antes de gravar qualquer coisa, o comando exige que exista uma
+versão atual que confira com seu recibo final, que `build` difira da versão atual e que o diário
+`installer-apply.jsonl` (quando já existe) seja íntegro e privado da conta; qualquer recusa mantém a
+instalação inalterada. A nova versão é copiada e conferida em `versions/<nova-versão>` ao lado da
+atual, preservando a pasta da versão anterior e seu recibo final para permitir rollback, e o
+ponteiro `current` é trocado de forma atômica. O comando registra a versão anterior no diário se
+ela ainda não for a última versão registrada, anexa a nova ativação ao passo `install_package` e
+imprime `update: done (<anterior> -> <nova>)`. Depois de um sucesso, use
+[`--rollback-apply --consent`](#rollback) para voltar à versão anterior.
+
+Uma falha antes da troca mantém a versão anterior em uso. Ao detectar uma falha depois da troca,
+o comando tenta restaurar o ponteiro automaticamente usando a versão anterior e relata o resultado.
+A pasta da versão candidata ou sua montagem pode ficar no disco para inspeção. Uma atualização
+posterior recusa uma versão que já tem recibo final. Uma falha ao gravar no diário pode exigir a
+inspeção do diário antes de outra atualização.
 
 ## Plano de desinstalação
 
@@ -394,11 +420,10 @@ chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
-`--installer-apply --consent --package <dir>` roda a mesma conferência antes de
-[instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
-ligada à atualização nem à inicialização. A consulta de saúde e a confirmação do
-commit dependem de um contrato ainda ausente no daemon. A troca de versão na atualização fica
-para a entrega de atualização da
+`--installer-apply --consent --package <dir>` e `--update --package <dir>` rodam a mesma
+conferência antes de [instalar](#instalação-do-pacote) ou [atualizar](#atualização-de-versão) o
+pacote e conferem de novo a cópia. A conferência ainda não está ligada à inicialização. A consulta
+de saúde e a confirmação da ativação pelo daemon ficam para as entregas seguintes da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
 
 ## Layout de instalação por usuário e desinstalação

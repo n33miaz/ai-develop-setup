@@ -152,7 +152,7 @@ pub(crate) struct Failure {
     pub(crate) reason: String,
 }
 
-fn journal_error_message(error: &io::Error) -> String {
+pub(crate) fn journal_error_message(error: &io::Error) -> String {
     if error
         .get_ref()
         .is_some_and(|source| source.is::<journal::FileSyncError>())
@@ -340,6 +340,15 @@ pub(crate) struct CheckedPackage {
     pub(crate) limits: PackageLimits,
 }
 
+impl CheckedPackage {
+    pub(crate) fn install(&self) -> io::Result<()> {
+        self.product
+            .install_version(self.manifest.build.as_str(), |staging| {
+                install::copy_package(&self.manifest, &self.source, staging, self.limits)
+            })
+    }
+}
+
 /// Runs the folder steps and installs the checked package.
 pub(crate) struct PackageRunner(pub(crate) CheckedPackage, pub(crate) FolderRunner);
 
@@ -358,10 +367,7 @@ impl Runner for PackageRunner {
             return Ok(Outcome::AlreadyDone);
         }
         package
-            .product
-            .install_version(version, |staging| {
-                install::copy_package(&package.manifest, &package.source, staging, package.limits)
-            })
+            .install()
             .map(|()| Outcome::Done)
             .map_err(|error| error.to_string())
     }
@@ -395,7 +401,7 @@ pub(crate) struct PackageRequest {
 }
 
 /// Checks the manifest signature and the package without writing anything.
-fn check_package(
+pub(crate) fn check_package(
     config: &InstallerConfig,
     data: &Path,
     request: PackageRequest,
