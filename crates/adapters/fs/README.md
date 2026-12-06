@@ -164,14 +164,15 @@ No Linux a recusa de todo apagar definitivo (`E_FS_DELETE_UNCONTAINED`) vem ante
 
 1. **Apagar interrompido não é terminado por nova ação.** No Windows, uma ação nova de apagar com o caminho das sobras como alvo termina o serviço (ver [Falha no meio e recuperação](#falha-no-meio-e-recuperação)). No Linux essa ação não existe: é recusada como todo apagar, e as sobras continuam onde estão.
 2. **Sobras em `<private_dir>` (`.ads/tmp` no padrão) ficam sem limpeza.** O executor não remove nada da pasta no Linux: toda remoção pertence a um apagar definitivo, e a pasta `<action_id>` de uma execução só é removida ao fim dela onde a criação devolve a identidade do objeto criado (Windows). Nenhuma outra parte do produto lê ou limpa essa pasta.
-3. **Estes testes só rodam no Windows** (`#[cfg(windows)]`): os de apagar de verdade, que o Linux recusa, e os de nomes e junção que só lá existem.
+3. **Estes testes só rodam no Windows** (`#[cfg(windows)]`): os de apagar de verdade, que o Linux recusa, e os de nomes, junção, grafia de caminho de rede ou de dispositivo e lista de acesso que só lá existem.
    - `tests/sys.rs`: `another_spelling_of_a_name_is_an_alias_not_the_entry`, `removal_takes_one_entry_and_a_link_goes_as_a_link`;
    - `tests/fence.rs`: `a_junction_on_the_way_to_the_target_is_refused`;
    - `tests/contain.rs`: `a_file_that_grew_in_quarantine_is_not_purged`, `a_tree_is_removed_in_its_holding_folder_and_every_folder_is_confirmed`, `a_tree_removal_that_stops_confirms_the_folders_it_changed`, `a_folder_being_emptied_stays_where_it_is`, `what_a_stopped_delete_left_is_removed_by_another_action`;
    - `tests/effects.rs`: `a_volume_that_cannot_be_classified_refuses_the_purge_before_the_disk`;
    - `tests/execute.rs`: `a_target_that_is_a_link_goes_away_alone`, `a_link_inside_a_deleted_tree_is_removed_and_never_entered`, `a_link_swapped_in_before_a_delete_is_caught_by_the_last_check`, `with_the_quarantine_off_a_tree_is_deleted_entry_by_entry`, `a_plain_delete_takes_a_file_or_an_empty_folder_only`, `a_recursive_delete_that_fails_in_the_middle_says_how_far_it_went`;
    - `tests/review.rs`: `a_link_swapped_in_after_the_last_check_cannot_redirect_a_delete`, `the_work_root_swapped_after_the_last_check_cannot_redirect_a_delete`, `the_fence_swapped_after_the_last_check_cannot_redirect_a_delete`, `an_entry_added_while_a_tree_is_being_deleted_survives`, `another_case_of_a_name_is_refused`, `in_a_case_sensitive_folder_only_the_named_entry_goes`;
-   - `tests/settle.rs`: `an_entry_claimed_to_be_removed_cannot_be_taken_out_of_the_fence`, `a_tree_not_verified_in_its_holding_folder_is_not_reported_as_held`, `a_holding_folder_swapped_right_after_it_was_made_is_not_removed`.
+   - `tests/settle.rs`: `an_entry_claimed_to_be_removed_cannot_be_taken_out_of_the_fence`, `a_tree_not_verified_in_its_holding_folder_is_not_reported_as_held`, `a_holding_folder_swapped_right_after_it_was_made_is_not_removed`;
+   - `tests/instructions.rs`: `a_registered_folder_that_is_a_junction_is_refused`, `network_and_device_paths_are_refused`, `the_copy_takes_no_access_from_the_folder_and_the_file_keeps_its_own`.
 
 ### Falha no meio e recuperação
 
