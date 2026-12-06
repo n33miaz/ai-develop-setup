@@ -300,14 +300,18 @@ mod shortcuts {
 
     // Leaves only the shortcut and the install folder in the journal, as if no data folder existed.
     fn forget_data_folders(dir: &TestDir) {
-        for folder in &config().apply_folders {
+        let settings = config();
+        for slot in &settings.profile_accounts {
+            fs::remove_dir(root(dir).join(&settings.profile_root).join(slot)).unwrap();
+        }
+        for folder in &settings.apply_folders {
             fs::remove_dir(root(dir).join(folder)).unwrap();
         }
         let journal_path = root(dir).join(config().apply_journal_file);
         let text = fs::read_to_string(&journal_path).unwrap();
         let kept: Vec<&str> = text
             .lines()
-            .filter(|line| !line.contains("\"folder:"))
+            .filter(|line| !line.contains("\"folder:") && !line.contains("\"profile:"))
             .collect();
         fs::write(
             &journal_path,

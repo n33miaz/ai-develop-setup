@@ -14,6 +14,10 @@ pub(crate) trait StatusSource {
     fn harness(&self) -> &str;
     /// `None` when the tool is absent or does not report a status.
     fn read(&self) -> Option<EventAccountStatusObservedV1Data>;
+    /// Fixed label of why the last `read` gave no status, when the source knows.
+    fn unavailable_reason(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +39,16 @@ pub(crate) enum ToolState {
     LoggedIn,
     NotLoggedIn,
     NoStatus,
+}
+
+impl ToolState {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::LoggedIn => "logged_in",
+            Self::NotLoggedIn => "not_logged_in",
+            Self::NoStatus => "no_status",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,15 +207,19 @@ fn during(stage: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("could not create {stage}: {error}"))
 }
 
-fn tool_check(source: &dyn StatusSource) -> ToolCheck {
-    let state = match source.read() {
+/// What the tool's status command reports. Only the status metadata is read.
+pub(crate) fn tool_state(source: &dyn StatusSource) -> ToolState {
+    match source.read() {
         None => ToolState::NoStatus,
         Some(status) if status.logged_in => ToolState::LoggedIn,
         Some(_) => ToolState::NotLoggedIn,
-    };
+    }
+}
+
+fn tool_check(source: &dyn StatusSource) -> ToolCheck {
     ToolCheck {
         harness: source.harness().to_owned(),
-        state,
+        state: tool_state(source),
     }
 }
 
