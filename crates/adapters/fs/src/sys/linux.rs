@@ -62,6 +62,11 @@ mod tests {
     }
 }
 
+/// What the open `file` is right now, read on its descriptor.
+pub fn file_meta(file: &File) -> io::Result<Meta> {
+    Ok(meta_of(&statx(file, "", AtFlags::EMPTY_PATH, WANTED)?))
+}
+
 fn meta_of(stat: &rustix::fs::Statx) -> Meta {
     let kind = match FileType::from_raw_mode(RawMode::from(stat.stx_mode)) {
         FileType::Directory => Some(Kind::Dir),

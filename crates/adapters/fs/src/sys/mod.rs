@@ -11,17 +11,17 @@ use std::io;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{Claim, HOLDS, Node};
+pub use linux::{Claim, HOLDS, Node, file_meta};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Claim, HOLDS, Node, NtStatusError};
+pub use windows::{Claim, HOLDS, Node, NtStatusError, file_meta};
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod unsupported;
 #[cfg(not(any(target_os = "linux", windows)))]
-pub use unsupported::{Claim, HOLDS, Node};
+pub use unsupported::{Claim, HOLDS, Node, file_meta};
 
 /// What an entry is, as seen on its own handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
