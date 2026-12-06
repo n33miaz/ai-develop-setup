@@ -135,6 +135,26 @@ fn a_file_link_is_not_read_through() {
 }
 
 #[test]
+fn a_pending_file_link_is_refused_not_followed_on_create() {
+    let sandbox = Sandbox::new("sys-createlink");
+    // A pending link: its target, outside the fence, does not exist.
+    let planted = sandbox.outside.join("planted.txt");
+    if !common::symlink(&sandbox.path("work/pending.txt"), &planted) {
+        return;
+    }
+    let work = fence(&sandbox).child("work").unwrap();
+    assert_eq!(kind(&work.child("pending.txt").unwrap()), Kind::Link);
+    // The link is the entry that exists: creating under its name is refused, and nothing
+    // appears where it points to.
+    assert!(matches!(
+        work.create_file("pending.txt"),
+        Err(Error::Exists(_))
+    ));
+    assert!(!planted.exists());
+    assert!(sandbox.sentinel_is_intact());
+}
+
+#[test]
 fn a_read_stops_at_the_limit() {
     let sandbox = Sandbox::new("sys-limit");
     sandbox.file("work/big.txt", "123456789");

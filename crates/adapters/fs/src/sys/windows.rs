@@ -650,17 +650,20 @@ impl Node {
     }
 
     /// Creates the new, empty file `name`, which must not exist, open for writing. Writing
-    /// it and having it on disk are the caller's next two steps.
+    /// it and having it on disk are the caller's next two steps. A reparse point under the
+    /// name is an existing entry, never followed, and nobody else writes the file while it
+    /// is open.
     pub fn create_file(&self, name: &str) -> Result<File, Error> {
         plain(name)?;
-        let options =
-            NTCREATEFILE_CREATE_OPTIONS(FILE_NON_DIRECTORY_FILE.0 | FILE_SYNCHRONOUS_IO_NONALERT.0);
+        let options = NTCREATEFILE_CREATE_OPTIONS(
+            FILE_NON_DIRECTORY_FILE.0 | FILE_OPEN_REPARSE_POINT.0 | FILE_SYNCHRONOUS_IO_NONALERT.0,
+        );
         let access = FILE_GENERIC_WRITE;
         Ok(open_at(
             &self.file,
             name,
             access,
-            SHARED,
+            FILE_SHARE_READ,
             FILE_CREATE,
             options,
         )?)
