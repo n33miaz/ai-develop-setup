@@ -106,6 +106,51 @@ fn readiness_deadline_includes_a_shell_waiting_for_daemon_startup() {
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
+/// Runs a readiness check whose probe succeeds while the supervisor is in its last sleep.
+fn probe_finishing_in_the_last_sleep(interrupted: impl FnMut() -> bool) -> io::Result<()> {
+    let dir = TestDir::new();
+    let [daemon, host, probe] = ["daemon", "host", "probe"].map(|name| dir.0.join(name));
+    let mut settings = config();
+    // One poll outlasts the deadline: only a read after that sleep can see the probe's exit.
+    settings.poll_ms = 60_000;
+    settings.readiness_deadline = Some(Instant::now() + Duration::from_secs(5));
+    let finish_probe = thread::spawn({
+        let probe = probe.clone();
+        move || {
+            thread::sleep(Duration::from_secs(1));
+            fs::write(probe, []).unwrap();
+        }
+    });
+    let result = run_with_interrupt(
+        &settings,
+        &dir.0,
+        fixture(Some(&daemon)),
+        fixture(Some(&host)),
+        Some(fixture(Some(&probe))),
+        SystemTime::now(),
+        interrupted,
+    );
+    finish_probe.join().unwrap();
+    for release in [daemon, host] {
+        fs::write(release, []).unwrap();
+    }
+    result
+}
+
+#[test]
+fn readiness_reached_during_the_last_sleep_is_not_a_failure() {
+    let result = probe_finishing_in_the_last_sleep(|| false);
+    assert!(result.is_ok(), "the probe succeeded: {result:?}");
+}
+
+#[test]
+fn an_interrupt_during_the_last_sleep_still_fails_readiness() {
+    let mut polled = false;
+    // False on the first poll, true from the one that follows the sleep.
+    let result = probe_finishing_in_the_last_sleep(|| std::mem::replace(&mut polled, true));
+    assert!(result.is_err());
+}
+
 #[test]
 fn child_fixture() {
     if let Some(path) = std::env::var_os("ADS_LAUNCHER_TEST_RELEASE") {

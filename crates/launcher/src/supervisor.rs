@@ -661,30 +661,50 @@ fn check_readiness(
     // A probe waiting on bootstrap has no window to close.
     probe.timeout = Duration::ZERO;
     let poll = Duration::from_millis(config.poll_ms);
-    while Instant::now() < deadline && !interrupted() {
+    let failed = || io::Error::other("daemon readiness check failed");
+    while Instant::now() < deadline {
+        if interrupted() {
+            return Err(failed());
+        }
         host.tick(config)?;
         daemon.tick(config)?;
         if daemon.state.gave_up {
-            break;
+            return Err(failed());
         }
         if let Some(child) = &mut daemon.child {
             if let Some(output) = child.stdout.take() {
                 probe.close(|_| {})?;
                 probe.start(shell, output)?;
             }
-            if let Some(probe_child) = &mut probe.child
-                && let Some(status) = probe_child.try_wait()?
-                && child.try_wait()?.is_none()
-            {
+            if let Some(status) = finished_probe(&mut probe, child)? {
                 if status.success() && Instant::now() < deadline {
                     return Ok(());
                 }
-                break;
+                return Err(failed());
             }
         }
         thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now())));
     }
-    Err(io::Error::other("daemon readiness check failed"))
+    // The last sleep ends at the deadline, so a probe that finished during it is still unread.
+    if !interrupted()
+        && let Some(child) = &mut daemon.child
+        && let Some(status) = finished_probe(&mut probe, child)?
+        && status.success()
+    {
+        return Ok(());
+    }
+    Err(failed())
+}
+
+/// The exit of a probe, only while the daemon that fed it still runs.
+fn finished_probe(probe: &mut Window, daemon: &mut Child) -> io::Result<Option<ExitStatus>> {
+    if let Some(probe_child) = &mut probe.child
+        && let Some(status) = probe_child.try_wait()?
+        && daemon.try_wait()?.is_none()
+    {
+        return Ok(Some(status));
+    }
+    Ok(None)
 }
 
 impl Process {
