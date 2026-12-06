@@ -1721,6 +1721,47 @@ fn check_granted_without_effects(overrides: &str) {
     assert!(Path::new(&seen).is_file());
 }
 
+#[cfg(not(windows))]
+#[test]
+fn a_definitive_delete_granted_before_containment_fails_without_a_license() {
+    let mut bench = Bench::new();
+    let gate = bench.gate("quarantine_enabled = false");
+    let (action, approval, hash, seen) = purge(&mut bench, &gate, "act-granted-uncontained");
+    // Granted another way than the API: the rehearsal only recorded its refusal.
+    let now = now_ts().unwrap();
+    let mut meta = daemon_meta(2, &now);
+    meta.actor = Actor {
+        kind: ActorKind::Device,
+        id: Id::new("device-01").unwrap(),
+    };
+    gate.apply(
+        bench.log.as_mut().unwrap(),
+        &action,
+        Command::Grant {
+            action_id: action.clone(),
+            approval_id: approval,
+            plan_hash: PlanHash::new(hash).unwrap(),
+            via: Via::Tray,
+        },
+        meta,
+    )
+    .unwrap();
+    let desk = bench.desk(vec![gate]);
+    let outcome = run(&desk, &action);
+    let failure = outcome.operation.unwrap_err();
+    assert_eq!(failure.reason, ads_adapter_fs::Reason::EffectsChanged);
+    assert!(failure.report.untouched());
+    assert_eq!(outcome.recorded.unwrap().state, State::Failed);
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "content");
+    let events = stream(&desk, &format!("action/{}", action.as_str()));
+    assert!(
+        events
+            .iter()
+            .all(|(_, event)| event["type"] != "urn:ads:event:action.started:1"),
+        "no license was issued"
+    );
+}
+
 #[test]
 fn a_fixed_plan_granted_without_a_local_answer_is_refused_before_the_disk() {
     let mut bench = Bench::new();
