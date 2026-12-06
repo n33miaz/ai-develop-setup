@@ -371,10 +371,15 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
   `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
   disponível e o item sai `blocked`.
+- `shortcut:<local>:<nome>.lnk`: remove o atalho do menu Iniciar ou da área de trabalho pelo caminho
+  literal (`APPDATA` e `USERPROFILE` absolutos), só quando o arquivo é comum, sem link, e bate com o
+  recibo do diário daquele destino (identidade, tamanho e SHA-256). Arquivo trocado, sem recibo,
+  nome que não seja um `.lnk` simples ou variável ausente: `blocked`, sem apagar nada. Já ausente:
+  `already_absent`. Fora do Windows sai `blocked`.
 - `folder:<nome>`: pastas de dados são sempre `preserved`; nunca são tocadas.
 - `install_folder`: só é removida (diário primeiro, depois a pasta vazia, sem recursão) quando não
   sobra nenhuma entrada fora do diário. Com pastas preservadas o item sai `preserved`; com entrada
-  não registrada, passo não reconhecido (como `shortcut:*`) ou falha anterior, sai `blocked`.
+  não registrada, passo não reconhecido, atalho que não pôde ser removido ou falha anterior, sai `blocked`.
 - Pasta de instalação que é link, junção ou ponto de reanálise sai `blocked` sem ser seguida.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.

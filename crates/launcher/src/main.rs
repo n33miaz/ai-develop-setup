@@ -18,7 +18,6 @@ mod journal;
 mod plan;
 mod powershell_check;
 mod rollback;
-// The shortcut removal plan is reserved for the uninstaller.
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
@@ -454,11 +453,8 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             [] => false,
             _ => return Err(USAGE.into()),
         };
-        let report = uninstall_apply::run_command(
-            consent,
-            env::var_os("LOCALAPPDATA"),
-            &install::protected_folders(),
-        )?;
+        let report =
+            uninstall_apply::run_command(consent, installer_env(), &install::protected_folders())?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(if report.has_blocked() {
             ExitCode::FAILURE
