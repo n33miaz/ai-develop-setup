@@ -41,8 +41,23 @@ fn item(id: &str, action: Action, target: &Path, reason: Option<String>) -> Item
     }
 }
 
-fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+pub(crate) fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| is_link_metadata(&metadata))
+}
+
+pub(crate) fn is_link_metadata(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 fn folder_outside_root(root: &Path, path: &Path) -> bool {
@@ -82,7 +97,7 @@ pub(crate) fn run_command(local_app_data: Option<OsString>) -> Result<Report, St
     plan(&config, &root, &completed)
 }
 
-fn root_has_unrecorded_entries(root: &Path, journal_file: &str) -> Result<bool, ()> {
+pub(crate) fn root_has_unrecorded_entries(root: &Path, journal_file: &str) -> Result<bool, ()> {
     let entries = fs::read_dir(root).map_err(|_| ())?;
     for entry in entries {
         let entry = entry.map_err(|_| ())?;
@@ -93,7 +108,11 @@ fn root_has_unrecorded_entries(root: &Path, journal_file: &str) -> Result<bool, 
     Ok(false)
 }
 
-fn plan(config: &InstallerConfig, root: &Path, completed: &[String]) -> Result<Report, String> {
+pub(crate) fn plan(
+    config: &InstallerConfig,
+    root: &Path,
+    completed: &[String],
+) -> Result<Report, String> {
     let mut items = Vec::new();
     let mut preserved = false;
     let mut unknown = false;

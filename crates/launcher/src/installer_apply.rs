@@ -102,7 +102,7 @@ fn with_package(mut steps: Vec<Step>, version: &str) -> Vec<Step> {
     steps
 }
 
-fn data_dir(local_app_data: Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn data_dir(local_app_data: Option<OsString>) -> Option<PathBuf> {
     let base = PathBuf::from(local_app_data.filter(|value| !value.is_empty())?);
     base.is_absolute().then_some(base)
 }

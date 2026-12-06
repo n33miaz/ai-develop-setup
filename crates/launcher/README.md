@@ -278,6 +278,25 @@ ou marca o item como `not_removable`. Caminhos relativos, fora da raiz, links e 
 marcados como não removíveis. Os passos de atalho (`shortcut:*`) ainda não são reconhecidos por este
 relatório: saem como `not_removable`, e a pasta de instalação também.
 
+## Aplicação da desinstalação
+
+`ads-launcher --uninstall-apply --consent` remove só o que o instalador registrou. Sem `--consent`
+o comando recusa, com código de saída diferente de zero, sem ler nem remover nada. Com consentimento
+ele confere o diário (corrompido, de outra conta ou de esquema desconhecido: recusa antes de
+remover) e imprime um relatório JSON com `id`, `status`, `target` e, quando necessário, `reason`;
+o status é `removed`, `already_absent`, `preserved` ou `blocked`.
+
+- `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
+  `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
+  disponível e o item sai `blocked`.
+- `folder:<nome>`: pastas de dados são sempre `preserved`; nunca são tocadas.
+- `install_folder`: só é removida (diário primeiro, depois a pasta vazia, sem recursão) quando não
+  sobra nenhuma entrada fora do diário. Com pastas preservadas o item sai `preserved`; com entrada
+  não registrada, passo não reconhecido (como `shortcut:*`) ou falha anterior, sai `blocked`.
+- Pasta de instalação que é link, junção ou ponto de reanálise sai `blocked` sem ser seguida.
+- Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
+  diferente de zero.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
