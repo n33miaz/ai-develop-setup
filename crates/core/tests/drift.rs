@@ -170,3 +170,81 @@ fn schedule_is_due_on_first_run_after_the_interval_and_on_clock_going_back() {
     assert!(c.is_due(Some(1000), 1000 + 24 * 3600));
     assert!(c.is_due(Some(5000), 4000));
 }
+
+#[test]
+fn stale_phrase_unicode_case_folding_matches_sharp_s_and_ss() {
+    // Unicode case folding: ß (U+00DF) should match SS/ss
+    // to_lowercase() converts ß to ß, but SS to ss - they don't match
+    // Proper case folding converts both to ss
+    let sweeps = [Sweep {
+        id: "handoff",
+        content: "ok\nstraße\n",
+    }];
+    let mut cfg = config();
+    cfg.stale_phrases = vec!["strasse".to_string(), "STRASSE".to_string()];
+    let report = check(&rendered(), &[], &sweeps, &cfg);
+    assert_eq!(report.stale.len(), 2, "both phrases should match via case folding");
+    let hit = &report.stale[0];
+    assert_eq!((hit.source.as_str(), hit.line), ("handoff", 2));
+}
+
+#[test]
+fn stale_phrase_unicode_case_folding_matches_greek_sigma() {
+    // Greek sigma: ς (U+03C2) vs σ (U+03C3) vs Σ (U+03A3)
+    // All should match via case folding
+    let sweeps = [Sweep {
+        id: "handoff",
+        content: "ok\nοδυσσευς\n",
+    }];
+    let mut cfg = config();
+    cfg.stale_phrases = vec!["ΟΔΥΣΣΕΥΣ".to_string()];
+    let report = check(&rendered(), &[], &sweeps, &cfg);
+    assert_eq!(report.stale.len(), 1, "Greek sigma should match via case folding");
+    let hit = &report.stale[0];
+    assert_eq!((hit.source.as_str(), hit.line), ("handoff", 2));
+}
+
+#[test]
+fn inline_marker_example_in_code_block_is_ignored() {
+    // Inline marker example in a code block should not be recognized as a real marker
+    // Only standalone lines that are actual markers should count
+    let installed = format!(
+        "# My file\n\n```rust\nlet marker = \"<!-- ads:begin123 -->\";\n```\n\n{}",
+        rendered()
+    );
+    let (report, state) = state_of(Some(&installed));
+    assert_eq!(state, BlockState::Current, "inline example should not break block detection");
+}
+
+#[test]
+fn inline_end_marker_example_in_code_block_is_ignored() {
+    // Inline end marker example in a code block should not be recognized
+    let installed = format!(
+        "# My file\n\n```rust\nlet marker = \"<!-- ads:end -->\";\n```\n\n{}",
+        rendered()
+    );
+    let (report, state) = state_of(Some(&installed));
+    assert_eq!(state, BlockState::Current, "inline example should not break block detection");
+}
+
+#[test]
+fn inline_marker_example_in_documentation_is_ignored() {
+    // Inline marker example in markdown documentation should not be recognized
+    let installed = format!(
+        "# My file\n\nUse `<!-- ads:begin123 -->` to start a block.\n\n{}",
+        rendered()
+    );
+    let (report, state) = state_of(Some(&installed));
+    assert_eq!(state, BlockState::Current, "inline example should not break block detection");
+}
+
+#[test]
+fn real_standalone_marker_still_detected_after_inline_examples() {
+    // A real standalone marker after inline examples should still work
+    let installed = format!(
+        "# My file\n\n```rust\nlet example = \"<!-- ads:begin123 -->\";\n```\n\n{}",
+        rendered()
+    );
+    let (report, state) = state_of(Some(&installed));
+    assert_eq!(state, BlockState::Current, "real marker should still be detected");
+}
