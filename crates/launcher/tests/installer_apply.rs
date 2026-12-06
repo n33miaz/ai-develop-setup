@@ -124,7 +124,10 @@ fn an_intact_package_is_installed_and_made_current() {
 
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(stdout.lines().last(), Some("install_package: done"));
+    assert!(
+        stdout.lines().any(|line| line == "install_package: done"),
+        "{stdout}"
+    );
     let product = scratch.0.join("local/ai-develop-setup");
     assert_eq!(fs::read(product.join("current")).unwrap(), BUILD.as_bytes());
     assert_eq!(

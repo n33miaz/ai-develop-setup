@@ -1,6 +1,6 @@
 # Orçamento de `unsafe`
 
-Regra: `unsafe_code = "forbid"` vale para todo o workspace (`[workspace.lints.rust]` no `Cargo.toml` da raiz) e cada crate herda com `[lints] workspace = true`. As exceções em uso são sete, cada uma com uma tabela `[lints]` própria com `unsafe_code = "deny"` e o lint liberado em um só módulo, compilado apenas no Windows: `ads-ptyhost` (`crates/ptyhost/src/win.rs`), `ads-adapter-fs` (`crates/adapters/fs/src/sys/windows.rs`), `ads-testkit` (`crates/testkit/src/win.rs`), `ads-adapter-vault` (`crates/adapters/vault/src/windows.rs`), `ads-private-dir` (`crates/private-dir/src/platform/win.rs`), `ads-launcher` (`crates/launcher/src/console/win.rs`) e `ads-shell` (`crates/shell/src/stdin.rs`). O `ads-testkit` é só de teste: entra apenas como dependência de desenvolvimento e não chega a nenhum binário do produto, nem com `--all-features`. Fora desses módulos, `unsafe` continua reprovando a compilação. O `python tools/check_deps.py check` (job `rust` do CI) reprova a tabela copiada que divergir de `[workspace.lints]` além do `unsafe_code`, para um lint novo do workspace não ficar de fora dessas exceções.
+Regra: `unsafe_code = "forbid"` vale para todo o workspace (`[workspace.lints.rust]` no `Cargo.toml` da raiz) e cada crate herda com `[lints] workspace = true`. As exceções em uso são sete, cada uma com uma tabela `[lints]` própria com `unsafe_code = "deny"` e o lint liberado apenas em módulos compilados no Windows: `ads-ptyhost` (`crates/ptyhost/src/win.rs`), `ads-adapter-fs` (`crates/adapters/fs/src/sys/windows.rs`), `ads-testkit` (`crates/testkit/src/win.rs`), `ads-adapter-vault` (`crates/adapters/vault/src/windows.rs`), `ads-private-dir` (`crates/private-dir/src/platform/win.rs`), `ads-launcher` (`crates/launcher/src/console/win.rs` e `crates/launcher/src/shortcuts/win.rs`) e `ads-shell` (`crates/shell/src/stdin.rs`). O `ads-testkit` é só de teste: entra apenas como dependência de desenvolvimento e não chega a nenhum binário do produto, nem com `--all-features`. Fora desses módulos, `unsafe` continua reprovando a compilação. O `python tools/check_deps.py check` (job `rust` do CI) reprova a tabela copiada que divergir de `[workspace.lints]` além do `unsafe_code`, para um lint novo do workspace não ficar de fora dessas exceções.
 
 A contagem só sobe com justificativa aqui.
 
@@ -11,7 +11,7 @@ A contagem só sobe com justificativa aqui.
 | `ads-testkit` | 7 | só de teste, fora de qualquer binário do produto; listados abaixo |
 | `ads-adapter-vault` | 6 | operações por nome no cofre do Windows e tratamento da memória devolvida |
 | `ads-private-dir` | 21 | chamadas da API do Windows para criar pastas privadas e arquivos de controle só do usuário, conferir dono e lista de acesso e operar relativo à pasta aberta, listadas abaixo (3 delas habilitadas em testes ou com `test-support`); no Unix o mesmo vem da biblioteca padrão e do `rustix`, sem `unsafe` |
-| `ads-launcher` | 4 | tratador de interrupções do console e leitura do horário de início do próprio processo, com 2 blocos de teste |
+| `ads-launcher` | 16 | tratador de interrupções do console, leitura do horário de início do próprio processo e serialização de atalhos `.lnk` via COM (`ShellLink`), com 5 blocos de teste |
 | `ads-shell` | 2 | retirar e fechar a entrada padrão herdada antes de iniciar a WebView |
 | `ads-storage` | 0 | SQLite e cifra pelas APIs seguras das dependências; herda `forbid` |
 | demais | 0 | nenhum |
@@ -89,22 +89,25 @@ A biblioteca padrão não cria pasta nem arquivo com lista de acesso própria, n
 | `is_network_path` | 1 | `GetDriveTypeW` | detectar unidade de rede pela raiz terminada em NUL antes de abrir o banco de auditoria |
 | `file_information` | 1 | `GetFileInformationByHandleEx` | ler o tipo, o volume e a identidade da entrada pelo identificador aberto na desinstalação e nos testes de pastas temporárias |
 | `open_at` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir os arquivos existentes da auditoria e abrir ou criar a trava, o estado temporário e os sinais por um nome só, relativos à pasta aberta, sem seguir ponto de reanálise, e criar arquivo já com o descritor privado |
-| `apply` | 1 | `NtSetInformationFile` | publicar o estado e o recibo de instalação e remover sinais ou entradas da instalação pelo identificador conferido |
+| `apply` | 1 | `NtSetInformationFile` | publicar o estado, o recibo de instalação e os atalhos e remover sinais, entradas da instalação ou o temporário de um atalho pelo identificador conferido |
 | `RemovalTransaction::begin` (`win/removal.rs`) | 2 | `CreateTransaction`, `OwnedHandle::from_raw_handle` | abrir a transação que agrupa as remoções da desinstalação; fechada sem confirmação, desfaz todas |
 | `RemovalTransaction::open` (`win/removal.rs`) | 2 | `CreateFileTransactedW`, `OwnedHandle::from_raw_handle` | abrir cada entrada planejada dentro da transação, sem seguir ponto de reanálise e sem compartilhar gravação nem remoção, para conferir e remover o mesmo objeto |
 | `RemovalTransaction::commit` (`win/removal.rs`) | 1 | `CommitTransaction` | efetivar de uma vez as remoções conferidas |
 | `security` | 4 | `GetSecurityInfo` (dono e lista de acesso), `GetAclInformation`, `GetAce`, leitura do cabeçalho da entrada | conferir o dono e cada entrada da lista de acesso da pasta, dos arquivos da auditoria, da trava e de cada sinal, no identificador aberto |
 | `access_list_text`, `canonical_access_list` e `descriptor_text` (testes ou `test-support`) | 3 | `GetSecurityInfo`, conversões de descritor de segurança | comparar a lista de acesso com a forma de escrita do Windows, incluindo proteção, herança e abreviação de identificadores |
 
-## `ads-launcher` (`crates/launcher/src/console/win.rs`)
+## `ads-launcher` (`crates/launcher/src/console/win.rs` e `crates/launcher/src/shortcuts/win.rs`)
 
-O tratador registra Ctrl+C e Ctrl+Break em uma variável atômica para o supervisor encerrar os processos. O mesmo módulo lê o horário de criação do próprio processo.
+O módulo de console registra Ctrl+C e Ctrl+Break em uma variável atômica para o supervisor encerrar os processos e lê o horário de criação do próprio processo. O módulo de atalhos gera os bytes de um Shell Link (`.lnk`) em memória via COM antes de gravá-lo num temporário e publicá-lo sem substituir.
 
 | Onde | Blocos | Chamada | Motivo |
 |---|---|---|---|
-| `install_console_handler` | 1 | `SetConsoleCtrlHandler` | registrar o retorno de chamada que marca a parada em uma variável atômica |
-| `process_started` | 1 | `GetProcessTimes` com `GetCurrentProcess` | ler o horário de início do próprio processo, para separar um sinal `stop` deixado por uma execução anterior de um criado depois do início |
-| `generate_console_interrupt` (só testes) | 2 | `SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent` | habilitar e gerar Ctrl+C dentro de um console isolado para verificar a limpeza |
+| `install_console_handler` (`console/win.rs`) | 1 | `SetConsoleCtrlHandler` | registrar o retorno de chamada que marca a parada em uma variável atômica |
+| `process_started` (`console/win.rs`) | 1 | `GetProcessTimes` com `GetCurrentProcess` | ler o horário de início do próprio processo, para separar um sinal `stop` deixado por uma execução anterior de um criado depois do início |
+| `generate_console_interrupt` (`console/win.rs`, só testes) | 2 | `SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent` | habilitar e gerar Ctrl+C dentro de um console isolado para verificar a limpeza |
+| `Apartment::enter`, `Apartment::drop` (`shortcuts/win.rs`) | 2 | `CoInitializeEx`, `CoUninitialize` | inicializar e encerrar o apartamento COM na thread atual com pareamento garantido em `Drop` |
+| `link_bytes` (`shortcuts/win.rs`) | 7 | `CoCreateInstance`, `IShellLinkW::SetPath`, `SHCreateMemStream`, `IPersistStream::Save`, `IStream_Size`, `IStream_Reset`, `IStream_Read` | serializar o atalho `.lnk` para um fluxo em memória antes de gravá-lo num temporário e publicá-lo sem substituir |
+| `read_target` (`shortcuts/win.rs`, só testes) | 3 | `CoCreateInstance`, `IPersistFile::Load`, `IShellLinkW::GetPath` | carregar o `.lnk` gravado no teste e ler o alvo bruto sem resolvê-lo nem executá-lo |
 
 ## `ads-shell` (`crates/shell/src/stdin.rs`)
 

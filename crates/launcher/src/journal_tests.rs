@@ -126,6 +126,30 @@ fn the_latest_result_of_a_step_decides_whether_it_is_completed() {
 }
 
 #[test]
+fn locked_journal_reports_the_latest_completed_detail() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+    append(&folder, FILE, "shortcut", Outcome::Done, Some("receipt-1")).unwrap();
+    append(&folder, FILE, "plain", Outcome::Done, None).unwrap();
+    {
+        let locked = Locked::open(&folder, FILE).unwrap();
+        assert_eq!(locked.completed_detail("missing"), None);
+        assert_eq!(locked.completed_detail("plain"), Some(None));
+        assert_eq!(locked.completed_detail("shortcut"), Some(Some("receipt-1")));
+        locked
+            .append("shortcut", Outcome::Failed, Some("changed"))
+            .unwrap();
+    }
+    let locked = Locked::open(&folder, FILE).unwrap();
+    assert_eq!(locked.completed_detail("shortcut"), None);
+    locked
+        .append("shortcut", Outcome::Done, Some("receipt-2"))
+        .unwrap();
+    let locked = Locked::open(&folder, FILE).unwrap();
+    assert_eq!(locked.completed_detail("shortcut"), Some(Some("receipt-2")));
+}
+
+#[test]
 fn an_empty_file_records_no_step() {
     let dir = TestDir::new();
     let folder = private(&dir);

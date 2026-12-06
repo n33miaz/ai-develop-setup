@@ -40,8 +40,11 @@ impl Journal for Memory {
     }
 }
 
-fn local_app_data(dir: &TestDir) -> Option<OsString> {
-    Some(dir.0.clone().into_os_string())
+fn local_app_data(dir: &TestDir) -> UserEnv {
+    UserEnv {
+        local_app_data: Some(dir.0.clone().into_os_string()),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -182,7 +185,7 @@ fn needs_an_absolute_data_folder() {
     assert!(install_root(&config, None).is_none());
     assert!(install_root(&config, Some(OsString::new())).is_none());
     assert!(install_root(&config, Some("relative".into())).is_none());
-    let error = run_command(true, None).unwrap_err();
+    let error = run_command(true, UserEnv::default()).unwrap_err();
     assert!(error.contains("LOCALAPPDATA"), "{error}");
 }
 
@@ -471,8 +474,11 @@ fn data_of(data: &TestDir) -> PathBuf {
     out
 }
 
-fn data_env(data: &TestDir) -> Option<OsString> {
-    Some(data_of(data).into_os_string())
+fn data_env(data: &TestDir) -> UserEnv {
+    UserEnv {
+        local_app_data: Some(data_of(data).into_os_string()),
+        ..Default::default()
+    }
 }
 
 fn request(package: &TestDir) -> Option<PackageRequest> {

@@ -170,13 +170,22 @@ pub(crate) fn layout_and_shortcuts(
         })
         .collect();
     let layout = first_run::plan(&folders, &[]);
+    let shortcuts = configured_shortcuts(root, env.app_data, env.user_profile)?;
+    Ok((Some(layout), shortcuts))
+}
+
+pub(crate) fn configured_shortcuts(
+    root: PathBuf,
+    app_data: Option<OsString>,
+    user_profile: Option<OsString>,
+) -> Result<Option<ShortcutPlan>, crate::shortcuts::ShortcutError> {
     let absolute = |value: Option<OsString>| {
         value
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let shortcuts = match (absolute(env.app_data), absolute(env.user_profile)) {
+    let shortcuts = match (absolute(app_data), absolute(user_profile)) {
         (Some(app_data), Some(profile)) => {
             let folders = UserFolders {
                 start_menu_programs: app_data.join("Microsoft/Windows/Start Menu/Programs"),
@@ -188,7 +197,7 @@ pub(crate) fn layout_and_shortcuts(
         }
         _ => None,
     };
-    Ok((Some(layout), shortcuts))
+    Ok(shortcuts)
 }
 
 const SHORTCUT_TARGET: &str = "current/ads-launcher.exe";

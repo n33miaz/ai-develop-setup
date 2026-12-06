@@ -60,6 +60,11 @@ fn both_switches_plan_both_locations() {
         locations,
         [ShortcutLocation::StartMenu, ShortcutLocation::Desktop]
     );
+    let ids: Vec<_> = plan.shortcuts.iter().map(Shortcut::step_id).collect();
+    assert_eq!(
+        ids,
+        ["shortcut:start_menu:tool.lnk", "shortcut:desktop:tool.lnk"]
+    );
 }
 
 #[test]

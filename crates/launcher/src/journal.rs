@@ -1,7 +1,7 @@
 //! Records the result of each installation step in an append-only file of a private folder.
 
 use std::{
-    fs::TryLockError,
+    fs::{File, TryLockError},
     io::{self, Read, Write},
     path::Path,
 };
@@ -63,7 +63,10 @@ pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>>
     };
     let mut bytes = Vec::new();
     journal.read_to_end(&mut bytes)?;
-    parse(&dir.path().join(file), &bytes)
+    Ok(parse(&dir.path().join(file), &bytes)?
+        .into_iter()
+        .map(|entry| entry.step)
+        .collect())
 }
 
 /// Adds the result of `step` to the end of the journal and flushes it to disk. Earlier lines are
@@ -82,36 +85,91 @@ pub(crate) fn append(
             "an installation step needs an id",
         ));
     }
-    // Checks owner and access before the file is opened for writing; its content is read only
-    // under the lock, since Windows refuses to read bytes another writer has locked.
-    match dir.open_private_file(file) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    Locked::open(dir, file)?.append(step, outcome, detail)
+}
+
+// Only the Windows shortcut step reads what a locked journal recorded.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Locked<'a> {
+    dir: &'a ControlDir,
+    file: File,
+    completed: Vec<Entry>,
+    receipts: Vec<(String, String)>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl<'a> Locked<'a> {
+    pub(crate) fn open(dir: &'a ControlDir, file: &str) -> io::Result<Self> {
+        // Checks owner and access before the file is opened for writing; its content is read only
+        // under the lock, since Windows refuses to read bytes another writer has locked.
+        match dir.open_private_file(file) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let mut journal = dir.lock_file(file)?;
+        journal.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another process is writing the installation journal",
+            ),
+            TryLockError::Error(error) => error,
+        })?;
+        // Read again under the lock; this also leaves the position at the end.
+        let mut bytes = Vec::new();
+        journal.read_to_end(&mut bytes)?;
+        let completed = parse(&dir.path().join(file), &bytes)?;
+        Ok(Self {
+            dir,
+            file: journal,
+            completed,
+            receipts: receipts(&bytes),
+        })
     }
-    let mut journal = dir.lock_file(file)?;
-    journal.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "another process is writing the installation journal",
-        ),
-        TryLockError::Error(error) => error,
-    })?;
-    // Read again under the lock; this also leaves the position at the end.
-    let mut bytes = Vec::new();
-    journal.read_to_end(&mut bytes)?;
-    parse(&dir.path().join(file), &bytes)?;
-    let mut line = serde_json::to_vec(&Entry {
-        schema_version: SCHEMA_VERSION,
-        step: step.to_owned(),
-        outcome,
-        detail: detail.map(str::to_owned),
-    })?;
-    line.push(b'\n');
-    journal.write_all(&line)?;
-    journal.sync_all()?;
-    // Every append, not only the one that created the file: an earlier flush may have failed.
-    dir.sync_directory()
+
+    /// `None` when `step` is not completed; `Some(detail)` with the latest completion's detail.
+    pub(crate) fn completed_detail(&self, step: &str) -> Option<Option<&str>> {
+        self.completed
+            .iter()
+            .find(|entry| entry.step == step)
+            .map(|entry| entry.detail.as_deref())
+    }
+
+    /// The details `step` completed with, latest first. A later failure keeps them, since it does
+    /// not undo what was created; a completion without a detail discards them.
+    pub(crate) fn receipts<'s>(&'s self, step: &'s str) -> impl Iterator<Item = &'s str> {
+        self.receipts
+            .iter()
+            .rev()
+            .filter(move |(recorded, _)| recorded == step)
+            .map(|(_, detail)| detail.as_str())
+    }
+
+    pub(crate) fn append(
+        self,
+        step: &str,
+        outcome: Outcome,
+        detail: Option<&str>,
+    ) -> io::Result<()> {
+        if step.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an installation step needs an id",
+            ));
+        }
+        let mut journal = self.file;
+        let mut line = serde_json::to_vec(&Entry {
+            schema_version: SCHEMA_VERSION,
+            step: step.to_owned(),
+            outcome,
+            detail: detail.map(str::to_owned),
+        })?;
+        line.push(b'\n');
+        journal.write_all(&line)?;
+        journal.sync_all()?;
+        // Every append, not only the one that created the file: an earlier flush may have failed.
+        self.dir.sync_directory()
+    }
 }
 
 /// The steps of `plan` not yet completed, in plan order.
@@ -122,7 +180,23 @@ pub(crate) fn remaining<'a>(plan: &[&'a str], completed: &[String]) -> Vec<&'a s
         .collect()
 }
 
-fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<String>> {
+/// Reads the history of a journal that `parse` already accepted.
+fn receipts(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut receipts = Vec::new();
+    for entry in bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
+        .filter(|entry| entry.outcome.completes())
+    {
+        match entry.detail {
+            Some(detail) => receipts.push((entry.step, detail)),
+            None => receipts.retain(|(step, _)| *step != entry.step),
+        }
+    }
+    receipts
+}
+
+fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
     let refuse = |line: usize, reason: &str| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -133,7 +207,7 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<String>> {
             ),
         )
     };
-    let mut steps: Vec<String> = Vec::new();
+    let mut steps: Vec<Entry> = Vec::new();
     // An empty file is what an interrupted first append leaves: no step is recorded.
     for (index, line) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
         let number = index + 1;
@@ -156,9 +230,10 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<String>> {
         if entry.step.is_empty() {
             return Err(refuse(number, "is corrupt"));
         }
-        let known = steps.iter().position(|done| *done == entry.step);
+        let known = steps.iter().position(|done| done.step == entry.step);
         match (entry.outcome.completes(), known) {
-            (true, None) => steps.push(entry.step),
+            (true, None) => steps.push(entry),
+            (true, Some(index)) => steps[index] = entry,
             (false, Some(index)) => {
                 steps.remove(index);
             }

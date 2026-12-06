@@ -154,26 +154,43 @@ inicial é a pasta `profiles` de `apply_folders`.
 
 `ads-launcher --installer-apply --consent` cria pastas privadas em
 `%LOCALAPPDATA%\<install_dir_relative>`: primeiro a pasta de instalação, depois cada pasta de
-`apply_folders`, na ordem do plano. Sem `--consent` o comando recusa e não lê nem cria nada.
+`apply_folders`, na ordem do plano, e em seguida, no Windows (quando `APPDATA` e `USERPROFILE` são
+caminhos absolutos), cria os atalhos `.lnk` habilitados em `defaults/installer.toml` (por padrão só
+o do menu Iniciar, apontando para `current\ads-launcher.exe` dentro da pasta de instalação, com id
+`shortcut:<local>:<nome>.lnk`). Sem `--consent` o comando recusa e não lê nem cria nada.
 Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
-alterado. Se o diário não pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada
-ou o diário está em uso por outro processo), o comando para e relata o erro do diário, e o
-resultado daquele passo não fica registrado; a exceção, a descarga em disco que falha depois de a
-linha ser gravada, está no [diário](#diário-de-instalação). Os atalhos ainda não fazem parte do
-plano; o pacote entra com `--package` ([Instalação do pacote](#instalação-do-pacote)). Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
+alterado. Nos atalhos, abre a pasta base do perfil sem aceitar unidade de rede, cria só as subpastas
+que faltam sem seguir ponto de reanálise, grava o `.lnk` completo num arquivo temporário
+`~shortcut-*.tmp` da mesma pasta e só então o renomeia para o nome final, sem substituir: qualquer
+arquivo existente que o instalador não tenha registrado faz o passo falhar sem ser tocado. Se a
+gravação falha, o temporário é removido pelo próprio identificador aberto e o comando pode ser
+repetido; uma interrupção do processo pode deixar o temporário, que nunca é reaproveitado nem
+apagado depois. Se o
+diário não pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada ou o diário está
+em uso por outro processo), o comando para e relata o erro do diário, e o resultado daquele passo
+não fica registrado; a exceção, a descarga em disco que falha depois de a linha ser gravada, está no
+[diário](#diário-de-instalação). O pacote entra com `--package` ([Instalação do pacote](#instalação-do-pacote)). Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
 embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
 `consent_before_creating_folders`.
 
 ### Retomada
 
 Rodar o comando de novo, sempre com `--consent`, retoma pelo [diário](#diário-de-instalação). Um
-passo concluído é só conferido: se a pasta continua lá e privada da conta, sai como `already_done`,
-sem rodar e sem linha nova no diário. Se não continua, roda de novo e o resultado é anexado: uma
-pasta removida é recriada, e uma que virou arquivo ou ficou acessível a outra conta faz o passo
-falhar, sem ser alterada. Passos pendentes rodam normalmente, inclusive o que terminou sem chegar a
-ser registrado.
+passo concluído é só conferido: se a pasta continua lá e privada da conta, ou se o atalho `.lnk`
+continua lá como arquivo comum com a mesma identidade no volume, tamanho e SHA-256 do recibo
+registrado para aquele destino, sai como `already_done`, sem rodar e sem linha nova no diário. Uma
+falha posterior (por exemplo, o atalho aberto por outro processo) não descarta o recibo: a execução
+que volta a conferi-lo anexa `already_done`. O mesmo vale ao voltar a um destino anterior, depois de
+`APPDATA` ou `USERPROFILE` mudarem: cada destino é conferido pelo próprio recibo. Recibos antigos,
+sem destino, valem para o arquivo que descrevem. Se não continua, roda de
+novo e o resultado é anexado: uma pasta ou atalho registrado que foi removido é recriado; uma pasta
+que virou arquivo ou ficou acessível a outra conta, ou um atalho alterado, substituído (mesmo com
+bytes idênticos), trocado por link ou sem recibo no diário, faz o passo falhar, sem alterar o que
+está no disco. Passos pendentes rodam normalmente, inclusive pasta que terminou sem chegar a ser
+registrada; já um atalho deixado no disco sem registro no diário é tratado como arquivo preexistente
+e recusado sem substituição.
 
 Antes de rodar qualquer passo, o comando recusa, sem criar nem alterar nada, um diário que não pode
 ser lido (veja as condições abaixo) ou que é de outro plano, isto é, tem como concluído um passo
@@ -208,13 +225,15 @@ no diário. Instalar a mesma versão quando ela já existe, mas não é a atual,
 Falha ou interrupção mantém a versão anterior como atual. A montagem
 `versions/.<versão>.partial` de uma cópia recusada ou interrompida fica no disco para inspeção, e a
 próxima tentativa da mesma versão recusa enquanto ela existir: faça backup dela e mova-a para fora
-da instalação antes de tentar de novo. A remoção automática dessa montagem e o `--uninstall-plan`
-ainda não existem.
+da instalação antes de tentar de novo. A remoção automática dessa montagem ainda não existe.
 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `apply_folders` | `["private", "profiles"]` | Pastas privadas criadas, relativas à pasta de instalação, na ordem dada. |
 | `apply_journal_file` | `installer-apply.jsonl` | Nome simples do arquivo do diário dentro da pasta de instalação. |
+| `create_start_menu_shortcut` | `true` | Cria o atalho `.lnk` no menu Iniciar do usuário no Windows. |
+| `create_desktop_shortcut` | `false` | Cria o atalho `.lnk` na área de trabalho do usuário no Windows. |
+| `shortcut_name` | `"ai-develop-setup"` | Nome simples do arquivo do atalho, sem `.lnk`. |
 
 ## Diário de instalação
 
@@ -227,8 +246,10 @@ só no Unix (no Windows essa etapa não faz nada), a cada anexo, então uma falh
 no seguinte. Se a descarga falha
 depois de a linha ser gravada, o anexo relata o erro, mas a linha fica e conta como resultado do
 passo. Se outro processo está gravando o diário, o anexo recusa com `WouldBlock` e não altera o
-arquivo. `outcome` é `done`, `already_done`, `skipped_needs_backup` ou `failed`; em falha,
-`detail` traz o motivo, que pode conter o caminho absoluto e texto do sistema.
+arquivo. `outcome` é `done`, `already_done`, `skipped_needs_backup` ou `failed`; em atalho concluído (`done`),
+`detail` guarda o recibo do arquivo
+(`volume:id:id:tamanho:sha256:destino`, com o caminho resolvido; recibos antigos param no SHA-256), e em falha
+traz o motivo, que pode conter o caminho absoluto e texto do sistema.
 O diário fica na pasta do usuário e nunca guarda segredos.
 
 `completed` devolve os passos cujo resultado mais recente é `done` ou `already_done`; um passo que
@@ -254,7 +275,8 @@ preservação. Pastas de dados configuradas em `apply_folders` são preservadas 
 aparecem como removíveis. Um diário ausente ou vazio não conclui nenhuma remoção. Diário corrompido,
 de outra conta, de esquema desconhecido, incompleto ou com passo não reconhecido recusa o relatório
 ou marca o item como `not_removable`. Caminhos relativos, fora da raiz, links e junções também são
-marcados como não removíveis.
+marcados como não removíveis. Os passos de atalho (`shortcut:*`) ainda não são reconhecidos por este
+relatório: saem como `not_removable`, e a pasta de instalação também.
 
 ## Conferência do pacote
 
@@ -390,6 +412,6 @@ mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
 escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
 absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
-O programa de instalação que chama essas funções, o atalho do menu Iniciar e o
+O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e o
 manifesto assinado são entregas seguintes da
 ADR 0029 (em revisão).

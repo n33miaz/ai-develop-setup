@@ -1,4 +1,8 @@
-//! Plans the shortcuts the installer creates and removes, as pure data.
+//! Plans per-user shortcuts and creates Windows Shell Links during installation.
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) mod win;
 
 use std::{
     collections::HashSet,
@@ -87,6 +91,22 @@ pub(crate) struct Shortcut {
     pub(crate) location: ShortcutLocation,
     pub(crate) path: PathBuf,
     pub(crate) target: PathBuf,
+}
+
+impl Shortcut {
+    pub(crate) fn step_id(&self) -> String {
+        let location = match self.location {
+            ShortcutLocation::StartMenu => "start_menu",
+            ShortcutLocation::Desktop => "desktop",
+        };
+        format!(
+            "shortcut:{location}:{}",
+            self.path
+                .file_name()
+                .expect("planned file name")
+                .to_string_lossy()
+        )
+    }
 }
 
 /// What the installer records after creating a shortcut: where, and its file name.

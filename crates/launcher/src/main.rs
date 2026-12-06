@@ -16,7 +16,7 @@ mod installer_defaults_tests;
 mod installer_e2e_tests;
 mod journal;
 mod plan;
-// Called by the installer, which is not wired yet.
+// The shortcut removal plan is reserved for the uninstaller.
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
@@ -325,11 +325,7 @@ fn print_installer_plan(
         return Err("applying the installer plan is not available yet".into());
     }
     let first_run = first_run::plan(&[control], &[]);
-    let (layout, shortcuts) = plan::layout_and_shortcuts(plan::UserEnv {
-        local_app_data: env::var_os("LOCALAPPDATA"),
-        app_data: env::var_os("APPDATA"),
-        user_profile: env::var_os("USERPROFILE"),
-    })?;
+    let (layout, shortcuts) = plan::layout_and_shortcuts(installer_env())?;
     let package_failure = package.as_ref().and_then(|package| {
         verify::check_folder(&package.root, package.manifest.as_deref(), package_limits).err()
     });
@@ -345,6 +341,14 @@ fn print_installer_plan(
     );
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(ExitCode::SUCCESS)
+}
+
+fn installer_env() -> plan::UserEnv {
+    plan::UserEnv {
+        local_app_data: env::var_os("LOCALAPPDATA"),
+        app_data: env::var_os("APPDATA"),
+        user_profile: env::var_os("USERPROFILE"),
+    }
 }
 
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -372,7 +376,7 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         };
         for line in installer_apply::run_install(
             consent,
-            env::var_os("LOCALAPPDATA"),
+            installer_env(),
             package,
             &install::protected_folders(),
         )? {
