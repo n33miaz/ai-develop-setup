@@ -270,12 +270,15 @@ struct PackageArgs {
 }
 
 impl PackageArgs {
-    /// The configured key beside the launcher, unless `--public-key` names another.
+    /// The embedded release keys, or the configured key file, unless `--public-key` names one.
     fn trust(&mut self) -> Result<verify::Trust, Box<dyn std::error::Error>> {
         let exe = env::current_exe()?;
         let launcher_dir = exe.parent().ok_or("launcher has no folder")?;
-        Ok(installer_config::InstallerConfig::defaults()?
-            .trust(launcher_dir, self.public_key.take()))
+        Ok(installer_config::InstallerConfig::defaults()?.trust(
+            launcher_dir,
+            self.public_key.take(),
+            installer_config::ReleaseKeys::defaults()?,
+        ))
     }
 }
 
