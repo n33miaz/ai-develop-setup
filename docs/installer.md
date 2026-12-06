@@ -19,6 +19,21 @@ Os parâmetros de origem do pacote, pasta de instalação, atalhos e organizaç�
 
 Cada passo que já existe na develop está descrito em [Passos disponíveis](#passos-disponíveis), com o arquivo de parâmetros, o que muda e o que nunca é tocado.
 
+## Sequência de comandos
+
+Ordem de uso do `ads-launcher` na develop, conferida com a mensagem de uso do próprio lançador (`USAGE` em `crates/launcher/src/main.rs`). Os comandos de gravação exigem `--consent`; cada um tem uma forma de simulação que não grava nada. Todos leem `LOCALAPPDATA` e precisam dela absoluta.
+
+| Etapa | Comando | Grava? | Saída |
+|---|---|---|---|
+| Resumo da instalação | `--installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]]` ou `--installer-apply --dry-run [--package <dir> ...]` | Não | O primeiro imprime o plano em JSON ([Relatório de simulação](#relatório-de-simulação)); o segundo lista, por passo, o que rodaria ou já está feito ([Aplicação e retomada](#aplicação-e-retomada)). |
+| Instalar | `--installer-apply --consent [--package <dir> [--manifest <file>] [--public-key <file>]]` | Sim | Linhas por passo e o diário `installer-apply.jsonl` ([Aplicação e retomada](#aplicação-e-retomada)). Com `--package`, confere o pacote antes de qualquer passo. |
+| Atualizar | Não existe comando | - | A troca de versão na atualização depende da entrega de atualização da [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md) ([Estado de cada fatia](#estado-de-cada-fatia)). |
+| Rollback | `--rollback-apply --dry-run`, depois `--rollback-apply --consent` | Só com `--consent` | `rollback: would_run (<atual> -> <anterior>)` na simulação e `rollback: done (<atual> -> <anterior>)` ao aplicar ([Rollback](#rollback)). |
+| Resumo da desinstalação | `--uninstall-plan` | Não | Relatório em JSON do que seria removido ([README](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação)). |
+| Desinstalar | `--uninstall-apply --consent` | Sim | Relatório em JSON; código de saída 1 enquanto o passo `shortcut:*` deixar a pasta de instalação `blocked` ([Estado de cada fatia](#estado-de-cada-fatia)). |
+
+Fora da sequência: `--check-ready <segundos>` mede a prontidão do daemon, `--powershell-check` confere o PowerShell e `--version` imprime a versão.
+
 ## Passos disponíveis
 
 Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só `--installer-apply --consent` grava: cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` e as pastas de perfil de conta dentro dela e o diário `installer-apply.jsonl`, e, com `--package`, a pasta da versão e o ponteiro `current`, e, no Windows, os atalhos `.lnk` habilitados.
