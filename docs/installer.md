@@ -179,3 +179,7 @@ Cenários:
 - Ensaio completo com o programa de instalação e a atualização iniciada pelo produto no runner limpo.
 
 Medição prevista: taxa de sucesso do job de instalação limpa e tempo até o primeiro daemon saudável. Condição de reversão: se o instalador por usuário não conseguir iniciar o lançador sem administrador, a ADR é revista para um instalador de máquina com elevação explícita.
+
+## Passo de partida
+
+`tools/bootstrap.ps1 -Version <versão> -Target <pasta> -PublicKey <arquivo> [-Source <origem>] [-Mode check|download] [-Config <installer.toml>]` só baixa e prepara (ADR 0029, item 3). Com `download`, grava `ads-<versão>.zip`, `.update.json` e `.update.json.sig` na pasta de destino e extrai o zip na irmã `ads-<versão>`, sem executar nada; com `check` (padrão), só confere o destino e se os três ativos existem, sem gravar. Ao fim, imprime o SHA-256 do arquivo da chave, que a pessoa compara com o publicado no repositório. Recusa, antes de gravar o que for ser recusado: destino não vazio, relativo, UNC, raiz de disco ou que passe por link; chave dentro do destino; ativo que seja link; entrada de zip com caminho inseguro, nome reservado, duplicada, link ou ponto de reanálise; limites estourados. Não pede administrador nem altera `PATH` ou registro. Origem (`bootstrap_source`, https ou pasta local; vazio recusa), modo e tetos (`bootstrap_max_*`) estão em `defaults/installer.toml`; o canal é `package_channel`. Uma falha depois do primeiro download deixa a pasta parcial: apague-a à mão e use uma nova.
