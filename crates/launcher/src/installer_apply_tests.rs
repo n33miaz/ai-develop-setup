@@ -588,6 +588,7 @@ fn install(data: &TestDir, package: &TestDir) -> Result<Vec<String>, String> {
         data_env(data),
         request(package),
         &[],
+        |_| Ok(Vec::new()),
         Some(ready_probe()),
     )
 }
@@ -630,7 +631,9 @@ fn a_checked_package_is_installed_and_made_current() {
     );
     assert_eq!(installed_file(&data, V1), b"daemon one");
     let root = data_of(&data).join(config().install_dir_relative);
-    assert!(journal_text(&root).ends_with(&done_line(PACKAGE_STEP)));
+    assert!(journal_text(&root).ends_with(&format!(
+        "{{\"schema_version\":1,\"step\":\"{PACKAGE_STEP}\",\"outcome\":\"done\",\"detail\":\"{V1}\"}}\n"
+    )));
 }
 
 #[test]
@@ -1048,7 +1051,15 @@ pub(crate) fn ready_probe() -> PowershellProbe {
 }
 
 fn apply_with(dir: &TestDir, probe: PowershellProbe) -> Result<Vec<String>, String> {
-    run_install_with(true, false, local_app_data(dir), None, &[], Some(probe))
+    run_install_with(
+        true,
+        false,
+        local_app_data(dir),
+        None,
+        &[],
+        |_| Ok(Vec::new()),
+        Some(probe),
+    )
 }
 
 fn powershell_journal_line(dir: &TestDir) -> serde_json::Value {
@@ -1166,6 +1177,7 @@ fn a_dry_run_lists_the_powershell_check_without_running_it() {
         local_app_data(&dir),
         None,
         &[],
+        |_| Ok(Vec::new()),
         Some(Box::new(move || {
             counted.set(counted.get() + 1);
             ready_probe()()

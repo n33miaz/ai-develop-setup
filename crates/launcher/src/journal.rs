@@ -91,6 +91,35 @@ pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>>
         .collect())
 }
 
+/// The details `step` completed with, oldest first, one per completion, with a repeat of the
+/// previous detail dropped. A completion without a detail is skipped. None when the file does not
+/// exist. A file that is not the user's own, is damaged or has another schema version is an error.
+pub(crate) fn completion_details(
+    dir: &ControlDir,
+    file: &str,
+    step: &str,
+) -> io::Result<Vec<String>> {
+    let mut journal = match dir.open_private_file(file) {
+        Ok(journal) => journal,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    journal.read_to_end(&mut bytes)?;
+    let mut details: Vec<String> = Vec::new();
+    for entry in lines(&dir.path().join(file), &bytes)? {
+        if entry.step != step || !entry.outcome.completes() {
+            continue;
+        }
+        if let Some(detail) = entry.detail
+            && details.last() != Some(&detail)
+        {
+            details.push(detail);
+        }
+    }
+    Ok(details)
+}
+
 /// Adds the result of `step` to the end of the journal and flushes it to disk. Earlier lines are
 /// never rewritten, every attempt gets its own line, and a refused journal is left as it is. A
 /// line whose flush failed stays in the file and counts, although the call returns the error.
@@ -222,6 +251,23 @@ fn receipts(bytes: &[u8]) -> Vec<(String, String)> {
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
+    let mut steps: Vec<Entry> = Vec::new();
+    for entry in lines(path, bytes)? {
+        let known = steps.iter().position(|done| done.step == entry.step);
+        match (entry.outcome.completes(), known) {
+            (true, None) => steps.push(entry),
+            (true, Some(index)) => steps[index] = entry,
+            (false, Some(index)) => {
+                steps.remove(index);
+            }
+            _ => {}
+        }
+    }
+    Ok(steps)
+}
+
+/// Every line of the journal in order, each checked; an unusable line refuses the whole file.
+fn lines(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
     let refuse = |line: usize, reason: &str| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -232,7 +278,7 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
             ),
         )
     };
-    let mut steps: Vec<Entry> = Vec::new();
+    let mut entries = Vec::new();
     // An empty file is what an interrupted first append leaves: no step is recorded.
     for (index, line) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
         let number = index + 1;
@@ -255,17 +301,9 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
         if entry.step.is_empty() {
             return Err(refuse(number, "is corrupt"));
         }
-        let known = steps.iter().position(|done| done.step == entry.step);
-        match (entry.outcome.completes(), known) {
-            (true, None) => steps.push(entry),
-            (true, Some(index)) => steps[index] = entry,
-            (false, Some(index)) => {
-                steps.remove(index);
-            }
-            _ => {}
-        }
+        entries.push(entry);
     }
-    Ok(steps)
+    Ok(entries)
 }
 
 #[cfg(test)]

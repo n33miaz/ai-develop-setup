@@ -19,6 +19,7 @@ use crate::{
     plan::UserEnv,
     powershell_check::{self, Report as PowershellReport, Status as PowershellStatus},
     shortcuts::ShortcutPlan,
+    tool_status,
     verify::{self, PackageLimits},
 };
 
@@ -295,7 +296,7 @@ pub(crate) type PowershellProbe = Box<dyn Fn() -> PowershellReport>;
 pub(crate) struct FolderRunner {
     pub(crate) sources: Vec<Box<dyn StatusSource>>,
     pub(crate) powershell: Option<PowershellProbe>,
-    observed: Vec<(String, ToolState)>,
+    observed: Vec<(String, ToolState, Option<&'static str>)>,
     powershell_status: Option<PowershellStatus>,
 }
 
@@ -309,14 +310,14 @@ impl Runner for FolderRunner {
                 })
             }
             StepKind::ToolStatus(tool) => {
-                let state = self
-                    .sources
-                    .iter()
-                    .find(|source| source.harness() == tool)
-                    .map_or(ToolState::NoStatus, |source| {
-                        first_run::tool_state(source.as_ref())
-                    });
-                self.observed.push((tool.clone(), state));
+                let source = self.sources.iter().find(|source| source.harness() == tool);
+                let state = source.map_or(ToolState::NoStatus, |source| {
+                    first_run::tool_state(source.as_ref())
+                });
+                let reason = source
+                    .filter(|_| state == ToolState::NoStatus)
+                    .and_then(|source| source.unavailable_reason());
+                self.observed.push((tool.clone(), state, reason));
                 Ok(Outcome::Done)
             }
             StepKind::PowershellCheck => {
@@ -350,8 +351,15 @@ impl Runner for FolderRunner {
         let StepKind::ToolStatus(tool) = &step.kind else {
             return None;
         };
-        let (_, state) = self.observed.iter().rev().find(|(name, _)| name == tool)?;
-        Some(state.label().to_owned())
+        let (_, state, reason) = self
+            .observed
+            .iter()
+            .rev()
+            .find(|(name, _, _)| name == tool)?;
+        Some(match reason {
+            Some(reason) => format!("{}:{reason}", state.label()),
+            None => state.label().to_owned(),
+        })
     }
 }
 
@@ -400,8 +408,12 @@ impl Runner for PackageRunner {
         }
     }
 
+    // The version is the journal's record of what became current, which a rollback reads back.
     fn detail(&mut self, step: &Step) -> Option<String> {
-        self.1.detail(step)
+        match &step.kind {
+            StepKind::InstallPackage(version) => Some(version.clone()),
+            _ => self.1.detail(step),
+        }
     }
 }
 
@@ -483,7 +495,15 @@ fn report_lines(results: &[StepResult]) -> Vec<String> {
 /// The command without a package, with a PowerShell check that reports `ready`.
 #[cfg(test)]
 pub(crate) fn run_command(consent: bool, env: UserEnv) -> Result<Vec<String>, String> {
-    run_install_with(consent, false, env, None, &[], Some(tests::ready_probe()))
+    run_install_with(
+        consent,
+        false,
+        env,
+        None,
+        &[],
+        |_| Ok(Vec::new()),
+        Some(tests::ready_probe()),
+    )
 }
 
 /// What a dry run reports for each step: nothing is run, created, queried or journaled.
@@ -528,16 +548,33 @@ pub(crate) fn run_install(
     package: Option<PackageRequest>,
     protected: &[PathBuf],
 ) -> Result<Vec<String>, String> {
-    run_install_with(consent, dry_run, env, package, protected, None)
+    // Tests never start a real tool; they inject sources through `run_install_with`.
+    #[cfg(test)]
+    let sources = |_: &InstallerConfig| Ok(Vec::new());
+    #[cfg(not(test))]
+    let sources = status_sources;
+    run_install_with(consent, dry_run, env, package, protected, sources, None)
 }
 
-/// `run_install` with the PowerShell check taken from `powershell` when given.
-fn run_install_with(
+/// The real status commands of the configured tools. Only built when steps will run.
+pub(crate) fn status_sources(
+    config: &InstallerConfig,
+) -> Result<Vec<Box<dyn StatusSource>>, String> {
+    tool_status::system_sources(
+        &config.first_run_tools,
+        std::time::Duration::from_millis(config.tool_status_timeout_ms),
+        config.tool_status_max_output_bytes,
+    )
+}
+
+/// `run_install` with the status sources chosen by the caller.
+pub(crate) fn run_install_with(
     consent: bool,
     dry_run: bool,
     env: UserEnv,
     package: Option<PackageRequest>,
     protected: &[PathBuf],
+    sources: impl FnOnce(&InstallerConfig) -> Result<Vec<Box<dyn StatusSource>>, String>,
     powershell: Option<PowershellProbe>,
 ) -> Result<Vec<String>, String> {
     require_consent(consent || dry_run)?;
@@ -559,7 +596,13 @@ fn run_install_with(
         steps = with_package(steps, package.manifest.build.as_str());
     }
     let completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
+    let sources = if dry_run {
+        Vec::new()
+    } else {
+        sources(&config)?
+    };
     let folders = FolderRunner {
+        sources,
         powershell,
         ..FolderRunner::default()
     };
@@ -623,4 +666,4 @@ fn run_install_with(
 
 #[cfg(test)]
 #[path = "installer_apply_tests.rs"]
-mod tests;
+pub(crate) mod tests;
