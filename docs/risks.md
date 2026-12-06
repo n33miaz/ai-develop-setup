@@ -32,6 +32,7 @@ Estado da mitigação, em cada risco:
 | [Dado sensível em claro no disco](#dado-sensível-em-claro-no-disco) | armazenamento | parcial: `data` dos eventos cifrado no banco e testado; chave no cofre do Windows |
 | [Perda do estado local](#perda-do-estado-local) | armazenamento | parcial: abertura recusa arquivo corrompido sem alterá-lo; backup ausente |
 | [Atualização ruim instalada](#atualização-ruim-instalada) | lançador | decidida, não implementada |
+| [Package file replaced during verification](#package-file-replaced-during-verification) | launcher | partial: size and digest checks; metadata check and open are separate |
 | [Elevação de privilégio](#elevação-de-privilégio) | lançador e daemon | parcial: recusa de sessão elevada no Windows |
 | [Exposição pelo transporte remoto](#exposição-pelo-transporte-remoto) | relé e sessão cifrada | decidida, não implementada |
 | [Cliente remoto adulterado pelo Worker](#cliente-remoto-adulterado-pelo-worker) | relé e interface remota | ausente (ADR 0023 aceita, não implementada) |
@@ -249,6 +250,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (decidida, não implementada).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado no CI e conferido com chave embutida, versão anterior guardada, volta automática. Os Schemas `record.update-manifest` e `record.update-status` existem.
 - **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015).
 - **O que falta.** A atualização e a conferência de saúde e do commit esperado seguem pendentes, conforme o [README do lançador](../crates/launcher/README.md). O job de artefato do CI está só descrito em comentário.
+
+### Package file replaced during verification
+
+- **Description.** A process with write access to the extracted package can replace a file between the verifier's metadata check and the subsequent open by path.
+- **Impact.** The verifier may read a different object than the one it checked. Opening or reading a replacement can block package verification.
+- **Owner.** Launcher ([`crates/launcher`](../crates/launcher/README.md)).
+- **Limit.** `package_max_file_bytes` and `package_max_total_bytes` bound the bytes accepted for hashing. There is no time limit for opening or reading a file.
+- **Existing mitigation (partial).** The verifier checks file types and SHA-256 digests against the manifest. Installation copies files through checked handles and verifies the staged copy before activation.
+- **Fallback.** Stop the installation if the package may have changed. Re-extract a trusted copy into a private directory with no concurrent writers and verify it again before installing.
+- **Remaining work.** Open package entries relative to checked directory handles and validate file metadata on the same handles used for hashing.
 
 ### Elevação de privilégio
 
