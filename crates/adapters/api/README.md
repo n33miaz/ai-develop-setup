@@ -2,7 +2,7 @@
 
 Adapta as chamadas diretas às APIs de provedores ao contrato do núcleo. A chave de API, quando existir, fica no cofre do produto ([ADR 0010](../../../docs/adr/0010-api-key-for-automation-agy-headless-on-demand.md)).
 
-Estado: só lógica. Não há rede, e o adaptador nunca lê, guarda nem registra uma chave: o pedido leva um `KeyHandle`, a referência `<provedor>/<apelido>` do apelido ativo, que o transporte de rede (outra entrega) resolve no cofre. Os erros e o `Debug` de configuração, pedido, resposta, resultado da chamada e `KeyHandle` não mostram texto de conversa, corpo de resposta nem referência de chave.
+Estado: lógica e transporte de rede, desligados por padrão. O pedido leva só um `KeyHandle`, a referência `<provedor>/<apelido>` do apelido ativo; o `HttpTransport` a resolve no cofre pela porta `ads_core::vault::Vault`, na hora de enviar, e descarta a chave em seguida. Os erros e o `Debug` de configuração, pedido, resposta, resultado da chamada, transporte e `KeyHandle` não mostram texto de conversa, corpo de resposta, chave nem referência de chave.
 
 ## O que há aqui
 
@@ -11,7 +11,8 @@ Estado: só lógica. Não há rede, e o adaptador nunca lê, guarda nem registra
 | `config` | Lê [`defaults/api-adapter.toml`](../../../defaults/api-adapter.toml) mais a configuração do usuário e valida: provedores por apelido (URL base HTTPS, modelo, nomes de cabeçalho, preços, versão da tabela de preços, apelidos de chave). |
 | `keys` | Valida os apelidos de chave de um provedor e diz qual está ativo. |
 | `chat` | Monta o corpo do formato Chat Completions e o devolve (`build_request`, `parse_request_body`); lê a resposta (`parse_response`). Os erros não levam texto do pedido nem da resposta. |
-| `transport` | A porta de transporte (`Transport`): recebe o pedido pronto e devolve status e corpo, ou diz se o pedido com certeza não saiu ou se pode ter chegado ao provedor. Não há implementação de rede. |
+| `transport` | A porta de transporte (`Transport`): recebe o pedido pronto e devolve status e corpo, ou diz se o pedido com certeza não saiu ou se pode ter chegado ao provedor. |
+| `http` | O transporte de rede (`HttpTransport`), descrito em [Transporte de rede](#transporte-de-rede). |
 | `call` | O fluxo de uma chamada (`run_call`): monta, reserva, envia uma vez e liquida. |
 | `spend` | Liga a configuração do adaptador (ligado, teto mensal) à guarda de gasto do núcleo (`ads_core::spend`), que o crate não reexporta: quem a usa depende do núcleo. |
 | `usage` | O registro `urn:ads:record:api_usage:3` de uma chamada: alias do provedor, modelo, tokens, custo estimado em micro-dólares e desfecho (`outcome`), sem conteúdo. O chamador o amplia para o `usage_event` do livro-caixa. |
@@ -37,6 +38,15 @@ Estado: só lógica. Não há rede, e o adaptador nunca lê, guarda nem registra
 - A guarda dentro do `Mutex` não deve ser substituída com chamadas abertas. Se for, a chamada que teria custo termina em `GuardReplaced`, sem o texto da resposta, com o registro e com o gasto da guarda nova, que não inclui esse custo.
 - O registro `urn:ads:record:api_usage:3` traz o campo obrigatório `outcome` com o conjunto fechado de seis valores que distingue os desfechos: `succeeded_reported`, `succeeded_reserved`, `charged_uncertain`, `charged_error_status`, `charged_bad_response` e `charged_guard_replaced`. Uma falha cobrada e um sucesso sem contagem de tokens sempre produzem registros com `outcome` diferentes.
 
+## Transporte de rede
+
+- Só HTTPS, com o TLS e os certificados raiz do sistema (no Windows, Schannel). Uma conexão nova por chamada, sem proxy, sem redirecionamento (um 3xx volta como veio) e sem repetição.
+- A chave sai do cofre no nome `api-key/<provedor>/<apelido>` ([cofre](../vault/README.md)). Vale texto ASCII visível, gravado como tal ou em UTF-16LE, o formato das ferramentas de credencial do Windows. Entrada ausente, cofre indisponível ou chave com outro caractere (espaço, CR, LF) terminam em `NotSent` sem abrir conexão. O valor do cabeçalho é apagado da memória depois do envio; a cópia interna da biblioteca HTTP não é.
+- `NotSent` só para falhas antes de sair qualquer byte HTTP: URL recusada, nome não resolvido, conexão recusada ou prazo de conexão vencido. Qualquer outra falha é `MaybeSent`.
+- O corpo é lido até `MAX_RESPONSE_BYTES` mais um byte; um corpo maior volta com esse tamanho e o fluxo o recusa (`ResponseTooLarge`).
+- Os prazos são `connect_timeout_ms` e `request_timeout_ms` em [`defaults/api-adapter.toml`](../../../defaults/api-adapter.toml).
+- Os testes usam um servidor local em HTTP simples, por um construtor que só existe nos testes; o caminho TLS não tem teste automatizado.
+
 ## Guarda de gasto
 
 A política de autorização e reserva do mês fica no núcleo (`ads_core::spend`). Aqui ficam a conversão do pedido em custo pelo preço do provedor e a classificação do desfecho da chamada.
@@ -54,6 +64,7 @@ A política de autorização e reserva do mês fica no núcleo (`ads_core::spend
 ## Várias chaves por provedor
 
 - Cada provedor usa a lista `key_aliases` (a própria ou a geral) e escolhe um apelido em `active_key`. Sem nada configurado, há um apelido só, `default`.
+- O cofre do Windows não distingue maiúsculas nos nomes, então a configuração recusa dois provedores cujos apelidos só diferem nisso.
 - A configuração recusa lista vazia, com repetição ou com mais de 8 apelidos, apelido fora do formato (1 a 32 letras minúsculas, dígitos, `-` e `_`, começando por letra), `active_key` fora da lista e lista com vários apelidos sem `active_key`.
 - A troca é manual: muda-se `active_key` e recarrega-se a configuração. Não há rotação nem troca automática quando uma chamada falha.
 - Os erros de apelido apontam o campo e não repetem o valor. A recusa de texto com cara de segredo é uma heurística (prefixos comuns de chave e trechos longos com dígitos), não uma garantia: o apelido é um nome curto, nunca a chave.

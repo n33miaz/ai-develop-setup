@@ -11,6 +11,7 @@ pub enum SecretName {
     AuditAnchor,
     AuditDatabase,
     AuditAnchorFor([u8; 32]),
+    ApiKey(ApiKeyName),
 }
 
 impl SecretName {
@@ -28,7 +29,53 @@ impl SecretName {
                 }
                 name.into()
             }
+            Self::ApiKey(key) => format!("{API_KEY_PREFIX}{}", key.as_str()).into(),
         }
+    }
+}
+
+const API_KEY_PREFIX: &str = "api-key/";
+
+/// `<provider>/<key alias>` of a provider API key: a provider id of 1 to 64 letters, digits and
+/// `._:-`, starting with a letter or digit, and a key alias of 1 to 32 lowercase letters, digits,
+/// `-` and `_`, starting with a letter.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ApiKeyName {
+    bytes: [u8; Self::MAX_BYTES],
+    len: u8,
+}
+
+impl ApiKeyName {
+    pub const MAX_BYTES: usize = 64 + 1 + 32;
+
+    pub fn new(reference: &str) -> Result<Self, VaultError> {
+        let (provider, alias) = reference.split_once('/').ok_or(VaultError::InvalidName)?;
+        let provider_ok = matches!(provider.as_bytes(), [first, rest @ ..]
+            if first.is_ascii_alphanumeric() && rest.len() < 64
+                && rest.iter().all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(b)));
+        let alias_ok = matches!(alias.as_bytes(), [first, rest @ ..]
+            if first.is_ascii_lowercase() && rest.len() < 32
+                && rest.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(b)));
+        if !provider_ok || !alias_ok {
+            return Err(VaultError::InvalidName);
+        }
+        let mut bytes = [0; Self::MAX_BYTES];
+        bytes[..reference.len()].copy_from_slice(reference.as_bytes());
+        Ok(Self {
+            bytes,
+            len: reference.len() as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).expect("validated as ASCII")
+    }
+}
+
+// Redacted on purpose: key references must not reach a log through `{:?}`.
+impl fmt::Debug for ApiKeyName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKeyName(<redacted>)")
     }
 }
 
@@ -40,6 +87,9 @@ impl TryFrom<&str> for SecretName {
             "storage-key" => Ok(Self::StorageKey),
             "audit-anchor" => Ok(Self::AuditAnchor),
             "audit-database" => Ok(Self::AuditDatabase),
+            _ if name.starts_with(API_KEY_PREFIX) => {
+                ApiKeyName::new(&name[API_KEY_PREFIX.len()..]).map(Self::ApiKey)
+            }
             _ => {
                 let id = name
                     .strip_prefix("audit-anchor-")
@@ -143,6 +193,10 @@ mod tests {
             SecretName::AuditAnchor,
             SecretName::AuditDatabase,
             SecretName::AuditAnchorFor([0xab; 32]),
+            SecretName::ApiKey(ApiKeyName::new("provider-a/personal").unwrap()),
+            SecretName::ApiKey(
+                ApiKeyName::new(&format!("{}/{}", "P".repeat(64), "k".repeat(32))).unwrap(),
+            ),
         ] {
             assert_eq!(SecretName::try_from(name.as_str().as_ref()), Ok(name));
         }
@@ -155,6 +209,16 @@ mod tests {
             "urn:ads:vault:storage-key:1",
             "ads-test-storage-key",
             "other",
+            "api-key/",
+            "api-key/provider-a",
+            "api-key/provider-a/",
+            "api-key//personal",
+            "api-key/provider-a/Personal",
+            "api-key/provider-a/1st",
+            "api-key/provider-a/personal/x",
+            "api-key/provider a/personal",
+            "api-key/-provider/personal",
+            "Api-key/provider-a/personal",
             "audit-anchor-a",
             concat!(
                 "audit-anchor-",
@@ -175,6 +239,26 @@ mod tests {
         ] {
             assert_eq!(SecretName::try_from(invalid), Err(VaultError::InvalidName));
         }
+    }
+
+    #[test]
+    fn api_key_names_respect_both_length_limits_and_redact_debug() {
+        let longest = format!("{}/{}", "p".repeat(64), "k".repeat(32));
+        assert_eq!(longest.len(), ApiKeyName::MAX_BYTES);
+        let name = ApiKeyName::new(&longest).unwrap();
+        assert_eq!(name.as_str(), longest);
+        assert_eq!(
+            SecretName::ApiKey(name).as_str(),
+            format!("api-key/{longest}")
+        );
+        for too_long in [
+            format!("{}/{}", "p".repeat(65), "k"),
+            format!("{}/{}", "p", "k".repeat(33)),
+        ] {
+            assert_eq!(ApiKeyName::new(&too_long), Err(VaultError::InvalidName));
+        }
+        let debug = format!("{:?}", SecretName::ApiKey(name));
+        assert!(!debug.contains("ppp") && !debug.contains("kkk"), "{debug}");
     }
 
     #[test]
