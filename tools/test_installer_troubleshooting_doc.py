@@ -61,6 +61,39 @@ class InstallerTroubleshootingDoc(unittest.TestCase):
         self.assertIn("version already installed without a pending activation", section)
         self.assertIn("--update --dry-run", section)
 
+    def _update_section(self):
+        section = self.text.split("#### `--update`: não é idempotente", 1)[1]
+        return section.split("\n## ", 1)[0]
+
+    def test_interruption_does_not_promise_previous_version(self):
+        section = self.text.split("### Retomar depois de uma interrupção", 1)[1]
+        section = section.split("#### `--update`", 1)[0]
+        self.assertNotIn("Falha ou interrupção mantém a versão anterior como a atual.", section)
+        self.assertIn("pode já ser a atual", section)
+
+    def test_unrecorded_activation_blocks_rollback(self):
+        section = self._update_section()
+        self.assertNotIn("não há o que repetir", section)
+        self.assertIn("is not in the installation journal", section)
+        self.assertIn("--rollback-apply", section)
+
+    def test_update_dry_run_example_has_package_and_caveat(self):
+        section = self._update_section()
+        self.assertIn("--update --dry-run --package <dir>", section)
+        self.assertNotRegex(section, r"--update --dry-run(?! --package)")
+        self.assertIn("would_run", section)
+        self.assertIn("recibo final", section)
+        self.assertIn("mesmo assim", section)
+
+    def test_other_version_advice_is_limited_to_final_receipt(self):
+        section = self._update_section()
+        self.assertIn(".<nova>.pending", section)
+        for line in section.splitlines():
+            if "use um pacote de outra versão" in line:
+                self.assertIn("recibo final", line)
+        self.assertIn("pendente", section)
+        self.assertIn("--update --consent --package <dir>", section)
+
     def test_no_personal_data(self):
         for pattern, label in PERSONAL_PATTERNS:
             with self.subTest(label=label):
