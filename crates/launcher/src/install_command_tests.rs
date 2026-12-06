@@ -18,6 +18,7 @@ fn package_of(content: &[u8]) -> TestDir {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
+    crate::verify::tests::sign(&dir.0.join("pkg.update.json"));
     dir
 }
 
@@ -33,6 +34,7 @@ fn request(package: &TestDir) -> PackageRequest {
         root: package.0.join("pkg"),
         manifest: None,
         limits: LIMITS,
+        trust: crate::verify::tests::test_trust(&package.0),
     }
 }
 

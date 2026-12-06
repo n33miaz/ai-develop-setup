@@ -200,13 +200,13 @@ arquivo para outro lugar para rodar todos os passos de novo.
 
 ### Instalação do pacote
 
-`ads-launcher --installer-apply --consent --package <dir> [--manifest <file>]` instala uma pasta
+`ads-launcher --installer-apply --consent --package <dir> [--manifest <file>] [--public-key <file>]` instala uma pasta
 de pacote já extraída. Antes de ler o diário ou rodar qualquer passo, o comando faz a
 [conferência do pacote](#conferência-do-pacote) com os tetos padrão do lançador e confere a raiz do
 produto; o manifesto padrão é o vizinho `<dir>.update.json`. Pacote bloqueado termina com erro
 (`package blocked, nothing was changed: <motivo>`) e código de saída diferente de zero, sem gravar
-nada. A assinatura do manifesto continua não conferida: o comando garante que a pasta bate com o
-manifesto informado, não que o pacote é confiável.
+nada. A conferência começa pela [assinatura do manifesto](#assinatura-do-manifesto): sem chave
+legível ou sem assinatura que confira, nada é instalado.
 
 Com o pacote íntegro, o plano ganha o passo `install_package` depois das pastas e antes de
 qualquer passo que pede backup. O passo copia cada arquivo listado para a montagem da versão
@@ -322,7 +322,27 @@ de cada arquivo; a conferência limita o tamanho lido, por arquivo e no total.
 | `package_max_file_bytes` | 536870912 (512 MiB) | Maior arquivo aceito num pacote. |
 | `package_max_total_bytes` | 2147483648 (2 GiB) | Soma máxima dos arquivos de um pacote; não pode ser menor que o teto por arquivo. |
 
-`ads-launcher --installer-plan --package <dir>` roda a conferência sem conferir a assinatura
+### Assinatura do manifesto
+
+Antes de olhar a pasta, o lançador confere a assinatura Ed25519 (verificação estrita) dos bytes
+exatos do manifesto lido, sem lê-lo de novo depois. A assinatura fica no arquivo de nome igual ao
+do manifesto mais `manifest_signature_suffix` (para `ads-<versão>.update.json`,
+`ads-<versão>.update.json.sig`) e traz os 64 bytes em base64 padrão numa linha. A chave pública
+traz os 32 bytes em base64 padrão numa linha. Espaços e quebra de linha nas pontas são ignorados;
+arquivo que não é regular ou passa de 1 KiB é recusado. Chave ou assinatura ausente, ilegível ou
+malformada, ou assinatura que não confere, recusa o pacote; o motivo nunca cita o conteúdo.
+Não existe chave para desligar a conferência.
+
+| Chave de `defaults/installer.toml` | Padrão | Uso |
+|---|---|---|
+| `manifest_public_key_file` | `update-signing.pub` | Arquivo da chave pública confiável. Relativo parte da pasta do lançador; absoluto também vale. `--public-key <file>` o substitui numa execução. |
+| `manifest_signature_suffix` | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
+
+A [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md) prevê a chave
+embutida no lançador; enquanto o CI não gera nem publica a chave e a assinatura, o lançador lê a
+chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
+
+`ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
 `--installer-apply --consent --package <dir>` roda a mesma conferência antes de
 [instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
@@ -441,8 +461,8 @@ mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
 escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
 absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
-O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e o
-manifesto assinado são entregas seguintes da
+O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e a
+assinatura do manifesto no CI são entregas seguintes da
 ADR 0029 (em revisão).
 
 ## Prontidão do PowerShell

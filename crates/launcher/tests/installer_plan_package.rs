@@ -7,12 +7,24 @@ use std::{
     process::{Command, Output},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const CONTENT: &[u8] = b"daemon bytes";
+const TEST_SEED: [u8; 32] = [7; 32];
 
-/// A scratch folder with a package, its sibling manifest and a fake user profile.
+/// Writes the test key's signature of `file` beside it as `<file>.sig`.
+fn sign(file: &Path) {
+    let signature = SigningKey::from_bytes(&TEST_SEED).sign(&fs::read(file).unwrap());
+    let mut path = file.as_os_str().to_owned();
+    path.push(".sig");
+    fs::write(path, STANDARD.encode(signature.to_bytes())).unwrap();
+}
+
+/// A scratch folder with a package, its signed sibling manifest, the key that signed it in
+/// `test.pub` and a fake user profile.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -45,6 +57,11 @@ impl Scratch {
             "files": entries,
         });
         fs::write(root.join("pkg.update.json"), manifest.to_string()).unwrap();
+        sign(&root.join("pkg.update.json"));
+        let public = SigningKey::from_bytes(&TEST_SEED)
+            .verifying_key()
+            .to_bytes();
+        fs::write(root.join("test.pub"), STANDARD.encode(public)).unwrap();
         Self(root)
     }
 
@@ -62,10 +79,16 @@ impl Scratch {
             .unwrap()
     }
 
-    /// Runs the command, asserts that nothing under the scratch folder changed and returns the steps.
+    /// Runs the command, trusting `test.pub` for a package, asserts that nothing under the
+    /// scratch folder changed and returns the steps.
     fn steps(&self, args: &[&str]) -> Vec<Value> {
         let before = snapshot(&self.0);
-        let output = self.run(args);
+        let key: &[&str] = if args.contains(&"--package") {
+            &["--public-key", "test.pub"]
+        } else {
+            &[]
+        };
+        let output = self.run(&[args, key].concat());
         assert!(output.status.success(), "{output:?}");
         assert_eq!(snapshot(&self.0), before);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -80,7 +103,10 @@ impl Drop for Scratch {
             "pkg/bin/daemon",
             "pkg/bin/host",
             "pkg.update.json",
+            "pkg.update.json.sig",
+            "test.pub",
             "other.json",
+            "other.json.sig",
             "launcher.toml",
         ] {
             let _ = fs::remove_file(self.0.join(file));
@@ -144,6 +170,18 @@ fn an_altered_file_blocks_the_package() {
 }
 
 #[test]
+fn a_manifest_signed_by_another_key_blocks_the_package() {
+    let scratch = Scratch::new("other-key");
+    let other = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+    fs::write(scratch.0.join("test.pub"), STANDARD.encode(other)).unwrap();
+    let steps = scratch.steps(&["--package", "pkg"]);
+    assert_blocked(
+        &steps[0],
+        "manifest signature does not match the public key",
+    );
+}
+
+#[test]
 fn a_missing_folder_blocks_the_package() {
     let scratch = Scratch::new("missing");
     let steps = scratch.steps(&["--package", "absent"]);
@@ -161,6 +199,7 @@ fn the_manifest_can_be_named_and_a_bad_one_is_not_quoted() {
     assert_blocked(&absent[0], "manifest cannot be read");
 
     fs::write(scratch.0.join("other.json"), r#"{"private-marker": 1}"#).unwrap();
+    sign(&scratch.0.join("other.json"));
     let invalid = scratch.steps(&["--package", "pkg", "--manifest", "other.json"]);
     assert_blocked(&invalid[0], "manifest is not a valid update manifest");
     assert!(!invalid[0].to_string().contains("private-marker"));
@@ -244,6 +283,15 @@ fn incomplete_arguments_print_the_usage_and_no_report() {
         &["--package", ""],
         &["--package", "--manifest"],
         &["--package", "pkg", "--manifest"],
+        &["--package", "pkg", "--public-key"],
+        &[
+            "--package",
+            "pkg",
+            "--public-key",
+            "a.pub",
+            "--public-key",
+            "b.pub",
+        ],
         &["--manifest", "pkg.update.json"],
         &["--config", "launcher.toml"],
         &["--package", "pkg", "--config"],

@@ -7,6 +7,8 @@ use std::{
     process::{Command, Output},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -14,8 +16,10 @@ const BUILD: &str = "dev-20300102-0123456";
 const CONTENT: &[u8] = b"daemon bytes";
 const PREFIX: &str = "installer-apply-";
 const CLEANUP_MAX_DEPTH: usize = 16;
+const PACKAGE: [&str; 4] = ["--package", "pkg", "--public-key", "test.pub"];
 
-/// A scratch folder with a package, its sibling manifest and fake user folders.
+/// A scratch folder with a package, its signed sibling manifest, the key that signed it
+/// in `test.pub` and fake user folders.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -37,8 +41,18 @@ impl Scratch {
             "created_at": "2030-01-02T03:04:05Z",
             "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
         });
-        fs::write(root.join("pkg.update.json"), manifest.to_string()).unwrap();
+        let manifest = manifest.to_string();
+        fs::write(root.join("pkg.update.json"), &manifest).unwrap();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let signature = key.sign(manifest.as_bytes()).to_bytes();
+        fs::write(root.join("pkg.update.json.sig"), STANDARD.encode(signature)).unwrap();
+        let public = key.verifying_key().to_bytes();
+        fs::write(root.join("test.pub"), STANDARD.encode(public)).unwrap();
         Self(root)
+    }
+
+    fn apply(&self, flags: &[&str]) -> Output {
+        self.run(&[&["--installer-apply"], flags, &PACKAGE].concat())
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -93,7 +107,7 @@ fn install_asks_once_then_applies_and_prints_the_summary() {
     let scratch = Scratch::new("install-yes");
 
     let output = scratch.run_with_input(
-        &["--install", "--package", "pkg"],
+        &["--install", "--package", "pkg", "--public-key", "test.pub"],
         "y
 ",
     );
@@ -191,7 +205,7 @@ fn is_link(meta: &fs::Metadata) -> bool {
 fn an_intact_package_is_installed_and_made_current() {
     let scratch = Scratch::new("intact");
 
-    let output = scratch.run(&["--installer-apply", "--consent", "--package", "pkg"]);
+    let output = scratch.apply(&["--consent"]);
 
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -212,7 +226,7 @@ fn a_blocked_package_exits_with_an_error_and_writes_nothing() {
     let scratch = Scratch::new("blocked");
     fs::write(scratch.0.join("pkg/bin/daemon"), b"daemon bytez").unwrap();
 
-    let output = scratch.run(&["--installer-apply", "--consent", "--package", "pkg"]);
+    let output = scratch.apply(&["--consent"]);
 
     assert!(!output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -224,10 +238,39 @@ fn a_blocked_package_exits_with_an_error_and_writes_nothing() {
 }
 
 #[test]
+fn a_package_signed_by_another_key_exits_with_an_error_and_writes_nothing() {
+    let scratch = Scratch::new("other-key");
+    let other = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+    fs::write(scratch.0.join("test.pub"), STANDARD.encode(other)).unwrap();
+
+    let output = scratch.apply(&["--consent"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("manifest signature does not match the public key"),
+        "{stderr}"
+    );
+    assert_eq!(scratch.local_entries(), 0);
+}
+
+#[test]
+fn without_a_public_key_option_the_key_beside_the_launcher_is_required() {
+    let scratch = Scratch::new("default-key");
+
+    let output = scratch.run(&["--installer-apply", "--consent", "--package", "pkg"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("public key cannot be read"), "{stderr}");
+    assert_eq!(scratch.local_entries(), 0);
+}
+
+#[test]
 fn a_package_without_consent_is_refused_and_writes_nothing() {
     let scratch = Scratch::new("consent");
 
-    let output = scratch.run(&["--installer-apply", "--package", "pkg"]);
+    let output = scratch.apply(&[]);
 
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(scratch.local_entries(), 0);
@@ -237,7 +280,7 @@ fn a_package_without_consent_is_refused_and_writes_nothing() {
 fn a_dry_run_lists_the_steps_and_writes_nothing() {
     let scratch = Scratch::new("dry-run");
 
-    let output = scratch.run(&["--installer-apply", "--dry-run", "--package", "pkg"]);
+    let output = scratch.apply(&["--dry-run"]);
 
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
