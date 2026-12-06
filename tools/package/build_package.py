@@ -1,12 +1,14 @@
 """Monta o pacote versionado e o manifesto com SHA-256 por arquivo (ADR 0029, ADR 0015).
 
+  python3 tools/package/build_package.py stage --source PASTA --out PASTA_NOVA --component NOME ...
   python3 tools/package/build_package.py build --source PASTA --version V --out PASTA_SAIDA
       [--commit SHA --created-at INSTANTE]
   python3 tools/package/build_package.py verify --manifest ARQUIVO --archive ARQUIVO
   python3 tools/package/build_package.py verify-dir --manifest ARQUIVO --dir PASTA
   python3 tools/package/build_package.py inventory --manifest ARQUIVO [--component NOME ...]
 
-`build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
+`stage` copia para uma pasta nova só os executáveis Windows não vazios pedidos por `--component`, um nome sem `.exe`
+por opção. `build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
 existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
 falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
 Com `--commit` (40 hexadecimais minúsculos) e `--created-at` (instante UTC do contrato), sempre os dois juntos, grava
@@ -27,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import zipfile
@@ -308,6 +311,33 @@ def _validate_component_name(name):
         raise PackageError("nome de componente inválido: %r (não use caminho absoluto)" % (name,))
 
 
+def stage(source, out, components):
+    source, out = Path(source), Path(out)
+    binaries = []
+    seen = set()
+    for component in components:
+        _validate_component_name(component)
+        name = component + EXE_SUFFIX
+        check_update_path(name)
+        if name.lower() in seen:
+            raise PackageError("componente repetido: %s" % name)
+        seen.add(name.lower())
+        binary = source / name
+        try:
+            info = binary.lstat()
+        except FileNotFoundError as error:
+            raise PackageError("binário ausente: %s" % name) from error
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            raise PackageError("binário vazio ou inválido: %s" % name)
+        binaries.append(binary)
+    try:
+        out.mkdir()
+    except FileExistsError as error:
+        raise PackageError("a pasta para os binários já existe: %s" % out) from error
+    for binary in binaries:
+        shutil.copyfile(binary, out / binary.name)
+
+
 def check_inventory(manifest, components=WINDOWS_COMPONENTS, suffix=EXE_SUFFIX):
     """Falha se algum componente obrigatório não estiver na raiz do pacote ou estiver vazio."""
     if not components:
@@ -326,6 +356,10 @@ def check_inventory(manifest, components=WINDOWS_COMPONENTS, suffix=EXE_SUFFIX):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    stage_parser = sub.add_parser("stage")
+    stage_parser.add_argument("--source", required=True)
+    stage_parser.add_argument("--out", required=True)
+    stage_parser.add_argument("--component", action="append", required=True)
     build_parser = sub.add_parser("build")
     build_parser.add_argument("--source", required=True)
     build_parser.add_argument("--version", required=True)
@@ -343,7 +377,9 @@ def main(argv=None):
     inventory_parser.add_argument("--component", action="append")
     args = parser.parse_args(argv)
     try:
-        if args.command == "build":
+        if args.command == "stage":
+            stage(args.source, args.out, args.component)
+        elif args.command == "build":
             archive, manifest = build(args.source, args.version, args.out, args.commit, args.created_at)
             verify(manifest, archive)
             print("pacote: %s\nmanifesto: %s" % (archive, manifest))

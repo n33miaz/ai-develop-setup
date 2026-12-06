@@ -162,21 +162,29 @@ Só executa passos que não pedem backup; um passo que pede (organização de ar
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
 alterado. Nos atalhos, abre a pasta base do perfil sem aceitar unidade de rede, cria só as subpastas
-que faltam sem seguir ponto de reanálise e grava o `.lnk` exclusivamente como arquivo novo: qualquer
-arquivo existente que o instalador não tenha registrado faz o passo falhar sem ser tocado. Se o
+que faltam sem seguir ponto de reanálise, grava o `.lnk` completo num arquivo temporário
+`~shortcut-*.tmp` da mesma pasta e só então o renomeia para o nome final, sem substituir: qualquer
+arquivo existente que o instalador não tenha registrado faz o passo falhar sem ser tocado. Se a
+gravação falha, o temporário é removido pelo próprio identificador aberto e o comando pode ser
+repetido; uma interrupção do processo pode deixar o temporário, que nunca é reaproveitado nem
+apagado depois. Se o
 diário não pode ser gravado (por exemplo, a pasta de instalação não pôde ser criada ou o diário está
 em uso por outro processo), o comando para e relata o erro do diário, e o resultado daquele passo
 não fica registrado; a exceção, a descarga em disco que falha depois de a linha ser gravada, está no
-[diário](#diário-de-instalação). O pacote ainda não faz parte do plano. Este plano é próprio do
-comando e não é o de `--installer-plan`: usa só os padrões embutidos, sem a sobreposição da pasta de
-controle, e não lê `dry_run` nem `consent_before_creating_folders`.
+[diário](#diário-de-instalação). O pacote entra com `--package` ([Instalação do pacote](#instalação-do-pacote)). Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
+embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
+`consent_before_creating_folders`.
 
 ### Retomada
 
 Rodar o comando de novo, sempre com `--consent`, retoma pelo [diário](#diário-de-instalação). Um
 passo concluído é só conferido: se a pasta continua lá e privada da conta, ou se o atalho `.lnk`
 continua lá como arquivo comum com a mesma identidade no volume, tamanho e SHA-256 do recibo
-registrado, sai como `already_done`, sem rodar e sem linha nova no diário. Se não continua, roda de
+registrado para aquele destino, sai como `already_done`, sem rodar e sem linha nova no diário. Uma
+falha posterior (por exemplo, o atalho aberto por outro processo) não descarta o recibo: a execução
+que volta a conferi-lo anexa `already_done`. O mesmo vale ao voltar a um destino anterior, depois de
+`APPDATA` ou `USERPROFILE` mudarem: cada destino é conferido pelo próprio recibo. Recibos antigos,
+sem destino, valem para o arquivo que descrevem. Se não continua, roda de
 novo e o resultado é anexado: uma pasta ou atalho registrado que foi removido é recriado; uma pasta
 que virou arquivo ou ficou acessível a outra conta, ou um atalho alterado, substituído (mesmo com
 bytes idênticos), trocado por link ou sem recibo no diário, faz o passo falhar, sem alterar o que
@@ -189,6 +197,35 @@ ser lido (veja as condições abaixo) ou que é de outro plano, isto é, tem com
 que o plano atual não tem (por exemplo, uma pasta que saiu de `apply_folders`). O diário não guarda
 a identificação do plano: um passo novo no plano é só um passo pendente. Nos dois casos, mova o
 arquivo para outro lugar para rodar todos os passos de novo.
+
+### Instalação do pacote
+
+`ads-launcher --installer-apply --consent --package <dir> [--manifest <file>]` instala uma pasta
+de pacote já extraída. Antes de ler o diário ou rodar qualquer passo, o comando faz a
+[conferência do pacote](#conferência-do-pacote) com os tetos padrão do lançador e confere a raiz do
+produto; o manifesto padrão é o vizinho `<dir>.update.json`. Pacote bloqueado termina com erro
+(`package blocked, nothing was changed: <motivo>`) e código de saída diferente de zero, sem gravar
+nada. A assinatura do manifesto continua não conferida: o comando garante que a pasta bate com o
+manifesto informado, não que o pacote é confiável.
+
+Com o pacote íntegro, o plano ganha o passo `install_package` depois das pastas e antes de
+qualquer passo que pede backup. O passo copia cada arquivo listado para a montagem da versão
+(`build` do manifesto) pelo [layout por versão](#layout-de-instalação-por-usuário-e-desinstalação)
+e só então troca o ponteiro `current`. A cópia abre cada pasta do pacote sem seguir link nem
+junção, lê só os caminhos do manifesto e para no teto de tamanho. Depois confere a própria cópia
+contra o manifesto, então um arquivo trocado ou alterado entre a conferência e a cópia faz o passo
+falhar sem trocar a versão.
+
+O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
+`already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
+execução parou depois da troca do ponteiro e antes da linha do diário, a nova execução vê a versão
+já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
+no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
+
+Falha ou interrupção mantém a versão anterior como atual. A montagem
+`versions/.<versão>.partial` de uma cópia recusada ou interrompida fica no disco para inspeção, e a
+próxima tentativa da mesma versão recusa enquanto ela existir: faça backup dela e mova-a para fora
+da instalação antes de tentar de novo. A remoção automática dessa montagem ainda não existe.
 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
@@ -210,7 +247,8 @@ no seguinte. Se a descarga falha
 depois de a linha ser gravada, o anexo relata o erro, mas a linha fica e conta como resultado do
 passo. Se outro processo está gravando o diário, o anexo recusa com `WouldBlock` e não altera o
 arquivo. `outcome` é `done`, `already_done`, `skipped_needs_backup` ou `failed`; em atalho concluído (`done`),
-`detail` guarda o recibo do arquivo criado (volume, identificador, tamanho e SHA-256), e em falha
+`detail` guarda o recibo do arquivo
+(`volume:id:id:tamanho:sha256:destino`, com o caminho resolvido; recibos antigos param no SHA-256), e em falha
 traz o motivo, que pode conter o caminho absoluto e texto do sistema.
 O diário fica na pasta do usuário e nunca guarda segredos.
 
@@ -224,6 +262,21 @@ ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravaç
 desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário gravado antes de as
 linhas terem `schema_version` é recusado assim. Para recomeçar, mova o arquivo para outro lugar:
 todos os passos voltam a ficar pendentes.
+
+## Plano de desinstalação
+
+`ads-launcher --uninstall-plan` deriva uma lista JSON somente dos passos concluídos no diário
+`installer-apply.jsonl`. O comando não cria, move nem apaga nada. Cada item tem `id`, `action`,
+`target` e, quando necessário, `reason`; a ação é `remove_folder`, `preserve_folder` ou
+`not_removable`.
+
+Só `install_folder` e `folder:<nome>` reconhecidos em `apply_folders` entram como remoções ou
+preservação. Pastas de dados configuradas em `apply_folders` são preservadas por padrão e nunca
+aparecem como removíveis. Um diário ausente ou vazio não conclui nenhuma remoção. Diário corrompido,
+de outra conta, de esquema desconhecido, incompleto ou com passo não reconhecido recusa o relatório
+ou marca o item como `not_removable`. Caminhos relativos, fora da raiz, links e junções também são
+marcados como não removíveis. Os passos de atalho (`shortcut:*`) ainda não são reconhecidos por este
+relatório: saem como `not_removable`, e a pasta de instalação também.
 
 ## Conferência do pacote
 
@@ -242,7 +295,9 @@ de cada arquivo; a conferência limita o tamanho lido, por arquivo e no total.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência sem conferir a assinatura
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
-A conferência ainda não está ligada à troca de versão. A consulta de saúde e a confirmação do
+`--installer-apply --consent --package <dir>` roda a mesma conferência antes de
+[instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
+ligada à atualização nem à inicialização. A consulta de saúde e a confirmação do
 commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).

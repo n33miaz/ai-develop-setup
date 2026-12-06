@@ -20,6 +20,7 @@ mod plan;
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
+mod uninstall;
 mod verify;
 
 use std::{
@@ -34,7 +35,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>]] | --installer-apply --consent | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -334,13 +335,33 @@ fn installer_env() -> plan::UserEnv {
 
 fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag] = args.as_slice()
+        && flag == "--uninstall-plan"
+    {
+        let report = uninstall::run_command(env::var_os("LOCALAPPDATA"))?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.first().is_some_and(|flag| flag == "--installer-apply") {
-        let consent = match &args[1..] {
-            [] => false,
-            [flag] if flag == installer_apply::CONSENT_FLAG => true,
+        let (consent, rest) = match &args[1..] {
+            [flag, rest @ ..] if flag == installer_apply::CONSENT_FLAG => (true, rest),
+            [] => (false, &[][..]),
             _ => return Err(USAGE.into()),
         };
-        for line in installer_apply::run_command(consent, installer_env())? {
+        let package = match package_args(rest)? {
+            Some(package) => Some(installer_apply::PackageRequest {
+                root: package.root,
+                manifest: package.manifest,
+                limits: Config::load(None)?.package_limits(),
+            }),
+            None => None,
+        };
+        for line in installer_apply::run_install(
+            consent,
+            installer_env(),
+            package,
+            &install::protected_folders(),
+        )? {
             println!("{line}");
         }
         return Ok(ExitCode::SUCCESS);

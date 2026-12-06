@@ -166,7 +166,7 @@ pub(crate) fn layout_and_shortcuts(
         .into_iter()
         .filter_map(|step| match step.kind {
             installer_apply::StepKind::PrivateFolder(path) => Some(path),
-            installer_apply::StepKind::OrganizeFiles => None,
+            _ => None,
         })
         .collect();
     let layout = first_run::plan(&folders, &[]);

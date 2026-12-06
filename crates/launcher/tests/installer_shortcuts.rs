@@ -36,6 +36,10 @@ impl Profile {
     }
 
     fn apply(&self, consent: bool) -> Output {
+        self.apply_in(consent, "roaming")
+    }
+
+    fn apply_in(&self, consent: bool, app_data: &str) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ads-launcher"));
         command.arg("--installer-apply");
         if consent {
@@ -44,7 +48,7 @@ impl Profile {
         command
             .current_dir(&self.0)
             .env("LOCALAPPDATA", self.0.join("local"))
-            .env("APPDATA", self.0.join("roaming"))
+            .env("APPDATA", self.0.join(app_data))
             .env("USERPROFILE", self.0.join("profile"))
             .env("TEMP", self.0.join("temp"))
             .env("TMP", self.0.join("temp"))
@@ -53,8 +57,13 @@ impl Profile {
     }
 
     fn link(&self) -> PathBuf {
+        self.link_in("roaming")
+    }
+
+    fn link_in(&self, app_data: &str) -> PathBuf {
         self.0
-            .join("roaming/Microsoft/Windows/Start Menu/Programs/ai-develop-setup.lnk")
+            .join(app_data)
+            .join("Microsoft/Windows/Start Menu/Programs/ai-develop-setup.lnk")
     }
 
     fn journal(&self) -> String {
@@ -120,6 +129,7 @@ fn an_unrecorded_file_and_a_replacement_with_identical_bytes_are_preserved() {
     let refused = profile.apply(true);
     assert!(!refused.status.success());
     assert_eq!(fs::read(&path).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     assert!(
         String::from_utf8_lossy(&refused.stderr)
             .contains("step shortcut:start_menu:ai-develop-setup.lnk failed")
@@ -136,4 +146,30 @@ fn an_unrecorded_file_and_a_replacement_with_identical_bytes_are_preserved() {
     let journal = profile.journal();
     let last: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
     assert_eq!(last["outcome"], "failed");
+}
+
+#[test]
+fn each_destination_keeps_its_own_receipt_when_app_data_changes_and_returns() {
+    let profile = Profile::new("destinations");
+    fs::create_dir_all(profile.0.join("other")).unwrap();
+
+    let first = profile.apply_in(true, "roaming");
+    assert!(first.status.success(), "{first:?}");
+    let original = fs::read(profile.link()).unwrap();
+
+    let moved = profile.apply_in(true, "other");
+    assert!(moved.status.success(), "{moved:?}");
+    let other = fs::read(profile.link_in("other")).unwrap();
+
+    for app_data in ["roaming", "other", "roaming"] {
+        let back = profile.apply_in(true, app_data);
+        assert!(back.status.success(), "{app_data}: {back:?}");
+        assert!(
+            String::from_utf8(back.stdout)
+                .unwrap()
+                .ends_with("shortcut:start_menu:ai-develop-setup.lnk: already_done\n")
+        );
+    }
+    assert_eq!(fs::read(profile.link()).unwrap(), original);
+    assert_eq!(fs::read(profile.link_in("other")).unwrap(), other);
 }

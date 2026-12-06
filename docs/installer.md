@@ -20,19 +20,19 @@ Cada passo que já existe na develop está descrito em [Passos disponíveis](#pa
 
 ## Passos disponíveis
 
-Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só `--installer-apply --consent` grava: cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` dentro dela, o diário `installer-apply.jsonl` e, no Windows, os atalhos `.lnk` habilitados.
+Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso, só `--installer-apply --consent` grava: cria a pasta de instalação em `%LOCALAPPDATA%`, as `apply_folders` dentro dela e o diário `installer-apply.jsonl`, e, com `--package`, a pasta da versão e o ponteiro `current`, e, no Windows, os atalhos `.lnk` habilitados.
 
 ### Conferência do pacote
 
 - Arquivo: módulo `verify` do lançador; chaves `package_max_file_bytes` e `package_max_total_bytes` na configuração do lançador e `package_source`/`package_channel` em `defaults/installer.toml`.
 - O que muda: nada. Só lê a pasta extraída e a compara com o manifesto.
 - Nunca toca: arquivos fora da pasta conferida; recusa link, ponto de reanálise e caminho que saia dela. Regras e tetos em [Conferência do pacote](../crates/launcher/README.md#conferência-do-pacote).
-- Limite atual: só o relatório de simulação a chama (`--installer-plan --package`); não é chamada pelo `--installer-apply`, na troca de versão nem na inicialização, e a assinatura do manifesto não é conferida.
+- Limite atual: chamada pelo relatório de simulação (`--installer-plan --package`) e pelo `--installer-apply --consent --package`, antes de qualquer passo; não é chamada na atualização nem na inicialização, e a assinatura do manifesto não é conferida.
 
 ### Layout de instalação
 
 - Arquivo: `install_dir_relative` em `defaults/installer.toml` (padrão `ai-develop-setup`, relativo a `%LOCALAPPDATA%`; teste de formato em `installer_defaults_tests.rs`).
-- O que muda: o parâmetro é validado e `--installer-apply --consent` cria a pasta de instalação configurada quando ela não existe. O módulo `install` tem a pasta por versão, o ponteiro atômico e a [desinstalação segura](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação), mas nenhum comando o chama (só os testes).
+- O que muda: o parâmetro é validado e `--installer-apply --consent` cria a pasta de instalação configurada quando ela não existe. Com `--package`, o módulo `install` monta a pasta da versão e troca o ponteiro atômico ([Instalação do pacote](../crates/launcher/README.md#instalação-do-pacote)). A [desinstalação segura](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) existe no módulo, mas nenhum comando a chama (só os testes).
 
 ### Atalhos
 
@@ -50,8 +50,9 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 
 - Arquivo: módulos `installer_apply`, `journal` e `shortcuts` do lançador; `install_dir_relative`, `apply_folders`, `apply_journal_file`, `create_start_menu_shortcut`, `create_desktop_shortcut`, `shortcut_name` e `file_organization_enabled` em `defaults/installer.toml`.
 - O que muda: com `--installer-apply --consent`, cria a pasta de instalação, as `apply_folders` que faltam e, no Windows, os atalhos `.lnk` habilitados, anexando ao diário o resultado de cada passo executado ou pulado. Detalhes em [Aplicação do plano do instalador](../crates/launcher/README.md#aplicação-do-plano-do-instalador).
-- Retomada: rodar de novo confere cada passo concluído; se a pasta continua lá e privada da conta, ou se o atalho continua lá como arquivo comum com a mesma identidade, tamanho e SHA-256 do recibo, sai como `already_done` sem linha nova no diário, e senão o passo roda de novo (recriando item removido ou falhando se o item no disco mudou). Diário ilegível ou de outro plano é recusado antes de qualquer passo ([Retomada](../crates/launcher/README.md#retomada)).
-- Nunca toca: o conteúdo de pasta que já existe nem arquivo no caminho do atalho que o instalador não tenha criado. Passo que pede backup (organização de arquivos) é pulado.
+- Retomada: rodar de novo confere cada passo concluído; se a pasta continua lá e privada da conta, ou se o atalho continua lá como arquivo comum com a mesma identidade, tamanho e SHA-256 do recibo daquele destino, sai como `already_done` (com linha nova no diário só se o último resultado era uma falha ou outro destino), e senão o passo roda de novo (recriando item removido ou falhando se o item no disco mudou). Diário ilegível ou de outro plano é recusado antes de qualquer passo ([Retomada](../crates/launcher/README.md#retomada)).
+- Pacote: com `--package <dir> [--manifest <file>]`, o pacote é conferido antes de qualquer passo; bloqueado, nada é gravado e o código de saída é diferente de zero. Íntegro, o passo `install_package` copia os arquivos do manifesto sem seguir link nem junção, confere a cópia e só então troca o ponteiro. Falha ou interrupção mantém a versão anterior; a montagem `versions/.<versão>.partial` de uma cópia recusada fica para inspeção e precisa sair antes de tentar a mesma versão de novo ([Instalação do pacote](../crates/launcher/README.md#instalação-do-pacote)).
+- Nunca toca: o conteúdo de pasta que já existe nem arquivo no caminho do atalho que o instalador não tenha criado. Também nunca toca uma versão já publicada. Passo que pede backup (organização de arquivos) é pulado.
 
 ### Relatório de simulação
 
@@ -67,8 +68,8 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 
 | Fatia | Estado |
 |---|---|
-| Pacote e manifesto assinado no CI | O workflow `package.yml` gera um pacote de teste a partir de uma pasta de fixture, com manifesto com SHA-256 por arquivo, e confere o zip e a pasta extraída contra ele com os comandos `verify` e `verify-dir` de `tools/package/build_package.py` (recusam arquivo alterado, truncado, faltando, sobrando, link simbólico e caminho fora da pasta). O comando `inventory` do mesmo script confere que o manifesto lista o lançador, o daemon, o host e a casca na raiz, mas o workflow ainda não o executa. O esquema do manifesto está em `contracts/`. A assinatura do manifesto, o pacote com os binários reais e a publicação ainda faltam. |
-| Programa de instalação por usuário | Não existe. O lançador (`ads-launcher`) supervisiona daemon, host e casca e já tem o verificador de pacote contra o manifesto (SHA-256, arquivos faltando ou sobrando, caminhos inseguros), chamado só por `--installer-plan --package`, e não pelo `--installer-apply`, na troca de versão nem na inicialização. O módulo `install` já tem a pasta por versão e o ponteiro atômico, mas nenhum comando o chama; a troca de versão na atualização e o rollback dependem da entrega de atualização da ADR 0015. Os parâmetros do instalador existem em `defaults/installer.toml`, com testes no lançador. O `--installer-apply` registra os passos no [diário de instalação](../crates/launcher/README.md#diário-de-instalação) e [retoma](#aplicação-e-retomada) por ele. |
+| Pacote e manifesto assinado no CI | O workflow `package.yml` testa o empacotador com uma fixture e gera o artefato `package-windows` com o lançador, o daemon e o host de terminal compilados em release. O artefato contém o ZIP, o manifesto com SHA-256 por arquivo e o manifesto de atualização com o commit e sua data em UTC. Antes de disponibilizá-lo, `verify` confere o ZIP, `verify-dir` confere a pasta extraída e `inventory` exige os três executáveis na raiz. O workflow roda manualmente e em PRs que alteram o empacotador, seus testes ou o próprio workflow. A casca Tauri, a assinatura do manifesto e a publicação de versões ainda faltam. |
+| Programa de instalação por usuário | Não existe. O lançador (`ads-launcher`) supervisiona daemon, host e casca e já tem o verificador de pacote contra o manifesto (SHA-256, arquivos faltando ou sobrando, caminhos inseguros), chamado por `--installer-plan --package` e por `--installer-apply --consent --package`, que instala o pacote conferido na pasta da versão e troca o ponteiro atômico, mas não na atualização nem na inicialização; a assinatura do manifesto ainda não é conferida. A troca de versão na atualização e o rollback dependem da entrega de atualização da ADR 0015. No Windows, o mesmo comando cria os atalhos `.lnk` habilitados. Os parâmetros do instalador existem em `defaults/installer.toml`, com testes no lançador. O `--installer-apply` registra os passos no [diário de instalação](../crates/launcher/README.md#diário-de-instalação) e [retoma](#aplicação-e-retomada) por ele. |
 | Desinstalação segura | Não há desinstalador nem comando. O módulo `install` já tem o dry-run e a [remoção](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) do layout por versão, chamados só pelos testes. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; ainda não há comando que remova os atalhos. |
 | Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação, as pastas privadas de `apply_folders` e, no Windows, os atalhos `.lnk` configurados, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). Falta ligá-lo ao programa de instalação, executar a consulta de status de cada ferramenta e criar o cofre. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
@@ -83,7 +84,7 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 
 ## O que falta
 
-- Pacote e manifesto assinado gerados pelo CI.
+- Incluir a casca Tauri no pacote, assinar o manifesto de atualização e publicar a versão.
 - Programa de instalação por usuário e desinstalação segura.
 - Ligar o plano de primeiro uso ao instalador, com o cofre, os perfis de conta e as fontes de status de cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.

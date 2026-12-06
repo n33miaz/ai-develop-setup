@@ -92,15 +92,23 @@ pub(crate) fn plan(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
 }
 
 /// Creates the folders the plan found missing, each private to the current user, then plans
-/// again. Folders that exist are never changed and nothing inside them is opened.
+/// again. Folders that exist are never changed and nothing inside them is opened. A folder
+/// still missing after a failed creation is `Unusable` with that error.
 pub(crate) fn apply(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
-    for path in folders {
-        if folder_state(path) == FolderState::Missing {
-            // A failure shows up as `Unusable` in the plan below.
-            let _ = create_private(path);
+    let failures: Vec<Option<io::Error>> = folders
+        .iter()
+        .map(|path| match folder_state(path) {
+            FolderState::Missing => create_private(path).err(),
+            _ => None,
+        })
+        .collect();
+    let mut result = plan(folders, tools);
+    for (folder, failure) in result.folders.iter_mut().zip(failures) {
+        if let (FolderState::Missing, Some(error)) = (&folder.state, failure) {
+            folder.state = FolderState::Unusable(error.to_string());
         }
     }
-    plan(folders, tools)
+    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,9 +154,15 @@ fn folder_state(path: &Path) -> FolderState {
 
 fn create_private(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|error| during("parent folder", error))?;
     }
-    ControlDir::open_user_owned(path, true).map(drop)
+    ControlDir::open_user_owned(path, true)
+        .map(drop)
+        .map_err(|error| during("private folder", error))
+}
+
+fn during(stage: &str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("could not create {stage}: {error}"))
 }
 
 fn tool_check(source: &dyn StatusSource) -> ToolCheck {

@@ -1167,6 +1167,48 @@ fn check_change_after_license(overrides: &str) {
     assert!(Path::new(&seen).is_file() && Path::new(&unseen).is_file());
 }
 
+#[test]
+fn a_failed_execution_is_never_recorded_before_its_start() {
+    let mut bench = Bench::new();
+    let unseen = bench.at(&bench.at(&bench.work.clone(), "cache"), "unseen.txt");
+    let gate = bench.gate("").after_license({
+        let unseen = unseen.clone();
+        move || fs::write(&unseen, "unseen").unwrap()
+    });
+    bench.made.push(PathBuf::from(&unseen));
+    let (action, approval, hash, _) = purge(&mut bench, &gate, "act-early-end");
+    let desk = bench.desk(vec![gate]);
+    let approve = params(&action, &approval, &hash, "approve");
+    assert_eq!(
+        desk.answer(&session(), &approve, &new_id().unwrap()),
+        Ok(false)
+    );
+
+    let action_stream = format!("action/{}", action.as_str());
+    let next = stream(&desk, &action_stream).len() as u64 + 1;
+    let started_at = now_ts().unwrap();
+    let outcome = desk.with_gates_ok(|log, gates| {
+        gates[0]
+            .execute(
+                log,
+                &action,
+                daemon_meta(next, &started_at),
+                daemon_meta(next + 1, "2020-01-01T00:00:00Z"),
+            )
+            .unwrap()
+    });
+    assert!(outcome.operation.is_err());
+    assert_eq!(outcome.recorded.unwrap().state, State::Failed);
+    let events = stream(&desk, &action_stream);
+    let [.., (_, started), (_, failed)] = &events[..] else {
+        panic!("expected the start and the failure: {events:?}");
+    };
+    assert_eq!(started["type"], "urn:ads:event:action.started:1");
+    assert_eq!(failed["data"]["error_code"], "E_FS_EFFECTS_CHANGED");
+    assert_eq!(started["ts"], started_at.as_str());
+    assert_eq!(failed["ts"], started["ts"]);
+}
+
 #[cfg(windows)]
 #[test]
 fn the_list_stops_at_its_ceiling_and_says_there_is_more() {
@@ -1220,6 +1262,38 @@ fn check_list_ceiling(overrides: &str) {
     assert!(item["effects"].is_object());
     let reply = json!({"approvals": page.approvals, "more": page.more, "unreadable": u64::MAX});
     assert!(serde_json::to_vec(&reply).unwrap().len() <= max);
+}
+
+#[test]
+fn the_list_never_takes_an_action_one_byte_past_its_ceiling() {
+    let mut bench = Bench::new();
+    let gate = bench.gate(OVER_LIMIT);
+    for name in ["act-first", "act-second", "act-third"] {
+        bench.waiting(&gate, name);
+    }
+    let log = bench.log.take().unwrap();
+    let unbounded = desk_with(log, vec![gate], usize::MAX);
+    let all = unbounded.pending(&session()).unwrap().approvals;
+    assert_eq!(all.len(), 3);
+    // The room of the envelope and, for each of the two oldest actions, its separator.
+    let two = 128
+        + all[..2]
+            .iter()
+            .map(|item| serde_json::to_vec(item).unwrap().len() + 1)
+            .sum::<usize>();
+    let Desk {
+        mut log, mut gates, ..
+    } = unbounded.inner.into_inner().unwrap();
+
+    for (max, listed) in [(two, 2), (two - 1, 1)] {
+        let desk = desk_with(log, gates, max);
+        let page = desk.pending(&session()).unwrap();
+        assert_eq!(page.approvals, all[..listed], "ceiling of {max} bytes");
+        assert!(page.more);
+        let reply = json!({"approvals": page.approvals, "more": page.more, "unreadable": u64::MAX});
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= max);
+        Desk { log, gates, .. } = desk.inner.into_inner().unwrap();
+    }
 }
 
 #[cfg(windows)]

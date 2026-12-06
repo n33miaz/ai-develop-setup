@@ -196,6 +196,29 @@ fn nothing_is_planned_outside_the_chosen_folder() {
         names.len()
     );
     assert_eq!(p.root.as_str(), ROOT);
+    let skipped: Vec<_> = p
+        .skipped
+        .as_slice()
+        .iter()
+        .map(|s| (s.name.as_str(), s.reason.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("$HOME.txt", "unsafe_name"),
+            ("..x", "hidden"),
+            (".hidden", "hidden"),
+            ("100%.txt", "unsafe_name"),
+            ("COM1.txt", "unsafe_name"),
+            ("a*b.jpg", "unsafe_name"),
+            ("a~1.txt", "unsafe_name"),
+            ("nul", "unsafe_name"),
+            ("trailing ", "unsafe_name"),
+            ("trailing.", "unsafe_name"),
+            ("x..", "unsafe_name"),
+            ("~tmp.txt", "unsafe_name"),
+        ]
+    );
 }
 
 #[test]
@@ -770,4 +793,74 @@ fn verify_refuses_a_source_the_planner_never_moves() {
         let r = verify(&record, &OrganizePolicy::recommended(), &fence);
         assert!(matches!(r, Err(VerifyError::Move { index: 0 })), "{source}");
     }
+}
+
+// A dotless i (U+0131) differs from "i" in lower case only; a sharp s (U+00DF) is "SS" in upper.
+#[test]
+fn listed_names_equal_in_upper_case_conflict() {
+    let p = make(&[file("stra\u{df}e.txt"), file("STRASSE.txt")]);
+    assert_eq!(sources(&p), Vec::<&str>::new());
+    assert!(
+        p.skipped
+            .as_slice()
+            .iter()
+            .all(|s| s.reason.as_str() == "name_conflict")
+    );
+}
+
+#[test]
+fn target_folder_names_equal_in_upper_case_are_reserved() {
+    for kind in [EntryKind::File, EntryKind::Symlink, EntryKind::Other] {
+        let p = make(&[entry("\u{131}mages", kind), file("a.jpg"), file("b.pdf")]);
+        assert_eq!(sources(&p), ["b.pdf"], "{kind:?}");
+    }
+}
+
+#[test]
+fn verify_compares_names_in_either_case() {
+    let policy = OrganizePolicy::recommended();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let item = |source: &str, category: &str| {
+        serde_json::json!({
+            "source": source,
+            "destination": format!("{category}/{source}"),
+            "backup": format!(".ads-backup/01JD0000000000000000000001/{source}"),
+            "category": category,
+            "consent": true,
+        })
+    };
+    for (moves, refused) in [
+        (vec![item("\u{131}mages", "other")], 0),
+        (
+            vec![
+                item("stra\u{df}e.txt", "documents"),
+                item("STRASSE.txt", "documents"),
+            ],
+            1,
+        ),
+    ] {
+        let mut record = serde_json::to_value(make(&[file("a.jpg")])).unwrap();
+        record["dry_run"] = false.into();
+        record["moves"] = moves.into();
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        let r = verify(&record, &policy, &fence);
+        assert!(
+            matches!(r, Err(VerifyError::Move { index }) if index == refused),
+            "{refused}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn policy_folders_equal_in_upper_case_clash() {
+    let text = ads_core::organize::DEFAULT_POLICY.replace(
+        "other_folder = \"other\"",
+        "other_folder = \"\u{131}mages\"",
+    );
+    let r = OrganizePolicy::parse(&text);
+    assert!(matches!(r, Err(PolicyError::FolderClash(_))), "{r:?}");
 }

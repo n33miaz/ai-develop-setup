@@ -437,3 +437,233 @@ fn an_install_folder_other_accounts_can_use_is_refused_before_any_step() {
     assert_eq!(journal_text(&root), content);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
 }
+
+const V1: &str = "dev-20300102-0123456";
+const V2: &str = "dev-20300103-0123457";
+const PACKAGE_LIMITS: PackageLimits = PackageLimits {
+    max_file_bytes: 1024,
+    max_total_bytes: 4096,
+};
+
+/// A package folder `pkg` of `build` holding `bin/daemon`, with its manifest next to it.
+fn package_of(build: &str, content: &[u8]) -> TestDir {
+    let dir = TestDir::new();
+    fs::create_dir_all(dir.0.join("pkg/bin")).unwrap();
+    fs::write(dir.0.join("pkg/bin/daemon"), content).unwrap();
+    let manifest = crate::verify::tests::manifest_for(build, &[("bin/daemon", content)]);
+    fs::write(
+        dir.0.join("pkg.update.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+/// The test folder without `..`, as a product root must be normalized.
+fn data_of(data: &TestDir) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in data.0.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn data_env(data: &TestDir) -> UserEnv {
+    UserEnv {
+        local_app_data: Some(data_of(data).into_os_string()),
+        ..Default::default()
+    }
+}
+
+fn request(package: &TestDir) -> Option<PackageRequest> {
+    Some(PackageRequest {
+        root: package.0.join("pkg"),
+        manifest: None,
+        limits: PACKAGE_LIMITS,
+    })
+}
+
+fn install(data: &TestDir, package: &TestDir) -> Result<Vec<String>, String> {
+    run_install(true, data_env(data), request(package), &[])
+}
+
+fn product(data: &TestDir) -> ProductRoot {
+    let config = config();
+    install::Layout::from_settings(
+        &config.product_dir_name,
+        &config.versions_dir_name,
+        &config.current_file_name,
+        config.uninstall_max_depth,
+    )
+    .and_then(|layout| layout.root_in(&data_of(data), &[]))
+    .unwrap()
+}
+
+fn installed_file(data: &TestDir, version: &str) -> Vec<u8> {
+    let config = config();
+    fs::read(
+        data_of(data)
+            .join(&config.product_dir_name)
+            .join(&config.versions_dir_name)
+            .join(version)
+            .join("bin/daemon"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_checked_package_is_installed_and_made_current() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+
+    let lines = install(&data, &package).unwrap();
+
+    assert_eq!(lines.last().unwrap(), "install_package: done");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+    assert_eq!(installed_file(&data, V1), b"daemon one");
+    let root = data_of(&data).join(config().install_dir_relative);
+    assert!(journal_text(&root).ends_with(&done_line(PACKAGE_STEP)));
+}
+
+#[test]
+fn a_blocked_package_writes_nothing_and_fails() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+    fs::write(package.0.join("pkg/bin/daemon"), b"daemon two").unwrap();
+
+    let error = install(&data, &package).unwrap_err();
+
+    assert!(
+        error.starts_with("package blocked, nothing was changed: digest does not match"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_package_with_a_folder_link_is_blocked_and_writes_nothing() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+    let outside = TestDir::new();
+    fs::write(outside.0.join("daemon"), b"daemon one").unwrap();
+    fs::remove_file(package.0.join("pkg/bin/daemon")).unwrap();
+    fs::remove_dir(package.0.join("pkg/bin")).unwrap();
+    crate::supervisor::tests::folder_link(&package.0.join("pkg/bin"), &outside.0);
+
+    let error = install(&data, &package).unwrap_err();
+
+    assert!(error.starts_with("package blocked"), "{error}");
+    assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
+}
+
+#[test]
+fn installing_the_same_package_again_changes_nothing() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+    install(&data, &package).unwrap();
+    let root = data_of(&data).join(config().install_dir_relative);
+    let journal = journal_text(&root);
+
+    let lines = install(&data, &package).unwrap();
+
+    assert!(
+        lines.iter().all(|line| line.ends_with("already_done")),
+        "{lines:?}"
+    );
+    assert_eq!(journal_text(&root), journal);
+}
+
+#[test]
+fn a_run_interrupted_after_the_switch_is_finished_without_copying_again() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+    run_command(true, data_env(&data)).unwrap();
+    product(&data)
+        .install_version(V1, |dir| {
+            fs::create_dir(dir.join("bin"))?;
+            fs::write(dir.join("bin/daemon"), b"daemon one")
+        })
+        .unwrap();
+
+    let lines = install(&data, &package).unwrap();
+
+    assert_eq!(lines.last().unwrap(), "install_package: already_done");
+    let root = data_of(&data).join(config().install_dir_relative);
+    assert!(journal_text(&root).contains(&format!("\"step\":\"{PACKAGE_STEP}\"")));
+}
+
+#[test]
+fn a_later_run_without_a_package_accepts_the_package_step_in_the_journal() {
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+
+    let lines = run_command(true, data_env(&data)).unwrap();
+
+    assert!(
+        lines.iter().all(|line| line.ends_with("already_done")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_newer_package_becomes_current_and_keeps_the_older_folder() {
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+
+    let lines = install(&data, &package_of(V2, b"daemon two")).unwrap();
+
+    assert_eq!(lines.last().unwrap(), "install_package: done");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V2)
+    );
+    assert_eq!(installed_file(&data, V1), b"daemon one");
+    assert_eq!(installed_file(&data, V2), b"daemon two");
+}
+
+#[test]
+fn a_package_changed_after_its_check_keeps_the_previous_version() {
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    let package = package_of(V2, b"daemon two");
+    let manifest =
+        crate::verify::checked_manifest(&package.0.join("pkg"), None, PACKAGE_LIMITS).unwrap();
+    fs::write(package.0.join("pkg/bin/daemon"), b"daemon 2!!").unwrap();
+    let mut runner = PackageRunner(CheckedPackage {
+        product: product(&data),
+        manifest,
+        source: package.0.join("pkg"),
+        limits: PACKAGE_LIMITS,
+    });
+    let step = Step {
+        id: PACKAGE_STEP.into(),
+        kind: StepKind::InstallPackage(V2.into()),
+    };
+
+    let error = runner.run(&step).unwrap_err();
+
+    assert!(error.contains("copied package does not match"), "{error}");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+    // The refused copy stays for the user to inspect; the next attempt says so and changes nothing.
+    let again = runner.run(&step).unwrap_err();
+    assert!(
+        again.contains("left from an interrupted install"),
+        "{again}"
+    );
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+}

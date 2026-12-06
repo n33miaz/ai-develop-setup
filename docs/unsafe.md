@@ -89,7 +89,7 @@ A biblioteca padrão não cria pasta nem arquivo com lista de acesso própria, n
 | `is_network_path` | 1 | `GetDriveTypeW` | detectar unidade de rede pela raiz terminada em NUL antes de abrir o banco de auditoria |
 | `file_information` | 1 | `GetFileInformationByHandleEx` | ler o tipo, o volume e a identidade da entrada pelo identificador aberto na desinstalação e nos testes de pastas temporárias |
 | `open_at` | 2 | `NtCreateFile`, `OwnedHandle::from_raw_handle` | abrir os arquivos existentes da auditoria e abrir ou criar a trava, o estado temporário e os sinais por um nome só, relativos à pasta aberta, sem seguir ponto de reanálise, e criar arquivo já com o descritor privado |
-| `apply` | 1 | `NtSetInformationFile` | publicar o estado e o recibo de instalação e remover sinais ou entradas da instalação pelo identificador conferido |
+| `apply` | 1 | `NtSetInformationFile` | publicar o estado, o recibo de instalação e os atalhos e remover sinais, entradas da instalação ou o temporário de um atalho pelo identificador conferido |
 | `RemovalTransaction::begin` (`win/removal.rs`) | 2 | `CreateTransaction`, `OwnedHandle::from_raw_handle` | abrir a transação que agrupa as remoções da desinstalação; fechada sem confirmação, desfaz todas |
 | `RemovalTransaction::open` (`win/removal.rs`) | 2 | `CreateFileTransactedW`, `OwnedHandle::from_raw_handle` | abrir cada entrada planejada dentro da transação, sem seguir ponto de reanálise e sem compartilhar gravação nem remoção, para conferir e remover o mesmo objeto |
 | `RemovalTransaction::commit` (`win/removal.rs`) | 1 | `CommitTransaction` | efetivar de uma vez as remoções conferidas |
@@ -98,7 +98,7 @@ A biblioteca padrão não cria pasta nem arquivo com lista de acesso própria, n
 
 ## `ads-launcher` (`crates/launcher/src/console/win.rs` e `crates/launcher/src/shortcuts/win.rs`)
 
-O módulo de console registra Ctrl+C e Ctrl+Break em uma variável atômica para o supervisor encerrar os processos e lê o horário de criação do próprio processo. O módulo de atalhos gera os bytes de um Shell Link (`.lnk`) em memória via COM antes de gravá-lo com criação exclusiva.
+O módulo de console registra Ctrl+C e Ctrl+Break em uma variável atômica para o supervisor encerrar os processos e lê o horário de criação do próprio processo. O módulo de atalhos gera os bytes de um Shell Link (`.lnk`) em memória via COM antes de gravá-lo num temporário e publicá-lo sem substituir.
 
 | Onde | Blocos | Chamada | Motivo |
 |---|---|---|---|
@@ -106,7 +106,7 @@ O módulo de console registra Ctrl+C e Ctrl+Break em uma variável atômica para
 | `process_started` (`console/win.rs`) | 1 | `GetProcessTimes` com `GetCurrentProcess` | ler o horário de início do próprio processo, para separar um sinal `stop` deixado por uma execução anterior de um criado depois do início |
 | `generate_console_interrupt` (`console/win.rs`, só testes) | 2 | `SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent` | habilitar e gerar Ctrl+C dentro de um console isolado para verificar a limpeza |
 | `Apartment::enter`, `Apartment::drop` (`shortcuts/win.rs`) | 2 | `CoInitializeEx`, `CoUninitialize` | inicializar e encerrar o apartamento COM na thread atual com pareamento garantido em `Drop` |
-| `link_bytes` (`shortcuts/win.rs`) | 7 | `CoCreateInstance`, `IShellLinkW::SetPath`, `SHCreateMemStream`, `IPersistStream::Save`, `IStream_Size`, `IStream_Reset`, `IStream_Read` | serializar o atalho `.lnk` para um fluxo em memória antes de abrir o destino com criação exclusiva |
+| `link_bytes` (`shortcuts/win.rs`) | 7 | `CoCreateInstance`, `IShellLinkW::SetPath`, `SHCreateMemStream`, `IPersistStream::Save`, `IStream_Size`, `IStream_Reset`, `IStream_Read` | serializar o atalho `.lnk` para um fluxo em memória antes de gravá-lo num temporário e publicá-lo sem substituir |
 | `read_target` (`shortcuts/win.rs`, só testes) | 3 | `CoCreateInstance`, `IPersistFile::Load`, `IShellLinkW::GetPath` | carregar o `.lnk` gravado no teste e ler o alvo bruto sem resolvê-lo nem executá-lo |
 
 ## `ads-shell` (`crates/shell/src/stdin.rs`)

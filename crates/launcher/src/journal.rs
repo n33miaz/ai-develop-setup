@@ -88,12 +88,16 @@ pub(crate) fn append(
     Locked::open(dir, file)?.append(step, outcome, detail)
 }
 
+// Only the Windows shortcut step reads what a locked journal recorded.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Locked<'a> {
     dir: &'a ControlDir,
     file: File,
     completed: Vec<Entry>,
+    receipts: Vec<(String, String)>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl<'a> Locked<'a> {
     pub(crate) fn open(dir: &'a ControlDir, file: &str) -> io::Result<Self> {
         // Checks owner and access before the file is opened for writing; its content is read only
@@ -119,6 +123,7 @@ impl<'a> Locked<'a> {
             dir,
             file: journal,
             completed,
+            receipts: receipts(&bytes),
         })
     }
 
@@ -128,6 +133,16 @@ impl<'a> Locked<'a> {
             .iter()
             .find(|entry| entry.step == step)
             .map(|entry| entry.detail.as_deref())
+    }
+
+    /// The details `step` completed with, latest first. A later failure keeps them, since it does
+    /// not undo what was created; a completion without a detail discards them.
+    pub(crate) fn receipts<'s>(&'s self, step: &'s str) -> impl Iterator<Item = &'s str> {
+        self.receipts
+            .iter()
+            .rev()
+            .filter(move |(recorded, _)| recorded == step)
+            .map(|(_, detail)| detail.as_str())
     }
 
     pub(crate) fn append(
@@ -163,6 +178,22 @@ pub(crate) fn remaining<'a>(plan: &[&'a str], completed: &[String]) -> Vec<&'a s
         .copied()
         .filter(|step| !completed.iter().any(|done| done == step))
         .collect()
+}
+
+/// Reads the history of a journal that `parse` already accepted.
+fn receipts(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut receipts = Vec::new();
+    for entry in bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
+        .filter(|entry| entry.outcome.completes())
+    {
+        match entry.detail {
+            Some(detail) => receipts.push((entry.step, detail)),
+            None => receipts.retain(|(step, _)| *step != entry.step),
+        }
+    }
+    receipts
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {

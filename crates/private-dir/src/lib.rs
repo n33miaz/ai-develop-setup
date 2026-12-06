@@ -38,6 +38,12 @@ pub fn publish_new(file: &File, directory: &File, name: &str) -> io::Result<()> 
     win::rename(file, directory, name, false)
 }
 
+/// Removes the file an open handle points to; the handle needs the right to delete it.
+#[cfg(windows)]
+pub fn remove_open(file: &File) -> io::Result<()> {
+    win::remove(file)
+}
+
 /// Identifies a single name relative to a held directory without following a reparse point.
 #[cfg(windows)]
 pub fn child_file_id(directory: &File, name: &str) -> io::Result<[u64; 3]> {

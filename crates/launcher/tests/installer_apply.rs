@@ -1,0 +1,163 @@
+//! `ads-launcher --installer-apply --consent --package` driven from the command line, with every
+//! user folder the launcher reads pointed into a scratch folder.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+const BUILD: &str = "dev-20300102-0123456";
+const CONTENT: &[u8] = b"daemon bytes";
+const PREFIX: &str = "installer-apply-";
+const CLEANUP_MAX_DEPTH: usize = 16;
+
+/// A scratch folder with a package, its sibling manifest and fake user folders.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{PREFIX}{name}-{}", std::process::id()));
+        for folder in ["pkg/bin", "local", "roaming", "profile", "temp", "home"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("pkg/bin/daemon"), CONTENT).unwrap();
+        let digest: String = Sha256::digest(CONTENT)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let manifest = json!({
+            "version": 1,
+            "build": BUILD,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "created_at": "2030-01-02T03:04:05Z",
+            "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
+        });
+        fs::write(root.join("pkg.update.json"), manifest.to_string()).unwrap();
+        Self(root)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ads-launcher"))
+            .args(args)
+            .current_dir(&self.0)
+            .env("LOCALAPPDATA", self.0.join("local"))
+            .env("APPDATA", self.0.join("roaming"))
+            .env("USERPROFILE", self.0.join("profile"))
+            .env("HOME", self.0.join("home"))
+            .env("XDG_DATA_HOME", self.0.join("local"))
+            .env("TEMP", self.0.join("temp"))
+            .env("TMP", self.0.join("temp"))
+            .output()
+            .unwrap()
+    }
+
+    fn local_entries(&self) -> usize {
+        fs::read_dir(self.0.join("local")).unwrap().count()
+    }
+}
+
+impl Drop for Scratch {
+    // Removes the scratch folder entry by entry; a link is removed itself, never followed.
+    fn drop(&mut self) {
+        let owned = self.0.parent() == Some(Path::new(env!("CARGO_TARGET_TMPDIR")))
+            && self
+                .0
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(PREFIX));
+        if !owned
+            || empty(&self.0, &self.0, 0)
+                .and_then(|()| fs::remove_dir(&self.0))
+                .is_err()
+        {
+            eprintln!("kept scratch folder {:?}", self.0);
+        }
+    }
+}
+
+fn empty(dir: &Path, top: &Path, depth: usize) -> std::io::Result<()> {
+    if depth > CLEANUP_MAX_DEPTH {
+        return Err(std::io::Error::other(
+            "scratch deeper than the cleanup limit",
+        ));
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if !path.starts_with(top) || path == top {
+            return Err(std::io::Error::other("entry outside the scratch folder"));
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() && !is_link(&meta) {
+            empty(&path, top, depth + 1)?;
+            fs::remove_dir(&path)?;
+        } else if meta.is_dir() {
+            fs::remove_dir(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// A symbolic link or, on Windows, any reparse point such as a junction.
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+#[test]
+fn an_intact_package_is_installed_and_made_current() {
+    let scratch = Scratch::new("intact");
+
+    let output = scratch.run(&["--installer-apply", "--consent", "--package", "pkg"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.lines().any(|line| line == "install_package: done"),
+        "{stdout}"
+    );
+    let product = scratch.0.join("local/ai-develop-setup");
+    assert_eq!(fs::read(product.join("current")).unwrap(), BUILD.as_bytes());
+    assert_eq!(
+        fs::read(product.join("versions").join(BUILD).join("bin/daemon")).unwrap(),
+        CONTENT
+    );
+}
+
+#[test]
+fn a_blocked_package_exits_with_an_error_and_writes_nothing() {
+    let scratch = Scratch::new("blocked");
+    fs::write(scratch.0.join("pkg/bin/daemon"), b"daemon bytez").unwrap();
+
+    let output = scratch.run(&["--installer-apply", "--consent", "--package", "pkg"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("package blocked, nothing was changed"),
+        "{stderr}"
+    );
+    assert_eq!(scratch.local_entries(), 0);
+}
+
+#[test]
+fn a_package_without_consent_is_refused_and_writes_nothing() {
+    let scratch = Scratch::new("consent");
+
+    let output = scratch.run(&["--installer-apply", "--package", "pkg"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(scratch.local_entries(), 0);
+}

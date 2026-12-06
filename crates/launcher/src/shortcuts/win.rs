@@ -7,12 +7,14 @@ use std::{
     io::{self, Read, Write},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use windows::{
     Win32::{
         Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -166,58 +168,138 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn ensure(shortcut: &Shortcut, recorded: Option<Option<&str>>) -> io::Result<Option<String>> {
-    let (_parents, resolved_path) = open_shortcut_folder(shortcut)?;
-    match recorded {
-        Some(Some(record)) => {
-            let opened = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ.0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(&resolved_path);
-            match opened {
-                Ok(mut file) => {
-                    let meta = file.metadata()?;
-                    if meta.is_file()
-                        && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-                        && let Some(hash) = record.strip_prefix(&identity(&file)?)
-                    {
-                        let mut bytes = Vec::new();
-                        file.read_to_end(&mut bytes)?;
-                        if digest(&bytes) == hash {
-                            return Ok(None);
-                        }
-                    }
-                    return Err(io::Error::other("recorded shortcut has changed"));
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Some(None) => {
-            let opened = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ.0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(&resolved_path);
-            match opened {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Ok(_) => return Err(io::Error::other("recorded shortcut has no receipt")),
-                Err(error) => return Err(error),
-            }
-        }
-        None => {}
+#[cfg(test)]
+thread_local! {
+    static WRITE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn write_link(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if WRITE_FAILURE.take() {
+        file.write_all(&bytes[..bytes.len() / 2])?;
+        return Err(io::ErrorKind::StorageFull.into());
     }
-    let bytes = link_bytes(&shortcut.target)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+enum Ensured {
+    /// The journal already records the file in place.
+    Unchanged,
+    /// A recorded file is in place, but it is not the latest result of the step.
+    Confirmed(String),
+    Created(String),
+}
+
+// A receipt is `volume:id_low:id_high:length:sha256:destination`. Older ones stop at the hash and
+// are matched by the file alone.
+fn destination_of(receipt: &str) -> Option<&str> {
+    receipt.splitn(6, ':').nth(5)
+}
+
+/// The receipts that can vouch for the file at `destination`: the latest one made there, or
+/// else those that name no destination.
+fn receipts_for<'a>(
+    journal: &'a journal::Locked,
+    step: &'a str,
+    destination: &str,
+) -> Vec<&'a str> {
+    if let Some(latest) = journal
+        .receipts(step)
+        .find(|receipt| destination_of(receipt) == Some(destination))
+    {
+        return vec![latest];
+    }
+    journal
+        .receipts(step)
+        .filter(|receipt| destination_of(receipt).is_none())
+        .collect()
+}
+
+/// The `identity` and `sha256` of the plain file at `path`; `None` when nothing is there.
+fn inspect(path: &Path) -> io::Result<Option<(String, String)>> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(io::Error::other("recorded shortcut has changed"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some((identity(&file)?, digest(&bytes))))
+}
+
+// The link is complete under a temporary name before it takes its own, so a failed write leaves
+// nothing at the destination. The rename never replaces an existing file.
+fn publish(folder: &File, path: &Path, bytes: &[u8]) -> io::Result<File> {
+    let name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| io::Error::other("invalid shortcut file name"))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let temporary = path.with_file_name(format!("~shortcut-{}-{stamp}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
+        .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
         .create_new(true)
         .share_mode(FILE_SHARE_READ.0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(&resolved_path)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    Ok(Some(identity(&file)? + &digest(&bytes)))
+        .open(temporary)?;
+    let published = write_link(&mut file, bytes)
+        .and_then(|()| ads_private_dir::publish_new(&file, folder, name));
+    if let Err(error) = published {
+        // Removes the file this attempt created, through its own handle.
+        let _ = ads_private_dir::remove_open(&file);
+        return Err(error);
+    }
+    Ok(file)
+}
+
+fn ensure(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<Ensured> {
+    let (parents, resolved_path) = open_shortcut_folder(shortcut)?;
+    let destination = resolved_path
+        .to_str()
+        .ok_or_else(|| io::Error::other("shortcut destination is not valid Unicode"))?;
+    let step = shortcut.step_id();
+    let latest = journal.completed_detail(&step);
+    let recorded = receipts_for(journal, &step, destination);
+    if latest == Some(None) {
+        if inspect(&resolved_path)?.is_some() {
+            return Err(io::Error::other("recorded shortcut has no receipt"));
+        }
+    } else if !recorded.is_empty()
+        && let Some((identity, hash)) = inspect(&resolved_path)?
+    {
+        let found = format!("{identity}{hash}");
+        let receipt = format!("{found}:{destination}");
+        return match recorded
+            .into_iter()
+            .find(|record| *record == receipt || *record == found)
+        {
+            Some(record) if latest == Some(Some(record)) => Ok(Ensured::Unchanged),
+            Some(_) => Ok(Ensured::Confirmed(receipt)),
+            None => Err(io::Error::other("recorded shortcut has changed")),
+        };
+    }
+    let bytes = link_bytes(&shortcut.target)?;
+    let folder = parents.last().expect("held shortcut folder");
+    let file = publish(folder, &resolved_path, &bytes)?;
+    Ok(Ensured::Created(format!(
+        "{}{}:{destination}",
+        identity(&file)?,
+        digest(&bytes)
+    )))
 }
 
 pub(crate) fn apply(
@@ -227,9 +309,13 @@ pub(crate) fn apply(
 ) -> Result<Outcome, StepError> {
     let step = shortcut.step_id();
     let journal = journal::Locked::open(folder, file).map_err(StepError::Journal)?;
-    match ensure(shortcut, journal.completed_detail(&step)) {
-        Ok(None) => Ok(Outcome::AlreadyDone),
-        Ok(Some(receipt)) => journal
+    match ensure(shortcut, &journal) {
+        Ok(Ensured::Unchanged) => Ok(Outcome::AlreadyDone),
+        Ok(Ensured::Confirmed(receipt)) => journal
+            .append(&step, Outcome::AlreadyDone, Some(&receipt))
+            .map(|()| Outcome::AlreadyDone)
+            .map_err(StepError::Journal),
+        Ok(Ensured::Created(receipt)) => journal
             .append(&step, Outcome::Done, Some(&receipt))
             .map(|()| Outcome::Done)
             .map_err(StepError::JournalAfterDone),
@@ -243,7 +329,6 @@ pub(crate) fn apply(
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +415,128 @@ mod tests {
         assert_eq!(fs::read(&planned.shortcuts[0].path).unwrap(), before);
     }
 
+    struct Fixture {
+        _dir: TestDir,
+        control: ads_private_dir::ControlDir,
+        link: Shortcut,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = TestDir::new();
+            let roaming = dir.0.join("roaming");
+            let root = dir.0.join("local").join("ai-develop-setup");
+            fs::create_dir_all(&roaming).unwrap();
+            fs::create_dir_all(root.parent().unwrap()).unwrap();
+            let control = ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+            let folders = UserFolders {
+                start_menu_programs: roaming.join("Microsoft/Windows/Start Menu/Programs"),
+                desktop: dir.0.join("profile").join("Desktop"),
+                install_root: root,
+            };
+            let mut planned =
+                plan_shortcuts(&settings(true, false), &folders, "current/ads-launcher.exe")
+                    .unwrap();
+            Self {
+                _dir: dir,
+                control,
+                link: planned.shortcuts.remove(0),
+            }
+        }
+
+        fn apply(&self) -> Result<Outcome, StepError> {
+            apply(&self.link, &self.control, "journal.jsonl")
+        }
+
+        fn journal(&self) -> String {
+            fs::read_to_string(self.control.path().join("journal.jsonl")).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_transient_read_error_keeps_the_receipt() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        let bytes = fs::read(&fixture.link.path).unwrap();
+
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&fixture.link.path)
+            .unwrap();
+        for _ in 0..2 {
+            let error = fixture.apply().unwrap_err();
+            assert!(matches!(error, StepError::Step { .. }), "{error:?}");
+        }
+        drop(holder);
+
+        assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone);
+        assert_eq!(fs::read(&fixture.link.path).unwrap(), bytes);
+        let journal = fixture.journal();
+        assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone);
+        assert_eq!(fixture.journal(), journal);
+        assert!(
+            journal::completed(&fixture.control, "journal.jsonl")
+                .unwrap()
+                .contains(&fixture.link.step_id())
+        );
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind_and_can_be_retried() {
+        let fixture = Fixture::new();
+        let folder = fixture.link.path.parent().unwrap();
+
+        WRITE_FAILURE.set(true);
+        let error = fixture.apply().unwrap_err();
+        assert!(matches!(error, StepError::Step { .. }), "{error:?}");
+        assert!(!fixture.link.path.exists());
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        assert_eq!(
+            read_target(&fixture.link.path).unwrap(),
+            fixture.link.target
+        );
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn receipts_without_a_destination_still_vouch_for_their_file() {
+        let fixture = Fixture::new();
+        let step = fixture.link.step_id();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        let file = File::open(&fixture.link.path).unwrap();
+        let legacy = identity(&file).unwrap() + &digest(&fs::read(&fixture.link.path).unwrap());
+        drop(file);
+        // A journal written before receipts named their destination.
+        let old = "legacy.jsonl";
+        let record = |outcome, detail: &str| {
+            journal::append(&fixture.control, old, &step, outcome, Some(detail)).unwrap();
+        };
+        let apply_old = || apply(&fixture.link, &fixture.control, old).unwrap();
+        let text = || fs::read_to_string(fixture.control.path().join(old)).unwrap();
+
+        record(Outcome::Done, &legacy);
+        let before = text();
+        assert_eq!(apply_old(), Outcome::AlreadyDone);
+        assert_eq!(text(), before);
+
+        // A later receipt of another destination under the same id, then a recorded failure.
+        record(Outcome::Done, &format!("1:2:3:4:{}", digest(b"elsewhere")));
+        record(Outcome::Failed, "recorded shortcut has changed");
+        assert_eq!(apply_old(), Outcome::AlreadyDone);
+        let upgraded = text();
+        assert!(
+            upgraded
+                .lines()
+                .last()
+                .unwrap()
+                .contains(&format!("{legacy}:"))
+        );
+        assert_eq!(apply_old(), Outcome::AlreadyDone);
+        assert_eq!(text(), upgraded);
+    }
     #[test]
     fn refuses_a_junction_in_the_shortcut_folder_tree() {
         let dir = TestDir::new();

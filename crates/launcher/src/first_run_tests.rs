@@ -110,3 +110,33 @@ fn relative_and_non_folder_paths_are_left_alone() {
     assert!(!Path::new("relative/folder").exists());
     assert_eq!(fs::read(&file).unwrap(), b"data");
 }
+
+#[test]
+fn creation_failure_is_kept_for_its_path_and_other_folders_are_still_created() {
+    let dir = TestDir::new();
+    let blocker = dir.0.join("blocker");
+    fs::write(&blocker, b"data").unwrap();
+    let blocked = blocker.join("child");
+    let healthy = dir.0.join("product");
+    let folders = vec![blocked.clone(), healthy.clone()];
+
+    plan(&folders, &[]);
+    assert!(!healthy.exists());
+
+    let applied = apply(&folders, &[]);
+
+    assert_eq!(applied.folders[0].path, blocked);
+    let FolderState::Unusable(reason) = &applied.folders[0].state else {
+        panic!("creation failure was lost: {:?}", applied.folders[0].state);
+    };
+    assert!(!reason.is_empty());
+    // Unix already rejects this path on inspection; Windows reports it missing until creation.
+    #[cfg(windows)]
+    assert!(
+        reason.starts_with("could not create parent folder: "),
+        "{reason}"
+    );
+    assert_eq!(applied.folders[1].state, FolderState::Present);
+    ControlDir::open_user_owned(&healthy, false).unwrap();
+    assert_eq!(fs::read(&blocker).unwrap(), b"data");
+}
