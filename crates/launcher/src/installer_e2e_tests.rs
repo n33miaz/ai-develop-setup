@@ -262,6 +262,8 @@ fn the_full_dry_run_report_names_every_change_and_writes_nothing() {
             "layout.folder.0",
             "layout.folder.1",
             "layout.folder.2",
+            "layout.folder.3",
+            "layout.folder.4",
             "shortcut.0",
             "first_run.folder.0",
             "first_run.folder.1",
@@ -269,7 +271,7 @@ fn the_full_dry_run_report_names_every_change_and_writes_nothing() {
             "first_run.tool.1"
         ]
     );
-    let shortcut = &report.steps[3];
+    let shortcut = &report.steps[5];
     assert_eq!(shortcut.action, Action::CreateShortcut);
     assert!(
         shortcut.target.ends_with("ai-develop-setup.lnk"),

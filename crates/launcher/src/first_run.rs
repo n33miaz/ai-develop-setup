@@ -14,6 +14,10 @@ pub(crate) trait StatusSource {
     fn harness(&self) -> &str;
     /// `None` when the tool is absent or does not report a status.
     fn read(&self) -> Option<EventAccountStatusObservedV1Data>;
+    /// Fixed label of why the last `read` gave no status, when the source knows.
+    fn unavailable_reason(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

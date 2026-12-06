@@ -109,11 +109,19 @@ fn preserves_user_folders_and_unrecorded_files_after_installer_apply() {
     assert_eq!(stdout.matches("[y/N]").count(), 1, "{stdout}");
     assert!(stdout.contains("preserved: folder:private: "), "{stdout}");
     assert!(stdout.contains("preserved: folder:profiles: "), "{stdout}");
+    assert!(
+        stdout.contains("preserved: profile:claude-main: "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("preserved: profile:codex-main: "),
+        "{stdout}"
+    );
     assert!(stdout.contains("preserved: install_folder: "), "{stdout}");
     assert!(
         stdout
             .trim_end()
-            .ends_with("summary: uninstall finished; 0 removed, 3 preserved, 0 blocked"),
+            .ends_with("summary: uninstall finished; 0 removed, 5 preserved, 0 blocked"),
         "{stdout}"
     );
     assert_eq!(fs::read(&note).unwrap(), b"user-data");
@@ -123,6 +131,8 @@ fn preserves_user_folders_and_unrecorded_files_after_installer_apply() {
     fs::remove_file(&extra).unwrap();
     fs::remove_file(root.join("installer-apply.jsonl")).unwrap();
     fs::remove_dir(root.join("private")).unwrap();
+    fs::remove_dir(root.join("profiles").join("claude-main")).unwrap();
+    fs::remove_dir(root.join("profiles").join("codex-main")).unwrap();
     fs::remove_dir(root.join("profiles")).unwrap();
     fs::remove_dir(&root).unwrap();
     fs::remove_dir(&local).unwrap();
