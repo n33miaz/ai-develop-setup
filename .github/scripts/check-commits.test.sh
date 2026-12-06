@@ -464,6 +464,22 @@ check_merge_subject_ci() (
     exit 1
   fi
 
+  conventional_merge="$(git commit-tree "$tree" -p "$parent" -p "$base" -m 'chore(git): merge develop into branch')" || exit 1
+  if ADS_DEVFLOW_TOML="$legacy_cfg" bash "$checker" "$parent" "$conventional_merge" > "$repo/out.txt" 2>&1 ||
+     ! grep -q 'deve começar com "Merge "' "$repo/out.txt"; then
+    echo "O CI aceitou um merge com assunto no formato de commit comum."
+    cat "$repo/out.txt"
+    exit 1
+  fi
+
+  ordinary="$(git commit-tree "$tree" -p "$parent" -m 'chore(git): ordinary commit')" || exit 1
+  ADS_DEVFLOW_TOML="$legacy_cfg" bash "$checker" "$parent" "$ordinary" > "$repo/out.txt" 2>&1
+  if grep -q 'deve começar com "Merge "' "$repo/out.txt"; then
+    echo "O CI aplicou a regra de merge a um commit comum."
+    cat "$repo/out.txt"
+    exit 1
+  fi
+
   valid_merge="$(git commit-tree "$tree" -p "$parent" -p "$base" -m 'Merge test branches')" || exit 1
   if ! ADS_DEVFLOW_TOML="$legacy_cfg" bash "$checker" "$parent" "$valid_merge" > "$repo/out.txt" 2>&1; then
     cat "$repo/out.txt"
