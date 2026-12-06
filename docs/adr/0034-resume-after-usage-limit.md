@@ -1,6 +1,6 @@
 # 0034. Resume after the usage limit
 
-Status: proposta
+Status: proposta. Esclarece a [ADR 0027](0027-session-handoff.md) quanto à troca de conta após o limite de uso.
 
 ## Contexto
 
@@ -17,19 +17,25 @@ O núcleo decide, em funções puras de [`limit_resume`](../../crates/core/src/l
 1. **Detecção.** Conta como corte a saída final que, sem espaços nas pontas, não passa de `max_output_chars` caracteres (padrão 500) e tem uma linha que começa com um aviso configurado (`notices`, com `starts_with` e `contains`). A comparação ignora maiúsculas e trata o apóstrofo tipográfico como o simples. Um relatório longo que cita o aviso não conta, nem uma linha que só o cita no meio. O texto do aviso fica na configuração, não no código, porque cada ferramenta tem o seu e ele muda.
 2. **Tentativas.** Cada execução tem no máximo `max_attempts` continuações (padrão 4). Na seguinte, o plano é desistir.
 3. **Destino.** Nesta ordem:
-   - a mesma conta, se o reinício informado mais `reset_margin_secs` (padrão 60) já passou: continua agora, sem troca de conta;
    - a primeira outra conta com folga, na ordem configurada;
+   - a mesma conta, se o reinício informado mais `reset_margin_secs` (padrão 60) já passou: continua agora;
    - sem folga, a espera até o reinício conhecido mais próximo entre a conta cortada e as outras; em empate, a conta cortada e depois a ordem configurada;
    - sem nenhum reinício conhecido, desistir em vez de esperar sem prazo.
+
+   Com `prefer = "same-account"`, a mesma conta já reiniciada passa na frente da outra conta: evita a troca e mantém a retomada possível. O padrão `other-account` segue a ordem acima.
 4. **Troca de conta.** Segue o modo de troca da ferramenta (ADR 0022): `manual` nunca usa outra conta; `propose` devolve uma proposta que só segue com confirmação; `auto` segue direto. O Antigravity continua fixo em `manual`. A integração passa só as contas configuradas da ferramenta, por apelido, com a janela observada (aberta, limitada até um instante ou limitada sem previsão).
 5. **Retomar ou recomeçar.** Na mesma conta, retoma a sessão pelo identificador enquanto o último contexto não passar de `restart_above_tokens` (padrão 150000; exatamente esse valor ainda retoma). Acima disso, recomeça do prompt original com o arquivo de progresso. Sem medição do contexto, vale `unknown_context` (padrão `resume`). Em outra conta, sempre recomeça: a sessão não está na pasta de perfil de destino, e copiá-la para lá violaria a C1. Nenhum parâmetro liga cópia entre pastas de perfil.
 6. **Sem credencial.** As entradas são o texto final da sessão, apelidos de conta, instantes de reinício, contagem de tentativas e tamanho do contexto. Nenhuma credencial, arquivo de perfil ou e-mail entra na decisão.
 
-Retomar mantém a mesma sessão e não é uma passagem da [ADR 0027](0027-session-handoff.md). Recomeçar abre outra execução da mesma tarefa com o prompt que o usuário já deu e o arquivo de progresso que a própria sessão escreveu no espaço de trabalho; não gera documento de passagem nem entra na cadeia. O consentimento para trocar de conta é o do modo de troca da ADR 0022. O arquivo de progresso é dado da tarefa: vai só para a sessão seguinte da mesma tarefa e do mesmo usuário.
+Retomar mantém a mesma sessão e não é uma passagem da ADR 0027. Recomeçar abre outra execução da mesma tarefa com o prompt que o usuário já deu e o arquivo de progresso que a própria sessão escreveu no espaço de trabalho; não gera documento de passagem nem entra na cadeia. Por isso a continuação em outra conta fica fora do gatilho `account_switch` da ADR 0027 e da exigência de consentimento por passagem: o produto não gera documento de estado, o progresso vem da própria sessão, e o modo `auto` só liga depois do teste de isolamento da ADR 0022. O consentimento para trocar de conta é o do modo de troca da ADR 0022: em `propose`, cada troca espera confirmação. O arquivo de progresso é dado da tarefa: vai só para a sessão seguinte da mesma tarefa e do mesmo usuário.
+
+## Medição
+
+Linha de base, medida numa estação de trabalho do mantenedor: 86 de 1.050 sessões cortadas pelo limite em uma semana e cinco recomeços manuais num dia. A integração conta, por execução, as continuações e as desistências por motivo (`AttemptsExhausted`, `NoKnownReset`) e quantas sessões cortadas ainda pedem recomeço manual. Medir de novo uma semana depois de o vigia entrar em uso; a meta é zero recomeço manual fora das desistências.
 
 ## Condição de reversão
 
-Se a continuação repetir trabalho, gastar além do esperado ou trocar de conta indevidamente, usar `enabled = false`: a sessão cortada fica parada, como antes. Se só a troca causar problema, pôr a ferramenta em `switch = "manual"` em `defaults/harnesses.toml`. Se a detecção errar, ajustar `notices` e `max_output_chars`; se a retomada ficar cara, baixar `restart_above_tokens`.
+Se a continuação repetir trabalho, gastar além do esperado ou trocar de conta indevidamente, usar `enabled = false`: a sessão cortada fica parada, como antes. Se só a troca causar problema, pôr a ferramenta em `switch = "manual"` em `defaults/harnesses.toml`. Se a detecção errar, ajustar `notices` e `max_output_chars`; se trocar de conta sem necessidade, usar `prefer = "same-account"`; se a retomada ficar cara, baixar `restart_above_tokens`.
 
 ## Riscos
 

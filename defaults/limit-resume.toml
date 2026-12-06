@@ -20,6 +20,11 @@ restart_above_tokens = 150000
 # Sem medição do último contexto: resume retoma a sessão, restart recomeça.
 unknown_context = "resume"
 
+# Quando a conta cortada já reiniciou e outra conta também tem folga:
+# other-account vai para a outra conta e recomeça; same-account fica na mesma
+# conta, sem troca, e ainda pode retomar a sessão.
+prefer = "other-account"
+
 # Segundos de espera depois do horário de reinício informado, para absorver
 # arredondamento do aviso e diferença de relógio. De 0 a 3600.
 reset_margin_secs = 60

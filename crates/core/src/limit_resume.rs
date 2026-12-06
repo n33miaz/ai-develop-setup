@@ -14,6 +14,14 @@ pub enum UnknownContext {
     Restart,
 }
 
+/// Which account wins when both the cut account and another one have room now.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Prefer {
+    OtherAccount,
+    SameAccount,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LimitResumePolicy {
@@ -25,6 +33,7 @@ pub struct LimitResumePolicy {
     #[serde(deserialize_with = "deserialize_tokens")]
     restart_above_tokens: u64,
     unknown_context: UnknownContext,
+    prefer: Prefer,
     #[serde(deserialize_with = "deserialize_margin")]
     reset_margin_secs: u64,
     #[serde(deserialize_with = "deserialize_notices")]
@@ -133,9 +142,11 @@ impl LimitResumePolicy {
         }
 
         let same = self.ready_at(cut.resets_at_secs.map_or(Window::Unknown, Window::ResetsAt));
-        // The same account with room keeps the session without a switch.
-        if same.is_some_and(|at| at <= now_secs) {
-            return Plan::Run(self.attempt(cut.account, now_secs, self.same_account_start(cut)));
+        let run_same = |at: u64| {
+            Plan::Run(self.attempt(cut.account, at.max(now_secs), self.same_account_start(cut)))
+        };
+        if self.prefer == Prefer::SameAccount && same.is_some_and(|at| at <= now_secs) {
+            return run_same(now_secs);
         }
 
         let others: Vec<(&Account, u64)> = match switch {
@@ -160,12 +171,8 @@ impl LimitResumePolicy {
         }
         let earliest = others.iter().min_by_key(|(_, at)| *at);
         match (same, earliest) {
-            (Some(at), Some((_, other_at))) if at <= *other_at => {
-                Plan::Run(self.attempt(cut.account, at, self.same_account_start(cut)))
-            }
-            (Some(at), None) => {
-                Plan::Run(self.attempt(cut.account, at, self.same_account_start(cut)))
-            }
+            (Some(at), Some((_, other_at))) if at <= *other_at => run_same(at),
+            (Some(at), None) => run_same(at),
             (_, Some((account, at))) => other(account, *at),
             (None, None) => Plan::GiveUp(GiveUp::NoKnownReset),
         }

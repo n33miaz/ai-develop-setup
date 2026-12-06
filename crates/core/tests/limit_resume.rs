@@ -188,7 +188,7 @@ fn manual_mode_waits_for_the_same_account() {
 }
 
 #[test]
-fn same_account_after_its_reset_runs_now_without_a_switch() {
+fn by_default_another_account_wins_over_the_reset_same_account() {
     let current = id("main");
     let accounts = [account("spare", Window::Open)];
     assert_eq!(
@@ -198,10 +198,26 @@ fn same_account_after_its_reset_runs_now_without_a_switch() {
             &accounts,
             NOW
         ),
+        run("spare", NOW, Start::Restart)
+    );
+}
+
+#[test]
+fn same_account_preference_keeps_the_reset_account_without_a_switch() {
+    let current = id("main");
+    let accounts = [account("spare", Window::Open)];
+    let policy = with("prefer", "\"same-account\"");
+    assert_eq!(
+        policy.plan(
+            &cut(&current, Some(NOW - MARGIN)),
+            SwitchMode::Auto,
+            &accounts,
+            NOW
+        ),
         run("main", NOW, Start::Resume)
     );
     assert_eq!(
-        policy().plan(
+        policy.plan(
             &cut(&current, Some(NOW - MARGIN + 1)),
             SwitchMode::Auto,
             &accounts,
@@ -209,6 +225,18 @@ fn same_account_after_its_reset_runs_now_without_a_switch() {
         ),
         run("spare", NOW, Start::Restart)
     );
+}
+
+#[test]
+fn reset_same_account_runs_now_when_no_other_account_has_room() {
+    let current = id("main");
+    let accounts = [account("spare", Window::ResetsAt(NOW + 10))];
+    for switch in [SwitchMode::Manual, SwitchMode::Auto] {
+        assert_eq!(
+            policy().plan(&cut(&current, Some(NOW - 7200)), switch, &accounts, NOW),
+            run("main", NOW, Start::Resume)
+        );
+    }
 }
 
 #[test]
@@ -396,6 +424,7 @@ fn out_of_range_parameters_are_rejected() {
     rejects("restart_above_tokens", "0");
     rejects("reset_margin_secs", "3601");
     rejects("unknown_context", "\"guess\"");
+    rejects("prefer", "\"any\"");
 }
 
 #[test]
