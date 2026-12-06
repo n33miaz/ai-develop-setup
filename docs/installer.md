@@ -115,6 +115,32 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 - O job Windows `clean-pc` testa o script de conferência `tools/clean_pc_check.py`, e não o verificador de pacote do lançador. Ele também aplica e desfaz o plano do instalador sem pacote (`tools/clean_pc_e2e.py`); com o atalho registrado, a desinstalação preserva as pastas de dados e recusa a pasta de instalação, e o job confere exatamente esse resultado. As etapas de instalação, prontidão e remoção dependem dos comandos de instalação e desinstalação da versão. A etapa de atualização ainda está pendente.
 - O roteiro de Windows Sandbox descreve a chamada de prontidão, os códigos de saída e a conferência da remoção no ambiente descartável.
 
+### Plano de validação: atualização que falha e volta à versão saudável
+
+Este plano vale para o runner limpo; os cenários 1 e 2 já rodam com fixtures em `crates/launcher/tests/installer_apply.rs`, e o 3 depende do pacote real.
+
+Pré-requisitos:
+
+- Windows limpo (Sandbox ou runner descartável), sem instalação anterior, com `LOCALAPPDATA` absoluta.
+- Dois pacotes extraídos com `build` diferentes e manifestos de atualização assinados pela mesma chave confiável (nos testes, fixtures de poucos bytes assinadas com uma chave de teste passada em `--public-key`).
+- Arquivos sintéticos nas pastas de dados `private` e `profiles` da instalação, criados depois da primeira instalação. Nunca dado real de pessoa.
+- Para a prontidão (cenário 3), o pacote completo com o daemon e a casca, e `--check-ready <segundos>` com prazo positivo.
+
+Asserções observáveis, conferidas depois de cada cenário:
+
+| Aspecto | Asserção |
+|---|---|
+| Versão | `current` contém o `build` anterior; `versions/<anterior>/bin/daemon` tem os mesmos bytes de antes; `--rollback-apply --dry-run` e a mensagem de erro citam o mesmo `build`. |
+| Prontidão | Com a versão anterior ativa, `ads-launcher --check-ready <segundos>` sai com 0 dentro do prazo (cenário 3). |
+| Estado do usuário | Os arquivos de `private` e `profiles` continuam com os mesmos bytes; nenhuma pasta de versão é criada, alterada nem removida pela volta. |
+| Diário | O diário só ganha linhas no fim: nenhuma linha anterior muda e a versão nova não aparece como ativada. |
+
+Cenários:
+
+1. **Falha antes da troca** (fixture). Uma pasta `versions/<nova>` solta impede a instalação da nova versão. `--update --consent` sai com erro e a mensagem termina com `current version kept at <anterior>`. Teste: `a_failed_update_keeps_the_previous_healthy_version_and_user_state`.
+2. **Volta manual depois de uma atualização concluída** (fixture). `--update --consent` ativa a nova versão; `--rollback-apply --dry-run` imprime `rollback: would_run (<nova> -> <anterior>)` sem alterar nada; `--rollback-apply --consent` volta o ponteiro, com as duas versões intactas. Teste: `a_rollback_after_an_update_restores_the_previous_version_and_keeps_user_state`.
+3. **Falha depois da troca** (fixture em processo, prontidão no runner). Com a gravação do diário falhando depois da troca, o comando restaura o ponteiro e termina com `rolled back to <anterior>`; o teste de unidade `rolls_back_the_pointer_when_recording_the_activation_fails` cobre isso, pois a falha só se injeta em processo. No runner limpo, a conferência de prontidão da versão anterior ainda não está automatizada; ela depende do pacote real e do contrato de saúde pós-troca com o daemon (ADR 0015).
+
 ## O que falta
 
 - Assinar o manifesto de atualização e publicar a versão.
