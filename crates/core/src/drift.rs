@@ -187,18 +187,34 @@ pub fn check(
     }
 }
 
+/// Apply Unicode case folding for case-insensitive matching.
+/// Handles common cases not covered by simple to_lowercase():
+/// - ß (U+00DF) -> ss
+/// - Greek sigma: ς (U+03C2), σ (U+03C3), Σ (U+03A3) -> σ
+fn casefold(s: &str) -> String {
+    let mut result = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'ß' => result.push_str("ss"),
+            'Σ' | 'σ' | 'ς' => result.push('σ'),
+            _ => result.push_str(&ch.to_lowercase().to_string()),
+        }
+    }
+    result
+}
+
 fn sweep(sweeps: &[Sweep<'_>], phrases: &[String]) -> Vec<StaleHit> {
-    let lowered: Vec<(String, &String)> = phrases
+    let folded: Vec<(String, &String)> = phrases
         .iter()
         .filter(|p| !p.trim().is_empty())
-        .map(|p| (p.to_lowercase(), p))
+        .map(|p| (casefold(p), p))
         .collect();
     let mut hits = Vec::new();
     for s in sweeps {
         for (index, line) in s.content.lines().enumerate() {
-            let line = line.to_lowercase();
-            for (needle, phrase) in &lowered {
-                if line.contains(needle.as_str()) {
+            let folded_line = casefold(line);
+            for (needle, phrase) in &folded {
+                if folded_line.contains(needle) {
                     hits.push(StaleHit {
                         source: s.id.to_owned(),
                         phrase: (*phrase).clone(),
@@ -226,12 +242,17 @@ fn is_begin_marker(line: &str) -> bool {
         })
 }
 
+fn is_marker_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    is_begin_marker(trimmed) || trimmed == END_MARKER
+}
+
 fn block_of(text: &str) -> Found<'_> {
     let (mut start, mut end, mut offset) = (None, None, 0);
     for line in text.split_inclusive('\n') {
         let at = offset;
         offset += line.len();
-        if !line.contains("<!-- ads:begin") && !line.contains("<!-- ads:end") {
+        if !is_marker_line(line) {
             continue;
         }
         let marker = line.trim_end();

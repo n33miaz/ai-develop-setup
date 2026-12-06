@@ -17,22 +17,32 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
+        Self::with_files(name, &[("bin/daemon", CONTENT)])
+    }
+
+    fn with_files(name: &str, files: &[(&str, &[u8])]) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("installer-plan-{name}-{}", std::process::id()));
         for folder in ["pkg/bin", "local", "roaming", "profile", "temp"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
-        fs::write(root.join("pkg/bin/daemon"), CONTENT).unwrap();
-        let digest: String = Sha256::digest(CONTENT)
+        let entries: Vec<_> = files
             .iter()
-            .map(|byte| format!("{byte:02x}"))
+            .map(|(path, content)| {
+                fs::write(root.join("pkg").join(path), content).unwrap();
+                let digest: String = Sha256::digest(content)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                json!({ "path": path, "sha256": format!("sha256:{digest}") })
+            })
             .collect();
         let manifest = json!({
             "version": 1,
             "build": "dev-20300102-0123456",
             "commit": "0123456789abcdef0123456789abcdef01234567",
             "created_at": "2030-01-02T03:04:05Z",
-            "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
+            "files": entries,
         });
         fs::write(root.join("pkg.update.json"), manifest.to_string()).unwrap();
         Self(root)
@@ -66,7 +76,13 @@ impl Scratch {
 impl Drop for Scratch {
     // Removes only the entries the fixture is known to create; anything else stays behind.
     fn drop(&mut self) {
-        for file in ["pkg/bin/daemon", "pkg.update.json", "other.json"] {
+        for file in [
+            "pkg/bin/daemon",
+            "pkg/bin/host",
+            "pkg.update.json",
+            "other.json",
+            "launcher.toml",
+        ] {
             let _ = fs::remove_file(self.0.join(file));
         }
         for folder in ["pkg/bin", "pkg", "local", "roaming", "profile", "temp", ""] {
@@ -151,14 +167,96 @@ fn the_manifest_can_be_named_and_a_bad_one_is_not_quoted() {
 }
 
 #[test]
+fn a_launcher_config_overrides_the_package_size_limits() {
+    let payload = &[b'a'; 1024];
+    let scratch = Scratch::with_files("limits", &[("bin/daemon", payload), ("bin/host", payload)]);
+    let config = scratch.0.join("launcher.toml");
+    fs::write(
+        &config,
+        "package_max_file_bytes = 1024\npackage_max_total_bytes = 2047\ncontrol_dir = 'other-control'\n",
+    )
+    .unwrap();
+    let blocked = scratch.steps(&["--package", "pkg", "--config", "launcher.toml"]);
+    assert_blocked(&blocked[0], "package size limit exceeded at: bin/host");
+
+    fs::write(
+        &config,
+        "package_max_file_bytes = 1024\npackage_max_total_bytes = 2048\ncontrol_dir = 'other-control'\n",
+    )
+    .unwrap();
+    let accepted = scratch.steps(&[
+        "--package",
+        "pkg",
+        "--config",
+        "launcher.toml",
+        "--manifest",
+        "pkg.update.json",
+    ]);
+    let defaults = scratch.steps(&["--package", "pkg"]);
+    assert_eq!(accepted, defaults);
+    assert_eq!(accepted[0]["action"], "verify_package");
+    assert_eq!(blocked[1..], defaults[1..]);
+
+    fs::write(&config, "package_max_file_bytes = 1023\n").unwrap();
+    let blocked = scratch.steps(&[
+        "--package",
+        "pkg",
+        "--manifest",
+        "pkg.update.json",
+        "--config",
+        "launcher.toml",
+    ]);
+    assert_blocked(&blocked[0], "package size limit exceeded at: bin/daemon");
+}
+
+#[test]
+fn an_invalid_launcher_config_fails_without_a_report() {
+    let scratch = Scratch::new("invalid-config");
+    let config = scratch.0.join("launcher.toml");
+    for (input, expected) in [
+        (
+            "package_max_file_bytes = [\n# private-marker",
+            "invalid launcher configuration TOML",
+        ),
+        ("package_max_file_bytes = 0\n", "invalid package size limit"),
+    ] {
+        fs::write(&config, input).unwrap();
+        let before = snapshot(&scratch.0);
+        let output = scratch.run(&["--package", "pkg", "--config", "launcher.toml"]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("private-marker"), "{error}");
+        assert_eq!(snapshot(&scratch.0), before);
+    }
+
+    let output = scratch.run(&["--package", "pkg", "--config", "missing.toml"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn incomplete_arguments_print_the_usage_and_no_report() {
     let scratch = Scratch::new("usage");
-    let cases: [&[&str]; 5] = [
+    let cases: &[&[&str]] = &[
         &["--package"],
         &["--package", ""],
         &["--package", "--manifest"],
         &["--package", "pkg", "--manifest"],
         &["--manifest", "pkg.update.json"],
+        &["--config", "launcher.toml"],
+        &["--package", "pkg", "--config"],
+        &["--package", "pkg", "--config", ""],
+        &["--package", "pkg", "--config", "--manifest"],
+        &[
+            "--package",
+            "pkg",
+            "--config",
+            "launcher.toml",
+            "--config",
+            "other.toml",
+        ],
     ];
     for args in cases {
         let output = scratch.run(args);
