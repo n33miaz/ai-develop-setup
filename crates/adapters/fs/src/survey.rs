@@ -110,16 +110,32 @@ pub(crate) fn list_with_budget(
         Some(remaining) => node.names_limited(remaining),
         None => node.names(),
     };
-    let names = names.map_err(|error| match error.kind() {
+    let names = names.map_err(|error| listing_error(fence, rel, error))?;
+    charge_entries(budget, names.len())?;
+    Ok(names)
+}
+
+/// The names of `node`, at most `ceiling` + 1 of them: one past the ceiling tells the caller
+/// the folder holds more, without reading the rest.
+pub(crate) fn list_past(
+    fence: &Fence,
+    node: &Node,
+    rel: &[String],
+    ceiling: usize,
+) -> Result<Vec<String>, Stop> {
+    node.names_limited(ceiling)
+        .map_err(|error| listing_error(fence, rel, error))
+}
+
+fn listing_error(fence: &Fence, rel: &[String], error: std::io::Error) -> Stop {
+    match error.kind() {
         std::io::ErrorKind::InvalidData => Stop::new(
             Reason::NotPhysical,
             format!("{} holds a name that is not text", fence.text_of(rel)),
         )
         .with_cause(error),
         _ => Stop::io("listing", fence.text_of(rel), error),
-    })?;
-    charge_entries(budget, names.len())?;
-    Ok(names)
+    }
 }
 
 /// Counts the tree of the open `entry` at `rel` and takes its inventory.
