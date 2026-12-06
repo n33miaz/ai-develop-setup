@@ -210,15 +210,21 @@ fn refuses_a_link_in_place_of_a_listed_file() {
 fn refuses_case_variant_extra_file_alongside_listed_file() {
     let (dir, manifest) = package();
     let variant = dir.0.join("bin/DAEMON");
-    let aliases_listed_file = variant.try_exists().unwrap();
-    fs::write(variant, b"tampered bytes").unwrap();
+    let case_sensitive = !variant.try_exists().unwrap();
+    fs::write(&variant, b"tampered bytes").unwrap();
+
+    let listed_still_intact = fs::read(dir.0.join("bin/daemon")).unwrap() == b"daemon bytes";
+    assert_eq!(
+        listed_still_intact, case_sensitive,
+        "two distinct files must coexist only on a case-sensitive filesystem"
+    );
 
     let result = verify_package(&manifest, &dir.0, LIMITS);
-    if aliases_listed_file {
-        assert!(matches!(result, Err(VerifyError::DigestMismatch(path)) if path == "bin/daemon"));
-    } else {
+    if case_sensitive {
         assert!(matches!(result, Err(VerifyError::Unlisted(path))
             if path == "bin/daemon" || path == "bin/DAEMON"));
+    } else {
+        assert!(matches!(result, Err(VerifyError::DigestMismatch(path)) if path == "bin/daemon"));
     }
 }
 
