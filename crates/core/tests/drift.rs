@@ -220,7 +220,7 @@ fn inline_marker_example_in_code_block_is_ignored() {
         "# My file\n\n```rust\nlet marker = \"<!-- ads:begin123 -->\";\n```\n\n{}",
         rendered()
     );
-    let (report, state) = state_of(Some(&installed));
+    let (_, state) = state_of(Some(&installed));
     assert_eq!(
         state,
         BlockState::Current,
@@ -235,7 +235,7 @@ fn inline_end_marker_example_in_code_block_is_ignored() {
         "# My file\n\n```rust\nlet marker = \"<!-- ads:end -->\";\n```\n\n{}",
         rendered()
     );
-    let (report, state) = state_of(Some(&installed));
+    let (_, state) = state_of(Some(&installed));
     assert_eq!(
         state,
         BlockState::Current,
@@ -250,7 +250,7 @@ fn inline_marker_example_in_documentation_is_ignored() {
         "# My file\n\nUse `<!-- ads:begin123 -->` to start a block.\n\n{}",
         rendered()
     );
-    let (report, state) = state_of(Some(&installed));
+    let (_, state) = state_of(Some(&installed));
     assert_eq!(
         state,
         BlockState::Current,
@@ -265,7 +265,7 @@ fn real_standalone_marker_still_detected_after_inline_examples() {
         "# My file\n\n```rust\nlet example = \"<!-- ads:begin123 -->\";\n```\n\n{}",
         rendered()
     );
-    let (report, state) = state_of(Some(&installed));
+    let (_, state) = state_of(Some(&installed));
     assert_eq!(
         state,
         BlockState::Current,
