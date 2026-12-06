@@ -1,0 +1,2 @@
+timeout_ms = 120000
+poll_ms = 100
