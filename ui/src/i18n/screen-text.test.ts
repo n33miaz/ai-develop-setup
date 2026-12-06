@@ -33,7 +33,13 @@ function literalPieces(node: ts.Node): string[] {
       ]),
     ]
   }
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
+  if (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node)
+  ) {
     return literalPieces(node.expression)
   }
   if (ts.isConditionalExpression(node)) {
@@ -51,6 +57,8 @@ function literalPieces(node: ts.Node): string[] {
       if (folded !== undefined) return [folded]
       return [...literalPieces(node.left), ...literalPieces(node.right)]
     }
+    // A comma expression evaluates to its last operand.
+    if (op === ts.SyntaxKind.CommaToken) return literalPieces(node.right)
     if (op === ts.SyntaxKind.QuestionQuestionToken) {
       return [...literalPieces(node.left), ...literalPieces(node.right)]
     }
@@ -172,6 +180,57 @@ describe('screen text goes through the translator', () => {
       '    {"https://" + "example.test"}',
       '    {("https://" + "example") + ".test"}',
       '  </p>',
+      ')',
+    ].join('\n')
+    expect(findScreenText('a.tsx', source)).toEqual([])
+  })
+
+  it('flags text hidden behind a template substitution', () => {
+    const source = [
+      'export const A = () => (',
+      '  <p title={`${busy ? "Saving" : "Save"} ${n}`}>',
+      '    {`${a && "Saved"}`}',
+      '    {`${`${x ? "Deep" : t("k")}`}`}',
+      '    {`${n} items`}',
+      '  </p>',
+      ')',
+    ].join('\n')
+    expect(findScreenText('a.tsx', source)).toHaveLength(5)
+  })
+
+  it('flags text joined with + around translated or dynamic parts', () => {
+    const source = [
+      'export const A = () => (',
+      '  <p>',
+      '    {count + " items"}',
+      '    {"Search " + (x ? "a" : "b")}',
+      '    {t("k") + (x ? "Open" : "")}',
+      '    {x + `${y ? "Closed" : ""}` + z}',
+      '  </p>',
+      ')',
+    ].join('\n')
+    expect(findScreenText('a.tsx', source)).toHaveLength(6)
+  })
+
+  it('flags text behind non-null, satisfies and comma wrappers', () => {
+    const source = [
+      'export const A = () => (',
+      '  <p>',
+      '    {("Hi")!}',
+      '    {"Bye" satisfies string}',
+      '    {(x ? "Yes" : "No")!}',
+      '    {`${("Inner")!}`}',
+      '    {(a, "Comma")}',
+      '  </p>',
+      ')',
+    ].join('\n')
+    expect(findScreenText('a.tsx', source)).toHaveLength(6)
+  })
+
+  it('accepts wrapped translated text', () => {
+    const source = [
+      'export const A = () => (',
+      '  <p>{t("k")!}{`${t("k")!} ${n}`}{(a, t("k"))}{x + " " + y}</p>',
       ')',
     ].join('\n')
     expect(findScreenText('a.tsx', source)).toEqual([])

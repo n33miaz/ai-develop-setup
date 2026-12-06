@@ -14,6 +14,7 @@ on:
       - "tools/test_clean_pc_e2e.py"
       - "crates/launcher/**"
       - "defaults/installer.toml"
+      - "defaults/release-keys.toml"
 
 permissions:
   contents: read
