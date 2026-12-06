@@ -44,6 +44,23 @@ class InstallerTroubleshootingDoc(unittest.TestCase):
             with self.subTest(item=item):
                 self.assertIn(item, self.text)
 
+    def test_size_limits_point_to_launcher_defaults(self):
+        self.assertIn("defaults/launcher.toml", self.text)
+        for key in ("package_max_file_bytes", "package_max_total_bytes"):
+            with self.subTest(key=key):
+                line = next(l for l in self.text.splitlines() if key in l)
+                self.assertNotIn("defaults/installer.toml", line)
+                self.assertIn("defaults/launcher.toml", line)
+        self.assertIn("padrões embutidos", self.text)
+
+    def test_resume_is_scoped_to_installer_apply(self):
+        section = self.text.split("### Retomar depois de uma interrupção", 1)[1]
+        section = section.split("\n## ", 1)[0]
+        self.assertIn("só vale para `--installer-apply`", section)
+        self.assertIn("already current; nothing was changed", section)
+        self.assertIn("version already installed without a pending activation", section)
+        self.assertIn("--update --dry-run", section)
+
     def test_no_personal_data(self):
         for pattern, label in PERSONAL_PATTERNS:
             with self.subTest(label=label):

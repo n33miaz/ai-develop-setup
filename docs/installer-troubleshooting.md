@@ -22,7 +22,7 @@ Nada foi gravado: a instalação existente continua como estava. Corrija a causa
 | `file listed in manifest is missing: <caminho>` | Falta um arquivo. Extraia de novo, sem apagar nada do pacote. |
 | `unsafe path in manifest`, `path listed twice in manifest` | O manifesto traz caminho inseguro ou repetido. Não use o pacote. |
 | `not a regular file: <caminho>` | Há link, junção ou outro tipo de entrada no pacote. Extraia de novo. |
-| `package size limit exceeded at: <caminho>` | O pacote passa de `package_max_file_bytes` ou `package_max_total_bytes` em `defaults/installer.toml`. |
+| `package size limit exceeded at: <caminho>` | O pacote passa de `package_max_file_bytes` ou `package_max_total_bytes`, definidos em `defaults/launcher.toml`. `--installer-apply` e `--update` não aceitam `--config` e usam os padrões embutidos desse arquivo; o limite só muda numa nova versão do lançador. |
 | `package folder cannot be read` / `package read failed` | A pasta passada em `--package` não existe ou não pode ser lida. Confira o caminho e as permissões. |
 
 Sem `--manifest`, o manifesto padrão é o arquivo vizinho `<dir>.update.json`. Hoje nenhuma chave pública acompanha o lançador: sem `--public-key` (ou o arquivo de `manifest_public_key_file`), nenhum pacote passa.
@@ -49,7 +49,7 @@ Não edite o diário. Se uma linha estiver corrompida ou incompleta, tiver desfe
 
 ### Retomar depois de uma interrupção
 
-Rode de novo o mesmo comando, sempre com `--consent`:
+Esta retomada idempotente só vale para `--installer-apply`. Rode de novo o mesmo comando, sempre com `--consent`:
 
 ```
 ads-launcher --installer-apply --consent [--package <dir> ...]
@@ -65,6 +65,14 @@ Casos que pedem ação manual:
 - Diário em uso por outro processo: feche o outro processo e rode de novo.
 
 Falha ou interrupção mantém a versão anterior como a atual.
+
+#### `--update`: não é idempotente
+
+`--update` segue outro fluxo e não registra `already_done` ao ser repetido. Para ver antes o que faria, use `--update --dry-run`: ele faz as mesmas conferências, só lê o diário e imprime `update: would_run (<atual> -> <nova>)`, sem gravar nada.
+
+- Parada depois de trocar `current` e finalizar o recibo, antes da linha do diário: repetir `--update --consent --package <dir>` falha com `version <atual> is already current; nothing was changed`. A versão nova já está ativa; não há o que repetir.
+- Falha depois de trocar `current` (por exemplo, erro ao gravar o diário): o lançador volta sozinho para a versão anterior e termina com `update failed: <motivo>; rolled back to <anterior>`. A pasta `versions/<nova>` e o recibo `.<nova>.receipt` ficam no disco, e repetir `--update` com a mesma versão falha com `version already installed without a pending activation`. Para tentar de novo, use um pacote de outra versão; não apague a pasta.
+- Se a volta automática também falhar, a mensagem traz `rollback to <anterior> failed`: a versão atual não é a anterior. Não repita `--update`: leia o diário e, se for preciso voltar, use a seção Rollback.
 
 ## Rollback
 
