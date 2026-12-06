@@ -92,7 +92,8 @@ pub(crate) fn plan(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
 }
 
 /// Creates the folders the plan found missing, each private to the current user, then plans
-/// again. Folders that exist are never changed and nothing inside them is opened. A folder
+/// again. Ancestors that do not exist yet are created first, privately at every level created.
+/// Folders that exist are never changed and nothing inside them is opened. A folder
 /// still missing after a failed creation is `Unusable` with that error.
 pub(crate) fn apply(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
     let failures: Vec<Option<io::Error>> = folders
@@ -153,12 +154,39 @@ fn folder_state(path: &Path) -> FolderState {
 }
 
 fn create_private(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| during("parent folder", error))?;
+    for ancestor in missing_ancestors(path)?.iter().rev() {
+        ControlDir::open_user_owned(ancestor, true)
+            .map(drop)
+            .map_err(|error| during("parent folder", error))?;
     }
     ControlDir::open_user_owned(path, true)
         .map(drop)
         .map_err(|error| during("private folder", error))
+}
+
+/// The ancestors of `path` that do not exist yet, closest first. An ancestor that exists but is
+/// not a plain folder ends the walk with an error, as nothing private could be built under it.
+fn missing_ancestors(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut missing = Vec::new();
+    let mut next = path.parent();
+    while let Some(ancestor) = next {
+        match fs::symlink_metadata(ancestor) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(ancestor.to_path_buf());
+                next = ancestor.parent();
+            }
+            Err(error) => return Err(during("parent folder", error)),
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                let error = io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is not a folder", ancestor.display()),
+                );
+                return Err(during("parent folder", error));
+            }
+            Ok(_) => break,
+        }
+    }
+    Ok(missing)
 }
 
 fn during(stage: &str, error: io::Error) -> io::Error {

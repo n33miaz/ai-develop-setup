@@ -94,6 +94,37 @@ fn tool_without_status_is_reported_and_does_not_stop_the_plan() {
 }
 
 #[test]
+fn missing_ancestors_are_created_private_before_their_descendants() {
+    let dir = TestDir::new();
+    let target = dir.0.join("profiles/tool-a/data");
+    let ancestor = dir.0.join("profiles");
+    let middle = dir.0.join("profiles/tool-a");
+
+    let applied = apply(std::slice::from_ref(&target), &[]);
+
+    assert!(applied.is_complete(), "{applied:?}");
+    for path in [&ancestor, &middle, &target] {
+        ControlDir::open_user_owned(path, false).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let local = Identity::current().unwrap();
+        let expected =
+            private::canonical_access_list(&format!("D:P(A;OICI;FA;;;{})", local.user)).unwrap();
+        assert_eq!(private::access_list_text(&ancestor).unwrap(), expected);
+        assert_eq!(private::access_list_text(&middle).unwrap(), expected);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [&ancestor, &middle] {
+            let mode = fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{path:?}");
+        }
+    }
+}
+
+#[test]
 fn relative_and_non_folder_paths_are_left_alone() {
     let dir = TestDir::new();
     let file = dir.0.join("not-a-folder");
