@@ -141,6 +141,17 @@ com `logged_in = false`, entra na lista de pendências; o plano nunca executa lo
 nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usando só o comando de
 status da ferramenta. As pastas e as fontes de status vêm de quem chama.
 
+O módulo `vault_check` confere se o cofre do sistema responde para a conta atual, sem gravar, ler
+nem abrir nenhuma entrada. O trait `VaultProbe` devolve `Ready`, `Unavailable { reason }` ou
+`PermissionDenied { reason }`; a razão nunca traz conteúdo de segredo. A sonda padrão
+(`OsVaultProbe`) fica isolada no lançador, que não depende do adaptador de cofre: no Windows ela
+lista o Gerenciador de Credenciais com um filtro que nenhuma entrada casa, e "não encontrado"
+significa cofre pronto; acesso negado vira `PermissionDenied` e qualquer outra falha, `Unavailable`.
+Nas outras plataformas o resultado é `Unavailable`. `first_run::plan_with_vault` guarda o resultado
+em `Plan.vault`; com o cofre sondado e não pronto, `Plan::is_complete` é falso. `plan` e `apply`
+não sondam o cofre (`vault` fica vazio). `--installer-plan` sonda o cofre, mas o relatório de
+passos ainda não o mostra.
+
 `ads-launcher --installer-plan` acrescenta ao relatório um passo `check_tool_status` por nome de
 `first_run_tools`, depois dos passos de pasta. O passo só nomeia a ferramenta cujo status será
 consultado: o plano não executa nenhum comando, não pede consentimento nem backup. O perfil
@@ -179,7 +190,9 @@ abre credencial (C1) e não define `CLAUDE_CONFIG_DIR`: a ferramenta usa a pasta
 `apply_folders`, na ordem do plano, e em seguida, no Windows (quando `APPDATA` e `USERPROFILE` são
 caminhos absolutos), cria os atalhos `.lnk` habilitados em `defaults/installer.toml` (por padrão só
 o do menu Iniciar, apontando para `current\ads-launcher.exe` dentro da pasta de instalação, com id
-`shortcut:<local>:<nome>.lnk`). Sem `--consent` o comando recusa e não lê nem cria nada.
+`shortcut:<local>:<nome>.lnk`). Entre as pastas e a consulta de status das ferramentas roda o passo
+`powershell_check` ([Prontidão do PowerShell](#prontidão-do-powershell)). Sem `--consent` o comando
+recusa e não lê nem cria nada.
 Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
@@ -326,6 +339,26 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.
 
+## Rollback
+
+`ads-launcher --rollback-apply --consent` volta o ponteiro `current` para a versão anterior. O
+`install_package` grava no diário a versão que ficou atual, e o rollback lê esse histórico: a versão
+anterior é a última ativação registrada que difere da atual. Um segundo rollback volta, portanto,
+à versão que o primeiro deixou. Antes de trocar, o comando confere que a pasta da versão anterior
+existe, é privada da conta e bate com o recibo final dela; qualquer divergência recusa, sem alterar
+nada. A troca usa a mesma gravação atômica do ponteiro da instalação. Nenhuma pasta de versão é
+criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
+
+Sem `--consent` o comando recusa e não lê nada; com `--dry-run`, no lugar de `--consent`, imprime
+`rollback: would_run (<atual> -> <anterior>)` e não grava nada. Sem instalação, sem versão atual ou
+sem versão anterior no diário (um diário gravado antes de o passo `install_package` registrar a
+versão não tem histórico), sai com erro e código diferente de zero.
+
+O ponteiro é trocado antes da linha do diário. Se a execução parar entre os dois, a nova execução vê
+que a versão atual já é uma ativação conhecida e só grava a linha (`rollback: already_done`).
+O passo gravado continua sendo `install_package`, que a [desinstalação](#aplicação-da-desinstalação)
+já reconhece.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
@@ -366,7 +399,7 @@ e só relata o resultado ([relatório de simulação](../../docs/installer.md#re
 `--installer-apply --consent --package <dir>` roda a mesma conferência antes de
 [instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
 ligada à atualização nem à inicialização. A consulta de saúde e a confirmação do
-commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
+commit dependem de um contrato ainda ausente no daemon. A troca de versão na atualização fica
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
 
@@ -487,3 +520,12 @@ ADR 0029 (em revisão).
 ## Prontidão do PowerShell
 
 `ads-launcher --powershell-check` só lê o `PATH` e o sistema de arquivos. Imprime um JSON com `status`: `ready`, `store_alias_only` (todo `pwsh.exe` do `PATH` está em `WindowsApps` e não há PowerShell em `Program Files`) ou `not_found`. Sai com código 1 apenas em `store_alias_only`. Não instala nada nem altera o `PATH`. A correção está em [Codex no Windows](../../docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox).
+
+O `--installer-apply --consent` roda a mesma conferência como passo `powershell_check`, depois das
+pastas e antes de `tool_status:*`. O passo sempre termina `done`, com o `status` como `detail` no
+[diário](#diário-de-instalação), e nunca falha a instalação. Em `store_alias_only`, o relatório traz
+logo abaixo do passo a linha `warning: powershell_check: <mensagem> See <correção>.` e o código de
+saída continua 0; `not_found` só fica no diário. O `--dry-run` lista o passo como `would_run` sem
+conferir nada. Na [retomada](#retomada), o passo concluído sai como `already_done` sem conferir de
+novo nem repetir o aviso; depois de corrigir, confira com `--powershell-check`. O plano e a
+aplicação da desinstalação aceitam o passo no diário sem nada a remover.

@@ -17,6 +17,7 @@ mod installer_e2e_tests;
 mod journal;
 mod plan;
 mod powershell_check;
+mod rollback;
 // The shortcut removal plan is reserved for the uninstaller.
 #[allow(dead_code)]
 mod shortcuts;
@@ -24,6 +25,7 @@ mod supervisor;
 mod tool_status;
 mod uninstall;
 mod uninstall_apply;
+mod vault_check;
 mod verify;
 
 use std::{
@@ -38,7 +40,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -340,7 +342,7 @@ fn print_installer_plan(
     if !settings.dry_run {
         return Err("applying the installer plan is not available yet".into());
     }
-    let first_run = first_run::plan(&[control], &[]);
+    let first_run = first_run::plan_with_vault(&[control], &[], &vault_check::OsVaultProbe);
     let (layout, shortcuts) = plan::layout_and_shortcuts(installer_env())?;
     let package_failure = match package.as_mut() {
         Some(package) => {
@@ -398,6 +400,23 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
                 ExitCode::SUCCESS
             },
         );
+    }
+    if args.first().is_some_and(|flag| flag == "--rollback-apply") {
+        let (consent, dry_run) = match &args[1..] {
+            [flag] if flag == rollback::CONSENT_FLAG => (true, false),
+            [flag] if flag == rollback::DRY_RUN_FLAG => (false, true),
+            [] => (false, false),
+            _ => return Err(USAGE.into()),
+        };
+        for line in rollback::run_command(
+            consent,
+            dry_run,
+            env::var_os("LOCALAPPDATA"),
+            &install::protected_folders(),
+        )? {
+            println!("{line}");
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|flag| flag == "--uninstall-apply") {
         let consent = match &args[1..] {

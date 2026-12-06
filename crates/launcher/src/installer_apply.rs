@@ -17,6 +17,7 @@ use crate::{
     installer_config::InstallerConfig,
     journal,
     plan::UserEnv,
+    powershell_check::{self, Report as PowershellReport, Status as PowershellStatus},
     shortcuts::ShortcutPlan,
     tool_status,
     verify::{self, PackageLimits},
@@ -27,6 +28,10 @@ pub(crate) const CONSENT_FLAG: &str = "--consent";
 pub(crate) const PACKAGE_STEP: &str = "install_package";
 /// Ids of the read-only status queries: `tool_status:<tool>`.
 pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
+/// Id of the read-only PowerShell readiness check.
+pub(crate) const POWERSHELL_STEP: &str = "powershell_check";
+/// Where the documented fix for a Store-only PowerShell alias lives.
+const POWERSHELL_FIX: &str = "docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox";
 pub(crate) const DRY_RUN_FLAG: &str = "--dry-run";
 
 /// Step id prefix of the private folder of one account slot, followed by the slot name.
@@ -39,6 +44,9 @@ pub(crate) enum StepKind {
     /// Reads the status of one tool through its status command. Changes nothing on disk and
     /// never logs in or out.
     ToolStatus(String),
+    /// Checks which `pwsh.exe` the `PATH` resolves to. Reads only `PATH` and the file system and
+    /// never fails the install; a Store-only alias is reported as a warning.
+    PowershellCheck,
     /// Copies the checked package into the folder of this version and makes it current.
     InstallPackage(String),
     /// Moves user files. Needs a backup first, so this command never runs it.
@@ -82,8 +90,8 @@ pub(crate) trait Journal {
 }
 
 /// The plan in execution order: the install folder, each configured folder, the profile root and
-/// one folder per account slot (only created, never opened), the status query of each first-run
-/// tool, then the optional file organization, which `apply` skips.
+/// one folder per account slot (only created, never opened), the PowerShell readiness check, the
+/// status query of each first-run tool, then the optional file organization, which `apply` skips.
 pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     let mut steps = vec![Step {
         id: "install_folder".into(),
@@ -104,6 +112,10 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
         id: format!("{PROFILE_STEP_PREFIX}{slot}"),
         kind: StepKind::PrivateFolder(root.join(&config.profile_root).join(slot)),
     }));
+    steps.push(Step {
+        id: POWERSHELL_STEP.into(),
+        kind: StepKind::PowershellCheck,
+    });
     steps.extend(config.first_run_tools.iter().map(|tool| Step {
         id: format!("{TOOL_STEP_PREFIX}{tool}"),
         kind: StepKind::ToolStatus(tool.clone()),
@@ -274,12 +286,18 @@ pub(crate) fn apply(
     Ok(results)
 }
 
-/// Runs the folder steps and the status queries. The status of a tool comes from the source
-/// whose `harness` matches; a tool without a source reports `no_status`.
+/// Produces the PowerShell readiness report; injected so tests never read the real machine.
+pub(crate) type PowershellProbe = Box<dyn Fn() -> PowershellReport>;
+
+/// Runs the folder steps, the PowerShell check and the status queries. The status of a tool comes
+/// from the source whose `harness` matches; a tool without a source reports `no_status`. Without
+/// `powershell`, the check reads the real `PATH` and `Program Files`.
 #[derive(Default)]
 pub(crate) struct FolderRunner {
     pub(crate) sources: Vec<Box<dyn StatusSource>>,
+    pub(crate) powershell: Option<PowershellProbe>,
     observed: Vec<(String, ToolState, Option<&'static str>)>,
+    powershell_status: Option<PowershellStatus>,
 }
 
 impl Runner for FolderRunner {
@@ -302,21 +320,34 @@ impl Runner for FolderRunner {
                 self.observed.push((tool.clone(), state, reason));
                 Ok(Outcome::Done)
             }
+            StepKind::PowershellCheck => {
+                let report = self
+                    .powershell
+                    .as_ref()
+                    .map_or_else(powershell_check::run_command, |probe| probe());
+                self.powershell_status = Some(report.status);
+                Ok(Outcome::Done)
+            }
             StepKind::InstallPackage(_) => Err("no package was given".into()),
             StepKind::OrganizeFiles => Err("step needs a backup".into()),
         }
     }
 
-    // A recorded query leaves nothing on disk to check and is not repeated on resume.
+    // A recorded query or check leaves nothing on disk to check and is not repeated on resume.
     fn still_valid(&mut self, step: &Step) -> bool {
         match &step.kind {
             StepKind::PrivateFolder(path) => first_run::is_private_folder(path),
-            StepKind::ToolStatus(_) => true,
+            StepKind::ToolStatus(_) | StepKind::PowershellCheck => true,
             StepKind::InstallPackage(_) | StepKind::OrganizeFiles => false,
         }
     }
 
     fn detail(&mut self, step: &Step) -> Option<String> {
+        if step.kind == StepKind::PowershellCheck {
+            return self
+                .powershell_status
+                .map(|status| status.label().to_owned());
+        }
         let StepKind::ToolStatus(tool) = &step.kind else {
             return None;
         };
@@ -377,8 +408,12 @@ impl Runner for PackageRunner {
         }
     }
 
+    // The version is the journal's record of what became current, which a rollback reads back.
     fn detail(&mut self, step: &Step) -> Option<String> {
-        self.1.detail(step)
+        match &step.kind {
+            StepKind::InstallPackage(version) => Some(version.clone()),
+            _ => self.1.detail(step),
+        }
     }
 }
 
@@ -440,10 +475,35 @@ impl Journal for FileJournal {
     }
 }
 
-/// The command without a package.
+/// The report lines of the results that ran: one per step, plus a warning after a PowerShell
+/// check that found only the Store alias.
+fn report_lines(results: &[StepResult]) -> Vec<String> {
+    let alias_only = PowershellStatus::StoreAliasOnly.label();
+    let mut lines = Vec::new();
+    for result in results {
+        lines.push(format!("{}: {}", result.id, result.outcome.label()));
+        if result.id == POWERSHELL_STEP && result.detail.as_deref() == Some(alias_only) {
+            lines.push(format!(
+                "warning: {POWERSHELL_STEP}: {} See {POWERSHELL_FIX}.",
+                powershell_check::STORE_ALIAS_MESSAGE
+            ));
+        }
+    }
+    lines
+}
+
+/// The command without a package, with a PowerShell check that reports `ready`.
 #[cfg(test)]
 pub(crate) fn run_command(consent: bool, env: UserEnv) -> Result<Vec<String>, String> {
-    run_install(consent, false, env, None, &[])
+    run_install_with(
+        consent,
+        false,
+        env,
+        None,
+        &[],
+        |_| Ok(Vec::new()),
+        Some(tests::ready_probe()),
+    )
 }
 
 /// What a dry run reports for each step: nothing is run, created, queried or journaled.
@@ -493,7 +553,7 @@ pub(crate) fn run_install(
     let sources = |_: &InstallerConfig| Ok(Vec::new());
     #[cfg(not(test))]
     let sources = status_sources;
-    run_install_with(consent, dry_run, env, package, protected, sources)
+    run_install_with(consent, dry_run, env, package, protected, sources, None)
 }
 
 /// The real status commands of the configured tools. Only built when steps will run.
@@ -515,6 +575,7 @@ pub(crate) fn run_install_with(
     package: Option<PackageRequest>,
     protected: &[PathBuf],
     sources: impl FnOnce(&InstallerConfig) -> Result<Vec<Box<dyn StatusSource>>, String>,
+    powershell: Option<PowershellProbe>,
 ) -> Result<Vec<String>, String> {
     require_consent(consent || dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
@@ -535,11 +596,21 @@ pub(crate) fn run_install_with(
         steps = with_package(steps, package.manifest.build.as_str());
     }
     let completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
+    let sources = if dry_run {
+        Vec::new()
+    } else {
+        sources(&config)?
+    };
+    let folders = FolderRunner {
+        sources,
+        powershell,
+        ..FolderRunner::default()
+    };
+    let mut runner: Box<dyn Runner> = match package {
+        Some(package) => Box::new(PackageRunner(package, folders)),
+        None => Box::new(folders),
+    };
     if dry_run {
-        let mut runner: Box<dyn Runner> = match package {
-            Some(package) => Box::new(PackageRunner(package, FolderRunner::default())),
-            None => Box::new(FolderRunner::default()),
-        };
         return Ok(dry_run_lines(
             &steps,
             &completed,
@@ -551,24 +622,10 @@ pub(crate) fn run_install_with(
         folder: root,
         file: config.apply_journal_file.clone(),
     };
-    let report = |results: &[StepResult]| -> Vec<String> {
-        results
-            .iter()
-            .map(|result| format!("{}: {}", result.id, result.outcome.label()))
-            .collect()
-    };
-    let folders = FolderRunner {
-        sources: sources(&config)?,
-        ..FolderRunner::default()
-    };
-    let mut runner: Box<dyn Runner> = match package {
-        Some(package) => Box::new(PackageRunner(package, folders)),
-        None => Box::new(folders),
-    };
     match apply(&steps, &completed, runner.as_mut(), &mut journal) {
         Ok(results) => {
             #[cfg_attr(not(windows), allow(unused_mut))]
-            let mut lines = report(&results);
+            let mut lines = report_lines(&results);
             #[cfg(windows)]
             for link in &shortcuts.shortcuts {
                 let id = link.step_id();
@@ -600,7 +657,7 @@ pub(crate) fn run_install_with(
             Ok(lines)
         }
         Err(failure) => {
-            let mut lines = report(&failure.results);
+            let mut lines = report_lines(&failure.results);
             lines.push(failure.reason);
             Err(lines.join("\n"))
         }
@@ -609,4 +666,4 @@ pub(crate) fn run_install_with(
 
 #[cfg(test)]
 #[path = "installer_apply_tests.rs"]
-mod tests;
+pub(crate) mod tests;
