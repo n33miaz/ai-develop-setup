@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:queue.add:1",
+  "title": "Adicionar tarefa à fila",
+  "description": "O dono pede, pela interface local, uma tarefa manual para a fila: o texto (o título que o registro da tarefa mostra), o apelido da pasta de trabalho e a ferramenta. A chave de idempotência do pedido é a origem manual da tarefa, e o núcleo gera o id da tarefa. A adição vale com a fila parada ou ligada, grava queue.task_created:4 no log de auditoria sob os limites e janelas da política da fila e não abre sessão. A resposta é command.response:2; o fato fica no evento.",
+  "allOf": [
+    {
+      "$ref": "urn:ads:command:request:1"
+    },
+    {
+      "type": "object",
+      "required": [
+        "method",
+        "params"
+      ],
+      "properties": {
+        "method": {
+          "const": "queue.add"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "queue_id",
+            "title",
+            "workspace_alias",
+            "tool",
+            "_meta"
+          ],
+          "properties": {
+            "queue_id": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "title": {
+              "$ref": "urn:ads:common:queue-task-title:1"
+            },
+            "workspace_alias": {
+              "$ref": "urn:ads:common:workdir-alias:1"
+            },
+            "tool": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "_meta": true
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "method": "queue.add",
+      "params": {
+        "queue_id": "queue-01",
+        "title": "Fix the flaky parser test",
+        "workspace_alias": "docs",
+        "tool": "claude",
+        "_meta": {
+          "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+          "origin": "local"
+        }
+      }
+    }
+  ]
+}

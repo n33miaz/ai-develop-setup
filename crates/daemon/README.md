@@ -200,7 +200,8 @@ o daemon precisa ser atualizado.
 
 A fila nasce parada e só o dono a liga. `queue.create`, `queue.get`, `queue.start` e
 `queue.stop` nomeiam a fila em `params.queue_id` e não aceitam mais nenhum
-campo: o dono e o aparelho vêm do daemon, nunca do pedido. Valem as mesmas
+campo; `queue.add` aceita só os campos da tarefa (abaixo). O dono e o aparelho
+vêm do daemon, nunca do pedido. Valem as mesmas
 conferências dos outros comandos: só depois de `auth.hello`, e origem remota
 recebe `REMOTE_ORIGIN_REFUSED`.
 
@@ -209,6 +210,22 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   disponível parada após a gravação. A cache de idempotência permite repetir o
   pedido confirmado. Um novo pedido para uma fila existente recebe
   `QUEUE_ALREADY_CREATED`.
+- `queue.add` ([`command.queue.add:1`](../../contracts/README.md#api-local)) recebe
+  `title` (o texto da tarefa, até 120 caracteres), `workspace_alias` (apelido do
+  cadastro, nunca um caminho) e `tool`. Grava `queue.task_created:4` no stream da
+  fila com origem manual, o aparelho do dono como ator, o id do comando em
+  `cause` e o `ts` do relógio do daemon, depois de `admit_manual_task` do núcleo
+  conferir, sobre o stream inteiro e a política em vigor, o teto de tentativas, o
+  limite total, a janela manual e o relógio. Vale com a fila parada ou ligada e
+  não abre sessão: executar a tarefa é outra etapa
+  ([ADR 0036](../../docs/adr/0036-queue-task-execution.md)). A chave de
+  idempotência do pedido é a origem manual. Repetir o pedido na cache responde
+  `replayed: true`; depois de a cache esquecer a chave ou de reiniciar, o mesmo
+  conteúdo ainda responde `replayed: true` sem gravar, e conteúdo diferente com a
+  mesma chave recebe `CONFLICT`. Limite total, janela e relógio recusam com
+  `CAPACITY_EXCEEDED`; log ilegível ou falha de gravação, com `INTERNAL_ERROR`.
+  Uma fila criada antes de haver política gravada admite com a política embutida.
+  O apelido e a ferramenta só são conferidos contra o cadastro na execução.
 - `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`) e `policy`
   ([`command.queue.get.response:2`](../../contracts/README.md#api-local)). Lê os
   limites e janelas do log de auditoria ancorado. Vale o último

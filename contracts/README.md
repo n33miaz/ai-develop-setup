@@ -437,6 +437,7 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:command:queue.configured:1` | Pede, só para leitura, o id da fila que o núcleo serve, criada ou não. |
 | `urn:ads:command:queue.configured.response:1` | Resposta aceita de `queue.configured`: só o id da fila. |
 | `urn:ads:command:queue.create:1` | O dono cria a fila parada com a política padrão pela interface local. A resposta usa `command.response:2`. Um novo pedido para uma fila existente recebe `QUEUE_ALREADY_CREATED`. |
+| `urn:ads:command:queue.add:1` | O dono pede uma tarefa manual com texto, apelido da pasta e ferramenta; o núcleo grava `queue.task_created:4` com a chave de idempotência como origem, com a fila parada ou ligada, e não abre sessão. A resposta usa `command.response:2`. |
 | `urn:ads:command:queue.start:1` | O dono liga a fila pela interface local; o núcleo registra `queue.enabled` antes de admitir tarefas. |
 | `urn:ads:command:queue.stop:1` | O dono para a fila; parar a fila já parada é aceito sem evento novo, e falha na gravação da auditoria ainda volta `INTERNAL_ERROR`. |
 | `urn:ads:contract:local-api.server-message:3` | A `:2` mais a resposta de `queue.get`. Versão anterior à `:4`, sem alteração. |

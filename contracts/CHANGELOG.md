@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-06
+
+- Contrato novo `command.queue.add:1`: o dono pede uma tarefa manual (`title`, `workspace_alias`, `tool`) pela interface local. A chave de idempotência do pedido é a origem manual da tarefa e o núcleo gera o id. Sem versão nova de evento: o fato é `queue.task_created:4`.
+
 ## 2026-12-03
 
 - Contrato novo `manifest.instructions:1`: o manifesto das camadas de instruções (`defaults/instructions.toml`), com alvos por ferramenta, nomes de arquivo, marcadores do bloco gerenciado, teto de tamanho, origem da regra de autoria e lista de pastas restritas. O texto de autoria é uma linha sem marcador de comentário HTML, sem `{{` ou `}}` e sem caractere de controle (C0, DEL, C1), invisível, separador de linha Unicode ou de direção do texto. O modelo do aviso da trava é o campo obrigatório `restricted_notice.text`, do mesmo tipo. Cada alvo declara `restricted_paths_in_text`: os caminhos restritos só entram no arquivo da ferramenta quando ele é true. O `file_name` do alvo recusa nome de dispositivo do Windows e dois pontos seguidos, e o marcador de fechamento precisa ter texto. Os alvos são `claude`, `codex` e `gemini`; o núcleo recusa `file_name` diferente do fixado para a ferramenta na ADR 0031 e marcadores diferentes dos do bloco gerenciado.
