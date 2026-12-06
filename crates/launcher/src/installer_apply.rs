@@ -18,6 +18,7 @@ use crate::{
     journal,
     plan::UserEnv,
     shortcuts::ShortcutPlan,
+    tool_status,
     verify::{self, PackageLimits},
 };
 
@@ -27,6 +28,9 @@ pub(crate) const PACKAGE_STEP: &str = "install_package";
 /// Ids of the read-only status queries: `tool_status:<tool>`.
 pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
 pub(crate) const DRY_RUN_FLAG: &str = "--dry-run";
+
+/// Step id prefix of the private folder of one account slot, followed by the slot name.
+pub(crate) const PROFILE_STEP_PREFIX: &str = "profile:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepKind {
@@ -77,8 +81,9 @@ pub(crate) trait Journal {
     fn record(&mut self, result: &StepResult) -> io::Result<()>;
 }
 
-/// The plan in execution order: the install folder, each configured folder, the status query of
-/// each first-run tool, then the optional file organization, which `apply` skips.
+/// The plan in execution order: the install folder, each configured folder, the profile root and
+/// one folder per account slot (only created, never opened), the status query of each first-run
+/// tool, then the optional file organization, which `apply` skips.
 pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     let mut steps = vec![Step {
         id: "install_folder".into(),
@@ -87,6 +92,17 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps.extend(config.apply_folders.iter().map(|folder| Step {
         id: format!("folder:{folder}"),
         kind: StepKind::PrivateFolder(root.join(folder)),
+    }));
+    let root_id = format!("folder:{}", config.profile_root);
+    if steps.iter().all(|step| step.id != root_id) {
+        steps.push(Step {
+            id: root_id,
+            kind: StepKind::PrivateFolder(root.join(&config.profile_root)),
+        });
+    }
+    steps.extend(config.profile_accounts.iter().map(|slot| Step {
+        id: format!("{PROFILE_STEP_PREFIX}{slot}"),
+        kind: StepKind::PrivateFolder(root.join(&config.profile_root).join(slot)),
     }));
     steps.extend(config.first_run_tools.iter().map(|tool| Step {
         id: format!("{TOOL_STEP_PREFIX}{tool}"),
@@ -263,7 +279,7 @@ pub(crate) fn apply(
 #[derive(Default)]
 pub(crate) struct FolderRunner {
     pub(crate) sources: Vec<Box<dyn StatusSource>>,
-    observed: Vec<(String, ToolState)>,
+    observed: Vec<(String, ToolState, Option<&'static str>)>,
 }
 
 impl Runner for FolderRunner {
@@ -276,14 +292,14 @@ impl Runner for FolderRunner {
                 })
             }
             StepKind::ToolStatus(tool) => {
-                let state = self
-                    .sources
-                    .iter()
-                    .find(|source| source.harness() == tool)
-                    .map_or(ToolState::NoStatus, |source| {
-                        first_run::tool_state(source.as_ref())
-                    });
-                self.observed.push((tool.clone(), state));
+                let source = self.sources.iter().find(|source| source.harness() == tool);
+                let state = source.map_or(ToolState::NoStatus, |source| {
+                    first_run::tool_state(source.as_ref())
+                });
+                let reason = source
+                    .filter(|_| state == ToolState::NoStatus)
+                    .and_then(|source| source.unavailable_reason());
+                self.observed.push((tool.clone(), state, reason));
                 Ok(Outcome::Done)
             }
             StepKind::InstallPackage(_) => Err("no package was given".into()),
@@ -304,8 +320,15 @@ impl Runner for FolderRunner {
         let StepKind::ToolStatus(tool) = &step.kind else {
             return None;
         };
-        let (_, state) = self.observed.iter().rev().find(|(name, _)| name == tool)?;
-        Some(state.label().to_owned())
+        let (_, state, reason) = self
+            .observed
+            .iter()
+            .rev()
+            .find(|(name, _, _)| name == tool)?;
+        Some(match reason {
+            Some(reason) => format!("{}:{reason}", state.label()),
+            None => state.label().to_owned(),
+        })
     }
 }
 
@@ -354,8 +377,12 @@ impl Runner for PackageRunner {
         }
     }
 
+    // The version is the journal's record of what became current, which a rollback reads back.
     fn detail(&mut self, step: &Step) -> Option<String> {
-        self.1.detail(step)
+        match &step.kind {
+            StepKind::InstallPackage(version) => Some(version.clone()),
+            _ => self.1.detail(step),
+        }
     }
 }
 
@@ -465,6 +492,34 @@ pub(crate) fn run_install(
     package: Option<PackageRequest>,
     protected: &[PathBuf],
 ) -> Result<Vec<String>, String> {
+    // Tests never start a real tool; they inject sources through `run_install_with`.
+    #[cfg(test)]
+    let sources = |_: &InstallerConfig| Ok(Vec::new());
+    #[cfg(not(test))]
+    let sources = status_sources;
+    run_install_with(consent, dry_run, env, package, protected, sources)
+}
+
+/// The real status commands of the configured tools. Only built when steps will run.
+pub(crate) fn status_sources(
+    config: &InstallerConfig,
+) -> Result<Vec<Box<dyn StatusSource>>, String> {
+    tool_status::system_sources(
+        &config.first_run_tools,
+        std::time::Duration::from_millis(config.tool_status_timeout_ms),
+        config.tool_status_max_output_bytes,
+    )
+}
+
+/// `run_install` with the status sources chosen by the caller.
+pub(crate) fn run_install_with(
+    consent: bool,
+    dry_run: bool,
+    env: UserEnv,
+    package: Option<PackageRequest>,
+    protected: &[PathBuf],
+    sources: impl FnOnce(&InstallerConfig) -> Result<Vec<Box<dyn StatusSource>>, String>,
+) -> Result<Vec<String>, String> {
     require_consent(consent || dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let data =
@@ -506,9 +561,13 @@ pub(crate) fn run_install(
             .map(|result| format!("{}: {}", result.id, result.outcome.label()))
             .collect()
     };
+    let folders = FolderRunner {
+        sources: sources(&config)?,
+        ..FolderRunner::default()
+    };
     let mut runner: Box<dyn Runner> = match package {
-        Some(package) => Box::new(PackageRunner(package, FolderRunner::default())),
-        None => Box::new(FolderRunner::default()),
+        Some(package) => Box::new(PackageRunner(package, folders)),
+        None => Box::new(folders),
     };
     match apply(&steps, &completed, runner.as_mut(), &mut journal) {
         Ok(results) => {
