@@ -6,11 +6,14 @@
   python3 tools/package/build_package.py verify --manifest ARQUIVO --archive ARQUIVO
   python3 tools/package/build_package.py verify-dir --manifest ARQUIVO --dir PASTA
   python3 tools/package/build_package.py inventory --manifest ARQUIVO [--component NOME ...]
+  python3 tools/package/build_package.py sign --manifest ARQUIVO --private-key ARQUIVO [--suffix .sig]
+  python3 tools/package/build_package.py verify-sig --manifest ARQUIVO --public-key ARQUIVO [--suffix .sig]
+  python3 tools/package/build_package.py public-key --private-key ARQUIVO
 
 `stage` copia para uma pasta nova só os executáveis Windows não vazios pedidos por `--component`, um nome sem `.exe`
 por opção. `build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
 existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
-falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
+falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto.
 Com `--commit` (40 hexadecimais minúsculos) e `--created-at` (instante UTC do contrato), sempre os dois juntos, grava
 também `ads-<versão>.update.json` (`urn:ads:record:update-manifest:1`), o manifesto que o lançador lê (por padrão, ao lado
 da pasta `ads-<versão>` onde o zip foi extraído), e recusa antes
@@ -20,10 +23,18 @@ de gravar qualquer coisa os caminhos fora de `urn:ads:common:relpath:1`, os que 
 faltando, sobrando, de tamanho ou hash diferente, link simbólico e caminho que escape da pasta. Mantenha o manifesto
 fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host e a casca do Windows (nomes
 de `defaults/launcher.toml`; `--component` troca a lista).
+`sign` grava ao lado do manifesto de atualização a assinatura Ed25519 dos bytes exatos dele (64 bytes em base64 padrão,
+uma linha) em `<manifesto><sufixo>`, o formato que `crates/launcher/src/verify.rs` confere; `--suffix` vale `.sig`, o
+padrão de `manifest_signature_suffix` em `defaults/installer.toml`. A chave privada é a semente de 32 bytes em base64
+padrão, uma linha, lida só do arquivo dado em `--private-key` (fora do repositório; nunca é impressa nem aparece em
+mensagem de erro). `build --private-key ARQUIVO` assina o manifesto de atualização na mesma execução e exige
+`--commit`; sem a opção, nada é assinado. `verify-sig` confere a assinatura com a chave pública (32 bytes em base64,
+uma linha) pela mesma regra estrita do lançador. `public-key` imprime a chave pública da chave privada dada.
 Erro de entrada ou de conferência termina com código 1.
 """
 
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -142,8 +153,10 @@ def collect(source):
     return found
 
 
-def build(source, version, out, commit=None, created_at=None):
+def build(source, version, out, commit=None, created_at=None, private_key=None):
     check_version(version)
+    if private_key is not None and commit is None:
+        raise PackageError("--private-key exige --commit e --created-at")
     update = None if commit is None and created_at is None else update_header(commit, created_at)
     if Path(source).is_symlink():
         raise PackageError("a origem não pode ser um link simbólico: %s" % source)
@@ -193,6 +206,8 @@ def build(source, version, out, commit=None, created_at=None):
     if update:
         update["files"] = [{"path": e["path"], "sha256": "sha256:" + e["sha256"]} for e in entries]
         write_json(out / ("ads-%s.update.json" % version), update)
+        if private_key is not None:
+            sign_manifest(out / ("ads-%s.update.json" % version), private_key)
     return archive_path, manifest_path
 
 
@@ -299,6 +314,163 @@ def verify_directory(manifest_path, root):
     return manifest
 
 
+# Ed25519 (RFC 8032) em Python puro: a ferramenta não depende de pacote externo. O manifesto é pequeno, então a
+# velocidade não importa. A conferência segue a regra estrita do lançador (`verify_strict`).
+_P = 2**255 - 19
+_L = 2**252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_I = pow(2, (_P - 1) // 4, _P)
+SIGNATURE_SUFFIX = ".sig"
+KEY_FILE_MAX = 1024
+
+
+def _recover_x(y, sign):
+    if y >= _P:
+        return None
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _I % _P
+    if (x * x - x2) % _P:
+        return None
+    return _P - x if x & 1 != sign else x
+
+
+_BASE_Y = 4 * pow(5, _P - 2, _P) % _P
+_BASE = (_recover_x(_BASE_Y, 0), _BASE_Y, 1, _recover_x(_BASE_Y, 0) * _BASE_Y % _P)
+_ZERO = (0, 1, 1, 0)
+
+
+def _add(a, b):
+    a1 = (a[1] - a[0]) * (b[1] - b[0]) % _P
+    b1 = (a[1] + a[0]) * (b[1] + b[0]) % _P
+    c = 2 * a[3] * b[3] * _D % _P
+    d = 2 * a[2] * b[2] % _P
+    e, f, g, h = b1 - a1, d - c, d + c, b1 + a1
+    return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
+
+
+def _mul(scalar, point):
+    result = _ZERO
+    while scalar:
+        if scalar & 1:
+            result = _add(result, point)
+        point = _add(point, point)
+        scalar >>= 1
+    return result
+
+
+def _equal(a, b):
+    return (a[0] * b[2] - b[0] * a[2]) % _P == 0 and (a[1] * b[2] - b[1] * a[2]) % _P == 0
+
+
+def _encode(point):
+    zinv = pow(point[2], _P - 2, _P)
+    x, y = point[0] * zinv % _P, point[1] * zinv % _P
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def _decode(data):
+    """Ponto de 32 bytes na forma canônica, ou None."""
+    value = int.from_bytes(data, "little")
+    y, sign = value & ((1 << 255) - 1), value >> 255
+    x = _recover_x(y, sign)
+    return None if x is None else (x, y, 1, x * y % _P)
+
+
+def _small_order(point):
+    for _ in range(3):
+        point = _add(point, point)
+    return _equal(point, _ZERO)
+
+
+def _hash_int(*parts):
+    return int.from_bytes(hashlib.sha512(b"".join(parts)).digest(), "little")
+
+
+def _expand(seed):
+    digest = hashlib.sha512(seed).digest()
+    scalar = int.from_bytes(digest[:32], "little")
+    scalar &= (1 << 254) - 8
+    scalar |= 1 << 254
+    return scalar, digest[32:]
+
+
+def ed25519_public_key(seed):
+    return _encode(_mul(_expand(seed)[0], _BASE))
+
+
+def ed25519_sign(seed, message):
+    scalar, prefix = _expand(seed)
+    public = _encode(_mul(scalar, _BASE))
+    r = _hash_int(prefix, message) % _L
+    r_point = _encode(_mul(r, _BASE))
+    s = (r + _hash_int(r_point, public, message) * scalar) % _L
+    return r_point + s.to_bytes(32, "little")
+
+
+def ed25519_verify(public, message, signature):
+    """Falso para assinatura malformada, S fora da faixa, ponto não canônico ou de ordem pequena, ou que não confere."""
+    if len(public) != 32 or len(signature) != 64:
+        return False
+    a_point, r_point = _decode(public), _decode(signature[:32])
+    s = int.from_bytes(signature[32:], "little")
+    if a_point is None or r_point is None or s >= _L or _small_order(a_point) or _small_order(r_point):
+        return False
+    k = _hash_int(signature[:32], public, message) % _L
+    return _equal(_mul(s, _BASE), _add(r_point, _mul(k, a_point)))
+
+
+def _read_key_line(path, what, size):
+    """Lê um arquivo regular de uma linha em base64 padrão com `size` bytes; o erro nunca cita o conteúdo."""
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > KEY_FILE_MAX:
+            raise PackageError("%s: arquivo inválido (não regular ou maior que 1 KiB): %s" % (what, path))
+        raw = Path(path).read_bytes()
+    except OSError as error:
+        raise PackageError("%s: não foi possível ler %s (%s)" % (what, path, error.strerror)) from None
+    try:
+        value = base64.b64decode(raw.strip(), validate=True)
+    except ValueError:
+        value = b""
+    if len(value) != size:
+        raise PackageError("%s: o arquivo não traz %d bytes em base64 padrão" % (what, size))
+    return value
+
+
+def _signature_path(manifest, suffix):
+    if not suffix.startswith(".") or "/" in suffix or "\\" in suffix or suffix.endswith("."):
+        raise PackageError("sufixo de assinatura inválido: %r" % (suffix,))
+    return Path(str(manifest) + suffix)
+
+
+def sign_manifest(manifest, private_key, suffix=SIGNATURE_SUFFIX):
+    """Grava `<manifesto><sufixo>` com a assinatura dos bytes exatos do manifesto de atualização."""
+    seed = _read_key_line(private_key, "chave privada", 32)
+    target = _signature_path(manifest, suffix)
+    try:
+        data = Path(manifest).read_bytes()
+    except OSError as error:
+        raise PackageError("não foi possível ler o manifesto: %s" % error.strerror) from None
+    signature = ed25519_sign(seed, data)
+    target.write_text(base64.b64encode(signature).decode("ascii") + "\n", encoding="ascii", newline="\n")
+    return target
+
+
+def verify_signature(manifest, public_key, suffix=SIGNATURE_SUFFIX):
+    public = _read_key_line(public_key, "chave pública", 32)
+    signature = _read_key_line(_signature_path(manifest, suffix), "assinatura", 64)
+    try:
+        data = Path(manifest).read_bytes()
+    except OSError as error:
+        raise PackageError("não foi possível ler o manifesto: %s" % error.strerror) from None
+    if not ed25519_verify(public, data, signature):
+        raise PackageError("a assinatura não confere com a chave pública")
+
+
 def _validate_component_name(name):
     """Valida que o nome do componente é apenas um arquivo na raiz (sem separador de caminho)."""
     if not isinstance(name, str) or not name:
@@ -375,16 +547,38 @@ def main(argv=None):
     inventory_parser = sub.add_parser("inventory")
     inventory_parser.add_argument("--manifest", required=True)
     inventory_parser.add_argument("--component", action="append")
+    build_parser.add_argument("--private-key")
+    sign_parser = sub.add_parser("sign")
+    sign_parser.add_argument("--manifest", required=True)
+    sign_parser.add_argument("--private-key", required=True)
+    sign_parser.add_argument("--suffix", default=SIGNATURE_SUFFIX)
+    sig_parser = sub.add_parser("verify-sig")
+    sig_parser.add_argument("--manifest", required=True)
+    sig_parser.add_argument("--public-key", required=True)
+    sig_parser.add_argument("--suffix", default=SIGNATURE_SUFFIX)
+    pub_parser = sub.add_parser("public-key")
+    pub_parser.add_argument("--private-key", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "stage":
             stage(args.source, args.out, args.component)
         elif args.command == "build":
-            archive, manifest = build(args.source, args.version, args.out, args.commit, args.created_at)
+            archive, manifest = build(
+                args.source, args.version, args.out, args.commit, args.created_at, args.private_key
+            )
             verify(manifest, archive)
             print("pacote: %s\nmanifesto: %s" % (archive, manifest))
             if args.commit is not None:
                 print("manifesto de atualização: %s" % (archive.parent / ("ads-%s.update.json" % args.version)))
+            if args.private_key is not None:
+                print("assinatura: %s%s" % (archive.parent / ("ads-%s.update.json" % args.version), SIGNATURE_SUFFIX))
+        elif args.command == "sign":
+            print("assinatura: %s" % sign_manifest(args.manifest, args.private_key, args.suffix))
+        elif args.command == "verify-sig":
+            verify_signature(args.manifest, args.public_key, args.suffix)
+            print("assinatura conferida")
+        elif args.command == "public-key":
+            print(base64.b64encode(ed25519_public_key(_read_key_line(args.private_key, "chave privada", 32))).decode("ascii"))
         elif args.command == "inventory":
             found = check_inventory(load_manifest(args.manifest), tuple(args.component or WINDOWS_COMPONENTS))
             print("inventário completo: %s" % ", ".join(found))
