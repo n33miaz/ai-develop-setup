@@ -63,6 +63,22 @@ Ao sair, o lançador encerra os processos que iniciou para a consulta.
 
 Um runner que já iniciou `ads-daemon --desktop` e controla o pipe de inicialização também pode ligá-lo diretamente à entrada de `ads-shell --check-ready` e aguardar o mesmo código de saída. Nesse caso, o runner aplica seu prazo desde a partida, inclusive à espera de dados no pipe. Conecte os descritores diretamente entre os processos para manter o token fora dos argumentos, de arquivos e do console.
 
+## Conferir o PowerShell
+
+Antes de testar ferramentas que dependem do PowerShell 7, confira a prontidão dele com o lançador. A conferência só lê o `PATH` e o sistema de arquivos: não instala nada nem altera o `PATH`.
+
+```powershell
+python -B tools/clean_pc_check.py powershell-check --launcher .\ads-launcher.exe
+```
+
+| Status do lançador | Resultado |
+|---|---|
+| `ready` | Passa. |
+| `not_found` | Passa. Não há PowerShell 7; nada a corrigir para o ensaio. |
+| `store_alias_only` | Falha (código `1`). Só o alias da Microsoft Store está no `PATH`; siga [Codex no Windows](tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox). |
+
+Saída que não seja um JSON com um desses status também falha, com mensagem própria.
+
 ## Desinstalar e conferir
 
 1. Após a instalação, com os processos do produto parados, execute no convidado o comando oficial de desinstalação da mesma versão, sem elevação. Registre o resultado informado pelo desinstalador.
@@ -79,6 +95,7 @@ Identifique a compilação do Windows e a versão do pacote ou dos binários. Pa
 | Ambiente | Resultado da suíte, abertura do convidado e presença das entradas esperadas. |
 | Instalação | Resultado da assinatura e dos hashes, saída do instalador, pasta de destino e abertura pelo atalho. |
 | Saúde | Origem dos binários (instalação ou avulsa), prazo, código de saída e duração em milissegundos. |
+| PowerShell | Status informado por `powershell-check` e código de saída. |
 | Desinstalação | Resultado do desinstalador, presença ou ausência de cada item esperado e comparação dos arquivos sintéticos (usuário e ferramentas externas) antes e depois. |
 
 O ciclo completo passa quando instalação, saúde dos binários instalados e remoção passam na mesma sessão do Sandbox.
