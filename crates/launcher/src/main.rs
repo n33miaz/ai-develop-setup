@@ -1,7 +1,7 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
-// Called by the installer first-run step, which is not wired yet.
+// `apply` and the plan summaries are only used by tests until a status source is wired.
 #[allow(dead_code)]
 mod first_run;
 mod host_tuning;
@@ -16,10 +16,12 @@ mod installer_defaults_tests;
 mod installer_e2e_tests;
 mod journal;
 mod plan;
+mod powershell_check;
 // The shortcut removal plan is reserved for the uninstaller.
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
+mod tool_status;
 mod uninstall;
 mod uninstall_apply;
 mod verify;
@@ -36,7 +38,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --uninstall-apply --consent | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -261,7 +263,18 @@ fn read_plan_overlay(control: &Path) -> io::Result<Option<String>> {
 struct PackageArgs {
     root: PathBuf,
     manifest: Option<PathBuf>,
+    public_key: Option<PathBuf>,
     config: Option<PathBuf>,
+}
+
+impl PackageArgs {
+    /// The configured key beside the launcher, unless `--public-key` names another.
+    fn trust(&mut self) -> Result<verify::Trust, Box<dyn std::error::Error>> {
+        let exe = env::current_exe()?;
+        let launcher_dir = exe.parent().ok_or("launcher has no folder")?;
+        Ok(installer_config::InstallerConfig::defaults()?
+            .trust(launcher_dir, self.public_key.take()))
+    }
 }
 
 fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::error::Error>> {
@@ -283,12 +296,14 @@ fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::e
     let mut package = PackageArgs {
         root: value(root)?,
         manifest: None,
+        public_key: None,
         config: None,
     };
     let mut options = options;
     while let [flag, path, remaining @ ..] = options {
         let option = match flag {
             flag if flag == "--manifest" => &mut package.manifest,
+            flag if flag == "--public-key" => &mut package.public_key,
             flag if flag == "--config" => &mut package.config,
             _ => return Err(USAGE.into()),
         };
@@ -305,7 +320,7 @@ fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::e
 }
 
 fn print_installer_plan(
-    package: Option<PackageArgs>,
+    mut package: Option<PackageArgs>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let config = Config::load(None)?;
@@ -327,9 +342,19 @@ fn print_installer_plan(
     }
     let first_run = first_run::plan(&[control], &[]);
     let (layout, shortcuts) = plan::layout_and_shortcuts(installer_env())?;
-    let package_failure = package.as_ref().and_then(|package| {
-        verify::check_folder(&package.root, package.manifest.as_deref(), package_limits).err()
-    });
+    let package_failure = match package.as_mut() {
+        Some(package) => {
+            let trust = package.trust()?;
+            verify::check_folder(
+                &package.root,
+                package.manifest.as_deref(),
+                package_limits,
+                &trust,
+            )
+            .err()
+        }
+        None => None,
+    };
     let report = plan::compose(
         &plan::Inputs {
             package_root: package.as_ref().map(|package| package.root.as_path()),
@@ -361,6 +386,19 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(ExitCode::SUCCESS);
     }
+    if let [flag] = args.as_slice()
+        && flag == "--powershell-check"
+    {
+        let report = powershell_check::run_command();
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(
+            if report.status == powershell_check::Status::StoreAliasOnly {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            },
+        );
+    }
     if args.first().is_some_and(|flag| flag == "--uninstall-apply") {
         let consent = match &args[1..] {
             [flag] if flag == uninstall_apply::CONSENT_FLAG => true,
@@ -380,13 +418,24 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         });
     }
     if args.first().is_some_and(|flag| flag == "--installer-apply") {
-        let (consent, rest) = match &args[1..] {
-            [flag, rest @ ..] if flag == installer_apply::CONSENT_FLAG => (true, rest),
-            [] => (false, &[][..]),
-            _ => return Err(USAGE.into()),
-        };
+        let (mut consent, mut dry_run) = (false, false);
+        let mut rest = &args[1..];
+        while let [flag, tail @ ..] = rest {
+            if flag == installer_apply::CONSENT_FLAG && !consent {
+                consent = true;
+            } else if flag == installer_apply::DRY_RUN_FLAG && !dry_run {
+                dry_run = true;
+            } else {
+                break;
+            }
+            rest = tail;
+        }
+        if !consent && !dry_run && !rest.is_empty() {
+            return Err(USAGE.into());
+        }
         let package = match package_args(rest)? {
-            Some(package) => Some(installer_apply::PackageRequest {
+            Some(mut package) => Some(installer_apply::PackageRequest {
+                trust: package.trust()?,
                 root: package.root,
                 manifest: package.manifest,
                 limits: Config::load(None)?.package_limits(),
@@ -395,6 +444,7 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         };
         for line in installer_apply::run_install(
             consent,
+            dry_run,
             installer_env(),
             package,
             &install::protected_folders(),

@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -133,6 +134,53 @@ class ScanTest(unittest.TestCase):
 
         with mock.patch.object(check, "digest", digest):
             self.assertIn("Roaming/settings.ini", check.snapshot(self.base, [PRODUCT]))
+
+
+def stub(code, out):
+    return lambda launcher, *args: (code, out)
+
+
+class PowershellCheckTest(unittest.TestCase):
+    def test_ready_and_not_found_pass(self):
+        for status in ("ready", "not_found"):
+            with self.subTest(status):
+                ok, message = check.powershell_check("l", stub(0, json.dumps({"status": status})))
+                self.assertTrue(ok)
+                self.assertIn(status, message)
+
+    def test_store_alias_only_fails_and_points_to_the_docs(self):
+        ok, message = check.powershell_check("l", stub(1, '{"status": "store_alias_only"}'))
+        self.assertFalse(ok)
+        self.assertIn("docs/tools.md", message)
+
+    def test_malformed_output_fails(self):
+        for out in ("", "not json", "[]", '{"status": 3}', '{"status": "other"}'):
+            with self.subTest(out):
+                self.assertFalse(check.powershell_check("l", stub(0, out))[0])
+
+    def test_launcher_that_cannot_run_fails(self):
+        def runner(launcher, *args):
+            raise FileNotFoundError(launcher)
+
+        ok, message = check.powershell_check("missing", runner)
+        self.assertFalse(ok)
+        self.assertIn("could not run", message)
+
+    def test_runner_receives_only_the_check_flag(self):
+        seen = []
+
+        def runner(launcher, *args):
+            seen.append((launcher, args))
+            return 0, '{"status": "ready"}'
+
+        check.powershell_check("l", runner)
+        self.assertEqual(seen, [("l", ("--powershell-check",))])
+
+    def test_cli_exit_codes(self):
+        with mock.patch.object(check, "run_launcher", stub(0, '{"status": "ready"}')):
+            self.assertEqual(check.main(["powershell-check", "--launcher", "l"]), 0)
+        with mock.patch.object(check, "run_launcher", stub(1, '{"status": "store_alias_only"}')):
+            self.assertEqual(check.main(["powershell-check", "--launcher", "l"]), 1)
 
 
 if __name__ == "__main__":

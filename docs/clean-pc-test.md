@@ -1,6 +1,6 @@
 # Teste de instalação em um PC limpo
 
-Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos e roda o [ensaio de instalação e atualização](#ensaio-de-instalação-e-atualização-no-runner) com pacotes sintéticos. Os comandos de instalação e remoção do programa de instalação estão vazios e as etapas que exercitam o produto completo ficam pendentes.
+Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos e roda a instalação e a desinstalação do lançador num perfil falso, sem pacote, e o [ensaio de instalação e atualização](#ensaio-de-instalação-e-atualização-no-runner) com pacotes sintéticos. Os comandos de instalação e remoção estão vazios e as etapas que exercitam o produto ficam pendentes.
 
 ## Pré-requisitos
 
@@ -63,6 +63,22 @@ Ao sair, o lançador encerra os processos que iniciou para a consulta.
 
 Um runner que já iniciou `ads-daemon --desktop` e controla o pipe de inicialização também pode ligá-lo diretamente à entrada de `ads-shell --check-ready` e aguardar o mesmo código de saída. Nesse caso, o runner aplica seu prazo desde a partida, inclusive à espera de dados no pipe. Conecte os descritores diretamente entre os processos para manter o token fora dos argumentos, de arquivos e do console.
 
+## Conferir o PowerShell
+
+Antes de testar ferramentas que dependem do PowerShell 7, confira a prontidão dele com o lançador. A conferência só lê o `PATH` e o sistema de arquivos: não instala nada nem altera o `PATH`.
+
+```powershell
+python -B tools/clean_pc_check.py powershell-check --launcher .\ads-launcher.exe
+```
+
+| Status do lançador | Resultado |
+|---|---|
+| `ready` | Passa. |
+| `not_found` | Passa. Não há PowerShell 7; nada a corrigir para o ensaio. |
+| `store_alias_only` | Falha (código `1`). Só o alias da Microsoft Store está no `PATH`; siga [Codex no Windows](tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox). |
+
+Saída que não seja um JSON com um desses status também falha, com mensagem própria.
+
 ## Desinstalar e conferir
 
 1. Após a instalação, com os processos do produto parados, execute no convidado o comando oficial de desinstalação da mesma versão, sem elevação. Registre o resultado informado pelo desinstalador.
@@ -72,14 +88,14 @@ Um runner que já iniciou `ads-daemon --desktop` e controla o pipe de inicializa
 
 ## Ensaio de instalação e atualização no runner
 
-O job `clean-pc` compila o lançador e roda `tools/update_rehearsal.py --launcher <ads-launcher.exe>`, sem rede e sem binários reais do produto. O script monta, numa pasta temporária, um perfil falso (`Local`, `Roaming`, `User`, com arquivos sintéticos) e três pacotes sintéticos feitos pelo `tools/package/build_package.py` com `--commit` e `--created-at`, e usa só `--installer-apply --consent --package`:
+O job `clean-pc` compila o lançador e roda `tools/update_rehearsal.py --launcher <ads-launcher.exe>`, sem rede e sem binários reais do produto. O script monta, numa pasta temporária, um perfil falso (`Local`, `Roaming`, `User`, com arquivos sintéticos) e três pacotes sintéticos feitos pelo `tools/package/build_package.py` com `--commit` e `--created-at`, assina o manifesto de cada um com uma chave de teste descartável (`tools/ed25519_sign.py`, sem dependências) e usa só `--installer-apply --consent --package --public-key`:
 
 1. Instala a primeira versão e confere a pasta da versão, os bytes de cada arquivo e o ponteiro `current`.
 2. Atualiza para a segunda versão (com um arquivo a mais e outro a menos) e confere que o ponteiro mudou, que a versão anterior continua intacta e que repetir a atualização não muda nada.
 3. Tenta instalar um terceiro pacote com um arquivo alterado depois do manifesto e exige recusa, sem mudar a versão atual e sem publicar pasta de versão.
 4. Compara, com o [verificador de arquivos](../tools/clean_pc_check.py), o perfil fora da pasta do produto entre a instalação e o fim da atualização, e confere os arquivos sintéticos do usuário.
 
-O código de saída é `0` quando tudo passa e `1` com a divergência em `stderr`. Os testes do script (`tools/test_update_rehearsal.py`) usam um lançador falso que segue o mesmo contrato e quebram uma regra por vez; com `ADS_LAUNCHER_EXE` apontando para o lançador compilado, rodam também contra o binário real. O ensaio não cobre a assinatura do manifesto, o desinstalador nem a atualização iniciada pelo próprio produto, que seguem pendentes.
+O código de saída é `0` quando tudo passa e `1` com a divergência em `stderr`. Os testes do script (`tools/test_update_rehearsal.py`) usam um lançador falso que segue o mesmo contrato e quebram uma regra por vez; com `ADS_LAUNCHER_EXE` apontando para o lançador compilado, rodam também contra o binário real. O ensaio não cobre a recusa por assinatura inválida, o desinstalador nem a atualização iniciada pelo próprio produto, que seguem pendentes.
 
 ## Resultado
 
@@ -90,6 +106,7 @@ Identifique a compilação do Windows e a versão do pacote ou dos binários. Pa
 | Ambiente | Resultado da suíte, abertura do convidado e presença das entradas esperadas. |
 | Instalação | Resultado da assinatura e dos hashes, saída do instalador, pasta de destino e abertura pelo atalho. |
 | Saúde | Origem dos binários (instalação ou avulsa), prazo, código de saída e duração em milissegundos. |
+| PowerShell | Status informado por `powershell-check` e código de saída. |
 | Desinstalação | Resultado do desinstalador, presença ou ausência de cada item esperado e comparação dos arquivos sintéticos (usuário e ferramentas externas) antes e depois. |
 
 O ciclo completo passa quando instalação, saúde dos binários instalados e remoção passam na mesma sessão do Sandbox.

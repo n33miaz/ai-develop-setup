@@ -149,6 +149,28 @@ inicial é a pasta `profiles` de `apply_folders`.
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
+| `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
+| `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
+
+### Sondagem de status das ferramentas
+
+O módulo `tool_status` é a fonte real de status do `--installer-apply`: para cada ferramenta de
+`first_run_tools` roda só o comando de status documentado (`claude auth status`, `codex login
+status`), fixo no código e nunca vindo de configuração ou pedido. O processo recebe o ambiente
+da política de `ads-child-env` (lista de permissão e padrões de negação de `defaults/harnesses.toml`),
+sem entrada padrão, sem janela e com o tempo e o tamanho de saída limitados; passado o tempo, é
+encerrado. A execução passa por um `CommandRunner` injetável, e os testes nunca iniciam uma
+ferramenta real (`run_install` usa fontes vazias em teste; `run_install_with` recebe as fontes).
+
+Só os campos permitidos são lidos: logado (código de saída e `loggedIn`), `authMethod`,
+provedor, tipo de plano e `configDirectory`. Valores de identificador só valem se forem curtos e
+simples (minúsculas, dígitos, `.`, `_`, `-`); o resto é descartado, assim como qualquer chave fora
+da lista (por exemplo token ou e-mail). Para o Codex, o método vem de frases fixas do texto, que
+não é guardado. Código de saída 0 é logado e 1 é não logado; outro código, saída ilegível ou
+maior que o limite, programa ausente e tempo esgotado viram `no_status` com o motivo
+(`not_found`, `timeout`, `exit_error`, `unexpected_output`, `unsupported`). O diário recebe só o
+estado e o motivo, nunca a saída nem os campos lidos. A sonda nunca executa login ou logout nem
+abre credencial (C1) e não define `CLAUDE_CONFIG_DIR`: a ferramenta usa a pasta padrão da conta.
 
 ## Aplicação do plano do instalador
 
@@ -175,6 +197,11 @@ não fica registrado; a exceção, a descarga em disco que falha depois de a lin
 embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
 `consent_before_creating_folders`.
 
+As pastas de perfil de conta ([ADR 0022](../../docs/adr/0022-account-profile-folders-and-automatic-switching.md))
+são só criadas, privadas da conta, com a mesma conferência das demais pastas; uma que já existe fica
+como está e nada dentro dela é aberto, listado nem conferido. `--installer-plan` as lista entre os
+passos `layout.folder.N`. A desinstalação as preserva como pastas de dados (`profile:<nome>`).
+
 ### Retomada
 
 Rodar o comando de novo, sempre com `--consent`, retoma pelo [diário](#diário-de-instalação). Um
@@ -200,13 +227,13 @@ arquivo para outro lugar para rodar todos os passos de novo.
 
 ### Instalação do pacote
 
-`ads-launcher --installer-apply --consent --package <dir> [--manifest <file>]` instala uma pasta
+`ads-launcher --installer-apply --consent --package <dir> [--manifest <file>] [--public-key <file>]` instala uma pasta
 de pacote já extraída. Antes de ler o diário ou rodar qualquer passo, o comando faz a
 [conferência do pacote](#conferência-do-pacote) com os tetos padrão do lançador e confere a raiz do
 produto; o manifesto padrão é o vizinho `<dir>.update.json`. Pacote bloqueado termina com erro
 (`package blocked, nothing was changed: <motivo>`) e código de saída diferente de zero, sem gravar
-nada. A assinatura do manifesto continua não conferida: o comando garante que a pasta bate com o
-manifesto informado, não que o pacote é confiável.
+nada. A conferência começa pela [assinatura do manifesto](#assinatura-do-manifesto): sem chave
+legível ou sem assinatura que confira, nada é instalado.
 
 Com o pacote íntegro, o plano ganha o passo `install_package` depois das pastas e antes de
 qualquer passo que pede backup. O passo copia cada arquivo listado para a montagem da versão
@@ -230,6 +257,8 @@ da instalação antes de tentar de novo. A remoção automática dessa montagem 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `apply_folders` | `["private", "profiles"]` | Pastas privadas criadas, relativas à pasta de instalação, na ordem dada. |
+| `profile_root` | `profiles` | Raiz dos perfis de conta, relativa à pasta de instalação. Vira o passo `folder:<raiz>` quando não está em `apply_folders`. |
+| `profile_accounts` | `["claude-main", "codex-main"]` | Um espaço de conta por nome simples (a-z, 0-9, `-`, `_`, sem repetição, sem e-mail); cada um vira a pasta privada `<raiz>/<nome>`, passo `profile:<nome>`, depois da raiz. Lista vazia cria só a raiz. |
 | `apply_journal_file` | `installer-apply.jsonl` | Nome simples do arquivo do diário dentro da pasta de instalação. |
 | `create_start_menu_shortcut` | `true` | Cria o atalho `.lnk` no menu Iniciar do usuário no Windows. |
 | `create_desktop_shortcut` | `false` | Cria o atalho `.lnk` na área de trabalho do usuário no Windows. |
@@ -312,7 +341,27 @@ de cada arquivo; a conferência limita o tamanho lido, por arquivo e no total.
 | `package_max_file_bytes` | 536870912 (512 MiB) | Maior arquivo aceito num pacote. |
 | `package_max_total_bytes` | 2147483648 (2 GiB) | Soma máxima dos arquivos de um pacote; não pode ser menor que o teto por arquivo. |
 
-`ads-launcher --installer-plan --package <dir>` roda a conferência sem conferir a assinatura
+### Assinatura do manifesto
+
+Antes de olhar a pasta, o lançador confere a assinatura Ed25519 (verificação estrita) dos bytes
+exatos do manifesto lido, sem lê-lo de novo depois. A assinatura fica no arquivo de nome igual ao
+do manifesto mais `manifest_signature_suffix` (para `ads-<versão>.update.json`,
+`ads-<versão>.update.json.sig`) e traz os 64 bytes em base64 padrão numa linha. A chave pública
+traz os 32 bytes em base64 padrão numa linha. Espaços e quebra de linha nas pontas são ignorados;
+arquivo que não é regular ou passa de 1 KiB é recusado. Chave ou assinatura ausente, ilegível ou
+malformada, ou assinatura que não confere, recusa o pacote; o motivo nunca cita o conteúdo.
+Não existe chave para desligar a conferência.
+
+| Chave de `defaults/installer.toml` | Padrão | Uso |
+|---|---|---|
+| `manifest_public_key_file` | `update-signing.pub` | Arquivo da chave pública confiável. Relativo parte da pasta do lançador; absoluto também vale. `--public-key <file>` o substitui numa execução. |
+| `manifest_signature_suffix` | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
+
+A [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md) prevê a chave
+embutida no lançador; enquanto o CI não gera nem publica a chave e a assinatura, o lançador lê a
+chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
+
+`ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
 `--installer-apply --consent --package <dir>` roda a mesma conferência antes de
 [instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
@@ -431,6 +480,10 @@ mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
 escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
 absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
-O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e o
-manifesto assinado são entregas seguintes da
+O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e a
+assinatura do manifesto no CI são entregas seguintes da
 ADR 0029 (em revisão).
+
+## Prontidão do PowerShell
+
+`ads-launcher --powershell-check` só lê o `PATH` e o sistema de arquivos. Imprime um JSON com `status`: `ready`, `store_alias_only` (todo `pwsh.exe` do `PATH` está em `WindowsApps` e não há PowerShell em `Program Files`) ou `not_found`. Sai com código 1 apenas em `store_alias_only`. Não instala nada nem altera o `PATH`. A correção está em [Codex no Windows](../../docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox).

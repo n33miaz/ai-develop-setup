@@ -1,7 +1,7 @@
 """Install-then-update rehearsal with synthetic packages; no network.
 
-Builds two synthetic package versions (and a third with a tampered file), installs the first with
-the launcher, updates to the second and checks the versions folder, the `current` pointer and
+Builds two synthetic package versions (and a third with a tampered file), signs their manifests
+with a throwaway test key, installs the first with the launcher, updates to the second and checks the versions folder, the `current` pointer and
 that nothing outside the product folder changed. The profile is a fake one under a temporary
 folder; nothing outside it is written.
 
@@ -13,6 +13,7 @@ temporary one is used.
 """
 
 import argparse
+import base64
 import contextlib
 import json
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
 import build_package  # noqa: E402
+import ed25519_sign  # noqa: E402
 import clean_pc_check  # noqa: E402
 
 PRODUCT = "Local/ai-develop-setup"
@@ -31,6 +33,8 @@ CREATED_AT = "2030-01-03T10:00:00Z"
 FIRST, SECOND, TAMPERED = "0.0.1-dev.1", "0.0.1-dev.2", "0.0.1-dev.3"
 COMMITS = {FIRST: "1" * 40, SECOND: "2" * 40, TAMPERED: "3" * 40}
 TIMEOUT_SECONDS = 120
+SIGNING_SEED = bytes(range(32))
+KEY_FILE = "rehearsal-signing.pub"
 
 SOURCES = {
     FIRST: {"ads-launcher.exe": b"launcher one", "bin/tool.dat": b"tool one", "old.txt": b"only in one"},
@@ -65,7 +69,10 @@ def make_package(work, version, tamper=False):
     package = out / f"ads-{version}"
     with zipfile.ZipFile(archive) as zipped:
         zipped.extractall(package)
-    (out / f"ads-{version}.update.json").write_bytes((archive.parent / f"ads-{version}.update.json").read_bytes())
+    manifest = out / f"ads-{version}.update.json"
+    manifest.write_bytes((archive.parent / f"ads-{version}.update.json").read_bytes())
+    signature = ed25519_sign.sign(SIGNING_SEED, manifest.read_bytes())
+    manifest.with_name(manifest.name + ".sig").write_text(base64.b64encode(signature).decode(), encoding="ascii")
     if tamper:
         (package / "bin" / "tool.dat").write_bytes(b"changed after the manifest")
     return package
@@ -84,8 +91,10 @@ def run_launcher(command, profile, *args):
     )
 
 
-def install(command, profile, package):
-    return run_launcher(command, profile, "--installer-apply", "--consent", "--package", str(package))
+def install(command, profile, package, key):
+    return run_launcher(
+        command, profile, "--installer-apply", "--consent", "--package", str(package), "--public-key", str(key)
+    )
 
 
 def current_version(profile):
@@ -105,26 +114,28 @@ def rehearse(command, work):
     for folder in ("Local", "Roaming", "User"):
         (profile / folder).mkdir(parents=True)
     write_tree(profile, USER_FILES)
+    key = work / KEY_FILE
+    key.write_text(base64.b64encode(ed25519_sign.public_key(SIGNING_SEED)).decode(), encoding="ascii")
     first, second = make_package(work, FIRST), make_package(work, SECOND)
     tampered = make_package(work, TAMPERED, tamper=True)
 
-    result = install(command, profile, first)
+    result = install(command, profile, first, key)
     expect(result.returncode == 0, f"first install failed: {result.stderr.strip()}")
     expect(current_version(profile) == build_id(FIRST), "first install did not make the first version current")
     expect(installed_files(profile, build_id(FIRST)) == SOURCES[FIRST], "first version files differ from the package")
     after_install = clean_pc_check.snapshot(profile, [PRODUCT])
 
-    result = install(command, profile, second)
+    result = install(command, profile, second, key)
     expect(result.returncode == 0, f"update failed: {result.stderr.strip()}")
     expect(current_version(profile) == build_id(SECOND), "update did not switch the pointer to the second version")
     expect(installed_files(profile, build_id(SECOND)) == SOURCES[SECOND], "second version files differ from the package")
     expect(installed_files(profile, build_id(FIRST)) == SOURCES[FIRST], "update changed the previous version")
 
-    result = install(command, profile, second)
+    result = install(command, profile, second, key)
     expect(result.returncode == 0, f"repeating the update failed: {result.stderr.strip()}")
     expect(current_version(profile) == build_id(SECOND), "repeating the update moved the pointer")
 
-    result = install(command, profile, tampered)
+    result = install(command, profile, tampered, key)
     expect(result.returncode != 0, "a package that does not match its manifest was installed")
     expect(current_version(profile) == build_id(SECOND), "a refused package changed the current version")
     expect(installed_files(profile, build_id(TAMPERED)) is None, "a refused package left a published version")
