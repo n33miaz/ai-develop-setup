@@ -41,6 +41,16 @@ impl Folder {
     }
 
     fn service_with(&self, enabled: bool, policy: OrganizePolicy) -> OrganizeService {
+        self.service_fenced(enabled, policy, Vec::new(), Vec::new())
+    }
+
+    fn service_fenced(
+        &self,
+        enabled: bool,
+        policy: OrganizePolicy,
+        product_paths: Vec<AbsPath>,
+        cli_profiles: Vec<AbsPath>,
+    ) -> OrganizeService {
         let home = self.base.join("fake-home");
         let gate = GatePolicy::from_toml_str(
             "",
@@ -49,8 +59,9 @@ impl Folder {
             },
         )
         .unwrap()
-        .with_work_roots(vec![AbsPath::parse(self.work.to_str().unwrap()).unwrap()]);
-        OrganizeService::new(enabled, policy, gate, Vec::new())
+        .with_work_roots(vec![abs(&self.work)])
+        .with_product_paths(product_paths);
+        OrganizeService::new(enabled, policy, gate, cli_profiles)
     }
 
     fn tree(&self) -> BTreeMap<String, String> {
@@ -58,6 +69,28 @@ impl Folder {
         walk(&self.work, &self.work, &mut found);
         found
     }
+}
+
+fn abs(path: &Path) -> AbsPath {
+    AbsPath::parse(path.to_str().unwrap()).unwrap()
+}
+
+/// A folder link to `target`: a junction on Windows, which needs no privilege, a symbolic
+/// link elsewhere.
+fn folder_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
 }
 
 fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, String>) {
@@ -252,4 +285,130 @@ fn a_folder_outside_the_work_roots_gets_no_plan() {
         folder.service(true).dry_run(&other.work),
         Err(OrganizeError::Plan(PlanError::RootOutsideAllowedRoots))
     ));
+}
+
+#[test]
+fn a_chosen_folder_that_is_a_link_gets_no_plan() {
+    let folder = Folder::new("root-link");
+    let outside = folder.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "x").unwrap();
+    let link = folder.work.join("docs");
+    folder_link(&link, &outside);
+    match folder.service(true).dry_run(&link) {
+        Ok(plan) => panic!("a plan of the link target: {plan:?}"),
+        Err(error) => assert!(matches!(error, OrganizeError::RootNotPhysical), "{error:?}"),
+    }
+}
+
+#[test]
+fn a_chosen_folder_reached_through_a_link_gets_no_plan() {
+    let folder = Folder::new("path-link");
+    let outside = folder.base.join("outside");
+    fs::create_dir_all(outside.join("sub")).unwrap();
+    fs::write(outside.join("sub").join("secret.txt"), "x").unwrap();
+    folder_link(&folder.work.join("via"), &outside);
+    match folder
+        .service(true)
+        .dry_run(&folder.work.join("via").join("sub"))
+    {
+        Ok(plan) => panic!("a plan of the link target: {plan:?}"),
+        Err(error) => assert!(matches!(error, OrganizeError::RootNotPhysical), "{error:?}"),
+    }
+}
+
+#[test]
+fn a_link_inside_the_chosen_folder_is_skipped_and_not_followed() {
+    let folder = Folder::new("inner-link");
+    let outside = folder.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "x").unwrap();
+    folder.file("a.jpg", "jpeg");
+    folder_link(&folder.work.join("elsewhere"), &outside);
+    let service = folder.service(true);
+    let plan = service.dry_run(&folder.work).unwrap();
+    let skipped: Vec<_> = plan
+        .skipped
+        .as_slice()
+        .iter()
+        .map(|s| (s.name.as_str().to_owned(), format!("{:?}", s.reason)))
+        .collect();
+    assert_eq!(skipped, [("elsewhere".to_owned(), "Symlink".to_owned())]);
+    assert!(!format!("{plan:?}").contains("secret"));
+    let outcome = service.apply(&folder.work, &plan, &["a.jpg"]).unwrap();
+    assert_eq!(outcome.moved.len(), 1);
+    assert!(outside.join("secret.txt").exists());
+}
+
+/// None of these folders exists: a refusal from the fence, and not an error of the disk,
+/// shows the folder was judged before anything was read.
+#[test]
+fn a_fenced_folder_is_refused_before_any_disk_access() {
+    let folder = Folder::new("fenced");
+    let profile = folder.work.join("profile-a");
+    let product = folder.work.join("state");
+    let service = folder.service_fenced(
+        true,
+        OrganizePolicy::recommended(),
+        vec![abs(&product)],
+        vec![abs(&profile)],
+    );
+    for chosen in [
+        &profile,
+        &profile.join("inner"),
+        &folder.work.join(".claude"),
+    ] {
+        assert!(!chosen.exists());
+        let result = service.dry_run(chosen);
+        assert!(
+            matches!(result, Err(OrganizeError::Plan(PlanError::RootIsCliConfig))),
+            "{chosen:?}: {result:?}"
+        );
+    }
+    let result = service.dry_run(&product);
+    assert!(
+        matches!(
+            result,
+            Err(OrganizeError::Plan(PlanError::RootProtected(_)))
+        ),
+        "{result:?}"
+    );
+    let result = service.dry_run(&folder.base.join("elsewhere"));
+    assert!(
+        matches!(
+            result,
+            Err(OrganizeError::Plan(PlanError::RootOutsideAllowedRoots))
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_dry_run_plan_is_in_dry_run_whatever_the_policy_default() {
+    let folder = Folder::new("dry-default");
+    folder.file("a.jpg", "jpeg");
+    let policy = OrganizePolicy::parse(
+        &ads_core::organize::DEFAULT_POLICY.replace("dry_run = true", "dry_run = false"),
+    )
+    .unwrap();
+    assert!(!policy.dry_run());
+    let service = folder.service_with(true, policy);
+    let plan = service.dry_run(&folder.work).unwrap();
+    assert!(plan.dry_run);
+    let outcome = service.apply(&folder.work, &plan, &["a.jpg"]).unwrap();
+    assert_eq!(outcome.moved.len(), 1);
+}
+
+#[test]
+fn a_clock_failure_keeps_its_cause() {
+    let error = OrganizeError::from(ads_daemon::api::ApiError::Unavailable);
+    assert!(matches!(
+        error,
+        OrganizeError::Clock(ads_daemon::api::ApiError::Unavailable)
+    ));
+    assert!(
+        error
+            .to_string()
+            .ends_with(&ads_daemon::api::ApiError::Unavailable.to_string())
+    );
 }

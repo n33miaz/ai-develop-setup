@@ -3,25 +3,22 @@
 //!
 //! The planning is `ads_core::organize`; the moving is `ads_adapter_fs::organize`, which backs
 //! each item up before it moves, checks it after and refuses a folder that changed since the
-//! dry run. This module adds the switch (`file_organization_enabled`), the listing of the
-//! folder and the stamping of the plan.
+//! dry run. This module adds the switch (`file_organization_enabled`), the order of the
+//! checks of the dry run and the stamping of the plan.
 
 use std::error::Error;
 use std::fmt;
-use std::fs;
-use std::io;
 use std::path::Path;
 
-use ads_adapter_fs::FenceError;
 use ads_adapter_fs::organize::{ApplyFailure, Organizer, Outcome};
+use ads_adapter_fs::{FenceError, Stop};
 use ads_contracts::{
     CommonTimestampV1, CommonUlidV1, ContractError, RecordOrganizePlanV1,
     RecordOrganizePlanV1Moves as Moves,
 };
 use ads_core::gate::{AbsPath, GatePolicy};
 use ads_core::organize::{
-    self, ConsentError, Entry, EntryKind, Fence, OrganizePolicy, PlanError, grant_consent,
-    leave_dry_run,
+    self, ConsentError, Fence, OrganizePolicy, PlanError, grant_consent, leave_dry_run,
 };
 
 use crate::api::ApiError;
@@ -54,14 +51,18 @@ pub enum OrganizeError {
     NoConsent,
     /// The plan names another folder than the one chosen.
     RootMismatch,
-    /// The folder is not valid text, or a name in it is not.
+    /// The chosen folder resolves to another path than its text: a link or a junction on the
+    /// way, or another spelling of it. Nothing in it is listed.
+    RootNotPhysical,
+    /// The folder is not valid text.
     NotText,
-    /// The folder could not be listed.
-    Listing(io::Error),
+    /// The folder could not be listed, or holds an entry the fence does not admit.
+    Listing(Stop),
     Plan(PlanError),
     Consent(ConsentError),
     Contract(ContractError),
-    Clock,
+    /// The clock or the identifier source failed.
+    Clock(ApiError),
     Open(FenceError),
     /// The apply was refused or stopped; the failure says what moved.
     Apply(Box<ApplyFailure>),
@@ -73,12 +74,15 @@ impl fmt::Display for OrganizeError {
             Self::Disabled => write!(f, "file organization is disabled ({ENABLED_KEY})"),
             Self::NoConsent => f.write_str("no item was consented"),
             Self::RootMismatch => f.write_str("the plan names another folder than the chosen one"),
-            Self::NotText => f.write_str("the folder or a name in it is not valid text"),
+            Self::RootNotPhysical => {
+                f.write_str("the chosen folder resolves to another path than the one given")
+            }
+            Self::NotText => f.write_str("the folder is not valid text"),
             Self::Listing(e) => write!(f, "the folder could not be listed: {e}"),
             Self::Plan(e) => e.fmt(f),
             Self::Consent(e) => e.fmt(f),
             Self::Contract(e) => e.fmt(f),
-            Self::Clock => f.write_str("the clock or the identifier source is unavailable"),
+            Self::Clock(e) => write!(f, "the clock or the identifier source is unavailable: {e}"),
             Self::Open(e) => write!(f, "the folder could not be opened: {e}"),
             Self::Apply(e) => e.fmt(f),
         }
@@ -106,8 +110,8 @@ impl From<ContractError> for OrganizeError {
 }
 
 impl From<ApiError> for OrganizeError {
-    fn from(_: ApiError) -> Self {
-        Self::Clock
+    fn from(e: ApiError) -> Self {
+        Self::Clock(e)
     }
 }
 
@@ -148,13 +152,25 @@ impl OrganizeService {
     }
 
     /// Plans the sorting of `root` and touches nothing: the folder is only listed. Every item
-    /// of the plan is without consent, and the plan is a dry run.
+    /// of the plan is without consent, and the plan is a dry run whatever the policy default.
+    ///
+    /// The folder is judged by its text before anything on disk is looked at, so a profile
+    /// folder, a product path or a folder outside the roots is never opened. Then it is opened
+    /// as the apply opens it, name by name and following no link, and refused unless it is
+    /// exactly the folder its text names; only then is it listed, by open handles.
     pub fn dry_run(&self, root: &Path) -> Result<RecordOrganizePlanV1, OrganizeError> {
         if !self.enabled {
             return Err(OrganizeError::Disabled);
         }
         let text = Self::text(root)?;
-        let entries = self.list(root)?;
+        let admitted = organize::admit_root(&self.policy, &self.fence(), text)?;
+        let organizer = Organizer::new(root).map_err(OrganizeError::Open)?;
+        if organizer.fence_text() != admitted.to_string() {
+            return Err(OrganizeError::RootNotPhysical);
+        }
+        let entries = organizer
+            .list(self.policy.max_entries())
+            .map_err(OrganizeError::Listing)?;
         let plan = organize::plan(
             &self.policy,
             &self.fence(),
@@ -163,7 +179,9 @@ impl OrganizeService {
             CommonTimestampV1::new(now_ts()?)?,
             &entries,
         )?;
-        Ok(plan)
+        let mut fields = plan.into_fields();
+        fields.dry_run = true;
+        Ok(RecordOrganizePlanV1::new(fields)?)
     }
 
     /// Moves the items of `consented` out of `root`, each backed up before it moves and
@@ -193,26 +211,6 @@ impl OrganizeService {
             .apply(&consented_plan, &self.policy, &self.fence())
             .map_err(OrganizeError::Apply)
     }
-
-    /// The top-level entries of `root`, links not followed, at most the policy ceiling.
-    fn list(&self, root: &Path) -> Result<Vec<Entry>, OrganizeError> {
-        let limit = self.policy.max_entries();
-        let mut entries = Vec::new();
-        for item in fs::read_dir(root).map_err(OrganizeError::Listing)? {
-            if entries.len() > limit {
-                break;
-            }
-            let item = item.map_err(OrganizeError::Listing)?;
-            let kind = kind_of(&fs::symlink_metadata(item.path()).map_err(OrganizeError::Listing)?);
-            let name = item
-                .file_name()
-                .into_string()
-                .map_err(|_| OrganizeError::NotText)?;
-            entries.push(Entry { name, kind });
-        }
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(entries)
-    }
 }
 
 /// The plan, still out of the dry run, with every consent cleared.
@@ -224,23 +222,4 @@ fn without_consent(plan: &RecordOrganizePlanV1) -> Result<RecordOrganizePlanV1, 
     }
     fields.moves = Moves::new(moves)?;
     Ok(RecordOrganizePlanV1::new(fields)?)
-}
-
-fn kind_of(metadata: &fs::Metadata) -> EntryKind {
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let linked = metadata.file_type().is_symlink();
-    if linked {
-        EntryKind::Symlink
-    } else if metadata.is_dir() {
-        EntryKind::Directory
-    } else if metadata.is_file() {
-        EntryKind::File
-    } else {
-        EntryKind::Other
-    }
 }

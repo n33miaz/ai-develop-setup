@@ -398,6 +398,19 @@ fn check_root(
     Ok(())
 }
 
+/// Judges a chosen folder by its text alone, before anything in it is read: every refusal of
+/// [`plan`] that needs no listing. A listing that passes still goes through [`plan`], which also
+/// refuses a folder that lists a credential file or a `.git` entry.
+pub fn admit_root(
+    policy: &OrganizePolicy,
+    fence: &Fence<'_>,
+    root: &str,
+) -> Result<AbsPath, PlanError> {
+    let root_path = AbsPath::parse(root).map_err(PlanError::Root)?;
+    check_root(policy, &root_path, fence, &[])?;
+    Ok(root_path)
+}
+
 /// Plans the move of each regular file of `entries` into `<category>/<name>` inside `root`, with a
 /// backup location under `<backup_dir>/<plan_id>/<name>`. Every item starts without consent.
 /// Folders, links, special files, hidden files and names that clash with a target folder or
