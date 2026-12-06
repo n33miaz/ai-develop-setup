@@ -11,7 +11,7 @@ Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conf
 | Saúde — disponível com binários desktop | Com os padrões do lançador, confira a presença de `ads-launcher.exe`, `ads-ptyhost.exe`, `ads-daemon.exe` e `ads-shell.exe` da mesma compilação. Registre a versão ou commit de origem. |
 | Desinstalação — bloqueada | Exige instalação concluída, desinstalador oficial e relação das pastas e atalhos que a versão deve remover. A implementação está pendente. |
 
-O [estado do instalador](installer.md) acompanha essas dependências. Se faltar uma entrada, marque a etapa como **bloqueada** e registre qual entrada faltou.
+O [estado do instalador](installer.md) acompanha essas dependências. A conferência da chave pública, dos SHA-256 e o aviso do Windows estão em [Verificação de uma publicação](release-verification.md). Se faltar uma entrada, marque a etapa como **bloqueada** e registre qual entrada faltou.
 
 ## Abrir o ambiente
 
