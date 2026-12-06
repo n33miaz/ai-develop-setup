@@ -790,7 +790,9 @@ fn an_existing_profile_folder_is_never_opened_or_changed() {
 #[test]
 fn a_profile_slot_that_is_a_file_fails_the_step() {
     let dir = TestDir::new();
-    let profiles = dir.0.join("ai-develop-setup/profiles");
+    let root = dir.0.join("ai-develop-setup");
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    let profiles = root.join("profiles");
     fs::create_dir_all(&profiles).unwrap();
     fs::write(profiles.join("claude-main"), b"x").unwrap();
 
