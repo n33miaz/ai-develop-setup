@@ -2,7 +2,7 @@
 
 Executa no sistema de arquivos, dentro de uma cerca, as ações que o portão do núcleo licenciou.
 
-Fora do executor do portão, só uma escrita é aceita: o bloco gerenciado do arquivo de instruções de cada ferramenta de IA, em [Bloco de instruções](#bloco-de-instruções); cada movimento ou remoção dela pede a decisão do portão de quem chama.
+Fora do executor do portão, só duas escritas são aceitas: o bloco gerenciado do arquivo de instruções de cada ferramenta de IA, em [Bloco de instruções](#bloco-de-instruções), onde cada movimento ou remoção pede a decisão do portão de quem chama; e a aplicação de um plano de organização de pasta do núcleo, em [Organização de pasta](#organização-de-pasta), onde cada movimento vem do consentimento por item que o registro carrega.
 
 O [portão](../../core/README.md#portão-de-ações-destrutivas-srcgate) decide com texto e não toca o disco. Este crate é onde o texto encontra o disco: é o único do workspace que move ou apaga arquivos do usuário, e só faz isso com a licença de execução do portão na mão.
 
@@ -21,6 +21,7 @@ O daemon compõe este executor em biblioteca. A [licença da composição local]
 | `reason.rs`, `report.rs` | Os motivos de recusa com os códigos de `action.failed`, e o relatório. |
 | `limits.rs` | Parâmetros; os padrões ficam só em [`defaults/fs-executor.toml`](../../../defaults/fs-executor.toml). |
 | `instructions.rs` | O bloco gerenciado dos arquivos de instruções: `plan` e `apply`, fora do executor do portão, com decisão do portão de quem chama para mover ou apagar. Padrões em [`defaults/fs-instructions.toml`](../../../defaults/fs-instructions.toml). |
+| `organize.rs` | A aplicação de um plano de organização do núcleo na pasta que ele nomeia: relê a pasta, exige que a listagem de agora planeje o mesmo registro, copia cada item consentido para o seu local de cópia antes de movê-lo e confere o resultado; nunca apaga nem substitui. |
 
 ## Entrada
 
@@ -332,6 +333,22 @@ targets.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Applied { chang
 
 Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e chave desconhecida são recusados.
 
+## Organização de pasta
+
+`organize::Organizer` executa no disco o plano que [`ads_core::organize`](../../core/README.md#organização-de-pasta) faz para uma pasta escolhida ([ADR 0029](../../../docs/adr/0029-installer-v0-1-0.md), item 5). Nenhuma licença de execução do portão entra aqui: a autorização é o consentimento por item que o registro `record.organize-plan:1` carrega, e a política do portão continua julgando o plano de forma pura, pela cerca do planejador, antes e durante a aplicação.
+
+```
+Organizer::new(pasta escolhida)            // abre a cerca nome a nome, como a do executor
+organizer.apply(registro, política, cerca) -> Outcome | ApplyFailure { stop, outcome }
+```
+
+- **O ensaio não toca em nada.** Um registro ainda em ensaio, ou sem nenhum item consentido, devolve um `Outcome` vazio sem nenhum acesso ao disco: quem decide é o `executable` do núcleo, que é puro.
+- **A listagem de agora tem de planejar o mesmo registro.** Com itens consentidos, a aplicação abre a cerca — que tem de ser exatamente a pasta que o `root` do registro nomeia — e lista as entradas do primeiro nível por identificadores abertos, sem seguir link. Essa listagem é planejada de novo, com a mesma política: os movimentos (qualquer que seja o consentimento) e os itens pulados têm de ser os do registro. Entrada nova, entrada que sumiu, arquivo que virou link ou pasta, pasta que virou repositório ou que agora lista uma credencial de CLI: `E_FS_CHANGED`, com o disco intacto.
+- **Conferência antes da primeira alteração.** A pasta de cópias deste plano (`<backup_dir>/<id do plano>`) e o destino de cada item consentido têm de estar livres, e nada no caminho até eles pode ser arquivo ou link (`E_FS_NOT_A_DIRECTORY`, `E_FS_LINK_IN_PATH`). Nenhuma criação substitui nada.
+- **Por item: cópia primeiro, movimento depois.** A pasta de cópias do plano é criada de forma exclusiva — uma segunda execução do mesmo plano é recusa — e cada item consentido é copiado byte a byte para `<backup_dir>/<id do plano>/<nome>` (criação exclusiva, cópia confirmada no disco) antes de ser movido para `<categoria>/<nome>` pelo movimento que nunca substitui. Depois do movimento, a conferência: o destino tem de guardar o mesmo objeto (identidade), e a cópia tem de ser um arquivo regular do mesmo tamanho.
+- **Falha no meio.** A execução para na primeira falha, sem desfazer e sem continuar: `ApplyFailure.outcome` diz o que foi movido (cada item com o seu destino e a sua cópia), qual item falhou e quais não foram tentados. Nenhum item se perde: cada um está onde estava ou onde o plano disse, e os já movidos têm a cópia de segurança no disco.
+- **Fronteiras.** São as da cerca do executor: abertura por um nome relativo à pasta aberta, link nunca seguido nem movido (o planejador já os exclui, e a relistagem recusa os que apareceram depois), mesmo volume e mesma montagem, arquivo especial recusado (`E_FS_SPECIAL_FILE`), e nenhuma entrada criada, movida ou tocada fora da pasta escolhida.
+
 ## Testes
 
 Todo teste que toca o disco está em `tests/` e trabalha numa pasta própria sob `CARGO_TARGET_TMPDIR` (`<tmp>/ads-fs/<teste>-<pid>-<nanos>-<n>/{fence,outside}`), criada por ele e nunca removida. A cerca é `fence`; `outside` é a irmã para onde os links e as trocas apontam, com uma sentinela que tem de sobreviver. A "pasta do usuário" é o texto `<fence>/fake-home`. A junção do Windows é criada com `mklink /J`; onde o sistema recusa criar link simbólico ou pasta sensível a maiúsculas, o teste avisa `SKIPPED` e sai.
@@ -348,3 +365,4 @@ Os testes Linux verificam que um arquivo substituído durante o movimento fica r
 | `tests/review.rs` | concorrência e falhas: troca depois da última conferência, destino que aparece no último instante, entrada não aprovada, repositório aninhado, parada em cada passo, licença usada duas vezes |
 | `tests/contain.rs` | contenção: cerca aberta nome a nome, arquivo que cresceu, movimento não verificado, manifesto parado depois de criado, árvore apagada na pasta de espera com cada pasta sincronizada, pasta em esvaziamento que não sai do lugar, padrão por sistema, restauração sobre pasta reservada |
 | `tests/settle.rs` | o que fica decidido no objeto aberto: cerca cujo caminho se mexe durante a travessia, entrada reivindicada para remoção que não sai da cerca, movimento à pasta de espera não verificado, remoção protegida e relatada da pasta de espera, pasta ou manifesto parado depois de criado com a pasta de cima confirmada, pasta de espera trocada logo depois de criada, identificadores devolvidos depois de uma falha |
+| `tests/organize.rs` | o plano de organização aplicado: ensaio e plano sem consentimento não tocam em nada, consentimento parcial com cópia de segurança por item, destino existente recusado antes de qualquer alteração, item trocado por link e entrada nova depois do plano, categoria de destino que é link, link deixado onde está, movimento e cópia parados no meio com o relatório do que foi movido e do que não foi tentado, pasta que não é a raiz do registro, segunda execução do mesmo plano |

@@ -12,6 +12,7 @@ publish.workspace = true
 preserve-order = ["serde_json/preserve_order"]
 
 [dependencies]
+ads-contracts = { workspace = true }
 ads-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
