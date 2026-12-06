@@ -507,3 +507,7 @@ ADR 0029 (em revisão).
 ## Prontidão do PowerShell
 
 `ads-launcher --powershell-check` só lê o `PATH` e o sistema de arquivos. Imprime um JSON com `status`: `ready`, `store_alias_only` (todo `pwsh.exe` do `PATH` está em `WindowsApps` e não há PowerShell em `Program Files`) ou `not_found`. Sai com código 1 apenas em `store_alias_only`. Não instala nada nem altera o `PATH`. A correção está em [Codex no Windows](../../docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox).
+
+## Diagnóstico da instalação
+
+`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada e a anterior, as pastas de instalação, de trabalho e de perfis, os atalhos registrados e se existem, o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).

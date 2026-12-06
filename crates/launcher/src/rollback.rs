@@ -31,6 +31,11 @@ impl Plan {
     }
 }
 
+/// The latest activation, oldest first in `activations`, that differs from `current`.
+pub(crate) fn previous_version<'a>(activations: &'a [String], current: &str) -> Option<&'a String> {
+    activations.iter().rev().find(|version| *version != current)
+}
+
 /// `activations` are the versions the journal recorded as made current, oldest first. The
 /// previous version is the latest earlier activation that differs from the current one, so a
 /// second rollback returns to the version the first one left.
@@ -51,13 +56,9 @@ fn plan(product: &ProductRoot, activations: &[String]) -> Result<Plan, String> {
             ))
         };
     }
-    let previous = activations
-        .iter()
-        .rev()
-        .find(|version| **version != current)
-        .ok_or_else(|| {
-            format!("no previous version than {current} is recorded in the installation journal")
-        })?;
+    let previous = previous_version(activations, &current).ok_or_else(|| {
+        format!("no previous version than {current} is recorded in the installation journal")
+    })?;
     product.check_installed(previous).map_err(|error| {
         format!("previous version {previous} cannot be used, nothing was changed: {error}")
     })?;

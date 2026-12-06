@@ -1,6 +1,7 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
+mod doctor;
 // `apply` and the plan summaries are only used by tests until a status source is wired.
 #[allow(dead_code)]
 mod first_run;
@@ -39,7 +40,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -399,6 +400,13 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
                 ExitCode::SUCCESS
             },
         );
+    }
+    if let [flag] = args.as_slice()
+        && flag == "--doctor"
+    {
+        let report = doctor::run_command(installer_env(), &install::protected_folders())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|flag| flag == "--rollback-apply") {
         let (consent, dry_run) = match &args[1..] {
