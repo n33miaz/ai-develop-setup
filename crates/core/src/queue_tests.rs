@@ -2596,3 +2596,74 @@ fn the_local_owner_transition_matches_the_device_transition_on_the_local_channel
         Some(QueueRefusal::Unchanged)
     );
 }
+
+#[test]
+fn replay_of_an_empty_log_or_a_log_without_tasks_is_refused_or_empty() {
+    let none: Vec<Owned> = Vec::new();
+    assert_eq!(
+        replay_queue(none.iter().map(Owned::as_log), registry),
+        Err(ReplayRefusal::NotFromCreation)
+    );
+    assert_eq!(
+        replay_task(&id("task-01"), none.iter().map(Owned::as_log), registry).map(|t| t.state),
+        Err(ReplayRefusal::NotFromCreation)
+    );
+    let created_only = typed(Stream::new().numbered());
+    assert_eq!(
+        replay_task(
+            &id("task-01"),
+            created_only.iter().map(Owned::as_log),
+            registry
+        )
+        .map(|t| t.state),
+        Err(ReplayRefusal::TaskCreation)
+    );
+    let enabled = typed(Stream::new().enabled(OWNER_DEVICE).numbered());
+    let queue = replay_queue(enabled.iter().map(Owned::as_log), registry).unwrap();
+    assert!(queue.tasks.is_empty());
+}
+
+#[test]
+fn a_repeated_task_id_is_refused_even_with_the_same_request_or_after_the_task_ended() {
+    let same_request = Stream::new()
+        .admit("task-01", 2)
+        .admit("task-01", 2)
+        .numbered();
+    assert_eq!(
+        replay_queue(typed(same_request).iter().map(Owned::as_log), registry),
+        Err(ReplayRefusal::TaskCreation)
+    );
+    let after_cancel = Stream::new()
+        .admit("task-01", 2)
+        .change(OWNER_DEVICE, "queued", "cancelled", 0)
+        .admit("task-01", 2);
+    assert_eq!(after_cancel.replay(), Err(ReplayRefusal::TaskCreation));
+}
+
+#[test]
+fn stopping_the_queue_leaves_a_running_task_running_until_it_is_settled() {
+    let stopped = Stream::new().started().owner_stop(OWNER_DEVICE, "owner-01");
+    assert_eq!(stopped.clone().replay(), Ok((Running, 1)));
+    let settled = stopped.clone().change(DAEMON, "running", "failed", 1);
+    assert_eq!(settled.replay(), Ok((Failed, 1)));
+    let retried = stopped
+        .change(DAEMON, "running", "failed", 1)
+        .change(DAEMON, "failed", "queued", 1)
+        .change(DAEMON, "queued", "running", 2);
+    assert_eq!(retried.replay(), Err(ReplayRefusal::QueueStopped));
+}
+
+#[test]
+fn a_task_added_after_a_stop_waits_queued_until_the_queue_is_enabled_again() {
+    let added = Stream::new()
+        .enabled(OWNER_DEVICE)
+        .owner_stop(OWNER_DEVICE, "owner-01")
+        .admit("task-01", 2);
+    assert_eq!(added.clone().replay(), Ok((Queued, 0)));
+    let early = added.clone().change(DAEMON, "queued", "running", 1);
+    assert_eq!(early.replay(), Err(ReplayRefusal::QueueStopped));
+    let resumed = added
+        .enabled(OWNER_DEVICE)
+        .change(DAEMON, "queued", "running", 1);
+    assert_eq!(resumed.replay(), Ok((Running, 1)));
+}
