@@ -5,11 +5,13 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ads_contracts::{
-    CommandQueueGetResponseV2Result, CommonIdV1, CommonQueuePolicyV1, EventEnvelopeV1,
-    RecordTaskQueueV1, RecordTaskQueueV1State, RecordTaskQueueV1Version,
+    CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommonIdV1, CommonQueuePolicyV1,
+    CommonTimestampV1, EventEnvelopeV1, RecordTaskQueueV1, RecordTaskQueueV1State,
+    RecordTaskQueueV1Version,
 };
 use ads_core::queue::{
-    DEFAULT_POLICY, QueuePolicy, QueueRefusal, QueueStateEvent, QueueStreamEvent,
+    AdmissionRefusal, DEFAULT_POLICY, ManualTaskAdmission, ManualTaskRefusal, ManualTaskRequest,
+    QueuePolicy, QueueRefusal, QueueStateEvent, QueueStreamEvent, admit_manual_task,
     change_local_queue_state, new_local_stopped, restore_stopped,
 };
 use ads_storage::{EventLog, StorageError, queue::queue_stream};
@@ -29,6 +31,17 @@ pub trait QueueControl: Send + Sync + 'static {
         Err(ApiError::QueueNotConfigured)
     }
     fn create(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    /// Records a manual task in the queue stream, stopped or enabled, and opens no session.
+    /// Returns whether this call wrote it; a repeated request writes nothing. `cause` is the
+    /// command id.
+    fn add(
+        &self,
+        _: &LocalSession,
+        _: &CommandQueueAddV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
     fn state(
@@ -370,6 +383,58 @@ impl Inner {
         self.append_at(None, kind, by_device, data, cause)
     }
 
+    fn read_stream(&self) -> Result<Vec<QueueStreamEvent>, ApiError> {
+        let stored = crate::audit::lock_with_timeout(&self.log, self.busy_timeout)
+            .and_then(|log| log.read_queue(&self.record.id))
+            .map_err(ApiError::from_storage)?;
+        stored
+            .iter()
+            .map(|stored| QueueStreamEvent::from_envelope(&stored.event))
+            .collect::<Result<_, _>>()
+            .map_err(|_| ApiError::Storage)
+    }
+
+    /// Decides and writes under the one lock of the queue: the candidate is checked with the
+    /// `seq` and the `ts` it is appended with, and the storage refuses a stale `seq`.
+    fn add_task(&mut self, add: &CommandQueueAddV1Params, cause: &str) -> Result<bool, ApiError> {
+        self.settle_stop()?;
+        let log = self.read_stream()?;
+        let now = now_ts()?;
+        let now_stamp = CommonTimestampV1::new(now.clone()).map_err(|_| ApiError::Storage)?;
+        let task_id = CommonIdV1::new(new_id()?).map_err(|_| ApiError::Storage)?;
+        let request_id =
+            CommonIdV1::new(add.meta.idempotency_key.as_str()).map_err(|_| ApiError::Invalid)?;
+        let request = ManualTaskRequest {
+            queue: &self.record,
+            owner_id: &self.owner.owner_id,
+            device_id: &self.owner.device_id,
+            request_id: &request_id,
+            task_id: &task_id,
+            workspace_alias: &add.workspace_alias,
+            title: &add.title,
+            tool: &add.tool,
+        };
+        match admit_manual_task(&log, &request, &now_stamp).map_err(refused)? {
+            ManualTaskAdmission::Repeated => Ok(false),
+            ManualTaskAdmission::Created { seq, data } => {
+                let data = serde_json::to_value(data).map_err(|_| ApiError::Storage)?;
+                self.append_stamped(
+                    Some(seq),
+                    "task_created:4",
+                    true,
+                    data,
+                    Some(cause),
+                    Some(now),
+                )
+                .map_err(|error| match error {
+                    QueueOpenError::Storage(error) => ApiError::from_storage(error),
+                    _ => ApiError::Storage,
+                })?;
+                Ok(true)
+            }
+        }
+    }
+
     fn append_at(
         &mut self,
         seq: Option<u64>,
@@ -377,6 +442,18 @@ impl Inner {
         by_device: bool,
         data: Value,
         cause: Option<&str>,
+    ) -> Result<(), QueueOpenError> {
+        self.append_stamped(seq, kind, by_device, data, cause, None)
+    }
+
+    fn append_stamped(
+        &mut self,
+        seq: Option<u64>,
+        kind: &str,
+        by_device: bool,
+        data: Value,
+        cause: Option<&str>,
+        ts: Option<String>,
     ) -> Result<(), QueueOpenError> {
         let stream = queue_stream(&self.record.id);
         let actor = if by_device {
@@ -392,7 +469,8 @@ impl Inner {
         };
         let value = json!({
             "id": new_id().map_err(|_| QueueOpenError::Contract)?, "type": schema,
-            "ts": now_ts().map_err(|_| QueueOpenError::Contract)?, "stream": stream.as_str(),
+            "ts": match ts { Some(ts) => ts, None => now_ts().map_err(|_| QueueOpenError::Contract)? },
+            "stream": stream.as_str(),
             "seq": seq, "actor": actor, "cause": cause, "data_class": "internal", "data": data
         });
         let value = checked(&schema, value).map_err(|_| QueueOpenError::Contract)?;
@@ -434,6 +512,19 @@ impl Inner {
         self.append_change(event, &cause)?;
         self.pending_stop = None;
         Ok(())
+    }
+}
+
+/// Repeating a request with other content and reusing an origin are conflicts; every other limit
+/// or window the policy sets reads as no room for another task.
+fn refused(refusal: ManualTaskRefusal) -> ApiError {
+    match refusal {
+        ManualTaskRefusal::OriginConflict
+        | ManualTaskRefusal::Admission(
+            AdmissionRefusal::OriginRepeated | AdmissionRefusal::TaskIdUsed,
+        ) => ApiError::Conflict,
+        ManualTaskRefusal::Admission(_) => ApiError::Capacity,
+        ManualTaskRefusal::NotOwner | ManualTaskRefusal::Unreadable => ApiError::Storage,
     }
 }
 
@@ -506,6 +597,18 @@ impl QueueControl for LocalQueue {
         Ok(())
     }
 
+    fn add(
+        &self,
+        session: &LocalSession,
+        add: &CommandQueueAddV1Params,
+        cause: &str,
+    ) -> Result<bool, ApiError> {
+        self.lock(&add.queue_id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .add(session, add, cause)
+    }
+
     fn state(
         &self,
         session: &LocalSession,
@@ -557,6 +660,15 @@ impl QueueControl for LoggedQueue {
     fn create(&self, _: &LocalSession, id: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         drop(self.lock(id)?);
         Err(ApiError::QueueAlreadyCreated)
+    }
+
+    fn add(
+        &self,
+        _: &LocalSession,
+        add: &CommandQueueAddV1Params,
+        cause: &str,
+    ) -> Result<bool, ApiError> {
+        self.lock(&add.queue_id)?.add_task(add, cause)
     }
 
     fn state(
