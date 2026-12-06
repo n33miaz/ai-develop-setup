@@ -181,6 +181,11 @@ impl OrganizePolicy {
         self.dry_run
     }
 
+    /// Most entries a listing may have; a longer one gets no plan.
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
     fn category_of(&self, name: &str) -> &str {
         let extension = match name.rsplit_once('.') {
             Some((stem, extension)) if !stem.is_empty() => extension.to_lowercase(),
