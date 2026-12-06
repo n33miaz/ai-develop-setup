@@ -26,6 +26,7 @@ mod tool_status;
 mod uninstall;
 mod uninstall_apply;
 mod uninstall_command;
+mod vault_check;
 mod verify;
 
 use std::{
@@ -342,7 +343,7 @@ fn print_installer_plan(
     if !settings.dry_run {
         return Err("applying the installer plan is not available yet".into());
     }
-    let first_run = first_run::plan(&[control], &[]);
+    let first_run = first_run::plan_with_vault(&[control], &[], &vault_check::OsVaultProbe);
     let (layout, shortcuts) = plan::layout_and_shortcuts(installer_env())?;
     let package_failure = match package.as_mut() {
         Some(package) => {

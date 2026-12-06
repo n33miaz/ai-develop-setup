@@ -141,6 +141,17 @@ com `logged_in = false`, entra na lista de pendências; o plano nunca executa lo
 nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usando só o comando de
 status da ferramenta. As pastas e as fontes de status vêm de quem chama.
 
+O módulo `vault_check` confere se o cofre do sistema responde para a conta atual, sem gravar, ler
+nem abrir nenhuma entrada. O trait `VaultProbe` devolve `Ready`, `Unavailable { reason }` ou
+`PermissionDenied { reason }`; a razão nunca traz conteúdo de segredo. A sonda padrão
+(`OsVaultProbe`) fica isolada no lançador, que não depende do adaptador de cofre: no Windows ela
+lista o Gerenciador de Credenciais com um filtro que nenhuma entrada casa, e "não encontrado"
+significa cofre pronto; acesso negado vira `PermissionDenied` e qualquer outra falha, `Unavailable`.
+Nas outras plataformas o resultado é `Unavailable`. `first_run::plan_with_vault` guarda o resultado
+em `Plan.vault`; com o cofre sondado e não pronto, `Plan::is_complete` é falso. `plan` e `apply`
+não sondam o cofre (`vault` fica vazio). `--installer-plan` sonda o cofre, mas o relatório de
+passos ainda não o mostra.
+
 `ads-launcher --installer-plan` acrescenta ao relatório um passo `check_tool_status` por nome de
 `first_run_tools`, depois dos passos de pasta. O passo só nomeia a ferramenta cujo status será
 consultado: o plano não executa nenhum comando, não pede consentimento nem backup. O perfil
