@@ -49,6 +49,7 @@ version = "0.0.0"
 name = "ads-adapter-fs"
 version = "0.0.0"
 dependencies = [
+ "ads-contracts",
  "ads-core",
  "rustix",
  "serde",

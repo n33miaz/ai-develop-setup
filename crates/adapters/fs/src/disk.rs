@@ -180,7 +180,7 @@ impl Disk<'_> {
 
     /// Makes the folder `rel`, which must not exist. `private` makes it for this executor
     /// alone, as far as the system has a way to say so.
-    fn create_dir(&mut self, rel: &[String], private: bool) -> Result<(), Stop> {
+    pub(crate) fn create_dir(&mut self, rel: &[String], private: bool) -> Result<(), Stop> {
         self.guard(rel)?;
         let mutation = Mutation::CreateDir(self.fence.path_of(rel));
         self.announce(&mutation)?;
@@ -231,7 +231,7 @@ impl Disk<'_> {
 
     /// Makes the folder `rel` when it is missing, and says whether it did; anything there
     /// that is not a plain folder refuses.
-    fn ensure_dir(&mut self, rel: &[String]) -> Result<bool, Stop> {
+    pub(crate) fn ensure_dir(&mut self, rel: &[String]) -> Result<bool, Stop> {
         self.guard(rel)?;
         match self.fence.locate(rel)?.entry.map(|entry| entry.kind) {
             Some(Kind::Dir) => Ok(false),
@@ -283,6 +283,66 @@ impl Disk<'_> {
         }
     }
 
+    /// Copies the regular file `from` — the object of the inventory `seen` — to the vacant
+    /// place `to`. The destination is created exclusively and its folder confirmed on disk;
+    /// the bytes are streamed from the entry that was checked, opened again under its name,
+    /// and the copy is confirmed on disk before it counts as made. Nothing that exists is
+    /// opened for writing and nothing is replaced. A failure after the creation leaves the
+    /// copy there, and says so: `Unconfirmed`, never "not created".
+    pub(crate) fn copy_new(
+        &mut self,
+        from: &[String],
+        seen: &Seen,
+        to: &[String],
+    ) -> Result<(), Stop> {
+        self.guard(from)?;
+        self.guard(to)?;
+        let mutation = Mutation::WriteFile(self.fence.path_of(to));
+        self.announce(&mutation)?;
+        let (source, entry) = self.fence.existing(from)?;
+        if entry.kind != Kind::File {
+            return Err(self.not_approved(from, "is not a regular file"));
+        }
+        same_object(self.fence, &entry, seen, from)?;
+        drop(entry);
+        let dest = self.fence.locate(to)?;
+        if dest.entry.is_some() {
+            return Err(self.taken(to, Reason::DestinationTaken));
+        }
+        // The bytes are read from the object that was checked: what the handle says about
+        // it is compared once more before anything is created.
+        let (mut input, meta) = source
+            .parent
+            .open_file(&source.name, false)
+            .map_err(|error| Stop::io("opening", self.fence.text_of(from), error))?;
+        if meta.kind != Some(Kind::File) || meta.id != seen.id || meta.size != seen.size {
+            return Err(self.not_approved(from, "is not the entry that was approved"));
+        }
+        self.opened(&mutation)?;
+        let mut output = match dest.parent.create_file(&dest.name) {
+            Ok(file) => file,
+            Err(error @ sys::Error::Exists(_)) => {
+                return Err(self.taken(to, Reason::DestinationTaken).with_cause(error));
+            }
+            Err(error) => return Err(Stop::io("creating", self.fence.text_of(to), error)),
+        };
+        // From here the copy exists, whatever comes next: every way out confirms its folder.
+        let written = self
+            .midway(&mutation, Midway::Created)
+            .and_then(|()| io::copy(&mut input, &mut output).map(|_| ()))
+            .map_err(|error| ("its content was not copied to the end", error))
+            .and_then(|()| {
+                self.midway(&mutation, Midway::Written)
+                    .and_then(|()| output.sync_all())
+                    .map_err(|error| ("it is not confirmed on disk", error))
+            });
+        drop(output);
+        match written {
+            Ok(()) => self.sync(&dest.parent, parent_of(to)),
+            Err((what, error)) => Err(self.created_but(&dest.parent, to, what, error)),
+        }
+    }
+
     fn not_approved(&self, rel: &[String], what: &str) -> Stop {
         Stop::new(
             Reason::Changed,
@@ -329,7 +389,7 @@ impl Disk<'_> {
 
     /// Moves the entry `from`, with the tree of the inventory `seen`, to the vacant place
     /// `to`. The system refuses an existing destination by itself: nothing is replaced.
-    fn rename(
+    pub(crate) fn rename(
         &mut self,
         from: &[String],
         seen: &Seen,

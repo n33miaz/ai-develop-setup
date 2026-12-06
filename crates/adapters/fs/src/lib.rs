@@ -4,8 +4,10 @@
 //! executor's only way in is the execution permit of the gate, and every path is opened name
 //! by name from a fence given at construction, following no link; what is read, moved or
 //! removed is what is open, never what a path happens to mean at that instant. Outside the
-//! gate's executor, [`instructions`] writes only the managed block of a listed instructions file,
-//! and its copy, each only with an `Allowed` decision of the caller's gate.
+//! gate's executor, [`instructions`] writes only the managed block of a listed instructions
+//! file, and its copy, each only with an `Allowed` decision of the caller's gate, and
+//! [`organize`] moves only the items consented in an organize plan of `ads-core`, inside the
+//! one folder the plan names, each item backed up before it moves and checked after.
 
 mod disk;
 mod effects;
@@ -15,6 +17,7 @@ pub mod instructions;
 mod journal;
 mod limits;
 mod manifest;
+pub mod organize;
 mod prepare;
 mod reason;
 mod report;
