@@ -77,3 +77,14 @@ current_file_name = "current"
 # Profundidade máxima percorrida ao registrar ou conferir uma versão, contando a pasta da versão como 1.
 # Passou disso, a montagem ou o plano de desinstalação é recusado. Aceito: 1 a 256.
 uninstall_max_depth = 32
+
+# Chave pública Ed25519 que confere a assinatura do manifesto de atualização antes de aceitar um pacote
+# (`--installer-plan --package` e `--installer-apply --package`): arquivo com os 32 bytes da chave em base64,
+# numa linha. Caminho relativo parte da pasta do lançador; caminho absoluto também é aceito. A opção
+# `--public-key <arquivo>` substitui este valor numa execução. Sem chave legível, todo pacote é recusado.
+manifest_public_key_file = "update-signing.pub"
+
+# Sufixo acrescentado ao caminho do manifesto para achar a assinatura: `ads-<versão>.update.json` é assinado
+# por `ads-<versão>.update.json.sig`, com os 64 bytes da assinatura Ed25519 dos bytes exatos do manifesto em
+# base64, numa linha. Começa com ponto e não tem separador.
+manifest_signature_suffix = ".sig"

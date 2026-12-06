@@ -247,9 +247,9 @@ Estado da mitigação, em cada risco:
 - **Impacto.** Produto parado ou código não confiável rodando.
 - **Dono.** Lançador ([`crates/launcher`](../crates/launcher/README.md)).
 - **Teto.** Duas trocas por dia; prova de 10 minutos com volta em três quedas (ADR 0015).
-- **Mitigação existente (decidida, não implementada).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado no CI e conferido com chave embutida, versão anterior guardada, volta automática. Os Schemas `record.update-manifest` e `record.update-status` existem.
+- **Mitigação existente (decidida, não implementada).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado no CI e conferido com chave embutida, versão anterior guardada, volta automática. Os Schemas `record.update-manifest` e `record.update-status` existem. Já implementado e testado: `--installer-plan --package` e `--installer-apply --package` recusam o pacote sem assinatura Ed25519 do manifesto que confira com a chave de `manifest_public_key_file` ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto); testes em `crates/launcher/src/verify_tests.rs`).
 - **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015).
-- **O que falta.** A atualização e a conferência de saúde e do commit esperado seguem pendentes, conforme o [README do lançador](../crates/launcher/README.md). O job de artefato do CI está só descrito em comentário.
+- **O que falta.** A atualização e a conferência de saúde e do commit esperado seguem pendentes, conforme o [README do lançador](../crates/launcher/README.md). O job de artefato do CI está só descrito em comentário. O CI ainda não assina o manifesto nem publica a chave pública.
 
 ### Package file replaced during verification
 
