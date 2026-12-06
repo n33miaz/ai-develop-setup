@@ -97,3 +97,10 @@ manifest_public_key_file = "update-signing.pub"
 # por `ads-<versão>.update.json.sig`, com os 64 bytes da assinatura Ed25519 dos bytes exatos do manifesto em
 # base64, numa linha. Começa com ponto e não tem separador.
 manifest_signature_suffix = ".sig"
+
+# Prazo, em milissegundos, para a versão recém-ativada ficar saudável depois de uma atualização.
+# Passou disso, a decisão é voltar à versão anterior. Aceito: 1 a 600000.
+post_update_health_timeout_ms = 15000
+
+# Intervalo, em milissegundos, entre duas consultas de saúde. Aceito: 1 a post_update_health_timeout_ms.
+post_update_health_poll_interval_ms = 500
