@@ -3,7 +3,10 @@ import { expect, it, vi } from 'vitest'
 import type { OrganizeApi, OrganizePlan } from '../api/organize'
 import { OrganizePlanView } from './OrganizePlanView'
 
-function makePlan(count: number): OrganizePlan {
+function makePlan(
+  count: number,
+  skipped: OrganizePlan['skipped'] = count > 0 ? [{ name: '.env', reason: 'hidden' }] : [],
+): OrganizePlan {
   const moves = Array.from({ length: count }, (_, i) => ({
     id: `f${String(i)}.txt`,
     source: `f${String(i)}.txt`,
@@ -18,15 +21,21 @@ function makePlan(count: number): OrganizePlan {
     root: '/work',
     dryRun: true,
     moves,
-    skipped: count > 0 ? [{ name: '.env', reason: 'hidden' }] : [],
+    skipped,
     record: {
       version: 1,
       plan_id: 'p',
       created_at: 't',
       root: '/work',
       dry_run: true,
-      moves: [],
-      skipped: [],
+      moves: moves.map(({ source, destination, backup, category }) => ({
+        source,
+        destination,
+        backup,
+        category,
+        consent: false,
+      })),
+      skipped: [...skipped],
     },
   }
 }
@@ -70,15 +79,92 @@ it('starts unchecked, enables apply per item and sends only approved ids', async
   expect(api.applyPlan.mock.calls[0]?.[0]).toMatchObject({ approvedIds: ['f1.txt'], consent: true })
 })
 
-it('shows the empty state', async () => {
+it('shows an empty plan without move approvals', async () => {
   const api = mockApi()
   api.requestPlan.mockResolvedValue(makePlan(0))
   plan(api)
   expect(await screen.findByText('Nenhum arquivo para mover nesta pasta.')).toBeVisible()
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Aplicar selecionados' })).toBeNull()
+  expect(api.applyPlan).not.toHaveBeenCalled()
 })
 
-it('shows the error state', async () => {
+it('shows destination conflicts as skipped and applies only the approved move', async () => {
+  const api = mockApi()
+  const review = makePlan(1, [{ name: 'occupied.txt', reason: 'name_conflict' }])
+  api.requestPlan.mockResolvedValue(review)
+  api.applyPlan.mockResolvedValue({
+    moved: [{ source: 'f0.txt', destination: 'docs/f0.txt', backup: 'b/f0.txt' }],
+    failed: null,
+    notAttempted: [],
+  })
+  plan(api)
+
+  const move = await screen.findByRole('checkbox', { name: 'Mover f0.txt para docs/f0.txt' })
+  const skipped = screen.getByText('occupied.txt').closest('li')
+  expect(skipped).toBeVisible()
+  expect(skipped).toHaveTextContent('(conflito de nome)')
+  expect(screen.getAllByRole('checkbox')).toEqual([move])
+
+  fireEvent.click(move)
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar selecionados' }))
+  expect(await screen.findByText('1 item(ns) movido(s).')).toBeVisible()
+  expect(api.applyPlan).toHaveBeenCalledExactlyOnceWith({
+    plan: review,
+    approvedIds: ['f0.txt'],
+    consent: true,
+  })
+})
+
+it('shows an apply error and keeps the approved move available for retry', async () => {
+  const api = mockApi()
+  const review = makePlan(1)
+  const input = { plan: review, approvedIds: ['f0.txt'], consent: true }
+  api.requestPlan.mockResolvedValue(review)
+  api.applyPlan.mockRejectedValueOnce(new Error('apply failed')).mockResolvedValueOnce({
+    moved: [{ source: 'f0.txt', destination: 'docs/f0.txt', backup: 'b/f0.txt' }],
+    failed: null,
+    notAttempted: [],
+  })
+  plan(api)
+
+  fireEvent.click(await screen.findByRole('checkbox'))
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar selecionados' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Não foi possível gerar ou aplicar o plano.',
+  )
+  expect(api.applyPlan).toHaveBeenCalledExactlyOnceWith(input)
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  expect(screen.getByRole('checkbox')).toBeChecked()
+  const retry = screen.getByRole('button', { name: 'Aplicar selecionados' })
+  expect(retry).toBeEnabled()
+  fireEvent.click(retry)
+
+  expect(await screen.findByText('1 item(ns) movido(s).')).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(api.applyPlan.mock.calls).toEqual([[input], [input]])
+})
+
+it('cancels approval when the last selected move is unchecked', async () => {
+  const api = mockApi()
+  api.requestPlan.mockResolvedValue(makePlan(1))
+  plan(api)
+
+  const move = await screen.findByRole('checkbox')
+  const apply = screen.getByRole('button', { name: 'Aplicar selecionados' })
+  fireEvent.click(move)
+  expect(move).toBeChecked()
+  expect(apply).toBeEnabled()
+
+  fireEvent.click(move)
+  expect(move).not.toBeChecked()
+  expect(apply).toBeDisabled()
+  fireEvent.click(apply)
+  expect(api.applyPlan).not.toHaveBeenCalled()
+})
+
+it('shows a plan request error', async () => {
   const api = mockApi()
   api.requestPlan.mockRejectedValue(new Error('boom'))
   plan(api)
