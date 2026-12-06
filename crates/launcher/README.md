@@ -190,7 +190,9 @@ abre credencial (C1) e não define `CLAUDE_CONFIG_DIR`: a ferramenta usa a pasta
 `apply_folders`, na ordem do plano, e em seguida, no Windows (quando `APPDATA` e `USERPROFILE` são
 caminhos absolutos), cria os atalhos `.lnk` habilitados em `defaults/installer.toml` (por padrão só
 o do menu Iniciar, apontando para `current\ads-launcher.exe` dentro da pasta de instalação, com id
-`shortcut:<local>:<nome>.lnk`). Sem `--consent` o comando recusa e não lê nem cria nada.
+`shortcut:<local>:<nome>.lnk`). Entre as pastas e a consulta de status das ferramentas roda o passo
+`powershell_check` ([Prontidão do PowerShell](#prontidão-do-powershell)). Sem `--consent` o comando
+recusa e não lê nem cria nada.
 Só executa passos que não pedem backup; um passo que pede (organização de arquivos, se
 habilitada) é pulado e relatado como `skipped_needs_backup`. Para no primeiro erro, sem rodar os
 passos seguintes. É idempotente: pasta que já existe vira `already_done` e nada dentro dela é
@@ -543,3 +545,12 @@ ADR 0029 (em revisão).
 ## Prontidão do PowerShell
 
 `ads-launcher --powershell-check` só lê o `PATH` e o sistema de arquivos. Imprime um JSON com `status`: `ready`, `store_alias_only` (todo `pwsh.exe` do `PATH` está em `WindowsApps` e não há PowerShell em `Program Files`) ou `not_found`. Sai com código 1 apenas em `store_alias_only`. Não instala nada nem altera o `PATH`. A correção está em [Codex no Windows](../../docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox).
+
+O `--installer-apply --consent` roda a mesma conferência como passo `powershell_check`, depois das
+pastas e antes de `tool_status:*`. O passo sempre termina `done`, com o `status` como `detail` no
+[diário](#diário-de-instalação), e nunca falha a instalação. Em `store_alias_only`, o relatório traz
+logo abaixo do passo a linha `warning: powershell_check: <mensagem> See <correção>.` e o código de
+saída continua 0; `not_found` só fica no diário. O `--dry-run` lista o passo como `would_run` sem
+conferir nada. Na [retomada](#retomada), o passo concluído sai como `already_done` sem conferir de
+novo nem repetir o aviso; depois de corrigir, confira com `--powershell-check`. O plano e a
+aplicação da desinstalação aceitam o passo no diário sem nada a remover.
