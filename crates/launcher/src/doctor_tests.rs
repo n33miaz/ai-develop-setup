@@ -1,0 +1,185 @@
+use super::*;
+use crate::{supervisor::tests::TestDir, verify::PackageLimits};
+
+const V1: &str = "dev-20300102-0123456";
+const V2: &str = "dev-20300103-0123457";
+const LIMITS: PackageLimits = PackageLimits {
+    max_file_bytes: 1024,
+    max_total_bytes: 4096,
+};
+
+fn data_of(data: &TestDir) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in data.0.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn install(data: &TestDir, build: &str, content: &[u8]) {
+    let package = TestDir::new();
+    fs::create_dir_all(package.0.join("pkg/bin")).unwrap();
+    fs::write(package.0.join("pkg/bin/daemon"), content).unwrap();
+    let manifest = crate::verify::tests::manifest_for(build, &[("bin/daemon", content)]);
+    fs::write(
+        package.0.join("pkg.update.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    crate::verify::tests::sign(&package.0.join("pkg.update.json"));
+    installer_apply::run_install(
+        true,
+        false,
+        plan::UserEnv {
+            local_app_data: Some(data_of(data).into_os_string()),
+            ..Default::default()
+        },
+        Some(installer_apply::PackageRequest {
+            root: package.0.join("pkg"),
+            manifest: None,
+            limits: LIMITS,
+            trust: crate::verify::tests::test_trust(&package.0),
+        }),
+        &[],
+    )
+    .unwrap();
+}
+
+fn ready() -> powershell_check::Report {
+    powershell_check::check(&powershell_check::Probe {
+        path_var: None,
+        program_files: vec![PathBuf::from("/pf")],
+        is_file: &|path| path.ends_with("pwsh.exe"),
+    })
+}
+
+fn missing() -> powershell_check::Report {
+    powershell_check::check(&powershell_check::Probe {
+        path_var: None,
+        program_files: vec![],
+        is_file: &|_| false,
+    })
+}
+
+fn doctor(data: &TestDir, profile: &TestDir, powershell: powershell_check::Report) -> Report {
+    collect(
+        plan::UserEnv {
+            local_app_data: Some(data_of(data).into_os_string()),
+            app_data: Some(data_of(profile).join("roaming").into_os_string()),
+            user_profile: Some(data_of(profile).join("home").into_os_string()),
+        },
+        &[],
+        powershell,
+    )
+    .unwrap()
+}
+
+fn tree(path: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+    for entry in fs::read_dir(path).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            tree(&path, out);
+        } else {
+            out.push((path.clone(), fs::read(&path).unwrap()));
+        }
+    }
+}
+
+fn snapshot(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    tree(path, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn an_empty_machine_reports_everything_missing_and_writes_nothing() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    let report = doctor(&data, &profile, missing());
+    assert!(!report.healthy);
+    assert_eq!(report.install.current_version, None);
+    assert_eq!(report.install.previous_version, None);
+    assert!(report.install.error.is_none());
+    assert!(!report.folders.is_empty());
+    assert!(report.folders.iter().all(|f| f.state == State::Missing));
+    assert!(report.shortcuts.iter().all(|s| !s.registered && !s.present));
+    assert_eq!(report.vault.status, "not_probed");
+    assert!(snapshot(&data.0).is_empty());
+    assert!(!data_of(&data).join("ai-develop-setup").exists());
+}
+
+#[test]
+fn a_partial_install_lists_what_is_missing() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    let root = data_of(&data).join("ai-develop-setup");
+    first_run::ensure_folder(&root).unwrap();
+    let before = snapshot(&data.0);
+    let report = doctor(&data, &profile, ready());
+    assert!(!report.healthy);
+    assert_eq!(report.install.current_version, None);
+    let state = |id: &str| report.folders.iter().find(|f| f.id == id).unwrap().state;
+    assert_eq!(state("install_folder"), State::Present);
+    assert_eq!(state("folder:private"), State::Missing);
+    assert_eq!(snapshot(&data.0), before);
+    assert!(!root.join("private").exists());
+}
+
+#[test]
+fn a_healthy_install_reports_versions_and_registered_shortcuts() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    install(&data, V2, b"two");
+    let probe = doctor(&data, &profile, ready());
+    let link = probe.shortcuts.first().expect("a planned shortcut");
+    assert!(!link.registered);
+    let link_path = PathBuf::from(&link.path);
+    let root = data_of(&data).join("ai-develop-setup");
+    let config = InstallerConfig::defaults().unwrap();
+    let dir = journal::open(&root).unwrap();
+    let step = format!("shortcut:start_menu:{}.lnk", config.shortcut_name);
+    journal::append(
+        &dir,
+        &config.apply_journal_file,
+        &step,
+        journal::Outcome::Done,
+        None,
+    )
+    .unwrap();
+    fs::create_dir_all(link_path.parent().unwrap()).unwrap();
+    fs::write(&link_path, b"link").unwrap();
+    let before = (snapshot(&data.0), snapshot(&profile.0));
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.current_version.as_deref(), Some(V2));
+    assert_eq!(report.install.previous_version.as_deref(), Some(V1));
+    assert_eq!(report.install.versions_folder, Some(State::Present));
+    assert!(report.folders.iter().all(|f| f.state == State::Present));
+    assert!(report.shortcuts[0].registered && report.shortcuts[0].present);
+    assert!(report.healthy);
+    assert_eq!((snapshot(&data.0), snapshot(&profile.0)), before);
+    fs::remove_file(&link_path).unwrap();
+    let broken = doctor(&data, &profile, ready());
+    assert!(broken.shortcuts[0].registered && !broken.shortcuts[0].present);
+    assert!(!broken.healthy);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["vault"]["status"], "not_probed");
+    assert_eq!(json["powershell"]["status"], "ready");
+}
+
+#[test]
+fn a_missing_powershell_makes_the_install_unhealthy() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    let report = doctor(&data, &profile, missing());
+    assert_eq!(report.install.current_version.as_deref(), Some(V1));
+    assert!(!report.healthy);
+}
