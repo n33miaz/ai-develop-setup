@@ -11,7 +11,7 @@ Windows 10/11 x64, instalação por usuário, sem administrador. Ficam para depo
 1. **Baixar e conferir.** O instalador baixa o pacote gerado pelo CI e confere o manifesto assinado e o SHA-256 de cada arquivo ([ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md)). Sem conferência, não instala.
 2. **Instalar.** Descompacta em `%LOCALAPPDATA%`, na pasta da versão, grava o ponteiro de versão atual de forma atômica, cria o atalho no menu Iniciar e inicia o lançador. Se a instalação for interrompida, a versão anterior e o ponteiro atômico permitem voltar.
 3. **Primeiro uso.** Cria a pasta privada do produto, o cofre do sistema ([ADR 0026](adr/0026-operating-system-vault.md)) e as pastas de perfil de conta ([ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)). Detecta as ferramentas de IA instaladas só pelo comando de status delas; nunca abre credencial e nunca faz login nem logout.
-   - **Prontidão do PowerShell (previsto).** Antes de qualquer agente rodar, confere qual `pwsh.exe` o `PATH` resolve. Se for só o alias da Store (caminho em `WindowsApps`) e não houver `C:\Program Files\PowerShell\7\pwsh.exe`, a conferência reporta o problema e aponta a correção em [Codex no Windows](tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox): o sandbox do Codex não consegue iniciar esse alias. Só lê o `PATH` e o sistema de arquivos; não instala nada nem altera o `PATH`. Ainda não existe no código.
+   - **Prontidão do PowerShell.** Antes de qualquer agente rodar, confere qual `pwsh.exe` o `PATH` resolve. Se for só o alias da Store (caminho em `WindowsApps`) e não houver `C:\Program Files\PowerShell\7\pwsh.exe`, a conferência reporta o problema e aponta a correção em [Codex no Windows](tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox): o sandbox do Codex não consegue iniciar esse alias. Só lê o `PATH` e o sistema de arquivos; não instala nada nem altera o `PATH`. Roda por `ads-launcher --powershell-check`, que imprime um JSON com `status` (`ready`, `store_alias_only` ou `not_found`) e sai com código 1 só em `store_alias_only`. Ainda não é chamada pelo instalador.
 4. **Desinstalar.** Remove só as pastas do produto e o atalho criado por ele, por caminho literal conferido. Não toca nas pastas das ferramentas de IA nem nos arquivos do usuário.
 5. **Organização de arquivos.** O dono escolhe uma pasta; o produto faz o backup, gera um plano (dry-run) com cada movimento, pede autorização item a item pelo portão de ações destrutivas e confere de novo depois de executar (R6). Nada fora da pasta escolhida; nada apagado, só movido.
 
@@ -89,7 +89,7 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 - Programa de instalação por usuário e desinstalação segura.
 - Ligar o plano de primeiro uso ao instalador, com o cofre, os perfis de conta e as fontes de status de cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
-- Conferência de prontidão que reporta PowerShell só da Store, descrita no passo 3 do fluxo previsto.
+- Ligar a conferência de prontidão do PowerShell (`--powershell-check`) ao primeiro uso do instalador.
 - Ensaio completo com atualização no runner limpo e aceite da ADR 0029 pelo mantenedor.
 
 Medição prevista: taxa de sucesso do job de instalação limpa e tempo até o primeiro daemon saudável. Condição de reversão: se o instalador por usuário não conseguir iniciar o lançador sem administrador, a ADR é revista para um instalador de máquina com elevação explícita.

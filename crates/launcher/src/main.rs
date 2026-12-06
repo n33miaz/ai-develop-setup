@@ -16,6 +16,7 @@ mod installer_defaults_tests;
 mod installer_e2e_tests;
 mod journal;
 mod plan;
+mod powershell_check;
 // The shortcut removal plan is reserved for the uninstaller.
 #[allow(dead_code)]
 mod shortcuts;
@@ -36,7 +37,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --uninstall-apply --consent | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -360,6 +361,19 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         let report = uninstall::run_command(env::var_os("LOCALAPPDATA"))?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(ExitCode::SUCCESS);
+    }
+    if let [flag] = args.as_slice()
+        && flag == "--powershell-check"
+    {
+        let report = powershell_check::run_command();
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(
+            if report.status == powershell_check::Status::StoreAliasOnly {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            },
+        );
     }
     if args.first().is_some_and(|flag| flag == "--uninstall-apply") {
         let consent = match &args[1..] {
