@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    installer_apply::PACKAGE_STEP, installer_config::InstallerConfig, journal,
-    supervisor::tests::TestDir,
-};
+use crate::{installer_config::InstallerConfig, journal, supervisor::tests::TestDir};
 use std::{fs, io::Cursor, path::PathBuf};
 
 fn config() -> InstallerConfig {
@@ -101,7 +98,11 @@ fn consent_is_asked_once_and_clean_uninstall_prints_summary() {
 fn removes_recorded_package_and_summarizes_removed_and_preserved_paths() {
     let dir = TestDir::new();
     let root = create_root(&dir);
-    for step in ["install_folder", "folder:private", PACKAGE_STEP] {
+    for step in [
+        "install_folder",
+        "folder:private",
+        crate::installer_apply::PACKAGE_STEP,
+    ] {
         write_step(&dir, step);
     }
     fs::create_dir(root.join("private")).unwrap();
