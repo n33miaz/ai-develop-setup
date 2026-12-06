@@ -1,0 +1,98 @@
+# Diagnóstico e recuperação do instalador
+
+Guia de diagnóstico para `--installer-apply`, `--update` e `--rollback-apply` do lançador. Cobre só o que o código atual faz; o contrato completo está em [crates/launcher/README.md](../crates/launcher/README.md) e a decisão em [ADR 0029](adr/0029-installer-v0-1-0.md).
+
+## Pacote bloqueado
+
+Antes de ler o diário ou rodar qualquer passo, o lançador confere a assinatura do manifesto e a pasta do pacote. Se algo não confere, o comando termina com código de saída diferente de zero e a mensagem:
+
+```
+package blocked, nothing was changed: <motivo>
+```
+
+Nada foi gravado: a instalação existente continua como estava. Corrija a causa e rode o mesmo comando de novo.
+
+| Motivo | O que fazer |
+|---|---|
+| `manifest signature does not match the public key` | O manifesto foi alterado ou a chave é outra. Baixe de novo o pacote, o manifesto e a assinatura da mesma versão e confira a chave passada em `--public-key`. |
+| `manifest signature cannot be read` / `public key cannot be read` | O arquivo `.sig` ou o da chave pública está ausente ou ilegível. Confira o caminho (`--public-key`, `manifest_public_key_file`) e se o `.sig` está ao lado do manifesto. |
+| `manifest signature is not a base64 Ed25519 signature` / `public key is not a base64 Ed25519 public key` | O arquivo está malformado (deve ter uma linha em base64 padrão, até 1 KiB). Baixe de novo. |
+| `digest does not match manifest: <caminho>` | O arquivo do pacote difere do manifesto, em geral por download incompleto ou alterado. Extraia de novo o pacote original. |
+| `file not listed in manifest: <caminho>` | Sobrou um arquivo na pasta extraída. Extraia numa pasta nova e vazia. |
+| `file listed in manifest is missing: <caminho>` | Falta um arquivo. Extraia de novo, sem apagar nada do pacote. |
+| `unsafe path in manifest`, `path listed twice in manifest` | O manifesto traz caminho inseguro ou repetido. Não use o pacote. |
+| `not a regular file: <caminho>` | Há link, junção ou outro tipo de entrada no pacote. Extraia de novo. |
+| `package size limit exceeded at: <caminho>` | O pacote passa de `package_max_file_bytes` ou `package_max_total_bytes` em `defaults/installer.toml`. |
+| `package folder cannot be read` / `package read failed` | A pasta passada em `--package` não existe ou não pode ser lida. Confira o caminho e as permissões. |
+
+Sem `--manifest`, o manifesto padrão é o arquivo vizinho `<dir>.update.json`. Hoje nenhuma chave pública acompanha o lançador: sem `--public-key` (ou o arquivo de `manifest_public_key_file`), nenhum pacote passa.
+
+Outra recusa possível é `installation folder refused, nothing was changed: ...`: a pasta de instalação não passou na conferência. Nesse caso, nada foi gravado.
+
+## O diário `installer-apply.jsonl`
+
+O diário é um arquivo só-anexo, privado da conta, dentro da pasta de instalação: no Windows, `%LOCALAPPDATA%\<install_dir_relative>\installer-apply.jsonl`. O nome vem da chave `apply_journal_file` de `defaults/installer.toml`.
+
+Cada linha é um JSON:
+
+```
+{"schema_version":1,"step":"<id>","outcome":"<desfecho>","detail":<texto ou null>}
+```
+
+- `step`: o passo, como `install_folder`, `folder:<nome>`, `powershell_check`, `install_package` ou `shortcut:<local>:<nome>.lnk`.
+- `outcome`: `done`, `already_done`, `skipped_needs_backup` ou `failed`.
+- `detail`: em falha, o motivo (pode conter o caminho absoluto e texto do sistema); em atalho concluído, o recibo do arquivo; em `install_package`, a versão ativada.
+
+Para ler, abra o arquivo em modo somente leitura. O resultado mais recente de cada passo vale: um passo que terminou `failed` depois de `done` volta a ficar pendente. Procure a última linha `failed` e leia o `detail`.
+
+Não edite o diário. Se uma linha estiver corrompida ou incompleta, tiver desfecho ou `schema_version` desconhecidos, ou o arquivo for de outra conta, o lançador recusa ler e anexar, sem alterar nada. Para recomeçar do zero, mova o arquivo para outra pasta (todos os passos voltam a ficar pendentes); não o apague.
+
+### Retomar depois de uma interrupção
+
+Rode de novo o mesmo comando, sempre com `--consent`:
+
+```
+ads-launcher --installer-apply --consent [--package <dir> ...]
+```
+
+O comando é idempotente: passo concluído é só conferido e sai `already_done`, sem linha nova; passo pendente ou cuja conferência falhou roda de novo. Para ver antes o que rodaria, use `--installer-apply --dry-run`. Em caso de parada entre a troca do ponteiro `current` e a linha do diário, a nova execução vê a versão já atual e registra `already_done` sem copiar de novo.
+
+Casos que pedem ação manual:
+
+- Diário de outro plano (tem como concluído um passo que o plano atual não tem): o comando recusa. Mova o arquivo para outro lugar.
+- Atalho `.lnk` no disco sem registro no diário: é tratado como arquivo preexistente e recusado sem substituição.
+- Pasta `versions/.<versão>.partial` de uma cópia interrompida: a próxima tentativa da mesma versão recusa enquanto ela existir. Faça backup e mova a pasta para fora da instalação; o instalador ainda não a remove sozinho.
+- Diário em uso por outro processo: feche o outro processo e rode de novo.
+
+Falha ou interrupção mantém a versão anterior como a atual.
+
+## Rollback
+
+O rollback volta o ponteiro `current` para a versão anterior registrada no diário. Não cria, altera nem remove nenhuma pasta de versão.
+
+1. Simule, sem consentimento e sem gravar nada:
+
+   ```
+   ads-launcher --rollback-apply --dry-run
+   ```
+
+   Saída esperada: `rollback: would_run (<atual> -> <anterior>)`.
+
+2. Se a troca listada é a esperada, aplique:
+
+   ```
+   ads-launcher --rollback-apply --consent
+   ```
+
+   Saída esperada: `rollback: done (<atual> -> <anterior>)`.
+
+Antes de trocar, o comando confere que a pasta da versão anterior existe, é privada da conta e bate com o recibo final; qualquer divergência recusa sem alterar nada. Sem instalação, sem versão atual ou sem versão anterior no diário, o comando sai com erro. Um segundo rollback volta à versão que o primeiro deixou. Sem `--consent` nem `--dry-run`, o comando recusa e não lê nada.
+
+## Revisão antes de compartilhar trechos do diário
+
+O diário e a saída dos comandos ficam só na máquina do usuário; nada é enviado sozinho, e a telemetria de erro é opt-in. Ao colar um trecho numa issue ou pedido de ajuda:
+
+- Revise os caminhos locais. Mensagens de falha e recibos de atalho podem conter o caminho absoluto, com o nome da conta do sistema; troque a parte pessoal por um marcador como `<usuario>`.
+- Não inclua credenciais, tokens, chaves nem variáveis de ambiente. O diário não guarda segredos, mas confira mesmo assim o que for colado, inclusive o texto do sistema em `detail`.
+- Compartilhe só as linhas necessárias: o passo que falhou, o `outcome` e o `detail` já limpo, e a mensagem completa de `package blocked`.
+- Nunca compartilhe o conteúdo de pastas de perfil de conta, nem arquivos de login de qualquer ferramenta.
