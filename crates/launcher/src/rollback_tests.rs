@@ -54,6 +54,7 @@ fn install(data: &TestDir, build: &str, content: &[u8]) {
             root: package.0.join("pkg"),
             manifest: None,
             limits: LIMITS,
+            trust: crate::verify::tests::test_trust(&package.0),
         }),
         &[],
     )
