@@ -45,6 +45,7 @@ Estado da mitigação, em cada risco:
 | [Gasto de IA sem teto](#gasto-de-ia-sem-teto) | núcleo (orçamento) | parcial |
 | [Reserva de gasto presa por falha no transporte](#reserva-de-gasto-presa-por-falha-no-transporte) | adaptador de API | parcial: a guarda em uso retém o valor no mês; sem registro de uso |
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
+| [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: parâmetros e conferências testados; nenhum gravador ligado |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
@@ -342,6 +343,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente.** Só regra: o [AGENTS.md](../AGENTS.md) diz que esse texto é dado; o Schema `record.task-packet` diz que permissões vêm da configuração do usuário, não do pacote; toda ação destrutiva passa pelo portão.
 - **Plano B.** O portão de ações limita o dano em arquivos.
 - **O que falta.** Nada no código separa instrução de dado além do portão.
+
+### Gravador de sessões com contexto injetado ou misturado
+
+- **Descrição.** Um gravador de sessões injeta contexto que ninguém lê, gera perfil sem modelo de linguagem, mistura sessões de pastas de trabalho com as pessoais e deixa o armazenamento crescer sem limite.
+- **Impacto.** Custo de contexto, preferências falsas promovidas a regra, dado de trabalho no armazenamento pessoal e disco cheio. Medido numa estação de trabalho do mantenedor em 15 dias: injeção em 98,5% de 1.253 sessões, 2 leituras de volta, 11 GiB.
+- **Dono.** Núcleo ([`memory_layers`](../crates/core/src/memory_layers.rs)).
+- **Teto.** `max_store_gib`, `observation_days`, `log_days` e `backups_kept` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
+- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. Testes em `crates/core/tests/memory_layers.rs`.
+- **Plano B.** Manter `recorder.enabled = false`.
+- **O que falta.** Nenhum código liga um gravador à política; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 
 ## Contas por pasta de perfil
 
