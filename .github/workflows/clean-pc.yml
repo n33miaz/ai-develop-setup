@@ -2,7 +2,8 @@ name: Clean PC
 
 # Instala numa raiz temporária por usuário, inicia o lançador, confere a saúde do daemon,
 # desinstala e falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar
-# (ADR 0029). Fora do ci-ok até o instalador entrar na develop.
+# (ADR 0029). Também ensaia instalar e atualizar com pacotes sintéticos, sem rede.
+# Fora do ci-ok até o instalador entrar na develop.
 on:
   workflow_dispatch:
   pull_request:
@@ -10,6 +11,9 @@ on:
       - ".github/workflows/clean-pc.yml"
       - "tools/clean_pc_check.py"
       - "tools/test_clean_pc_check.py"
+      - "tools/update_rehearsal.py"
+      - "tools/test_update_rehearsal.py"
+      - "crates/launcher/**"
 
 permissions:
   contents: read
@@ -22,11 +26,12 @@ jobs:
   clean-pc:
     name: clean-pc
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
+      CARGO_INCREMENTAL: "0"
       # Comandos do instalador e do desinstalador, executados com o perfil falso abaixo.
       # Vazios, os passos de instalação ficam de fora e só o script de conferência é testado.
       CLEAN_PC_INSTALL: ""
@@ -40,6 +45,18 @@ jobs:
           persist-credentials: false
       - name: Testes do script de conferência
         run: python -B -m unittest discover -s tools -p 'test_clean_pc_check.py' -v
+      - name: Testes do ensaio de atualização
+        run: python -B -m unittest discover -s tools -p 'test_update_rehearsal.py' -v
+      - name: Instalar a versão fixada em rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: clean-pc
+          save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
+      - name: Compilar o lançador
+        run: cargo build --locked -j 2 -p ads-launcher
+      - name: Ensaio de instalação e atualização com pacotes sintéticos
+        run: python -B tools/update_rehearsal.py --launcher "$GITHUB_WORKSPACE/target/debug/ads-launcher.exe"
       - name: Perfil falso e foto do estado inicial
         if: env.CLEAN_PC_INSTALL != ''
         run: |

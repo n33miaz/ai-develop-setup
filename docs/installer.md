@@ -74,13 +74,13 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 | Desinstalação segura | `--uninstall-apply --consent` remove versões, ponteiro, diário e pasta de instalação só quando tudo foi registrado, e preserva pastas de dados ([detalhes](../crates/launcher/README.md#aplicação-da-desinstalação)); a remoção de versões só funciona no Windows. Não há programa desinstalador. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; `--uninstall-apply` ainda não remove os atalhos: o passo `shortcut:*` deixa a pasta de instalação `blocked`. |
 | Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação, as pastas privadas de `apply_folders` e, no Windows, os atalhos `.lnk` configurados, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). Falta ligá-lo ao programa de instalação, executar a consulta de status de cada ferramenta e criar o cofre. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
-| Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta de prontidão do lançador (`--check-ready`). Os comandos de instalação e desinstalação do job estão vazios, então hoje só o script de conferência é testado. O ensaio completo depende do pacote, do instalador e do desinstalador. |
+| Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta de prontidão do lançador (`--check-ready`). O job também ensaia instalar e atualizar com pacotes sintéticos pelo `--installer-apply --consent --package`, sem rede ([detalhes](clean-pc-test.md#ensaio-de-instalação-e-atualização-no-runner)). Os comandos de instalação e desinstalação do job estão vazios, então o ensaio completo, com o programa de instalação e o desinstalador, ainda não roda. |
 
 ## Teste em PC limpo
 
 A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máquina do mantenedor:
 
-- O job Windows `clean-pc` testa o script de conferência `tools/clean_pc_check.py`, e não o verificador de pacote do lançador. As etapas de instalação, prontidão e remoção dependem dos comandos de instalação e desinstalação da versão. A etapa de atualização ainda está pendente.
+- O job Windows `clean-pc` testa o script de conferência `tools/clean_pc_check.py`, e não o verificador de pacote do lançador. As etapas de instalação, prontidão e remoção dependem dos comandos de instalação e desinstalação da versão. O ensaio de atualização com pacotes sintéticos roda no job; a atualização iniciada pelo produto ainda está pendente.
 - O roteiro de Windows Sandbox descreve a chamada de prontidão, os códigos de saída e a conferência da remoção no ambiente descartável.
 
 ## O que falta
@@ -90,6 +90,6 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 - Ligar o plano de primeiro uso ao instalador, com o cofre, os perfis de conta e as fontes de status de cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
 - Conferência de prontidão que reporta PowerShell só da Store, descrita no passo 3 do fluxo previsto.
-- Ensaio completo com atualização no runner limpo e aceite da ADR 0029 pelo mantenedor.
+- Ensaio completo com o programa de instalação e a atualização iniciada pelo produto no runner limpo, e aceite da ADR 0029 pelo mantenedor.
 
 Medição prevista: taxa de sucesso do job de instalação limpa e tempo até o primeiro daemon saudável. Condição de reversão: se o instalador por usuário não conseguir iniciar o lançador sem administrador, a ADR é revista para um instalador de máquina com elevação explícita.
