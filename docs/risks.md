@@ -37,6 +37,7 @@ Estado da mitigação, em cada risco:
 | [Exposição pelo transporte remoto](#exposição-pelo-transporte-remoto) | relé e sessão cifrada | decidida, não implementada |
 | [Cliente remoto adulterado pelo Worker](#cliente-remoto-adulterado-pelo-worker) | relé e interface remota | ausente (ADR 0023 aceita, não implementada) |
 | [Comando remoto repetido ou de aparelho indevido](#comando-remoto-repetido-ou-de-aparelho-indevido) | núcleo e sessão cifrada | decidida (ADR 0023 aceita), não implementada |
+| [Tráfego do relé guardado para decifrar depois](#tráfego-do-relé-guardado-para-decifrar-depois) | relé e sessão cifrada | decidida (ADR 0023 emendada), não implementada |
 | [Suspensão de conta por uso automatizado de CLI](#suspensão-de-conta-por-uso-automatizado-de-cli) | adaptadores e política de troca de conta | decidida, não implementada |
 | [Login sem chave do Console desfaz os perfis do Claude](#login-sem-chave-do-console-desfaz-os-perfis-do-claude) | mantenedor e adaptador Claude | só regra escrita |
 | [Isolamento falso entre perfis do Codex](#isolamento-falso-entre-perfis-do-codex) | mantenedor e adaptador Codex | ausente; teste na máquina pendente |
@@ -302,6 +303,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (decidida, não implementada).** O Schema `command.request` já exige `device_id`, assinatura, `nonce`, `counter` e `expires_at` para origem remota; a ADR 0023 define código de uso único confirmado no PC, passkey conferida pelo núcleo dentro do canal e revogação no PC.
 - **Plano B.** Revogar o aparelho; desligar o transporte remoto.
 - **O que falta.** Biblioteca, uso por WASM e conta do Worker aguardam decisão do mantenedor; persistência do contador antes de executar; vetores de teste comuns ao PC e ao celular.
+
+### Tráfego do relé guardado para decifrar depois
+
+- **Descrição.** Quem opera ou compromete o relé guarda os envelopes cifrados hoje e os decifra no futuro com um computador quântico ("guardar agora, decifrar depois"). O [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final) descontinua ECDH depois de 2030 e o proíbe depois de 2035.
+- **Impacto.** Conteúdo das sessões remotas de terminal exposto retroativamente.
+- **Dono.** Sessão cifrada ([`crates/e2e`](../crates/e2e/README.md)).
+- **Teto.** `remote.transport = none` por padrão (ADR 0008). Sem a troca híbrida, o tráfego guardado durante o uso fica exposto.
+- **Mitigação existente (decidida, não implementada).** [ADR 0023](adr/0023-remote-session-encryption.md) (emendada): handshake híbrido X25519 + ML-KEM-768, com recusa de par só clássico. Assinaturas Ed25519 dos comandos ficam como estão (validade curta, nada a guardar).
+- **Plano B.** Desligar o transporte remoto e reinscrever os aparelhos com outra biblioteca ou composição, conforme a condição de reversão da ADR 0023.
+- **O que falta.** Escolher a biblioteca e verificar compilação para WASM, tamanho, licença, auditoria e o conjunto exato X25519 + ML-KEM-768; testes do handshake híbrido e da recusa de par só clássico.
 
 ### Suspensão de conta por uso automatizado de CLI
 
