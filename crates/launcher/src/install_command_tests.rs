@@ -114,7 +114,7 @@ fn a_failure_stops_the_command_and_a_new_run_resumes_from_the_journal() {
         .map(PathBuf::from)
         .unwrap()
         .join(InstallerConfig::defaults().unwrap().install_dir_relative);
-    fs::create_dir_all(&root).unwrap();
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
     // A file where a configured folder goes fails that step and stops the run.
     let blocker = root.join(&InstallerConfig::defaults().unwrap().apply_folders[0]);
     fs::write(&blocker, b"x").unwrap();
