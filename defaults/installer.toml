@@ -50,6 +50,15 @@ apply_journal_file = "installer-apply.jsonl"
 # Nomes simples (a-z, 0-9, - e _), sem repetição. Lista vazia: nenhuma ferramenta é consultada.
 first_run_tools = ["claude", "codex"]
 
+# Tempo máximo, em milissegundos, que o comando de status de cada ferramenta pode levar no
+# `--installer-apply`. Passou disso, o processo é encerrado e o passo registra `no_status:timeout`.
+# Aceito: 1 a 60000.
+tool_status_timeout_ms = 5000
+
+# Tamanho máximo, em bytes, lido da saída do comando de status. Saída maior vale como inesperada
+# (`no_status:unexpected_output`) e não é guardada. Aceito: 1 a 1048576.
+tool_status_max_output_bytes = 65536
+
 # Layout de instalação por usuário (ADR 0029). Lido por crates/launcher (módulo install).
 # A raiz do produto é <pasta de dados local do usuário>/<product_dir_name>:
 # no Windows, %LOCALAPPDATA%; em outros sistemas, XDG_DATA_HOME (se for absoluto) ou ~/.local/share.

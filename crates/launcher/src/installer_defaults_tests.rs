@@ -15,6 +15,8 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.apply_folders, ["private", "profiles"]);
     assert_eq!(config.apply_journal_file, "installer-apply.jsonl");
     assert_eq!(config.first_run_tools, ["claude", "codex"]);
+    assert_eq!(config.tool_status_timeout_ms, 5000);
+    assert_eq!(config.tool_status_max_output_bytes, 65536);
     assert_eq!(config.product_dir_name, "ai-develop-setup");
     assert_eq!(config.versions_dir_name, "versions");
     assert_eq!(config.current_file_name, "current");
@@ -78,7 +80,7 @@ fn rejects_missing_or_mistyped_settings() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
 
-        let mistyped = if key == "uninstall_max_depth" {
+        let mistyped = if key.starts_with("tool_status_") || key == "uninstall_max_depth" {
             "32".into()
         } else {
             42.into()
@@ -214,5 +216,20 @@ fn rejects_layout_values_the_install_layout_refuses() {
         config.insert(key.into(), value);
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{key}: {error}");
+    }
+}
+
+#[test]
+fn rejects_tool_status_limits_out_of_range() {
+    for (key, value) in [
+        ("tool_status_timeout_ms", 0),
+        ("tool_status_timeout_ms", 60_001),
+        ("tool_status_max_output_bytes", 0),
+        ("tool_status_max_output_bytes", 1_048_577),
+    ] {
+        let mut config: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+        config.insert(key.into(), value.into());
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{error}");
     }
 }

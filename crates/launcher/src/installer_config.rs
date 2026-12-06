@@ -35,6 +35,8 @@ pub(crate) struct InstallerConfig {
     pub(crate) apply_folders: Vec<String>,
     pub(crate) apply_journal_file: String,
     pub(crate) first_run_tools: Vec<String>,
+    pub(crate) tool_status_timeout_ms: u64,
+    pub(crate) tool_status_max_output_bytes: usize,
     pub(crate) product_dir_name: String,
     pub(crate) versions_dir_name: String,
     pub(crate) current_file_name: String,
@@ -84,6 +86,12 @@ impl InstallerConfig {
         )?;
         if !valid_tool_names(&config.first_run_tools) {
             return Err("first_run_tools must be unique plain tool names".into());
+        }
+        if !(1..=60_000).contains(&config.tool_status_timeout_ms) {
+            return Err("tool_status_timeout_ms must be between 1 and 60000".into());
+        }
+        if !(1..=1_048_576).contains(&config.tool_status_max_output_bytes) {
+            return Err("tool_status_max_output_bytes must be between 1 and 1048576".into());
         }
         let key = &config.manifest_public_key_file;
         if !Path::new(key).is_absolute() && unsafe_component(key) {
