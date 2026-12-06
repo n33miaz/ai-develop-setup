@@ -80,7 +80,10 @@ fn rejects_missing_or_mistyped_settings() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
 
-        let mistyped = if key.starts_with("tool_status_") || key == "uninstall_max_depth" {
+        let mistyped = if key.starts_with("tool_status_")
+            || key.starts_with("post_update_health_")
+            || key == "uninstall_max_depth"
+        {
             "32".into()
         } else {
             42.into()
