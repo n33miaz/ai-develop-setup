@@ -12,7 +12,7 @@ use ads_contracts::RecordUpdateManifestV1;
 
 pub(crate) use crate::journal::Outcome;
 use crate::{
-    first_run::{self, Ensured},
+    first_run::{self, Ensured, StatusSource, ToolState},
     install::{self, ProductRoot},
     installer_config::InstallerConfig,
     journal,
@@ -24,6 +24,9 @@ use crate::{
 pub(crate) const CONSENT_FLAG: &str = "--consent";
 /// One id for every version, so a later version or a run without a package resumes this journal.
 pub(crate) const PACKAGE_STEP: &str = "install_package";
+/// Ids of the read-only status queries: `tool_status:<tool>`.
+pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
+pub(crate) const DRY_RUN_FLAG: &str = "--dry-run";
 
 /// Step id prefix of the private folder of one account slot, followed by the slot name.
 pub(crate) const PROFILE_STEP_PREFIX: &str = "profile:";
@@ -32,6 +35,9 @@ pub(crate) const PROFILE_STEP_PREFIX: &str = "profile:";
 pub(crate) enum StepKind {
     /// A private folder for the current user. Never changes a folder that exists.
     PrivateFolder(PathBuf),
+    /// Reads the status of one tool through its status command. Changes nothing on disk and
+    /// never logs in or out.
+    ToolStatus(String),
     /// Copies the checked package into the folder of this version and makes it current.
     InstallPackage(String),
     /// Moves user files. Needs a backup first, so this command never runs it.
@@ -63,6 +69,11 @@ pub(crate) trait Runner {
 
     /// Whether what a completed step left behind is still in place. Changes nothing.
     fn still_valid(&mut self, step: &Step) -> bool;
+
+    /// Text for the journal line of a step that ran.
+    fn detail(&mut self, _step: &Step) -> Option<String> {
+        None
+    }
 }
 
 pub(crate) trait Journal {
@@ -70,8 +81,8 @@ pub(crate) trait Journal {
 }
 
 /// The plan in execution order: the install folder, each configured folder, the profile root and
-/// one folder per account slot (only created, never opened), then the optional
-/// file organization, which `apply` skips.
+/// one folder per account slot (only created, never opened), the status query of each first-run
+/// tool, then the optional file organization, which `apply` skips.
 pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     let mut steps = vec![Step {
         id: "install_folder".into(),
@@ -91,6 +102,10 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps.extend(config.profile_accounts.iter().map(|slot| Step {
         id: format!("{PROFILE_STEP_PREFIX}{slot}"),
         kind: StepKind::PrivateFolder(root.join(&config.profile_root).join(slot)),
+    }));
+    steps.extend(config.first_run_tools.iter().map(|tool| Step {
+        id: format!("{TOOL_STEP_PREFIX}{tool}"),
+        kind: StepKind::ToolStatus(tool.clone()),
     }));
     if config.file_organization_enabled {
         steps.push(Step {
@@ -227,7 +242,7 @@ pub(crate) fn apply(
                 Ok(outcome) => StepResult {
                     id: step.id.clone(),
                     outcome,
-                    detail: None,
+                    detail: runner.detail(step),
                 },
                 Err(reason) => StepResult {
                     id: step.id.clone(),
@@ -241,6 +256,7 @@ pub(crate) fn apply(
         let mut reason = result
             .detail
             .as_ref()
+            .filter(|_| failed)
             .map(|detail| format!("step {} failed: {detail}", result.id));
         results.push(result);
         if let Err(error) = recorded {
@@ -257,7 +273,13 @@ pub(crate) fn apply(
     Ok(results)
 }
 
-pub(crate) struct FolderRunner;
+/// Runs the folder steps and the status queries. The status of a tool comes from the source
+/// whose `harness` matches; a tool without a source reports `no_status`.
+#[derive(Default)]
+pub(crate) struct FolderRunner {
+    pub(crate) sources: Vec<Box<dyn StatusSource>>,
+    observed: Vec<(String, ToolState)>,
+}
 
 impl Runner for FolderRunner {
     fn run(&mut self, step: &Step) -> Result<Outcome, String> {
@@ -268,16 +290,37 @@ impl Runner for FolderRunner {
                     Ensured::AlreadyPresent => Outcome::AlreadyDone,
                 })
             }
+            StepKind::ToolStatus(tool) => {
+                let state = self
+                    .sources
+                    .iter()
+                    .find(|source| source.harness() == tool)
+                    .map_or(ToolState::NoStatus, |source| {
+                        first_run::tool_state(source.as_ref())
+                    });
+                self.observed.push((tool.clone(), state));
+                Ok(Outcome::Done)
+            }
             StepKind::InstallPackage(_) => Err("no package was given".into()),
             StepKind::OrganizeFiles => Err("step needs a backup".into()),
         }
     }
 
+    // A recorded query leaves nothing on disk to check and is not repeated on resume.
     fn still_valid(&mut self, step: &Step) -> bool {
         match &step.kind {
             StepKind::PrivateFolder(path) => first_run::is_private_folder(path),
+            StepKind::ToolStatus(_) => true,
             StepKind::InstallPackage(_) | StepKind::OrganizeFiles => false,
         }
+    }
+
+    fn detail(&mut self, step: &Step) -> Option<String> {
+        let StepKind::ToolStatus(tool) = &step.kind else {
+            return None;
+        };
+        let (_, state) = self.observed.iter().rev().find(|(name, _)| name == tool)?;
+        Some(state.label().to_owned())
     }
 }
 
@@ -290,12 +333,12 @@ pub(crate) struct CheckedPackage {
 }
 
 /// Runs the folder steps and installs the checked package.
-pub(crate) struct PackageRunner(pub(crate) CheckedPackage);
+pub(crate) struct PackageRunner(pub(crate) CheckedPackage, pub(crate) FolderRunner);
 
 impl Runner for PackageRunner {
     fn run(&mut self, step: &Step) -> Result<Outcome, String> {
         let StepKind::InstallPackage(version) = &step.kind else {
-            return FolderRunner.run(step);
+            return self.1.run(step);
         };
         let package = &self.0;
         // Interrupted after the switch but before the journal line: nothing is left to do.
@@ -322,8 +365,12 @@ impl Runner for PackageRunner {
                 .product
                 .is_installed_current(version)
                 .unwrap_or(false),
-            _ => FolderRunner.still_valid(step),
+            _ => self.1.still_valid(step),
         }
+    }
+
+    fn detail(&mut self, step: &Step) -> Option<String> {
+        self.1.detail(step)
     }
 }
 
@@ -383,19 +430,52 @@ impl Journal for FileJournal {
 /// The command without a package.
 #[cfg(test)]
 pub(crate) fn run_command(consent: bool, env: UserEnv) -> Result<Vec<String>, String> {
-    run_install(consent, env, None, &[])
+    run_install(consent, false, env, None, &[])
+}
+
+/// What a dry run reports for each step: nothing is run, created, queried or journaled.
+fn dry_run_lines(
+    steps: &[Step],
+    completed: &[String],
+    shortcuts: &ShortcutPlan,
+    runner: &mut dyn Runner,
+) -> Vec<String> {
+    let ids: Vec<&str> = steps.iter().map(|step| step.id.as_str()).collect();
+    let pending = journal::remaining(&ids, completed);
+    let mut lines: Vec<String> = steps
+        .iter()
+        .map(|step| {
+            let label = if step.needs_backup() {
+                Outcome::SkippedNeedsBackup.label()
+            } else if !pending.contains(&step.id.as_str()) && runner.still_valid(step) {
+                Outcome::AlreadyDone.label()
+            } else {
+                "would_run"
+            };
+            format!("{}: {label}", step.id)
+        })
+        .collect();
+    lines.extend(
+        shortcuts
+            .shortcuts
+            .iter()
+            .map(|link| format!("{}: would_run", link.step_id())),
+    );
+    lines
 }
 
 /// Entry point of the command. Returns the printable report lines. A package is checked before
 /// the journal is read or any step runs; a blocked package changes nothing. Folders in
-/// `protected` can neither be nor sit inside the product root.
+/// `protected` can neither be nor sit inside the product root. With `dry_run` nothing is
+/// written, the journal is only read and consent is not needed.
 pub(crate) fn run_install(
     consent: bool,
+    dry_run: bool,
     env: UserEnv,
     package: Option<PackageRequest>,
     protected: &[PathBuf],
 ) -> Result<Vec<String>, String> {
-    require_consent(consent)?;
+    require_consent(consent || dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let data =
         data_dir(env.local_app_data).ok_or("LOCALAPPDATA must be set to an absolute path")?;
@@ -414,6 +494,18 @@ pub(crate) fn run_install(
         steps = with_package(steps, package.manifest.build.as_str());
     }
     let completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
+    if dry_run {
+        let mut runner: Box<dyn Runner> = match package {
+            Some(package) => Box::new(PackageRunner(package, FolderRunner::default())),
+            None => Box::new(FolderRunner::default()),
+        };
+        return Ok(dry_run_lines(
+            &steps,
+            &completed,
+            &shortcuts,
+            runner.as_mut(),
+        ));
+    }
     let mut journal = FileJournal {
         folder: root,
         file: config.apply_journal_file.clone(),
@@ -425,8 +517,8 @@ pub(crate) fn run_install(
             .collect()
     };
     let mut runner: Box<dyn Runner> = match package {
-        Some(package) => Box::new(PackageRunner(package)),
-        None => Box::new(FolderRunner),
+        Some(package) => Box::new(PackageRunner(package, FolderRunner::default())),
+        None => Box::new(FolderRunner::default()),
     };
     match apply(&steps, &completed, runner.as_mut(), &mut journal) {
         Ok(results) => {

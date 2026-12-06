@@ -37,6 +37,16 @@ pub(crate) enum ToolState {
     NoStatus,
 }
 
+impl ToolState {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::LoggedIn => "logged_in",
+            Self::NotLoggedIn => "not_logged_in",
+            Self::NoStatus => "no_status",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolCheck {
     pub(crate) harness: String,
@@ -193,15 +203,19 @@ fn during(stage: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("could not create {stage}: {error}"))
 }
 
-fn tool_check(source: &dyn StatusSource) -> ToolCheck {
-    let state = match source.read() {
+/// What the tool's status command reports. Only the status metadata is read.
+pub(crate) fn tool_state(source: &dyn StatusSource) -> ToolState {
+    match source.read() {
         None => ToolState::NoStatus,
         Some(status) if status.logged_in => ToolState::LoggedIn,
         Some(_) => ToolState::NotLoggedIn,
-    };
+    }
+}
+
+fn tool_check(source: &dyn StatusSource) -> ToolCheck {
     ToolCheck {
         harness: source.harness().to_owned(),
-        state,
+        state: tool_state(source),
     }
 }
 

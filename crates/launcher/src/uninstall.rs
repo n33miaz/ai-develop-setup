@@ -118,7 +118,7 @@ pub(crate) fn plan(
     let mut unknown = false;
 
     for step in completed {
-        if step == "install_folder" {
+        if step == "install_folder" || step.starts_with(installer_apply::TOOL_STEP_PREFIX) {
             continue;
         }
         let recorded = step
