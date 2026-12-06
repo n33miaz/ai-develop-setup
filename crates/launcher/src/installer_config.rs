@@ -33,6 +33,8 @@ pub(crate) struct InstallerConfig {
     pub(crate) dry_run: bool,
     pub(crate) consent_before_creating_folders: bool,
     pub(crate) apply_folders: Vec<String>,
+    pub(crate) profile_root: String,
+    pub(crate) profile_accounts: Vec<String>,
     pub(crate) apply_journal_file: String,
     pub(crate) first_run_tools: Vec<String>,
     pub(crate) product_dir_name: String,
@@ -71,6 +73,14 @@ impl InstallerConfig {
                         .into(),
                 );
             }
+        }
+        if unsafe_component(&config.profile_root) {
+            return Err(
+                "profile_root must be a safe relative path inside the install folder".into(),
+            );
+        }
+        if !valid_tool_names(&config.profile_accounts) {
+            return Err("profile_accounts must be unique plain folder names".into());
         }
         let journal = &config.apply_journal_file;
         if journal.contains('/') || unsafe_component(journal) {

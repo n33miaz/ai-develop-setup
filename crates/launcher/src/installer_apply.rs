@@ -28,6 +28,9 @@ pub(crate) const PACKAGE_STEP: &str = "install_package";
 pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
 pub(crate) const DRY_RUN_FLAG: &str = "--dry-run";
 
+/// Step id prefix of the private folder of one account slot, followed by the slot name.
+pub(crate) const PROFILE_STEP_PREFIX: &str = "profile:";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepKind {
     /// A private folder for the current user. Never changes a folder that exists.
@@ -77,8 +80,9 @@ pub(crate) trait Journal {
     fn record(&mut self, result: &StepResult) -> io::Result<()>;
 }
 
-/// The plan in execution order: the install folder, each configured folder, the status query of
-/// each first-run tool, then the optional file organization, which `apply` skips.
+/// The plan in execution order: the install folder, each configured folder, the profile root and
+/// one folder per account slot (only created, never opened), the status query of each first-run
+/// tool, then the optional file organization, which `apply` skips.
 pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     let mut steps = vec![Step {
         id: "install_folder".into(),
@@ -87,6 +91,17 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps.extend(config.apply_folders.iter().map(|folder| Step {
         id: format!("folder:{folder}"),
         kind: StepKind::PrivateFolder(root.join(folder)),
+    }));
+    let root_id = format!("folder:{}", config.profile_root);
+    if steps.iter().all(|step| step.id != root_id) {
+        steps.push(Step {
+            id: root_id,
+            kind: StepKind::PrivateFolder(root.join(&config.profile_root)),
+        });
+    }
+    steps.extend(config.profile_accounts.iter().map(|slot| Step {
+        id: format!("{PROFILE_STEP_PREFIX}{slot}"),
+        kind: StepKind::PrivateFolder(root.join(&config.profile_root).join(slot)),
     }));
     steps.extend(config.first_run_tools.iter().map(|tool| Step {
         id: format!("{TOOL_STEP_PREFIX}{tool}"),
