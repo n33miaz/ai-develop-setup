@@ -316,7 +316,8 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
         },
         capacity: 1,
     };
-    apply(&steps, &[], &mut FolderRunner, &mut journal).unwrap_err();
+    let failure = apply(&steps, &[], &mut FolderRunner, &mut journal).unwrap_err();
+    assert_eq!(failure.reason, "progress journal not written: interrupted");
     assert!(root.join("private").is_dir());
     assert!(!root.join("profiles").exists());
     assert_eq!(journal_text(&root), done_line("install_folder"));
@@ -339,6 +340,34 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
         text.contains("\"folder:private\",\"outcome\":\"already_done\""),
         "{text}"
     );
+}
+
+#[test]
+fn journal_file_sync_failure_is_reported_and_the_written_step_is_resumed() {
+    let dir = TestDir::new();
+    let root = dir.0.join(config().install_dir_relative);
+    journal::SYNC_FILE_FAILURE.set(Some(io::Error::other("injected I/O error")));
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert_eq!(journal_text(&root), done_line("install_folder"));
+    assert!(!root.join("private").exists());
+    assert_eq!(
+        error.lines().last(),
+        Some("progress journal file sync failed: injected I/O error")
+    );
+
+    let resumed = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert_eq!(
+        resumed,
+        [
+            "install_folder: already_done",
+            "folder:private: done",
+            "folder:profiles: done"
+        ]
+    );
+    assert_eq!(journal_text(&root).lines().count(), 3);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Records the result of each installation step in an append-only file of a private folder.
 
 use std::{
+    fmt,
     fs::{File, TryLockError},
     io::{self, Read, Write},
     path::Path,
@@ -10,6 +11,27 @@ use ads_private_dir::ControlDir;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u64 = 1;
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static SYNC_FILE_FAILURE: std::cell::Cell<Option<io::Error>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[derive(Debug)]
+pub(crate) struct FileSyncError(io::Error);
+
+impl fmt::Display for FileSyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "file sync failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for FileSyncError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
 
 /// How a step ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +188,10 @@ impl<'a> Locked<'a> {
         })?;
         line.push(b'\n');
         journal.write_all(&line)?;
-        journal.sync_all()?;
+        let sync_file = || journal.sync_all();
+        #[cfg(test)]
+        let sync_file = || SYNC_FILE_FAILURE.take().map_or_else(sync_file, Err);
+        sync_file().map_err(|error| io::Error::new(error.kind(), FileSyncError(error)))?;
         // Every append, not only the one that created the file: an earlier flush may have failed.
         self.dir.sync_directory()
     }
