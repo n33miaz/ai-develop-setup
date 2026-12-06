@@ -100,7 +100,7 @@ fn missing_ancestors_are_created_private_before_their_descendants() {
     let ancestor = dir.0.join("profiles");
     let middle = dir.0.join("profiles/tool-a");
 
-    let applied = apply(&[target.clone()], &[]);
+    let applied = apply(std::slice::from_ref(&target), &[]);
 
     assert!(applied.is_complete(), "{applied:?}");
     for path in [&ancestor, &middle, &target] {
