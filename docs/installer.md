@@ -100,12 +100,33 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 
 | Fatia | Estado |
 |---|---|
-| Pacote e manifesto assinado no CI | O workflow `package.yml` testa o empacotador com uma fixture e gera o artefato `package-windows` com o lançador, o daemon, o host de terminal e a casca desktop (Tauri, com a interface compilada embutida) em release. O artefato contém o ZIP, o manifesto com SHA-256 por arquivo e o manifesto de atualização com o commit e sua data em UTC. Antes de disponibilizá-lo, `verify` confere o ZIP, `verify-dir` confere a pasta extraída e `inventory` exige os quatro executáveis na raiz. O workflow roda manualmente e em PRs que alteram o empacotador, seus testes ou o próprio workflow. A assinatura do manifesto no CI e a publicação de versões ainda faltam. |
+| Pacote e manifesto assinado no CI | O workflow `package.yml` testa o empacotador com uma fixture e gera o artefato `package-windows` com o lançador, o daemon, o host de terminal e a casca desktop (Tauri, com a interface compilada embutida) em release. O artefato contém o ZIP, o manifesto com SHA-256 por arquivo e o manifesto de atualização com o commit e sua data em UTC. Antes de disponibilizá-lo, `verify` confere o ZIP, `verify-dir` confere a pasta extraída e `inventory` exige os quatro executáveis na raiz. O workflow roda manualmente e em PRs que alteram o empacotador, seus testes ou o próprio workflow. O empacotador já assina o manifesto de atualização com uma chave local ([assinatura local](#assinatura-local-do-manifesto)); a assinatura no CI e a publicação de versões ainda faltam. |
 | Programa de instalação por usuário | Não existe. O lançador já oferece [instalação](#aplicação-e-retomada), [atualização verificada](#atualização-de-versão) e [rollback manual](#rollback). A consulta de saúde pós-troca ainda depende do contrato com o daemon da ADR 0015. No Windows, `--installer-apply --consent` cria os atalhos `.lnk` habilitados. Os parâmetros do instalador estão em `defaults/installer.toml`. |
 | Desinstalação segura | `--uninstall-apply --consent` remove versões, ponteiro, diário e pasta de instalação só quando tudo foi registrado, e preserva pastas de dados ([detalhes](../crates/launcher/README.md#aplicação-da-desinstalação)); a remoção de versões só funciona no Windows. Não há programa desinstalador. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; `--uninstall-apply` ainda não remove os atalhos: o passo `shortcut:*` deixa a pasta de instalação `blocked`. |
 | Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação, as pastas privadas de `apply_folders`, a raiz e as pastas dos perfis de conta e, no Windows, os atalhos `.lnk` configurados, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). O mesmo comando executa o passo de status de cada ferramenta ([Primeiro uso](#primeiro-uso)). O módulo `vault_check` confere se o cofre do sistema responde, sem gravar nem ler segredo, e o resultado entra no plano de primeiro uso. Falta ligá-lo ao programa de instalação, ligar uma fonte real de status e criar o cofre; as pastas de perfil de conta já são criadas. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
 | Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta de prontidão do lançador (`--check-ready`). O job também compila o lançador e roda `--installer-apply --consent` e `--uninstall-apply --consent` num perfil falso, conferindo o diário, as pastas de dados preservadas (com arquivos sintéticos intactos), o código de saída 1 por causa do atalho ainda não removível e que nada mudou fora do produto (`tools/clean_pc_e2e.py`). Os comandos de instalação e desinstalação do pacote continuam vazios: o ensaio completo, com remoção total, depende do pacote, do instalador e da remoção dos atalhos. |
+
+## Assinatura local do manifesto
+
+`tools/package/build_package.py` assina o manifesto de atualização (`ads-<versão>.update.json`) com Ed25519, em Python puro, sem dependência nova. A assinatura é gravada em `<manifesto><sufixo>` (`ads-<versão>.update.json.sig`): 64 bytes em base64 padrão, numa linha, sobre os bytes exatos do arquivo, o formato que o lançador confere ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto)).
+
+| Parâmetro | Padrão | Uso |
+|---|---|---|
+| `build --private-key <arquivo>` | ausente: nada é assinado | Assina o manifesto de atualização na mesma execução; exige `--commit` e `--created-at`. |
+| `sign --manifest <arquivo> --private-key <arquivo> [--suffix .sig]` | sufixo `.sig`, igual a `manifest_signature_suffix` de `defaults/installer.toml` | Assina um manifesto já gerado. |
+| `verify-sig --manifest <arquivo> --public-key <arquivo> [--suffix .sig]` | sufixo `.sig` | Confere a assinatura pela mesma regra estrita do lançador (`S` fora da faixa e pontos de ordem pequena são recusados). Sai com código 1 se não conferir. |
+| `public-key --private-key <arquivo>` | | Imprime a chave pública correspondente (a chave a passar ao lançador em `--public-key`). |
+
+A chave privada é a semente de 32 bytes em base64 padrão, numa linha, lida só do caminho dado no parâmetro. Guarde o arquivo fora do repositório; a ferramenta nunca imprime a chave nem a cita em mensagem de erro. Exemplo:
+
+```
+python3 tools/package/build_package.py public-key --private-key /seguro/update.key > update-signing.pub
+python3 tools/package/build_package.py sign --manifest out/ads-0.1.0.update.json --private-key /seguro/update.key
+python3 tools/package/build_package.py verify-sig --manifest out/ads-0.1.0.update.json --public-key update-signing.pub
+```
+
+Limite: Python puro leva alguns décimos de segundo por assinatura e não é de tempo constante; use-o só em máquina de build confiável.
 
 ## Teste em PC limpo
 
@@ -116,7 +137,7 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 
 ## O que falta
 
-- Assinar o manifesto de atualização e publicar a versão.
+- Assinar o manifesto de atualização no CI e publicar a versão.
 - Programa de instalação por usuário e desinstalação segura.
 - Ligar o plano de primeiro uso ao instalador, com o cofre e uma fonte real de status para cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
