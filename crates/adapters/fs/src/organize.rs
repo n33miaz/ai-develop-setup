@@ -22,7 +22,7 @@ use crate::disk::{Disk, Probe};
 use crate::fence::{Fence, FenceBinding, FenceError, Kind};
 use crate::limits::Limits;
 use crate::reason::{Reason, Stop};
-use crate::survey::{Seen, list, open_listed};
+use crate::survey::{Seen, list, list_past, open_listed};
 
 /// One consented item that is at its destination: backed up before the move and checked
 /// after it.
@@ -102,6 +102,14 @@ impl Organizer {
         self.fence.text()
     }
 
+    /// The top-level entries of the chosen folder, listed by open handles exactly as an apply
+    /// lists them, no link followed: at most `ceiling` + 1, so a planner refuses a folder over
+    /// its ceiling without the rest being read. Touches nothing.
+    pub fn list(&self, ceiling: usize) -> Result<Vec<Entry>, Stop> {
+        let fence = self.fence.open()?;
+        Ok(listing(&fence, Some(ceiling))?.0)
+    }
+
     /// Has `probe` told about every mutation this apply makes, as the executor's probe.
     pub fn with_probe(mut self, probe: Box<dyn Probe + Send>) -> Self {
         self.probe = Some(probe);
@@ -143,7 +151,7 @@ impl Organizer {
 
         // The listing of now, by open handles: what the plan is compared with, and the
         // inventory every move is bound to.
-        let (entries, inventory) = listing(&fence).map_err(refused)?;
+        let (entries, inventory) = listing(&fence, None).map_err(refused)?;
 
         // The folder of now has to plan to exactly this record, with the same policy: the
         // same moves, whatever their consent, and the same skipped items. Anything else is
@@ -249,12 +257,20 @@ fn stopped(stop: Stop, mut outcome: Outcome, index: usize, moves: &[&Move]) -> B
 
 /// The top-level entries of the open fence, as the planner lists them, and the inventory
 /// of the objects under their names. An entry the fence does not admit — a special file,
-/// another volume, another mount — refuses the listing, and with it the apply.
-fn listing(fence: &Fence<'_>) -> Result<(Vec<Entry>, BTreeMap<String, Seen>), Stop> {
+/// another volume, another mount — refuses the listing, and with it the apply. With a
+/// `ceiling`, at most that many entries plus one are read.
+fn listing(
+    fence: &Fence<'_>,
+    ceiling: Option<usize>,
+) -> Result<(Vec<Entry>, BTreeMap<String, Seen>), Stop> {
     let root = fence.open_dir(&[])?;
+    let names = match ceiling {
+        Some(ceiling) => list_past(fence, &root, &[], ceiling)?,
+        None => list(fence, &root, &[])?,
+    };
     let mut entries = Vec::new();
     let mut inventory = BTreeMap::new();
-    for name in list(fence, &root, &[])? {
+    for name in names {
         let rel = [name.clone()];
         let entry = open_listed(fence, &root, &rel, &name)?;
         entries.push(Entry {

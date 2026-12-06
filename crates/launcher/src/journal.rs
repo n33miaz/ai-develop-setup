@@ -3,7 +3,8 @@
 use std::{
     fmt,
     fs::{File, TryLockError},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
+    ops::{Deref, DerefMut},
     path::Path,
 };
 
@@ -91,6 +92,41 @@ pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>>
         .collect())
 }
 
+/// The details `step` completed with, oldest first, one per completion, with a repeat of the
+/// previous detail dropped. A failure naming the same detail cancels the preceding completion.
+/// Without a detail or a file there is nothing to report. An invalid or unowned file is refused.
+pub(crate) fn completion_details(
+    dir: &ControlDir,
+    file: &str,
+    step: &str,
+) -> io::Result<Vec<String>> {
+    let mut journal = match dir.open_private_file(file) {
+        Ok(journal) => journal,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    journal.read_to_end(&mut bytes)?;
+    activation_history(&dir.path().join(file), &bytes, step)
+}
+
+fn activation_history(path: &Path, bytes: &[u8], step: &str) -> io::Result<Vec<String>> {
+    let mut details: Vec<String> = Vec::new();
+    for entry in lines(path, bytes)? {
+        if entry.step != step {
+            continue;
+        }
+        if let Some(detail) = entry.detail {
+            if entry.outcome.completes() && details.last() != Some(&detail) {
+                details.push(detail);
+            } else if entry.outcome == Outcome::Failed && details.last() == Some(&detail) {
+                details.pop();
+            }
+        }
+    }
+    Ok(details)
+}
+
 /// Adds the result of `step` to the end of the journal and flushes it to disk. Earlier lines are
 /// never rewritten, every attempt gets its own line, and a refused journal is left as it is. A
 /// line whose flush failed stays in the file and counts, although the call returns the error.
@@ -110,11 +146,37 @@ pub(crate) fn append(
     Locked::open(dir, file)?.append(step, outcome, detail)
 }
 
+/// The journal file while this process holds its lock; dropping it releases the lock.
+struct LockedFile(File);
+
+impl Deref for LockedFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Drop for LockedFile {
+    // Closing is not enough: a child process started meanwhile may still hold a copy of the
+    // handle, and the lock would last as long as that copy.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 // Only the Windows shortcut step reads what a locked journal recorded.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Locked<'a> {
     dir: &'a ControlDir,
-    file: File,
+    path: std::path::PathBuf,
+    file: LockedFile,
     completed: Vec<Entry>,
     receipts: Vec<(String, String)>,
 }
@@ -129,7 +191,7 @@ impl<'a> Locked<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let mut journal = dir.lock_file(file)?;
+        let journal = dir.lock_file(file)?;
         journal.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -137,12 +199,15 @@ impl<'a> Locked<'a> {
             ),
             TryLockError::Error(error) => error,
         })?;
+        let mut journal = LockedFile(journal);
         // Read again under the lock; this also leaves the position at the end.
         let mut bytes = Vec::new();
         journal.read_to_end(&mut bytes)?;
-        let completed = parse(&dir.path().join(file), &bytes)?;
+        let path = dir.path().join(file);
+        let completed = parse(&path, &bytes)?;
         Ok(Self {
             dir,
+            path,
             file: journal,
             completed,
             receipts: receipts(&bytes),
@@ -157,6 +222,13 @@ impl<'a> Locked<'a> {
             .map(|entry| entry.detail.as_deref())
     }
 
+    pub(crate) fn completion_details(&mut self, step: &str) -> io::Result<Vec<String>> {
+        self.file.rewind()?;
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes)?;
+        activation_history(&self.path, &bytes, step)
+    }
+
     /// The details `step` completed with, latest first. A later failure keeps them, since it does
     /// not undo what was created; a completion without a detail discards them.
     pub(crate) fn receipts<'s>(&'s self, step: &'s str) -> impl Iterator<Item = &'s str> {
@@ -168,7 +240,17 @@ impl<'a> Locked<'a> {
     }
 
     pub(crate) fn append(
-        self,
+        mut self,
+        step: &str,
+        outcome: Outcome,
+        detail: Option<&str>,
+    ) -> io::Result<()> {
+        self.append_entry(step, outcome, detail)
+    }
+
+    /// Appends while the caller retains the lock across multiple entries.
+    pub(crate) fn append_entry(
+        &mut self,
         step: &str,
         outcome: Outcome,
         detail: Option<&str>,
@@ -179,7 +261,7 @@ impl<'a> Locked<'a> {
                 "an installation step needs an id",
             ));
         }
-        let mut journal = self.file;
+        let journal = &mut self.file;
         let mut line = serde_json::to_vec(&Entry {
             schema_version: SCHEMA_VERSION,
             step: step.to_owned(),
@@ -222,6 +304,23 @@ fn receipts(bytes: &[u8]) -> Vec<(String, String)> {
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
+    let mut steps: Vec<Entry> = Vec::new();
+    for entry in lines(path, bytes)? {
+        let known = steps.iter().position(|done| done.step == entry.step);
+        match (entry.outcome.completes(), known) {
+            (true, None) => steps.push(entry),
+            (true, Some(index)) => steps[index] = entry,
+            (false, Some(index)) => {
+                steps.remove(index);
+            }
+            _ => {}
+        }
+    }
+    Ok(steps)
+}
+
+/// Every line of the journal in order, each checked; an unusable line refuses the whole file.
+fn lines(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
     let refuse = |line: usize, reason: &str| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -232,7 +331,7 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
             ),
         )
     };
-    let mut steps: Vec<Entry> = Vec::new();
+    let mut entries = Vec::new();
     // An empty file is what an interrupted first append leaves: no step is recorded.
     for (index, line) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
         let number = index + 1;
@@ -255,17 +354,9 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
         if entry.step.is_empty() {
             return Err(refuse(number, "is corrupt"));
         }
-        let known = steps.iter().position(|done| done.step == entry.step);
-        match (entry.outcome.completes(), known) {
-            (true, None) => steps.push(entry),
-            (true, Some(index)) => steps[index] = entry,
-            (false, Some(index)) => {
-                steps.remove(index);
-            }
-            _ => {}
-        }
+        entries.push(entry);
     }
-    Ok(steps)
+    Ok(entries)
 }
 
 #[cfg(test)]
