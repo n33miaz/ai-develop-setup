@@ -434,3 +434,7 @@ absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e o
 manifesto assinado são entregas seguintes da
 ADR 0029 (em revisão).
+
+## Prontidão do PowerShell
+
+`ads-launcher --powershell-check` só lê o `PATH` e o sistema de arquivos. Imprime um JSON com `status`: `ready`, `store_alias_only` (todo `pwsh.exe` do `PATH` está em `WindowsApps` e não há PowerShell em `Program Files`) ou `not_found`. Sai com código 1 apenas em `store_alias_only`. Não instala nada nem altera o `PATH`. A correção está em [Codex no Windows](../../docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox).
