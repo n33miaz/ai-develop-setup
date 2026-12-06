@@ -31,9 +31,27 @@ impl Plan {
     }
 }
 
-/// The latest activation, oldest first in `activations`, that differs from `current`.
-pub(crate) fn previous_version<'a>(activations: &'a [String], current: &str) -> Option<&'a String> {
-    activations.iter().rev().find(|version| *version != current)
+/// The version a rollback from `current` would restore: the latest activation, oldest first in
+/// `activations`, that differs from `current`, offered only when `current` is in the journal and
+/// `check_installed` accepts the previous one.
+/// `Ok(None)` when the journal records no such version.
+pub(crate) fn restorable_previous<'a>(
+    product: &ProductRoot,
+    activations: &'a [String],
+    current: &str,
+) -> Result<Option<&'a String>, String> {
+    let Some(previous) = activations.iter().rev().find(|version| *version != current) else {
+        return Ok(None);
+    };
+    if !activations.iter().any(|version| version == current) {
+        return Err(format!(
+            "current version {current} is not in the installation journal"
+        ));
+    }
+    product
+        .check_installed(previous)
+        .map_err(|error| format!("previous version {previous} cannot be used: {error}"))?;
+    Ok(Some(previous))
 }
 
 /// `activations` are the versions the journal recorded as made current, oldest first. The
@@ -56,12 +74,11 @@ fn plan(product: &ProductRoot, activations: &[String]) -> Result<Plan, String> {
             ))
         };
     }
-    let previous = previous_version(activations, &current).ok_or_else(|| {
-        format!("no previous version than {current} is recorded in the installation journal")
-    })?;
-    product.check_installed(previous).map_err(|error| {
-        format!("previous version {previous} cannot be used, nothing was changed: {error}")
-    })?;
+    let previous = restorable_previous(product, activations, &current)
+        .map_err(|error| format!("{error}; nothing was changed"))?
+        .ok_or_else(|| {
+            format!("no previous version than {current} is recorded in the installation journal")
+        })?;
     Ok(Plan::Switch {
         from: current,
         to: previous.clone(),

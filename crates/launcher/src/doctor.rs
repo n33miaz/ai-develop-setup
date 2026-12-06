@@ -39,11 +39,30 @@ pub(crate) struct Folder {
     pub(crate) reason: Option<String>,
 }
 
+/// What the current pointer names: an installed version, no version, a version that is not
+/// installed, or something that is not a version name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Pointer {
+    Valid,
+    Missing,
+    Dangling,
+    Invalid,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Install {
     pub(crate) root: Option<String>,
     pub(crate) current_version: Option<String>,
+    pub(crate) pointer: Option<Pointer>,
+    /// The version a dangling pointer names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pointer_target: Option<String>,
+    /// The version a rollback would restore.
     pub(crate) previous_version: Option<String>,
+    /// Why the journal's previous version cannot be restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) previous_version_error: Option<String>,
     pub(crate) versions_folder: Option<State>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
@@ -122,7 +141,10 @@ pub(crate) fn collect(
     let mut install = Install {
         root: None,
         current_version: None,
+        pointer: None,
+        pointer_target: None,
         previous_version: None,
+        previous_version_error: None,
         versions_folder: None,
         error: None,
     };
@@ -210,20 +232,37 @@ fn inspect_versions(
         }
     };
     install.versions_folder = Some(state_of(&product.path().join(&config.versions_dir_name)).0);
-    match product.current_version() {
-        Ok(current) => {
-            install.previous_version = current
-                .as_deref()
-                .and_then(|current| rollback::previous_version(activations, current))
-                .cloned();
-            install.current_version = current;
-        }
+    let current = match product.current_version() {
+        Ok(current) => current,
         Err(error) => {
             install
                 .error
                 .get_or_insert(format!("current version cannot be read: {error}"));
+            return;
+        }
+    };
+    install.pointer = match (&current, product.pointer_target()) {
+        (Some(_), _) => Some(Pointer::Valid),
+        (None, Ok(install::PointerTarget::Missing)) => Some(Pointer::Missing),
+        (None, Ok(install::PointerTarget::Named(target))) => {
+            install.pointer_target = Some(target);
+            Some(Pointer::Dangling)
+        }
+        (None, Ok(install::PointerTarget::Invalid)) => Some(Pointer::Invalid),
+        (None, Err(error)) => {
+            install
+                .error
+                .get_or_insert(format!("current pointer cannot be read: {error}"));
+            None
+        }
+    };
+    if let Some(current) = current.as_deref() {
+        match rollback::restorable_previous(&product, activations, current) {
+            Ok(previous) => install.previous_version = previous.cloned(),
+            Err(error) => install.previous_version_error = Some(error),
         }
     }
+    install.current_version = current;
 }
 
 pub(crate) fn run_command(

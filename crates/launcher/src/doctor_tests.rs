@@ -105,6 +105,7 @@ fn an_empty_machine_reports_everything_missing_and_writes_nothing() {
     let report = doctor(&data, &profile, missing());
     assert!(!report.healthy);
     assert_eq!(report.install.current_version, None);
+    assert_eq!(report.install.pointer, Some(Pointer::Missing));
     assert_eq!(report.install.previous_version, None);
     assert!(report.install.error.is_none());
     assert!(!report.folders.is_empty());
@@ -182,4 +183,80 @@ fn a_missing_powershell_makes_the_install_unhealthy() {
     let report = doctor(&data, &profile, missing());
     assert_eq!(report.install.current_version.as_deref(), Some(V1));
     assert!(!report.healthy);
+}
+
+#[test]
+fn a_previous_version_without_a_receipt_is_not_offered_for_rollback() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    install(&data, V2, b"two");
+    let versions = data_of(&data).join("ai-develop-setup").join("versions");
+    fs::remove_file(versions.join(format!(".{V1}.receipt"))).unwrap();
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.current_version.as_deref(), Some(V2));
+    assert_eq!(report.install.previous_version, None);
+    let error = report.install.previous_version_error.expect("a reason");
+    assert!(error.contains(V1), "{error}");
+}
+
+#[test]
+fn a_single_version_has_no_previous_version() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.current_version.as_deref(), Some(V1));
+    assert_eq!(report.install.pointer, Some(Pointer::Valid));
+    assert_eq!(report.install.previous_version, None);
+    assert_eq!(report.install.previous_version_error, None);
+}
+
+#[test]
+fn a_pointer_to_a_version_that_is_not_installed_is_reported_as_dangling() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    let pointer = data_of(&data).join("ai-develop-setup").join("current");
+    fs::write(&pointer, V2).unwrap();
+    let before = snapshot(&data.0);
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.current_version, None);
+    assert_eq!(report.install.pointer, Some(Pointer::Dangling));
+    assert_eq!(report.install.pointer_target.as_deref(), Some(V2));
+    assert_eq!(report.install.previous_version, None);
+    assert!(!report.healthy);
+    assert_eq!(snapshot(&data.0), before);
+    fs::write(&pointer, "not a version\n").unwrap();
+    let invalid = doctor(&data, &profile, ready());
+    assert_eq!(invalid.install.pointer, Some(Pointer::Invalid));
+    assert_eq!(invalid.install.pointer_target, None);
+}
+
+#[test]
+fn a_current_version_missing_from_the_journal_offers_no_previous_version() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    install(&data, V2, b"two");
+    let config = InstallerConfig::defaults().unwrap();
+    let product = install::Layout::from_settings(
+        &config.product_dir_name,
+        &config.versions_dir_name,
+        &config.current_file_name,
+        config.uninstall_max_depth,
+    )
+    .and_then(|layout| layout.root_in(&data_of(&data), &[]))
+    .unwrap();
+    const V3: &str = "dev-20300104-0123458";
+    product
+        .install_version(V3, |dir| fs::write(dir.join("daemon"), b"three"))
+        .unwrap();
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.current_version.as_deref(), Some(V3));
+    assert_eq!(report.install.previous_version, None);
+    let error = report.install.previous_version_error.expect("a reason");
+    assert!(error.contains(V3), "{error}");
+    let local = Some(data_of(&data).into_os_string());
+    assert!(rollback::run_command(false, true, local, &[]).is_err());
 }

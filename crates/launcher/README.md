@@ -571,4 +571,4 @@ aplicação da desinstalação aceitam o passo no diário sem nada a remover.
 
 ## Diagnóstico da instalação
 
-`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada e a anterior, as pastas de instalação, de trabalho e de perfis, os atalhos registrados e se existem, o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).
+`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada, o estado do ponteiro de versão atual (inclusive quando ele nomeia uma versão que não está instalada), a versão anterior que um rollback restauraria, as pastas de instalação, de trabalho e de perfis, os atalhos registrados e se existem, o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).
