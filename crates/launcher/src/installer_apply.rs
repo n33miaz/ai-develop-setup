@@ -33,6 +33,9 @@ pub(crate) const POWERSHELL_STEP: &str = "powershell_check";
 const POWERSHELL_FIX: &str = "docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox";
 pub(crate) const DRY_RUN_FLAG: &str = "--dry-run";
 
+/// Step id prefix of the private folder of one account slot, followed by the slot name.
+pub(crate) const PROFILE_STEP_PREFIX: &str = "profile:";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepKind {
     /// A private folder for the current user. Never changes a folder that exists.
@@ -85,9 +88,9 @@ pub(crate) trait Journal {
     fn record(&mut self, result: &StepResult) -> io::Result<()>;
 }
 
-/// The plan in execution order: the install folder, each configured folder, the PowerShell
-/// readiness check, the status query of each first-run tool, then the optional file
-/// organization, which `apply` skips.
+/// The plan in execution order: the install folder, each configured folder, the profile root and
+/// one folder per account slot (only created, never opened), the PowerShell readiness check, the
+/// status query of each first-run tool, then the optional file organization, which `apply` skips.
 pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     let mut steps = vec![Step {
         id: "install_folder".into(),
@@ -96,6 +99,17 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps.extend(config.apply_folders.iter().map(|folder| Step {
         id: format!("folder:{folder}"),
         kind: StepKind::PrivateFolder(root.join(folder)),
+    }));
+    let root_id = format!("folder:{}", config.profile_root);
+    if steps.iter().all(|step| step.id != root_id) {
+        steps.push(Step {
+            id: root_id,
+            kind: StepKind::PrivateFolder(root.join(&config.profile_root)),
+        });
+    }
+    steps.extend(config.profile_accounts.iter().map(|slot| Step {
+        id: format!("{PROFILE_STEP_PREFIX}{slot}"),
+        kind: StepKind::PrivateFolder(root.join(&config.profile_root).join(slot)),
     }));
     steps.push(Step {
         id: POWERSHELL_STEP.into(),
@@ -391,14 +405,15 @@ impl Runner for PackageRunner {
     }
 }
 
-/// `--package <dir> [--manifest <file>]` of the command.
+/// `--package <dir> [--manifest <file>] [--public-key <file>]` of the command.
 pub(crate) struct PackageRequest {
     pub(crate) root: PathBuf,
     pub(crate) manifest: Option<PathBuf>,
     pub(crate) limits: PackageLimits,
+    pub(crate) trust: verify::Trust,
 }
 
-/// Checks the package without writing anything; the manifest signature is not checked here.
+/// Checks the manifest signature and the package without writing anything.
 fn check_package(
     config: &InstallerConfig,
     data: &Path,
@@ -406,9 +421,13 @@ fn check_package(
     protected: &[PathBuf],
 ) -> Result<CheckedPackage, String> {
     let blocked = |reason: String| format!("package blocked, nothing was changed: {reason}");
-    let manifest =
-        verify::checked_manifest(&request.root, request.manifest.as_deref(), request.limits)
-            .map_err(blocked)?;
+    let manifest = verify::checked_manifest(
+        &request.root,
+        request.manifest.as_deref(),
+        request.limits,
+        &request.trust,
+    )
+    .map_err(blocked)?;
     let product = install::Layout::from_settings(
         &config.product_dir_name,
         &config.versions_dir_name,

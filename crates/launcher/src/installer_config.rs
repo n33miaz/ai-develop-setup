@@ -1,5 +1,7 @@
 //! Installer parameters read from `defaults/installer.toml`.
 
+use std::path::{Path, PathBuf};
+
 use serde::Deserialize;
 
 pub(crate) const INSTALLER_DEFAULTS: &str = include_str!("../../../defaults/installer.toml");
@@ -31,12 +33,16 @@ pub(crate) struct InstallerConfig {
     pub(crate) dry_run: bool,
     pub(crate) consent_before_creating_folders: bool,
     pub(crate) apply_folders: Vec<String>,
+    pub(crate) profile_root: String,
+    pub(crate) profile_accounts: Vec<String>,
     pub(crate) apply_journal_file: String,
     pub(crate) first_run_tools: Vec<String>,
     pub(crate) product_dir_name: String,
     pub(crate) versions_dir_name: String,
     pub(crate) current_file_name: String,
     pub(crate) uninstall_max_depth: usize,
+    pub(crate) manifest_public_key_file: String,
+    pub(crate) manifest_signature_suffix: String,
 }
 
 pub(crate) fn valid_tool_names(names: &[String]) -> bool {
@@ -68,6 +74,14 @@ impl InstallerConfig {
                 );
             }
         }
+        if unsafe_component(&config.profile_root) {
+            return Err(
+                "profile_root must be a safe relative path inside the install folder".into(),
+            );
+        }
+        if !valid_tool_names(&config.profile_accounts) {
+            return Err("profile_accounts must be unique plain folder names".into());
+        }
         let journal = &config.apply_journal_file;
         if journal.contains('/') || unsafe_component(journal) {
             return Err("apply_journal_file must be a plain file name".into());
@@ -81,7 +95,35 @@ impl InstallerConfig {
         if !valid_tool_names(&config.first_run_tools) {
             return Err("first_run_tools must be unique plain tool names".into());
         }
+        let key = &config.manifest_public_key_file;
+        if !Path::new(key).is_absolute() && unsafe_component(key) {
+            return Err(
+                "manifest_public_key_file must be an absolute or safe relative path".into(),
+            );
+        }
+        let suffix = &config.manifest_signature_suffix;
+        if suffix.len() < 2
+            || !suffix.starts_with('.')
+            || suffix.contains('/')
+            || unsafe_component(suffix)
+        {
+            return Err("manifest_signature_suffix must be a file extension such as .sig".into());
+        }
         Ok(config)
+    }
+
+    /// The signature trust for a package; `public_key` replaces the configured key file,
+    /// and a relative key file starts at `launcher_dir`.
+    pub(crate) fn trust(
+        &self,
+        launcher_dir: &Path,
+        public_key: Option<PathBuf>,
+    ) -> crate::verify::Trust {
+        crate::verify::Trust {
+            public_key: public_key
+                .unwrap_or_else(|| launcher_dir.join(&self.manifest_public_key_file)),
+            signature_suffix: self.manifest_signature_suffix.clone(),
+        }
     }
 
     pub(crate) fn defaults() -> Result<Self, Box<dyn std::error::Error>> {

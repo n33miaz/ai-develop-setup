@@ -235,6 +235,30 @@ fn a_recorded_powershell_check_leaves_nothing_to_remove_and_does_not_block_the_r
 }
 
 #[test]
+fn recorded_profile_slot_folders_are_preserved_and_unknown_slots_are_not_removable() {
+    let dir = TestDir::new();
+    let root = root(&dir);
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    for step in ["install_folder", "profile:claude-main", "profile:other"] {
+        write_step(&dir, step);
+    }
+
+    let report = run_command(Some(dir.0.clone().into_os_string())).unwrap();
+
+    assert!(report.items.iter().any(|item| {
+        item.id == "profile:claude-main"
+            && item.action == Action::PreserveFolder
+            && item.target.ends_with("claude-main")
+    }));
+    assert!(
+        report
+            .items
+            .iter()
+            .any(|item| { item.id == "profile:other" && item.action == Action::NotRemovable })
+    );
+}
+
+#[test]
 fn recorded_tool_status_queries_leave_nothing_to_remove_and_do_not_block_the_report() {
     let dir = TestDir::new();
     let root = root(&dir);

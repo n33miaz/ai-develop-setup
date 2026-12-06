@@ -19,6 +19,46 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.versions_dir_name, "versions");
     assert_eq!(config.current_file_name, "current");
     assert_eq!(config.uninstall_max_depth, 32);
+    assert_eq!(config.manifest_public_key_file, "update-signing.pub");
+    assert_eq!(config.manifest_signature_suffix, ".sig");
+}
+
+#[test]
+fn resolves_the_public_key_beside_the_launcher_unless_one_is_given() {
+    let config = InstallerConfig::parse(INSTALLER_DEFAULTS).unwrap();
+    let launcher = std::path::Path::new("launcher-dir");
+    let trust = config.trust(launcher, None);
+    assert_eq!(trust.public_key, launcher.join("update-signing.pub"));
+    assert_eq!(trust.signature_suffix, ".sig");
+    let given = std::path::PathBuf::from("given.pub");
+    assert_eq!(
+        config.trust(launcher, Some(given.clone())).public_key,
+        given
+    );
+}
+
+#[test]
+fn rejects_unsafe_public_key_paths_and_signature_suffixes() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for (key, value) in [
+        ("manifest_public_key_file", ""),
+        ("manifest_public_key_file", "../outside.pub"),
+        ("manifest_public_key_file", "keys/NUL.pub"),
+        ("manifest_signature_suffix", ""),
+        ("manifest_signature_suffix", "."),
+        ("manifest_signature_suffix", "sig"),
+        ("manifest_signature_suffix", ".sig/x"),
+        ("manifest_signature_suffix", r".sig\x"),
+        ("manifest_signature_suffix", ".sig."),
+    ] {
+        let mut config = defaults.clone();
+        config.insert(key.into(), value.into());
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(
+            error.to_string().contains(key),
+            "{key} = {value:?}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -117,6 +157,27 @@ fn rejects_unsafe_apply_folders_and_journal_names() {
         };
         config.insert(key.into(), value);
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{error}");
+    }
+}
+
+#[test]
+fn defaults_have_profile_slots_and_reject_unsafe_ones() {
+    let config = InstallerConfig::defaults().unwrap();
+    assert_eq!(config.profile_root, "profiles");
+    assert_eq!(config.profile_accounts, ["claude-main", "codex-main"]);
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for (key, value) in [
+        ("profile_root", toml::Value::from("../x")),
+        ("profile_root", toml::Value::from("C:/x")),
+        ("profile_accounts", toml::Value::from(vec!["a@b.c"])),
+        ("profile_accounts", toml::Value::from(vec!["../x"])),
+        ("profile_accounts", toml::Value::from(vec!["a", "a"])),
+        ("profile_accounts", toml::Value::from(vec!["A"])),
+    ] {
+        let mut table = defaults.clone();
+        table.insert(key.into(), value);
+        let error = InstallerConfig::parse(&table.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
     }
 }

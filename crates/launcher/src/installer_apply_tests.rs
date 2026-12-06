@@ -72,6 +72,8 @@ fn runs_the_steps_in_plan_order() {
             "install_folder",
             "folder:private",
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
@@ -138,6 +140,8 @@ fn running_twice_changes_nothing_the_second_time() {
             "install_folder: done",
             "folder:private: done",
             "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done",
             "powershell_check: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
@@ -149,6 +153,8 @@ fn running_twice_changes_nothing_the_second_time() {
             "install_folder: already_done",
             "folder:private: already_done",
             "folder:profiles: already_done",
+            "profile:claude-main: already_done",
+            "profile:codex-main: already_done",
             "powershell_check: already_done",
             "tool_status:claude: already_done",
             "tool_status:codex: already_done"
@@ -169,7 +175,7 @@ fn only_the_steps_that_ran_are_appended_to_the_journal_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 6);
+    assert_eq!(lines.len(), 8);
     assert_eq!(lines[0]["step"], "install_folder");
     assert_eq!(lines[0]["outcome"], "done");
     assert_eq!(lines[2]["step"], "folder:profiles");
@@ -294,6 +300,8 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
         runner.ran,
         [
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
@@ -305,6 +313,8 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
         [
             Outcome::AlreadyDone,
             Outcome::AlreadyDone,
+            Outcome::Done,
+            Outcome::Done,
             Outcome::Done,
             Outcome::Done,
             Outcome::Done,
@@ -358,6 +368,8 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
             "install_folder: already_done",
             "folder:private: already_done",
             "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done",
             "powershell_check: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
@@ -366,7 +378,7 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
     assert!(root.join("profiles").is_dir());
     // The unrecorded step ran again and is recorded now.
     let text = journal_text(&root);
-    assert_eq!(text.lines().count(), 6, "{text}");
+    assert_eq!(text.lines().count(), 8, "{text}");
     assert!(
         text.contains("\"folder:private\",\"outcome\":\"already_done\""),
         "{text}"
@@ -396,12 +408,14 @@ fn journal_file_sync_failure_is_reported_and_the_written_step_is_resumed() {
             "install_folder: already_done",
             "folder:private: done",
             "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done",
             "powershell_check: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
     );
-    assert_eq!(journal_text(&root).lines().count(), 6);
+    assert_eq!(journal_text(&root).lines().count(), 8);
 }
 
 #[test]
@@ -419,13 +433,15 @@ fn a_completed_folder_that_was_removed_is_created_again() {
             "install_folder: already_done",
             "folder:private: done",
             "folder:profiles: already_done",
+            "profile:claude-main: already_done",
+            "profile:codex-main: already_done",
             "powershell_check: already_done",
             "tool_status:claude: already_done",
             "tool_status:codex: already_done"
         ]
     );
     assert!(root.join("private").is_dir());
-    assert_eq!(journal_text(&root).lines().count(), 7);
+    assert_eq!(journal_text(&root).lines().count(), 9);
 }
 
 #[test]
@@ -449,6 +465,8 @@ fn a_completed_folder_replaced_by_a_file_fails_and_becomes_pending() {
         [
             "install_folder",
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
@@ -517,7 +535,7 @@ const PACKAGE_LIMITS: PackageLimits = PackageLimits {
     max_total_bytes: 4096,
 };
 
-/// A package folder `pkg` of `build` holding `bin/daemon`, with its manifest next to it.
+/// A package folder `pkg` of `build` holding `bin/daemon`, with its signed manifest next to it.
 fn package_of(build: &str, content: &[u8]) -> TestDir {
     let dir = TestDir::new();
     fs::create_dir_all(dir.0.join("pkg/bin")).unwrap();
@@ -528,6 +546,7 @@ fn package_of(build: &str, content: &[u8]) -> TestDir {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
+    crate::verify::tests::sign(&dir.0.join("pkg.update.json"));
     dir
 }
 
@@ -558,6 +577,7 @@ fn request(package: &TestDir) -> Option<PackageRequest> {
         root: package.0.join("pkg"),
         manifest: None,
         limits: PACKAGE_LIMITS,
+        trust: crate::verify::tests::test_trust(&package.0),
     })
 }
 
@@ -624,6 +644,22 @@ fn a_blocked_package_writes_nothing_and_fails() {
     assert!(
         error.starts_with("package blocked, nothing was changed: digest does not match"),
         "{error}"
+    );
+    assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_package_whose_manifest_signature_does_not_match_writes_nothing_and_fails() {
+    let data = TestDir::new();
+    let package = package_of(V1, b"daemon one");
+    let mut request = request(&package).unwrap();
+    request.trust = crate::verify::tests::trust_with(&package.0, [8; 32]);
+
+    let error = run_install(true, false, data_env(&data), Some(request), &[]).unwrap_err();
+
+    assert_eq!(
+        error,
+        "package blocked, nothing was changed: manifest signature does not match the public key"
     );
     assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
 }
@@ -714,8 +750,13 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
     let data = TestDir::new();
     install(&data, &package_of(V1, b"daemon one")).unwrap();
     let package = package_of(V2, b"daemon two");
-    let manifest =
-        crate::verify::checked_manifest(&package.0.join("pkg"), None, PACKAGE_LIMITS).unwrap();
+    let manifest = crate::verify::checked_manifest(
+        &package.0.join("pkg"),
+        None,
+        PACKAGE_LIMITS,
+        &crate::verify::tests::test_trust(&package.0),
+    )
+    .unwrap();
     fs::write(package.0.join("pkg/bin/daemon"), b"daemon 2!!").unwrap();
     let mut runner = PackageRunner(
         CheckedPackage {
@@ -747,6 +788,82 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
     assert_eq!(
         product(&data).current_version().unwrap().as_deref(),
         Some(V1)
+    );
+}
+
+#[test]
+fn profile_folders_are_created_private_and_journaled() {
+    let dir = TestDir::new();
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert!(
+        lines.contains(&"profile:claude-main: done".to_owned()),
+        "{lines:?}"
+    );
+    let profiles = dir.0.join("ai-develop-setup/profiles");
+    for slot in ["claude-main", "codex-main"] {
+        assert!(first_run::is_private_folder(&profiles.join(slot)));
+        assert_eq!(fs::read_dir(profiles.join(slot)).unwrap().count(), 0);
+    }
+    assert!(journal_text(&dir.0.join("ai-develop-setup")).contains("profile:codex-main"));
+}
+
+#[test]
+fn an_existing_profile_folder_is_never_opened_or_changed() {
+    let dir = TestDir::new();
+    let slot = dir.0.join("ai-develop-setup/profiles/claude-main");
+    run_command(true, local_app_data(&dir)).unwrap();
+    fs::write(slot.join("sentinel"), b"keep").unwrap();
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert!(
+        lines.contains(&"profile:claude-main: already_done".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(fs::read(slot.join("sentinel")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&slot).unwrap().count(), 1);
+}
+
+#[test]
+fn a_profile_slot_that_is_a_file_fails_the_step() {
+    let dir = TestDir::new();
+    let root = dir.0.join("ai-develop-setup");
+    ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
+    let profiles = root.join("profiles");
+    ads_private_dir::ControlDir::open_user_owned(&profiles, true).unwrap();
+    fs::write(profiles.join("claude-main"), b"x").unwrap();
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("profile:claude-main"), "{error}");
+    assert!(!profiles.join("codex-main").exists());
+}
+
+#[test]
+fn the_profile_root_is_added_when_it_is_not_an_apply_folder() {
+    let mut config = config();
+    config.apply_folders = vec!["private".into()];
+    config.profile_root = "accounts".into();
+    config.profile_accounts = vec!["codex-work".into()];
+
+    let ids: Vec<_> = plan(&config, Path::new("/app"))
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+
+    assert_eq!(
+        ids,
+        [
+            "install_folder",
+            "folder:private",
+            "folder:accounts",
+            "profile:codex-work",
+            "powershell_check",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
     );
 }
 
@@ -834,6 +951,8 @@ fn the_status_query_comes_after_the_folders_and_runs_without_a_package_check() {
             "install_folder",
             "folder:private",
             "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main",
             "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
@@ -864,11 +983,13 @@ fn a_dry_run_reports_every_step_and_writes_nothing() {
     let lines = run_install(false, true, local_app_data(&dir), None, &[]).unwrap();
 
     assert_eq!(
-        &lines[..6],
+        &lines[..8],
         [
             "install_folder: would_run",
             "folder:private: would_run",
             "folder:profiles: would_run",
+            "profile:claude-main: would_run",
+            "profile:codex-main: would_run",
             "powershell_check: would_run",
             "tool_status:claude: would_run",
             "tool_status:codex: would_run"
@@ -888,7 +1009,7 @@ fn a_dry_run_after_an_apply_reports_everything_as_already_done_and_adds_no_line(
     assert!(
         lines
             .iter()
-            .take(6)
+            .take(8)
             .all(|line| line.ends_with("already_done"))
     );
     assert_eq!(journal_lines(&dir).len(), before);
@@ -1053,7 +1174,7 @@ fn a_dry_run_lists_the_powershell_check_without_running_it() {
     .unwrap();
 
     assert_eq!(calls.get(), 0);
-    assert_eq!(lines[3], "powershell_check: would_run");
+    assert_eq!(lines[5], "powershell_check: would_run");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
 
