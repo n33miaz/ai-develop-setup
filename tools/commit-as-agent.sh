@@ -13,6 +13,8 @@ esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 cfg="${ADS_DEVFLOW_TOML:-$root/defaults/devflow.toml}"
 . "$root/.github/scripts/lib-devflow.sh"
 bash "$root/.github/scripts/check-commits.sh" --check-config
