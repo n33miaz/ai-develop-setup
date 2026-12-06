@@ -420,6 +420,11 @@ mod tests {
     }
 }
 
+/// What the open `file` is right now, read on its handle.
+pub fn file_meta(file: &File) -> io::Result<Meta> {
+    meta_of(file)
+}
+
 fn meta_of(file: &File) -> io::Result<Meta> {
     // FILE_ATTRIBUTE_TAG_INFO: attributes, reparse tag.
     let mut tag = [0u64; 1];
@@ -645,17 +650,20 @@ impl Node {
     }
 
     /// Creates the new, empty file `name`, which must not exist, open for writing. Writing
-    /// it and having it on disk are the caller's next two steps.
+    /// it and having it on disk are the caller's next two steps. A reparse point under the
+    /// name is an existing entry, never followed, and nobody else writes the file while it
+    /// is open.
     pub fn create_file(&self, name: &str) -> Result<File, Error> {
         plain(name)?;
-        let options =
-            NTCREATEFILE_CREATE_OPTIONS(FILE_NON_DIRECTORY_FILE.0 | FILE_SYNCHRONOUS_IO_NONALERT.0);
+        let options = NTCREATEFILE_CREATE_OPTIONS(
+            FILE_NON_DIRECTORY_FILE.0 | FILE_OPEN_REPARSE_POINT.0 | FILE_SYNCHRONOUS_IO_NONALERT.0,
+        );
         let access = FILE_GENERIC_WRITE;
         Ok(open_at(
             &self.file,
             name,
             access,
-            SHARED,
+            FILE_SHARE_READ,
             FILE_CREATE,
             options,
         )?)
@@ -663,18 +671,21 @@ impl Node {
 
     /// Like [`Self::create_file`], with the meta of the handle returned: the object this call
     /// created. It is created owned by the user of this process with an access list of that
-    /// user alone, protected, so nothing the folder grants others reaches it.
+    /// user alone, protected, so nothing the folder grants others reaches it. A reparse point
+    /// under the name is an existing entry, never followed, and nobody else writes the file
+    /// while it is open.
     pub fn create_private_file(&self, name: &str) -> Result<(File, Meta), Error> {
         plain(name)?;
-        let options =
-            NTCREATEFILE_CREATE_OPTIONS(FILE_NON_DIRECTORY_FILE.0 | FILE_SYNCHRONOUS_IO_NONALERT.0);
+        let options = NTCREATEFILE_CREATE_OPTIONS(
+            FILE_NON_DIRECTORY_FILE.0 | FILE_OPEN_REPARSE_POINT.0 | FILE_SYNCHRONOUS_IO_NONALERT.0,
+        );
         let access = FILE_ACCESS_RIGHTS(FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0);
         let descriptor = private_descriptor()?;
         let file = open_with(
             &self.file,
             name,
             access,
-            SHARED,
+            FILE_SHARE_READ,
             FILE_CREATE,
             options,
             Some(&descriptor),

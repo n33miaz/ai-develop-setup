@@ -1,5 +1,6 @@
 //! `--installer-apply`: runs the installer plan steps that need no backup, in plan order,
-//! resuming from the installation journal.
+//! resuming from the installation journal. With a package, the package is checked before any
+//! step and then installed into its version folder.
 
 use std::{
     ffi::OsString,
@@ -7,19 +8,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ads_contracts::RecordUpdateManifestV1;
+
 pub(crate) use crate::journal::Outcome;
 use crate::{
     first_run::{self, Ensured},
+    install::{self, ProductRoot},
     installer_config::InstallerConfig,
     journal,
+    verify::{self, PackageLimits},
 };
 
 pub(crate) const CONSENT_FLAG: &str = "--consent";
+/// One id for every version, so a later version or a run without a package resumes this journal.
+pub(crate) const PACKAGE_STEP: &str = "install_package";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepKind {
     /// A private folder for the current user. Never changes a folder that exists.
     PrivateFolder(PathBuf),
+    /// Copies the checked package into the folder of this version and makes it current.
+    InstallPackage(String),
     /// Moves user files. Needs a backup first, so this command never runs it.
     OrganizeFiles,
 }
@@ -75,14 +84,33 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps
 }
 
+/// Adds the package step after the folders it needs and before any step that needs a backup.
+fn with_package(mut steps: Vec<Step>, version: &str) -> Vec<Step> {
+    let at = steps
+        .iter()
+        .position(Step::needs_backup)
+        .unwrap_or(steps.len());
+    steps.insert(
+        at,
+        Step {
+            id: PACKAGE_STEP.into(),
+            kind: StepKind::InstallPackage(version.into()),
+        },
+    );
+    steps
+}
+
+fn data_dir(local_app_data: Option<OsString>) -> Option<PathBuf> {
+    let base = PathBuf::from(local_app_data.filter(|value| !value.is_empty())?);
+    base.is_absolute().then_some(base)
+}
+
 /// Where the installation lives: the configured folder under the per-user data folder.
 pub(crate) fn install_root(
     config: &InstallerConfig,
     local_app_data: Option<OsString>,
 ) -> Option<PathBuf> {
-    let base = PathBuf::from(local_app_data.filter(|value| !value.is_empty())?);
-    base.is_absolute()
-        .then(|| base.join(&config.install_dir_relative))
+    data_dir(local_app_data).map(|base| base.join(&config.install_dir_relative))
 }
 
 #[derive(Debug)]
@@ -116,7 +144,7 @@ fn recorded_progress(root: &Path, file: &str, steps: &[Step]) -> Result<Vec<Stri
     })?;
     if let Some(unknown) = completed
         .iter()
-        .find(|done| steps.iter().all(|step| step.id != **done))
+        .find(|done| *done != PACKAGE_STEP && steps.iter().all(|step| step.id != **done))
     {
         return Err(format!(
             "installation journal {} belongs to another plan: it completed step {unknown:?}, \
@@ -203,6 +231,7 @@ impl Runner for FolderRunner {
                     Ensured::AlreadyPresent => Outcome::AlreadyDone,
                 })
             }
+            StepKind::InstallPackage(_) => Err("no package was given".into()),
             StepKind::OrganizeFiles => Err("step needs a backup".into()),
         }
     }
@@ -210,9 +239,89 @@ impl Runner for FolderRunner {
     fn still_valid(&mut self, step: &Step) -> bool {
         match &step.kind {
             StepKind::PrivateFolder(path) => first_run::is_private_folder(path),
-            StepKind::OrganizeFiles => false,
+            StepKind::InstallPackage(_) | StepKind::OrganizeFiles => false,
         }
     }
+}
+
+/// A package folder that matched its manifest, and the product root it installs into.
+pub(crate) struct CheckedPackage {
+    pub(crate) product: ProductRoot,
+    pub(crate) manifest: RecordUpdateManifestV1,
+    pub(crate) source: PathBuf,
+    pub(crate) limits: PackageLimits,
+}
+
+/// Runs the folder steps and installs the checked package.
+pub(crate) struct PackageRunner(pub(crate) CheckedPackage);
+
+impl Runner for PackageRunner {
+    fn run(&mut self, step: &Step) -> Result<Outcome, String> {
+        let StepKind::InstallPackage(version) = &step.kind else {
+            return FolderRunner.run(step);
+        };
+        let package = &self.0;
+        // Interrupted after the switch but before the journal line: nothing is left to do.
+        if package
+            .product
+            .is_installed_current(version)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Outcome::AlreadyDone);
+        }
+        package
+            .product
+            .install_version(version, |staging| {
+                install::copy_package(&package.manifest, &package.source, staging, package.limits)
+            })
+            .map(|()| Outcome::Done)
+            .map_err(|error| error.to_string())
+    }
+
+    fn still_valid(&mut self, step: &Step) -> bool {
+        match &step.kind {
+            StepKind::InstallPackage(version) => self
+                .0
+                .product
+                .is_installed_current(version)
+                .unwrap_or(false),
+            _ => FolderRunner.still_valid(step),
+        }
+    }
+}
+
+/// `--package <dir> [--manifest <file>]` of the command.
+pub(crate) struct PackageRequest {
+    pub(crate) root: PathBuf,
+    pub(crate) manifest: Option<PathBuf>,
+    pub(crate) limits: PackageLimits,
+}
+
+/// Checks the package without writing anything; the manifest signature is not checked here.
+fn check_package(
+    config: &InstallerConfig,
+    data: &Path,
+    request: PackageRequest,
+    protected: &[PathBuf],
+) -> Result<CheckedPackage, String> {
+    let blocked = |reason: String| format!("package blocked, nothing was changed: {reason}");
+    let manifest =
+        verify::checked_manifest(&request.root, request.manifest.as_deref(), request.limits)
+            .map_err(blocked)?;
+    let product = install::Layout::from_settings(
+        &config.product_dir_name,
+        &config.versions_dir_name,
+        &config.current_file_name,
+        config.uninstall_max_depth,
+    )
+    .and_then(|layout| layout.root_in(data, protected))
+    .map_err(|error| format!("installation folder refused, nothing was changed: {error}"))?;
+    Ok(CheckedPackage {
+        product,
+        manifest,
+        source: request.root,
+        limits: request.limits,
+    })
 }
 
 /// The installation journal (`journal`) in the install folder, which the first step creates.
@@ -234,16 +343,35 @@ impl Journal for FileJournal {
     }
 }
 
-/// Entry point of the command. Returns the printable report lines.
+/// The command without a package.
+#[cfg(test)]
 pub(crate) fn run_command(
     consent: bool,
     local_app_data: Option<OsString>,
 ) -> Result<Vec<String>, String> {
+    run_install(consent, local_app_data, None, &[])
+}
+
+/// Entry point of the command. Returns the printable report lines. A package is checked before
+/// the journal is read or any step runs; a blocked package changes nothing. Folders in
+/// `protected` can neither be nor sit inside the product root.
+pub(crate) fn run_install(
+    consent: bool,
+    local_app_data: Option<OsString>,
+    package: Option<PackageRequest>,
+    protected: &[PathBuf],
+) -> Result<Vec<String>, String> {
     require_consent(consent)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
-    let root = install_root(&config, local_app_data)
-        .ok_or("LOCALAPPDATA must be set to an absolute path")?;
-    let steps = plan(&config, &root);
+    let data = data_dir(local_app_data).ok_or("LOCALAPPDATA must be set to an absolute path")?;
+    let root = data.join(&config.install_dir_relative);
+    let package = package
+        .map(|request| check_package(&config, &data, request, protected))
+        .transpose()?;
+    let mut steps = plan(&config, &root);
+    if let Some(package) = &package {
+        steps = with_package(steps, package.manifest.build.as_str());
+    }
     let completed = recorded_progress(&root, &config.apply_journal_file, &steps)?;
     let mut journal = FileJournal {
         folder: root,
@@ -255,7 +383,11 @@ pub(crate) fn run_command(
             .map(|result| format!("{}: {}", result.id, result.outcome.label()))
             .collect()
     };
-    match apply(&steps, &completed, &mut FolderRunner, &mut journal) {
+    let mut runner: Box<dyn Runner> = match package {
+        Some(package) => Box::new(PackageRunner(package)),
+        None => Box::new(FolderRunner),
+    };
+    match apply(&steps, &completed, runner.as_mut(), &mut journal) {
         Ok(results) => Ok(report(&results)),
         Err(failure) => {
             let mut lines = report(&failure.results);
