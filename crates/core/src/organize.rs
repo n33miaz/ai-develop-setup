@@ -536,10 +536,24 @@ pub fn verify(
     let root =
         AbsPath::parse(plan.root.as_str()).map_err(|e| VerifyError::Root(PlanError::Root(e)))?;
     check_root(policy, &root, fence, &[]).map_err(VerifyError::Root)?;
+    let total = plan
+        .moves
+        .as_slice()
+        .len()
+        .saturating_add(plan.skipped.as_slice().len());
+    if total > policy.max_entries {
+        return Err(VerifyError::Root(PlanError::TooManyEntries {
+            found: total,
+            limit: policy.max_entries,
+        }));
+    }
     let reserved = policy.reserved();
     let mut seen = LooseNames::default();
     for (index, item) in plan.moves.as_slice().iter().enumerate() {
         let source = item.source.as_str();
+        if same_name_loosely(source, ".git") {
+            return Err(VerifyError::Root(PlanError::RootIsRepository));
+        }
         let category = policy.category_of(source);
         let backup = format!("{}/{}/{source}", policy.backup_dir, plan.plan_id.as_str());
         let refused = !movable_name(&root, source)
