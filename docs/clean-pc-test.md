@@ -1,6 +1,6 @@
 # Teste de instalação em um PC limpo
 
-Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos e roda a instalação e a desinstalação do lançador num perfil falso, sem pacote. Os comandos de instalação e remoção estão vazios e as etapas que exercitam o produto ficam pendentes.
+Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos e roda a instalação e a desinstalação do lançador num perfil falso, sem pacote. A ordem dos comandos de instalação, resumo, rollback e desinstalação está em [Sequência de comandos](installer.md#sequência-de-comandos); não há comando de atualização, e as etapas que exercitam o pacote real ficam pendentes.
 
 ## Pré-requisitos
 
