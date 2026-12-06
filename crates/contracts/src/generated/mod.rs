@@ -763,8 +763,8 @@ pub const SCHEMAS: &[(&str, &str)] = &[
 /// Every text pattern the generated types use, as handed to the regular expression engine.
 pub const PATTERNS: &[&str] = &[
     r"(^((con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)))|\.\.",
+    r"(^|/)([Cc][Oo][Nn](([Ii][Nn]|[Oo][Uu][Tt])\$)?|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\.[^/]*)?(/|$)",
     r"(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\x{00b9}\x{00b2}\x{00b3}])[ \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*(\.[^/]*)?(/|$)",
-    r"(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\.[^/]*)?(/|$)",
     r"(^|/)\.\.(/|$)",
     r"(^|/)\.{1,2}(/|$)",
     r"(^|[\\/])\.\.?([\\/]|$)",

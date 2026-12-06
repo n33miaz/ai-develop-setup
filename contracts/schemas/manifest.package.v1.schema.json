@@ -99,7 +99,7 @@
           },
           {
             "$comment": "Nome de dispositivo reservado do Windows (com ou sem extensão).",
-            "pattern": "(^|/)([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\\.[^/]*)?(/|$)"
+            "pattern": "(^|/)([Cc][Oo][Nn](([Ii][Nn]|[Oo][Uu][Tt])\\$)?|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(\\.[^/]*)?(/|$)"
           }
         ]
       }

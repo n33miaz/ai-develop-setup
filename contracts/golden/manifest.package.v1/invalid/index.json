@@ -94,5 +94,15 @@
     "rule": "Caminho usa apenas ASCII imprimível para manter paridade entre validadores.",
     "keyword": "not",
     "instancePath": "/files/0/path"
+  },
+  "18-console-input-device-path.json": {
+    "rule": "Segmento de caminho não pode ser o dispositivo de entrada do console do Windows.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
+  },
+  "19-console-output-device-path.json": {
+    "rule": "Segmento de caminho não pode ser o dispositivo de saída do console do Windows.",
+    "keyword": "not",
+    "instancePath": "/files/0/path"
   }
 }

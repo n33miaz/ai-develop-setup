@@ -75,7 +75,7 @@ test("unknown fields and out-of-range sizes are rejected", () => {
 test("unsafe windows entry_path, control characters, non-ASCII and length > 260 are rejected", () => {
   assert.ok(validate(mutated((m) => (m.files[0].path = "a".repeat(260)))));
   assert.equal(validate(mutated((m) => (m.files[0].path = "a".repeat(261)))), false);
-  for (const ok of ["console.txt", "bin/con1.txt", "a.b/c d.txt"]) {
+  for (const ok of ["console.txt", "bin/con1.txt", "a.b/c d.txt", "CONIN", "CONOUT", "bin/CONIN$-log.txt", "bin/xCONOUT$.txt"]) {
     assert.ok(validate(mutated((m) => (m.files[0].path = ok))), ok);
   }
   const badPaths = [
@@ -111,6 +111,15 @@ test("unsafe windows entry_path, control characters, non-ASCII and length > 260 
     assert.equal(validate(mutated((m) => (m.files[0].path = bad))), false, JSON.stringify(bad));
   }
 });
+
+for (const device of ["CONIN$", "CONOUT$"]) {
+  for (const entryPath of [device, `bin/${device.toLowerCase()}.txt`, `bin/CoN${device.slice(3)}.dir/file.txt`]) {
+    test(`entry_path rejects Windows console device ${entryPath}`, () => {
+      assert.equal(validate(mutated((m) => (m.files[0].path = entryPath))), false);
+      assert.ok(validate.errors.some(({ keyword, instancePath }) => keyword === "not" && instancePath === "/files/0/path"));
+    });
+  }
+}
 
 test("duplicate or case-colliding file paths are rejected by crossRule", () => {
   assert.deepEqual(crossRuleErrors("manifest.package.v1", fixture), []);
