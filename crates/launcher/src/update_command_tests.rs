@@ -1,0 +1,491 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use super::*;
+use crate::{install, plan::UserEnv, rollback, supervisor::tests::TestDir, verify::PackageLimits};
+
+const V1: &str = "dev-20300102-0123456";
+const V2: &str = "dev-20300103-0123457";
+const V3: &str = "dev-20300104-0123458";
+const LIMITS: PackageLimits = PackageLimits {
+    max_file_bytes: 1024,
+    max_total_bytes: 4096,
+};
+
+fn config() -> InstallerConfig {
+    InstallerConfig::defaults().unwrap()
+}
+
+/// Normalized path of `data`, free of `.` and `..` components as required by `Layout::root_in`.
+fn data_of(data: &TestDir) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in data.0.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn data_local(data: &TestDir) -> Option<OsString> {
+    Some(data_of(data).into_os_string())
+}
+
+fn data_env(data: &TestDir) -> UserEnv {
+    UserEnv {
+        local_app_data: data_local(data),
+        ..Default::default()
+    }
+}
+
+/// A signed package folder `pkg` of `build` holding `bin/daemon`.
+fn package_of(build: &str, content: &[u8]) -> TestDir {
+    let dir = TestDir::new();
+    fs::create_dir_all(dir.0.join("pkg/bin")).unwrap();
+    fs::write(dir.0.join("pkg/bin/daemon"), content).unwrap();
+    let manifest = crate::verify::tests::manifest_for(build, &[("bin/daemon", content)]);
+    let manifest_path = dir.0.join("pkg.update.json");
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    crate::verify::tests::sign(&manifest_path);
+    dir
+}
+
+fn request_for(package: &TestDir) -> PackageRequest {
+    PackageRequest {
+        root: package.0.join("pkg"),
+        manifest: None,
+        limits: LIMITS,
+        trust: crate::verify::tests::test_trust(&package.0),
+    }
+}
+
+fn seed_install(data: &TestDir, build: &str, content: &[u8]) {
+    let package = package_of(build, content);
+    installer_apply::run_install(
+        true,
+        false,
+        data_env(data),
+        Some(request_for(&package)),
+        &[],
+    )
+    .unwrap();
+}
+
+fn update(data: &TestDir, package: &TestDir) -> Result<String, String> {
+    run_command(true, false, data_local(data), request_for(package), &[])
+}
+
+fn product(data: &TestDir) -> ProductRoot {
+    let cfg = config();
+    install::Layout::from_settings(
+        &cfg.product_dir_name,
+        &cfg.versions_dir_name,
+        &cfg.current_file_name,
+        cfg.uninstall_max_depth,
+    )
+    .and_then(|layout| layout.root_in(&data_of(data), &[]))
+    .unwrap()
+}
+
+fn installed_file(data: &TestDir, version: &str) -> Vec<u8> {
+    let cfg = config();
+    fs::read(
+        data_of(data)
+            .join(&cfg.product_dir_name)
+            .join(&cfg.versions_dir_name)
+            .join(version)
+            .join("bin/daemon"),
+    )
+    .unwrap()
+}
+
+/// Every path under `root` with its file bytes (`None` for directories).
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path.clone());
+                out.insert(path, None);
+            } else {
+                out.insert(path.clone(), Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+fn journal_entries(data: &TestDir) -> Vec<serde_json::Value> {
+    let cfg = config();
+    let path = data_of(data)
+        .join(&cfg.install_dir_relative)
+        .join(&cfg.apply_journal_file);
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn updates_to_a_verified_package_preserves_the_previous_version_and_journals_the_switch() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let line = update(&data, &package_of(V2, b"daemon two")).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V2)
+    );
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    assert_eq!(installed_file(&data, V2), b"daemon two");
+    // The previous version folder and its finalized receipt stay in place for rollback.
+    assert_eq!(installed_file(&data, V1), b"daemon one");
+    let versions_dir = data_of(&data)
+        .join(config().product_dir_name)
+        .join(config().versions_dir_name);
+    assert!(versions_dir.join(format!(".{V1}.receipt")).is_file());
+    assert!(versions_dir.join(format!(".{V2}.receipt")).is_file());
+
+    let package_details: Vec<_> = journal_entries(&data)
+        .into_iter()
+        .filter(|entry| entry["step"] == PACKAGE_STEP)
+        .filter_map(|entry| entry["detail"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(package_details, [V1, V2]);
+
+    // A second update sees `V2` already recorded as the latest detail and appends only `V3`.
+    let before_count = journal_entries(&data).len();
+    let second = update(&data, &package_of(V3, b"daemon three")).unwrap();
+    assert_eq!(second, format!("update: done ({V2} -> {V3})"));
+    assert_eq!(journal_entries(&data).len(), before_count + 1);
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V3)
+    );
+    assert_eq!(installed_file(&data, V1), b"daemon one");
+    assert_eq!(installed_file(&data, V2), b"daemon two");
+    assert_eq!(installed_file(&data, V3), b"daemon three");
+}
+
+#[test]
+fn accepts_an_explicit_manifest_path() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    let custom = package.0.join("custom.json");
+    fs::rename(package.0.join("pkg.update.json"), &custom).unwrap();
+    fs::rename(
+        package.0.join("pkg.update.json.sig"),
+        package.0.join("custom.json.sig"),
+    )
+    .unwrap();
+    let mut request = request_for(&package);
+    request.manifest = Some(custom);
+
+    let line = run_command(true, false, data_local(&data), request, &[]).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V2)
+    );
+}
+
+#[test]
+fn records_the_previous_version_when_an_older_journal_lacks_the_detail() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let cfg = config();
+    let root = data_of(&data).join(&cfg.install_dir_relative);
+    let journal_path = root.join(&cfg.apply_journal_file);
+    let mut entries = journal_entries(&data);
+    let activation = entries.last_mut().unwrap();
+    assert_eq!(activation["step"], PACKAGE_STEP);
+    activation["detail"] = serde_json::Value::Null;
+    let content = entries
+        .iter()
+        .map(|entry| format!("{entry}\n"))
+        .collect::<String>();
+    fs::write(journal_path, content).unwrap();
+
+    update(&data, &package_of(V2, b"daemon two")).unwrap();
+
+    let dir = journal::open(&root).unwrap();
+    let history = journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history, [V1, V2]);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+}
+
+#[test]
+fn rolls_back_the_pointer_when_recording_the_activation_fails() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    update(&data, &package_of(V2, b"daemon two")).unwrap();
+    let candidate = package_of(V3, b"daemon three");
+    journal::SYNC_FILE_FAILURE.set(Some(std::io::Error::other("injected I/O error")));
+
+    let error = update(&data, &candidate).unwrap_err();
+
+    assert!(error.contains("injected I/O error"), "{error}");
+    assert!(error.contains(&format!("rolled back to {V2}")), "{error}");
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    assert_eq!(installed_file(&data, V2), b"daemon two");
+    assert_eq!(installed_file(&data, V3), b"daemon three");
+
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+    assert!(product(&data).is_installed_current(V1).unwrap());
+}
+
+#[test]
+fn refuses_an_invalid_manifest_signature_before_touching_the_installation() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+
+    // Signed by another key.
+    let wrong_key = package_of(V2, b"daemon two");
+    let mut wrong_key_req = request_for(&wrong_key);
+    wrong_key_req.trust = crate::verify::tests::trust_with(&wrong_key.0, [8; 32]);
+    let error = run_command(true, false, data_local(&data), wrong_key_req, &[]).unwrap_err();
+    assert_eq!(
+        error,
+        "package blocked, nothing was changed: manifest signature does not match the public key"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+
+    // Manifest altered after signing.
+    let altered_manifest = package_of(V2, b"daemon two");
+    let manifest_path = altered_manifest.0.join("pkg.update.json");
+    let mut bytes = fs::read(&manifest_path).unwrap();
+    bytes.push(b' ');
+    fs::write(&manifest_path, bytes).unwrap();
+    let error = update(&data, &altered_manifest).unwrap_err();
+    assert_eq!(
+        error,
+        "package blocked, nothing was changed: manifest signature does not match the public key"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+
+    // Missing signature file, even when no installation exists yet.
+    let empty_data = TestDir::new();
+    let unsigned = package_of(V2, b"daemon two");
+    fs::remove_file(unsigned.0.join("pkg.update.json.sig")).unwrap();
+    let error = update(&empty_data, &unsigned).unwrap_err();
+    assert!(
+        error
+            .starts_with("package blocked, nothing was changed: manifest signature cannot be read"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(data_of(&empty_data)).unwrap().count(), 0);
+}
+
+#[test]
+fn refuses_a_digest_mismatch_or_unlisted_file_before_touching_the_installation() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+
+    let tampered = package_of(V2, b"daemon two");
+    fs::write(tampered.0.join("pkg/bin/daemon"), b"daemon tampered").unwrap();
+    let error = update(&data, &tampered).unwrap_err();
+    assert_eq!(
+        error,
+        "package blocked, nothing was changed: digest does not match manifest: bin/daemon"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+
+    let extra = package_of(V2, b"daemon two");
+    fs::write(extra.0.join("pkg/bin/extra"), b"planted").unwrap();
+    let error = update(&data, &extra).unwrap_err();
+    assert!(
+        error.starts_with("package blocked, nothing was changed: file not listed in manifest"),
+        "{error}"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+}
+
+#[test]
+fn refuses_when_no_current_version_is_installed() {
+    let package = package_of(V2, b"daemon two");
+
+    // No install directory at all.
+    let empty = TestDir::new();
+    let error = update(&empty, &package).unwrap_err();
+    assert_eq!(
+        error,
+        "no current version is installed; nothing was changed"
+    );
+    assert_eq!(fs::read_dir(data_of(&empty)).unwrap().count(), 0);
+
+    // Install folder and journal exist without any installed version.
+    let folders_only = TestDir::new();
+    installer_apply::run_install(true, false, data_env(&folders_only), None, &[]).unwrap();
+    let before = snapshot(&data_of(&folders_only));
+    let error = update(&folders_only, &package).unwrap_err();
+    assert_eq!(
+        error,
+        "no current version is installed; nothing was changed"
+    );
+    assert_eq!(snapshot(&data_of(&folders_only)), before);
+}
+
+#[test]
+fn refuses_when_the_package_version_equals_the_current_version() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+
+    let error = update(&data, &package_of(V1, b"daemon one")).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!("version {V1} is already current; nothing was changed")
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+}
+
+#[test]
+fn refuses_when_the_journal_cannot_be_trusted_and_keeps_the_current_version() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let cfg = config();
+    let journal_path = data_of(&data)
+        .join(&cfg.install_dir_relative)
+        .join(&cfg.apply_journal_file);
+    let mut content = fs::read_to_string(&journal_path).unwrap();
+    content.push_str("{\"schema_version\":1,");
+    fs::write(&journal_path, content).unwrap();
+    let before = snapshot(&data_of(&data));
+
+    let error = update(&data, &package_of(V2, b"daemon two")).unwrap_err();
+
+    assert!(
+        error.starts_with("installation journal cannot be trusted, nothing was changed:"),
+        "{error}"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+}
+
+#[test]
+fn updated_installation_remains_compatible_with_installer_resume() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    update(&data, &package_of(V2, b"daemon two")).unwrap();
+
+    let resumed = installer_apply::run_install(true, false, data_env(&data), None, &[]).unwrap();
+
+    assert!(
+        resumed.iter().all(|line| line.ends_with("already_done")),
+        "{resumed:?}"
+    );
+}
+
+#[test]
+fn refuses_without_consent_before_reading_anything() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+
+    let error = run_command(
+        false,
+        false,
+        data_local(&data),
+        request_for(&package_of(V2, b"daemon two")),
+        &[],
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        "--update changes the current version and needs explicit consent: pass --consent \
+         (or --dry-run to check the update only)"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+    // The refusal comes before the environment or the package is read.
+    let blocked = TestDir::new();
+    let error = run_command(false, false, None, request_for(&blocked), &[]).unwrap_err();
+    assert!(error.contains("needs explicit consent"), "{error}");
+}
+
+#[test]
+fn dry_run_checks_the_update_without_writing() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+    let package = package_of(V2, b"daemon two");
+
+    let line = run_command(false, true, data_local(&data), request_for(&package), &[]).unwrap();
+
+    assert_eq!(line, format!("update: would_run ({V1} -> {V2})"));
+    assert_eq!(snapshot(&data_of(&data)), before);
+    // With both flags the run stays a dry run.
+    let line = run_command(true, true, data_local(&data), request_for(&package), &[]).unwrap();
+    assert_eq!(line, format!("update: would_run ({V1} -> {V2})"));
+    assert_eq!(snapshot(&data_of(&data)), before);
+}
+
+#[test]
+fn dry_run_refuses_what_the_update_would_refuse() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+    let dry_run = |package: &TestDir| {
+        run_command(false, true, data_local(&data), request_for(package), &[]).unwrap_err()
+    };
+
+    assert_eq!(
+        dry_run(&package_of(V1, b"daemon one")),
+        format!("version {V1} is already current; nothing was changed")
+    );
+    let tampered = package_of(V2, b"daemon two");
+    fs::write(tampered.0.join("pkg/bin/daemon"), b"daemon tampered").unwrap();
+    assert_eq!(
+        dry_run(&tampered),
+        "package blocked, nothing was changed: digest does not match manifest: bin/daemon"
+    );
+    let cfg = config();
+    let journal_path = data_of(&data)
+        .join(&cfg.install_dir_relative)
+        .join(&cfg.apply_journal_file);
+    let mut content = fs::read_to_string(&journal_path).unwrap();
+    content.push_str("{\"schema_version\":1,");
+    fs::write(&journal_path, content).unwrap();
+    let damaged = snapshot(&data_of(&data));
+    assert!(
+        dry_run(&package_of(V2, b"daemon two"))
+            .starts_with("installation journal cannot be trusted, nothing was changed:")
+    );
+    assert_eq!(snapshot(&data_of(&data)), damaged);
+    assert_ne!(damaged, before);
+
+    let empty = TestDir::new();
+    assert_eq!(
+        run_command(
+            false,
+            true,
+            data_local(&empty),
+            request_for(&package_of(V2, b"two")),
+            &[]
+        )
+        .unwrap_err(),
+        "no current version is installed; nothing was changed"
+    );
+    assert_eq!(fs::read_dir(data_of(&empty)).unwrap().count(), 0);
+}

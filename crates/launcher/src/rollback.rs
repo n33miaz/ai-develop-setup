@@ -5,7 +5,7 @@ use std::{ffi::OsString, io, path::PathBuf};
 
 use crate::{
     install::{self, ProductRoot},
-    installer_apply::{self, FileJournal, Journal, Outcome, PACKAGE_STEP, StepResult},
+    installer_apply::{self, Outcome, PACKAGE_STEP},
     installer_config::InstallerConfig,
     journal,
 };
@@ -101,18 +101,27 @@ pub(crate) fn run_command(
     if product.path() != root {
         return Err("the product folder is not the install folder; nothing was changed".into());
     }
-    let activations = match journal::open(&root) {
-        Ok(dir) => journal::completion_details(&dir, &config.apply_journal_file, PACKAGE_STEP),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error),
-    }
-    .map_err(|error| {
-        format!("installation journal cannot be trusted, nothing was changed: {error}")
-    })?;
-    let plan = plan(&product, &activations)?;
+    let untrusted_journal =
+        |error| format!("installation journal cannot be trusted, nothing was changed: {error}");
+    let dir = match journal::open(&root) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err("no version is current, so there is nothing to roll back from".into());
+        }
+        Err(error) => return Err(untrusted_journal(error)),
+    };
+    let file = &config.apply_journal_file;
+    let activations =
+        journal::completion_details(&dir, file, PACKAGE_STEP).map_err(untrusted_journal)?;
+    let preview = plan(&product, &activations)?;
     if dry_run {
-        return Ok(vec![plan.line("would_run")]);
+        return Ok(vec![preview.line("would_run")]);
     }
+    let mut locked = journal::Locked::open(&dir, file).map_err(untrusted_journal)?;
+    let activations = locked
+        .completion_details(PACKAGE_STEP)
+        .map_err(untrusted_journal)?;
+    let plan = plan(&product, &activations)?;
     let (to, label) = match &plan {
         Plan::Switch { to, .. } => {
             product.switch_current(to).map_err(|error| {
@@ -122,21 +131,14 @@ pub(crate) fn run_command(
         }
         Plan::Record { current } => (current, "already_done"),
     };
-    FileJournal {
-        folder: root,
-        file: config.apply_journal_file,
-    }
-    .record(&StepResult {
-        id: PACKAGE_STEP.into(),
-        outcome: Outcome::Done,
-        detail: Some(to.clone()),
-    })
-    .map_err(|error| {
-        format!(
-            "{}\nprogress journal not written: {error}; run the command again to record it",
-            plan.line(label)
-        )
-    })?;
+    locked
+        .append(PACKAGE_STEP, Outcome::Done, Some(to))
+        .map_err(|error| {
+            format!(
+                "{}\nprogress journal not written: {error}; run the command again to record it",
+                plan.line(label)
+            )
+        })?;
     Ok(vec![plan.line(label)])
 }
 
