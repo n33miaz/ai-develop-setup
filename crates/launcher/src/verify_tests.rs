@@ -16,13 +16,18 @@ fn digest_of(bytes: &[u8]) -> String {
 }
 
 fn manifest(files: &[(&str, &[u8])]) -> RecordUpdateManifestV1 {
+    manifest_for("dev-20300102-0123456", files)
+}
+
+/// A manifest of `build` listing `files` with their digests.
+pub(crate) fn manifest_for(build: &str, files: &[(&str, &[u8])]) -> RecordUpdateManifestV1 {
     let files: Vec<_> = files
         .iter()
         .map(|(path, bytes)| json!({ "path": path, "sha256": digest_of(bytes) }))
         .collect();
     serde_json::from_value(json!({
         "version": 1,
-        "build": "dev-20300102-0123456",
+        "build": build,
         "commit": "0123456789abcdef0123456789abcdef01234567",
         "created_at": "2030-01-02T03:04:05Z",
         "files": files,
