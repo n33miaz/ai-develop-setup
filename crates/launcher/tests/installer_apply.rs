@@ -371,3 +371,114 @@ fn update_command_switches_to_a_new_package_and_allows_rollback() {
     );
     assert_eq!(fs::read(product.join("current")).unwrap(), BUILD.as_bytes());
 }
+
+const USER_STATE: [(&str, &[u8]); 2] = [
+    ("private/notes.txt", b"synthetic private note"),
+    ("profiles/work/settings.json", b"{\"synthetic\":true}"),
+];
+
+/// Writes synthetic per-user files into the data folders the installer created.
+fn seed_user_state(product: &Path) {
+    for (relative, bytes) in USER_STATE {
+        let path = product.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+fn assert_user_state_intact(product: &Path) {
+    for (relative, bytes) in USER_STATE {
+        assert_eq!(
+            fs::read(product.join(relative)).unwrap(),
+            bytes,
+            "{relative}"
+        );
+    }
+}
+
+fn assert_healthy(product: &Path, version: &str, content: &[u8]) {
+    assert_eq!(
+        fs::read(product.join("current")).unwrap(),
+        version.as_bytes()
+    );
+    assert_eq!(
+        fs::read(product.join("versions").join(version).join("bin/daemon")).unwrap(),
+        content
+    );
+}
+
+#[test]
+fn a_failed_update_keeps_the_previous_healthy_version_and_user_state() {
+    let scratch = Scratch::new("update-failed");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    write_next_package(&scratch);
+    let product = scratch.0.join("local/ai-develop-setup");
+    seed_user_state(&product);
+    let journal = fs::read(product.join("installer-apply.jsonl")).unwrap();
+    fs::create_dir_all(product.join("versions").join(NEXT_BUILD)).unwrap();
+
+    let output = scratch.run(&[
+        "--update",
+        "--consent",
+        "--package",
+        "pkg2",
+        "--public-key",
+        "test.pub",
+    ]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("current version kept at {BUILD}")),
+        "{stderr}"
+    );
+    assert_healthy(&product, BUILD, CONTENT);
+    assert_user_state_intact(&product);
+    assert!(
+        !product
+            .join("versions")
+            .join(NEXT_BUILD)
+            .join("bin")
+            .exists()
+    );
+    let after = fs::read(product.join("installer-apply.jsonl")).unwrap();
+    assert!(after.starts_with(&journal));
+    assert!(!String::from_utf8_lossy(&after).contains(NEXT_BUILD));
+}
+
+#[test]
+fn a_rollback_after_an_update_restores_the_previous_version_and_keeps_user_state() {
+    let scratch = Scratch::new("rollback-state");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    write_next_package(&scratch);
+    let product = scratch.0.join("local/ai-develop-setup");
+    seed_user_state(&product);
+    let update = [
+        "--update",
+        "--consent",
+        "--package",
+        "pkg2",
+        "--public-key",
+        "test.pub",
+    ];
+    assert!(scratch.run(&update).status.success());
+    assert_healthy(&product, NEXT_BUILD, NEXT_CONTENT);
+
+    let plan = scratch.run(&["--rollback-apply", "--dry-run"]);
+    assert!(plan.status.success(), "{plan:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&plan.stdout).trim(),
+        format!("rollback: would_run ({NEXT_BUILD} -> {BUILD})")
+    );
+    assert_healthy(&product, NEXT_BUILD, NEXT_CONTENT);
+
+    let output = scratch.run(&["--rollback-apply", "--consent"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_healthy(&product, BUILD, CONTENT);
+    assert_eq!(
+        fs::read(product.join("versions").join(NEXT_BUILD).join("bin/daemon")).unwrap(),
+        NEXT_CONTENT
+    );
+    assert_user_state_intact(&product);
+}
