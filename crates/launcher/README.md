@@ -149,6 +149,28 @@ inicial é a pasta `profiles` de `apply_folders`.
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
+| `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
+| `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
+
+### Sondagem de status das ferramentas
+
+O módulo `tool_status` é a fonte real de status do `--installer-apply`: para cada ferramenta de
+`first_run_tools` roda só o comando de status documentado (`claude auth status`, `codex login
+status`), fixo no código e nunca vindo de configuração ou pedido. O processo recebe o ambiente
+da política de `ads-child-env` (lista de permissão e padrões de negação de `defaults/harnesses.toml`),
+sem entrada padrão, sem janela e com o tempo e o tamanho de saída limitados; passado o tempo, é
+encerrado. A execução passa por um `CommandRunner` injetável, e os testes nunca iniciam uma
+ferramenta real (`run_install` usa fontes vazias em teste; `run_install_with` recebe as fontes).
+
+Só os campos permitidos são lidos: logado (código de saída e `loggedIn`), `authMethod`,
+provedor, tipo de plano e `configDirectory`. Valores de identificador só valem se forem curtos e
+simples (minúsculas, dígitos, `.`, `_`, `-`); o resto é descartado, assim como qualquer chave fora
+da lista (por exemplo token ou e-mail). Para o Codex, o método vem de frases fixas do texto, que
+não é guardado. Código de saída 0 é logado e 1 é não logado; outro código, saída ilegível ou
+maior que o limite, programa ausente e tempo esgotado viram `no_status` com o motivo
+(`not_found`, `timeout`, `exit_error`, `unexpected_output`, `unsupported`). O diário recebe só o
+estado e o motivo, nunca a saída nem os campos lidos. A sonda nunca executa login ou logout nem
+abre credencial (C1) e não define `CLAUDE_CONFIG_DIR`: a ferramenta usa a pasta padrão da conta.
 
 ## Aplicação do plano do instalador
 
@@ -304,6 +326,26 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.
 
+## Rollback
+
+`ads-launcher --rollback-apply --consent` volta o ponteiro `current` para a versão anterior. O
+`install_package` grava no diário a versão que ficou atual, e o rollback lê esse histórico: a versão
+anterior é a última ativação registrada que difere da atual. Um segundo rollback volta, portanto,
+à versão que o primeiro deixou. Antes de trocar, o comando confere que a pasta da versão anterior
+existe, é privada da conta e bate com o recibo final dela; qualquer divergência recusa, sem alterar
+nada. A troca usa a mesma gravação atômica do ponteiro da instalação. Nenhuma pasta de versão é
+criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
+
+Sem `--consent` o comando recusa e não lê nada; com `--dry-run`, no lugar de `--consent`, imprime
+`rollback: would_run (<atual> -> <anterior>)` e não grava nada. Sem instalação, sem versão atual ou
+sem versão anterior no diário (um diário gravado antes de o passo `install_package` registrar a
+versão não tem histórico), sai com erro e código diferente de zero.
+
+O ponteiro é trocado antes da linha do diário. Se a execução parar entre os dois, a nova execução vê
+que a versão atual já é uma ativação conhecida e só grava a linha (`rollback: already_done`).
+O passo gravado continua sendo `install_package`, que a [desinstalação](#aplicação-da-desinstalação)
+já reconhece.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
@@ -344,7 +386,7 @@ e só relata o resultado ([relatório de simulação](../../docs/installer.md#re
 `--installer-apply --consent --package <dir>` roda a mesma conferência antes de
 [instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
 ligada à atualização nem à inicialização. A consulta de saúde e a confirmação do
-commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
+commit dependem de um contrato ainda ausente no daemon. A troca de versão na atualização fica
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
 

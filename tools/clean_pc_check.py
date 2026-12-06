@@ -4,12 +4,14 @@ Read-only: nothing here deletes or moves a file.
 
     clean_pc_check.py snapshot --base DIR --product REL [--product REL ...] --out FILE
     clean_pc_check.py verify --base DIR --product REL [--product REL ...] --snapshot FILE
+    clean_pc_check.py powershell-check --launcher EXE
 """
 
 import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -101,9 +103,41 @@ def verify(base, products, before):
     return problems + diff(before, snapshot(base, products))
 
 
+def run_launcher(launcher, *args, timeout=30):
+    """Run the launcher and return `(exit code, stdout)`; the inherited environment is left as is."""
+    done = subprocess.run([str(launcher), *args], capture_output=True, text=True, timeout=timeout, check=False)
+    return done.returncode, done.stdout
+
+
+def powershell_check(launcher, runner=None):
+    """Run `ads-launcher --powershell-check` and return `(ok, message)`.
+
+    `ready` and `not_found` pass; `store_alias_only` and unreadable output fail.
+    `runner(launcher, *args)` is injectable so tests need no binary.
+    """
+    runner = runner or run_launcher
+    try:
+        _, out = runner(launcher, "--powershell-check")
+        report = json.loads(out)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, f"powershell-check could not run the launcher: {error}"
+    except ValueError:
+        return False, "powershell-check printed output that is not valid JSON"
+    status = report.get("status") if isinstance(report, dict) else None
+    if status in ("ready", "not_found"):
+        return True, f"powershell-check: {status}"
+    if status == "store_alias_only":
+        return False, (
+            "powershell-check: only the Microsoft Store pwsh.exe alias is on PATH; "
+            "see docs/tools.md#codex-no-windows-powershell-da-store-falha-no-sandbox"
+        )
+    return False, f"powershell-check printed an unknown status: {status!r}"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("powershell-check").add_argument("--launcher", required=True)
     for name in ("snapshot", "verify"):
         command = sub.add_parser(name)
         command.add_argument("--base", required=True)
@@ -112,6 +146,10 @@ def main(argv=None):
     sub.choices["verify"].add_argument("--snapshot", required=True)
     args = parser.parse_args(argv)
 
+    if args.command == "powershell-check":
+        ok, message = powershell_check(args.launcher)
+        print(f"clean-pc: {message}", file=None if ok else sys.stderr)
+        return 0 if ok else 1
     if args.command == "snapshot":
         Path(args.out).write_text(json.dumps(snapshot(args.base, args.product), sort_keys=True), encoding="utf-8")
         return 0
