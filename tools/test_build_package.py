@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import json
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -392,6 +393,24 @@ class PackageTest(unittest.TestCase):
         for key in ("daemon_program", "ptyhost_program", "shell_program"):
             line = next(row for row in text.splitlines() if row.startswith(key))
             self.assertIn(line.split('"')[1], build_package.WINDOWS_COMPONENTS)
+
+    def fixture_dir(self):
+        return Path(__file__).resolve().parent / "package" / "fixture"
+
+    def test_fixture_package_satisfies_the_default_inventory(self):
+        _, manifest_path = build_package.build(self.fixture_dir(), "0.1.0", self.root / "fixture-inv")
+        found = build_package.check_inventory(build_package.load_manifest(manifest_path))
+        self.assertEqual(found, [name + build_package.EXE_SUFFIX for name in build_package.WINDOWS_COMPONENTS])
+        self.assertEqual(build_package.main(["inventory", "--manifest", str(manifest_path)]), 0)
+
+    def test_fixture_package_without_the_shell_fails_the_inventory(self):
+        source = self.root / "fixture-no-shell"
+        shutil.copytree(self.fixture_dir(), source)
+        (source / "ads-shell.exe").unlink()
+        _, manifest_path = build_package.build(source, "0.1.0", self.root / "fixture-inv-no-shell")
+        with self.assertRaisesRegex(build_package.PackageError, "ads-shell.exe"):
+            build_package.check_inventory(build_package.load_manifest(manifest_path))
+        self.assertEqual(build_package.main(["inventory", "--manifest", str(manifest_path)]), 1)
 
     def test_inventory_rejects_nested_component_names(self):
         """Nomes de componente com separador de caminho, '..' ou absolutos são rejeitados."""
