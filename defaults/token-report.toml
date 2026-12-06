@@ -1,0 +1,17 @@
+[weights]
+input = 1.0
+cache_read = 0.1
+cache_write_5m = 1.25
+cache_write_1h = 2.0
+output = 5.0
+
+[thresholds]
+chat_context = 250000
+initial_context = 100000
+tool_output_chars = 20000
+
+[scan]
+deny_folders = []
+worktree_markers = ["/worktrees/", "-wt/"]
+headless_entrypoints = ["sdk-cli", "sdk-ts", "sdk-py"]
+limit_patterns = ["usage limit", "hit your limit", "limit reached", "5-hour limit"]
