@@ -227,14 +227,22 @@ fn the_apply_command_journals_the_probe_result_and_no_raw_output() {
     };
     let secret = r#"{"loggedIn":true,"accessToken":"sk-ant-leak","authMethod":"api_key"}"#;
 
-    let lines = run_install_with(true, false, env, None, &[], |_| {
-        let (claude, _) = source("claude", output(0, secret));
-        let (codex, _) = source("codex", Err(Failure::NotFound));
-        Ok(vec![
-            Box::new(claude) as Box<dyn StatusSource>,
-            Box::new(codex),
-        ])
-    })
+    let lines = run_install_with(
+        true,
+        false,
+        env,
+        None,
+        &[],
+        |_| {
+            let (claude, _) = source("claude", output(0, secret));
+            let (codex, _) = source("codex", Err(Failure::NotFound));
+            Ok(vec![
+                Box::new(claude) as Box<dyn StatusSource>,
+                Box::new(codex),
+            ])
+        },
+        Some(crate::installer_apply::tests::ready_probe()),
+    )
     .unwrap();
 
     assert!(

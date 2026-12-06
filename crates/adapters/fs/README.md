@@ -339,8 +339,11 @@ Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e 
 
 ```
 Organizer::new(pasta escolhida)            // abre a cerca nome a nome, como a do executor
+organizer.list(teto) -> Vec<Entry> | Stop   // a listagem do ensaio, a mesma da aplicação
 organizer.apply(registro, política, cerca) -> Outcome | ApplyFailure { stop, outcome }
 ```
+
+- **A listagem do ensaio é a da aplicação.** `list` abre a cerca e lista o primeiro nível pelos mesmos identificadores abertos e com a mesma classificação que a aplicação usa, sem seguir link e sem alterar nada; lê no máximo `teto` + 1 nomes, para o planejador recusar a pasta acima do teto sem ler o resto.
 
 - **O ensaio não toca em nada.** Um registro ainda em ensaio, ou sem nenhum item consentido, devolve um `Outcome` vazio sem nenhum acesso ao disco: quem decide é o `executable` do núcleo, que é puro.
 - **A listagem de agora tem de planejar o mesmo registro.** Com itens consentidos, a aplicação abre a cerca — que tem de ser exatamente a pasta que o `root` do registro nomeia — e lista as entradas do primeiro nível por identificadores abertos, sem seguir link. Essa listagem é planejada de novo, com a mesma política: os movimentos (qualquer que seja o consentimento) e os itens pulados têm de ser os do registro. Entrada nova, entrada que sumiu, arquivo que virou link ou pasta, pasta que virou repositório ou que agora lista uma credencial de CLI: `E_FS_CHANGED`, com o disco intacto.
