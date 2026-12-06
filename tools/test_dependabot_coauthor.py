@@ -153,6 +153,25 @@ class WriteGrantsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(write_grants(text), expected)
 
+    def test_inline_mapping_variants(self):
+        cases = {
+            "permissions: { contents: write }": ["contents"],
+            "permissions: { id-token: write }": ["id-token"],
+            "permissions:   {   id-token:   write ,  contents:read  ,  actions : write }": ["id-token", "actions"],
+            "permissions: {id-token: write,contents: write}": ["id-token", "contents"],
+            'permissions: { "id-token": "write" }': ["id-token"],
+            "permissions: {\n  contents: write,\n  id-token: write\n}": ["contents", "id-token"],
+            "permissions: { contents: read, id-token: none }": [],
+            "permissions: { contents: read, pull-requests: read }": [],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(write_grants(text), expected)
+
+    def test_block_mapping_still_detected(self):
+        text = "permissions:\n  contents: read\n  id-token: write\n  actions: write\n"
+        self.assertEqual(write_grants(text), ["id-token", "actions"])
+
     def test_apostrophe_in_value_does_not_open_quote(self):
         # The apostrophe in "Don't" should NOT open a YAML quote,
         # so the inline comment should be stripped and not count as a grant.
