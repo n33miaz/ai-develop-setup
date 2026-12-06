@@ -108,3 +108,47 @@ A guarda lê o evento (JSON no stdin) e faz uma de duas coisas: descarta (códig
 **Modo de conferência.** `ADS_CAPTURE_GUARD_HOOK=<gravador> python tools/memory_capture_guard.py --check <settings.json> [...]` lista as entradas de hook que ainda chamam o gravador direto, sem a guarda. Código 0 = nenhuma, 1 = achou, 2 = arquivo ilegível ou parâmetro ausente.
 
 Testes: `python -m unittest discover -s tools -p 'test_memory_capture_guard.py'`.
+
+## Detecção das ferramentas no primeiro uso (só status)
+
+Plano para o passo `tool_status:<ferramenta>` do instalador ([ADR 0029](adr/0029-installer-v0-1-0.md), [Instalador](installer.md#primeiro-uso)). Nada aqui é código novo: o adaptador de status já existe no módulo `tool_status` do lançador (`crates/launcher/src/tool_status.rs`) e o instalador só o chama pelo `first_run`.
+
+**O que o instalador pode chamar.** Apenas `ProbeSource`, que implementa `StatusSource`. O comando é fixo no código, nunca vem de configuração nem de pedido, e só existe para duas ferramentas:
+
+| Ferramenta | Comando | Formato | Código de saída |
+|---|---|---|---|
+| `claude` | `claude auth status` | objeto JSON | 0 logado, 1 não logado |
+| `codex` | `codex login status` | texto livre | 0 logado, 1 não logado |
+
+Qualquer outro nome de `first_run_tools` vira `no_status:unsupported` e nada é executado. Antigravity, Qwen Code e Copilot CLI não têm comando de status adotado; entram só depois de uma entrada em `spec` e de um teste. Nenhum comando de login ou logout é executado (C1, [ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)).
+
+**Campos não secretos que ele consome.** Lista permitida da ADR 0022, e nada além dela:
+
+| Campo do contrato | Chave no JSON do `claude` | Regra de aceite |
+|---|---|---|
+| `logged_in` | `loggedIn`, combinado com o código de saída | booleano; o código de saída 0 com `loggedIn: false` vale como não logado |
+| `auth_method` | `authMethod` (no `codex`, só as frases fixas "chatgpt" e "api key") | até 32 caracteres de `a-z`, `0-9`, `.`, `_`, `-` |
+| `provider` | `apiProvider` ou `provider` | mesma regra |
+| `plan_type` | `subscriptionType` ou `planType` | mesma regra |
+| `config_directory` | `configDirectory` | caminho absoluto válido; outro valor é descartado |
+
+E-mail, organização, identificador de conta, token e qualquer outra chave são ignorados na leitura. O valor fora da regra é descartado, não cortado. A saída bruta nunca vai para o diário nem para o log: o diário recebe só `logged_in`, `not_logged_in` ou `no_status:<motivo>`.
+
+**Como o comando roda.** Ambiente limpo (`ads-child-env`, lista permitida), sem entrada, sem janela, erro padrão descartado. Parâmetros de `defaults/installer.toml`, todos trocáveis: `first_run_tools` (padrão `claude`, `codex`; lista vazia não consulta nenhuma), `tool_status_timeout_ms` (padrão 5000, aceito 1 a 60000) e `tool_status_max_output_bytes` (padrão 65536, aceito 1 a 1048576). A validação desses valores está em `InstallerConfig::parse` (`crates/launcher/src/installer_config.rs`). Passado o tempo limite, o processo é encerrado.
+
+**Resultados e como testar.** Os testes usam um `CommandRunner` falso, então nenhuma ferramenta real é iniciada (arquivo `crates/launcher/src/tool_status_tests.rs`).
+
+| Cenário | Motivo registrado | Teste |
+|---|---|---|
+| Programa ausente | `no_status:not_found` | `a_missing_binary_is_no_status_with_the_reason`; `the_system_runner_reports_a_missing_program` (sem fake, processo real inexistente) |
+| Tempo limite | `no_status:timeout` | `a_timeout_is_no_status_with_the_reason` |
+| Saída malformada (JSON ilegível com código 0, saída maior que o limite) ou código fora de 0 e 1 | `no_status:unexpected_output` ou `no_status:exit_error` | `bad_exit_codes_and_unexpected_output_give_no_status` |
+| Campo fora da lista ou valor inválido | campo descartado; estado mantido | `fields_outside_the_allowed_list_are_dropped`; `an_invalid_config_directory_is_dropped` |
+| Ferramenta sem comando conhecido | `no_status:unsupported`, nada executado | `an_unknown_tool_is_unsupported_and_runs_nothing` |
+| Ambiente do filho | só nomes permitidos | `the_child_environment_keeps_only_allowed_names` |
+| Diário sem saída bruta | só o estado | `the_apply_command_journals_the_probe_result_and_no_raw_output` |
+| Limites da configuração | erro de validação | `installer_defaults_tests.rs`, casos de `tool_status_timeout_ms` e `tool_status_max_output_bytes` |
+
+Comando: `cargo test -p ads-launcher tool_status` e `cargo test -p ads-launcher installer_defaults`.
+
+**Lacunas do plano (a fazer, cada uma com teste antes de entrar).** O adaptador observa a conta `primary`; o apelido da conta por perfil ainda não é passado. A conferência de `authMethod` contra `api_key`, `oauth_token` e `api_key_helper` (ADR 0022) é do consumidor do status, não da sondagem. Os formatos de saída dos dois comandos foram vistos na documentação de cada ferramenta e podem mudar: saída que o parser não entende cai em `unexpected_output`, nunca em "logado" sem campos. Ligar uma fonte de status ao primeiro uso real continua na lista de pendências do [Instalador](installer.md).
