@@ -25,6 +25,7 @@ fn first_run(folders: Vec<FolderCheck>) -> Plan {
     Plan {
         folders,
         tools: Vec::new(),
+        vault: None,
     }
 }
 

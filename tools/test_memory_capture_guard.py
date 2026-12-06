@@ -1,0 +1,227 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+GUARD = Path(__file__).with_name("memory_capture_guard.py")
+
+FAKE_HOOK = """\
+import os, sys
+data = sys.stdin.buffer.read()
+with open(os.environ["FAKE_HOOK_LOG"], "ab") as log:
+    log.write(data + b"\\n--\\n")
+sys.stdout.write("recorded:%d" % len(data))
+sys.stderr.write("")
+sys.exit(int(os.environ.get("FAKE_HOOK_EXIT", "0")))
+"""
+
+WORK = "C:\\work\\Acme"
+OTHER = "D:\\clients\\Beta"
+
+
+def event(**fields):
+    return json.dumps({"hook_event_name": "UserPromptSubmit", **fields})
+
+
+class GuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.hook = self.base / "fake_hook.py"
+        self.hook.write_text(FAKE_HOOK)
+        self.log = self.base / "log.bin"
+        self.neutral = self.base / "neutral"
+        self.neutral.mkdir()
+
+    def run_guard(self, payload, folders=WORK, cwd=None, extra_env=None, command="default"):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ADS_CAPTURE_GUARD")}
+        env.pop("CLAUDE_PROJECT_DIR", None)
+        env["FAKE_HOOK_LOG"] = str(self.log)
+        if folders is not None:
+            env["ADS_CAPTURE_GUARD_FOLDERS"] = folders
+        env.update(extra_env or {})
+        if command == "default":
+            command = [sys.executable, str(self.hook)]
+        args = [sys.executable, "-I", str(GUARD), "--", *command]
+        return subprocess.run(
+            args, input=payload.encode(), capture_output=True, cwd=cwd or self.neutral, env=env, timeout=60
+        )
+
+    def forwarded(self):
+        return self.log.read_bytes() if self.log.exists() else b""
+
+    def assert_dropped(self, payload, **kwargs):
+        done = self.run_guard(payload, **kwargs)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        self.assertEqual(self.forwarded(), b"")
+
+    def assert_forwarded(self, payload, **kwargs):
+        done = self.run_guard(payload, **kwargs)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.forwarded(), payload.encode() + b"\n--\n")
+        return done
+
+    def test_clean_event_is_forwarded_untouched(self):
+        payload = event(prompt="hello  ", cwd=str(self.neutral)) + "\n"
+        done = self.assert_forwarded(payload)
+        self.assertEqual(done.stdout, f"recorded:{len(payload.encode())}".encode())
+
+    def test_non_json_bytes_are_forwarded_untouched(self):
+        self.assert_forwarded("not json \u00e9 at all")
+
+    def test_exit_code_and_output_pass_through(self):
+        done = self.run_guard(event(prompt="x"), extra_env={"FAKE_HOOK_EXIT": "7"})
+        self.assertEqual(done.returncode, 7)
+        self.assertTrue(done.stdout.startswith(b"recorded:"))
+
+    def test_inactive_when_no_folders(self):
+        self.assert_forwarded(event(prompt=WORK), folders="")
+        self.log.unlink()
+        self.assert_forwarded(event(prompt=WORK), folders=None)
+
+    def test_drop_current_directory_inside_folder(self):
+        guarded = self.base / "work" / "Acme"
+        (guarded / "src").mkdir(parents=True)
+        self.assert_dropped(event(prompt="x"), folders=str(guarded), cwd=guarded / "src")
+
+    def test_drop_project_directory_variable(self):
+        self.assert_dropped(
+            event(prompt="x"), extra_env={"CLAUDE_PROJECT_DIR": WORK + "\\app"}
+        )
+
+    def test_project_directory_variable_names_are_a_parameter(self):
+        self.assert_dropped(
+            event(prompt="x"),
+            extra_env={"MY_DIR": "C:/work/Acme", "ADS_CAPTURE_GUARD_DIR_VARS": "OTHER;MY_DIR"},
+        )
+
+    def test_drop_drive_path_backslash(self):
+        self.assert_dropped(event(prompt="see C:\\work\\Acme\\src\\a.py"))
+
+    def test_drop_drive_path_forward_slash(self):
+        self.assert_dropped(event(cwd="C:/work/Acme/src"))
+
+    def test_drop_escaped_backslashes_in_raw_json(self):
+        payload = '{"cwd": "C:\\\\work\\\\Acme\\\\src"}'
+        self.assertIn("C:\\\\work", payload)
+        self.assert_dropped(payload)
+
+    def test_drop_unicode_escaped_path(self):
+        self.assert_dropped('{"cwd": "\\u0043:/work/Acme"}')
+
+    def test_drop_posix_mount_paths(self):
+        for text in ("/c/work/Acme/x", "/mnt/c/work/Acme", "/cygdrive/c/work/acme/x"):
+            with self.subTest(text=text):
+                self.assert_dropped(event(cwd=text))
+
+    def test_drop_dashed_folder_name(self):
+        self.assert_dropped(event(transcript_path="/home/u/.tool/projects/C--work-Acme/s.jsonl"))
+        self.assert_dropped(event(transcript_path="/home/u/.tool/projects/C--work-Acme-src/s.jsonl"))
+
+    def test_case_insensitive(self):
+        self.assert_dropped(event(cwd="c:\\WORK\\acme"))
+
+    def test_lookalike_folder_is_not_dropped(self):
+        for text in (
+            "C:\\work\\Acme2\\x",
+            "C:/work/Acme-old/x",
+            "C:\\\\work\\\\Acme_copy",
+            "/mnt/c/work/Acmeish",
+            "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
+            "XC:\\work\\Acme",
+        ):
+            with self.subTest(text=text):
+                if self.log.exists():
+                    self.log.unlink()
+                self.assert_forwarded(event(cwd=text))
+
+    def test_lookalike_current_directory_is_not_dropped(self):
+        look = self.base / "work" / "Acme2"
+        look.mkdir(parents=True)
+        self.assert_forwarded(event(prompt="x"), folders=str(self.base / "work" / "Acme"), cwd=look)
+
+    def test_two_guarded_folders(self):
+        both = f"{WORK};{OTHER}"
+        self.assert_dropped(event(cwd="C:\\work\\Acme"), folders=both)
+        self.assert_dropped(event(cwd="D:/clients/Beta/x"), folders=both)
+        self.assert_dropped(event(cwd="/d/clients/Beta"), folders=f" ;{both};")
+        self.assert_forwarded(event(cwd="E:\\other"), folders=both)
+
+    def test_missing_hook_command_does_not_break_the_caller(self):
+        done = self.run_guard(event(prompt="x"), command=[str(self.base / "no-such-hook")])
+        self.assertEqual((done.returncode, done.stdout), (0, b""))
+        done = self.run_guard(event(prompt="x"), command=[])
+        self.assertEqual((done.returncode, done.stdout), (0, b""))
+
+    def test_hook_command_from_parameter(self):
+        done = self.run_guard(
+            event(prompt="x"),
+            command=[],
+            extra_env={"ADS_CAPTURE_GUARD_HOOK": f'"{sys.executable}" "{self.hook}"'},
+        )
+        self.assertTrue(done.stdout.startswith(b"recorded:"))
+
+    def test_fail_closed_on_internal_error(self):
+        # A guarded entry that cannot be turned into a matcher must drop the event, not forward it.
+        done = self.run_guard(event(prompt="x"), folders="\\")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        self.assertEqual(self.forwarded(), b"")
+
+
+class CheckModeTest(unittest.TestCase):
+    RECORDER = "recorder-cli hook run"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def settings(self, name, commands):
+        entries = [{"matcher": "", "hooks": [{"type": "command", "command": c}]} for c in commands]
+        path = self.base / name
+        path.write_text(json.dumps({"hooks": {"UserPromptSubmit": entries}, "other": "recorder-cli hook run"}))
+        return str(path)
+
+    def check(self, *files, recorder=RECORDER):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ADS_CAPTURE_GUARD")}
+        if recorder is not None:
+            env["ADS_CAPTURE_GUARD_HOOK"] = recorder
+        return subprocess.run(
+            [sys.executable, "-I", str(GUARD), "--check", *files],
+            capture_output=True, text=True, env=env, timeout=60,
+        )
+
+    def test_reports_direct_recorder_calls(self):
+        bad = self.settings("bad.json", [f'"{self.RECORDER}" --x', "unrelated"])
+        done = self.check(bad)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("UserPromptSubmit", done.stdout)
+        self.assertIn("calls the recorder directly", done.stdout)
+        self.assertNotIn("unrelated", done.stdout)
+
+    def test_guarded_entries_pass(self):
+        ok = self.settings("ok.json", [f"python tools/memory_capture_guard.py -- {self.RECORDER}"])
+        done = self.check(ok)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_mixed_files_report_only_the_bad_one(self):
+        ok = self.settings("ok.json", ["echo hi"])
+        bad = self.settings("bad.json", [self.RECORDER])
+        done = self.check(ok, bad)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("bad.json", done.stdout)
+        self.assertNotIn("ok.json", done.stdout)
+
+    def test_unreadable_file_and_missing_parameter_are_errors(self):
+        self.assertEqual(self.check(str(self.base / "missing.json")).returncode, 2)
+        ok = self.settings("ok.json", ["echo hi"])
+        self.assertEqual(self.check(ok, recorder=None).returncode, 2)
+        self.assertEqual(self.check().returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

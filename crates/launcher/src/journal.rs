@@ -3,7 +3,7 @@
 use std::{
     fmt,
     fs::{File, TryLockError},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
 };
 
@@ -92,8 +92,8 @@ pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>>
 }
 
 /// The details `step` completed with, oldest first, one per completion, with a repeat of the
-/// previous detail dropped. A completion without a detail is skipped. None when the file does not
-/// exist. A file that is not the user's own, is damaged or has another schema version is an error.
+/// previous detail dropped. A failure naming the same detail cancels the preceding completion.
+/// Without a detail or a file there is nothing to report. An invalid or unowned file is refused.
 pub(crate) fn completion_details(
     dir: &ControlDir,
     file: &str,
@@ -106,15 +106,21 @@ pub(crate) fn completion_details(
     };
     let mut bytes = Vec::new();
     journal.read_to_end(&mut bytes)?;
+    activation_history(&dir.path().join(file), &bytes, step)
+}
+
+fn activation_history(path: &Path, bytes: &[u8], step: &str) -> io::Result<Vec<String>> {
     let mut details: Vec<String> = Vec::new();
-    for entry in lines(&dir.path().join(file), &bytes)? {
-        if entry.step != step || !entry.outcome.completes() {
+    for entry in lines(path, bytes)? {
+        if entry.step != step {
             continue;
         }
-        if let Some(detail) = entry.detail
-            && details.last() != Some(&detail)
-        {
-            details.push(detail);
+        if let Some(detail) = entry.detail {
+            if entry.outcome.completes() && details.last() != Some(&detail) {
+                details.push(detail);
+            } else if entry.outcome == Outcome::Failed && details.last() == Some(&detail) {
+                details.pop();
+            }
         }
     }
     Ok(details)
@@ -143,6 +149,7 @@ pub(crate) fn append(
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Locked<'a> {
     dir: &'a ControlDir,
+    path: std::path::PathBuf,
     file: File,
     completed: Vec<Entry>,
     receipts: Vec<(String, String)>,
@@ -169,9 +176,11 @@ impl<'a> Locked<'a> {
         // Read again under the lock; this also leaves the position at the end.
         let mut bytes = Vec::new();
         journal.read_to_end(&mut bytes)?;
-        let completed = parse(&dir.path().join(file), &bytes)?;
+        let path = dir.path().join(file);
+        let completed = parse(&path, &bytes)?;
         Ok(Self {
             dir,
+            path,
             file: journal,
             completed,
             receipts: receipts(&bytes),
@@ -186,6 +195,13 @@ impl<'a> Locked<'a> {
             .map(|entry| entry.detail.as_deref())
     }
 
+    pub(crate) fn completion_details(&mut self, step: &str) -> io::Result<Vec<String>> {
+        self.file.rewind()?;
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes)?;
+        activation_history(&self.path, &bytes, step)
+    }
+
     /// The details `step` completed with, latest first. A later failure keeps them, since it does
     /// not undo what was created; a completion without a detail discards them.
     pub(crate) fn receipts<'s>(&'s self, step: &'s str) -> impl Iterator<Item = &'s str> {
@@ -197,7 +213,17 @@ impl<'a> Locked<'a> {
     }
 
     pub(crate) fn append(
-        self,
+        mut self,
+        step: &str,
+        outcome: Outcome,
+        detail: Option<&str>,
+    ) -> io::Result<()> {
+        self.append_entry(step, outcome, detail)
+    }
+
+    /// Appends while the caller retains the lock across multiple entries.
+    pub(crate) fn append_entry(
+        &mut self,
         step: &str,
         outcome: Outcome,
         detail: Option<&str>,
@@ -208,7 +234,7 @@ impl<'a> Locked<'a> {
                 "an installation step needs an id",
             ));
         }
-        let mut journal = self.file;
+        let journal = &mut self.file;
         let mut line = serde_json::to_vec(&Entry {
             schema_version: SCHEMA_VERSION,
             step: step.to_owned(),
