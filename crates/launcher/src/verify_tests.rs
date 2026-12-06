@@ -208,26 +208,48 @@ fn refuses_a_link_in_place_of_a_listed_file() {
 #[test]
 fn refuses_case_variant_extra_file_alongside_listed_file() {
     let (dir, manifest) = package();
-    if dir.0.join("bin/DAEMON").exists() {
-        eprintln!("skipping: filesystem is case-insensitive");
-        return;
+    let variant = dir.0.join("bin/DAEMON");
+    let aliases_listed_file = variant.try_exists().unwrap();
+    fs::write(variant, b"tampered bytes").unwrap();
+
+    let result = verify_package(&manifest, &dir.0, LIMITS);
+    if aliases_listed_file {
+        assert!(matches!(result, Err(VerifyError::DigestMismatch(path)) if path == "bin/daemon"));
+    } else {
+        assert!(matches!(result, Err(VerifyError::Unlisted(path))
+            if path == "bin/daemon" || path == "bin/DAEMON"));
     }
-    fs::write(dir.0.join("bin/DAEMON"), b"tampered bytes").unwrap();
-    assert!(matches!(
-        verify_package(&manifest, &dir.0, LIMITS),
-        Err(VerifyError::Unlisted(_))
-    ));
 }
 
 #[test]
 fn refuses_file_exceeding_remaining_total_budget() {
     let (dir, manifest) = package();
+    let total_bytes = (b"daemon bytes".len() + b"shell bytes".len()) as u64;
     let limits = PackageLimits {
-        max_file_bytes: 1024 * 1024,
-        max_total_bytes: 5,
+        max_total_bytes: total_bytes,
+        ..LIMITS
+    };
+    verify_package(&manifest, &dir.0, limits).unwrap();
+
+    let limits = PackageLimits {
+        max_total_bytes: total_bytes - 1,
+        ..limits
     };
     assert!(matches!(
         verify_package(&manifest, &dir.0, limits),
-        Err(VerifyError::TooLarge(_))
+        Err(VerifyError::TooLarge(path)) if path == "bin/shell"
     ));
+}
+
+#[test]
+fn accepts_empty_file_after_exhausting_total_budget() {
+    let (dir, _) = package();
+    fs::write(dir.0.join("bin/shell"), b"").unwrap();
+    let contents = b"daemon bytes";
+    let manifest = manifest(&[("bin/daemon", contents), ("bin/shell", b"")]);
+    let limits = PackageLimits {
+        max_total_bytes: contents.len() as u64,
+        ..LIMITS
+    };
+    verify_package(&manifest, &dir.0, limits).unwrap();
 }
