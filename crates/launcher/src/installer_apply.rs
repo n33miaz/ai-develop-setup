@@ -121,6 +121,17 @@ pub(crate) struct Failure {
     pub(crate) reason: String,
 }
 
+fn journal_error_message(error: &io::Error) -> String {
+    if error
+        .get_ref()
+        .is_some_and(|source| source.is::<journal::FileSyncError>())
+    {
+        format!("progress journal {error}")
+    } else {
+        format!("progress journal not written: {error}")
+    }
+}
+
 /// Consent must be given explicitly; without it nothing is read or created.
 pub(crate) fn require_consent(consent: bool) -> Result<(), String> {
     if consent {
@@ -218,7 +229,7 @@ pub(crate) fn apply(
             .map(|detail| format!("step {} failed: {detail}", result.id));
         results.push(result);
         if let Err(error) = recorded {
-            let note = format!("progress journal not written: {error}");
+            let note = journal_error_message(&error);
             reason = Some(reason.map_or(note.clone(), |reason| format!("{reason}; {note}")));
         }
         if failed || reason.is_some() {
@@ -415,19 +426,19 @@ pub(crate) fn run_install(
                 match outcome {
                     Ok(outcome) => lines.push(format!("{id}: {}", outcome.label())),
                     Err(crate::shortcuts::win::StepError::Journal(error)) => {
-                        lines.push(format!("progress journal not written: {error}"));
+                        lines.push(journal_error_message(&error));
                         return Err(lines.join("\n"));
                     }
                     Err(crate::shortcuts::win::StepError::JournalAfterDone(error)) => {
                         lines.push(format!("{id}: {}", Outcome::Done.label()));
-                        lines.push(format!("progress journal not written: {error}"));
+                        lines.push(journal_error_message(&error));
                         return Err(lines.join("\n"));
                     }
                     Err(crate::shortcuts::win::StepError::Step { reason, journal }) => {
                         lines.push(format!("{id}: {}", Outcome::Failed.label()));
                         let mut message = format!("step {id} failed: {reason}");
                         if let Some(error) = journal {
-                            message = format!("{message}; progress journal not written: {error}");
+                            message = format!("{message}; {}", journal_error_message(&error));
                         }
                         lines.push(message);
                         return Err(lines.join("\n"));
