@@ -425,14 +425,28 @@ arquivo que não é regular ou passa de 1 KiB é recusado. Chave ou assinatura a
 malformada, ou assinatura que não confere, recusa o pacote; o motivo nunca cita o conteúdo.
 Não existe chave para desligar a conferência.
 
-| Chave de `defaults/installer.toml` | Padrão | Uso |
-|---|---|---|
-| `manifest_public_key_file` | `update-signing.pub` | Arquivo da chave pública confiável. Relativo parte da pasta do lançador; absoluto também vale. `--public-key <file>` o substitui numa execução. |
-| `manifest_signature_suffix` | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
+As chaves confiáveis vêm de uma só fonte por execução, nunca somadas: `--public-key <file>`, quando
+dado, substitui todas; senão, `source` em `defaults/release-keys.toml` escolhe as chaves embutidas
+no binário (`embedded`, padrão, conforme a [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md))
+ou o arquivo `manifest_public_key_file` (`file`). Com `embedded`, um arquivo de chave ao lado do
+lançador é ignorado: no primeiro uso essa pasta é a do pacote, que se confirmaria sozinho. A
+assinatura passa se conferir com qualquer chave embutida, o que permite trocar de chave publicando
+a nova antes de aposentar a antiga. Chave revogada é recusada em qualquer fonte, inclusive em
+`--public-key`. Os motivos de recusa são `public key is revoked`,
+`manifest signature does not match any embedded release public key` e, sem chave embutida,
+`no release public key is embedded in the launcher; pass --public-key`.
 
-A [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md) prevê a chave
-embutida no lançador; enquanto o CI não gera nem publica a chave e a assinatura, o lançador lê a
-chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
+| Chave | Padrão | Uso |
+|---|---|---|
+| `source` (`defaults/release-keys.toml`) | `embedded` | Fonte das chaves sem `--public-key`: `embedded` ou `file`. |
+| `trusted` (`defaults/release-keys.toml`) | `[]` | Chaves públicas de lançamento embutidas, cada uma com 32 bytes em base64 padrão. Sem repetição. |
+| `revoked` (`defaults/release-keys.toml`) | `[]` | Chaves recusadas em qualquer fonte, no mesmo formato. Uma chave não pode estar nas duas listas. |
+| `manifest_public_key_file` (`defaults/installer.toml`) | `update-signing.pub` | Arquivo da chave com `source = "file"`. Relativo parte da pasta do lançador; absoluto também vale. |
+| `manifest_signature_suffix` (`defaults/installer.toml`) | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
+
+Uma lista inválida, repetida ou contraditória reprova a leitura das chaves e encerra o comando. Hoje
+`trusted` está vazia: a chave de lançamento do mantenedor ainda não foi publicada e o CI ainda não
+assina o manifesto, então só passa um pacote assinado por uma chave indicada com `--public-key`.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
