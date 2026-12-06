@@ -614,7 +614,9 @@ fn a_checked_package_is_installed_and_made_current() {
     );
     assert_eq!(installed_file(&data, V1), b"daemon one");
     let root = data_of(&data).join(config().install_dir_relative);
-    assert!(journal_text(&root).ends_with(&done_line(PACKAGE_STEP)));
+    assert!(journal_text(&root).ends_with(&format!(
+        "{{\"schema_version\":1,\"step\":\"{PACKAGE_STEP}\",\"outcome\":\"done\",\"detail\":\"{V1}\"}}\n"
+    )));
 }
 
 #[test]
