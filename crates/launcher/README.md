@@ -331,6 +331,26 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.
 
+## Rollback
+
+`ads-launcher --rollback-apply --consent` volta o ponteiro `current` para a versão anterior. O
+`install_package` grava no diário a versão que ficou atual, e o rollback lê esse histórico: a versão
+anterior é a última ativação registrada que difere da atual. Um segundo rollback volta, portanto,
+à versão que o primeiro deixou. Antes de trocar, o comando confere que a pasta da versão anterior
+existe, é privada da conta e bate com o recibo final dela; qualquer divergência recusa, sem alterar
+nada. A troca usa a mesma gravação atômica do ponteiro da instalação. Nenhuma pasta de versão é
+criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
+
+Sem `--consent` o comando recusa e não lê nada; com `--dry-run`, no lugar de `--consent`, imprime
+`rollback: would_run (<atual> -> <anterior>)` e não grava nada. Sem instalação, sem versão atual ou
+sem versão anterior no diário (um diário gravado antes de o passo `install_package` registrar a
+versão não tem histórico), sai com erro e código diferente de zero.
+
+O ponteiro é trocado antes da linha do diário. Se a execução parar entre os dois, a nova execução vê
+que a versão atual já é uma ativação conhecida e só grava a linha (`rollback: already_done`).
+O passo gravado continua sendo `install_package`, que a [desinstalação](#aplicação-da-desinstalação)
+já reconhece.
+
 ## Conferência do pacote
 
 Antes de ativar uma versão, o lançador confere a pasta extraída contra o manifesto
@@ -371,7 +391,7 @@ e só relata o resultado ([relatório de simulação](../../docs/installer.md#re
 `--installer-apply --consent --package <dir>` roda a mesma conferência antes de
 [instalar o pacote](#instalação-do-pacote) e confere de novo a cópia. A conferência ainda não está
 ligada à atualização nem à inicialização. A consulta de saúde e a confirmação do
-commit dependem de um contrato ainda ausente no daemon. A troca de versão e o rollback ficam
+commit dependem de um contrato ainda ausente no daemon. A troca de versão na atualização fica
 para a entrega de atualização da
 [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
 

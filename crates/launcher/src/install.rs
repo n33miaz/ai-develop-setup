@@ -456,6 +456,40 @@ impl ProductRoot {
             && exists(&self.versions_dir().join(format!(".{version}.receipt")))?)
     }
 
+    /// Whether `version` is a published folder with a finalized receipt that its files still match.
+    /// Changes nothing.
+    pub(crate) fn check_installed(&self, version: &str) -> io::Result<()> {
+        if !safe_name(version, MAX_VERSION_LEN) {
+            return Err(io::Error::other("invalid version name"));
+        }
+        let _root = ControlDir::open_user_owned(&self.path, false)?;
+        let versions = self.versions_dir();
+        let _versions = ControlDir::open_user_owned(&versions, false)?;
+        let target = versions.join(version);
+        let record = versions.join(format!(".{version}.receipt"));
+        if !exists(&record)? {
+            return Err(io::Error::other(format!(
+                "version {version} has no finalized install receipt"
+            )));
+        }
+        self.check_planned_entry(&target, EntryKind::Directory)?;
+        let _target = ControlDir::open_user_owned(&target, false)?;
+        let expected = self.read_receipt(&record)?;
+        if expected.version != version {
+            return Err(io::Error::other("install receipt names another version"));
+        }
+        self.capture_receipt(&target, version, Some(&expected))
+            .map(drop)
+    }
+
+    /// Makes an already installed `version` current again by switching only the pointer, after
+    /// `check_installed` accepts it. No version folder is created, changed or removed.
+    pub(crate) fn switch_current(&self, version: &str) -> io::Result<()> {
+        self.check_installed(version)?;
+        let root = ControlDir::open_user_owned(&self.path, true)?;
+        self.activate(&root, version, fs::File::sync_all)
+    }
+
     /// Lists what an uninstall would remove, without removing anything (dry run).
     pub(crate) fn plan_uninstall(&self) -> io::Result<UninstallPlan> {
         self.plan_uninstall_with(Unlink::PLATFORM)
