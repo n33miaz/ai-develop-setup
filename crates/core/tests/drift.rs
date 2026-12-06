@@ -183,7 +183,11 @@ fn stale_phrase_unicode_case_folding_matches_sharp_s_and_ss() {
     let mut cfg = config();
     cfg.stale_phrases = vec!["strasse".to_string(), "STRASSE".to_string()];
     let report = check(&rendered(), &[], &sweeps, &cfg);
-    assert_eq!(report.stale.len(), 2, "both phrases should match via case folding");
+    assert_eq!(
+        report.stale.len(),
+        2,
+        "both phrases should match via case folding"
+    );
     let hit = &report.stale[0];
     assert_eq!((hit.source.as_str(), hit.line), ("handoff", 2));
 }
@@ -199,7 +203,11 @@ fn stale_phrase_unicode_case_folding_matches_greek_sigma() {
     let mut cfg = config();
     cfg.stale_phrases = vec!["ΟΔΥΣΣΕΥΣ".to_string()];
     let report = check(&rendered(), &[], &sweeps, &cfg);
-    assert_eq!(report.stale.len(), 1, "Greek sigma should match via case folding");
+    assert_eq!(
+        report.stale.len(),
+        1,
+        "Greek sigma should match via case folding"
+    );
     let hit = &report.stale[0];
     assert_eq!((hit.source.as_str(), hit.line), ("handoff", 2));
 }
@@ -213,7 +221,11 @@ fn inline_marker_example_in_code_block_is_ignored() {
         rendered()
     );
     let (report, state) = state_of(Some(&installed));
-    assert_eq!(state, BlockState::Current, "inline example should not break block detection");
+    assert_eq!(
+        state,
+        BlockState::Current,
+        "inline example should not break block detection"
+    );
 }
 
 #[test]
@@ -224,7 +236,11 @@ fn inline_end_marker_example_in_code_block_is_ignored() {
         rendered()
     );
     let (report, state) = state_of(Some(&installed));
-    assert_eq!(state, BlockState::Current, "inline example should not break block detection");
+    assert_eq!(
+        state,
+        BlockState::Current,
+        "inline example should not break block detection"
+    );
 }
 
 #[test]
@@ -235,7 +251,11 @@ fn inline_marker_example_in_documentation_is_ignored() {
         rendered()
     );
     let (report, state) = state_of(Some(&installed));
-    assert_eq!(state, BlockState::Current, "inline example should not break block detection");
+    assert_eq!(
+        state,
+        BlockState::Current,
+        "inline example should not break block detection"
+    );
 }
 
 #[test]
@@ -246,5 +266,9 @@ fn real_standalone_marker_still_detected_after_inline_examples() {
         rendered()
     );
     let (report, state) = state_of(Some(&installed));
-    assert_eq!(state, BlockState::Current, "real marker should still be detected");
+    assert_eq!(
+        state,
+        BlockState::Current,
+        "real marker should still be detected"
+    );
 }
