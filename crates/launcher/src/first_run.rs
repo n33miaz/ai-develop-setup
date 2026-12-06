@@ -8,6 +8,8 @@ use std::{
 use ads_contracts::EventAccountStatusObservedV1Data;
 use ads_private_dir::ControlDir;
 
+use crate::vault_check::{self, VaultProbe, VaultReadiness};
+
 /// Where a tool's status comes from. Implementations use only the status command of the tool
 /// and return the allowed metadata; they never open credential material or run login or logout.
 pub(crate) trait StatusSource {
@@ -57,6 +59,8 @@ pub(crate) struct ToolCheck {
 pub(crate) struct Plan {
     pub(crate) folders: Vec<FolderCheck>,
     pub(crate) tools: Vec<ToolCheck>,
+    /// `None` when the plan was made without a vault probe.
+    pub(crate) vault: Option<VaultReadiness>,
 }
 
 impl Plan {
@@ -68,6 +72,12 @@ impl Plan {
                 .tools
                 .iter()
                 .all(|tool| tool.state == ToolState::LoggedIn)
+            && self.vault_to_attend().is_none()
+    }
+
+    /// The vault result when the vault was probed and is not ready.
+    pub(crate) fn vault_to_attend(&self) -> Option<&VaultReadiness> {
+        self.vault.as_ref().filter(|vault| !vault.is_ready())
     }
 
     pub(crate) fn missing_folders(&self) -> Vec<&Path> {
@@ -98,6 +108,19 @@ pub(crate) fn plan(folders: &[PathBuf], tools: &[&dyn StatusSource]) -> Plan {
             })
             .collect(),
         tools: tools.iter().map(|tool| tool_check(*tool)).collect(),
+        vault: None,
+    }
+}
+
+/// Like [`plan`], and also records whether the operating system vault answers.
+pub(crate) fn plan_with_vault(
+    folders: &[PathBuf],
+    tools: &[&dyn StatusSource],
+    vault: &dyn VaultProbe,
+) -> Plan {
+    Plan {
+        vault: Some(vault_check::check(vault)),
+        ..plan(folders, tools)
     }
 }
 
