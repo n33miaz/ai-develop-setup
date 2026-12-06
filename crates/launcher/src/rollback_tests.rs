@@ -38,6 +38,7 @@ fn package_of(build: &str, content: &[u8]) -> TestDir {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
+    crate::verify::tests::sign(&dir.0.join("pkg.update.json"));
     dir
 }
 
