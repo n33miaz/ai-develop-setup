@@ -1,7 +1,8 @@
 """Numera e poda os pré-lançamentos de desenvolvimento (ADR 0025).
 
-Só calcula, a partir de inventários em arquivo, e roda só em jobs de leitura; quem cria e apaga releases e tags são os
-workflows `prerelease.yml` e `release-draft.yml`, em jobs que não executam código do repositório.
+Só calcula, a partir de inventários em arquivo, e roda só em jobs de leitura; quem cria e apaga releases e tags é o
+workflow `prerelease.yml`, e quem cria os rascunhos de versão é o `release-draft.yml`, sempre em jobs que não executam
+código do repositório.
 
   python3 tools/release.py config
   python3 tools/release.py next --sha S [--date AAAAMMDD] --releases R --tags T --merged M --points-at P

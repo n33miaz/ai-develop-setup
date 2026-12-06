@@ -10,7 +10,7 @@
 `stage` copia para uma pasta nova só os executáveis Windows não vazios pedidos por `--component`, um nome sem `.exe`
 por opção. `build` grava `ads-<versão>.zip` e `ads-<versão>.manifest.json` na pasta de saída (que tem de estar vazia ou não
 existir e ficar fora da pasta de origem). O zip é determinístico: mesma entrada, mesmos bytes. `verify` reabre o zip e
-falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. A assinatura do manifesto é outra fatia.
+falha se o arquivo, uma entrada, um tamanho ou um hash divergir do manifesto. Quem assina o manifesto é o workflow `release-draft.yml`.
 Com `--commit` (40 hexadecimais minúsculos) e `--created-at` (instante UTC do contrato), sempre os dois juntos, grava
 também `ads-<versão>.update.json` (`urn:ads:record:update-manifest:1`), o manifesto que o lançador lê (por padrão, ao lado
 da pasta `ads-<versão>` onde o zip foi extraído), e recusa antes
