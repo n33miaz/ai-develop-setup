@@ -1,0 +1,31 @@
+# Continuação de uma sessão sem interface cortada pelo limite de uso da conta
+# (ADR 0034). Só decide; quem abre a sessão é a integração.
+
+# false desliga a continuação: a sessão cortada fica parada, como hoje.
+enabled = true
+
+# Saída final mais longa que isto, em caracteres, nunca conta como corte,
+# mesmo que cite o aviso. De 1 a 10000.
+max_output_chars = 500
+
+# Quantas continuações a mesma execução pode ter. Na seguinte, desiste.
+# De 1 a 10.
+max_attempts = 4
+
+# Acima deste tamanho do último contexto, em tokens, recomeça do prompt
+# original com o arquivo de progresso em vez de retomar a sessão, porque a
+# retomada regrava todo o cache do prompt. Exatamente este valor ainda retoma.
+restart_above_tokens = 150000
+
+# Sem medição do último contexto: resume retoma a sessão, restart recomeça.
+unknown_context = "resume"
+
+# Segundos de espera depois do horário de reinício informado, para absorver
+# arredondamento do aviso e diferença de relógio. De 0 a 3600.
+reset_margin_secs = 60
+
+# Avisos de limite. Conta como corte uma linha que começa com starts_with e
+# tem contains depois dele, sem diferença de maiúsculas nem de apóstrofo.
+[[notices]]
+starts_with = "You've hit your"
+contains = "limit"
