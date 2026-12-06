@@ -421,7 +421,8 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         .first()
         .is_some_and(|flag| flag == install_command::FLAG)
     {
-        let Some(mut package) = package_args(&args[1..])?.filter(|package| package.config.is_none())
+        let Some(mut package) =
+            package_args(&args[1..])?.filter(|package| package.config.is_none())
         else {
             return Err(USAGE.into());
         };
