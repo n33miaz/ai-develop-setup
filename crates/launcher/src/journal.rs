@@ -4,6 +4,7 @@ use std::{
     fmt,
     fs::{File, TryLockError},
     io::{self, Read, Seek, Write},
+    ops::{Deref, DerefMut},
     path::Path,
 };
 
@@ -145,12 +146,37 @@ pub(crate) fn append(
     Locked::open(dir, file)?.append(step, outcome, detail)
 }
 
+/// The journal file while this process holds its lock; dropping it releases the lock.
+struct LockedFile(File);
+
+impl Deref for LockedFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Drop for LockedFile {
+    // Closing is not enough: a child process started meanwhile may still hold a copy of the
+    // handle, and the lock would last as long as that copy.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 // Only the Windows shortcut step reads what a locked journal recorded.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Locked<'a> {
     dir: &'a ControlDir,
     path: std::path::PathBuf,
-    file: File,
+    file: LockedFile,
     completed: Vec<Entry>,
     receipts: Vec<(String, String)>,
 }
@@ -165,7 +191,7 @@ impl<'a> Locked<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let mut journal = dir.lock_file(file)?;
+        let journal = dir.lock_file(file)?;
         journal.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -173,6 +199,7 @@ impl<'a> Locked<'a> {
             ),
             TryLockError::Error(error) => error,
         })?;
+        let mut journal = LockedFile(journal);
         // Read again under the lock; this also leaves the position at the end.
         let mut bytes = Vec::new();
         journal.read_to_end(&mut bytes)?;
