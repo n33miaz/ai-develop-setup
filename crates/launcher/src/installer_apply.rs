@@ -18,6 +18,7 @@ use crate::{
     journal,
     plan::UserEnv,
     shortcuts::ShortcutPlan,
+    tool_status,
     verify::{self, PackageLimits},
 };
 
@@ -278,7 +279,7 @@ pub(crate) fn apply(
 #[derive(Default)]
 pub(crate) struct FolderRunner {
     pub(crate) sources: Vec<Box<dyn StatusSource>>,
-    observed: Vec<(String, ToolState)>,
+    observed: Vec<(String, ToolState, Option<&'static str>)>,
 }
 
 impl Runner for FolderRunner {
@@ -291,14 +292,14 @@ impl Runner for FolderRunner {
                 })
             }
             StepKind::ToolStatus(tool) => {
-                let state = self
-                    .sources
-                    .iter()
-                    .find(|source| source.harness() == tool)
-                    .map_or(ToolState::NoStatus, |source| {
-                        first_run::tool_state(source.as_ref())
-                    });
-                self.observed.push((tool.clone(), state));
+                let source = self.sources.iter().find(|source| source.harness() == tool);
+                let state = source.map_or(ToolState::NoStatus, |source| {
+                    first_run::tool_state(source.as_ref())
+                });
+                let reason = source
+                    .filter(|_| state == ToolState::NoStatus)
+                    .and_then(|source| source.unavailable_reason());
+                self.observed.push((tool.clone(), state, reason));
                 Ok(Outcome::Done)
             }
             StepKind::InstallPackage(_) => Err("no package was given".into()),
@@ -319,8 +320,15 @@ impl Runner for FolderRunner {
         let StepKind::ToolStatus(tool) = &step.kind else {
             return None;
         };
-        let (_, state) = self.observed.iter().rev().find(|(name, _)| name == tool)?;
-        Some(state.label().to_owned())
+        let (_, state, reason) = self
+            .observed
+            .iter()
+            .rev()
+            .find(|(name, _, _)| name == tool)?;
+        Some(match reason {
+            Some(reason) => format!("{}:{reason}", state.label()),
+            None => state.label().to_owned(),
+        })
     }
 }
 
@@ -480,6 +488,34 @@ pub(crate) fn run_install(
     package: Option<PackageRequest>,
     protected: &[PathBuf],
 ) -> Result<Vec<String>, String> {
+    // Tests never start a real tool; they inject sources through `run_install_with`.
+    #[cfg(test)]
+    let sources = |_: &InstallerConfig| Ok(Vec::new());
+    #[cfg(not(test))]
+    let sources = status_sources;
+    run_install_with(consent, dry_run, env, package, protected, sources)
+}
+
+/// The real status commands of the configured tools. Only built when steps will run.
+pub(crate) fn status_sources(
+    config: &InstallerConfig,
+) -> Result<Vec<Box<dyn StatusSource>>, String> {
+    tool_status::system_sources(
+        &config.first_run_tools,
+        std::time::Duration::from_millis(config.tool_status_timeout_ms),
+        config.tool_status_max_output_bytes,
+    )
+}
+
+/// `run_install` with the status sources chosen by the caller.
+pub(crate) fn run_install_with(
+    consent: bool,
+    dry_run: bool,
+    env: UserEnv,
+    package: Option<PackageRequest>,
+    protected: &[PathBuf],
+    sources: impl FnOnce(&InstallerConfig) -> Result<Vec<Box<dyn StatusSource>>, String>,
+) -> Result<Vec<String>, String> {
     require_consent(consent || dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let data =
@@ -521,9 +557,13 @@ pub(crate) fn run_install(
             .map(|result| format!("{}: {}", result.id, result.outcome.label()))
             .collect()
     };
+    let folders = FolderRunner {
+        sources: sources(&config)?,
+        ..FolderRunner::default()
+    };
     let mut runner: Box<dyn Runner> = match package {
-        Some(package) => Box::new(PackageRunner(package, FolderRunner::default())),
-        None => Box::new(FolderRunner::default()),
+        Some(package) => Box::new(PackageRunner(package, folders)),
+        None => Box::new(folders),
     };
     match apply(&steps, &completed, runner.as_mut(), &mut journal) {
         Ok(results) => {
