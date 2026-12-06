@@ -59,6 +59,7 @@ O workflow [Clean PC](.github/workflows/clean-pc.yml), fora do `ci-ok`, roda os 
 - [Arquitetura local](docs/architecture.md) — processos, canais e fronteiras de confiança.
 - [Cliente da interface](ui/README.md) — conexão, terminal e instalação como aplicativo.
 - [Decisões de arquitetura](docs/adr/README.md) — decisões e seus estados.
+- [Evidência de entrega](docs/delivery-evidence.md) — o que provar antes de dizer "pronto", "verde" ou "roda sozinho".
 - [Regras do repositório](AGENTS.md) e [guia de contribuição](CONTRIBUTING.md) — regras para alterações e fluxo de branches.
 - [Política de segurança](SECURITY.md) — escopo e relato de vulnerabilidades.
 
