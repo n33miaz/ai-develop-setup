@@ -42,7 +42,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **Correção suportada 1 (recomendada).** Instalar o PowerShell 7 pelo pacote MSI ou pelo winget, para a máquina inteira (`winget install --id Microsoft.PowerShell --scope machine`, ou o MSI com instalação para todos os usuários). O executável fica em `C:\Program Files\PowerShell\7\pwsh.exe`; confirme que essa pasta vem antes de `WindowsApps` no `PATH` e, se a versão da Store continuar instalada, desligue o alias `pwsh.exe` em Configurações > Aplicativos > Configurações avançadas > Aliases de execução de aplicativo.
 - **Correção suportada 2.** Configurar o shell que o Codex usa para um executável que não seja alias, como o `C:\Program Files\PowerShell\7\pwsh.exe` ou o `powershell.exe` do Windows. A chave de configuração depende da versão do Codex e não foi verificada aqui; consulte a documentação da versão instalada antes de usá-la.
 - **Como verificar.** Rode `codex exec --sandbox workspace-write "Run pwsh -v and print the output"`. Com a correção, a saída traz a versão do PowerShell e nenhum `CreateProcessAsUserW failed`; sem ela, o erro aparece e o agente tenta outro shell.
-- **Prontidão.** O plano do instalador prevê reportar, antes de qualquer agente rodar, um PowerShell que só exista pela Store ([Instalador](installer.md#fluxo-previsto), passo 3).
+- **Prontidão.** `ads-launcher --powershell-check` e o passo `powershell_check` do `--installer-apply` reportam, antes de qualquer agente rodar, um PowerShell que só exista pela Store; a instalação avisa sem falhar ([Instalador](installer.md#aplicação-e-retomada)).
 
 ## Antigravity
 

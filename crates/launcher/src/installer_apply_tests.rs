@@ -72,6 +72,7 @@ fn runs_the_steps_in_plan_order() {
             "install_folder",
             "folder:private",
             "folder:profiles",
+            "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
         ]
@@ -137,6 +138,7 @@ fn running_twice_changes_nothing_the_second_time() {
             "install_folder: done",
             "folder:private: done",
             "folder:profiles: done",
+            "powershell_check: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
@@ -147,6 +149,7 @@ fn running_twice_changes_nothing_the_second_time() {
             "install_folder: already_done",
             "folder:private: already_done",
             "folder:profiles: already_done",
+            "powershell_check: already_done",
             "tool_status:claude: already_done",
             "tool_status:codex: already_done"
         ]
@@ -166,7 +169,7 @@ fn only_the_steps_that_ran_are_appended_to_the_journal_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 5);
+    assert_eq!(lines.len(), 6);
     assert_eq!(lines[0]["step"], "install_folder");
     assert_eq!(lines[0]["outcome"], "done");
     assert_eq!(lines[2]["step"], "folder:profiles");
@@ -289,7 +292,12 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
     assert_eq!(runner.verified, completed);
     assert_eq!(
         runner.ran,
-        ["folder:profiles", "tool_status:claude", "tool_status:codex"]
+        [
+            "folder:profiles",
+            "powershell_check",
+            "tool_status:claude",
+            "tool_status:codex"
+        ]
     );
     let outcomes: Vec<_> = results.iter().map(|r| r.outcome).collect();
     assert_eq!(
@@ -297,6 +305,7 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
         [
             Outcome::AlreadyDone,
             Outcome::AlreadyDone,
+            Outcome::Done,
             Outcome::Done,
             Outcome::Done,
             Outcome::Done
@@ -349,6 +358,7 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
             "install_folder: already_done",
             "folder:private: already_done",
             "folder:profiles: done",
+            "powershell_check: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
@@ -356,7 +366,7 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
     assert!(root.join("profiles").is_dir());
     // The unrecorded step ran again and is recorded now.
     let text = journal_text(&root);
-    assert_eq!(text.lines().count(), 5, "{text}");
+    assert_eq!(text.lines().count(), 6, "{text}");
     assert!(
         text.contains("\"folder:private\",\"outcome\":\"already_done\""),
         "{text}"
@@ -386,11 +396,12 @@ fn journal_file_sync_failure_is_reported_and_the_written_step_is_resumed() {
             "install_folder: already_done",
             "folder:private: done",
             "folder:profiles: done",
+            "powershell_check: done",
             "tool_status:claude: done",
             "tool_status:codex: done"
         ]
     );
-    assert_eq!(journal_text(&root).lines().count(), 5);
+    assert_eq!(journal_text(&root).lines().count(), 6);
 }
 
 #[test]
@@ -408,12 +419,13 @@ fn a_completed_folder_that_was_removed_is_created_again() {
             "install_folder: already_done",
             "folder:private: done",
             "folder:profiles: already_done",
+            "powershell_check: already_done",
             "tool_status:claude: already_done",
             "tool_status:codex: already_done"
         ]
     );
     assert!(root.join("private").is_dir());
-    assert_eq!(journal_text(&root).lines().count(), 6);
+    assert_eq!(journal_text(&root).lines().count(), 7);
 }
 
 #[test]
@@ -437,6 +449,7 @@ fn a_completed_folder_replaced_by_a_file_fails_and_becomes_pending() {
         [
             "install_folder",
             "folder:profiles",
+            "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
         ]
@@ -549,7 +562,14 @@ fn request(package: &TestDir) -> Option<PackageRequest> {
 }
 
 fn install(data: &TestDir, package: &TestDir) -> Result<Vec<String>, String> {
-    run_install(true, false, data_env(data), request(package), &[])
+    run_install_with(
+        true,
+        false,
+        data_env(data),
+        request(package),
+        &[],
+        Some(ready_probe()),
+    )
 }
 
 fn product(data: &TestDir) -> ProductRoot {
@@ -765,6 +785,7 @@ fn each_tool_status_is_journaled_and_never_fails_the_command() {
     let steps = plan(&config(), &root);
     let mut runner = FolderRunner {
         sources: vec![Box::new(Reports("claude", Some(false)))],
+        powershell: Some(ready_probe()),
         ..Default::default()
     };
     let mut journal = Memory::default();
@@ -813,6 +834,7 @@ fn the_status_query_comes_after_the_folders_and_runs_without_a_package_check() {
             "install_folder",
             "folder:private",
             "folder:profiles",
+            "powershell_check",
             "tool_status:claude",
             "tool_status:codex"
         ]
@@ -842,11 +864,12 @@ fn a_dry_run_reports_every_step_and_writes_nothing() {
     let lines = run_install(false, true, local_app_data(&dir), None, &[]).unwrap();
 
     assert_eq!(
-        &lines[..5],
+        &lines[..6],
         [
             "install_folder: would_run",
             "folder:private: would_run",
             "folder:profiles: would_run",
+            "powershell_check: would_run",
             "tool_status:claude: would_run",
             "tool_status:codex: would_run"
         ]
@@ -865,7 +888,7 @@ fn a_dry_run_after_an_apply_reports_everything_as_already_done_and_adds_no_line(
     assert!(
         lines
             .iter()
-            .take(5)
+            .take(6)
             .all(|line| line.ends_with("already_done"))
     );
     assert_eq!(journal_lines(&dir).len(), before);
@@ -881,4 +904,169 @@ fn a_dry_run_does_not_query_any_tool() {
 
     assert!(runner.ran.is_empty());
     assert_eq!(lines.len(), steps.len());
+}
+
+const STORE_ALIAS_DIR: &str = "/u/AppData/Local/Microsoft/WindowsApps";
+
+/// A PowerShell check over an injected `PATH` and set of existing files; `Program Files` is `/pf`.
+fn powershell_probe(path: &[&str], files: &[PathBuf]) -> PowershellProbe {
+    let path_var = std::env::join_paths(path).unwrap();
+    let files = files.to_vec();
+    Box::new(move || {
+        powershell_check::check(&powershell_check::Probe {
+            path_var: Some(path_var.clone()),
+            program_files: vec![PathBuf::from("/pf")],
+            is_file: &|candidate| files.iter().any(|file| file == candidate),
+        })
+    })
+}
+
+pub(crate) fn ready_probe() -> PowershellProbe {
+    let real = Path::new("/tools").join("pwsh.exe");
+    powershell_probe(&["/tools"], &[real])
+}
+
+fn apply_with(dir: &TestDir, probe: PowershellProbe) -> Result<Vec<String>, String> {
+    run_install_with(true, false, local_app_data(dir), None, &[], Some(probe))
+}
+
+fn powershell_journal_line(dir: &TestDir) -> serde_json::Value {
+    let lines = journal_lines(dir);
+    let mut checks = lines.iter().filter(|line| line["step"] == POWERSHELL_STEP);
+    let line = checks.next().expect("the check is journaled").clone();
+    assert!(checks.next().is_none(), "{lines:?}");
+    line
+}
+
+#[test]
+fn a_store_alias_only_powershell_warns_and_the_install_still_succeeds() {
+    let dir = TestDir::new();
+    let alias = Path::new(STORE_ALIAS_DIR).join("pwsh.exe");
+
+    let lines = apply_with(&dir, powershell_probe(&[STORE_ALIAS_DIR, "/bin"], &[alias])).unwrap();
+
+    let at = lines
+        .iter()
+        .position(|line| line == "powershell_check: done")
+        .unwrap();
+    let warning = &lines[at + 1];
+    assert!(
+        warning.starts_with("warning: powershell_check: "),
+        "{warning}"
+    );
+    assert!(
+        warning.contains(powershell_check::STORE_ALIAS_MESSAGE),
+        "{warning}"
+    );
+    assert!(warning.contains(POWERSHELL_FIX), "{warning}");
+    assert!(
+        lines[at + 2..]
+            .iter()
+            .all(|line| !line.starts_with("warning:"))
+    );
+    let line = powershell_journal_line(&dir);
+    assert_eq!(line["outcome"], "done");
+    assert_eq!(line["detail"], "store_alias_only");
+}
+
+#[test]
+fn a_real_powershell_is_journaled_as_ready_without_a_warning() {
+    let dir = TestDir::new();
+    let alias = Path::new(STORE_ALIAS_DIR).join("pwsh.exe");
+    let real = Path::new("/tools").join("pwsh.exe");
+
+    let lines = apply_with(
+        &dir,
+        powershell_probe(&[STORE_ALIAS_DIR, "/tools"], &[alias, real]),
+    )
+    .unwrap();
+
+    assert!(lines.contains(&"powershell_check: done".to_owned()));
+    assert!(
+        lines.iter().all(|line| !line.starts_with("warning:")),
+        "{lines:?}"
+    );
+    let line = powershell_journal_line(&dir);
+    assert_eq!(line["outcome"], "done");
+    assert_eq!(line["detail"], "ready");
+}
+
+#[test]
+fn a_missing_powershell_is_journaled_as_not_found_without_failing_or_warning() {
+    let dir = TestDir::new();
+
+    let lines = apply_with(&dir, powershell_probe(&["/bin"], &[])).unwrap();
+
+    assert!(lines.contains(&"powershell_check: done".to_owned()));
+    assert!(
+        lines.iter().all(|line| !line.starts_with("warning:")),
+        "{lines:?}"
+    );
+    let line = powershell_journal_line(&dir);
+    assert_eq!(line["outcome"], "done");
+    assert_eq!(line["detail"], "not_found");
+}
+
+#[test]
+fn the_powershell_check_is_not_repeated_on_resume() {
+    let dir = TestDir::new();
+    let alias = Path::new(STORE_ALIAS_DIR).join("pwsh.exe");
+    apply_with(&dir, powershell_probe(&[STORE_ALIAS_DIR], &[alias])).unwrap();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = calls.clone();
+
+    let lines = apply_with(
+        &dir,
+        Box::new(move || {
+            counted.set(counted.get() + 1);
+            ready_probe()()
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(calls.get(), 0);
+    assert!(lines.contains(&"powershell_check: already_done".to_owned()));
+    assert!(
+        lines.iter().all(|line| !line.starts_with("warning:")),
+        "{lines:?}"
+    );
+    assert_eq!(powershell_journal_line(&dir)["detail"], "store_alias_only");
+}
+
+#[test]
+fn a_dry_run_lists_the_powershell_check_without_running_it() {
+    let dir = TestDir::new();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = calls.clone();
+
+    let lines = run_install_with(
+        false,
+        true,
+        local_app_data(&dir),
+        None,
+        &[],
+        Some(Box::new(move || {
+            counted.set(counted.get() + 1);
+            ready_probe()()
+        })),
+    )
+    .unwrap();
+
+    assert_eq!(calls.get(), 0);
+    assert_eq!(lines[3], "powershell_check: would_run");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn the_journal_detail_matches_the_status_of_the_command_report() {
+    for status in [
+        powershell_check::Status::Ready,
+        powershell_check::Status::StoreAliasOnly,
+        powershell_check::Status::NotFound,
+    ] {
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            serde_json::Value::from(status.label())
+        );
+    }
 }
