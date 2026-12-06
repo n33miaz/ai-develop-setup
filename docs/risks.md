@@ -31,12 +31,13 @@ Estado da mitigação, em cada risco:
 | [Outra conta comanda o lançador pela pasta de controle](#outra-conta-comanda-o-lançador-pela-pasta-de-controle) | lançador e pasta privada | implementada e testada; outra conta simulada nos testes |
 | [Dado sensível em claro no disco](#dado-sensível-em-claro-no-disco) | armazenamento | parcial: `data` dos eventos cifrado no banco e testado; chave no cofre do Windows |
 | [Perda do estado local](#perda-do-estado-local) | armazenamento | parcial: abertura recusa arquivo corrompido sem alterá-lo; backup ausente |
-| [Atualização ruim instalada](#atualização-ruim-instalada) | lançador | decidida, não implementada |
+| [Atualização ruim instalada](#atualização-ruim-instalada) | lançador | parcial: assinatura, atualização e rollback manuais implementados; saúde pós-troca e assinatura no CI pendentes |
 | [Package file replaced during verification](#package-file-replaced-during-verification) | launcher | partial: size and digest checks; metadata check and open are separate |
 | [Elevação de privilégio](#elevação-de-privilégio) | lançador e daemon | parcial: recusa de sessão elevada no Windows |
 | [Exposição pelo transporte remoto](#exposição-pelo-transporte-remoto) | relé e sessão cifrada | decidida, não implementada |
 | [Cliente remoto adulterado pelo Worker](#cliente-remoto-adulterado-pelo-worker) | relé e interface remota | ausente (ADR 0023 aceita, não implementada) |
 | [Comando remoto repetido ou de aparelho indevido](#comando-remoto-repetido-ou-de-aparelho-indevido) | núcleo e sessão cifrada | decidida (ADR 0023 aceita), não implementada |
+| [Tráfego do relé guardado para decifrar depois](#tráfego-do-relé-guardado-para-decifrar-depois) | relé e sessão cifrada | decidida (ADR 0023 emendada), não implementada |
 | [Suspensão de conta por uso automatizado de CLI](#suspensão-de-conta-por-uso-automatizado-de-cli) | adaptadores e política de troca de conta | decidida, não implementada |
 | [Login sem chave do Console desfaz os perfis do Claude](#login-sem-chave-do-console-desfaz-os-perfis-do-claude) | mantenedor e adaptador Claude | só regra escrita |
 | [Isolamento falso entre perfis do Codex](#isolamento-falso-entre-perfis-do-codex) | mantenedor e adaptador Codex | ausente; teste na máquina pendente |
@@ -247,9 +248,9 @@ Estado da mitigação, em cada risco:
 - **Impacto.** Produto parado ou código não confiável rodando.
 - **Dono.** Lançador ([`crates/launcher`](../crates/launcher/README.md)).
 - **Teto.** Duas trocas por dia; prova de 10 minutos com volta em três quedas (ADR 0015).
-- **Mitigação existente (decidida, não implementada).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado no CI e conferido com chave embutida, versão anterior guardada, volta automática. Os Schemas `record.update-manifest` e `record.update-status` existem. Já implementado e testado: `--installer-plan --package` e `--installer-apply --package` recusam o pacote sem assinatura Ed25519 do manifesto que confira com a chave de `manifest_public_key_file` ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto); testes em `crates/launcher/src/verify_tests.rs`).
-- **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015).
-- **O que falta.** A atualização e a conferência de saúde e do commit esperado seguem pendentes, conforme o [README do lançador](../crates/launcher/README.md). O job de artefato do CI está só descrito em comentário. O workflow manual `release-draft.yml` assina o manifesto e cria só rascunho ([Rascunho de versão](installer.md#rascunho-de-versão)), com a chave privada no ambiente `update-signing`, liberado só para a `develop` e lido só por jobs que não executam código do repositório; a chave pública ainda não é publicada nem embutida no lançador. Se a chave privada vazar: apagar o segredo, gerar outra chave, publicar a nova chave pública e refazer os rascunhos ainda não publicados.
+- **Mitigação existente (parcial).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado e conferido com chave embutida, versão anterior guardada, volta para ela. Os Schemas `record.update-manifest` e `record.update-status` existem. Implementado e testado no lançador: `--installer-plan`, `--installer-apply` e `--update` recusam o pacote sem assinatura Ed25519 do manifesto que confira com a chave de lançamento, a de `manifest_public_key_file` ou `--public-key`, e recusam chave revogada ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto); testes em `crates/launcher/src/verify_tests.rs`). `--update --consent` instala a nova versão ao lado da anterior, troca o ponteiro `current` de forma atômica e restaura a anterior se a falha vier depois da troca ([atualização de versão](../crates/launcher/README.md#atualização-de-versão)); `--rollback-apply --consent` volta o ponteiro à versão anterior ([rollback](../crates/launcher/README.md#rollback)). O workflow `package.yml` gera o artefato do pacote com o manifesto de atualização ([estado de cada fatia](installer.md#estado-de-cada-fatia)).
+- **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015); rollback manual pelo lançador.
+- **O que falta.** A lista de chaves de lançamento embutidas ainda está vazia, então hoje só passa pacote assinado por chave indicada com `--public-key`. O workflow manual `release-draft.yml` assina o manifesto e cria só rascunho ([Rascunho de versão](installer.md#rascunho-de-versão)), com a chave privada no ambiente `update-signing`, liberado só para a `develop` e lido só por jobs que não executam código do repositório; a chave pública ainda não é publicada nem embutida no lançador. Se a chave privada vazar: apagar o segredo, gerar outra chave, publicar a nova chave pública e refazer os rascunhos ainda não publicados. Faltam a consulta de saúde depois da troca, a conferência do commit esperado, a volta automática em três quedas, o limite de duas trocas por dia e o uso do verificador na inicialização. Não há programa de instalação nem desinstalador; `--uninstall-apply` ainda não remove os atalhos.
 
 ### Package file replaced during verification
 
@@ -302,6 +303,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (decidida, não implementada).** O Schema `command.request` já exige `device_id`, assinatura, `nonce`, `counter` e `expires_at` para origem remota; a ADR 0023 define código de uso único confirmado no PC, passkey conferida pelo núcleo dentro do canal e revogação no PC.
 - **Plano B.** Revogar o aparelho; desligar o transporte remoto.
 - **O que falta.** Biblioteca, uso por WASM e conta do Worker aguardam decisão do mantenedor; persistência do contador antes de executar; vetores de teste comuns ao PC e ao celular.
+
+### Tráfego do relé guardado para decifrar depois
+
+- **Descrição.** Quem opera ou compromete o relé guarda os envelopes cifrados hoje e os decifra no futuro com um computador quântico ("guardar agora, decifrar depois"). O [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final) descontinua ECDH depois de 2030 e o proíbe depois de 2035.
+- **Impacto.** Conteúdo das sessões remotas de terminal exposto retroativamente.
+- **Dono.** Sessão cifrada ([`crates/e2e`](../crates/e2e/README.md)).
+- **Teto.** `remote.transport = none` por padrão (ADR 0008). Sem a troca híbrida, o tráfego guardado durante o uso fica exposto.
+- **Mitigação existente (decidida, não implementada).** [ADR 0023](adr/0023-remote-session-encryption.md) (emendada): handshake híbrido X25519 + ML-KEM-768, com recusa de par só clássico. Assinaturas Ed25519 dos comandos ficam como estão (validade curta, nada a guardar).
+- **Plano B.** Desligar o transporte remoto e reinscrever os aparelhos com outra biblioteca ou composição, conforme a condição de reversão da ADR 0023.
+- **O que falta.** Escolher a biblioteca e verificar compilação para WASM, tamanho, licença, auditoria e o conjunto exato X25519 + ML-KEM-768; testes do handshake híbrido e da recusa de par só clássico.
 
 ### Suspensão de conta por uso automatizado de CLI
 
