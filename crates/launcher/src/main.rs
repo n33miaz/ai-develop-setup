@@ -21,6 +21,7 @@ mod powershell_check;
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
+mod tool_status;
 mod uninstall;
 mod uninstall_apply;
 mod vault_check;

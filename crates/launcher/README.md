@@ -160,6 +160,28 @@ inicial é a pasta `profiles` de `apply_folders`.
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
+| `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
+| `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
+
+### Sondagem de status das ferramentas
+
+O módulo `tool_status` é a fonte real de status do `--installer-apply`: para cada ferramenta de
+`first_run_tools` roda só o comando de status documentado (`claude auth status`, `codex login
+status`), fixo no código e nunca vindo de configuração ou pedido. O processo recebe o ambiente
+da política de `ads-child-env` (lista de permissão e padrões de negação de `defaults/harnesses.toml`),
+sem entrada padrão, sem janela e com o tempo e o tamanho de saída limitados; passado o tempo, é
+encerrado. A execução passa por um `CommandRunner` injetável, e os testes nunca iniciam uma
+ferramenta real (`run_install` usa fontes vazias em teste; `run_install_with` recebe as fontes).
+
+Só os campos permitidos são lidos: logado (código de saída e `loggedIn`), `authMethod`,
+provedor, tipo de plano e `configDirectory`. Valores de identificador só valem se forem curtos e
+simples (minúsculas, dígitos, `.`, `_`, `-`); o resto é descartado, assim como qualquer chave fora
+da lista (por exemplo token ou e-mail). Para o Codex, o método vem de frases fixas do texto, que
+não é guardado. Código de saída 0 é logado e 1 é não logado; outro código, saída ilegível ou
+maior que o limite, programa ausente e tempo esgotado viram `no_status` com o motivo
+(`not_found`, `timeout`, `exit_error`, `unexpected_output`, `unsupported`). O diário recebe só o
+estado e o motivo, nunca a saída nem os campos lidos. A sonda nunca executa login ou logout nem
+abre credencial (C1) e não define `CLAUDE_CONFIG_DIR`: a ferramenta usa a pasta padrão da conta.
 
 ## Aplicação do plano do instalador
 
@@ -185,6 +207,11 @@ não fica registrado; a exceção, a descarga em disco que falha depois de a lin
 [diário](#diário-de-instalação). O pacote entra com `--package` ([Instalação do pacote](#instalação-do-pacote)). Este plano é próprio do comando e não é o de `--installer-plan`: usa só os padrões
 embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
 `consent_before_creating_folders`.
+
+As pastas de perfil de conta ([ADR 0022](../../docs/adr/0022-account-profile-folders-and-automatic-switching.md))
+são só criadas, privadas da conta, com a mesma conferência das demais pastas; uma que já existe fica
+como está e nada dentro dela é aberto, listado nem conferido. `--installer-plan` as lista entre os
+passos `layout.folder.N`. A desinstalação as preserva como pastas de dados (`profile:<nome>`).
 
 ### Retomada
 
@@ -241,6 +268,8 @@ da instalação antes de tentar de novo. A remoção automática dessa montagem 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `apply_folders` | `["private", "profiles"]` | Pastas privadas criadas, relativas à pasta de instalação, na ordem dada. |
+| `profile_root` | `profiles` | Raiz dos perfis de conta, relativa à pasta de instalação. Vira o passo `folder:<raiz>` quando não está em `apply_folders`. |
+| `profile_accounts` | `["claude-main", "codex-main"]` | Um espaço de conta por nome simples (a-z, 0-9, `-`, `_`, sem repetição, sem e-mail); cada um vira a pasta privada `<raiz>/<nome>`, passo `profile:<nome>`, depois da raiz. Lista vazia cria só a raiz. |
 | `apply_journal_file` | `installer-apply.jsonl` | Nome simples do arquivo do diário dentro da pasta de instalação. |
 | `create_start_menu_shortcut` | `true` | Cria o atalho `.lnk` no menu Iniciar do usuário no Windows. |
 | `create_desktop_shortcut` | `false` | Cria o atalho `.lnk` na área de trabalho do usuário no Windows. |

@@ -368,3 +368,25 @@ fn a_failed_package_check_is_reported_with_its_reason() {
     let json = serde_json::to_value(report(None)).unwrap();
     assert!(json["steps"][0].get("reason").is_none());
 }
+
+#[test]
+fn the_dry_run_lists_the_profile_slot_folders_without_creating_them() {
+    let dir = crate::supervisor::tests::TestDir::new();
+    let env = UserEnv {
+        local_app_data: Some(dir.0.clone().into_os_string()),
+        ..Default::default()
+    };
+
+    let (layout, _) = layout_and_shortcuts(env).unwrap();
+    let layout = layout.unwrap();
+
+    let targets: Vec<_> = layout
+        .folders
+        .iter()
+        .map(|folder| folder.path.clone())
+        .collect();
+    let profiles = dir.0.join("ai-develop-setup").join("profiles");
+    assert!(targets.contains(&profiles.join("claude-main")));
+    assert!(targets.contains(&profiles.join("codex-main")));
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}

@@ -2,6 +2,8 @@
 //! read or removed: the probe only asks the backend whether it answers.
 
 /// Outcome of a readiness probe. `reason` never carries secret material.
+// Only the Windows probe constructs `Ready` and `PermissionDenied`.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VaultReadiness {
     Ready,
