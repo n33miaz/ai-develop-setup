@@ -122,6 +122,27 @@ fn rejects_unsafe_apply_folders_and_journal_names() {
 }
 
 #[test]
+fn defaults_have_profile_slots_and_reject_unsafe_ones() {
+    let config = InstallerConfig::defaults().unwrap();
+    assert_eq!(config.profile_root, "profiles");
+    assert_eq!(config.profile_accounts, ["claude-main", "codex-main"]);
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for (key, value) in [
+        ("profile_root", toml::Value::from("../x")),
+        ("profile_root", toml::Value::from("C:/x")),
+        ("profile_accounts", toml::Value::from(vec!["a@b.c"])),
+        ("profile_accounts", toml::Value::from(vec!["../x"])),
+        ("profile_accounts", toml::Value::from(vec!["a", "a"])),
+        ("profile_accounts", toml::Value::from(vec!["A"])),
+    ] {
+        let mut table = defaults.clone();
+        table.insert(key.into(), value);
+        let error = InstallerConfig::parse(&table.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{error}");
+    }
+}
+
+#[test]
 fn rejects_invalid_first_run_tool_names() {
     let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
     for names in [

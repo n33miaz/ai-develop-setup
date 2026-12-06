@@ -25,6 +25,9 @@ pub(crate) const CONSENT_FLAG: &str = "--consent";
 /// One id for every version, so a later version or a run without a package resumes this journal.
 pub(crate) const PACKAGE_STEP: &str = "install_package";
 
+/// Step id prefix of the private folder of one account slot, followed by the slot name.
+pub(crate) const PROFILE_STEP_PREFIX: &str = "profile:";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepKind {
     /// A private folder for the current user. Never changes a folder that exists.
@@ -66,7 +69,8 @@ pub(crate) trait Journal {
     fn record(&mut self, result: &StepResult) -> io::Result<()>;
 }
 
-/// The plan in execution order: the install folder, each configured folder, then the optional
+/// The plan in execution order: the install folder, each configured folder, the profile root and
+/// one folder per account slot (only created, never opened), then the optional
 /// file organization, which `apply` skips.
 pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     let mut steps = vec![Step {
@@ -76,6 +80,17 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps.extend(config.apply_folders.iter().map(|folder| Step {
         id: format!("folder:{folder}"),
         kind: StepKind::PrivateFolder(root.join(folder)),
+    }));
+    let root_id = format!("folder:{}", config.profile_root);
+    if steps.iter().all(|step| step.id != root_id) {
+        steps.push(Step {
+            id: root_id,
+            kind: StepKind::PrivateFolder(root.join(&config.profile_root)),
+        });
+    }
+    steps.extend(config.profile_accounts.iter().map(|slot| Step {
+        id: format!("{PROFILE_STEP_PREFIX}{slot}"),
+        kind: StepKind::PrivateFolder(root.join(&config.profile_root).join(slot)),
     }));
     if config.file_organization_enabled {
         steps.push(Step {

@@ -175,6 +175,11 @@ não fica registrado; a exceção, a descarga em disco que falha depois de a lin
 embutidos, sem a sobreposição da pasta de controle, e não lê `dry_run` nem
 `consent_before_creating_folders`.
 
+As pastas de perfil de conta ([ADR 0022](../../docs/adr/0022-account-profile-folders-and-automatic-switching.md))
+são só criadas, privadas da conta, com a mesma conferência das demais pastas; uma que já existe fica
+como está e nada dentro dela é aberto, listado nem conferido. `--installer-plan` as lista entre os
+passos `layout.folder.N`. A desinstalação as preserva como pastas de dados (`profile:<nome>`).
+
 ### Retomada
 
 Rodar o comando de novo, sempre com `--consent`, retoma pelo [diário](#diário-de-instalação). Um
@@ -230,6 +235,8 @@ da instalação antes de tentar de novo. A remoção automática dessa montagem 
 | Chave de `defaults/installer.toml` | Padrão | Uso |
 |---|---|---|
 | `apply_folders` | `["private", "profiles"]` | Pastas privadas criadas, relativas à pasta de instalação, na ordem dada. |
+| `profile_root` | `profiles` | Raiz dos perfis de conta, relativa à pasta de instalação. Vira o passo `folder:<raiz>` quando não está em `apply_folders`. |
+| `profile_accounts` | `["claude-main", "codex-main"]` | Um espaço de conta por nome simples (a-z, 0-9, `-`, `_`, sem repetição, sem e-mail); cada um vira a pasta privada `<raiz>/<nome>`, passo `profile:<nome>`, depois da raiz. Lista vazia cria só a raiz. |
 | `apply_journal_file` | `installer-apply.jsonl` | Nome simples do arquivo do diário dentro da pasta de instalação. |
 | `create_start_menu_shortcut` | `true` | Cria o atalho `.lnk` no menu Iniciar do usuário no Windows. |
 | `create_desktop_shortcut` | `false` | Cria o atalho `.lnk` na área de trabalho do usuário no Windows. |

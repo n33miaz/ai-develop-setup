@@ -68,7 +68,13 @@ fn runs_the_steps_in_plan_order() {
 
     assert_eq!(
         runner.ran,
-        ["install_folder", "folder:private", "folder:profiles"]
+        [
+            "install_folder",
+            "folder:private",
+            "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main"
+        ]
     );
     let journaled: Vec<_> = journal.0.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(journaled, runner.ran);
@@ -130,7 +136,9 @@ fn running_twice_changes_nothing_the_second_time() {
         [
             "install_folder: done",
             "folder:private: done",
-            "folder:profiles: done"
+            "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done"
         ]
     );
     assert_eq!(
@@ -138,7 +146,9 @@ fn running_twice_changes_nothing_the_second_time() {
         [
             "install_folder: already_done",
             "folder:private: already_done",
-            "folder:profiles: already_done"
+            "folder:profiles: already_done",
+            "profile:claude-main: already_done",
+            "profile:codex-main: already_done"
         ]
     );
     assert_eq!(fs::read(&marker).unwrap(), b"unchanged");
@@ -156,7 +166,7 @@ fn only_the_steps_that_ran_are_appended_to_the_journal_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 5);
     assert_eq!(lines[0]["step"], "install_folder");
     assert_eq!(lines[0]["outcome"], "done");
     assert_eq!(lines[2]["step"], "folder:profiles");
@@ -277,11 +287,24 @@ fn a_resumed_run_verifies_completed_steps_and_runs_only_the_rest() {
     let results = apply(&steps, &completed, &mut runner, &mut journal).unwrap();
 
     assert_eq!(runner.verified, completed);
-    assert_eq!(runner.ran, ["folder:profiles"]);
+    assert_eq!(
+        runner.ran,
+        [
+            "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main"
+        ]
+    );
     let outcomes: Vec<_> = results.iter().map(|r| r.outcome).collect();
     assert_eq!(
         outcomes,
-        [Outcome::AlreadyDone, Outcome::AlreadyDone, Outcome::Done]
+        [
+            Outcome::AlreadyDone,
+            Outcome::AlreadyDone,
+            Outcome::Done,
+            Outcome::Done,
+            Outcome::Done
+        ]
     );
     assert_eq!(journal.0, results[2..]);
 }
@@ -329,13 +352,15 @@ fn a_run_interrupted_before_a_step_was_recorded_is_finished_by_the_next_one() {
         [
             "install_folder: already_done",
             "folder:private: already_done",
-            "folder:profiles: done"
+            "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done"
         ]
     );
     assert!(root.join("profiles").is_dir());
     // The unrecorded step ran again and is recorded now.
     let text = journal_text(&root);
-    assert_eq!(text.lines().count(), 3, "{text}");
+    assert_eq!(text.lines().count(), 5, "{text}");
     assert!(
         text.contains("\"folder:private\",\"outcome\":\"already_done\""),
         "{text}"
@@ -364,10 +389,12 @@ fn journal_file_sync_failure_is_reported_and_the_written_step_is_resumed() {
         [
             "install_folder: already_done",
             "folder:private: done",
-            "folder:profiles: done"
+            "folder:profiles: done",
+            "profile:claude-main: done",
+            "profile:codex-main: done"
         ]
     );
-    assert_eq!(journal_text(&root).lines().count(), 3);
+    assert_eq!(journal_text(&root).lines().count(), 5);
 }
 
 #[test]
@@ -384,11 +411,13 @@ fn a_completed_folder_that_was_removed_is_created_again() {
         [
             "install_folder: already_done",
             "folder:private: done",
-            "folder:profiles: already_done"
+            "folder:profiles: already_done",
+            "profile:claude-main: already_done",
+            "profile:codex-main: already_done"
         ]
     );
     assert!(root.join("private").is_dir());
-    assert_eq!(journal_text(&root).lines().count(), 4);
+    assert_eq!(journal_text(&root).lines().count(), 6);
 }
 
 #[test]
@@ -409,7 +438,12 @@ fn a_completed_folder_replaced_by_a_file_fails_and_becomes_pending() {
     let folder = journal::open(&root).unwrap();
     assert_eq!(
         journal::completed(&folder, &config().apply_journal_file).unwrap(),
-        ["install_folder", "folder:profiles"]
+        [
+            "install_folder",
+            "folder:profiles",
+            "profile:claude-main",
+            "profile:codex-main"
+        ]
     );
 }
 
@@ -694,5 +728,76 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
     assert_eq!(
         product(&data).current_version().unwrap().as_deref(),
         Some(V1)
+    );
+}
+
+#[test]
+fn profile_folders_are_created_private_and_journaled() {
+    let dir = TestDir::new();
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert!(
+        lines.contains(&"profile:claude-main: done".to_owned()),
+        "{lines:?}"
+    );
+    let profiles = dir.0.join("ai-develop-setup/profiles");
+    for slot in ["claude-main", "codex-main"] {
+        assert!(first_run::is_private_folder(&profiles.join(slot)));
+        assert_eq!(fs::read_dir(profiles.join(slot)).unwrap().count(), 0);
+    }
+    assert!(journal_text(&dir.0.join("ai-develop-setup")).contains("profile:codex-main"));
+}
+
+#[test]
+fn an_existing_profile_folder_is_never_opened_or_changed() {
+    let dir = TestDir::new();
+    let slot = dir.0.join("ai-develop-setup/profiles/claude-main");
+    run_command(true, local_app_data(&dir)).unwrap();
+    fs::write(slot.join("sentinel"), b"keep").unwrap();
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert!(
+        lines.contains(&"profile:claude-main: already_done".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(fs::read(slot.join("sentinel")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&slot).unwrap().count(), 1);
+}
+
+#[test]
+fn a_profile_slot_that_is_a_file_fails_the_step() {
+    let dir = TestDir::new();
+    let profiles = dir.0.join("ai-develop-setup/profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    fs::write(profiles.join("claude-main"), b"x").unwrap();
+
+    let error = run_command(true, local_app_data(&dir)).unwrap_err();
+
+    assert!(error.contains("profile:claude-main"), "{error}");
+    assert!(!profiles.join("codex-main").exists());
+}
+
+#[test]
+fn the_profile_root_is_added_when_it_is_not_an_apply_folder() {
+    let mut config = config();
+    config.apply_folders = vec!["private".into()];
+    config.profile_root = "accounts".into();
+    config.profile_accounts = vec!["codex-work".into()];
+
+    let ids: Vec<_> = plan(&config, Path::new("/app"))
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+
+    assert_eq!(
+        ids,
+        [
+            "install_folder",
+            "folder:private",
+            "folder:accounts",
+            "profile:codex-work"
+        ]
     );
 }
