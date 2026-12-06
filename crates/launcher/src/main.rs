@@ -35,7 +35,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--config <file>]] | --installer-apply --consent [--package <dir> [--manifest <file>]] | --uninstall-plan | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -260,6 +260,7 @@ fn read_plan_overlay(control: &Path) -> io::Result<Option<String>> {
 struct PackageArgs {
     root: PathBuf,
     manifest: Option<PathBuf>,
+    config: Option<PathBuf>,
 }
 
 fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::error::Error>> {
@@ -269,22 +270,37 @@ fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::e
         }
         Ok(std::path::absolute(value)?)
     };
-    match args {
-        [] => Ok(None),
-        [flag, root] if flag == "--package" => Ok(Some(PackageArgs {
-            root: value(root)?,
-            manifest: None,
-        })),
-        [flag, root, manifest_flag, manifest]
-            if flag == "--package" && manifest_flag == "--manifest" =>
-        {
-            Ok(Some(PackageArgs {
-                root: value(root)?,
-                manifest: Some(value(manifest)?),
-            }))
-        }
-        _ => Err(USAGE.into()),
+    if args.is_empty() {
+        return Ok(None);
     }
+    let [flag, root, options @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if flag != "--package" {
+        return Err(USAGE.into());
+    }
+    let mut package = PackageArgs {
+        root: value(root)?,
+        manifest: None,
+        config: None,
+    };
+    let mut options = options;
+    while let [flag, path, remaining @ ..] = options {
+        let option = match flag {
+            flag if flag == "--manifest" => &mut package.manifest,
+            flag if flag == "--config" => &mut package.config,
+            _ => return Err(USAGE.into()),
+        };
+        if option.is_some() {
+            return Err(USAGE.into());
+        }
+        *option = Some(value(path)?);
+        options = remaining;
+    }
+    if !options.is_empty() {
+        return Err(USAGE.into());
+    }
+    Ok(Some(package))
 }
 
 fn print_installer_plan(
@@ -292,6 +308,13 @@ fn print_installer_plan(
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let config = Config::load(None)?;
+    let package_limits = match package
+        .as_ref()
+        .and_then(|package| package.config.as_deref())
+    {
+        Some(path) => Config::load(Some(path))?.package_limits(),
+        None => config.package_limits(),
+    };
     let control = exe.parent().unwrap().join(&config.control_dir);
     let overlay = read_plan_overlay(&control)?;
     let settings = plan::Settings::parse_with_overlay(
@@ -308,12 +331,7 @@ fn print_installer_plan(
         user_profile: env::var_os("USERPROFILE"),
     })?;
     let package_failure = package.as_ref().and_then(|package| {
-        verify::check_folder(
-            &package.root,
-            package.manifest.as_deref(),
-            config.package_limits(),
-        )
-        .err()
+        verify::check_folder(&package.root, package.manifest.as_deref(), package_limits).err()
     });
     let report = plan::compose(
         &plan::Inputs {
