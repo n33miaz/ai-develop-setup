@@ -205,13 +205,29 @@ fn refuses_a_link_in_place_of_a_listed_file() {
     ));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn refuses_case_variant_extra_file_alongside_listed_file() {
     let (dir, manifest) = package();
+    if dir.0.join("bin/DAEMON").exists() {
+        eprintln!("skipping: filesystem is case-insensitive");
+        return;
+    }
     fs::write(dir.0.join("bin/DAEMON"), b"tampered bytes").unwrap();
     assert!(matches!(
         verify_package(&manifest, &dir.0, LIMITS),
         Err(VerifyError::Unlisted(_))
+    ));
+}
+
+#[test]
+fn refuses_file_exceeding_remaining_total_budget() {
+    let (dir, manifest) = package();
+    let limits = PackageLimits {
+        max_file_bytes: 1024 * 1024,
+        max_total_bytes: 5,
+    };
+    assert!(matches!(
+        verify_package(&manifest, &dir.0, limits),
+        Err(VerifyError::TooLarge(_))
     ));
 }

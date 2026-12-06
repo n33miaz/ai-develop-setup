@@ -81,7 +81,9 @@ pub(crate) fn verify_package(
     let mut total = 0u64;
     for (relative, digest) in paths {
         let path = resolve(root, relative)?;
-        let read = hash_file(&path, relative, limits.max_file_bytes)?;
+        let remaining = limits.max_total_bytes.saturating_sub(total);
+        let file_limit = limits.max_file_bytes.min(remaining);
+        let read = hash_file(&path, relative, file_limit)?;
         total = total.saturating_add(read.size);
         if total > limits.max_total_bytes {
             return Err(VerifyError::TooLarge(relative.into()));
