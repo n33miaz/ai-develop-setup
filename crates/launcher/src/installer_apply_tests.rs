@@ -793,7 +793,7 @@ fn a_profile_slot_that_is_a_file_fails_the_step() {
     let root = dir.0.join("ai-develop-setup");
     ads_private_dir::ControlDir::open_user_owned(&root, true).unwrap();
     let profiles = root.join("profiles");
-    fs::create_dir_all(&profiles).unwrap();
+    ads_private_dir::ControlDir::open_user_owned(&profiles, true).unwrap();
     fs::write(profiles.join("claude-main"), b"x").unwrap();
 
     let error = run_command(true, local_app_data(&dir)).unwrap_err();
