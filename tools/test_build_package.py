@@ -2,6 +2,7 @@ import base64
 import datetime
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -588,6 +589,7 @@ class SigningTests(unittest.TestCase):
     def write_key(self, name, raw):
         path = self.dir / name
         path.write_text(base64.b64encode(raw).decode() + "\n", encoding="ascii")
+        path.chmod(0o600)
         return path
 
     def run_cli(self, *args):
@@ -652,6 +654,17 @@ class SigningTests(unittest.TestCase):
         short = self.write_key("short.key", b"\x01" * 31)
         self.assertEqual(self.run_cli("sign", "--manifest", self.manifest, "--private-key", short)[0], 1)
         self.assertFalse((self.dir / "ads-1.0.0.update.json.sig").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission bits")
+    def test_private_key_readable_by_others_is_refused(self):
+        self.private.chmod(0o644)
+        code, text = self.run_cli("sign", "--manifest", self.manifest, "--private-key", self.private)
+        self.assertEqual(code, 1)
+        self.assertIn("permissões", text)
+        self.assertFalse((self.dir / "ads-1.0.0.update.json.sig").exists())
+        self.assertEqual(self.run_cli("public-key", "--private-key", self.private)[0], 1)
+        self.private.chmod(0o600)
+        self.assertEqual(self.run_cli("sign", "--manifest", self.manifest, "--private-key", self.private)[0], 0)
 
     def test_private_key_never_appears_in_output(self):
         secret = self.private.read_text().strip()

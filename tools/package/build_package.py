@@ -423,12 +423,14 @@ def ed25519_verify(public, message, signature):
     return _equal(_mul(s, _BASE), _add(r_point, _mul(k, a_point)))
 
 
-def _read_key_line(path, what, size):
+def _read_key_line(path, what, size, private=False):
     """Lê um arquivo regular de uma linha em base64 padrão com `size` bytes; o erro nunca cita o conteúdo."""
     try:
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > KEY_FILE_MAX:
             raise PackageError("%s: arquivo inválido (não regular ou maior que 1 KiB): %s" % (what, path))
+        if private and os.name == "posix" and info.st_mode & 0o077:
+            raise PackageError("%s: permissões abertas demais (use chmod 600): %s" % (what, path))
         raw = Path(path).read_bytes()
     except OSError as error:
         raise PackageError("%s: não foi possível ler %s (%s)" % (what, path, error.strerror)) from None
@@ -449,7 +451,7 @@ def _signature_path(manifest, suffix):
 
 def sign_manifest(manifest, private_key, suffix=SIGNATURE_SUFFIX):
     """Grava `<manifesto><sufixo>` com a assinatura dos bytes exatos do manifesto de atualização."""
-    seed = _read_key_line(private_key, "chave privada", 32)
+    seed = _read_key_line(private_key, "chave privada", 32, private=True)
     target = _signature_path(manifest, suffix)
     try:
         data = Path(manifest).read_bytes()
@@ -578,7 +580,7 @@ def main(argv=None):
             verify_signature(args.manifest, args.public_key, args.suffix)
             print("assinatura conferida")
         elif args.command == "public-key":
-            print(base64.b64encode(ed25519_public_key(_read_key_line(args.private_key, "chave privada", 32))).decode("ascii"))
+            print(base64.b64encode(ed25519_public_key(_read_key_line(args.private_key, "chave privada", 32, private=True))).decode("ascii"))
         elif args.command == "inventory":
             found = check_inventory(load_manifest(args.manifest), tuple(args.component or WINDOWS_COMPONENTS))
             print("inventário completo: %s" % ", ".join(found))
