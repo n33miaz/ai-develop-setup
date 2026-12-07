@@ -573,7 +573,7 @@ absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
 O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e a
 assinatura do manifesto no CI são entregas seguintes da
-ADR 0029 (em revisão).
+ADR 0029 (aceita).
 
 ## Prontidão do PowerShell
 
