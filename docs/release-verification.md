@@ -4,7 +4,7 @@ Este guia diz como conferir uma publicação antes de executar qualquer coisa de
 
 ## Estado atual
 
-**Ainda não há publicação assinada.** A chave pública de assinatura está publicada abaixo e embutida no lançador (lista `trusted` de `defaults/release-keys.toml`). O SHA-256 confiável do lançador entra nesta página, na `develop`, na primeira publicação assinada. Chave privada nunca entra no repositório.
+**Ainda não há publicação assinada.** A chave pública de assinatura está publicada abaixo e embutida no lançador (lista `trusted` de `defaults/release-keys.toml`). O SHA-256 confiável do lançador entra nesta página na primeira publicação assinada. Chave privada nunca entra no repositório.
 
 ## Chave pública de assinatura
 
