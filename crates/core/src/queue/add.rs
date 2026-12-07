@@ -45,7 +45,8 @@ pub enum ManualTaskRefusal {
     NotOwner,
     /// The stream does not read as a valid queue history.
     Unreadable,
-    /// The origin was admitted before with another title or tool.
+    /// The origin was admitted before with another alias, title or tool, or by a version of the
+    /// creation that did not record the title and tool, so the request cannot be proved the same.
     OriginConflict,
     /// The limits, windows or clock rules of the policy refuse the task.
     Admission(AdmissionRefusal),

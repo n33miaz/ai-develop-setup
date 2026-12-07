@@ -226,7 +226,8 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   idempotência do pedido é a origem manual. Repetir o pedido na cache responde
   `replayed: true`; depois de a cache esquecer a chave ou de reiniciar, o mesmo
   conteúdo ainda responde `replayed: true` sem gravar, e conteúdo diferente com a
-  mesma chave recebe `CONFLICT`. Limite total, janela e relógio recusam com
+  mesma chave recebe `CONFLICT`. Uma origem gravada por `queue.task_created:1` a `:3`,
+  sem título nem ferramenta, também recebe `CONFLICT` com o mesmo conteúdo. Limite total, janela e relógio recusam com
   `CAPACITY_EXCEEDED`; log ilegível ou falha de gravação, com `INTERNAL_ERROR`.
   Uma fila criada antes de haver política gravada admite com a política embutida.
   O apelido e a ferramenta só são conferidos contra o cadastro na execução.

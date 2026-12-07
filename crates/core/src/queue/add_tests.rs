@@ -127,6 +127,29 @@ fn the_same_request_repeats_without_a_second_task() {
 }
 
 #[test]
+fn a_request_recorded_without_title_and_tool_never_reads_as_repeated() {
+    let legacy = event(json!({
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAC", "type": "urn:ads:event:queue.task_created:3",
+        "ts": "2030-01-02T03:05:00Z", "stream": "queue/queue-01", "seq": 2,
+        "actor": {"kind": "device", "id": "device-01"}, "cause": null, "data_class": "internal",
+        "data": {
+            "queue_id": "queue-01", "task_id": "task-request-1", "attempt_limit": 2,
+            "origin": {"kind": "manual", "request_id": "request-1"},
+            "workspace_alias": "docs", "state": "queued", "attempts": 0
+        }
+    }));
+    assert_eq!(
+        admit(
+            &[created(10), legacy],
+            "owner-01",
+            &ask("request-1", "Fix the parser"),
+            "2030-01-02T03:06:00Z",
+        ),
+        Err(ManualTaskRefusal::OriginConflict)
+    );
+}
+
+#[test]
 fn a_reused_request_with_another_alias_conflicts_instead_of_admitting() {
     let first = ask("request-1", "Fix the parser");
     let at = "2030-01-02T03:05:00Z";
