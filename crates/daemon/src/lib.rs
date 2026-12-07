@@ -1,6 +1,7 @@
 //! Composition services used by the daemon.
 
 pub mod api;
+pub mod api_calls;
 pub mod approvals;
 pub mod audit;
 pub mod auth;

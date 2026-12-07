@@ -168,16 +168,19 @@ mod tests {
 
     struct TestEntry(Target);
 
+    fn test_name() -> String {
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let mut name = String::from("ads-test-");
+        for byte in nonce {
+            write!(name, "{byte:02x}").unwrap();
+        }
+        name
+    }
+
     impl TestEntry {
         fn create(secret: &Secret) -> Self {
-            let mut nonce = [0_u8; 16];
-            getrandom::fill(&mut nonce).unwrap();
-            let mut name = String::from("ads-test-");
-            for byte in nonce {
-                write!(name, "{byte:02x}").unwrap();
-            }
-
-            let target = Target::new(&name);
+            let target = Target::new(&test_name());
             target.store(secret).unwrap();
             Self(target)
         }
@@ -205,6 +208,10 @@ mod tests {
                     "abababababababababababababababab:1",
                 ),
             ),
+            (
+                SecretName::ApiKey(ads_core::vault::ApiKeyName::new("provider-a/work").unwrap()),
+                "urn:ads:vault:api-key/provider-a/work:1",
+            ),
         ] {
             let wide: Vec<u16> = expected.encode_utf16().chain(iter::once(0)).collect();
             assert_eq!(Target::product(name).0, wide);
@@ -224,5 +231,24 @@ mod tests {
         target.remove().unwrap();
         assert!(target.read().unwrap().is_none());
         target.remove().unwrap();
+    }
+
+    /// The API transport reads keys stored by the Windows credential tool in this form.
+    #[test]
+    #[ignore = "requires a Windows logon session with a usable credential set"]
+    fn cmdkey_stores_a_generic_password_as_utf16le() {
+        let name = test_name();
+        let output = std::process::Command::new("cmdkey")
+            .args([&format!("/generic:{name}"), "/user:ads", "/pass:key-123"])
+            .output()
+            .unwrap();
+        let entry = TestEntry(Target::new(&name));
+        assert!(output.status.success());
+        let stored = entry.0.read().unwrap().unwrap();
+        let wide: Vec<u8> = "key-123"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(stored.expose() == wide.as_slice());
     }
 }

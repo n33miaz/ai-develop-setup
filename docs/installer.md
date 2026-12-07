@@ -1,6 +1,6 @@
 # Instalador v0.1.0
 
-Este documento descreve o fluxo de instalação num PC novo definido pela [ADR 0029](adr/0029-installer-v0-1-0.md) e diz, fatia por fatia, o que já existe e o que falta. A ADR ainda é uma proposta que aguarda aceite do mantenedor: o que está em "Fluxo previsto" é o plano, não comportamento disponível. Hoje não há pacote instalável, programa de instalação nem desinstalador.
+Este documento descreve o fluxo de instalação num PC novo definido pela [ADR 0029](adr/0029-installer-v0-1-0.md) e diz, fatia por fatia, o que já existe e o que falta. O que está em "Fluxo previsto" é o plano, não comportamento disponível. Hoje não há pacote instalável, programa de instalação nem desinstalador.
 
 ## Escopo
 
@@ -50,7 +50,7 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 ### Layout de instalação
 
 - Arquivo: `install_dir_relative` em `defaults/installer.toml` (padrão `ai-develop-setup`, relativo a `%LOCALAPPDATA%`; teste de formato em `installer_defaults_tests.rs`).
-- O que muda: o parâmetro é validado e `--installer-apply --consent` cria a pasta de instalação configurada quando ela não existe. Com `--package`, o módulo `install` monta a pasta da versão e troca o ponteiro atômico ([Instalação do pacote](../crates/launcher/README.md#instalação-do-pacote)). A [desinstalação segura](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) do layout é chamada por `--uninstall-apply --consent` ([detalhes](../crates/launcher/README.md#aplicação-da-desinstalação)).
+- O que muda: o parâmetro é validado e `--installer-apply --consent` cria a pasta de instalação configurada quando ela não existe. Com `--package`, o módulo `install` monta a pasta da versão e troca o ponteiro atômico ([Instalação do pacote](../crates/launcher/README.md#instalação-do-pacote)). A [desinstalação segura](../crates/launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) do layout é chamada por `--uninstall` e por `--uninstall-apply --consent` ([detalhes](../crates/launcher/README.md#aplicação-da-desinstalação)).
 
 ### Atalhos
 
@@ -81,6 +81,12 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 - O que muda: `ads-launcher --update --consent --package <dir> [--manifest <file>] [--public-key <file>]` confere a assinatura Ed25519 do manifesto e o SHA-256 de cada arquivo antes de tocar na instalação. Exige uma versão atual que confira com seu recibo final e um `build` diferente dela. Instala a nova versão ao lado da anterior, troca o ponteiro `current` de forma atômica e registra a ativação no diário. Sem `--consent` recusa sem ler nada; com `--dry-run` faz as mesmas conferências, só lê o diário e imprime `update: would_run (<atual> -> <nova>)`.
 - Recuperação: se a aplicação falhar antes da troca, o ponteiro continua na versão atual. Se a falha ocorrer depois da troca, o comando tenta restaurar a versão anterior e relata o resultado. As pastas das versões ficam disponíveis para inspeção. Veja [Atualização de versão](../crates/launcher/README.md#atualização-de-versão).
 
+### Comando único de desinstalação
+
+- Arquivo: módulo `uninstall_command` do lançador; não tem chave própria.
+- O que muda: `ads-launcher --uninstall` pede confirmação uma vez (`[y/N]` na entrada padrão; só `y` ou `yes` segue, e entrada fechada ou outra resposta sai com código diferente de zero sem remover nada), executa a [aplicação da desinstalação](../crates/launcher/README.md#aplicação-da-desinstalação) guiada pelo diário e imprime um resumo legível do que foi removido, preservado e bloqueado. Qualquer item `blocked` mantém o código de saída diferente de zero.
+- Nunca toca: pastas de dados preservadas (`apply_folders`) nem arquivos ou pastas fora do diário.
+
 ### Rollback
 
 - Arquivo: módulos `rollback`, `install` e `journal` do lançador.
@@ -105,7 +111,7 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 |---|---|
 | Pacote e manifesto assinado no CI | O workflow `package.yml` testa o empacotador com uma fixture e gera o artefato `package-windows` com o lançador, o daemon, o host de terminal e a casca desktop (Tauri, com a interface compilada embutida) em release. O artefato contém o ZIP, o manifesto com SHA-256 por arquivo e o manifesto de atualização com o commit e sua data em UTC. Antes de disponibilizá-lo, `verify` confere o ZIP, `verify-dir` confere a pasta extraída e `inventory` exige os quatro executáveis na raiz. O workflow roda manualmente e em PRs que alteram o empacotador, seus testes ou o próprio workflow. Se o segredo de repositório `MANIFEST_SIGNING_KEY` (chave privada Ed25519 em base64, uma linha) estiver definido, o job Windows assina cada manifesto de atualização com `build_package.py sign --manifest <arquivo> --key-file <arquivo>` e grava `<manifesto>.sig` ao lado dele, no mesmo artefato; sem o segredo (inclusive em PRs de forks), o passo é pulado com um aviso e o artefato sai sem assinatura. A chave vai para um arquivo temporário privado, removido ao fim, e nunca é argumento de comando nem aparece no log. O passo depende do subcomando `sign` do empacotador, que chega em PR separado: até lá, definir o segredo faz o job falhar. `tools/test_package_workflow.py` cobre o passo. A publicação de versões e a chave pública que acompanha o lançador ainda faltam. |
 | Programa de instalação por usuário | Não existe. O lançador já oferece [instalação](#aplicação-e-retomada), [atualização verificada](#atualização-de-versão) e [rollback manual](#rollback). A consulta de saúde pós-troca ainda depende do contrato com o daemon da ADR 0015. No Windows, `--installer-apply --consent` cria os atalhos `.lnk` habilitados. Os parâmetros do instalador estão em `defaults/installer.toml`. |
-| Desinstalação segura | `--uninstall-apply --consent` remove versões, ponteiro, diário e pasta de instalação só quando tudo foi registrado, e preserva pastas de dados ([detalhes](../crates/launcher/README.md#aplicação-da-desinstalação)); a remoção de versões só funciona no Windows. Não há programa desinstalador. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; `--uninstall-apply` remove os atalhos registrados (só no Windows) por caminho literal conferido contra o recibo do diário, e só depois decide sobre a pasta de instalação. |
+| Desinstalação segura | `--uninstall` pede confirmação uma vez (`[y/N]`) e imprime o resumo legível ([detalhes](#comando-único-de-desinstalação)), chamando a mesma remoção de `--uninstall-apply --consent`, que apaga versões, ponteiro, diário e pasta de instalação só quando tudo foi registrado e preserva pastas de dados ([aplicação](../crates/launcher/README.md#aplicação-da-desinstalação)); a remoção de versões só funciona no Windows. Não há programa desinstalador separado. O módulo `shortcuts` deriva de `defaults/installer.toml` os atalhos do menu Iniciar e da área de trabalho, cria no Windows os habilitados em `--installer-apply --consent` registrando o recibo no diário e monta uma lista pura de remoção só com o que o instalador registrou; `--uninstall-apply` remove os atalhos registrados (só no Windows) por caminho literal conferido contra o recibo do diário, e só depois decide sobre a pasta de instalação. |
 | Primeiro uso (pastas, cofre, detecção por status) | O plano de pastas privadas e de status das ferramentas existe no lançador ([README](../crates/launcher/README.md#plano-de-primeiro-uso)), com simulação e criação das pastas que faltam. O comando `ads-launcher --installer-apply --consent` cria a pasta de instalação, as pastas privadas de `apply_folders`, a raiz e as pastas dos perfis de conta e, no Windows, os atalhos `.lnk` configurados, sem backup, na ordem, parando na primeira falha e com diário de progresso e retomada ([README](../crates/launcher/README.md#aplicação-do-plano-do-instalador)). O mesmo comando executa o passo de status de cada ferramenta ([Primeiro uso](#primeiro-uso)). O módulo `vault_check` confere se o cofre do sistema responde, sem gravar nem ler segredo, e o resultado entra no plano de primeiro uso. Falta ligá-lo ao programa de instalação, ligar uma fonte real de status e criar o cofre; as pastas de perfil de conta já são criadas. |
 | Organização de arquivos com plano, backup e autorização | Existem o portão de ações destrutivas e o executor de arquivos (`ads-adapter-fs`). Não há o fluxo de plano, backup e autorização por item sobre uma pasta escolhida. |
 | Teste em PC limpo | O [roteiro do Sandbox](clean-pc-test.md) e o job Windows `clean-pc` usam a consulta de prontidão do lançador (`--check-ready`). O job também compila o lançador e roda `--installer-apply --consent` e `--uninstall-apply --consent` num perfil falso, conferindo o diário, as pastas de dados preservadas (com arquivos sintéticos intactos), o código de saída 1 por causa do atalho ainda não removível e que nada mudou fora do produto (`tools/clean_pc_e2e.py`) e ensaia instalar e atualizar com pacotes sintéticos pelo `--installer-apply --consent --package`, sem rede ([detalhes](clean-pc-test.md#ensaio-de-instalação-e-atualização-no-runner)). Os comandos de instalação e desinstalação do pacote continuam vazios: o ensaio completo, com remoção total, depende do pacote, do instalador e da remoção dos atalhos. |
@@ -117,12 +123,38 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 - O job Windows `clean-pc` testa o script de conferência `tools/clean_pc_check.py`, e não o verificador de pacote do lançador. Ele também aplica e desfaz o plano do instalador sem pacote (`tools/clean_pc_e2e.py`); com o atalho registrado, a desinstalação preserva as pastas de dados e recusa a pasta de instalação, e o job confere exatamente esse resultado. As etapas de instalação, prontidão e remoção dependem dos comandos de instalação e desinstalação da versão. O ensaio de atualização com pacotes sintéticos roda no job; a atualização iniciada pelo produto ainda está pendente.
 - O roteiro de Windows Sandbox descreve a chamada de prontidão, os códigos de saída e a conferência da remoção no ambiente descartável.
 
+### Plano de validação: atualização que falha e volta à versão saudável
+
+Este plano vale para o runner limpo; os cenários 1 e 2 já rodam com fixtures em `crates/launcher/tests/installer_apply.rs`, e o 3 depende do pacote real.
+
+Pré-requisitos:
+
+- Windows limpo (Sandbox ou runner descartável), sem instalação anterior, com `LOCALAPPDATA` absoluta.
+- Dois pacotes extraídos com `build` diferentes e manifestos de atualização assinados pela mesma chave confiável (nos testes, fixtures de poucos bytes assinadas com uma chave de teste passada em `--public-key`).
+- Arquivos sintéticos nas pastas de dados `private` e `profiles` da instalação, criados depois da primeira instalação e conferidos também depois da volta automática do cenário 3. Nunca dado real de pessoa.
+- Para a prontidão (cenário 3), o pacote completo com o daemon e a casca, e `--check-ready <segundos>` com prazo positivo.
+
+Asserções observáveis, conferidas depois de cada cenário:
+
+| Aspecto | Asserção |
+|---|---|
+| Versão | `current` contém o `build` anterior; `versions/<anterior>/bin/daemon` tem os mesmos bytes de antes; `--rollback-apply --dry-run` e a mensagem de erro citam o mesmo `build`. |
+| Prontidão | Com a versão anterior ativa, o executável instalado que `current` seleciona, por caminho absoluto (`%LOCALAPPDATA%\ai-develop-setup\versions\<anterior>\ads-launcher.exe`, nunca um `ads-launcher` do `PATH` nem do pacote), roda com `--check-ready <segundos>` e sai com 0 dentro do prazo (cenário 3). Antes, confira que `current` contém o `build` anterior e que esse arquivo existe. |
+| Estado do usuário | Os arquivos de `private` e `profiles` continuam com os mesmos bytes; nenhuma pasta de versão é criada, alterada nem removida pela volta. |
+| Diário | O diário só ganha linhas no fim, e as linhas do histórico inicial ficam intactas. O histórico efetivo de `install_package` (ativações concluídas, sem repetir a anterior, e a falha do mesmo detalhe cancela a conclusão) é o conferido em cada cenário: 1: `[anterior]`; 2: `[anterior, nova]` depois da atualização e `[anterior, nova, anterior]` depois da volta; 3: `[anterior, intermediária]`, como antes da tentativa. |
+
+Cenários:
+
+1. **Falha antes da troca** (fixture). Uma pasta `versions/<nova>` solta impede a instalação da nova versão. `--update --consent` sai com erro e a mensagem termina com `current version kept at <anterior>`. Teste: `a_failed_update_keeps_the_previous_healthy_version_and_user_state`.
+2. **Volta manual depois de uma atualização concluída** (fixture). `--update --consent` ativa a nova versão; `--rollback-apply --dry-run` imprime `rollback: would_run (<nova> -> <anterior>)` sem alterar nada; `--rollback-apply --consent` volta o ponteiro, com as duas versões intactas. Teste: `a_rollback_after_an_update_restores_the_previous_version_and_keeps_user_state`.
+3. **Falha depois da troca** (fixture em processo, prontidão no runner). Com a gravação do diário falhando depois da troca, o comando restaura o ponteiro e termina com `rolled back to <anterior>`; o teste de unidade `rolls_back_the_pointer_when_recording_the_activation_fails` cobre isso, pois a falha só se injeta em processo. No runner limpo, a conferência de prontidão da versão anterior, pelo executável absoluto que `current` seleciona, ainda não está automatizada; ela depende do pacote real e do contrato de saúde pós-troca com o daemon (ADR 0015).
+
 ## O que falta
 
 - Assinar o manifesto de atualização e publicar a versão.
 - Programa de instalação por usuário e desinstalação segura.
 - Ligar o plano de primeiro uso ao instalador, com o cofre e uma fonte real de status para cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
-- Ensaio completo com o programa de instalação e a atualização iniciada pelo produto no runner limpo, e aceite da ADR 0029 pelo mantenedor.
+- Ensaio completo com o programa de instalação e a atualização iniciada pelo produto no runner limpo.
 
 Medição prevista: taxa de sucesso do job de instalação limpa e tempo até o primeiro daemon saudável. Condição de reversão: se o instalador por usuário não conseguir iniciar o lançador sem administrador, a ADR é revista para um instalador de máquina com elevação explícita.

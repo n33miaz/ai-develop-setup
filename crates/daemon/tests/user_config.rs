@@ -144,7 +144,7 @@ fn assert_empty_configuration_files_removed(paths: &[PathBuf; 2]) {
 }
 
 fn assert_empty_configuration_defaults(user_path: &Path, host_path: &Path) {
-    let (default_api, default_host, default_tools, default_storage) =
+    let (default_api, default_host, default_tools, default_storage, default_adapter) =
         load_config(std::iter::empty()).unwrap();
     let default_storage = default_storage.unwrap();
 
@@ -160,8 +160,9 @@ fn assert_empty_configuration_defaults(user_path: &Path, host_path: &Path) {
     ];
 
     for (flags, result) in cases {
-        let (api, host, tools, storage) = result.expect(flags);
+        let (api, host, tools, storage, adapter) = result.expect(flags);
         assert_eq!(api, default_api, "{flags}");
+        assert_eq!(adapter, default_adapter, "{flags}");
         assert_eq!(host, default_host, "{flags}");
         assert_eq!(tools, default_tools, "{flags}");
         assert_eq!(storage.expect(flags), default_storage, "{flags}");
@@ -174,7 +175,7 @@ fn user_file_is_split_between_api_and_tools() {
         "daemon-split",
         b"max_sessions = 3\n[workdirs]\ndefault = 'C:/w'\n[tools.codex]\nargs = ['x']\n[storage]\nbusy_timeout_ms = 42\n",
     );
-    let (api, _, tools, storage) = load("--config", &path).unwrap();
+    let (api, _, tools, storage, _) = load("--config", &path).unwrap();
     assert_eq!(api.max_sessions, 3);
     assert_eq!(storage.unwrap().busy_timeout_ms(), 42);
     let tools: toml::Table = toml::from_str(&tools).unwrap();
@@ -392,3 +393,75 @@ fn user_file_is_removed_on_panic() {
 
 #[path = "common/temp.rs"]
 mod temp;
+
+#[test]
+fn the_api_adapter_table_is_parsed_apart_and_stays_off_by_default() {
+    let (_, _, _, _, adapter) = load_config(std::iter::empty()).unwrap();
+    assert!(!adapter.enabled());
+    let (_scratch, path) = user_file(
+        "daemon-api-adapter",
+        b"max_sessions = 3
+[api_adapter]
+enabled = true
+monthly_cap_usd = 5.0
+request_timeout_ms = 30000
+[api_adapter.providers.provider-a]
+base_url = 'https://api.example.com/v1'
+model = 'model-x'
+input_usd_per_mtok = 1.0
+output_usd_per_mtok = 2.0
+price_version = 'prices-1'
+",
+    );
+    let (api, _, tools, _, adapter) = load("--config", &path).unwrap();
+    assert_eq!(api.max_sessions, 3);
+    assert_eq!(tools, "");
+    assert!(adapter.enabled());
+    assert_eq!(adapter.monthly_cap_micro_usd(), Some(5_000_000));
+    assert_eq!(adapter.timeouts().request.as_millis(), 30_000);
+    assert!(adapter.provider("provider-a").is_some());
+}
+
+#[test]
+fn an_invalid_api_adapter_table_stops_startup_without_echoing_the_value() {
+    for (name, text) in [
+        (
+            "daemon-api-adapter-type",
+            "api_adapter = 'sk-sentinel-value'
+",
+        ),
+        (
+            "daemon-api-adapter-timeout",
+            "[api_adapter]
+connect_timeout_ms = 900001
+",
+        ),
+        (
+            "daemon-api-adapter-case",
+            "[api_adapter.providers.Provider-A]
+base_url = 'https://a.example.com'
+model = 'm'
+input_usd_per_mtok = 1.0
+output_usd_per_mtok = 1.0
+price_version = 'p'
+[api_adapter.providers.provider-a]
+base_url = 'https://b.example.com'
+model = 'm'
+input_usd_per_mtok = 1.0
+output_usd_per_mtok = 1.0
+price_version = 'p'
+",
+        ),
+    ] {
+        let (_scratch, path) = user_file(name, text.as_bytes());
+        let error = load("--config", &path).unwrap_err();
+        assert!(
+            error.starts_with("invalid api_adapter configuration"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("sentinel") && !error.contains("900001"),
+            "{error}"
+        );
+    }
+}
