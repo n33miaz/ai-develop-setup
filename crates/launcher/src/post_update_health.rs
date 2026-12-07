@@ -26,6 +26,12 @@ pub(crate) trait Clock {
     fn sleep_ms(&mut self, ms: u64);
 }
 
+/// Clamps a millisecond count to `u64::MAX`. Saturation is intentional: an
+/// elapsed time that large only ever means "past every deadline".
+pub(crate) fn saturate_millis(millis: u128) -> u64 {
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
 pub(crate) struct SystemClock(Instant);
 
 impl SystemClock {
@@ -36,7 +42,7 @@ impl SystemClock {
 
 impl Clock for SystemClock {
     fn elapsed_ms(&self) -> u64 {
-        u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
+        saturate_millis(self.0.elapsed().as_millis())
     }
 
     fn sleep_ms(&mut self, ms: u64) {

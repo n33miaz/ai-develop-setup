@@ -3,6 +3,13 @@ use super::{
 };
 use crate::installer_config::{INSTALLER_DEFAULTS, InstallerConfig};
 
+#[test]
+fn saturate_millis_clamps_oversized_values() {
+    assert_eq!(super::saturate_millis(u128::from(u64::MAX) + 1), u64::MAX);
+    assert_eq!(super::saturate_millis(u128::MAX), u64::MAX);
+    assert_eq!(super::saturate_millis(1_500), 1_500);
+}
+
 struct FakeClock(u64);
 
 impl Clock for FakeClock {
