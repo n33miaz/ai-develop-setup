@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "method": "organize.apply",
+  "params": {
+    "root": "C:\\Users\\me\\Downloads",
+    "plan": {
+      "version": 1
+    },
+    "consented": [
+      "photo.jpg"
+    ],
+    "_meta": {
+      "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+      "origin": "local"
+    }
+  }
+}

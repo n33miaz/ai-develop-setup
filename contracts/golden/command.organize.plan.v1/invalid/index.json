@@ -1,0 +1,28 @@
+{
+  "01-missing-root.json": {
+    "rule": "A pasta a organizar é obrigatória.",
+    "keyword": "required",
+    "instancePath": "/params",
+    "params": {
+      "missingProperty": "root"
+    }
+  },
+  "02-extra-param.json": {
+    "rule": "params é fechado: o plano é sempre em ensaio.",
+    "keyword": "additionalProperties",
+    "instancePath": "/params",
+    "params": {
+      "additionalProperty": "dry_run"
+    }
+  },
+  "03-relative-root.json": {
+    "rule": "A pasta é um caminho absoluto.",
+    "keyword": "pattern",
+    "instancePath": "/params/root"
+  },
+  "04-other-method.json": {
+    "rule": "O método é fixo.",
+    "keyword": "const",
+    "instancePath": "/method"
+  }
+}

@@ -66,7 +66,7 @@ class BootstrapTests(unittest.TestCase):
             args += ["-Config", str(config)]
         if launcher:
             args += ["-LauncherSha256", launcher]
-        return subprocess.run(args, capture_output=True, text=True, timeout=120)
+        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=120)
 
     def assert_refused(self, result, reason: str) -> None:
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -108,7 +108,7 @@ class BootstrapTests(unittest.TestCase):
     def test_check_mode_is_the_default_in_the_config(self) -> None:
         args = [SHELL, "-NoProfile", "-File", str(SCRIPT), "-Version", VERSION, "-Target", str(self.target),
                 "-PublicKey", str(self.key), "-Source", str(self.source)]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.target.exists())
 
@@ -213,13 +213,13 @@ class BootstrapTests(unittest.TestCase):
     def test_refuses_a_bad_version(self) -> None:
         args = [SHELL, "-NoProfile", "-File", str(SCRIPT), "-Version", "..\\x", "-Target", str(self.target),
                 "-PublicKey", str(self.key), "-Source", str(self.source), "-Mode", "check"]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=120)
         self.assert_refused(result, "unsafe characters")
 
     def test_no_source_configured_refuses(self) -> None:
         args = [SHELL, "-NoProfile", "-File", str(SCRIPT), "-Version", VERSION, "-Target", str(self.target),
                 "-PublicKey", str(self.key), "-Mode", "check"]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=120)
         self.assert_refused(result, "no source configured")
 
     def powershell(self, snippet: str, *functions: str, cwd=None):

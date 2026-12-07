@@ -2,9 +2,73 @@
 
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 
 pub(crate) const INSTALLER_DEFAULTS: &str = include_str!("../../../defaults/installer.toml");
+pub(crate) const RELEASE_KEYS_DEFAULTS: &str = include_str!("../../../defaults/release-keys.toml");
+
+/// Which keys confirm a manifest when no `--public-key` is given.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KeySource {
+    /// The `trusted` list of `defaults/release-keys.toml`, built into the launcher.
+    Embedded,
+    /// The file named by `manifest_public_key_file`.
+    File,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseKeysFile {
+    source: KeySource,
+    trusted: Vec<String>,
+    revoked: Vec<String>,
+}
+
+/// Release public keys read from `defaults/release-keys.toml`.
+#[derive(Debug, Clone)]
+pub(crate) struct ReleaseKeys {
+    pub(crate) source: KeySource,
+    pub(crate) trusted: Vec<VerifyingKey>,
+    pub(crate) revoked: Vec<[u8; 32]>,
+}
+
+fn decode_keys(list: &[String], name: &str) -> Result<Vec<VerifyingKey>, String> {
+    let mut keys: Vec<VerifyingKey> = Vec::new();
+    for (i, text) in list.iter().enumerate() {
+        let key = crate::verify::decode_public_key(text.as_bytes())
+            .ok_or_else(|| format!("{name} entry {i} is not a base64 Ed25519 public key"))?;
+        if keys.contains(&key) {
+            return Err(format!("{name} entry {i} repeats an earlier key"));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+impl ReleaseKeys {
+    pub(crate) fn parse(input: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let file: ReleaseKeysFile = toml::from_str(input)?;
+        let trusted = decode_keys(&file.trusted, "trusted")?;
+        let revoked: Vec<[u8; 32]> = decode_keys(&file.revoked, "revoked")?
+            .iter()
+            .map(VerifyingKey::to_bytes)
+            .collect();
+        if trusted.iter().any(|key| revoked.contains(key.as_bytes())) {
+            return Err("a key cannot be both trusted and revoked".into());
+        }
+        Ok(Self {
+            source: file.source,
+            trusted,
+            revoked,
+        })
+    }
+
+    pub(crate) fn defaults() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::parse(RELEASE_KEYS_DEFAULTS)
+    }
+}
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -137,16 +201,26 @@ impl InstallerConfig {
         Ok(config)
     }
 
-    /// The signature trust for a package; `public_key` replaces the configured key file,
-    /// and a relative key file starts at `launcher_dir`.
+    /// The signature trust for a package. `public_key` replaces every other key for one run;
+    /// otherwise `keys.source` picks the embedded keys or the configured key file, whose
+    /// relative path starts at `launcher_dir`. Revoked keys are refused in every case.
     pub(crate) fn trust(
         &self,
         launcher_dir: &Path,
         public_key: Option<PathBuf>,
+        keys: ReleaseKeys,
     ) -> crate::verify::Trust {
+        use crate::verify::TrustedKeys;
+        let trusted = match (public_key, keys.source) {
+            (Some(path), _) => TrustedKeys::File(path),
+            (None, KeySource::File) => {
+                TrustedKeys::File(launcher_dir.join(&self.manifest_public_key_file))
+            }
+            (None, KeySource::Embedded) => TrustedKeys::Embedded(keys.trusted),
+        };
         crate::verify::Trust {
-            public_key: public_key
-                .unwrap_or_else(|| launcher_dir.join(&self.manifest_public_key_file)),
+            keys: trusted,
+            revoked: keys.revoked,
             signature_suffix: self.manifest_signature_suffix.clone(),
         }
     }

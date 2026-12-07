@@ -622,6 +622,51 @@ fn configured_profiles_and_product_paths_are_refused() {
 }
 
 #[test]
+fn a_root_is_judged_by_its_text_before_any_listing() {
+    use ads_core::organize::admit_root;
+    let policy = OrganizePolicy::recommended();
+    let abs = |raw: &str| AbsPath::parse(raw).unwrap();
+    let gate = gate(r"C:\Users\me").with_product_paths([abs(r"D:\product\state")]);
+    let profiles = [abs(r"D:\profiles\main")];
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &profiles,
+    };
+    let admit = |root: &str| admit_root(&policy, &fence, root);
+    for bad in [r"D:\profiles\main\sub", r"D:\work\.codex-work"] {
+        assert!(
+            matches!(admit(bad), Err(PlanError::RootIsCliConfig)),
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        admit(r"D:\product\state"),
+        Err(PlanError::RootProtected(Protection::ProductData))
+    ));
+    assert!(matches!(
+        admit(r"D:\work\repo\.git"),
+        Err(PlanError::RootIsRepository)
+    ));
+    assert!(matches!(
+        admit(r"E:\elsewhere"),
+        Err(PlanError::RootOutsideAllowedRoots)
+    ));
+    assert!(matches!(admit(r"D:\work\..\x"), Err(PlanError::Root(_))));
+    assert_eq!(admit(r"D:\inbox").unwrap().to_string(), r"D:\inbox");
+    // Only a listing can show these: the root passes here and the plan refuses it.
+    assert!(admit(r"D:\work\tree").is_ok());
+    let listed = ads_core::organize::plan(
+        &policy,
+        &fence,
+        r"D:\work\tree",
+        id(),
+        ts(),
+        &[file("auth.json")],
+    );
+    assert!(matches!(listed, Err(PlanError::RootIsCliConfig)));
+}
+
+#[test]
 fn a_posix_name_with_a_colon_refuses_the_listing() {
     let policy = OrganizePolicy::recommended();
     let r = plan(&policy, "/home/me/inbox", id(), ts(), &[file("10:30.txt")]);
