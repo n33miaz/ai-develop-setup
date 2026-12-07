@@ -3,7 +3,7 @@ use ads_contracts::CommandSessionOpenV1Params;
 use ads_daemon::api::{ApiConfig, ApiError, Launcher, LocalApi};
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
 use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server, wire::OpenParams};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,8 @@ const HELPER_ARGS: [&str; 3] = [
 ];
 const POLL: Duration = Duration::from_millis(20);
 const HELPER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Far above the 10 s cleanup wait, and still finite if the job fails to end the leaf.
+const LEAF_AFTER_EXIT: Duration = Duration::from_secs(60);
 
 struct LeftBehindLauncher(PathBuf);
 impl Launcher for LeftBehindLauncher {
@@ -76,7 +78,11 @@ fn session_tree_helper() {
             fs::rename("report.tmp", "report.json").unwrap();
             assert!(child.wait().unwrap().success());
         }
-        Ok("leaf") => thread::sleep(HELPER_TIMEOUT),
+        Ok("leaf") => {
+            // Outlive the cleanup wait from the exit signal on, so only the job can end it.
+            wait_for_signal("exit");
+            thread::sleep(LEAF_AFTER_EXIT);
+        }
         _ => panic!("session tree helper requires a role"),
     }
 }

@@ -671,8 +671,10 @@ Só no Windows,
 `ended_session_leaves_no_child_behind_on_windows` (`tests/local_api/windows_sessions.rs`) roda o
 host no próprio processo de teste com ConPTY. Um auxiliar abre um processo com console próprio
 sem janela, que por sua vez inicia outro processo. O teste confere que os dois estão vivos e
-pertencem ao Job Object antes de liberar a saída normal do primeiro auxiliar. Depois, confere que
-o daemon devolveu a vaga e que o Job Object encerrou os dois descendentes. Os demais testes usam
+pertencem ao Job Object antes de liberar a saída normal do primeiro auxiliar, e que o console
+desse descendente não tem janela visível. Depois, confere que o daemon devolveu a vaga e que o Job
+Object encerrou os dois descendentes; o último descendente vive 60 s depois do sinal de saída, então
+só o encerramento do job satisfaz essa espera. Os demais testes usam
 `FakeBackend` e rodam também em Linux.
 
 Para desfazer a integração, remova o consumidor da biblioteca; nenhuma sessão é

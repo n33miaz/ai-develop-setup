@@ -6,6 +6,7 @@
 #   para que nem codigo de teste dependa do que o crate nao pode ver. Tirar "dev" afrouxa a regra.
 # crates.<pacote>.path:   pasta do crate (confere com o manifesto; pega crate movido sem atualizar a matriz).
 # crates.<pacote>.allow:  crates INTERNOS que ele pode importar. Tudo que nao esta aqui e proibido.
+# crates.<pacote>.dev_allow: crates INTERNOS que ele pode importar so como dependencia de desenvolvimento.
 # crates.<pacote>.forbid_external: bibliotecas EXTERNAS (nome do pacote) que ele nunca pode importar.
 # Todo crate do workspace precisa ter uma entrada; entrada sem crate tambem reprova.
 
@@ -50,7 +51,8 @@ allow = ["ads-contracts", "ads-core"]
 
 [crates.ads-ptyhost]
 path = "crates/ptyhost"
-allow = ["ads-contracts", "ads-testkit"]
+allow = ["ads-contracts"]
+dev_allow = ["ads-testkit"]
 
 # Auxiliares so de teste: entram apenas como dependencia de desenvolvimento, nunca num binario do produto.
 
@@ -72,7 +74,8 @@ allow = []
 # Supervisor estável e independente do núcleo (ADR 0015).
 [crates.ads-launcher]
 path = "crates/launcher"
-allow = ["ads-contracts", "ads-child-env", "ads-private-dir", "ads-testkit"]
+allow = ["ads-contracts", "ads-child-env", "ads-private-dir"]
+dev_allow = ["ads-testkit"]
 
 # Casca fina: so contratos e a sessao cifrada. Nada de politica, banco ou PTY.
 
@@ -127,4 +130,5 @@ allow = ["ads-contracts", "ads-core"]
 
 [crates.ads-daemon]
 path = "crates/daemon"
-allow = ["ads-contracts", "ads-core", "ads-storage", "ads-private-dir", "ads-ptyhost", "ads-e2e", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity", "ads-adapter-api", "ads-adapter-vault", "ads-adapter-collectors", "ads-adapter-relay", "ads-adapter-fs", "ads-testkit"]
+allow = ["ads-contracts", "ads-core", "ads-storage", "ads-private-dir", "ads-ptyhost", "ads-e2e", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity", "ads-adapter-api", "ads-adapter-vault", "ads-adapter-collectors", "ads-adapter-relay", "ads-adapter-fs"]
+dev_allow = ["ads-testkit"]
