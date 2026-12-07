@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:organize.plan:1",
+  "title": "Planejar a organização de uma pasta",
+  "description": "Pede ao núcleo o plano de organização, em ensaio, da pasta que o dono escolheu. Só lista a pasta: não move, copia nem apaga nada e não entra na cache de idempotência. A pasta tem de estar dentro das raízes de trabalho e fora das pastas de perfil das ferramentas e dos caminhos do produto. A resposta aceita é command.organize.plan.response:1; a recusa volta como command.response:2 com error.",
+  "allOf": [
+    {
+      "$ref": "urn:ads:command:request:1"
+    },
+    {
+      "type": "object",
+      "required": [
+        "method",
+        "params"
+      ],
+      "properties": {
+        "method": {
+          "const": "organize.plan"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "_meta"
+          ],
+          "properties": {
+            "root": {
+              "$ref": "urn:ads:common:abspath:2"
+            },
+            "_meta": true
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "method": "organize.plan",
+      "params": {
+        "root": "C:\\Users\\me\\Downloads",
+        "_meta": {
+          "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+          "origin": "local"
+        }
+      }
+    }
+  ]
+}

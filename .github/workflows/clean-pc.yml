@@ -2,7 +2,8 @@ name: Clean PC
 
 # Instala numa raiz temporária por usuário, inicia o lançador, confere a saúde do daemon,
 # desinstala e falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar
-# (ADR 0029). Fora do ci-ok até o instalador entrar na develop.
+# (ADR 0029). Também ensaia instalar e atualizar com pacotes sintéticos, sem rede.
+# Fora do ci-ok até o instalador entrar na develop.
 on:
   workflow_dispatch:
   pull_request:
@@ -12,6 +13,9 @@ on:
       - "tools/test_clean_pc_check.py"
       - "tools/clean_pc_e2e.py"
       - "tools/test_clean_pc_e2e.py"
+      - "tools/update_rehearsal.py"
+      - "tools/test_update_rehearsal.py"
+      - "tools/ed25519_sign.py"
       - "crates/launcher/**"
       - "defaults/installer.toml"
       - "defaults/release-keys.toml"
@@ -27,7 +31,7 @@ jobs:
   clean-pc:
     name: clean-pc
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -46,6 +50,8 @@ jobs:
           persist-credentials: false
       - name: Testes do script de conferência
         run: python -B -m unittest discover -s tools -p 'test_clean_pc_*.py' -v
+      - name: Testes do ensaio de atualização
+        run: python -B -m unittest discover -s tools -p 'test_update_rehearsal.py' -v
       - name: Instalar a versão fixada em rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -73,6 +79,8 @@ jobs:
           code=0
           "$E2E_LAUNCHER" --uninstall-apply --consent > "$RUNNER_TEMP/e2e-report.json" || code=$?
           $e2e check-uninstall --base "$profile" --report "$RUNNER_TEMP/e2e-report.json" --exit-code "$code" --seeds "$RUNNER_TEMP/e2e-seeds.json" --snapshot "$RUNNER_TEMP/e2e-before.json"
+      - name: Ensaio de instalação e atualização com pacotes sintéticos
+        run: python -B tools/update_rehearsal.py --launcher "$GITHUB_WORKSPACE/target/release/ads-launcher.exe"
       - name: Perfil falso e foto do estado inicial
         if: env.CLEAN_PC_INSTALL != ''
         run: |
