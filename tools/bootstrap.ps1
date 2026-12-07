@@ -135,9 +135,37 @@ function Get-StreamSha256 {
     } finally { $hasher.Dispose() }
 }
 
+function Assert-ZipDirectoryWithinLimit {
+    param([string] $ZipPath, [int64] $MaxEntries)
+
+    $file = [IO.File]::Open($ZipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $tail = [Math]::Min($file.Length, 65557)
+        $buffer = New-Object byte[] $tail
+        [void] $file.Seek(-$tail, [IO.SeekOrigin]::End)
+        $filled = 0
+        while ($filled -lt $tail) {
+            $got = $file.Read($buffer, $filled, $tail - $filled)
+            if ($got -le 0) { break }
+            $filled += $got
+        }
+    } finally { $file.Dispose() }
+    for ($i = $tail - 22; $i -ge 0; $i--) {
+        if ($buffer[$i] -eq 0x50 -and $buffer[$i + 1] -eq 0x4B -and $buffer[$i + 2] -eq 5 -and $buffer[$i + 3] -eq 6) {
+            $count = [int64] [BitConverter]::ToUInt16($buffer, $i + 10)
+            $size = [int64] [BitConverter]::ToUInt32($buffer, $i + 12)
+            if ($count -eq 0xFFFF -or $size -eq 0xFFFFFFFFL) { Stop-Bootstrap 'archive has too many entries' }
+            if ($count -gt $MaxEntries -or $size -gt ($MaxEntries * 1024)) { Stop-Bootstrap 'archive has too many entries' }
+            return
+        }
+    }
+    Stop-Bootstrap 'archive directory not found'
+}
+
 function Expand-Package {
     param([string] $ZipPath, [string] $Destination, [int64] $MaxEntries, [int64] $MaxBytes, [string] $LauncherHash)
 
+    Assert-ZipDirectoryWithinLimit $ZipPath $MaxEntries
     $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
         if ($archive.Entries.Count -gt $MaxEntries) { Stop-Bootstrap 'archive has too many entries' }
@@ -198,6 +226,7 @@ function Resolve-LocalPath {
     param([string] $Path)
 
     if (-not $Path -or $Path.Contains('::')) { return $null }
+    if ($Path.StartsWith('\\') -or $Path.StartsWith('//')) { return $null }
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $resolved -or @($resolved).Count -ne 1 -or $resolved.Provider.Name -ne 'FileSystem') { return $null }
     return $resolved.ProviderPath

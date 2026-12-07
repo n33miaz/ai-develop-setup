@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -50,6 +51,10 @@ class BootstrapTests(unittest.TestCase):
                 archive.writestr(info, data)
         (folder / f"ads-{VERSION}.update.json").write_text("{}")
         (folder / f"ads-{VERSION}.update.json.sig").write_text("c2ln")
+
+    def patch_zip(self, change) -> None:
+        path = self.source / "prerelease" / f"ads-{VERSION}.zip"
+        path.write_bytes(change(path.read_bytes()))
 
     def run_script(self, *, target=None, mode="download", source=None, config=None, key=None,
                    launcher=LAUNCHER_SHA):
@@ -170,7 +175,7 @@ class BootstrapTests(unittest.TestCase):
         reparse = zipfile.ZipInfo("reparse")
         reparse.external_attr = 0x400
         cases = {
-            "parent traversal": ({"..\\evil.txt": b"x"}, None),
+            "backslash traversal": ({"ads-launcher.exe": b"launcher", "..#evil.txt": b"x"}, "unsafe entry name"),
             "parent segment": ({"a/../../evil.txt": b"x"}, "unsafe entry name"),
             "absolute": ({"/abs.txt": b"x"}, "unsafe entry name"),
             "drive": ({"C:/abs.txt": b"x"}, "unsafe entry name"),
@@ -182,6 +187,8 @@ class BootstrapTests(unittest.TestCase):
             with self.subTest(label):
                 extra = [(link, b"target")] if label == "symlink" else [(reparse, b"x")] if label == "reparse" else None
                 self.make_assets(files, extra)
+                if label == "backslash traversal":
+                    self.patch_zip(lambda raw: raw.replace(b"..#evil.txt", b"..\\evil.txt"))
                 target = self.work / f"t-{label.replace(' ', '-')}"
                 result = self.run_script(target=target)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -203,6 +210,47 @@ class BootstrapTests(unittest.TestCase):
         self.assert_refused(self.run_script(target=self.work / "second", config=config), "extraction limit")
         config = self.config_with(bootstrap_max_asset_bytes=4)
         self.assert_refused(self.run_script(target=self.work / "third", config=config), "unexpected size")
+
+    def test_refuses_an_archive_directory_over_the_limit_before_opening_it(self) -> None:
+        config = self.config_with(bootstrap_max_entries=2)
+
+        def claim_entries(raw: bytes) -> bytes:
+            end = raw.rfind(b"PK\x05\x06")
+            return raw[:end + 10] + struct.pack("<H", 500) + raw[end + 12:]
+
+        self.patch_zip(claim_entries)
+        self.assert_refused(self.run_script(config=config), "too many entries")
+        self.assertFalse((self.target / f"ads-{VERSION}").exists())
+
+        self.make_assets({"ads-launcher.exe": b"launcher", "bin/daemon.exe": b"daemon"})
+
+        def claim_size(raw: bytes) -> bytes:
+            end = raw.rfind(b"PK\x05\x06")
+            return raw[:end + 12] + struct.pack("<I", 50_000_000) + raw[end + 16:]
+
+        self.patch_zip(claim_size)
+        self.assert_refused(self.run_script(target=self.work / "second", config=config), "too many entries")
+
+    def test_unc_key_paths_are_not_resolved(self) -> None:
+        snippet = (
+            "$script:touched = $false\n"
+            "function Resolve-Path { $script:touched = $true; $null }\n"
+            "foreach ($p in '\\\\\\\\host\\\\share\\\\key.pub', '//host/share/key.pub') {\n"
+            "  if (Resolve-LocalPath $p) { throw 'resolved' }\n"
+            "}\n"
+            "if ($script:touched) { throw 'Resolve-Path was called' }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_workflow_triggers_cover_the_bootstrap_files(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "clean-pc.yml").read_text(encoding="utf-8")
+        for path in ("tools/bootstrap.ps1", "tools/test_bootstrap.py"):
+            self.assertIn(f'- "{path}"', text)
+
+    def test_doc_marks_the_launcher_hash_optional_for_check(self) -> None:
+        text = (ROOT / "docs" / "installer.md").read_text(encoding="utf-8")
+        self.assertIn("[-LauncherSha256 <hash>]", text)
 
     def test_refuses_insecure_or_missing_inputs(self) -> None:
         self.assert_refused(self.run_script(source="http://example.invalid/releases"), "https or a local folder")
