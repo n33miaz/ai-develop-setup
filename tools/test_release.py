@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
-from workflow_testkit import WORKFLOWS, bash_path, workflow_jobs  # noqa: E402
+from workflow_testkit import WORKFLOWS, _strip_yaml_comments, bash_path, workflow_jobs, write_grants  # noqa: E402
 
 CONFIG = {
     "enabled": "on",
@@ -277,6 +277,22 @@ def run_job_script(job, doubles, folder, env):
     )
 
 
+def permission_violations(header, jobs):
+    """Write grants the release workflow must not have, counting block and inline mappings alike."""
+    found = [f"workflow: {scope}" for scope in write_grants(header)]
+    for name, body in jobs.items():
+        scopes = write_grants(body)
+        if name in ("publish", "prune"):
+            if scopes != ["contents"]:
+                found.append(f"{name}: {scopes}")
+            code = _strip_yaml_comments(body)
+            if "actions/checkout" in code or "python" in code:
+                found.append(f"{name}: runs repository code")
+        elif scopes:
+            found.append(f"{name}: {scopes}")
+    return found
+
+
 class WorkflowContractTest(unittest.TestCase):
     def setUp(self):
         self.header, self.jobs = workflow_jobs(WORKFLOW)
@@ -286,12 +302,26 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_write_permission_only_where_nothing_from_the_repository_runs(self):
         self.assertIn("permissions:\n  contents: read", self.header)
-        for name, body in self.jobs.items():
-            writes = "contents: write" in body
-            self.assertEqual(writes, name in ("publish", "prune"), name)
-            if writes:
-                self.assertNotIn("actions/checkout", body, name)
-                self.assertNotIn("python", body, name)
+        self.assertEqual(permission_violations(self.header, self.jobs), [])
+
+    def test_inline_write_grants_are_rejected(self):
+        inline = {
+            "plan": "    permissions: { contents: write }\n",
+            "prune-plan": "    permissions: {id-token: write}\n",
+            "publish": "    permissions: { contents: write, actions: write }\n",
+            "prune": '    permissions: {"contents": "write"}\n',
+        }
+        for name, grant in inline.items():
+            with self.subTest(job=name):
+                jobs = dict(self.jobs, **{name: grant + self.jobs[name]})
+                self.assertNotEqual(permission_violations(self.header, jobs), [])
+        with self.subTest(job="workflow"):
+            self.assertNotEqual(permission_violations("permissions: write-all\n", self.jobs), [])
+            self.assertNotEqual(permission_violations("permissions: { contents: write }\n", self.jobs), [])
+
+    def test_comments_do_not_count_as_repository_code(self):
+        jobs = dict(self.jobs, publish="    # not python, no actions/checkout here\n" + self.jobs["publish"])
+        self.assertEqual(permission_violations(self.header, jobs), [])
 
     def test_only_green_develop_pushes_are_planned(self):
         plan = self.jobs["plan"]

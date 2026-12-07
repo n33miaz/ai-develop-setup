@@ -1,0 +1,23 @@
+{
+  "01-missing-moved.json": {
+    "rule": "O resultado sempre diz o que foi movido.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "moved"
+    }
+  },
+  "02-with-accepted.json": {
+    "rule": "A resposta de organize.apply e a de um comando com efeito não se misturam.",
+    "keyword": "required",
+    "instancePath": "/result"
+  },
+  "03-extra-field.json": {
+    "rule": "O resultado não devolve o plano.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result",
+    "params": {
+      "additionalProperty": "plan"
+    }
+  }
+}
