@@ -17,6 +17,10 @@ pub mod command_harness_list_response_v1;
 pub mod command_harness_list_response_v2;
 pub mod command_harness_list_v1;
 pub mod command_queue_add_v1;
+pub mod command_organize_apply_response_v1;
+pub mod command_organize_apply_v1;
+pub mod command_organize_plan_response_v1;
+pub mod command_organize_plan_v1;
 pub mod command_queue_configured_response_v1;
 pub mod command_queue_configured_v1;
 pub mod command_queue_create_v1;
@@ -58,6 +62,7 @@ pub mod contract_local_api_error_code_v5;
 pub mod contract_local_api_error_code_v6;
 pub mod contract_local_api_server_message_v1;
 pub mod contract_local_api_server_message_v10;
+pub mod contract_local_api_server_message_v11;
 pub mod contract_local_api_server_message_v2;
 pub mod contract_local_api_server_message_v3;
 pub mod contract_local_api_server_message_v4;
@@ -175,6 +180,10 @@ pub use command_harness_list_response_v1::*;
 pub use command_harness_list_response_v2::*;
 pub use command_harness_list_v1::*;
 pub use command_queue_add_v1::*;
+pub use command_organize_apply_response_v1::*;
+pub use command_organize_apply_v1::*;
+pub use command_organize_plan_response_v1::*;
+pub use command_organize_plan_v1::*;
 pub use command_queue_configured_response_v1::*;
 pub use command_queue_configured_v1::*;
 pub use command_queue_create_v1::*;
@@ -224,6 +233,7 @@ pub use contract_local_api_server_message_v7::*;
 pub use contract_local_api_server_message_v8::*;
 pub use contract_local_api_server_message_v9::*;
 pub use contract_local_api_server_message_v10::*;
+pub use contract_local_api_server_message_v11::*;
 pub use contract_pty_host_frame_v1::*;
 pub use contract_pty_host_notification_v1::*;
 pub use contract_pty_host_request_v1::*;
@@ -366,6 +376,22 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("command.harness.list.v1", "urn:ads:command:harness.list:1"),
     ("command.queue.add.v1", "urn:ads:command:queue.add:1"),
     (
+        "command.organize.apply.response.v1",
+        "urn:ads:command:organize.apply.response:1",
+    ),
+    (
+        "command.organize.apply.v1",
+        "urn:ads:command:organize.apply:1",
+    ),
+    (
+        "command.organize.plan.response.v1",
+        "urn:ads:command:organize.plan.response:1",
+    ),
+    (
+        "command.organize.plan.v1",
+        "urn:ads:command:organize.plan:1",
+    ),
+    (
         "command.queue.configured.response.v1",
         "urn:ads:command:queue.configured.response:1",
     ),
@@ -462,6 +488,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "contract.local-api.server-message.v10",
         "urn:ads:contract:local-api.server-message:10",
+    ),
+    (
+        "contract.local-api.server-message.v11",
+        "urn:ads:contract:local-api.server-message:11",
     ),
     (
         "contract.local-api.server-message.v2",
@@ -879,6 +909,14 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         }
         "urn:ads:command:harness.list:1" => support::reencode::<CommandHarnessListV1>(value),
         "urn:ads:command:queue.add:1" => support::reencode::<CommandQueueAddV1>(value),
+        "urn:ads:command:organize.apply.response:1" => {
+            support::reencode::<CommandOrganizeApplyResponseV1>(value)
+        }
+        "urn:ads:command:organize.apply:1" => support::reencode::<CommandOrganizeApplyV1>(value),
+        "urn:ads:command:organize.plan.response:1" => {
+            support::reencode::<CommandOrganizePlanResponseV1>(value)
+        }
+        "urn:ads:command:organize.plan:1" => support::reencode::<CommandOrganizePlanV1>(value),
         "urn:ads:command:queue.configured.response:1" => {
             support::reencode::<CommandQueueConfiguredResponseV1>(value)
         }
@@ -945,6 +983,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         }
         "urn:ads:contract:local-api.server-message:10" => {
             support::reencode::<ContractLocalApiServerMessageV10>(value)
+        }
+        "urn:ads:contract:local-api.server-message:11" => {
+            support::reencode::<ContractLocalApiServerMessageV11>(value)
         }
         "urn:ads:contract:local-api.server-message:2" => {
             support::reencode::<ContractLocalApiServerMessageV2>(value)

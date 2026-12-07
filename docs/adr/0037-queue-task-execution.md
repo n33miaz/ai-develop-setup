@@ -1,4 +1,4 @@
-# 0036. Queue task execution
+# 0037. Queue task execution
 
 Status: proposta. Estende a [ADR 0020](0020-local-api-authentication.md) com o comando de adicionar tarefa e fixa como a fila passa a abrir sessões.
 

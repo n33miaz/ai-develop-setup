@@ -1,6 +1,6 @@
 # Teste de instalação em um PC limpo
 
-Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos e roda a instalação e a desinstalação do lançador num perfil falso, sem pacote. A ordem dos comandos de instalação, resumo, atualização, rollback e desinstalação está em [Sequência de comandos](installer.md#sequência-de-comandos); as etapas que exercitam o pacote real ficam pendentes.
+Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conferir a configuração do Sandbox e, com os binários desktop da mesma compilação, medir a prontidão do daemon. O [workflow de pacote](../.github/workflows/package.yml) publica um ZIP com arquivos de teste e um manifesto de hashes. O [job de PC limpo](../.github/workflows/clean-pc.yml) testa o verificador de arquivos e roda a instalação e a desinstalação do lançador num perfil falso, sem pacote, e o [ensaio de instalação e atualização](#ensaio-de-instalação-e-atualização-no-runner) com pacotes sintéticos. A ordem dos comandos de instalação, resumo, atualização, rollback e desinstalação está em [Sequência de comandos](installer.md#sequência-de-comandos); as etapas que exercitam o pacote real ficam pendentes.
 
 ## Pré-requisitos
 
@@ -11,7 +11,7 @@ Use uma sessão nova do Windows Sandbox para cada ensaio. Hoje é possível conf
 | Saúde — disponível com binários desktop | Com os padrões do lançador, confira a presença de `ads-launcher.exe`, `ads-ptyhost.exe`, `ads-daemon.exe` e `ads-shell.exe` da mesma compilação. Registre a versão ou commit de origem. |
 | Desinstalação — bloqueada | Exige instalação concluída, desinstalador oficial e relação das pastas e atalhos que a versão deve remover. A implementação está pendente. |
 
-O [estado do instalador](installer.md) acompanha essas dependências. Se faltar uma entrada, marque a etapa como **bloqueada** e registre qual entrada faltou.
+O [estado do instalador](installer.md) acompanha essas dependências. A conferência da chave pública, dos SHA-256 e o aviso do Windows estão em [Verificação de uma publicação](release-verification.md). Se faltar uma entrada, marque a etapa como **bloqueada** e registre qual entrada faltou.
 
 ## Abrir o ambiente
 
@@ -85,6 +85,17 @@ Saída que não seja um JSON com um desses status também falha, com mensagem pr
 2. Confira cada pasta exclusiva e atalho criado na instalação com `Test-Path -LiteralPath <caminho>`, usando o caminho entre aspas. Espere `False` para cada item previsto para remoção. Anote eventuais remanescentes por caminho relativo e preserve-os até concluir a conferência.
 3. Repita a conferência de existência e SHA-256 para todos os arquivos sintéticos criados antes da instalação (pasta do usuário e pastas sintéticas de ferramentas externas). Todos devem continuar presentes com o mesmo SHA-256. No runner, o [verificador de arquivos](../tools/clean_pc_check.py) também compara o perfil sintético antes e depois da instalação e remoção, detectando mudanças fora da pasta do produto.
 4. Registre o resultado antes de fechar o Sandbox. O descarte do convidado encerra o ensaio.
+
+## Ensaio de instalação e atualização no runner
+
+O job `clean-pc` compila o lançador e roda `tools/update_rehearsal.py --launcher <ads-launcher.exe>`, sem rede e sem binários reais do produto. O script monta, numa pasta temporária, um perfil falso (`Local`, `Roaming`, `User`, com arquivos sintéticos) e três pacotes sintéticos feitos pelo `tools/package/build_package.py` com `--commit` e `--created-at`, assina o manifesto de cada um com uma chave de teste descartável (`tools/ed25519_sign.py`, sem dependências) e usa só `--installer-apply --consent --package --public-key`:
+
+1. Instala a primeira versão e confere a pasta da versão, os bytes de cada arquivo e o ponteiro `current`.
+2. Atualiza para a segunda versão (com um arquivo a mais e outro a menos) e confere que o ponteiro mudou, que a versão anterior continua intacta e que repetir a atualização não muda nada.
+3. Tenta instalar um terceiro pacote com um arquivo alterado depois do manifesto e exige recusa, sem mudar a versão atual e sem publicar pasta de versão.
+4. Compara, com o [verificador de arquivos](../tools/clean_pc_check.py), o perfil fora da pasta do produto entre a instalação e o fim da atualização, e confere os arquivos sintéticos do usuário.
+
+O código de saída é `0` quando tudo passa e `1` com a divergência em `stderr`. Os testes do script (`tools/test_update_rehearsal.py`) usam um lançador falso que segue o mesmo contrato e quebram uma regra por vez; com `ADS_LAUNCHER_EXE` apontando para o lançador compilado, rodam também contra o binário real. O ensaio não cobre a recusa por assinatura inválida, o desinstalador nem a atualização iniciada pelo próprio produto, que seguem pendentes.
 
 ## Resultado
 

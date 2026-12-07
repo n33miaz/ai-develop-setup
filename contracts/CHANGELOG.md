@@ -5,6 +5,8 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 ## 2026-12-06
 
 - Contrato novo `command.queue.add:1`: o dono pede uma tarefa manual (`title`, `workspace_alias`, `tool`) pela interface local. A chave de idempotência do pedido é a origem manual da tarefa e o núcleo gera o id. Sem versão nova de evento: o fato é `queue.task_created:4`.
+- Contratos novos (`:1`): comandos `organize.plan` e `organize.apply` e as respostas `organize.plan.response` e `organize.apply.response`, para planejar em ensaio e aplicar, item a item consentido, a organização de uma pasta.
+- `local-api.server-message:11` acrescenta à `:10` as respostas de `organize.plan` e de `organize.apply`. As versões anteriores continuam legíveis.
 
 ## 2026-12-03
 

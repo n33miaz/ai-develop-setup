@@ -218,7 +218,7 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   conferir, sobre o stream inteiro e a política em vigor, o teto de tentativas, o
   limite total, a janela manual e o relógio. Vale com a fila parada ou ligada e
   não abre sessão: executar a tarefa é outra etapa
-  ([ADR 0036](../../docs/adr/0036-queue-task-execution.md)). A chave de
+  ([ADR 0037](../../docs/adr/0037-queue-task-execution.md)). A chave de
   idempotência do pedido é a origem manual. Repetir o pedido na cache responde
   `replayed: true`; depois de a cache esquecer a chave ou de reiniciar, o mesmo
   conteúdo ainda responde `replayed: true` sem gravar, e conteúdo diferente com a
