@@ -262,6 +262,38 @@ fn a_journal_held_by_another_writer_is_refused_as_busy_and_left_unchanged() {
     assert_eq!(completed(&folder, FILE).unwrap(), ["layout", "shortcuts"]);
 }
 
+// A child process started while the journal is open holds a copy of its handle until it
+// starts the new program; the copy shares the lock, so closing the original must not be enough.
+#[test]
+fn a_recorded_step_releases_the_lock_while_a_copy_of_the_handle_lives() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+    let locked = Locked::open(&folder, FILE).unwrap();
+    let copy = locked.file.try_clone().unwrap();
+
+    locked.append("layout", Outcome::Done, None).unwrap();
+    let next = append(&folder, FILE, "shortcuts", Outcome::Done, None);
+
+    drop(copy);
+    next.unwrap();
+    assert_eq!(completed(&folder, FILE).unwrap(), ["layout", "shortcuts"]);
+}
+
+#[test]
+fn a_journal_dropped_without_a_step_releases_the_lock_while_a_copy_of_the_handle_lives() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+    let locked = Locked::open(&folder, FILE).unwrap();
+    let copy = locked.file.try_clone().unwrap();
+
+    drop(locked);
+    let next = append(&folder, FILE, "layout", Outcome::Done, None);
+
+    drop(copy);
+    next.unwrap();
+    assert_eq!(completed(&folder, FILE).unwrap(), ["layout"]);
+}
+
 fn fail_next_directory_sync() {
     ads_private_dir::SYNC_DIRECTORY_FAILURE
         .with(|failure| *failure.borrow_mut() = Some(io::Error::other("directory flush failed")));

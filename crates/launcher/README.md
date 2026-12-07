@@ -371,10 +371,15 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
   `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
   disponível e o item sai `blocked`.
+- `shortcut:<local>:<nome>.lnk`: remove o atalho do menu Iniciar ou da área de trabalho pelo caminho
+  literal (`APPDATA` e `USERPROFILE` absolutos), só quando o arquivo é comum, sem link, e bate com o
+  recibo do diário daquele destino (identidade, tamanho e SHA-256). Arquivo trocado, sem recibo,
+  nome que não seja um `.lnk` simples ou variável ausente: `blocked`, sem apagar nada. Já ausente:
+  `already_absent`. Fora do Windows sai `blocked`.
 - `folder:<nome>`: pastas de dados são sempre `preserved`; nunca são tocadas.
 - `install_folder`: só é removida (diário primeiro, depois a pasta vazia, sem recursão) quando não
   sobra nenhuma entrada fora do diário. Com pastas preservadas o item sai `preserved`; com entrada
-  não registrada, passo não reconhecido (como `shortcut:*`) ou falha anterior, sai `blocked`.
+  não registrada, passo não reconhecido, atalho que não pôde ser removido ou falha anterior, sai `blocked`.
 - Pasta de instalação que é link, junção ou ponto de reanálise sai `blocked` sem ser seguida.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.
@@ -425,14 +430,28 @@ arquivo que não é regular ou passa de 1 KiB é recusado. Chave ou assinatura a
 malformada, ou assinatura que não confere, recusa o pacote; o motivo nunca cita o conteúdo.
 Não existe chave para desligar a conferência.
 
-| Chave de `defaults/installer.toml` | Padrão | Uso |
-|---|---|---|
-| `manifest_public_key_file` | `update-signing.pub` | Arquivo da chave pública confiável. Relativo parte da pasta do lançador; absoluto também vale. `--public-key <file>` o substitui numa execução. |
-| `manifest_signature_suffix` | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
+As chaves confiáveis vêm de uma só fonte por execução, nunca somadas: `--public-key <file>`, quando
+dado, substitui todas; senão, `source` em `defaults/release-keys.toml` escolhe as chaves embutidas
+no binário (`embedded`, padrão, conforme a [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md))
+ou o arquivo `manifest_public_key_file` (`file`). Com `embedded`, um arquivo de chave ao lado do
+lançador é ignorado: no primeiro uso essa pasta é a do pacote, que se confirmaria sozinho. A
+assinatura passa se conferir com qualquer chave embutida, o que permite trocar de chave publicando
+a nova antes de aposentar a antiga. Chave revogada é recusada em qualquer fonte, inclusive em
+`--public-key`. Os motivos de recusa são `public key is revoked`,
+`manifest signature does not match any embedded release public key` e, sem chave embutida,
+`no release public key is embedded in the launcher; pass --public-key`.
 
-A [ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md) prevê a chave
-embutida no lançador; enquanto o CI não gera nem publica a chave e a assinatura, o lançador lê a
-chave do arquivo configurado, e nenhum pacote passa sem uma chave indicada.
+| Chave | Padrão | Uso |
+|---|---|---|
+| `source` (`defaults/release-keys.toml`) | `embedded` | Fonte das chaves sem `--public-key`: `embedded` ou `file`. |
+| `trusted` (`defaults/release-keys.toml`) | `[]` | Chaves públicas de lançamento embutidas, cada uma com 32 bytes em base64 padrão. Sem repetição. |
+| `revoked` (`defaults/release-keys.toml`) | `[]` | Chaves recusadas em qualquer fonte, no mesmo formato. Uma chave não pode estar nas duas listas. |
+| `manifest_public_key_file` (`defaults/installer.toml`) | `update-signing.pub` | Arquivo da chave com `source = "file"`. Relativo parte da pasta do lançador; absoluto também vale. |
+| `manifest_signature_suffix` (`defaults/installer.toml`) | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
+
+Uma lista inválida, repetida ou contraditória reprova a leitura das chaves e encerra o comando. Hoje
+`trusted` está vazia: a chave de lançamento do mantenedor ainda não foi publicada e o CI ainda não
+assina o manifesto, então só passa um pacote assinado por uma chave indicada com `--public-key`.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
@@ -568,3 +587,7 @@ saída continua 0; `not_found` só fica no diário. O `--dry-run` lista o passo 
 conferir nada. Na [retomada](#retomada), o passo concluído sai como `already_done` sem conferir de
 novo nem repetir o aviso; depois de corrigir, confira com `--powershell-check`. O plano e a
 aplicação da desinstalação aceitam o passo no diário sem nada a remover.
+
+## Diagnóstico da instalação
+
+`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada, o estado do ponteiro de versão atual (inclusive quando ele nomeia uma versão que não está instalada), a versão anterior que um rollback restauraria, as pastas de instalação, de trabalho e de perfis, os atalhos registrados e se existem, o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).

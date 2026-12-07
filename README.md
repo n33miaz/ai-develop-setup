@@ -21,6 +21,8 @@ O fluxo completo de terminais usa ConPTY no Windows 10/11. O modo de exemplo é 
 | Bash | Git Bash no Windows para o hook e o script de commit | [.githooks/commit-msg](.githooks/commit-msg), [tools/commit-as-agent.sh](tools/commit-as-agent.sh) |
 | Ferramenta de linha de comando de IA | Opcional para a demonstração. Instale uma das ferramentas compatíveis para abrir um terminal real | [README do daemon](crates/daemon/README.md) |
 
+Para o caminho completo, do download à desinstalação, veja os [primeiros passos](docs/getting-started.md).
+
 ## Ver em 2 minutos
 
 Na raiz do repositório, execute:
@@ -56,6 +58,7 @@ O workflow [Clean PC](.github/workflows/clean-pc.yml), fora do `ci-ok`, roda os 
 
 ## Mapa de documentos
 
+- [Primeiros passos](docs/getting-started.md) — do download à desinstalação, só com o que existe hoje.
 - [Arquitetura local](docs/architecture.md) — processos, canais e fronteiras de confiança.
 - [Cliente da interface](ui/README.md) — conexão, terminal e instalação como aplicativo.
 - [Decisões de arquitetura](docs/adr/README.md) — decisões e seus estados.
