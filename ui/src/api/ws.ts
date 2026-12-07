@@ -31,6 +31,7 @@ import {
   isQueueGet,
   isServerMessage,
   isUsageGet,
+  isOrganizeReply,
 } from './wire'
 
 type Reply = LocalCommandReply | CommandHarnessListResponseV2
@@ -272,6 +273,10 @@ export function createCoreClient(
           }
           if ('jsonrpc' in value) {
             const response = value
+            if (isOrganizeReply(response)) {
+              fail()
+              return
+            }
             const request = pending.get(response.id)
             if ('error' in response) {
               response.error = { code: response.error.code, message: 'command rejected' }

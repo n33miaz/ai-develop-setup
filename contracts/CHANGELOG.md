@@ -4,8 +4,10 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 
 ## 2026-12-06
 
+- Contratos novos (`:1`): comandos `organize.plan` e `organize.apply` e as respostas `organize.plan.response` e `organize.apply.response`, para planejar em ensaio e aplicar, item a item consentido, a organização de uma pasta.
+- `local-api.server-message:11` acrescenta à `:10` as respostas de `organize.plan` e de `organize.apply`. As versões anteriores continuam legíveis.
 - Contratos novos (`:1`): comando `usage.get`, só com `_meta`, e a resposta `usage.get.response`, com os perfis por ferramenta (metadados de status permitidos e última janela de cota) e o estado do guarda de gasto mensal em micro-dólares. A pasta de configuração e qualquer credencial ficam de fora.
-- `local-api.server-message:11`, convivendo com a `:10`: acrescenta a resposta de `usage.get`. A `:10` continua disponível para leitura.
+- `local-api.server-message:12`, convivendo com a `:11`: acrescenta a resposta de `usage.get`. As versões anteriores continuam legíveis.
 
 ## 2026-12-03
 

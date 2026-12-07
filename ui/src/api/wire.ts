@@ -2,20 +2,22 @@ import * as validators from 'virtual:wire-validators'
 import type {
   CommandApprovalListResponseV4,
   CommandHarnessListResponseV2,
+  CommandOrganizeApplyResponseV1,
+  CommandOrganizePlanResponseV1,
   CommandQueueConfiguredResponseV1,
   CommandQueueGetResponseV2,
   CommandRequestV1,
   CommandUsageGetResponseV1,
-  ContractLocalApiServerMessageV11,
+  ContractLocalApiServerMessageV12,
 } from './contracts'
 
 function validate(urn: string, value: unknown): boolean {
   return validators[urn.replace(/[^a-zA-Z0-9]/g, '_')]?.(value) === true
 }
 
-export function isServerMessage(value: unknown): value is ContractLocalApiServerMessageV11 {
-  if (!validate('urn:ads:contract:local-api.server-message:11', value)) return false
-  const message = value as ContractLocalApiServerMessageV11
+export function isServerMessage(value: unknown): value is ContractLocalApiServerMessageV12 {
+  if (!validate('urn:ads:contract:local-api.server-message:12', value)) return false
+  const message = value as ContractLocalApiServerMessageV12
   if ('jsonrpc' in message) return true
   const event = message
   if (event.type.startsWith('urn:ads:event:session.')) {
@@ -40,6 +42,16 @@ export function isQueueConfigured(value: unknown): value is CommandQueueConfigur
 
 export function isUsageGet(value: unknown): value is CommandUsageGetResponseV1 {
   return validate('urn:ads:command:usage.get.response:1', value)
+}
+
+/** As respostas de organize cabem na mensagem do núcleo, mas este socket nunca envia comandos de organize. */
+export function isOrganizeReply(
+  value: unknown,
+): value is CommandOrganizePlanResponseV1 | CommandOrganizeApplyResponseV1 {
+  return (
+    validate('urn:ads:command:organize.plan.response:1', value) ||
+    validate('urn:ads:command:organize.apply.response:1', value)
+  )
 }
 
 export function isApprovalList(value: unknown): value is CommandApprovalListResponseV4 {

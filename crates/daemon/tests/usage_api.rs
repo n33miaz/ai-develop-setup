@@ -113,7 +113,7 @@ async fn exchange(ws: &mut Socket, value: &Value) -> Value {
     };
     let reply: Value = serde_json::from_str(&text).unwrap();
     assert!(
-        valid("urn:ads:contract:local-api.server-message:11", &reply),
+        valid("urn:ads:contract:local-api.server-message:12", &reply),
         "{reply}"
     );
     if let Some(code) = reply["error"].get("code") {

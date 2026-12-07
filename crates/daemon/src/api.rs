@@ -3,6 +3,7 @@
 use crate::approvals::{ApprovalControl, DisabledApprovals};
 use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream};
+use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient};
 use crate::queue::{DisabledQueue, QueueControl};
 use ads_contracts::{
@@ -399,6 +400,7 @@ struct Service {
     queue: Arc<dyn QueueControl>,
     approvals: Arc<dyn ApprovalControl>,
     usage: Arc<dyn UsageSource>,
+    organize: Option<Arc<OrganizeService>>,
     config: ApiConfig,
     log: Arc<Mutex<EventLog>>,
     sessions: HashMap<String, Session>,
@@ -1160,6 +1162,7 @@ impl LocalApi {
             queue: Arc::new(DisabledQueue),
             approvals: Arc::new(DisabledApprovals),
             usage: Arc::new(DisabledUsage),
+            organize: None,
             config: config.clone(),
             log,
             sessions: HashMap::new(),
@@ -1193,6 +1196,12 @@ impl LocalApi {
     /// Serves `usage.get` from `usage`; without it the answer has no tools and no budget.
     pub fn with_usage(mut self, usage: Arc<dyn UsageSource>) -> Self {
         self.service.usage = usage;
+        self
+    }
+    /// Serves `organize.plan` and `organize.apply` from `organize`; without it they answer
+    /// `METHOD_NOT_FOUND`.
+    pub fn with_organize(mut self, organize: Arc<OrganizeService>) -> Self {
+        self.service.organize = Some(organize);
         self
     }
     #[doc(hidden)]
@@ -1234,6 +1243,7 @@ impl LocalApi {
         let queue = service.queue.clone();
         let approvals = service.approvals.clone();
         let usage = service.usage.clone();
+        let organize = service.organize.clone();
         let permits = Arc::new(Semaphore::new(config.max_connections));
         let admitter = Admitter {
             listener: &listener,
@@ -1300,10 +1310,10 @@ impl LocalApi {
                 }
                 admission = &mut accepting => {
                     accepting.set(admitter.admit());
-                    let (token, config, commands, log, hooks, catalog, queue, approvals, usage) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), usage.clone());
+                    let (token, config, commands, log, hooks, catalog, queue, approvals, usage, organize) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), usage.clone(), organize.clone());
                     let authenticated = permits.clone();
                     connections.spawn(async move {
-                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, usage)).await;
+                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, usage, organize)).await;
                     });
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => (),
@@ -1383,6 +1393,8 @@ fn validate_command(value: Value) -> Result<Value, ApiError> {
             | "approval.answer"
             | "approval.close"
             | "usage.get"
+            | "organize.plan"
+            | "organize.apply"
     ) {
         return Err(ApiError::Method);
     }
@@ -1406,6 +1418,7 @@ type Shared = (
     Arc<dyn QueueControl>,
     Arc<dyn ApprovalControl>,
     Arc<dyn UsageSource>,
+    Option<Arc<OrganizeService>>,
 );
 
 #[allow(clippy::result_large_err)] // A assinatura do callback é definida pela biblioteca WebSocket.
@@ -1416,7 +1429,7 @@ async fn connection(
     config: Arc<ApiConfig>,
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
-    (authenticated, hooks, catalog, queue, approvals, usage): Shared,
+    (authenticated, hooks, catalog, queue, approvals, usage, organize): Shared,
 ) -> Result<(), ApiError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
     let ws_config = WebSocketConfig::default()
@@ -1650,6 +1663,35 @@ async fn connection(
                         send(&mut ws, reply, &config).await?;
                         continue;
                     }
+                    if let Some(method @ ("organize.plan" | "organize.apply")) =
+                        command["method"].as_str()
+                    {
+                        // Fora da cache de idempotência: a resposta traz o resultado, não só `replayed`;
+                        // repetir uma aplicação é recusado porque a pasta mudou. Origem conferida aqui.
+                        let outcome =
+                            match (&organize, command["params"]["_meta"]["origin"] == "local") {
+                                (_, false) => Err(Refusal::from(ApiError::Remote)),
+                                (None, _) => Err(Refusal::from(ApiError::Method)),
+                                (Some(organize), true) => {
+                                    let (organize, params, apply) = (
+                                        organize.clone(),
+                                        command["params"].clone(),
+                                        method == "organize.apply",
+                                    );
+                                    tokio::task::spawn_blocking(move || {
+                                        organize.rpc(apply, &params)
+                                    })
+                                    .await
+                                    .unwrap_or(Err(Refusal::from(ApiError::Unavailable)))
+                                }
+                            };
+                        let reply = match outcome {
+                            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                            Err(refusal) => refusal.response(&id),
+                        };
+                        send(&mut ws, reply, &config).await?;
+                        continue;
+                    }
                     let subscribe = command["method"] == "events.subscribe";
                     let stream = command["params"]["stream"]
                         .as_str()
@@ -1784,7 +1826,7 @@ async fn send<S>(ws: &mut S, value: Value, config: &ApiConfig) -> Result<(), Api
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    let value = checked("urn:ads:contract:local-api.server-message:11", value)?;
+    let value = checked("urn:ads:contract:local-api.server-message:12", value)?;
     timeout(
         Duration::from_millis(config.send_timeout_ms),
         ws.send(Message::Text(value.to_string().into())),

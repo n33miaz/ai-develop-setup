@@ -167,6 +167,14 @@ impl Layout {
     }
 }
 
+/// The content of the current pointer, read by `ProductRoot::pointer_target`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PointerTarget {
+    Missing,
+    Named(String),
+    Invalid,
+}
+
 /// The user's local data folder.
 pub(crate) fn local_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
@@ -448,6 +456,24 @@ impl ProductRoot {
         }
         ControlDir::open_user_owned(&versions.join(version), false)?;
         Ok(Some(version.to_owned()))
+    }
+
+    /// What the current pointer names, without checking that the version is installed. A name
+    /// that is not a valid version name is reported as invalid and never returned.
+    pub(crate) fn pointer_target(&self) -> io::Result<PointerTarget> {
+        let _root = match ControlDir::open_user_owned(&self.path, false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(PointerTarget::Missing);
+            }
+            result => result?,
+        };
+        match self.read_pointer() {
+            Ok(text) if safe_name(&text, MAX_VERSION_LEN) => Ok(PointerTarget::Named(text)),
+            Ok(_) => Ok(PointerTarget::Invalid),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(PointerTarget::Missing),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(PointerTarget::Invalid),
+            Err(error) => Err(error),
+        }
     }
 
     /// Whether `version` is current and its receipt is finalized: nothing is left to install.

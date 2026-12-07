@@ -1,7 +1,7 @@
 //! `--uninstall-apply`: removes only what the installation journal and the version layout
 //! recorded, after explicit consent. User-data folders are never touched.
 
-use std::{ffi::OsString, fs, io, path::Path};
+use std::{fs, io, path::Path};
 
 use serde::Serialize;
 
@@ -10,8 +10,12 @@ use crate::{
     installer_apply::{self, PACKAGE_STEP},
     installer_config::InstallerConfig,
     journal,
+    plan::UserEnv,
+    shortcuts::{ShortcutLocation, ShortcutRecord, UserFolders},
     uninstall::{self, Action},
 };
+
+const SHORTCUT_PREFIX: &str = "shortcut:";
 
 pub(crate) const CONSENT_FLAG: &str = installer_apply::CONSENT_FLAG;
 
@@ -66,10 +70,11 @@ pub(crate) fn require_consent(consent: bool) -> Result<(), String> {
 
 pub(crate) fn run_command(
     consent: bool,
-    local_app_data: Option<OsString>,
+    env: UserEnv,
     protected: &[std::path::PathBuf],
 ) -> Result<Report, String> {
     require_consent(consent)?;
+    let local_app_data = env.local_app_data;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let data = installer_apply::data_dir(local_app_data)
         .ok_or_else(|| "LOCALAPPDATA must be set to an absolute path".to_owned())?;
@@ -98,8 +103,12 @@ pub(crate) fn run_command(
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
     let completed = journal::completed(&dir, &config.apply_journal_file)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
+    let folders = crate::plan::user_folders(root.clone(), env.app_data, env.user_profile);
+    let shortcuts = remove_shortcuts(&config, &dir, folders.as_ref(), &completed);
     drop(dir);
-    Ok(apply(&config, &data, &root, &completed, protected))
+    Ok(apply(
+        &config, &data, &root, &completed, shortcuts, protected,
+    ))
 }
 
 fn apply(
@@ -107,6 +116,7 @@ fn apply(
     data: &Path,
     root: &Path,
     completed: &[String],
+    shortcuts: Vec<Item>,
     protected: &[std::path::PathBuf],
 ) -> Report {
     let mut items = Vec::new();
@@ -115,7 +125,7 @@ fn apply(
 
     let known: Vec<String> = completed
         .iter()
-        .filter(|step| step.as_str() != PACKAGE_STEP)
+        .filter(|step| step.as_str() != PACKAGE_STEP && !step.starts_with(SHORTCUT_PREFIX))
         .cloned()
         .collect();
     let plan = uninstall::plan(config, root, &known).expect("the plan has no failure path");
@@ -141,6 +151,11 @@ fn apply(
         }
     }
 
+    unsafe_step |= shortcuts
+        .iter()
+        .any(|shortcut| shortcut.status == Status::Blocked);
+    items.extend(shortcuts);
+
     if completed.iter().any(|step| step == PACKAGE_STEP) {
         items.push(remove_package(config, data, root, protected));
     }
@@ -157,6 +172,103 @@ fn apply(
         ));
     }
     Report { items }
+}
+
+/// Removes each recorded shortcut by its literal path, checked against the journal receipt. A
+/// shortcut that cannot be proven to be the installer's own is left in place and reported blocked.
+fn remove_shortcuts(
+    config: &InstallerConfig,
+    dir: &ads_private_dir::ControlDir,
+    folders: Option<&UserFolders>,
+    completed: &[String],
+) -> Vec<Item> {
+    completed
+        .iter()
+        .filter_map(|step| step.strip_prefix(SHORTCUT_PREFIX).map(|rest| (step, rest)))
+        .map(|(step, rest)| remove_shortcut(config, dir, folders, step, rest))
+        .collect()
+}
+
+fn remove_shortcut(
+    config: &InstallerConfig,
+    dir: &ads_private_dir::ControlDir,
+    folders: Option<&UserFolders>,
+    step: &str,
+    rest: &str,
+) -> Item {
+    let blocked = |target: &Path, reason: &str| item(step, Status::Blocked, target, Some(reason));
+    let unnamed = Path::new(step);
+    let Some((location, file_name)) = rest.split_once(':') else {
+        return blocked(unnamed, "the recorded shortcut step is not recognized");
+    };
+    let location = match location {
+        "start_menu" => ShortcutLocation::StartMenu,
+        "desktop" => ShortcutLocation::Desktop,
+        _ => return blocked(unnamed, "the recorded shortcut location is not recognized"),
+    };
+    let Some(folders) = folders else {
+        return blocked(
+            unnamed,
+            "APPDATA and USERPROFILE must be set to absolute paths to remove shortcuts",
+        );
+    };
+    let record = ShortcutRecord {
+        location,
+        file_name: file_name.to_owned(),
+    };
+    let removal = match crate::shortcuts::plan_removal(&[record], folders) {
+        Ok(removal) => removal,
+        Err(error) => return blocked(unnamed, &error.to_string()),
+    };
+    let Some(path) = removal.remove.into_iter().next() else {
+        return blocked(
+            unnamed,
+            "the recorded shortcut name is not a plain .lnk file name",
+        );
+    };
+    remove_shortcut_file(config, dir, step, location, path)
+}
+
+#[cfg(windows)]
+fn remove_shortcut_file(
+    config: &InstallerConfig,
+    dir: &ads_private_dir::ControlDir,
+    step: &str,
+    location: ShortcutLocation,
+    path: std::path::PathBuf,
+) -> Item {
+    use crate::shortcuts::{Shortcut, win::Removal};
+    let shortcut = Shortcut {
+        location,
+        path,
+        target: std::path::PathBuf::new(),
+    };
+    match crate::shortcuts::win::remove(&shortcut, dir, &config.apply_journal_file) {
+        Ok(Removal::Removed) => item(step, Status::Removed, &shortcut.path, None),
+        Ok(Removal::Absent) => item(step, Status::AlreadyAbsent, &shortcut.path, None),
+        Err(error) => item(
+            step,
+            Status::Blocked,
+            &shortcut.path,
+            Some(&error.to_string()),
+        ),
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_shortcut_file(
+    _config: &InstallerConfig,
+    _dir: &ads_private_dir::ControlDir,
+    step: &str,
+    _location: ShortcutLocation,
+    path: std::path::PathBuf,
+) -> Item {
+    item(
+        step,
+        Status::Blocked,
+        &path,
+        Some("shortcut removal is only available on Windows"),
+    )
 }
 
 fn remove_package(

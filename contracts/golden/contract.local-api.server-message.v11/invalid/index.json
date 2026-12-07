@@ -59,13 +59,13 @@
     "keyword": "anyOf",
     "instancePath": ""
   },
-  "13-usage-with-accepted.json": {
-    "rule": "A resposta de usage.get e a de um comando com efeito não se misturam.",
+  "13-organize-plan-with-accepted.json": {
+    "rule": "A resposta de organize.plan e a de um comando com efeito não se misturam.",
     "keyword": "anyOf",
     "instancePath": ""
   },
-  "14-usage-with-config-directory.json": {
-    "rule": "O perfil servido nunca leva a pasta de configuração.",
+  "14-organize-apply-with-plan.json": {
+    "rule": "A resposta de organize.apply e a de organize.plan não se misturam.",
     "keyword": "anyOf",
     "instancePath": ""
   }

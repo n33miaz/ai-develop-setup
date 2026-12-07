@@ -6,6 +6,8 @@ import { newCommand } from './command'
 import { createFakeCoreClient } from './fake'
 import type { CommandRequestV1 } from './contracts'
 import { HARNESS_NOT_CONFIGURED } from '../../../contracts/generated/ts/contract.local-api.error-code.v4.constants'
+import organizePlan from '../../../contracts/golden/contract.local-api.server-message.v12/valid/10-organize-plan.json'
+import organizeApply from '../../../contracts/golden/contract.local-api.server-message.v12/valid/11-organize-apply.json'
 import { queueApprovals } from './queueApprovals'
 import { usageApi } from './usage'
 import { createWsCoreClient } from './ws'
@@ -34,7 +36,7 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event('close'))
   }
   receive(message: unknown) {
-    valid('urn:ads:contract:local-api.server-message:11', message)
+    valid('urn:ads:contract:local-api.server-message:12', message)
     this.receiveRaw(message)
   }
   /** Entrega sem conferir: simula um núcleo que manda o que o contrato não aceita. */
@@ -479,6 +481,16 @@ describe('local WebSocket client', () => {
     })
     await expect(closing).rejects.toThrow('core disconnected')
   })
+  it.each([organizePlan, organizeApply])(
+    'disconnects on an organize reply this socket never asks for',
+    async (golden) => {
+      const { client, socket } = await connected()
+      const starting = client.send(newCommand('queue.start', { queue_id: 'queue-01' }))
+      socket.receive({ ...golden, id: socket.sent.at(-1)?.id })
+      await expect(starting).rejects.toThrow('core disconnected')
+      expect(client.getState()).toBe('link_unavailable')
+    },
+  )
   it.each([
     ['an extra field', { harnesses: ['claude'], workdir_aliases: ['default'], program: 'x' }],
     ['a POSIX path as alias', { harnesses: ['claude'], workdir_aliases: ['/srv/work'] }],

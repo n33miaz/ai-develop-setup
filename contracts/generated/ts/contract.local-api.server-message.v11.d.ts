@@ -1,15 +1,16 @@
 /* Gerado por tools/gen-ts.mjs a partir de schemas/contract.local-api.server-message.v11.schema.json. Não edite à mão. */
 
 /**
- * Mensagem do núcleo à interface. Mensagens do núcleo à interface pelo WebSocket da API local. A versão 11 acrescenta à :10 a resposta de usage.get.
+ * Mensagem do núcleo à interface. Mensagens do núcleo à interface pelo WebSocket da API local. A versão 11 acrescenta à :10 as respostas de organize.plan e de organize.apply.
  */
 export type ContractLocalApiServerMessageV11 =
   | CommandResponseV2
   | CommandHarnessListResponseV2
   | CommandQueueGetResponseV2
   | CommandQueueConfiguredResponseV1
-  | CommandUsageGetResponseV1
   | CommandApprovalListResponseV4
+  | CommandOrganizePlanResponseV1
+  | CommandOrganizeApplyResponseV1
   | EventEnvelopeV1;
 /**
  * Resposta de comando. Resposta JSON-RPC 2.0 a um comando: ou result ou error, nunca os dois. A versão 2 fecha a forma do result: o comando foi aceito, e replayed diz se esta é a repetição de um comando já aceito com a mesma chave de idempotência (nada foi executado de novo). O efeito do comando volta como evento, não no result.
@@ -159,41 +160,6 @@ export interface CommandQueueConfiguredResponseV1 {
   id: CommonUlidV1;
   result: {
     queue_id: CommonIdV1;
-  };
-}
-/**
- * Resposta de usage.get. Resposta JSON-RPC 2.0 aceita de usage.get: por ferramenta, os perfis com os metadados de status permitidos (nunca a pasta de configuração nem credencial) e a última janela de cota observada, mais o estado do guarda de gasto mensal em micro-dólares. Sem fontes ligadas, tools é vazio e budget é null. A recusa volta como command.response:2 com error.
- */
-export interface CommandUsageGetResponseV1 {
-  jsonrpc: "2.0";
-  id: CommonUlidV1;
-  result: {
-    tools: {
-      harness: CommonIdV1;
-      profiles: {
-        account_alias: CommonIdV1;
-        logged_in: boolean;
-        auth_method?: CommonIdV1;
-        provider?: CommonIdV1;
-        plan_type?: CommonIdV1;
-        /**
-         * Janela de cota da última observação do perfil; null quando nunca observada.
-         */
-        quota: {
-          five_hour_pct: number | null;
-          weekly_pct: number | null;
-        } | null;
-      }[];
-    }[];
-    /**
-     * Estado do guarda de gasto no mês corrente; null quando o núcleo não tem guarda ligado.
-     */
-    budget: {
-      month: string;
-      enabled: boolean;
-      monthly_cap_micro_usd: number | null;
-      spent_micro_usd: number;
-    } | null;
   };
 }
 /**
@@ -649,6 +615,78 @@ export interface RecordActionEffectsV1 {
       }[];
     }[]
   ];
+}
+/**
+ * Resposta de organize.plan. Resposta JSON-RPC 2.0 aceita de organize.plan: o plano em ensaio (dry_run verdadeiro, nenhum item consentido). A recusa volta como command.response:2 com error.
+ */
+export interface CommandOrganizePlanResponseV1 {
+  jsonrpc: "2.0";
+  id: CommonUlidV1;
+  result: RecordOrganizePlanV1;
+}
+/**
+ * Plano de organização de uma pasta. Proposta de mover os arquivos de uma pasta escolhida para subpastas por categoria. Cada movimento traz a origem, o destino, o local da cópia de segurança e o consentimento daquele item. Todos os caminhos são relativos à pasta escolhida (root); nenhum sai dela. Com dry_run verdadeiro nenhum item pode estar consentido, e só um plano com dry_run falso e itens consentidos é executável. Os itens recusados no planejamento ficam em skipped, com o motivo.
+ */
+export interface RecordOrganizePlanV1 {
+  version: 1;
+  plan_id: CommonUlidV1;
+  created_at: CommonTimestampV1;
+  root: CommonAbspathV2;
+  dry_run: boolean;
+  /**
+   * @maxItems 10000
+   */
+  moves: {
+    /**
+     * Um nome só, que o Windows lê como está escrito: sem separador de caminho, sem dois-pontos, sem caractere de controle, sem ponto ou espaço no fim (o que exclui '.' e '..'), sem nome de dispositivo (com qualquer extensão) e sem nome curto 8.3.
+     */
+    source: string;
+    /**
+     * Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem segmento vazio, em que cada segmento obedece às regras de um nome só (entry_name).
+     */
+    destination: string;
+    /**
+     * Caminho relativo à pasta escolhida, com barra normal, sem raiz, sem segmento vazio, em que cada segmento obedece às regras de um nome só (entry_name).
+     */
+    backup: string;
+    /**
+     * Um nome só, que o Windows lê como está escrito: sem separador de caminho, sem dois-pontos, sem caractere de controle, sem ponto ou espaço no fim (o que exclui '.' e '..'), sem nome de dispositivo (com qualquer extensão) e sem nome curto 8.3.
+     */
+    category: string;
+    consent: boolean;
+  }[];
+  /**
+   * @maxItems 10000
+   */
+  skipped: {
+    /**
+     * Nome de um item listado e recusado, que nunca vira caminho: sem separador, sem dois-pontos, sem caractere de controle, e diferente de '.' e '..'.
+     */
+    name: string;
+    reason: "directory" | "symlink" | "special" | "hidden" | "unsafe_name" | "name_conflict";
+  }[];
+}
+/**
+ * Resposta de organize.apply. Resposta JSON-RPC 2.0 aceita de organize.apply: o que foi movido, cada item com a cópia de segurança feita antes e conferido depois. Uma aplicação que parou no meio volta como command.response:2 com error e, em error.data, o mesmo resultado parcial (moved, failed, not_attempted).
+ */
+export interface CommandOrganizeApplyResponseV1 {
+  jsonrpc: "2.0";
+  id: CommonUlidV1;
+  result: {
+    /**
+     * @maxItems 10000
+     */
+    moved: {
+      source: string;
+      destination: string;
+      backup: string;
+    }[];
+    failed: string | null;
+    /**
+     * @maxItems 10000
+     */
+    not_attempted: string[];
+  };
 }
 /**
  * Envelope de evento. Envelope único de todo evento: fato gravado só-anexo, numerado por stream, com autor, causa e classe do dado. Cada tipo de evento estende este envelope e fixa type, stream e data.
