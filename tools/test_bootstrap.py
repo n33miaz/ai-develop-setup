@@ -15,6 +15,7 @@ SCRIPT = ROOT / "tools" / "bootstrap.ps1"
 DEFAULTS = ROOT / "defaults" / "installer.toml"
 SHELL = shutil.which("pwsh") or shutil.which("powershell")
 VERSION = "0.1.0-dev.1"
+LAUNCHER_SHA = hashlib.sha256(b"launcher").hexdigest()
 
 
 def snapshot(base: Path) -> dict[str, bytes | None]:
@@ -50,17 +51,21 @@ class BootstrapTests(unittest.TestCase):
         (folder / f"ads-{VERSION}.update.json").write_text("{}")
         (folder / f"ads-{VERSION}.update.json.sig").write_text("c2ln")
 
-    def run_script(self, *, target=None, mode="download", source=None, config=None, key=None):
+    def run_script(self, *, target=None, mode="download", source=None, config=None, key=None,
+                   launcher=LAUNCHER_SHA):
         args = [
             SHELL, "-NoProfile", "-NonInteractive", "-File", str(SCRIPT),
             "-Version", VERSION,
             "-Target", str(self.target if target is None else target),
             "-PublicKey", str(self.key if key is None else key),
             "-Source", str(self.source if source is None else source),
-            "-Mode", mode,
         ]
+        if mode:
+            args += ["-Mode", mode]
         if config:
             args += ["-Config", str(config)]
+        if launcher:
+            args += ["-LauncherSha256", launcher]
         return subprocess.run(args, capture_output=True, text=True, timeout=120)
 
     def assert_refused(self, result, reason: str) -> None:
@@ -216,6 +221,120 @@ class BootstrapTests(unittest.TestCase):
                 "-PublicKey", str(self.key), "-Mode", "check"]
         result = subprocess.run(args, capture_output=True, text=True, timeout=120)
         self.assert_refused(result, "no source configured")
+
+    def powershell(self, snippet: str, *functions: str, cwd=None):
+        script = SCRIPT.read_text(encoding="utf-8")
+        defs = []
+        for name in ("Stop-Bootstrap", *functions):
+            match = re.search(rf"(?ms)^function {re.escape(name)} {{.*?^}}", script)
+            self.assertIsNotNone(match, name)
+            defs.append(match.group(0))
+        path = self.base / "probe.ps1"
+        path.write_text("$ErrorActionPreference = 'Stop'\n" + "\n".join(defs) + "\n" + snippet, encoding="utf-8")
+        return subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-File", str(path)],
+                              capture_output=True, text=True, timeout=120, cwd=cwd)
+
+    def test_download_requires_the_trusted_launcher_hash(self) -> None:
+        before = snapshot(self.base)
+        self.assert_refused(self.run_script(launcher=""), "launcher sha256 missing")
+        self.assert_refused(self.run_script(launcher="nothex"), "64 hex")
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_refuses_a_launcher_that_differs_from_the_trusted_hash(self) -> None:
+        result = self.run_script(launcher="0" * 64)
+        self.assert_refused(result, "does not match the trusted sha256")
+        self.assertNotIn("prepared", result.stdout)
+        self.assertFalse((self.target / f"ads-{VERSION}").exists())
+
+    def test_refuses_a_package_without_a_launcher(self) -> None:
+        self.make_assets({"bin/daemon.exe": b"daemon"})
+        result = self.run_script()
+        self.assert_refused(result, "no ads-launcher.exe")
+        self.assertNotIn("prepared", result.stdout)
+
+    def test_an_oversized_asset_is_not_fully_written(self) -> None:
+        config = self.config_with(bootstrap_max_asset_bytes=4)
+        self.assert_refused(self.run_script(config=config), "unexpected size")
+        written = [p.stat().st_size for p in self.target.iterdir()]
+        self.assertTrue(written and all(size <= 4 for size in written), written)
+
+    def test_an_existing_file_is_never_overwritten(self) -> None:
+        sentinel = self.base / "sentinel.json"
+        sentinel.write_text("mine")
+        result = self.powershell(
+            f"$bytes = [byte[]](1,2,3); $s = New-Object IO.MemoryStream(,$bytes); "
+            f"Copy-Limited $s '{sentinel}' 100 'x'",
+            "Copy-Limited",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already exists", result.stdout + result.stderr)
+        self.assertEqual(sentinel.read_text(), "mine")
+
+    def test_a_redirect_to_http_is_refused(self) -> None:
+        result = self.powershell(
+            "try { Resolve-Redirect ([Uri] 'https://a.example/x') 'http://b.example/y' | Out-Null; 'allowed' } "
+            "catch { $_.Exception.Message }",
+            "Resolve-Redirect",
+        )
+        self.assertIn("redirect leaves https", result.stdout)
+        ok = self.powershell("(Resolve-Redirect ([Uri] 'https://a.example/x/y') '../z').AbsoluteUri", "Resolve-Redirect")
+        self.assertEqual(ok.stdout.strip(), "https://a.example/z")
+
+    def test_download_refuses_a_linked_asset(self) -> None:
+        asset = self.source / "prerelease" / f"ads-{VERSION}.update.json"
+        asset.unlink()
+        outside = self.base / "outside.json"
+        outside.write_text("{}")
+        made = subprocess.run(["cmd", "/c", "mklink", str(asset), str(outside)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a symbolic link here")
+        self.assert_refused(self.run_script(), "link")
+        self.assertFalse((self.target / f"ads-{VERSION}.update.json").exists())
+
+    def test_refuses_a_channel_folder_behind_a_junction(self) -> None:
+        real = self.base / "real-channel"
+        (self.source / "prerelease").rename(real)
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.source / "prerelease"), str(real)],
+                              capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a junction here")
+        self.assert_refused(self.run_script(mode="check"), "link")
+        self.assert_refused(self.run_script(), "link")
+        self.assertFalse(self.target.exists())
+
+    def test_refuses_unc_sources_before_touching_them(self) -> None:
+        bs = chr(92)
+        for source in (bs * 2 + "localhost" + bs + "share", "//localhost/share/releases", bs * 2 + "?" + bs + "UNC" + bs + "localhost"):
+            for mode in ("check", "download"):
+                with self.subTest(source=source, mode=mode):
+                    self.assert_refused(self.run_script(source=source, mode=mode), "https or a local folder")
+        self.assertFalse(self.target.exists())
+
+    def test_relative_paths_resolve_in_the_powershell_location(self) -> None:
+        decoy_dir = self.base / "elsewhere"
+        (decoy_dir / "keys").mkdir(parents=True)
+        (decoy_dir / "keys" / "update-signing.pub").write_bytes(b"decoy")
+        command = (f"Set-Location '{self.base}'; & '{SCRIPT}' -Version {VERSION} -Target '{self.target}' "
+                   f"-PublicKey 'keys/update-signing.pub' -Source 'source' -Mode check")
+        result = subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-Command", command],
+                                capture_output=True, text=True, timeout=120, cwd=decoy_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        digest = hashlib.sha256(self.key.read_bytes()).hexdigest()
+        self.assertIn(f"public key sha256: {digest}", result.stdout)
+
+    def test_reads_the_documented_toml_value_forms(self) -> None:
+        config = self.config_with(bootstrap_mode="'check'", bootstrap_max_entries="5_000 # explained")
+        result = self.run_script(mode=None, config=config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing was written", result.stdout)
+
+    def test_refuses_reserved_names_the_launcher_refuses(self) -> None:
+        for name in ("NUL .txt", "COM" + chr(0xb9) + ".log", "con", "a/Lpt3.txt"):
+            with self.subTest(name=name):
+                self.make_assets({"ads-launcher.exe": b"launcher", name: b"x"})
+                result = self.run_script(target=self.work / f"r{abs(hash(name))}")
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertIn("reserved name", result.stdout + result.stderr)
 
 
 class BootstrapDefaultsTests(unittest.TestCase):

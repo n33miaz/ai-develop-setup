@@ -45,6 +45,8 @@ jobs:
           persist-credentials: false
       - name: Testes do script de conferência
         run: python -B -m unittest discover -s tools -p 'test_clean_pc_*.py' -v
+      - name: Testes do script de partida
+        run: python -B -m unittest discover -s tools -p 'test_bootstrap.py' -v
       - name: Instalar a versão fixada em rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
