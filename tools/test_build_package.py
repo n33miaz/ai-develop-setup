@@ -696,6 +696,8 @@ class SigningTests(unittest.TestCase):
         (source / "a.txt").write_bytes(b"a")
         for key in (self.dir / "missing.key", self.dir / "bad.key"):
             (self.dir / "bad.key").write_text("not base64 !!\n")
+            if os.name == "posix":
+                os.chmod(self.dir / "bad.key", 0o600)
             out = self.dir / "out"
             with self.assertRaises(build_package.PackageError):
                 build_package.build(source, "1.0.0", out, COMMIT, CREATED_AT, key)
