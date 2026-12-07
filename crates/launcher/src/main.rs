@@ -1,6 +1,7 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod console;
+mod doctor;
 // `apply` and the plan summaries are only used by tests until a status source is wired.
 #[allow(dead_code)]
 mod first_run;
@@ -19,7 +20,6 @@ mod journal;
 mod plan;
 mod powershell_check;
 mod rollback;
-// The shortcut removal plan is reserved for the uninstaller.
 #[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
@@ -42,7 +42,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -272,12 +272,15 @@ struct PackageArgs {
 }
 
 impl PackageArgs {
-    /// The configured key beside the launcher, unless `--public-key` names another.
+    /// The embedded release keys, or the configured key file, unless `--public-key` names one.
     fn trust(&mut self) -> Result<verify::Trust, Box<dyn std::error::Error>> {
         let exe = env::current_exe()?;
         let launcher_dir = exe.parent().ok_or("launcher has no folder")?;
-        Ok(installer_config::InstallerConfig::defaults()?
-            .trust(launcher_dir, self.public_key.take()))
+        Ok(installer_config::InstallerConfig::defaults()?.trust(
+            launcher_dir,
+            self.public_key.take(),
+            installer_config::ReleaseKeys::defaults()?,
+        ))
     }
 
     fn into_request(
@@ -432,6 +435,13 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             },
         );
     }
+    if let [flag] = args.as_slice()
+        && flag == "--doctor"
+    {
+        let report = doctor::run_command(installer_env(), &install::protected_folders())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.first().is_some_and(|flag| flag == "--rollback-apply") {
         let (consent, dry_run) = match &args[1..] {
             [flag] if flag == rollback::CONSENT_FLAG => (true, false),
@@ -455,11 +465,8 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             [] => false,
             _ => return Err(USAGE.into()),
         };
-        let report = uninstall_apply::run_command(
-            consent,
-            env::var_os("LOCALAPPDATA"),
-            &install::protected_folders(),
-        )?;
+        let report =
+            uninstall_apply::run_command(consent, installer_env(), &install::protected_folders())?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(if report.has_blocked() {
             ExitCode::FAILURE

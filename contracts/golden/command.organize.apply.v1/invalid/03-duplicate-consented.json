@@ -1,0 +1,38 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "method": "organize.apply",
+  "params": {
+    "root": "C:\\Users\\me\\Downloads",
+    "plan": {
+      "version": 1,
+      "plan_id": "01JD0000000000000000000001",
+      "created_at": "2026-12-03T12:00:00Z",
+      "root": "C:\\Users\\me\\Downloads",
+      "dry_run": true,
+      "moves": [
+        {
+          "source": "photo.jpg",
+          "destination": "images/photo.jpg",
+          "backup": ".ads-backup/01JD0000000000000000000001/photo.jpg",
+          "category": "images",
+          "consent": false
+        }
+      ],
+      "skipped": [
+        {
+          "name": "link.lnk",
+          "reason": "symlink"
+        }
+      ]
+    },
+    "consented": [
+      "photo.jpg",
+      "photo.jpg"
+    ],
+    "_meta": {
+      "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+      "origin": "local"
+    }
+  }
+}

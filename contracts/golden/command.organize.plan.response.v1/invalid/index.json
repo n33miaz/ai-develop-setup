@@ -1,0 +1,23 @@
+{
+  "01-with-accepted.json": {
+    "rule": "A resposta de organize.plan é o plano, não a de um comando com efeito.",
+    "keyword": "required",
+    "instancePath": "/result"
+  },
+  "02-missing-result.json": {
+    "rule": "A resposta aceita traz result.",
+    "keyword": "required",
+    "instancePath": "",
+    "params": {
+      "missingProperty": "result"
+    }
+  },
+  "03-extra-field.json": {
+    "rule": "A resposta aceita não traz error.",
+    "keyword": "additionalProperties",
+    "instancePath": "",
+    "params": {
+      "additionalProperty": "error"
+    }
+  }
+}

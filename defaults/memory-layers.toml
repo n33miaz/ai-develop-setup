@@ -1,0 +1,48 @@
+# Camadas de memória e gravador de sessões opcional (ADR 0036). Só decide e
+# confere contagens; nenhum código fala com um gravador nesta entrega.
+
+[recorder]
+# false deixa o gravador desligado: nada é capturado nem injetado.
+enabled = false
+
+# Quando injetar contexto na abertura da sessão: never, interactive ou all.
+# Sessão sem interface nunca recebe injeção com interactive.
+inject_at_start = "interactive"
+
+# false: sem perfil gerado enquanto nenhum modelo de linguagem estiver
+# configurado. true gera um perfil por regras, que já promoveu trechos de
+# prompts automatizados a preferências do dono.
+profile_without_model = false
+
+# false: nenhum provedor pago é usado pelo gravador.
+allow_paid_provider = false
+
+[isolation]
+# Pastas absolutas cujas sessões nunca entram no armazenamento compartilhado.
+# Vazia: nenhuma pasta isolada e a conferência não acusa nada.
+work_folders = []
+
+# false: caminhos comparados sem diferença de maiúsculas (padrão do Windows).
+case_sensitive = false
+
+[retention]
+# Dias de observações guardadas no armazenamento. De 1 a 3650.
+observation_days = 90
+
+# Dias de arquivos de log guardados. De 1 a 3650.
+log_days = 30
+
+# Cópias de segurança mantidas; as mais antigas são recuperadas. De 1 a 52.
+backups_kept = 4
+
+# Teto do armazenamento, em GiB. De 1 a 1024.
+max_store_gib = 4
+
+# Dias entre duas conferências de saúde. De 1 a 90.
+health_check_days = 7
+
+[backup]
+# Pasta absoluta das cópias. Fora da pasta de perfil do usuário e fora do
+# volume de contêiner que guarda o armazenamento. Obrigatória com
+# recorder.enabled = true.
+directory = ""
