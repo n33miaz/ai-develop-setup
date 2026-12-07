@@ -70,12 +70,12 @@ pub fn admit_manual_task(
     .map_err(|_| ManualTaskRefusal::Unreadable)?;
     let previous = replayed.tasks.iter().find(|task| {
         task.queue_id == request.queue.id
-            && task.workspace_alias == *request.workspace_alias
             && matches!(&task.origin, CommonQueueTaskOriginV1::Manual(CommonQueueTaskOriginV1Manual { request_id }) if request_id == request.request_id)
     });
     if let Some(task) = previous {
-        let same =
-            task.title.as_ref() == Some(request.title) && task.tool.as_ref() == Some(request.tool);
+        let same = task.workspace_alias == *request.workspace_alias
+            && task.title.as_ref() == Some(request.title)
+            && task.tool.as_ref() == Some(request.tool);
         return if same {
             Ok(ManualTaskAdmission::Repeated)
         } else {

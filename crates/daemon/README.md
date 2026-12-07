@@ -204,7 +204,7 @@ o daemon precisa ser atualizado.
 
 A fila nasce parada e só o dono a liga. `queue.create`, `queue.get`, `queue.start` e
 `queue.stop` nomeiam a fila em `params.queue_id` e não aceitam mais nenhum
-campo; `queue.add` aceita só os campos da tarefa (abaixo). O dono e o aparelho
+campo; `queue.add` aceita `params.queue_id` e os campos da tarefa (abaixo). O dono e o aparelho
 vêm do daemon, nunca do pedido. Valem as mesmas
 conferências dos outros comandos: só depois de `auth.hello`, e origem remota
 recebe `REMOTE_ORIGIN_REFUSED`.
@@ -215,7 +215,7 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   pedido confirmado. Um novo pedido para uma fila existente recebe
   `QUEUE_ALREADY_CREATED`.
 - `queue.add` ([`command.queue.add:1`](../../contracts/README.md#api-local)) recebe
-  `title` (o texto da tarefa, até 120 caracteres), `workspace_alias` (apelido do
+  `queue_id` (a fila configurada), `title` (o texto da tarefa, até 120 caracteres), `workspace_alias` (apelido do
   cadastro, nunca um caminho) e `tool`. Grava `queue.task_created:4` no stream da
   fila com origem manual, o aparelho do dono como ator, o id do comando em
   `cause` e o `ts` do relógio do daemon, depois de `admit_manual_task` do núcleo
@@ -256,8 +256,8 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   `reason: restart`, com o daemon como ator.
 - Daemon sem controles de fila recebe `QUEUE_NOT_CONFIGURED`; id que não é o
   da fila configurada recebe `QUEUE_NOT_FOUND`; a fila configurada ainda não
-  criada recebe `QUEUE_NOT_CREATED` em `queue.get`, `queue.start` e
-  `queue.stop`.
+  criada recebe `QUEUE_NOT_CREATED` em `queue.get`, `queue.start`,
+  `queue.stop` e `queue.add`.
 - `queue.configured` informa à sessão local o id da fila configurada, criada
   ou não, sem que a interface precise ler o arquivo de identidades. É só
   leitura e fica fora da cache de idempotência, como `queue.get`.

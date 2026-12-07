@@ -127,6 +127,24 @@ fn the_same_request_repeats_without_a_second_task() {
 }
 
 #[test]
+fn a_reused_request_with_another_alias_conflicts_instead_of_admitting() {
+    let first = ask("request-1", "Fix the parser");
+    let at = "2030-01-02T03:05:00Z";
+    let log = [
+        created(10),
+        stored(admit(&[created(10)], "owner-01", &first, at).unwrap(), at),
+    ];
+    let moved = Ask {
+        alias: CommonWorkdirAliasV1::new("other").unwrap(),
+        ..ask("request-1", "Fix the parser")
+    };
+    assert_eq!(
+        admit(&log, "owner-01", &moved, "2030-01-02T03:06:00Z"),
+        Err(ManualTaskRefusal::OriginConflict)
+    );
+}
+
+#[test]
 fn a_device_of_another_owner_is_refused() {
     assert_eq!(
         admit(

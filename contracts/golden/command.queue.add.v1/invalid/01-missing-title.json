@@ -5,7 +5,7 @@
   "params": {
     "queue_id": "queue-01",
     "workspace_alias": "docs",
-    "tool": "claude",
+    "tool": "example-tool",
     "_meta": {
       "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
       "origin": "local"
