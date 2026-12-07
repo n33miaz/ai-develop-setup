@@ -371,13 +371,28 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 - `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
   `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
   disponível e o item sai `blocked`.
+- `shortcut:<local>:<nome>.lnk`: remove o atalho do menu Iniciar ou da área de trabalho pelo caminho
+  literal (`APPDATA` e `USERPROFILE` absolutos), só quando o arquivo é comum, sem link, e bate com o
+  recibo do diário daquele destino (identidade, tamanho e SHA-256). Arquivo trocado, sem recibo,
+  nome que não seja um `.lnk` simples ou variável ausente: `blocked`, sem apagar nada. Já ausente:
+  `already_absent`. Fora do Windows sai `blocked`.
 - `folder:<nome>`: pastas de dados são sempre `preserved`; nunca são tocadas.
 - `install_folder`: só é removida (diário primeiro, depois a pasta vazia, sem recursão) quando não
   sobra nenhuma entrada fora do diário. Com pastas preservadas o item sai `preserved`; com entrada
-  não registrada, passo não reconhecido (como `shortcut:*`) ou falha anterior, sai `blocked`.
+  não registrada, passo não reconhecido, atalho que não pôde ser removido ou falha anterior, sai `blocked`.
 - Pasta de instalação que é link, junção ou ponto de reanálise sai `blocked` sem ser seguida.
 - Pasta de instalação ausente: `already_absent`, com saída zero. Qualquer item `blocked` dá saída
   diferente de zero.
+
+### Comando único de desinstalação
+
+`ads-launcher --uninstall` pede confirmação uma única vez (`[y/N]` na entrada padrão; só `y` ou
+`yes` segue, e entrada fechada ou outra resposta recusa com código de saída diferente de zero sem
+remover nada) e depois executa a mesma lógica de `--uninstall-apply --consent`. Imprime uma linha
+por item (`removed`, `already_absent`, `preserved` ou `blocked`, com o caminho e o motivo quando
+houver) e termina com uma linha `summary:` trazendo a contagem do que foi removido, preservado e
+bloqueado. Pastas de dados do usuário e arquivos fora do diário nunca são removidos. Qualquer item
+`blocked` mantém o código de saída diferente de zero.
 
 ## Rollback
 
@@ -582,3 +597,7 @@ saída continua 0; `not_found` só fica no diário. O `--dry-run` lista o passo 
 conferir nada. Na [retomada](#retomada), o passo concluído sai como `already_done` sem conferir de
 novo nem repetir o aviso; depois de corrigir, confira com `--powershell-check`. O plano e a
 aplicação da desinstalação aceitam o passo no diário sem nada a remover.
+
+## Diagnóstico da instalação
+
+`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada, o estado do ponteiro de versão atual (inclusive quando ele nomeia uma versão que não está instalada), a versão anterior que um rollback restauraria, as pastas de instalação, de trabalho e de perfis, os atalhos registrados e se existem, o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).
