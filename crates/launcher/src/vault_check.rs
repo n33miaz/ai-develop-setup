@@ -77,7 +77,10 @@ pub(crate) fn probe_session(api: &dyn SessionPersistence) -> VaultReadiness {
             reason: "the current logon session has no credential store".into(),
         },
         Err(code) => VaultReadiness::Unavailable {
-            reason: format!("the credential store did not answer (code {code:#010x})"),
+            reason: format!(
+                "the credential store did not answer (code {:#010x})",
+                code.cast_unsigned()
+            ),
         },
     }
 }
