@@ -226,6 +226,9 @@ async fn a_snapshot_outside_the_contract_is_never_sent() {
     let reply = exchange(&mut ws, &command("usage.get", json!({}))).await;
     assert!(reply.get("result").is_none(), "{reply}");
     assert!(!reply.to_string().contains("150"), "{reply}");
+    assert_eq!(reply["error"]["code"], ApiError::UsageInvalid.code());
+    assert_eq!(reply["error"]["message"], ApiError::UsageInvalid.message());
+    assert_ne!(ApiError::UsageInvalid.message(), ApiError::Storage.message());
 }
 
 #[tokio::test]

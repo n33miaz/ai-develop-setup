@@ -166,6 +166,9 @@ Os nomes, valores e significados dos erros emitidos pela API local estão no
 | `QUEUE_NOT_FOUND` | `-32026` |
 | `QUEUE_NOT_CREATED` | `-32027` |
 
+`usage.get` responde `INTERNAL_ERROR` com a mensagem `usage data invalid` quando a fonte de uso
+produz um retrato fora do contrato da resposta; nada dele é enviado (`ApiError::UsageInvalid`).
+
 `api::Launcher::prepare` recebe os parâmetros gerados de `session.open` (ferramenta,
 apelido de pasta, identificador e tamanho) e devolve `OpenParams` do ptyhost.
 O daemon confere que identificador e tamanho foram preservados. Cada adaptador
