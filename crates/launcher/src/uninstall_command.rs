@@ -2,7 +2,6 @@
 //! formats a readable summary of removed, preserved, and blocked paths.
 
 use std::{
-    ffi::OsString,
     io::{BufRead, Write},
     path::{Path, PathBuf},
 };
@@ -10,6 +9,7 @@ use std::{
 use crate::{
     installer_apply,
     installer_config::InstallerConfig,
+    plan::UserEnv,
     uninstall_apply::{self, Report, Status},
 };
 
@@ -98,14 +98,14 @@ fn summarize(report: &Report) -> Vec<String> {
 pub(crate) fn run(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
-    local_app_data: Option<OsString>,
+    env: UserEnv,
     protected: &[PathBuf],
 ) -> Result<Outcome, String> {
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
-    let root = installer_apply::install_root(&config, local_app_data.clone())
+    let root = installer_apply::install_root(&config, env.local_app_data.clone())
         .ok_or_else(|| "LOCALAPPDATA must be set to an absolute path".to_owned())?;
     ask_consent(input, output, &root)?;
-    let report = uninstall_apply::run_command(true, local_app_data, protected)?;
+    let report = uninstall_apply::run_command(true, env, protected)?;
     let has_blocked = report.has_blocked();
     let lines = summarize(&report);
     Ok(Outcome { lines, has_blocked })

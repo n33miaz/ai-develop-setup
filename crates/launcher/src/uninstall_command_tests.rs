@@ -1,5 +1,6 @@
 use super::*;
 use crate::{installer_config::InstallerConfig, journal, supervisor::tests::TestDir};
+use std::ffi::OsString;
 use std::{fs, io::Cursor, path::PathBuf};
 
 fn config() -> InstallerConfig {
@@ -33,7 +34,10 @@ fn run_with(answer: &str, dir: &TestDir) -> (Result<Outcome, String>, String) {
     let result = run(
         &mut Cursor::new(answer.as_bytes().to_vec()),
         &mut prompt,
-        Some(dir.0.clone().into_os_string()),
+        UserEnv {
+            local_app_data: Some(dir.0.clone().into_os_string()),
+            ..UserEnv::default()
+        },
         &[],
     );
     (result, String::from_utf8(prompt).unwrap())
@@ -62,7 +66,15 @@ fn without_an_explicit_yes_nothing_is_removed() {
 fn missing_or_relative_local_app_data_fails_before_prompting() {
     for invalid in [None, Some(OsString::from("")), Some(OsString::from("rel"))] {
         let mut prompt = Vec::new();
-        let result = run(&mut Cursor::new(b"y\n".to_vec()), &mut prompt, invalid, &[]);
+        let result = run(
+            &mut Cursor::new(b"y\n".to_vec()),
+            &mut prompt,
+            UserEnv {
+                local_app_data: invalid,
+                ..UserEnv::default()
+            },
+            &[],
+        );
         assert!(result.unwrap_err().contains("LOCALAPPDATA"));
         assert!(prompt.is_empty());
     }
