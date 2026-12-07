@@ -490,3 +490,39 @@ fn refuses_a_revoked_key_from_any_source() {
         assert_eq!(error, "public key is revoked", "{source}");
     }
 }
+
+/// Writes the manifest signature as the release workflow does: Ed25519 over the exact manifest
+/// bytes, standard base64 on one line with a trailing newline.
+fn sign_like_the_release_workflow(dir: &TestDir) {
+    let manifest = fs::read(dir.0.join("pkg.update.json")).unwrap();
+    let signature = SigningKey::from_bytes(&TEST_SEED).sign(&manifest);
+    let line = format!("{}\n", STANDARD.encode(signature.to_bytes()));
+    fs::write(dir.0.join("pkg.update.json.sig"), line).unwrap();
+}
+
+#[test]
+fn accepts_a_release_workflow_signature_with_the_embedded_key() {
+    let (dir, _) = signed_package();
+    sign_like_the_release_workflow(&dir);
+    fs::remove_file(dir.0.join("test.pub")).unwrap();
+    let keys = ReleaseKeys::parse(&format!(
+        "source = \"embedded\"\ntrusted = [\"{}\"]\nrevoked = []\n",
+        public_key_text(TEST_SEED)
+    ))
+    .unwrap();
+    let trust = launcher_trust(&dir, keys, None);
+    assert!(matches!(&trust.keys, TrustedKeys::Embedded(keys) if keys.len() == 1));
+    check(&dir, &trust).unwrap();
+}
+
+#[test]
+fn the_shipped_release_key_refuses_a_manifest_signed_by_another_key() {
+    let (dir, _) = signed_package();
+    sign_like_the_release_workflow(&dir);
+    let trust = launcher_trust(&dir, ReleaseKeys::defaults().unwrap(), None);
+    assert!(matches!(&trust.keys, TrustedKeys::Embedded(keys) if keys.len() == 1));
+    assert_eq!(
+        check(&dir, &trust).unwrap_err(),
+        "manifest signature does not match any embedded release public key"
+    );
+}
