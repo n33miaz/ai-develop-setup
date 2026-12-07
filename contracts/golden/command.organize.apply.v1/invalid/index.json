@@ -1,0 +1,36 @@
+{
+  "01-missing-consented.json": {
+    "rule": "O consentimento é obrigatório.",
+    "keyword": "required",
+    "instancePath": "/params",
+    "params": {
+      "missingProperty": "consented"
+    }
+  },
+  "02-empty-consented.json": {
+    "rule": "Sem item consentido não há o que aplicar.",
+    "keyword": "minItems",
+    "instancePath": "/params/consented",
+    "params": {
+      "limit": 1
+    }
+  },
+  "03-duplicate-consented.json": {
+    "rule": "Um item é consentido uma vez só.",
+    "keyword": "uniqueItems",
+    "instancePath": "/params/consented"
+  },
+  "04-extra-param.json": {
+    "rule": "params é fechado.",
+    "keyword": "additionalProperties",
+    "instancePath": "/params",
+    "params": {
+      "additionalProperty": "force"
+    }
+  },
+  "05-plan-not-record.json": {
+    "rule": "O plano é o registro record.organize-plan:1.",
+    "keyword": "required",
+    "instancePath": "/params/plan"
+  }
+}

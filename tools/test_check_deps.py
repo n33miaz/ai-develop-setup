@@ -1,4 +1,8 @@
+import contextlib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -96,6 +100,56 @@ class Docs(unittest.TestCase):
     def test_modules_map_flags_missing_crate(self):
         self.assertEqual(check_deps.check_modules_map(MATRIX, "`a-contracts` `a-core` `a-storage`"), [])
         self.assertEqual(len(check_deps.check_modules_map(MATRIX, "`a-contracts` `a-core`")), 1)
+
+
+class CheckCommand(unittest.TestCase):
+    def setUp(self):
+        _, self.crates = check_deps.load_matrix(check_deps.MATRIX)
+        self.packages = {
+            name: package(name, rule["path"]) for name, rule in self.crates.items()
+        }
+
+    def write_fixture(self, contents):
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=check_deps.ROOT, delete=False
+        ) as fixture:
+            path = Path(fixture.name)
+            self.addCleanup(path.unlink)
+            fixture.write(contents)
+        return str(path)
+
+    def run_check(self, *args):
+        metadata_path = self.write_fixture(json.dumps(metadata(*self.packages.values())))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = check_deps.main(["check", "--metadata", metadata_path, *args])
+        return status, output.getvalue()
+
+    def assert_violation(self, diagnostic, *args):
+        status, output = self.run_check(*args)
+        self.assertEqual(status, 1, output)
+        violation, summary = output.splitlines()
+        self.assertTrue(violation.startswith("VIOLATION: " + diagnostic), output)
+        self.assertEqual(summary, "dependency rule: 1 violation(s)")
+
+    def test_check_accepts_valid_metadata(self):
+        status, output = self.run_check()
+        self.assertEqual(status, 0, output)
+        self.assertEqual(output, "dependency rule: ok (%d crates)\n" % len(self.crates))
+
+    def test_check_rejects_missing_module_entry(self):
+        modules_path = self.write_fixture(
+            "\n".join(f"- `{name}`" for name in self.crates if name != "ads-core")
+        )
+        self.assert_violation("ads-core has no entry in docs/modules.md", "--modules", modules_path)
+
+    def test_check_rejects_core_dependency_on_adapter(self):
+        self.packages["ads-core"]["dependencies"].append({"name": "ads-adapter-fs", "kind": None})
+        self.assert_violation("ads-core -> ads-adapter-fs (normal dependency not allowed;")
+
+    def test_check_rejects_crate_in_unknown_folder(self):
+        self.packages["ads-core"] = package("ads-core", "crates/unregistered")
+        self.assert_violation("ads-core lives in crates/unregistered but the matrix says crates/core")
 
 
 WORKSPACE_LINTS = {

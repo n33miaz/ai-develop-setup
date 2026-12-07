@@ -1,65 +1,59 @@
-# Aceite de pacote assinado
+# Verificação de uma publicação
 
-Roteiro de aceite, por fixture, do caminho que vai dos ativos de uma publicação em rascunho até um pacote instalável e assinado, conforme a [ADR 0029](adr/0029-installer-v0-1-0.md) ("Partida num PC limpo") e a [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md). Ele diz o que provar, com qual fixture e qual teste já cobre o cenário; não adiciona comportamento.
+Este guia diz como conferir uma publicação antes de executar qualquer coisa dela e o que fazer com o aviso do Windows. Segue os itens 2 e 5 da [ADR 0029](adr/0029-installer-v0-1-0.md).
 
-## Estado e limites
+## Estado atual
 
-- A publicação é manual: o CI não assina nem publica (os workflows não mudam aqui), e a lista `trusted` de `defaults/release-keys.toml` está vazia. Por isso todo cenário abaixo usa `--public-key <arquivo>` com uma chave de teste, nunca uma chave real.
-- Fixture é sempre sintética: bytes fixos, chave de teste derivada de uma semente fixa, pasta nova e vazia por cenário. Nenhum ativo, chave ou assinatura real entra no repositório, em teste ou em captura de tela.
-- O lançador nunca baixa nada; a conferência lê só a pasta já preparada. O passo de partida (download, comparação do SHA-256 da chave e do `ads-launcher.exe`) ainda não existe; ele é uma fatia futura da ADR 0029.
+**Ainda não há publicação assinada.** Não existe chave pública publicada nem SHA-256 confiável do lançador. Os campos abaixo ficam em branco de propósito e os valores reais entram nesta página, na `develop`, na primeira publicação assinada. Nenhum valor de exemplo aqui deve ser usado como chave. Chave privada nunca entra no repositório.
 
-## Ativos de uma versão
+## Chave pública de assinatura
 
-Todos obrigatórios, na mesma pasta, com o mesmo prefixo `ads-<versão>`:
+| Campo | Valor |
+|---|---|
+| Algoritmo | Ed25519 (32 bytes em base64) |
+| Chave pública | _não publicada ainda_ |
+| SHA-256 da chave pública | _não publicado ainda_ |
 
-| Ativo | Papel | Quem gera hoje |
-|---|---|---|
-| `ads-<versão>.zip` | Pacote (lançador, daemon, host de terminal e casca) | CI (`tools/package/build_package.py build`) |
-| `ads-<versão>.update.json` | Manifesto `urn:ads:record:update-manifest:1`, SHA-256 por arquivo | CI |
-| `ads-<versão>.update.json.sig` | Assinatura Ed25519 dos bytes exatos do manifesto, base64 numa linha | Manual, fora do CI |
+Esta página fica no repositório, em canal diferente dos ativos da publicação. Quem controla só os ativos da publicação não troca a chave. Compare o SHA-256 com o desta página e com o da página do projeto; se divergirem, pare.
 
-A chave pública não é ativo da publicação nem entra no zip. O CI também grava `ads-<versão>.manifest.json`, o manifesto de montagem usado por `build_package.py verify`; ele não faz parte da conferência do lançador.
+## Por que a chave não vem no pacote
 
-## Ordem da conferência
+A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de dentro da pasta do pacote. O ZIP só contém o que o manifesto lista, e uma chave dentro do pacote seria confirmada por ela mesma. Por isso a chave é entregue ao lançador por `--public-key`, com o arquivo obtido desta página, e não pelo padrão `update-signing.pub`, que no primeiro uso apontaria para a pasta do pacote.
 
-Fixa; a primeira falha encerra com `package blocked, nothing was changed: <motivo>`, código diferente de zero e nada gravado:
+## Conferir os SHA-256
 
-1. leitura da chave e da assinatura (tamanho limitado, base64);
-2. assinatura Ed25519 estrita sobre os bytes do manifesto;
-3. manifesto válido e pasta extraída contra ele (SHA-256, arquivo faltando ou sobrando, caminho inseguro, link ou ponto de reanálise, tetos de tamanho);
-4. só então pastas, cópia, conferência da cópia e o ponteiro atômico.
+1. Baixe os três ativos (`ads-<versão>.zip`, `ads-<versão>.update.json`, `ads-<versão>.update.json.sig`) para uma pasta nova e vazia.
+2. Extraia o ZIP numa pasta `ads-<versão>` dentro da pasta de downloads, ao lado do `.update.json` e do `.sig`; o lançador procura o manifesto nessa pasta, com o nome da pasta de extração. Não execute nada de dentro dela ainda, e não abra nenhum `.exe` pelo Explorer (duplo clique): sem argumentos, o lançador não confere o manifesto e inicia os executáveis da pasta extraída.
+3. Calcule o SHA-256 da chave pública que você salvou:
 
-## Cenários de aceite
+   ```powershell
+   Get-FileHash -LiteralPath .\update-signing.pub -Algorithm SHA256
+   ```
 
-Preparo comum: pasta nova e vazia; extrair o zip numa irmã `ads-<versão>`, de modo que `ads-<versão>.update.json` e o `.sig` fiquem ao lado dela; não executar nada de dentro da pasta extraída antes da conferência.
+4. Calcule o SHA-256 do lançador extraído:
 
-| # | Fixture | Comando | Resultado esperado | Teste que já cobre |
-|---|---|---|---|---|
-| 1 | Três ativos íntegros, assinados pela chave de teste | `--installer-plan --package <pasta> --public-key <chave>` | Passo `verify_package` sem `reason`; resto do plano igual ao plano sem `--package` | `crates/launcher/tests/installer_plan_package.rs::an_intact_package_adds_one_verification_step` |
-| 2 | Idem, instalação real | `--installer-apply --consent --package <pasta> --public-key <chave>` | Passo `install_package: done`, ponteiro `current` na versão, diário com o recibo | `installer_apply_tests.rs::a_checked_package_is_installed_and_made_current` |
-| 3 | Manifesto assinado por outra chave | mesmos comandos | `manifest signature does not match the public key`; nada gravado | `installer_plan_package.rs::a_manifest_signed_by_another_key_blocks_the_package`; `installer_apply_tests.rs::a_package_whose_manifest_signature_does_not_match_writes_nothing_and_fails`; `update_command_tests.rs` |
-| 4 | Sem `.sig` | mesmos comandos | `manifest signature cannot be read`; nada gravado | `verify_tests.rs::refuses_a_manifest_without_a_signature`; `update_command_tests.rs` |
-| 5 | Sem arquivo de chave, ou chave que não é base64 Ed25519 | `--public-key <arquivo>` | `public key cannot be read` ou `public key is not a base64 Ed25519 public key` | `verify_tests.rs::refuses_a_missing_or_malformed_public_key` |
-| 6 | Sem `--public-key` e `trusted` vazia | `--installer-plan --package <pasta>` | `no release public key is embedded in the launcher; pass --public-key` | `verify_tests.rs::embedded_keys_ignore_a_key_file_beside_the_launcher` |
-| 7 | Chave presente em `revoked` | com a chave revogada | `public key is revoked`, em qualquer fonte | `verify_tests.rs::refuses_a_revoked_key_from_any_source` |
-| 8 | Arquivo listado no manifesto ausente da pasta | mesmos comandos | `file listed in manifest is missing: <caminho>` | `verify_tests.rs::refuses_a_listed_file_that_is_missing` |
-| 9 | Arquivo extra fora do manifesto | mesmos comandos | `file not listed in manifest: <caminho>` | `verify_tests.rs::refuses_an_unlisted_file_in_a_new_folder` |
-| 10 | Arquivo alterado depois da assinatura | mesmos comandos | `digest does not match manifest: <caminho>`; nada gravado | `installer_plan_package.rs::an_altered_file_blocks_the_package`; `installer_apply_tests.rs::a_blocked_package_writes_nothing_and_fails` |
-| 11 | Pasta do pacote ausente | `--package <inexistente>` | `package folder cannot be read`; a pasta não é criada | `installer_plan_package.rs::a_missing_folder_blocks_the_package` |
-| 12 | Manifesto ausente ou que não é um manifesto de atualização | `--manifest <arquivo>` | `manifest cannot be read` ou `manifest is not a valid update manifest`, sem citar o conteúdo | `installer_plan_package.rs::the_manifest_can_be_named_and_a_bad_one_is_not_quoted` |
-| 13 | Subpasta que é link ou ponto de reanálise | mesmos comandos | `package blocked`; nada gravado | `installer_apply_tests.rs::a_package_with_a_folder_link_is_blocked_and_writes_nothing` |
+   ```powershell
+   Get-FileHash -LiteralPath .\ads-<versão>\ads-launcher.exe -Algorithm SHA256
+   ```
 
-Critérios comuns a todo cenário de recusa: código de saída diferente de zero, `nothing was changed`, nenhuma pasta criada em `%LOCALAPPDATA%` e nenhuma citação do conteúdo da chave, da assinatura ou do manifesto na mensagem.
+5. Compare cada resultado com o valor publicado nesta página. Só continue se forem idênticos. O lançador é quem confere o resto, mas vem do mesmo download: sem esta comparação, um pacote adulterado inteiro passaria.
+6. Na pasta de downloads, rode a simulação, que não grava nada. O comando é explícito, com o pacote e a chave:
 
-## Lacunas conhecidas
+   ```powershell
+   .\ads-<versão>\ads-launcher.exe --installer-plan --package .\ads-<versão> --public-key .\update-signing.pub
+   ```
 
-- A comparação do SHA-256 da chave com o valor publicado no repositório (etapa 4a da ADR 0029) não existe no lançador.
-- Não há assinatura no CI nem chave publicada; o cenário de ponta a ponta com ativos reais fica para a fatia de publicação.
-- Os cenários 2 a 13 rodam no lançador com fixtures criadas pelos próprios testes; não há ainda um script que monte os três ativos a partir da saída de `build_package.py` e execute a tabela inteira.
+7. A saída é JSON e o código de saída é zero mesmo quando o pacote é rejeitado. Confira que o passo com `"id": "verify_package"` tem `"action": "verify_package"`. Se a ação for `blocked_package`, ou se o passo não existir, pare e não instale.
+8. Só então aplique, repetindo os mesmos caminhos de pacote e de chave da simulação; sem eles, a aplicação não verifica nem instala o pacote baixado:
 
-## Como repetir
+   ```powershell
+   .\ads-<versão>\ads-launcher.exe --installer-apply --consent --package .\ads-<versão> --public-key .\update-signing.pub
+   ```
 
-```text
-cargo test -p ads-launcher -j 2
-python tools/test_build_package.py
-```
+## Aviso do Windows
+
+O instalador não tem certificado de código. O Windows (SmartScreen) pode mostrar "O Windows protegeu o computador" ou "Editor desconhecido". O aviso não indica adulteração: ele existe porque não há certificado. A proteção do conteúdo vem do manifesto assinado e dos SHA-256, não do aviso.
+
+Se o aviso aparecer depois de abrir um `.exe` pelo Explorer, cancele: feche a janela de aviso sem escolher **Executar assim mesmo**. Aberto assim, o lançador não confere o manifesto assinado e inicia os executáveis da pasta extraída. Cancele a abertura e siga a verificação explícita da seção anterior, pelo PowerShell, com `--installer-plan` e `--installer-apply`.
+
+Se algum hash divergir, não continue. Não há instalação sem administrador a desfazer: o instalador não eleva privilégios, não altera `PATH` nem registro.
