@@ -81,6 +81,8 @@ pub enum ApiError {
     /// The audit log refused a queue or gate record; unlike `Unavailable`, the service keeps running.
     Storage,
     StorageBusy,
+    /// The usage source produced a snapshot outside the `usage.get` response contract; nothing is sent.
+    UsageInvalid,
     /// No gate bound to the audit log.
     ApprovalNotConfigured,
     /// No action of a gate served here with that id, or no approval asked for it.
@@ -119,9 +121,11 @@ impl ApiError {
             Self::Replay => SubscriptionReplayUnavailable::VALUE,
             Self::ClosePending => SessionClosePending::VALUE,
             Self::SetupFailed => SessionSetupFailed::VALUE,
-            Self::Unavailable | Self::HostTimeout | Self::Storage | Self::StorageBusy => {
-                InternalError::VALUE
-            }
+            Self::Unavailable
+            | Self::HostTimeout
+            | Self::Storage
+            | Self::StorageBusy
+            | Self::UsageInvalid => InternalError::VALUE,
             Self::QueueNotConfigured => QueueNotConfigured::VALUE,
             Self::QueueNotFound => QueueNotFound::VALUE,
             Self::QueueNotCreated => QueueNotCreated::VALUE,
@@ -158,6 +162,7 @@ impl ApiError {
             Self::QueueAlreadyEnabled => "queue already enabled",
             Self::Storage => "service unavailable",
             Self::StorageBusy => "audit log busy",
+            Self::UsageInvalid => "usage data invalid",
             Self::ApprovalNotConfigured => "approvals not configured",
             Self::ApprovalNotFound => "approval not found",
             Self::ApprovalAlreadyAnswered => "approval already answered",
@@ -1588,7 +1593,7 @@ async fn connection(
                                 let reply = json!({"jsonrpc": "2.0", "id": id, "result": usage.snapshot().result()});
                                 ads_contracts::reencode("urn:ads:command:usage.get.response:1", reply)
                                     .and_then(Result::ok)
-                                    .ok_or(ApiError::Storage)
+                                    .ok_or(ApiError::UsageInvalid)
                             })
                             .await
                             .unwrap_or(Err(ApiError::Storage))
