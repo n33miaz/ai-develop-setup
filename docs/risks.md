@@ -45,6 +45,7 @@ Estado da mitigação, em cada risco:
 | [Chave passa na frente do login do perfil](#chave-passa-na-frente-do-login-do-perfil) | adaptadores de ferramenta | parcial: filtro do ambiente do pai |
 | [Gasto de IA sem teto](#gasto-de-ia-sem-teto) | núcleo (orçamento) | parcial |
 | [Reserva de gasto presa por falha no transporte](#reserva-de-gasto-presa-por-falha-no-transporte) | adaptador de API | parcial: a guarda em uso retém o valor no mês; sem registro de uso |
+| [Teto mensal recomeça a cada partida do daemon](#teto-mensal-recomeça-a-cada-partida-do-daemon) | daemon e adaptador de API | aberto: sem livro-caixa; adaptador desligado e sem comando na API local |
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
 | [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: parâmetros e conferências testados; nenhum gravador ligado |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
@@ -323,7 +324,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `adapters.agy.headless = false` por padrão, decidido na ADR 0010. Troca de conta: `switch = "propose"` por padrão (o mantenedor confirma cada troca) até o isolamento por perfil estar validado; Antigravity fixo em manual ([ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)). A continuação após o limite de uso segue o mesmo modo de troca e para depois de `max_attempts` continuações (padrão 4) por execução ([ADR 0034](adr/0034-resume-after-usage-limit.md)).
 - **Mitigação existente (decidida, não implementada).** [ADR 0010](adr/0010-api-key-for-automation-agy-headless-on-demand.md): automação pela chave de API, modo sem interface só depois de aceite registrado. [ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md): troca só entre pastas de perfil em que o mantenedor fez o login, nunca no meio da sessão. O FAQ do Antigravity declara a rotação automática fora dos termos; Claude Code e Codex documentam várias contas por pasta, sem dizer se a troca automática entre elas é aceita.
 - **Plano B.** Voltar a troca para manual em todas as ferramentas (condição de reversão da ADR 0022); retirar a CLI do produto (condição de reversão da ADR 0010).
-- **O que falta.** O adaptador de Antigravity é esqueleto, e o de API ainda não tem transporte de rede ([mapa de módulos](modules.md)). O parâmetro `adapters.agy.headless` ainda não existe em `defaults/`. `switch` e `switch_at_pct` estão em [`defaults/harnesses.toml`](../defaults/harnesses.toml) e o núcleo os valida na carga, mas nada aplica a troca de conta ([perfis de conta](../crates/core/README.md#perfis-de-conta)). Os termos atuais de Claude e Codex sobre troca automática entre contas não foram conferidos.
+- **O que falta.** O adaptador de Antigravity é esqueleto, e o de API tem transporte de rede, mas nenhum comando da API local o usa ([mapa de módulos](modules.md)). O parâmetro `adapters.agy.headless` ainda não existe em `defaults/`. `switch` e `switch_at_pct` estão em [`defaults/harnesses.toml`](../defaults/harnesses.toml) e o núcleo os valida na carga, mas nada aplica a troca de conta ([perfis de conta](../crates/core/README.md#perfis-de-conta)). Os termos atuais de Claude e Codex sobre troca automática entre contas não foram conferidos.
 
 ### Gasto de IA sem teto
 
@@ -343,7 +344,17 @@ Estado da mitigação, em cada risco:
 - **Teto.** Por chamada, a reserva do pior caso estimado, retida até a guarda passar para um mês posterior. Na mesma guarda e no mesmo mês, as reservas presas contam para `monthly_cap_usd` em [`defaults/api-adapter.toml`](../defaults/api-adapter.toml). Para o total que escapa a guardas reconstruídas, não definido.
 - **Mitigação existente (parcial).** A guarda do núcleo mantém a reserva no mês em que foi feita. No adaptador, o teste `a_panic_in_the_transport_keeps_the_reservation_held` cobre a retenção e a virada do mês. O adaptador vem desligado.
 - **Plano B.** Conferir a fatura do provedor, que manda sobre a estimativa, e desligar o adaptador (`enabled = false`) para recusar novas chamadas.
-- **O que falta.** Tratar a falha no fluxo da chamada e persistir a reserva antes do envio para reconciliar o valor quando o desfecho for desconhecido. A integração do adaptador com o daemon e o livro-caixa ainda está pendente.
+- **O que falta.** Tratar a falha no fluxo da chamada e persistir a reserva antes do envio para reconciliar o valor quando o desfecho for desconhecido. O livro-caixa ainda está pendente.
+
+### Teto mensal recomeça a cada partida do daemon
+
+- **Descrição.** Sem livro-caixa de uso, o daemon monta a guarda de gasto com o mês corrente e nada gasto a cada partida, e o registro de uso de cada chamada não é gravado.
+- **Impacto.** Reiniciar o daemon libera de novo o teto inteiro do mês: o gasto estimado pode passar de `monthly_cap_usd` tantas vezes quantas forem as partidas.
+- **Dono.** Daemon ([`api_calls`](../crates/daemon/src/api_calls.rs)) e adaptador de API.
+- **Teto.** Por partida, `monthly_cap_usd` em [`defaults/api-adapter.toml`](../defaults/api-adapter.toml). Entre partidas, não definido.
+- **Mitigação existente.** O adaptador vem desligado (`enabled = false`), ligado sem teto recusa tudo, e nenhum comando da API local chega ao fluxo.
+- **Plano B.** Limite de gasto no painel do provedor e `enabled = false`.
+- **O que falta.** Gravar o registro de cada chamada no livro-caixa e remontar a guarda a partir dele na partida, antes de expor um comando que chame o fluxo.
 
 ### Texto de ferramenta tratado como instrução
 

@@ -4,6 +4,8 @@
 
 A API nativa fica em um só módulo ([orçamento de unsafe](../../../docs/unsafe.md#ads-adapter-vault-cratesadaptersvaultsrcwindowsrs)). Veja a [ADR 0026](../../../docs/adr/0026-operating-system-vault.md) para a escolha do backend.
 
+A chave de API de um provedor fica no nome `api-key/<provedor>/<apelido>`, que o adaptador de API resolve a partir do apelido ativo. Para gravá-la sem a interface, no Windows: `cmdkey /generic:urn:ads:vault:api-key/<provedor>/<apelido>:1 /user:ads /pass`, que pede a chave sem ecoá-la.
+
 O teste real necessita de uma sessão Windows com cofre habilitado. A suíte padrão o ignora porque o cofre pode estar indisponível para a sessão do executor de CI. Para exercitar na sessão local:
 
 ```sh

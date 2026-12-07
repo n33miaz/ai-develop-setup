@@ -454,14 +454,14 @@ a nova antes de aposentar a antiga. Chave revogada é recusada em qualquer fonte
 | Chave | Padrão | Uso |
 |---|---|---|
 | `source` (`defaults/release-keys.toml`) | `embedded` | Fonte das chaves sem `--public-key`: `embedded` ou `file`. |
-| `trusted` (`defaults/release-keys.toml`) | `[]` | Chaves públicas de lançamento embutidas, cada uma com 32 bytes em base64 padrão. Sem repetição. |
+| `trusted` (`defaults/release-keys.toml`) | a chave de lançamento do mantenedor ([verificação](../../docs/release-verification.md#chave-pública-de-assinatura)) | Chaves públicas de lançamento embutidas, cada uma com 32 bytes em base64 padrão. Sem repetição. |
 | `revoked` (`defaults/release-keys.toml`) | `[]` | Chaves recusadas em qualquer fonte, no mesmo formato. Uma chave não pode estar nas duas listas. |
 | `manifest_public_key_file` (`defaults/installer.toml`) | `update-signing.pub` | Arquivo da chave com `source = "file"`. Relativo parte da pasta do lançador; absoluto também vale. |
 | `manifest_signature_suffix` (`defaults/installer.toml`) | `.sig` | Sufixo acrescentado ao caminho do manifesto para achar a assinatura. Começa com ponto, sem separador. |
 
 Uma lista inválida, repetida ou contraditória reprova a leitura das chaves e encerra o comando. Hoje
-`trusted` está vazia: a chave de lançamento do mantenedor ainda não foi publicada e o CI ainda não
-assina o manifesto, então só passa um pacote assinado por uma chave indicada com `--public-key`.
+`trusted` traz a chave de lançamento do mantenedor, então um pacote assinado por ela passa sem
+`--public-key`; o CI ainda não assina o manifesto, e uma chave indicada com `--public-key` substitui a embutida.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
@@ -583,7 +583,7 @@ absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
 O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e a
 assinatura do manifesto no CI são entregas seguintes da
-ADR 0029 (em revisão).
+ADR 0029 (aceita).
 
 ## Prontidão do PowerShell
 
