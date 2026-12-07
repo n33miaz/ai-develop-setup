@@ -59,6 +59,21 @@ pub(crate) trait SessionPersistence {
     fn max_persistence(&self, out: &mut [u32]) -> Result<(), i32>;
 }
 
+pub(crate) const INVALID_ARGUMENT: i32 = hresult_from_win32(87);
+
+/// Runs `query` only when `out` has exactly `PERSISTENCE_SLOTS` slots, so the operating system
+/// call never sees a buffer of another size.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn query_exact_slots(
+    out: &mut [u32],
+    query: impl FnOnce(&mut [u32]) -> Result<(), i32>,
+) -> Result<(), i32> {
+    if out.len() != PERSISTENCE_SLOTS {
+        return Err(INVALID_ARGUMENT);
+    }
+    query(out)
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn probe_session(api: &dyn SessionPersistence) -> VaultReadiness {
     let mut persistence = [0u32; PERSISTENCE_SLOTS];
@@ -112,8 +127,11 @@ mod platform {
 
     impl SessionPersistence for WindowsSession {
         fn max_persistence(&self, out: &mut [u32]) -> Result<(), i32> {
-            // SAFETY: `out` is a writable slice and the binding passes its exact length.
-            unsafe { CredGetSessionTypes(out) }.map_err(|error| error.code().0)
+            // SAFETY: the slice length is checked to equal the documented slot count, and the
+            // binding passes that exact length.
+            super::query_exact_slots(out, |slots| {
+                unsafe { CredGetSessionTypes(slots) }.map_err(|error| error.code().0)
+            })
         }
     }
 

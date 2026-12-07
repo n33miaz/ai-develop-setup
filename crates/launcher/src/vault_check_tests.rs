@@ -205,3 +205,19 @@ fn incomplete_session_makes_the_first_run_plan_incomplete() {
     assert!(!plan.is_complete());
     assert_eq!(probe.0.calls.get(), 1);
 }
+
+#[test]
+fn rejects_a_slot_slice_of_the_wrong_length_without_querying() {
+    for len in [0, PERSISTENCE_SLOTS - 1, PERSISTENCE_SLOTS + 1] {
+        let mut slots = vec![0u32; len];
+        let mut called = false;
+        let result = query_exact_slots(&mut slots, |_| {
+            called = true;
+            Ok(())
+        });
+        assert_eq!(result, Err(INVALID_ARGUMENT));
+        assert!(!called);
+    }
+    let mut slots = [0u32; PERSISTENCE_SLOTS];
+    assert_eq!(query_exact_slots(&mut slots, |_| Ok(())), Ok(()));
+}
