@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
-from workflow_testkit import WORKFLOWS, bash_path, workflow_jobs, write_grants  # noqa: E402
+from workflow_testkit import WORKFLOWS, _strip_yaml_comments, bash_path, workflow_jobs, write_grants  # noqa: E402
 
 CONFIG = {
     "enabled": "on",
@@ -283,7 +283,8 @@ def permission_violations(header, jobs):
         if name in ("publish", "prune"):
             if scopes != ["contents"]:
                 found.append(f"{name}: {scopes}")
-            if "actions/checkout" in body or "python" in body:
+            code = _strip_yaml_comments(body)
+            if "actions/checkout" in code or "python" in code:
                 found.append(f"{name}: runs repository code")
         elif scopes:
             found.append(f"{name}: {scopes}")
@@ -315,6 +316,10 @@ class WorkflowContractTest(unittest.TestCase):
         with self.subTest(job="workflow"):
             self.assertNotEqual(permission_violations("permissions: write-all\n", self.jobs), [])
             self.assertNotEqual(permission_violations("permissions: { contents: write }\n", self.jobs), [])
+
+    def test_comments_do_not_count_as_repository_code(self):
+        jobs = dict(self.jobs, publish="    # not python, no actions/checkout here\n" + self.jobs["publish"])
+        self.assertEqual(permission_violations(self.header, jobs), [])
 
     def test_only_green_develop_pushes_are_planned(self):
         plan = self.jobs["plan"]
