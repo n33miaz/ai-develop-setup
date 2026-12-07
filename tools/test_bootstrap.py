@@ -175,7 +175,7 @@ class BootstrapTests(unittest.TestCase):
         reparse = zipfile.ZipInfo("reparse")
         reparse.external_attr = 0x400
         cases = {
-            "backslash traversal": ({"ads-launcher.exe": b"launcher", "..#evil.txt": b"x"}, "unsafe entry name"),
+            "backslash traversal": ({"ads-launcher.exe": b"launcher", "..#evil.txt": b"x"}, "unsafe entry name: ..\\evil.txt"),
             "parent segment": ({"a/../../evil.txt": b"x"}, "unsafe entry name"),
             "absolute": ({"/abs.txt": b"x"}, "unsafe entry name"),
             "drive": ({"C:/abs.txt": b"x"}, "unsafe entry name"),
