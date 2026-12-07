@@ -579,9 +579,16 @@ pub fn verify(
     let reserved = policy.reserved();
     let skipped = plan.skipped.as_slice();
     let listed: LooseNames = skipped.iter().map(|item| item.name.as_str()).collect();
+    let mut first_seen = LooseNames::default();
+    let mut repeated = LooseNames::default();
+    for item in skipped {
+        if !first_seen.insert(item.name.as_str()) {
+            repeated.insert(item.name.as_str());
+        }
+    }
     let blocked: LooseNames = skipped
         .iter()
-        .filter(|item| item.reason != Reason::Directory)
+        .filter(|item| item.reason != Reason::Directory || repeated.contains(item.name.as_str()))
         .map(|item| item.name.as_str())
         .collect();
     let mut seen = LooseNames::default();

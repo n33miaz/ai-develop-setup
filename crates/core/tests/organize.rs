@@ -1135,6 +1135,27 @@ fn verify_refuses_a_move_into_a_folder_listed_as_not_a_directory() {
 }
 
 #[test]
+fn verify_refuses_case_twin_folders_both_labelled_directory() {
+    let policy = OrganizePolicy::recommended();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let mut record = serde_json::to_value(make(&[file("photo.jpg")])).unwrap();
+    record["skipped"] = serde_json::json!([
+        { "name": "images", "reason": "directory" },
+        { "name": "IMAGES", "reason": "directory" }
+    ]);
+    let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+    assert!(matches!(
+        verify(&record, &policy, &fence),
+        Err(VerifyError::Move { index: 0 })
+    ));
+    assert!(ads_core::organize::executable(&record, &policy, &fence).is_err());
+}
+
+#[test]
 fn verify_refuses_a_move_whose_source_is_also_skipped() {
     let policy = OrganizePolicy::recommended();
     let gate = gate(r"C:\Users\me");
