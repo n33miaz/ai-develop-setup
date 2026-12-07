@@ -98,6 +98,7 @@ pub(crate) fn verify_post_update_health(
         let health = probe.check();
         let elapsed_ms = clock.elapsed_ms();
         let reason = match health {
+            Health::Healthy if elapsed_ms > settings.timeout_ms => RollbackReason::Timeout,
             Health::Healthy => {
                 return Decision::Healthy {
                     attempts,

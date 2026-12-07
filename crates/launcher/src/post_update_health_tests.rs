@@ -53,6 +53,39 @@ fn healthy_on_the_first_attempt() {
 }
 
 #[test]
+fn healthy_reported_after_the_deadline_requires_rollback() {
+    let decision = verify_post_update_health(
+        &mut Script(vec![Health::Healthy], 0),
+        &mut FakeClock(1_500),
+        SETTINGS,
+    );
+    assert_eq!(
+        decision,
+        Decision::RollbackRequired {
+            reason: RollbackReason::Timeout,
+            attempts: 1,
+            elapsed_ms: 1_500
+        }
+    );
+}
+
+#[test]
+fn healthy_exactly_at_the_deadline_is_accepted() {
+    let decision = verify_post_update_health(
+        &mut Script(vec![Health::Healthy], 0),
+        &mut FakeClock(1_000),
+        SETTINGS,
+    );
+    assert_eq!(
+        decision,
+        Decision::Healthy {
+            attempts: 1,
+            elapsed_ms: 1_000
+        }
+    );
+}
+
+#[test]
 fn healthy_after_transient_failures_before_the_timeout() {
     let mut probe = Script(vec![Health::Pending, Health::Pending, Health::Healthy], 0);
     let decision = verify_post_update_health(&mut probe, &mut FakeClock(0), SETTINGS);

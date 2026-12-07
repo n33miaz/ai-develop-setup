@@ -164,8 +164,8 @@ inicial é a pasta `profiles` de `apply_folders`.
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
 | `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
-| `post_update_health_timeout_ms` | `15000` | Prazo para a versão recém-ativada ficar saudável; passou disso, a decisão é voltar à versão anterior. Aceito: 1 a 600000. |
-| `post_update_health_poll_interval_ms` | `500` | Intervalo entre duas consultas de saúde. Aceito: 1 até o prazo. |
+| `post_update_health_timeout_ms` | `15000` | Reservado: o `--update` ainda não consulta a saúde da versão nova, então este prazo não é aplicado hoje. Quando o fluxo de atualização passar a usá-lo, será o prazo para a versão recém-ativada ficar saudável; passou disso, a decisão será voltar à versão anterior. Aceito: 1 a 600000. |
+| `post_update_health_poll_interval_ms` | `500` | Reservado, como o prazo acima: intervalo entre duas consultas de saúde, ainda sem efeito no `--update`. Aceito: 1 até o prazo. |
 | `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
 
 ### Sondagem de status das ferramentas
