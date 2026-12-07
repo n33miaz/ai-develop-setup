@@ -40,7 +40,8 @@ DRAFT_VERSION = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-%s(\.%s)*)?$" % (_PRERELEASE_ID, _PRERELEASE_ID)
 )
 ASSET_STEM = re.compile(r"^(?=[A-Za-z0-9{])[A-Za-z0-9._-]*\{version\}[A-Za-z0-9._-]*$")
-SIGNATURE_SUFFIX = re.compile(r"^\.[A-Za-z0-9]+$")
+SIGNATURE_SUFFIX = re.compile(r"^\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+RESERVED_NAMES = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])$", re.IGNORECASE)
 MANIFEST_SUFFIX = ".update.json"
 
 
@@ -95,7 +96,7 @@ def load_signature_suffix(path=INSTALLER_CONFIG):
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ConfigError("não foi possível ler %s: %s" % (path, error)) from error
     if not isinstance(suffix, str) or not SIGNATURE_SUFFIX.fullmatch(suffix):
-        raise ConfigError("manifest_signature_suffix deve ser um ponto seguido de letras e dígitos")
+        raise ConfigError("manifest_signature_suffix deve ser um ponto seguido de letras, dígitos, hífen ou sublinhado")
     return suffix
 
 
@@ -171,9 +172,13 @@ def draft_plan(config, tag, suffix):
     version = tag[len(prefix) :] if isinstance(tag, str) and tag.startswith(prefix) else ""
     if not DRAFT_VERSION.fullmatch(version):
         raise ValueError("tag deve ser %sMAIOR.MENOR.CORREÇÃO, com pré-lançamento opcional e sem metadados" % prefix)
+    if tag.endswith(".lock"):
+        raise ValueError("a tag %s termina em .lock, que o Git recusa em nomes de referência" % tag)
     if tag_pattern(config).match(tag):
         raise ValueError("a tag %s é do canal %s, que já tem release publicada" % (tag, config["channel"]))
     stem = config["draft_asset_stem"].replace("{version}", version)
+    if RESERVED_NAMES.match(stem.split(".")[0]):
+        raise ValueError("o nome %s é reservado no Windows" % stem)
     manifest = stem + MANIFEST_SUFFIX
     return {
         "mode": config["draft_mode"],
@@ -282,11 +287,12 @@ def main(argv=None):
     prune.add_argument("--require-sha", default="")
     draft = sub.add_parser("draft")
     draft.add_argument("--tag", required=True)
+    draft.add_argument("--installer-config", default=str(INSTALLER_CONFIG))
     args = parser.parse_args(argv)
 
     try:
         config = load_config()
-        suffix = load_signature_suffix() if args.command == "draft" else ""
+        suffix = load_signature_suffix(args.installer_config) if args.command == "draft" else ""
     except ConfigError as error:
         print("configuração inválida: %s" % error, file=sys.stderr)
         return 2

@@ -36,7 +36,9 @@ def plan(tag, **change):
 class DraftConfigTest(unittest.TestCase):
     def test_shipped_defaults_create_a_draft_named_like_the_launcher_expects(self):
         config = release.load_config()
-        self.assertEqual((config["draft_mode"], config["draft_asset_stem"]), ("create", "ads-{version}"))
+        self.assertIn(config["draft_mode"], ("create", "dry-run"))
+        stem = config["draft_asset_stem"]
+        self.assertEqual(release.draft_plan(config, "v0.1.0", ".sig")["archive"], stem.replace("{version}", "0.1.0") + ".zip")
         with open(ROOT / "defaults" / "installer.toml", "rb") as handle:
             suffix = tomllib.load(handle)["manifest_signature_suffix"]
         self.assertEqual(release.load_signature_suffix(), suffix)
@@ -55,6 +57,18 @@ class DraftConfigTest(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(release.ConfigError):
                 release.validate_config(dict(CONFIG, **change))
+
+    def test_signature_suffix_accepts_what_the_launcher_accepts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "installer.toml"
+            for suffix in (".sig", ".ed25519.sig", ".sig-1", ".a_b"):
+                path.write_text('manifest_signature_suffix = "%s"' % suffix, encoding="utf-8")
+                with self.subTest(suffix=suffix):
+                    self.assertEqual(release.load_signature_suffix(path), suffix)
+            for suffix in (".", ".sig.", "..sig", ".sig/x", ".sig x"):
+                path.write_text('manifest_signature_suffix = "%s"' % suffix, encoding="utf-8")
+                with self.subTest(suffix=suffix), self.assertRaises(release.ConfigError):
+                    release.load_signature_suffix(path)
 
     def test_signature_suffix_must_be_an_extension(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -102,6 +116,30 @@ class DraftPlanTest(unittest.TestCase):
         ):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 plan(tag)
+
+
+class DraftNameLimitsTest(unittest.TestCase):
+    def test_rejects_tags_git_cannot_create(self):
+        for tag in ("v0.1.0-rc.lock", "v0.1.0-lock.lock"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                plan(tag)
+        self.assertEqual(plan("v0.1.0-rc.locked")["version"], "0.1.0-rc.locked")
+
+    def test_rejects_windows_reserved_asset_names(self):
+        for stem in ("CON.{version}", "nul.{version}", "COM1.{version}", "lpt9.{version}"):
+            with self.subTest(stem=stem), self.assertRaises(ValueError):
+                plan("v0.1.0", draft_asset_stem=stem)
+        self.assertEqual(plan("v0.1.0", draft_asset_stem="console-{version}")["archive"], "console-0.1.0.zip")
+
+    def test_installer_config_path_selects_the_suffix(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "installer.toml"
+            path.write_text('manifest_signature_suffix = ".asc"', encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(release, "load_config", return_value=dict(CONFIG)), contextlib.redirect_stdout(out):
+                code = release.main(["draft", "--tag", "v0.1.0", "--installer-config", str(path)])
+        self.assertEqual(code, 0)
+        self.assertIn("signature=ads-0.1.0.update.json.asc", out.getvalue().splitlines())
 
 
 class DraftCommandLineTest(unittest.TestCase):
@@ -159,6 +197,14 @@ class DraftWorkflowContractTest(unittest.TestCase):
         self.assertIn("  workflow_call:\n", package)
         self.assertIn("          ref: ${{ inputs.ref }}\n", package)
         self.assertIn("name: package-windows\n", package)
+        self.assertEqual(package.count("          ref: ${{ inputs.ref }}\n"), 2)
+        self.assertEqual(package.count("actions/checkout@"), 2)
+
+    def test_plan_resolves_the_commit_before_reading_the_signature_suffix_from_it(self):
+        plan_job = self.jobs["plan"]
+        self.assertLess(plan_job.index('echo "sha=$sha"'), plan_job.index("tools/release.py draft"))
+        self.assertLess(plan_job.index('git show "$sha:defaults/installer.toml"'), plan_job.index("tools/release.py draft"))
+        self.assertIn('--installer-config "$installer"', plan_job)
 
     def test_only_the_draft_job_writes_and_none_of_the_key_or_write_jobs_runs_repository_code(self):
         for name, job in self.jobs.items():
@@ -204,9 +250,13 @@ def script(job):
     return textwrap.dedent(list(run_bodies(jobs[job]))[-1])
 
 
+PYTHON3_DOUBLE = 'python3() { "$ADS_TEST_PYTHON" "$@"; }; '
+
+
 def run_script(job, folder, env, doubles=""):
     return subprocess.run(
-        [bash_path(), "-c", doubles + script(job)], cwd=folder, env=dict(os.environ, **env), capture_output=True,
+        [bash_path(), "-c", PYTHON3_DOUBLE + doubles + script(job)], cwd=folder,
+        env=dict(os.environ, ADS_TEST_PYTHON=sys.executable, **env), capture_output=True,
         encoding="utf-8",
     )
 
@@ -248,14 +298,16 @@ class SignStepTest(unittest.TestCase):
     def key(self, name):
         return (Path(self.scratch.name) / name).read_text(encoding="utf-8")
 
-    def sign(self, key, drop=None):
+    def sign(self, key, drop=None, tamper=None):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(Path(self.scratch.name) / "built", folder / "package")
         if drop:
             (folder / "package" / drop).unlink()
+        if tamper:
+            tamper(folder)
         (folder / "tmp").mkdir()
         env = dict(
-            MODE="create", VERSION=VERSION, ARCHIVE=ARCHIVE, MANIFEST=MANIFEST, SIGNATURE=SIGNATURE,
+            MODE="create", VERSION=VERSION, SHA=SHA, ARCHIVE=ARCHIVE, MANIFEST=MANIFEST, SIGNATURE=SIGNATURE,
             SIGNING_KEY=key, RUNNER_TEMP="tmp", GITHUB_STEP_SUMMARY="summary",
         )
         return run_script("sign", folder, env), folder
@@ -297,6 +349,24 @@ class SignStepTest(unittest.TestCase):
                 self.assertFalse((folder / "assets" / SIGNATURE).exists())
                 self.assertEqual(list((folder / "tmp").glob("*/key.pem")), [])
 
+    def test_inconsistent_package_signs_nothing(self):
+        def replace_manifest(folder):
+            (folder / "package" / f"ads-{VERSION}.update.json").write_text("{}")
+
+        def other_commit(folder):
+            path = folder / "package" / f"ads-{VERSION}.update.json"
+            path.write_text(path.read_text().replace(SHA, "f" * 40))
+
+        def other_archive(folder):
+            (folder / "package" / f"ads-{VERSION}.zip").write_bytes(b"not the built archive")
+
+        for name, change in (("empty manifest", replace_manifest), ("other commit", other_commit),
+                             ("other archive", other_archive)):
+            with self.subTest(case=name):
+                result, folder = self.sign(self.key("ed25519.pem"), tamper=change)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertFalse((folder / "assets").exists())
+
     def test_missing_package_file_signs_nothing(self):
         result, folder = self.sign(self.key("ed25519.pem"), drop=MANIFEST)
         self.assertEqual(result.returncode, 1)
@@ -311,6 +381,7 @@ gh() {
         "api --paginate repos/example/project/releases?per_page=100 --jq .[].tag_name")
             cat existing-tags.txt ;;
         "api repos/example/project/git/ref/tags/$TAG --jq "*)
+            if [ -f created ] && [ -f tag-ref-after.txt ]; then cat tag-ref-after.txt; return; fi
             if [ -f tag-ref.txt ]; then cat tag-ref.txt; return; fi
             cat tag-error.txt >&2
             return 1 ;;
@@ -327,7 +398,7 @@ sleep() { echo "sleep $1" >> calls; }
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class DraftStepTest(unittest.TestCase):
     def run_step(self, existing=(), tag_ref=None, tag_error="gh: Not Found (HTTP 404)", listing=None,
-                 drop=None, prerelease="yes", extra=None):
+                 drop=None, prerelease="yes", extra=None, tag_ref_after=None, target=SHA):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         assets = folder / "assets"
         assets.mkdir()
@@ -338,9 +409,11 @@ class DraftStepTest(unittest.TestCase):
         if tag_ref is not None:
             (folder / "tag-ref.txt").write_text(tag_ref + "\n")
         (folder / "tag-error.txt").write_text(tag_error + "\n")
+        if tag_ref_after is not None:
+            (folder / "tag-ref-after.txt").write_text(tag_ref_after + "\n")
         if listing is None:
             listing = [[{"tag_name": "v0.0.9", "draft": False, "assets": []}],
-                       [{"tag_name": f"v{VERSION}", "draft": True, "assets": [
+                       [{"tag_name": f"v{VERSION}", "draft": True, "target_commitish": target, "assets": [
                            {"name": name, "size": index + 1} for index, name in enumerate((ARCHIVE, MANIFEST, SIGNATURE))
                        ]}]]
         (folder / "listing.json").write_text("".join(json.dumps(page) for page in listing))
@@ -376,6 +449,20 @@ class DraftStepTest(unittest.TestCase):
                 result, calls = self.run_step(tag_ref=ref)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(self.creates(calls), [])
+
+    def test_tag_moved_during_the_run_fails_after_the_draft_is_created(self):
+        for ref in (f"commit {'f' * 40}", f"tag {SHA}"):
+            with self.subTest(ref=ref):
+                result, calls = self.run_step(tag_ref=f"commit {SHA}", tag_ref_after=ref)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("now points to", result.stdout)
+
+    def test_draft_without_a_tag_must_target_the_built_commit(self):
+        result, _ = self.run_step(target="f" * 40)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("targets", result.stdout)
+        result, _ = self.run_step(tag_ref=f"commit {SHA}", tag_ref_after=f"commit {SHA}", target="develop")
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_failed_tag_query_creates_nothing(self):
         result, calls = self.run_step(tag_error="gh: Server Error (HTTP 502)")

@@ -49,7 +49,6 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          python3 tools/release.py draft --tag "$TAG" | tee -a "$GITHUB_OUTPUT"
           # Tag existente: o pacote sai do commit dela, que tem de estar na develop. Sem tag: sai do commit do disparo,
           # e a tag nasce nele quando o mantenedor publicar o rascunho.
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
@@ -65,7 +64,11 @@ jobs:
           else
             sha=$GITHUB_SHA
           fi
+          # O lançador compilado no commit da tag procura a assinatura pelo sufixo do installer.toml desse commit.
+          installer=$(mktemp "$RUNNER_TEMP/installer.XXXXXXXX")
+          git show "$sha:defaults/installer.toml" > "$installer"
           echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
+          python3 tools/release.py draft --tag "$TAG" --installer-config "$installer" | tee -a "$GITHUB_OUTPUT"
 
   preflight:
     name: preflight
@@ -104,6 +107,7 @@ jobs:
     env:
       MODE: ${{ needs.plan.outputs.mode }}
       VERSION: ${{ needs.plan.outputs.version }}
+      SHA: ${{ needs.plan.outputs.sha }}
       ARCHIVE: ${{ needs.plan.outputs.archive }}
       MANIFEST: ${{ needs.plan.outputs.manifest }}
       SIGNATURE: ${{ needs.plan.outputs.signature }}
@@ -128,9 +132,25 @@ jobs:
           [[ "$MANIFEST" == *.update.json && "$SIGNATURE" == "$MANIFEST".* ]] \
             || { echo "::error::the manifest and signature names do not match"; exit 1; }
           built="package/ads-$VERSION"
-          for file in "$built.zip" "$built.update.json"; do
+          for file in "$built.zip" "$built.update.json" "$built.manifest.json"; do
             [[ -f "$file" && ! -L "$file" ]] || { echo "::error::the package build did not produce $file"; exit 1; }
           done
+          # O manifesto assinado tem de descrever este zip, esta versão e este commit.
+          jq -e --arg commit "$SHA" '.commit == $commit' "$built.update.json" > /dev/null \
+            || { echo "::error::the update manifest commit does not match $SHA"; exit 1; }
+          archive_hash=$(sha256sum "$built.zip" | cut -d' ' -f1)
+          jq -e --arg version "$VERSION" --arg sha "$archive_hash" \
+            '.version == $version and .archive.sha256 == $sha' "$built.manifest.json" > /dev/null \
+            || { echo "::error::the package manifest does not describe this archive and version"; exit 1; }
+          signed=$(jq -r '.files[] | "\(.path) \(.sha256)"' "$built.update.json" | tr -d '\r' | sort)
+          listed=$(jq -r '.files[] | "\(.path) sha256:\(.sha256)"' "$built.manifest.json" | tr -d '\r' | sort)
+          [ -n "$signed" ] && [ "$signed" = "$listed" ] \
+            || { echo "::error::the update manifest files do not match the package manifest"; exit 1; }
+          actual=$(unzip -Z1 "$built.zip" | grep -v '/$' | sort | while IFS= read -r entry; do
+            echo "$entry sha256:$(unzip -p "$built.zip" "$entry" | sha256sum | cut -d' ' -f1)"
+          done)
+          [ "$actual" = "$signed" ] \
+            || { echo "::error::the archive entries do not match the update manifest"; exit 1; }
           mkdir assets
           cp "$built.zip" "assets/$ARCHIVE"
           cp "$built.update.json" "assets/$MANIFEST"
@@ -244,12 +264,23 @@ jobs:
             gh api --paginate "repos/$REPO/releases?per_page=100" > releases.json
             found=$(jq -rs --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)
               | "\(.draft) \([.assets[] | "\(.name):\(.size)"] | sort | join(","))"] | join(";")' releases.json)
+            target=$(jq -rs --arg tag "$TAG" '[.[][] | select(.tag_name == $tag) | .target_commitish] | join(";")' releases.json)
             if [ -n "$found" ]; then break; fi
             echo "Attempt $attempt/$WAIT_ATTEMPTS: the draft for $TAG is not listed yet."
             if (( attempt < WAIT_ATTEMPTS )); then sleep "$WAIT_INTERVAL_SECONDS"; fi
           done
           if [ "$found" != "true $expected" ]; then
             echo "::error::the release for $TAG is not the expected draft: ${found:-not listed}"
+            exit 1
+          fi
+          # A tag pode ter mudado de lugar durante o build: relê e confere de novo, agora com o rascunho criado.
+          if ref=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' 2>&1); then
+            [ "$ref" = "commit $SHA" ] || { echo "::error::the tag $TAG now points to $ref, not to $SHA."; exit 1; }
+          elif [[ "$ref" != *"HTTP 404"* ]]; then
+            echo "::error::failed to read the tag $TAG: $ref"
+            exit 1
+          elif [ "$target" != "$SHA" ]; then
+            echo "::error::the draft for $TAG targets ${target:-nothing}, not $SHA."
             exit 1
           fi
           echo "Draft release for \`$TAG\` created with $expected. Publish it in the GitHub interface." \
