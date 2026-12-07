@@ -1,6 +1,6 @@
 # Instalador v0.1.0
 
-Este documento descreve o fluxo de instalação num PC novo definido pela [ADR 0029](adr/0029-installer-v0-1-0.md) e diz, fatia por fatia, o que já existe e o que falta. A ADR ainda é uma proposta que aguarda aceite do mantenedor: o que está em "Fluxo previsto" é o plano, não comportamento disponível. Hoje não há pacote instalável, programa de instalação nem desinstalador.
+Este documento descreve o fluxo de instalação num PC novo definido pela [ADR 0029](adr/0029-installer-v0-1-0.md) e diz, fatia por fatia, o que já existe e o que falta. O que está em "Fluxo previsto" é o plano, não comportamento disponível. Hoje não há pacote instalável, programa de instalação nem desinstalador.
 
 ## Escopo
 
@@ -122,6 +122,6 @@ A ADR prevê dois caminhos para provar que o fluxo funciona sem depender da máq
 - Programa de instalação por usuário e desinstalação segura.
 - Ligar o plano de primeiro uso ao instalador, com o cofre e uma fonte real de status para cada ferramenta.
 - Fluxo de organização de arquivos com plano, backup e autorização por item.
-- Ensaio completo com o programa de instalação e a atualização iniciada pelo produto no runner limpo, e aceite da ADR 0029 pelo mantenedor.
+- Ensaio completo com o programa de instalação e a atualização iniciada pelo produto no runner limpo.
 
 Medição prevista: taxa de sucesso do job de instalação limpa e tempo até o primeiro daemon saudável. Condição de reversão: se o instalador por usuário não conseguir iniciar o lançador sem administrador, a ADR é revista para um instalador de máquina com elevação explícita.

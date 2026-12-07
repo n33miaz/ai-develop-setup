@@ -1,6 +1,6 @@
 # 0029. Installer for v0.1.0
 
-Status: proposta; aguarda aceite do mantenedor.
+Status: aceita em 06/12/2026
 
 ## Contexto
 O [ADR 0025](0025-semver-dev-prereleases-until-first-installer.md) reserva a `0.1.0` estável para o primeiro instalador entregue a outra pessoa, e o [ADR 0015](0015-ci-built-artifact-with-verified-self-update.md) já decide como o programa é gerado, conferido e trocado. Falta definir o que o instalador faz no primeiro PC, o que fica para depois e como se prova que funciona num PC limpo.
