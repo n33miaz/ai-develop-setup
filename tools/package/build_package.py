@@ -158,6 +158,8 @@ def build(source, version, out, commit=None, created_at=None, private_key=None):
     if private_key is not None and commit is None:
         raise PackageError("--private-key exige --commit e --created-at")
     update = None if commit is None and created_at is None else update_header(commit, created_at)
+    if private_key is not None:
+        _read_key_line(private_key, "chave privada", 32, private=True)
     if Path(source).is_symlink():
         raise PackageError("a origem não pode ser um link simbólico: %s" % source)
     source = Path(source).resolve()
@@ -444,7 +446,7 @@ def _read_key_line(path, what, size, private=False):
 
 
 def _signature_path(manifest, suffix):
-    if not suffix.startswith(".") or "/" in suffix or "\\" in suffix or suffix.endswith("."):
+    if len(suffix) < 2 or not suffix.startswith(".") or not RELPATH.fullmatch(suffix) or "/" in suffix or launcher_refuses(suffix):
         raise PackageError("sufixo de assinatura inválido: %r" % (suffix,))
     return Path(str(manifest) + suffix)
 

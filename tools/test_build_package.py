@@ -685,6 +685,22 @@ class SigningTests(unittest.TestCase):
         self.assertTrue((self.dir / "ads-1.0.0.update.json.sig2").is_file())
         self.assertEqual(self.run_cli("sign", "--manifest", self.manifest, "--private-key", self.private, "--suffix", "sig")[0], 1)
 
+    def test_suffix_matches_launcher_validation(self):
+        for bad in (".sig:alt", ".sig ", ".", ".sig.", ".sig*", ".sig\\x",".sig/x"):
+            self.assertEqual(self.run_cli("sign", "--manifest", self.manifest, "--private-key", self.private, "--suffix", bad)[0], 1, bad)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir() if ".update.json." in p.name), [])
+
+    def test_build_with_bad_key_writes_nothing(self):
+        source = self.dir / "src"
+        source.mkdir()
+        (source / "a.txt").write_bytes(b"a")
+        for key in (self.dir / "missing.key", self.dir / "bad.key"):
+            (self.dir / "bad.key").write_text("not base64 !!\n")
+            out = self.dir / "out"
+            with self.assertRaises(build_package.PackageError):
+                build_package.build(source, "1.0.0", out, COMMIT, CREATED_AT, key)
+            self.assertFalse(out.exists(), key.name)
+
     def test_build_signs_only_when_a_key_is_given(self):
         source = self.dir / "src"
         source.mkdir()
