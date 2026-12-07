@@ -8,7 +8,9 @@
 
 use std::error::Error;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
 
 use ads_adapter_fs::organize::{ApplyFailure, Organizer, Outcome};
 use ads_adapter_fs::{FenceError, Stop};
@@ -222,4 +224,88 @@ fn without_consent(plan: &RecordOrganizePlanV1) -> Result<RecordOrganizePlanV1, 
     }
     fields.moves = Moves::new(moves)?;
     Ok(RecordOrganizePlanV1::new(fields)?)
+}
+
+/// An RPC refusal: the API error and, when it helps the caller, a closed `error.data`.
+#[derive(Debug)]
+pub struct Refusal(ApiError, Option<Value>);
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        Self(error, None)
+    }
+}
+
+impl Refusal {
+    pub(crate) fn response(&self, id: &Value) -> Value {
+        let mut error = json!({"code": self.0.code(), "message": self.0.message()});
+        if let Some(data) = &self.1 {
+            error["data"] = data.clone();
+        }
+        json!({"jsonrpc": "2.0", "id": id, "error": error})
+    }
+}
+
+fn reason(error: &OrganizeError) -> &'static str {
+    match error {
+        OrganizeError::Disabled => "disabled",
+        OrganizeError::NoConsent => "no_consent",
+        OrganizeError::RootMismatch => "root_mismatch",
+        OrganizeError::RootNotPhysical => "root_not_physical",
+        OrganizeError::NotText => "not_text",
+        OrganizeError::Listing(_) => "listing_refused",
+        OrganizeError::Plan(_) => "root_not_admitted",
+        OrganizeError::Consent(_) => "consent_refused",
+        OrganizeError::Open(_) => "root_not_opened",
+        OrganizeError::Apply(_) => "apply_refused",
+        OrganizeError::Contract(_) | OrganizeError::Clock(_) => "unavailable",
+    }
+}
+
+fn outcome_json(outcome: &Outcome) -> Value {
+    json!({
+        "moved": outcome.moved.iter().map(|m| json!({
+            "source": m.source, "destination": m.destination, "backup": m.backup,
+        })).collect::<Vec<_>>(),
+        "failed": outcome.failed,
+        "not_attempted": outcome.not_attempted,
+    })
+}
+
+impl OrganizeService {
+    /// Serves one `organize.plan` or `organize.apply` call; `params` already passed the
+    /// command contract. Nothing is moved unless the call is an apply with a consented item.
+    pub(crate) fn rpc(&self, apply: bool, params: &Value) -> Result<Value, Refusal> {
+        let invalid = || Refusal::from(ApiError::Invalid);
+        let root = PathBuf::from(params["root"].as_str().ok_or_else(invalid)?);
+        let refuse = |e: OrganizeError| match e {
+            OrganizeError::Disabled => Refusal::from(ApiError::Method),
+            OrganizeError::Contract(_) | OrganizeError::Clock(_) => {
+                Refusal::from(ApiError::Unavailable)
+            }
+            OrganizeError::Apply(ref failure)
+                if failure.outcome.failed.is_some() || !failure.outcome.moved.is_empty() =>
+            {
+                Refusal(
+                    ApiError::Unavailable,
+                    Some(json!({"reason": reason(&e), "outcome": outcome_json(&failure.outcome)})),
+                )
+            }
+            e => Refusal(ApiError::Invalid, Some(json!({"reason": reason(&e)}))),
+        };
+        if !apply {
+            let plan = self.dry_run(&root).map_err(refuse)?;
+            return serde_json::to_value(plan).map_err(|_| Refusal::from(ApiError::Unavailable));
+        }
+        let plan: RecordOrganizePlanV1 =
+            serde_json::from_value(params["plan"].clone()).map_err(|_| invalid())?;
+        let names: Vec<&str> = params["consented"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|n| n.as_str().ok_or_else(invalid))
+            .collect::<Result<_, _>>()?;
+        let outcome = self.apply(&root, &plan, &names).map_err(refuse)?;
+        Ok(outcome_json(&outcome))
+    }
 }

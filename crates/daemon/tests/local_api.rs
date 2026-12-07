@@ -25,6 +25,8 @@ mod config;
 mod events;
 #[path = "local_api/host_failures.rs"]
 mod host_failures;
+#[path = "local_api/organize.rs"]
+mod organize;
 #[path = "local_api/peer.rs"]
 mod peer;
 #[path = "local_api/session_cleanup.rs"]
@@ -96,6 +98,15 @@ async fn fixture_with_config(
     launcher: Arc<dyn Launcher>,
     host_config: HostConfig,
 ) -> Fixture {
+    fixture_with_organize(config, launcher, host_config, None).await
+}
+
+async fn fixture_with_organize(
+    config: ApiConfig,
+    launcher: Arc<dyn Launcher>,
+    host_config: HostConfig,
+    organize: Option<Arc<ads_daemon::organize::OrganizeService>>,
+) -> Fixture {
     let backend = Arc::new(FakeBackend::with_echo());
     let host = Arc::new(PtyHost::new(backend.clone(), host_config).unwrap());
     let (near, far) = tokio::io::duplex(262144);
@@ -106,7 +117,10 @@ async fn fixture_with_config(
     ))
     .await
     .unwrap();
-    let api = LocalApi::bind(config, client, launcher).await.unwrap();
+    let mut api = LocalApi::bind(config, client, launcher).await.unwrap();
+    if let Some(organize) = organize {
+        api = api.with_organize(organize);
+    }
     let port = api.port().unwrap();
     let url = api.launch_url().unwrap();
     let (http, fragment) = url.split_once('#').unwrap();
