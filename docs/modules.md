@@ -45,4 +45,4 @@ limitados em memória; `gate` liga o executor de arquivos ao diário do portão 
 
 ## Instalador
 
-O fluxo previsto para o instalador v0.1.0, o estado de cada fatia e o que falta estão em [installer.md](installer.md) ([ADR 0029](adr/0029-installer-v0-1-0.md), proposta). O roteiro de [teste em PC limpo](clean-pc-test.md) descreve a consulta de prontidão usada pelo smoke do Windows.
+O fluxo previsto para o instalador v0.1.0, o estado de cada fatia e o que falta estão em [installer.md](installer.md) ([ADR 0029](adr/0029-installer-v0-1-0.md)). O roteiro de [teste em PC limpo](clean-pc-test.md) descreve a consulta de prontidão usada pelo smoke do Windows.
