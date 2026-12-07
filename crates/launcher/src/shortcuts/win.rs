@@ -13,8 +13,8 @@ use windows::{
     Win32::{
         Storage::FileSystem::{
             DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -114,7 +114,7 @@ fn is_plain_dir(meta: &fs::Metadata) -> bool {
 
 // Holds the resolved base folder and every subfolder open without delete sharing, so neither they
 // nor their ancestors can be renamed or replaced by a junction while the `.lnk` is inspected or created.
-fn open_shortcut_folder(shortcut: &Shortcut) -> io::Result<(Vec<File>, PathBuf)> {
+fn open_shortcut_folder(shortcut: &Shortcut, create: bool) -> io::Result<(Vec<File>, PathBuf)> {
     let (base, subdirs, file_name) = split_shortcut_path(shortcut)?;
     if ads_private_dir::is_network_path(base) {
         return Err(io::Error::other("expected a local shortcut folder"));
@@ -136,7 +136,7 @@ fn open_shortcut_folder(shortcut: &Shortcut) -> io::Result<(Vec<File>, PathBuf)>
     for name in subdirs {
         current.push(name);
         let dir = match options.open(&current) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
                 match fs::create_dir(&current) {
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                     result => result?,
@@ -223,18 +223,21 @@ fn inspect(path: &Path) -> io::Result<Option<(String, String)>> {
         .share_mode(FILE_SHARE_READ.0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path);
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
+    match opened {
+        Ok(mut file) => describe(&mut file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn describe(file: &mut File) -> io::Result<(String, String)> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(io::Error::other("recorded shortcut has changed"));
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    Ok(Some((identity(&file)?, digest(&bytes))))
+    Ok((identity(file)?, digest(&bytes)))
 }
 
 // The link is complete under a temporary name before it takes its own, so a failed write leaves
@@ -267,7 +270,7 @@ fn publish(folder: &File, path: &Path, bytes: &[u8]) -> io::Result<File> {
 }
 
 fn ensure(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<Ensured> {
-    let (parents, resolved_path) = open_shortcut_folder(shortcut)?;
+    let (parents, resolved_path) = open_shortcut_folder(shortcut, true)?;
     let destination = resolved_path
         .to_str()
         .ok_or_else(|| io::Error::other("shortcut destination is not valid Unicode"))?;
@@ -577,4 +580,55 @@ mod tests {
         }
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Removal {
+    Removed,
+    Absent,
+}
+
+/// Removes the shortcut at the literal `shortcut.path`, but only when the file there is the one a
+/// journal receipt for that destination describes (same identity, length and SHA-256). A file the
+/// installer did not create, or one that changed since, is left alone and reported as an error.
+pub(crate) fn remove(
+    shortcut: &Shortcut,
+    folder: &ads_private_dir::ControlDir,
+    file: &str,
+) -> io::Result<Removal> {
+    let journal = journal::Locked::open(folder, file)?;
+    let (_parents, resolved_path) = match open_shortcut_folder(shortcut, false) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Removal::Absent),
+        Err(error) => return Err(error),
+    };
+    let destination = resolved_path
+        .to_str()
+        .ok_or_else(|| io::Error::other("shortcut destination is not valid Unicode"))?;
+    let step = shortcut.step_id();
+    let opened = OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ.0 | DELETE.0)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(&resolved_path);
+    let mut found_file = match opened {
+        Ok(found) => found,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Removal::Absent),
+        Err(error) => return Err(error),
+    };
+    let recorded = receipts_for(&journal, &step, destination);
+    if journal.completed_detail(&step) == Some(None) || recorded.is_empty() {
+        return Err(io::Error::other("recorded shortcut has no receipt"));
+    }
+    let (identity, hash) = describe(&mut found_file)?;
+    let found = format!("{identity}{hash}");
+    let receipt = format!("{found}:{destination}");
+    if !recorded
+        .into_iter()
+        .any(|record| record == receipt || record == found)
+    {
+        return Err(io::Error::other("recorded shortcut has changed"));
+    }
+    ads_private_dir::remove_open(&found_file)?;
+    Ok(Removal::Removed)
 }
