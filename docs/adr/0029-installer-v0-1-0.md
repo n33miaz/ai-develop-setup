@@ -27,7 +27,7 @@ O [ADR 0025](0025-semver-dev-prereleases-until-first-installer.md) reserva a `0.
 
 **Fica para depois:** macOS e Linux, assinatura de código do instalador, relé e PWA remotos, atualização automática iniciada pelo instalador, instalação para todos os usuários, cobertura de outras ferramentas além das já adaptadas.
 
-**Como se testa:** (a) um job do CI em runner Windows limpo executa instalar, iniciar, consultar a saúde do daemon, atualizar e desinstalar, e falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar; (b) um roteiro de Windows Sandbox (`.wsb`) no repositório permite repetir o mesmo caminho num PC descartável, sem depender da máquina do mantenedor.
+**Como se testa:** (a) um job do CI em runner Windows limpo executa instalar, iniciar, consultar a saúde do daemon, atualizar e desinstalar, e falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar; (b) um roteiro de Windows Sandbox (`.wsb`) no repositório permite repetir o mesmo caminho num PC descartável, sem depender da máquina do mantenedor. (c) o aceite por fixture dos ativos assinados, incluindo chave trocada e ativo faltando, está em [signed-package-acceptance.md](../signed-package-acceptance.md); a publicação continua manual.
 
 **Parâmetros (P8):** origem do pacote, pasta de instalação, atalhos e organização de arquivos ligada ou não ficam em `defaults/installer.toml`, com padrão e explicação.
 
