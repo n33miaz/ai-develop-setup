@@ -238,6 +238,23 @@ fn rolls_back_the_pointer_when_recording_the_activation_fails() {
     seed_install(&data, V1, b"daemon one");
     update(&data, &package_of(V2, b"daemon two")).unwrap();
     let candidate = package_of(V3, b"daemon three");
+    let state = [
+        ("private/notes.txt", &b"synthetic private note"[..]),
+        ("profiles/work/settings.json", &b"{\"synthetic\":true}"[..]),
+    ];
+    let cfg = config();
+    let product_dir = data_of(&data).join(&cfg.product_dir_name);
+    for (relative, bytes) in state {
+        let path = product_dir.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let root = data_of(&data).join(&cfg.install_dir_relative);
+    let history = || {
+        let dir = journal::open(&root).unwrap();
+        journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap()
+    };
+    assert_eq!(history(), [V1, V2]);
     journal::SYNC_FILE_FAILURE.set(Some(std::io::Error::other("injected I/O error")));
 
     let error = update(&data, &candidate).unwrap_err();
@@ -247,10 +264,17 @@ fn rolls_back_the_pointer_when_recording_the_activation_fails() {
     assert!(product(&data).is_installed_current(V2).unwrap());
     assert_eq!(installed_file(&data, V2), b"daemon two");
     assert_eq!(installed_file(&data, V3), b"daemon three");
+    for (relative, bytes) in state {
+        assert_eq!(fs::read(product_dir.join(relative)).unwrap(), bytes);
+    }
+    assert_eq!(history(), [V1, V2]);
 
     let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
     assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
     assert!(product(&data).is_installed_current(V1).unwrap());
+    for (relative, bytes) in state {
+        assert_eq!(fs::read(product_dir.join(relative)).unwrap(), bytes);
+    }
 }
 
 #[test]
