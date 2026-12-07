@@ -1,10 +1,14 @@
+import base64
+import hashlib
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "release-verification.md"
 CLEAN_PC = ROOT / "docs" / "clean-pc-test.md"
+RELEASE_KEYS = ROOT / "defaults" / "release-keys.toml"
 
 PRIVATE_MARKERS = ("PRIVATE KEY", "BEGIN OPENSSH", "BEGIN PGP PRIVATE", "BEGIN RSA")
 
@@ -28,15 +32,28 @@ class ReleaseVerificationDocTest(unittest.TestCase):
 
     def test_states_no_release_yet(self):
         self.assertIn("Ainda não há publicação assinada", self.text)
-        self.assertIn("não publicada ainda", self.text)
+
+    def _trusted_key(self):
+        with RELEASE_KEYS.open("rb") as handle:
+            trusted = tomllib.load(handle)["trusted"]
+        self.assertEqual(len(trusted), 1)
+        raw = base64.b64decode(trusted[0], validate=True)
+        self.assertEqual(len(raw), 32)
+        return trusted[0], hashlib.sha256(raw).hexdigest()
+
+    def test_publishes_the_embedded_key_and_its_hash(self):
+        key, digest = self._trusted_key()
+        self.assertIn(f"| Chave pública | `{key}` |", self.text)
+        self.assertIn(f"| SHA-256 dos 32 bytes da chave | `{digest}` |", self.text)
 
     def test_no_private_key_material(self):
         for marker in PRIVATE_MARKERS:
             self.assertNotIn(marker, self.text)
 
-    def test_no_key_like_value(self):
-        self.assertIsNone(re.search(r"[A-Za-z0-9+/]{43}=", self.text))
-        self.assertIsNone(re.search(r"\b[0-9a-fA-F]{64}\b", self.text))
+    def test_no_other_key_like_value(self):
+        key, digest = self._trusted_key()
+        self.assertEqual(set(re.findall(r"[A-Za-z0-9+/]{43}=", self.text)), {key})
+        self.assertEqual(set(re.findall(r"\b[0-9a-fA-F]{64}\b", self.text)), {digest})
 
     def _command_lines(self, flag):
         return [
