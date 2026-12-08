@@ -1,0 +1,161 @@
+import contextlib
+import io
+import json
+import re
+import tempfile
+import tomllib
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pr_reviewers
+
+ROOT = Path(__file__).resolve().parent.parent
+OPENED = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+LATE = OPENED + timedelta(minutes=60)
+EARLY = OPENED + timedelta(minutes=5)
+
+
+def stamp(minutes):
+    return (OPENED + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def config(required=False, **extra):
+    reviewer = {
+        "name": "bot",
+        "login": r"review-bot(\[bot\])?",
+        "check": "bot-check",
+        "done": "check",
+        "skip_notice": "limit reached",
+        "in_progress_notice": "currently reviewing",
+        "blocking_severity": [r"\bcritical\b"],
+        "minor_severity": [r"\bminor\b"],
+        **extra,
+    }
+    return {"review_required": required, "wait_minutes": 15, "reviewers": [pr_reviewers.parse_reviewer(reviewer)]}
+
+
+def pull(checks=(), reviews=(), comments=(), threads=()):
+    return {
+        "createdAt": stamp(0),
+        "lastCommitAt": stamp(0),
+        "statusCheckRollup": list(checks),
+        "reviews": list(reviews),
+        "comments": list(comments),
+        "reviewThreads": list(threads),
+    }
+
+
+def check(conclusion="SUCCESS", status="COMPLETED", started=1):
+    return {"name": "bot-check", "status": status, "conclusion": conclusion, "startedAt": stamp(started)}
+
+
+def said(body, login="review-bot"):
+    return {"author": {"login": login}, "body": body}
+
+
+def thread(body, minutes=1, login="review-bot"):
+    return {"path": "a.py", "comments": {"nodes": [{**said(body, login), "createdAt": stamp(minutes)}]}}
+
+
+class Verdict(unittest.TestCase):
+    def verdict(self, pr, cfg=None, now=LATE):
+        return pr_reviewers.evaluate(pr, cfg or config(), now)["verdict"]
+
+    def test_blocking_finding_holds(self):
+        pr = pull(checks=[check()], threads=[thread("Critical: data loss")])
+        self.assertEqual(self.verdict(pr), "held")
+
+    def test_finding_before_last_commit_does_not_hold(self):
+        pr = pull(checks=[check()], threads=[thread("critical", minutes=-1)])
+        self.assertEqual(self.verdict(pr), "pass")
+
+    def test_minor_finding_is_counted_only(self):
+        result = pr_reviewers.evaluate(pull(checks=[check()], threads=[thread("minor nit")]), config(), LATE)
+        self.assertEqual((result["verdict"], result["minor"]), ("pass", 1))
+
+    def test_completed_check_counts_as_done(self):
+        result = pr_reviewers.evaluate(pull(checks=[check()]), config(required=True), EARLY)
+        self.assertEqual((result["verdict"], result["reviewers"]), ("pass", {"bot": "done"}))
+
+    def test_no_signal_inside_window_waits(self):
+        self.assertEqual(self.verdict(pull(), now=EARLY), "waiting")
+
+    def test_no_signal_after_window_is_skipped(self):
+        result = pr_reviewers.evaluate(pull(), config(), LATE)
+        self.assertEqual((result["verdict"], result["reviewers"]), ("pass", {"bot": "skipped"}))
+
+    def test_required_review_blocks_when_skipped_or_absent(self):
+        self.assertEqual(self.verdict(pull(), config(required=True)), "missing")
+        quota = pull(checks=[check()], comments=[said("Review limit reached")])
+        self.assertEqual(self.verdict(quota, config(required=True)), "missing")
+
+    def test_required_review_with_empty_list_blocks(self):
+        cfg = {"review_required": True, "wait_minutes": 15, "reviewers": []}
+        self.assertEqual(self.verdict(pull(), cfg), "missing")
+
+    def test_running_check_or_notice_holds_past_window(self):
+        self.assertEqual(self.verdict(pull(checks=[check(None, "IN_PROGRESS")])), "running")
+        self.assertEqual(self.verdict(pull(comments=[said("Currently reviewing")])), "running")
+
+    def test_failed_check_holds_and_later_run_replaces_it(self):
+        self.assertEqual(self.verdict(pull(checks=[check("FAILURE")])), "held")
+        rerun = pull(checks=[check("SUCCESS", started=2), check("FAILURE", started=1)])
+        self.assertEqual(self.verdict(rerun), "pass")
+
+    def test_status_context_is_read(self):
+        pending = {"context": "bot-check", "state": "PENDING"}
+        self.assertEqual(self.verdict(pull(checks=[pending])), "running")
+
+    def test_submitted_review_counts_as_done(self):
+        pr = pull(reviews=[{**said(""), "state": "COMMENTED"}])
+        self.assertEqual(self.verdict(pr, config(required=True, done="review")), "pass")
+
+    def test_changes_requested_holds(self):
+        pr = {**pull(checks=[check()]), "reviewDecision": "CHANGES_REQUESTED"}
+        self.assertEqual(self.verdict(pr), "held")
+
+    def test_look_alike_login_is_ignored(self):
+        pr = pull(reviews=[{**said("", "review-bot-fan"), "state": "APPROVED"}])
+        self.assertEqual(self.verdict(pr, config(required=True, done="review")), "missing")
+
+    def test_request_comment_is_returned_once(self):
+        cfg = config(request_comment="/review")
+        self.assertEqual(pr_reviewers.evaluate(pull(), cfg, EARLY)["request"], ["/review"])
+        asked = pull(comments=[said("/review", "someone")])
+        self.assertEqual(pr_reviewers.evaluate(asked, cfg, EARLY)["request"], [])
+
+    def test_missing_data_is_an_error(self):
+        pr = pull()
+        del pr["reviewThreads"]
+        with self.assertRaises(ValueError):
+            pr_reviewers.evaluate(pr, config(), LATE)
+
+
+class Config(unittest.TestCase):
+    def test_default_has_no_reviewer_and_requires_none(self):
+        loaded = pr_reviewers.load_config()
+        self.assertEqual((loaded["reviewers"], loaded["review_required"]), ([], False))
+
+    def test_invalid_reviewer_is_rejected(self):
+        base = {"name": "bot", "login": "bot", "done": "review"}
+        for bad in ({"blocking": ["x"]}, {"done": "maybe"}, {"done": "check"}, {"blocking_severity": "x"}, {"login": "("}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                pr_reviewers.parse_reviewer({**base, **bad})
+
+    def test_documented_examples_load(self):
+        text = (ROOT / "docs" / "pr-reviewers.md").read_text(encoding="utf-8")
+        blocks = tomllib.loads(re.search(r"```toml\n(.*?)```", text, re.S).group(1))["reviewers"]
+        self.assertEqual([pr_reviewers.parse_reviewer(b)["name"] for b in blocks], ["coderabbit", "cubic"])
+
+    def test_exit_codes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pr.json"
+            for data, expected in ((pull(), 0), ({}, 2), ([], 2)):
+                path.write_text(json.dumps(data), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(pr_reviewers.main([str(path)]), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
