@@ -35,7 +35,15 @@ fn reads_the_shipped_defaults() {
 fn reads_the_shipped_release_keys() {
     let keys = ReleaseKeys::parse(RELEASE_KEYS_DEFAULTS).unwrap();
     assert_eq!(keys.source, KeySource::Embedded);
-    assert!(keys.trusted.is_empty());
+    let release_key: [u8; 32] = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "+7VdRCSsy4EX6NlEb5+0jdFKKnyRy9O2MBvXtKSyVv4=",
+    )
+    .unwrap()
+    .try_into()
+    .unwrap();
+    let trusted: Vec<[u8; 32]> = keys.trusted.iter().map(|key| key.to_bytes()).collect();
+    assert_eq!(trusted, [release_key]);
     assert!(keys.revoked.is_empty());
 }
 

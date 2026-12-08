@@ -1,6 +1,7 @@
 # Padrão embutido do adaptador de API (chamadas diretas a provedores, formato Chat Completions).
 # Quem escreve o arquivo de configuração do usuário só precisa das chaves que quer mudar; as demais
 # valem como aqui. Nenhuma chave guarda segredo: a chave de API vem do cofre, por um apelido.
+# No arquivo de configuração do daemon, estas chaves ficam na tabela `[api_adapter]`.
 
 # Desligado por padrão. Ligar não basta: sem `monthly_cap_usd` o adaptador recusa toda chamada.
 enabled = false
@@ -26,6 +27,13 @@ max_output_tokens = 1024
 # Conta o modelo, as mensagens e os escapes. O adaptador recusa pedidos acima do teto antes do
 # envio. Reduza o histórico ou ajuste o teto para o tamanho aceito pelo provedor.
 max_request_bytes = 1048576
+
+# Prazos do transporte de rede, em milissegundos, de 1 a 600000. `connect_timeout_ms` cobre a
+# resolução do nome, a conexão e o TLS; `request_timeout_ms`, a chamada inteira, com a resposta.
+# Um prazo vencido depois da conexão conta como chamada que pode ter chegado ao provedor e é cobrado
+# pela reserva. O transporte não usa proxy, não segue redirecionamento e não repete.
+connect_timeout_ms = 10000
+request_timeout_ms = 120000
 
 # Apelidos das chaves de API de cada provedor, para quem tem mais de uma. São nomes de referência no
 # cofre, nunca o valor da chave. De 1 a 8, sem repetição; cada um com 1 a 32 caracteres (letras

@@ -255,7 +255,7 @@ fn a_package_signed_by_another_key_exits_with_an_error_and_writes_nothing() {
 }
 
 #[test]
-fn without_a_public_key_option_an_embedded_release_key_is_required() {
+fn without_a_public_key_option_the_embedded_release_key_is_used() {
     let scratch = Scratch::new("default-key");
 
     let output = scratch.run(&["--installer-apply", "--consent", "--package", "pkg"]);
@@ -263,7 +263,7 @@ fn without_a_public_key_option_an_embedded_release_key_is_required() {
     assert!(!output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("no release public key is embedded in the launcher"),
+        stderr.contains("manifest signature does not match any embedded release public key"),
         "{stderr}"
     );
     assert_eq!(scratch.local_entries(), 0);

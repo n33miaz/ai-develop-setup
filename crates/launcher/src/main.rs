@@ -26,6 +26,7 @@ mod supervisor;
 mod tool_status;
 mod uninstall;
 mod uninstall_apply;
+mod uninstall_command;
 mod update_command;
 mod vault_check;
 mod verify;
@@ -42,7 +43,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -434,6 +435,28 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
                 ExitCode::SUCCESS
             },
         );
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == uninstall_command::FLAG)
+    {
+        if args.len() > 1 {
+            return Err(USAGE.into());
+        }
+        let outcome = uninstall_command::run(
+            &mut io::stdin().lock(),
+            &mut io::stdout(),
+            installer_env(),
+            &install::protected_folders(),
+        )?;
+        for line in outcome.lines {
+            println!("{line}");
+        }
+        return Ok(if outcome.has_blocked {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        });
     }
     if let [flag] = args.as_slice()
         && flag == "--doctor"
