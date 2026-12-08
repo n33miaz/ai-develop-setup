@@ -35,6 +35,10 @@ A configuração e as recusas estão no [README do armazenamento](../storage/REA
 
 A API local ainda não expõe esses comandos: a composição está disponível em Rust.
 
+## Chamadas diretas a provedores
+
+A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [defaults/api-adapter.toml](../../defaults/api-adapter.toml); um valor inválido impede a partida, e o erro aponta o campo, nunca o valor. Com `enabled = true`, a partida monta `api_calls::ApiCalls`: a configuração, a guarda de gasto e o transporte HTTPS que lê a chave do cofre do sistema. Desligado, nada é montado e o cofre não é lido. Nenhum comando da API local chama o fluxo ainda, e a guarda começa cada partida com nada gasto no mês ([risco](../../docs/risks.md#teto-mensal-recomeça-a-cada-partida-do-daemon)).
+
 ## Abrir Claude ou Codex no navegador
 
 1. Na raiz do repositório, inicie o host de terminais em um terminal.
