@@ -12,5 +12,6 @@ pub mod organize;
 mod product;
 pub mod pty_client;
 pub mod queue;
+pub mod scheduler;
 pub mod startup;
 pub mod tool_launcher;
