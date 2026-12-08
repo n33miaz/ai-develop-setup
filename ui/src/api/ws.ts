@@ -30,6 +30,7 @@ import {
   isQueueConfigured,
   isQueueGet,
   isServerMessage,
+  isUsageGet,
 } from './wire'
 
 type Reply = LocalCommandReply | CommandHarnessListResponseV2
@@ -279,6 +280,7 @@ export function createCoreClient(
               (isHarnessList(response) !== (request.method === 'harness.list') ||
                 isQueueGet(response) !== (request.method === 'queue.get') ||
                 isQueueConfigured(response) !== (request.method === 'queue.configured') ||
+                isUsageGet(response) !== (request.method === 'usage.get') ||
                 isApprovalList(response) !== (request.method === 'approval.list'))
             ) {
               fail()

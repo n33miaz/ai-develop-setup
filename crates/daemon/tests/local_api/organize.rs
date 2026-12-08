@@ -103,7 +103,7 @@ async fn ask(ws: &mut Socket, value: &Value) -> Value {
     assert_eq!(reply["id"], value["id"]);
     assert!(
         ads_contracts::reencode(
-            "urn:ads:contract:local-api.server-message:11",
+            "urn:ads:contract:local-api.server-message:12",
             reply.clone()
         )
         .unwrap()

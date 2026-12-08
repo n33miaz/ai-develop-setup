@@ -5,6 +5,7 @@ import {
   type CommandRequestV1,
   type CommandQueueConfiguredResponseV1,
   type CommandQueueGetResponseV2,
+  type CommandUsageGetResponseV1,
   type CommandApprovalListResponseV4,
   type CommandResponseV2,
   type EventEnvelopeV1,
@@ -14,7 +15,10 @@ import {
 export type LocalCommandReply =
   | CommandResponseV2
   | ((
-      CommandQueueGetResponseV2 | CommandQueueConfiguredResponseV1 | CommandApprovalListResponseV4
+      | CommandQueueGetResponseV2
+      | CommandQueueConfiguredResponseV1
+      | CommandUsageGetResponseV1
+      | CommandApprovalListResponseV4
     ) & { error?: never })
 
 export type Unsubscribe = () => void
