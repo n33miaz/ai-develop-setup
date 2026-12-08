@@ -38,10 +38,15 @@ pub struct Periodic<C> {
 
 impl<C: Clock> Periodic<C> {
     /// `interval` is clamped to at least one second so a zero never spins.
+    /// Fractional seconds are rounded up so 1.5s becomes 2s (not 1s).
     pub fn new(clock: C, interval: Duration) -> Self {
+        let interval_secs = interval
+            .as_secs()
+            .saturating_add(if interval.subsec_nanos() > 0 { 1 } else { 0 })
+            .max(1);
         Self {
             clock,
-            interval_secs: interval.as_secs().max(1),
+            interval_secs,
             last_run: None,
         }
     }
@@ -63,9 +68,21 @@ impl<C: Clock> Periodic<C> {
     }
 
     /// Polls every `poll` and runs `task` when due, until the future is dropped.
-    pub async fn drive<T>(&mut self, poll: Duration, mut task: impl FnMut() -> T) {
+    /// `poll` is clamped to at least 1 ms so a zero never spins a runtime worker.
+    /// If `task` returns an `Err`, `on_error` is called with the error.
+    pub async fn drive<T, E>(
+        &mut self,
+        poll: Duration,
+        mut task: impl FnMut() -> Result<T, E>,
+        mut on_error: impl FnMut(E),
+    ) {
+        let poll = poll.max(Duration::from_millis(1));
         loop {
-            self.run_if_due(&mut task);
+            if let Some(result) = self.run_if_due(&mut task) {
+                if let Err(e) = result {
+                    on_error(e);
+                }
+            }
             tokio::time::sleep(poll).await;
         }
     }

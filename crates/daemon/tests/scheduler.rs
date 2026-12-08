@@ -35,6 +35,22 @@ fn default_interval_is_one_day() {
 }
 
 #[test]
+fn periodic_interval_rounds_up_fractional_seconds() {
+    // 1.5 seconds should round up to 2 seconds, not truncate to 1
+    let clock = FakeClock::default();
+    clock.set(1_000);
+    let mut periodic = Periodic::new(clock.clone(), Duration::from_millis(1_500));
+    // First run is always due
+    assert!(periodic.run_if_due(|| ()).is_some());
+    // At t=1000 + 1 = 1001, not due yet (needs 2 seconds = 1002)
+    clock.set(1_001);
+    assert!(periodic.run_if_due(|| ()).is_none());
+    // At t=1002, due (2 seconds elapsed)
+    clock.set(1_002);
+    assert!(periodic.run_if_due(|| ()).is_some());
+}
+
+#[test]
 fn runs_first_then_waits_for_the_interval() {
     let clock = FakeClock::default();
     clock.set(1_000);
@@ -81,11 +97,76 @@ async fn drive_runs_on_each_interval() {
                 ticker.set(ticker.0.get() + 1);
             }
         };
-        let drive = periodic.drive(Duration::from_secs(1), || runs.set(runs.get() + 1));
+        let drive = periodic.drive(
+            Duration::from_secs(1),
+            || Ok::<_, TestError>(runs.set(runs.get() + 1)),
+            |_| {},
+        );
         tokio::join!(advance, drive)
     })
     .await;
     assert_eq!(runs.get(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_with_zero_poll_yields_and_does_not_spin() {
+    let clock = FakeClock::default();
+    let mut periodic = Periodic::new(clock.clone(), Duration::from_secs(10));
+    let runs = Cell::new(0u32);
+    let ticker = clock.clone();
+    // Zero poll should not spin; it should yield at least once per loop iteration.
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let advance = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                ticker.set(ticker.0.get() + 1);
+            }
+        };
+        let drive = periodic.drive(
+            Duration::ZERO,
+            || Ok::<_, TestError>(runs.set(runs.get() + 1)),
+            |_| {},
+        );
+        tokio::join!(advance, drive)
+    })
+    .await;
+    // With zero poll, the task should still run when due (at t=0, 10, 20, 30, 40)
+    // but not spin in a tight loop. The test timeout (5s simulated) covers t=0..5.
+    // Since interval is 10s, only the first run at t=0 should happen.
+    assert_eq!(runs.get(), 1);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TestError(&'static str);
+
+#[tokio::test(start_paused = true)]
+async fn drive_preserves_task_errors_via_callback() {
+    let clock = FakeClock::default();
+    let mut periodic = Periodic::new(clock.clone(), Duration::from_secs(1));
+    let errors = Rc::new(std::sync::Mutex::new(Vec::<TestError>::new()));
+    let ticker = clock.clone();
+    let errors_capture = errors.clone();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let advance = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                ticker.set(ticker.0.get() + 1);
+            }
+        };
+        let drive = periodic.drive(
+            Duration::from_secs(1),
+            move || Err::<(), _>(TestError("simulated write failure")),
+            move |e| {
+                errors_capture.lock().unwrap().push(e);
+            },
+        );
+        tokio::join!(advance, drive)
+    })
+    .await;
+    // The error from the task should be captured via the callback
+    let errors = errors.lock().unwrap();
+    assert!(!errors.is_empty());
+    assert_eq!(errors[0], TestError("simulated write failure"));
 }
 
 #[test]
@@ -129,6 +210,10 @@ fn drift_report_is_written_to_the_private_folder_without_text() {
     let bytes = std::fs::read(private.join(DRIFT_REPORT_FILE)).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(!text.contains("sentinel-text"));
+    // Confidentiality: no installed-target text (RENDERED content "rule one", edited content "edited") appears in the serialized report
+    // Target IDs like "edited" are allowed, but the actual instruction content must not leak
+    assert!(!text.contains("rule one"));
+    assert!(!text.contains("\nedited\n")); // the edited content without markers
     assert_eq!(serde_json::from_slice::<Report>(&bytes).unwrap(), report);
 
     let again = run_drift_check(&dir, RENDERED, &targets[..1], &[], &config()).unwrap();
