@@ -16,8 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio_tungstenite::tungstenite::Message;
 
-#[path = "../common/temp.rs"]
-mod temp;
+use super::temp;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 

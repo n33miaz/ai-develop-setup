@@ -151,6 +151,7 @@ dependencies = [
  "ads-child-env",
  "ads-contracts",
  "ads-private-dir",
+ "ads-testkit",
  "base64 0.23.1",
  "ed25519-dalek",
  "rustix",
