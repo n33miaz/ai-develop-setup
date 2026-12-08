@@ -1,0 +1,12 @@
+budget_tokens = 250000
+language = "en"
+
+[text.en]
+context = "context {used}k/{budget}k"
+remaining = "switch in {left}k"
+over = "switch now"
+
+[text.pt-BR]
+context = "contexto {used}k/{budget}k"
+remaining = "trocar em {left}k"
+over = "trocar agora"
