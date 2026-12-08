@@ -80,18 +80,19 @@ fn doctor(data: &TestDir, profile: &TestDir, powershell: powershell_check::Repor
     .unwrap()
 }
 
-fn tree(path: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+fn tree(path: &Path, out: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
     for entry in fs::read_dir(path).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
+            out.push((path.clone(), None));
             tree(&path, out);
         } else {
-            out.push((path.clone(), fs::read(&path).unwrap()));
+            out.push((path.clone(), Some(fs::read(&path).unwrap())));
         }
     }
 }
 
-fn snapshot(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+fn snapshot(path: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let mut out = Vec::new();
     tree(path, &mut out);
     out.sort();
@@ -281,12 +282,13 @@ fn an_unreadable_journal_is_reported_without_its_content() {
 
     fs::remove_file(&journal).unwrap();
     fs::create_dir(&journal).unwrap();
+    let before = snapshot(&data.0);
     let report = doctor(&data, &profile, ready());
     assert_eq!(report.install.current_version.as_deref(), Some(V2));
     assert_eq!(report.install.previous_version, None);
     assert!(report.install.error.is_some());
     assert!(!report.healthy);
-    assert!(journal.is_dir());
+    assert_eq!(snapshot(&data.0), before);
 }
 
 #[test]
