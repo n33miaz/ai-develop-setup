@@ -15,7 +15,7 @@ FAKE_KEY = "FAKE-KEY-MATERIAL-0123456789"
 STUB = r"""import os, sys
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
     log.write(" ".join(sys.argv[1:]) + "\n")
-    key_file = sys.argv[sys.argv.index("--key-file") + 1]
+    key_file = sys.argv[sys.argv.index("--private-key") + 1]
     log.write(open(key_file, encoding="utf-8").read())
     log.write("KEYFILE " + key_file + "\n")
 """

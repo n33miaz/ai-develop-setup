@@ -1,0 +1,12 @@
+{
+  "build": "dev-20300102-0123456",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "created_at": "2030-01-02T03:04:05Z",
+  "files": [
+    {
+      "path": "bin/daemon",
+      "sha256": "sha256:76b00120d2360c5b168484b2846f022422d3207e4d12a5cda1597036ce83b4ec"
+    }
+  ],
+  "version": 1
+}
