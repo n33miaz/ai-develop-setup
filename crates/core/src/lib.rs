@@ -6,6 +6,7 @@ mod device;
 pub mod digest;
 pub mod drift;
 pub mod gate;
+pub mod graph;
 pub mod handoff;
 pub mod handoff_chain;
 pub mod handoff_document;
