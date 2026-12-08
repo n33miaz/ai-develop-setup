@@ -206,16 +206,18 @@ mod tests {
 
     #[test]
     fn wraparound_skip_calculation() {
-        let mut ring = ReplayRing::new(100);
-        ring.push(b"0123456789");
-        ring.push(b"abcdefghij");
-        ring.next_seq = u64::MAX - 2;
-        ring.chunks.clear();
-        ring.held_bytes = 0;
-        ring.push(b"x");
-        let all = ring.replay(ReplayFrom::Oldest).unwrap();
-        assert_eq!(seqs(&all), [u64::MAX - 2]);
-        assert_eq!(bytes(&all), b"x");
+        let mut ring = ReplayRing::new(4);
+        for byte in b"abcdef" {
+            ring.push(&[*byte]);
+        }
+        assert_eq!(ring.oldest_seq(), Seq(3));
+        let mid = ring.replay(ReplayFrom::Seq(Seq(5))).unwrap();
+        assert_eq!(seqs(&mid), [5, 6]);
+        assert_eq!(bytes(&mid), b"ef");
+        let first = ring.replay(ReplayFrom::Seq(Seq(3))).unwrap();
+        assert_eq!(seqs(&first), [3, 4, 5, 6]);
+        let last = ring.replay(ReplayFrom::Seq(Seq(6))).unwrap();
+        assert_eq!(bytes(&last), b"f");
     }
 
     #[test]
