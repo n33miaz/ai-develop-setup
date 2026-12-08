@@ -1,0 +1,161 @@
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import machine_facts as facts
+
+EXT = ".exe" if os.name == "nt" else ""
+
+
+def make_tool(folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (name + EXT)
+    path.write_bytes(b"")
+    path.chmod(0o755)
+    return str(path)
+
+
+def fake_probe(answers):
+    def probe(argv, _timeout):
+        joined = " ".join(argv)
+        return next((answer for key, answer in answers.items() if key in joined), None)
+
+    return probe
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+
+class BinaryTests(TempDirTest):
+    def test_groups_names_by_who_resolves_them(self):
+        shared, agent, human = (self.root / n for n in ("shared", "agent", "human"))
+        make_tool(shared, "git")
+        make_tool(agent, "sed")
+        make_tool(agent, "python")
+        make_tool(human, "python")
+        make_tool(human, "winget")
+        lines = facts.binary_lines(
+            ["git", "sed", "python", "winget", "absent"],
+            [str(agent), str(shared)],
+            [str(human), str(shared)],
+            [EXT],
+        )
+        self.assertEqual(
+            lines,
+            [
+                "- agent only: sed",
+                "- both, but a different file: python",
+                "- human only: winget",
+                "- not found: absent",
+                "- both: git",
+            ],
+        )
+
+    def test_unknown_human_path_reports_only_presence(self):
+        make_tool(self.root, "git")
+        lines = facts.binary_lines(["git", "absent"], [str(self.root)], None, [EXT])
+        self.assertEqual(lines, ["- not found: absent", "- found: git"])
+
+    def test_relative_path_entries_are_ignored(self):
+        value = os.pathsep.join([".", "tools", "", '"%s"' % self.root])
+        self.assertEqual(facts.split_path(value), [str(self.root)])
+
+    def test_git_bash_is_found_next_to_git(self):
+        git = make_tool(self.root / "cmd", "git")
+        (self.root / "bin").mkdir()
+        bash = self.root / "bin" / "bash.exe"
+        bash.write_bytes(b"")
+        found = facts.find_git_bash([os.path.dirname(git)], [EXT])
+        self.assertEqual(Path(found), bash.resolve())
+
+
+class SheetTests(TempDirTest):
+    def build(self, windows, human, answers):
+        config = facts.load_config()
+        config["sheet"]["git_bash"] = str(self.root / "bash.exe")
+        return facts.build_lines(
+            config,
+            windows=windows,
+            agent=[str(self.root)],
+            human=human,
+            today="2000-01-02",
+            probe=fake_probe(answers),
+        )
+
+    def test_windows_sheet_reports_live_answers_without_paths(self):
+        make_tool(self.root, "powershell")
+        with mock.patch.object(facts, "extensions", return_value=[EXT]):
+            lines = self.build(
+                True,
+                [],
+                {
+                    "NoProfile": "5.1.1 ibm850",
+                    "ads-probe": "X:/somewhere/ads-probe",
+                    "BASH_VERSION": "5.2.0",
+                    "stdout.encoding": "cp1252",
+                },
+            )
+        sheet = "\n".join(lines)
+        self.assertIn("- Windows PowerShell: 5.1.1, writes ibm850 to a pipe", lines)
+        self.assertIn("- pwsh: not found", lines)
+        self.assertIn("rewritten to a Windows path", sheet)
+        self.assertIn("piped stdout: cp1252", sheet)
+        self.assertIn("- PATH entries only the agent has: 1", lines)
+        self.assertIn("## Traps", lines)
+        self.assertNotIn(str(self.root), sheet)
+        self.assertNotIn("somewhere", sheet)
+
+    def test_unchanged_probe_argument_means_no_conversion(self):
+        lines = facts.git_bash_lines("bash", 1, fake_probe({"ads-probe": "/ads-probe"}))
+        self.assertTrue(lines[1].endswith("kept as typed"))
+
+    def test_failed_checks_are_unknown(self):
+        lines = self.build(True, None, {})
+        self.assertIn("- Git Bash: unknown", lines)
+        self.assertIn("- Git Bash `/x` arguments to Windows programs: unknown", lines)
+        self.assertIn("- human console PATH: unknown", lines)
+
+    def test_posix_sheet_skips_windows_traps(self):
+        self.assertNotIn("## Traps", self.build(False, None, {}))
+
+    def test_every_default_trap_has_a_source_and_a_date(self):
+        for trap in facts.load_config()["traps"]:
+            self.assertTrue(trap["text"] and trap["source"])
+            self.assertRegex(trap["date"], r"^\d{4}-\d{2}-\d{2}$")
+
+
+class RenderTests(unittest.TestCase):
+    def test_text_under_the_cap_is_whole(self):
+        self.assertEqual(facts.render(["a", "b"], 4), "a\nb\n")
+
+    def test_cap_drops_whole_lines_and_marks_the_cut(self):
+        text = facts.render(["first", "x" * 100, "short"], 40)
+        self.assertEqual(text, "first\n%s\n" % facts.OMITTED)
+        self.assertLessEqual(len(text.encode("utf-8")), 40)
+
+
+class MainTests(TempDirTest):
+    def test_out_writes_the_sheet_with_the_requested_binaries(self):
+        out = self.root / "sheet.md"
+        with mock.patch.object(facts, "build_lines", wraps=lambda config, **_: config["binaries"]["names"]):
+            self.assertEqual(facts.main(["--out", str(out), "--binary", "one", "--binary", "two"]), 0)
+        self.assertEqual(out.read_bytes(), b"one\ntwo\n")
+
+    def test_zero_cap_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            facts.main(["--max-bytes", "0"])
+
+
+if __name__ == "__main__":
+    unittest.main()
