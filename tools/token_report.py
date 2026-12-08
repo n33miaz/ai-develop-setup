@@ -115,8 +115,25 @@ def split_usage(usage):
     }
 
 
-def weighted(parts, weights):
-    return sum(parts[k] * weights[k] for k in weights)
+RAW = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output")
+
+
+def read_weight(model, table):
+    """Cache-read weight of the first pattern contained in the model name, else `default`."""
+    name = str(model or "").lower()
+    for pattern, value in table.items():
+        if pattern != "default" and pattern.lower() in name:
+            return value
+    return table["default"]
+
+
+def weighted(parts, weights, model=None):
+    total = 0.0
+    for key, weight in weights.items():
+        if key == "cache_read":
+            weight = read_weight(model, weight)
+        total += parts[key] * weight
+    return total
 
 
 def context_of(parts):
@@ -128,12 +145,15 @@ class Session:
         self.kind = kind
         self.tool = tool
         self.messages = {}
+        self.models = {}
         self.first_is_limit = None
         self.last_is_limit = False
         self.big_outputs = 0
         self.owned = False
 
-    def add_message(self, key, parts):
+    def add_message(self, key, parts, model=None):
+        if model:
+            self.models[key] = model
         current = self.messages.get(key)
         if current is None:
             self.messages[key] = dict(parts)
@@ -192,7 +212,7 @@ def scan_claude(paths, config, sessions, seen):
                 session.note_assistant(is_limit)
                 usage = message.get("usage")
                 if isinstance(usage, dict) and not is_limit:
-                    session.add_message(key, split_usage(usage))
+                    session.add_message(key, split_usage(usage), message.get("model"))
             else:
                 uuid = record.get("uuid")
                 if not uuid or ("u", uuid) in seen:
@@ -270,14 +290,18 @@ def build_report(sessions, config):
     chat_limit = config["thresholds"]["chat_context"]
     initial_limit = config["thresholds"]["initial_context"]
     rows = {t: {"sessions": 0, "weighted_tokens": 0.0, "initial": [], "max_context": 0,
-                "ended_by_limit": 0, "big_tool_outputs": 0} for t in TYPES}
+                "ended_by_limit": 0, "big_tool_outputs": 0,
+                "raw_tokens": dict.fromkeys(RAW, 0)} for t in TYPES}
     flags = {"large_chats": [], "exhausted_window": [], "large_initial": []}
     for unit, session in sorted(sessions.items()):
         if not session.owned:
             continue
         row = rows[session.kind]
         row["sessions"] += 1
-        row["weighted_tokens"] += sum(weighted(p, weights) for p in session.messages.values())
+        for key, parts in session.messages.items():
+            row["weighted_tokens"] += weighted(parts, weights, session.models.get(key))
+            for name in RAW:
+                row["raw_tokens"][name] += parts[name]
         contexts = session_contexts(session)
         initial = contexts[0] if contexts else 0
         peak = max(contexts, default=0)
@@ -305,11 +329,14 @@ def build_report(sessions, config):
 
 
 def render(report, config):
-    head = ["type", "sessions", "weighted", "median_init", "max_ctx", "limit_end", "big_out"]
+    head = ["type", "sessions", "weighted", "input", "write_5m", "write_1h", "read", "output",
+            "median_init", "max_ctx", "limit_end", "big_out"]
     lines = [head]
     for name, r in report["types"].items():
-        lines.append([name, r["sessions"], r["weighted_tokens"], r["median_initial_context"],
-                      r["max_context"], r["ended_by_limit"], r["big_tool_outputs"]])
+        raw = r["raw_tokens"]
+        lines.append([name, r["sessions"], r["weighted_tokens"], raw["input"],
+                      raw["cache_write_5m"], raw["cache_write_1h"], raw["cache_read"],
+                      raw["output"], r["median_initial_context"], r["max_context"], r["ended_by_limit"], r["big_tool_outputs"]])
     widths = [max(len(str(row[i])) for row in lines) for i in range(len(head))]
     out = ["  ".join(str(c).rjust(w) for c, w in zip(row, widths)) for row in lines]
     t = config["thresholds"]

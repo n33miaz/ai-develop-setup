@@ -1,9 +1,14 @@
 [weights]
 input = 1.0
-cache_read = 0.1
 cache_write_5m = 1.25
 cache_write_1h = 2.0
 output = 5.0
+
+[weights.cache_read]
+default = 0.1
+"fable-5" = 0.025
+"opus-5-5" = 0.05
+"sonnet-5-5" = 0.05
 
 [thresholds]
 chat_context = 250000

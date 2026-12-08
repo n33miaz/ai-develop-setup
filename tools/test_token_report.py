@@ -97,8 +97,28 @@ class ClaudeTests(Base):
         default = self.claude()["types"]["interactive"]["weighted_tokens"]
         self.assertEqual(default, 100 + 100 + 250 + 600 + 50)
         cfg = config()
-        cfg["weights"].update(input=2.0, cache_read=1.0, cache_write_5m=0.0, cache_write_1h=0.0, output=0.0)
+        cfg["weights"].update(input=2.0, cache_read={"default": 1.0}, cache_write_5m=0.0, cache_write_1h=0.0, output=0.0)
         self.assertEqual(self.claude(cfg=cfg)["types"]["interactive"]["weighted_tokens"], 1200)
+
+    def test_cache_read_weight_follows_the_model_of_each_request(self):
+        def with_model(sid, mid, model, **kw):
+            rec = assistant(sid, mid, usage(**kw))
+            rec["message"]["model"] = model
+            return rec
+
+        self.write("p1/projects/a/s1.jsonl", [
+            with_model("s1", "m1", "claude-opus-5-5", read=1000, inp=10),
+            with_model("s1", "m2", "claude-haiku-5-5", read=1000, w1=100, out=2),
+            with_model("s1", "m3", "claude-fable-5-2", read=4000),
+            with_model("s1", "m4", "other-model", read=1000),
+        ])
+        row = self.claude()["types"]["interactive"]
+        self.assertEqual(row["weighted_tokens"], 10 + 50 + 100 + 200 + 10 + 100 + 100)
+        self.assertEqual(row["raw_tokens"], {"input": 10, "cache_write_5m": 0,
+                                             "cache_write_1h": 100, "cache_read": 7000, "output": 2})
+        out = token_report.render(self.claude(), config())
+        self.assertIn("write_1h", out)
+        self.assertIn("7000", out)
 
     def test_cache_creation_without_split_counts_as_five_minute_writes(self):
         use = {"input_tokens": 0, "cache_creation_input_tokens": 400, "output_tokens": 0}

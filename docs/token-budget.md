@@ -25,7 +25,8 @@ Sem `--claude-root` e `--codex-root`, usa `CLAUDE_CONFIG_DIR` e `CODEX_HOME`, ou
 
 ## Colunas
 
-- `weighted`: tokens equivalentes a entrada, com os pesos de `[weights]`. Padrão: entrada 1, leitura de cache 0,1, escrita de cache de 5 min 1,25, de 1 h 2, saída 5.
+- `weighted`: tokens equivalentes a entrada, com os pesos de `[weights]`. Padrão: entrada 1, escrita de cache de 5 min 1,25, de 1 h 2, saída 5. O peso da leitura de cache vem de `[weights.cache_read]` e é aplicado por requisição, conforme o modelo dela: a primeira chave contida no nome do modelo vence, e `default` vale para modelo desconhecido e para o Codex (o log não traz o modelo). Padrões: `fable-5` 0,025; `opus-5-5` e `sonnet-5-5` 0,05; demais (inclui Haiku e modelos antigos) 0,1. Fonte: tabela de preços públicos de cache da Anthropic, conferida em 2026-12-07; remedir os pesos quando os preços mudarem.
+- `input`, `write_5m`, `write_1h`, `read`, `output`: tokens brutos de cada componente, sem peso, para comparar execuções quando os pesos mudam.
 - `median_init`: mediana do contexto da primeira chamada (entrada + leitura + escrita de cache).
 - `max_ctx`: maior contexto de uma chamada no tipo.
 - `limit_end`: sessões cuja última resposta é o aviso de limite de uso (`limit_patterns`).
@@ -39,4 +40,4 @@ Sem `--claude-root` e `--codex-root`, usa `CLAUDE_CONFIG_DIR` e `CODEX_HOME`, ou
 
 ## Linha de base
 
-Medido numa estação de trabalho do mantenedor em 2026-12-05, uma semana: 571 M de tokens equivalentes a entrada em 1.050 sessões do Claude Code; leitura de cache 54%, escrita de cache de 1 h 29%, saída 15%; contexto inicial mediano de 46,6 mil; um chat interativo chegou a 965 mil; um índice de memória de 19 KB somou cerca de 9,2 mil tokens a cada sessão aberta numa pasta. Remedir com o mesmo comando em 2026-12-19.
+Medido numa estação de trabalho do mantenedor em 2026-12-05, uma semana: 571 M de tokens equivalentes a entrada em 1.050 sessões do Claude Code; leitura de cache 54%, escrita de cache de 1 h 29%, saída 15%; contexto inicial mediano de 46,6 mil; um chat interativo chegou a 965 mil; um índice de memória de 19 KB somou cerca de 9,2 mil tokens a cada sessão aberta numa pasta. Com pesos de leitura por modelo (2026-12-03 a 2026-12-06, 1.396 sessões): 483 M, com escrita de cache de 1 h 41%, leitura 35% e saída 23%; o peso único 0,1 daria 654 M e leitura 52%, por isso as linhas de base acima, medidas com 0,1, não são comparáveis com as novas. Remedir com o mesmo comando em 2026-12-19.
