@@ -1,0 +1,20 @@
+# Modelo de dados do grafo do espaço de trabalho. Só monta nós e arestas a
+# partir das entradas que quem chama entrega; nada é lido do disco.
+
+[limits]
+# Teto de nós, pastas e referências incluídas. De 1 a 20000.
+max_nodes = 5000
+
+# Teto de arestas. De 0 a 100000.
+max_edges = 20000
+
+# Referências examinadas em cada entrada; o excedente é contado. De 0 a 1000.
+max_references_per_entry = 200
+
+# Maior caminho ou identificador aceito, em bytes. De 16 a 4096.
+max_id_bytes = 1024
+
+[scope]
+# Pastas relativas ao espaço de trabalho que viram um nó opaco, sem filhos.
+# Comparadas sem diferença de maiúsculas. Vazia: nenhuma pasta escondida.
+opaque_folders = []
