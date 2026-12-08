@@ -271,7 +271,7 @@ def openssl_with_ed25519():
         return result.returncode == 0
 
 
-@unittest.skipUnless(openssl_with_ed25519(), "needs openssl with Ed25519")
+@unittest.skipUnless(openssl_with_ed25519() and shutil.which("unzip"), "needs openssl with Ed25519 and unzip")
 class SignStepTest(unittest.TestCase):
     """Runs the sign step over a package built from the fixture, with a throwaway key."""
 
@@ -360,8 +360,19 @@ class SignStepTest(unittest.TestCase):
         def other_archive(folder):
             (folder / "package" / f"ads-{VERSION}.zip").write_bytes(b"not the built archive")
 
+        def edited(edit):
+            def change(folder):
+                path = folder / "package" / f"ads-{VERSION}.update.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                edit(data)
+                path.write_text(json.dumps(data), encoding="utf-8")
+            return change
+
         for name, change in (("empty manifest", replace_manifest), ("other commit", other_commit),
-                             ("other archive", other_archive)):
+                             ("other archive", other_archive),
+                             ("extra key", edited(lambda data: data.update(extra=1))),
+                             ("missing field", edited(lambda data: data.pop("created_at"))),
+                             ("extra file key", edited(lambda data: data["files"][0].update(mode=1)))):
             with self.subTest(case=name):
                 result, folder = self.sign(self.key("ed25519.pem"), tamper=change)
                 self.assertEqual(result.returncode, 1, result.stdout)

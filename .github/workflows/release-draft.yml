@@ -135,6 +135,18 @@ jobs:
           for file in "$built.zip" "$built.update.json" "$built.manifest.json"; do
             [[ -f "$file" && ! -L "$file" ]] || { echo "::error::the package build did not produce $file"; exit 1; }
           done
+          # O manifesto assinado tem de seguir o contrato record.update-manifest, que o lançador lê sem tolerância.
+          jq -e '
+            (keys == ["build", "commit", "created_at", "files", "version"])
+            and .version == 1
+            and (.build | type == "string" and test("^dev-[0-9]{8}-[0-9a-f]{7,12}$"))
+            and (.commit | type == "string" and test("^[0-9a-f]{40}$"))
+            and (.created_at | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$"))
+            and (.files | type == "array" and length > 0)
+            and all(.files[]; type == "object" and (keys == ["path", "sha256"])
+              and (.path | type == "string" and length > 0)
+              and (.sha256 | type == "string" and test("^sha256:[0-9a-f]{64}$")))
+          ' "$built.update.json" > /dev/null             || { echo "::error::the update manifest does not follow the update-manifest contract"; exit 1; }
           # O manifesto assinado tem de descrever este zip, esta versão e este commit.
           jq -e --arg commit "$SHA" '.commit == $commit' "$built.update.json" > /dev/null \
             || { echo "::error::the update manifest commit does not match $SHA"; exit 1; }
