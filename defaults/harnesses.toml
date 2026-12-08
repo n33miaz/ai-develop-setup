@@ -169,3 +169,9 @@ args = []
 mode = "interactive"
 switch = "propose"
 switch_at_pct = 90
+
+# Mesmas chaves de `[tools.claude]`, sem `switch`: a troca de conta e sempre manual.
+[tools.antigravity]
+program = ""
+args = []
+mode = "interactive"
