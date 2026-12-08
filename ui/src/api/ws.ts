@@ -33,7 +33,7 @@ import {
   isUsageGet,
 } from './wire'
 
-type Reply = LocalCommandReply | CommandHarnessListResponseV2
+export type Reply = LocalCommandReply | CommandHarnessListResponseV2
 
 export type CoreSocket = Pick<WebSocket, 'send' | 'close' | 'addEventListener'>
 

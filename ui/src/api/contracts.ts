@@ -41,6 +41,8 @@ export type { ContractLocalApiServerMessageV12 } from '../../../contracts/genera
 export type { CommandQueueGetResponseV2 } from '../../../contracts/generated/ts/command.queue.get.response.v2'
 export type { CommandQueueConfiguredResponseV1 } from '../../../contracts/generated/ts/command.queue.configured.response.v1'
 export type { CommandUsageGetResponseV1 } from '../../../contracts/generated/ts/command.usage.get.response.v1'
+export type { CommandOrganizePlanResponseV1 } from '../../../contracts/generated/ts/command.organize.plan.response.v1'
+export type { CommandOrganizeApplyResponseV1 } from '../../../contracts/generated/ts/command.organize.apply.response.v1'
 export type { CommandApprovalListResponseV4 } from '../../../contracts/generated/ts/command.approval.list.response.v4'
 export type { ContractLocalApiServerMessageV2 } from '../../../contracts/generated/ts/contract.local-api.server-message.v2'
 export type {
