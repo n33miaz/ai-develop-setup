@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc, time::Duration};
+
 use super::{
     Clock, Decision, Health, HealthProbe, HealthSettings, RollbackReason, verify_post_update_health,
 };
@@ -10,21 +12,41 @@ fn saturate_millis_clamps_oversized_values() {
     assert_eq!(super::saturate_millis(1_500), 1_500);
 }
 
-struct FakeClock(u64);
+#[derive(Clone)]
+struct FakeClock(Rc<Cell<Duration>>);
 
-impl Clock for FakeClock {
-    fn elapsed_ms(&self) -> u64 {
-        self.0
-    }
-    fn sleep_ms(&mut self, ms: u64) {
-        self.0 += ms;
+impl FakeClock {
+    fn at(ms: u64) -> Self {
+        Self(Rc::new(Cell::new(Duration::from_millis(ms))))
     }
 }
 
-struct Script(Vec<Health>, usize);
+impl Clock for FakeClock {
+    fn elapsed(&self) -> Duration {
+        self.0.get()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.0.set(self.0.get() + duration);
+    }
+}
+
+/// Returns scripted answers; each `check()` also advances the shared clock by `cost`.
+struct Script(Vec<Health>, usize, Option<(FakeClock, Duration)>);
+
+impl Script {
+    fn new(answers: Vec<Health>) -> Self {
+        Self(answers, 0, None)
+    }
+    fn slow(answers: Vec<Health>, clock: &FakeClock, cost: Duration) -> Self {
+        Self(answers, 0, Some((clock.clone(), cost)))
+    }
+}
 
 impl HealthProbe for Script {
     fn check(&mut self) -> Health {
+        if let Some((clock, cost)) = &mut self.2 {
+            clock.sleep(*cost);
+        }
         let i = self.1.min(self.0.len() - 1);
         self.1 += 1;
         self.0[i]
@@ -39,8 +61,8 @@ const SETTINGS: HealthSettings = HealthSettings {
 #[test]
 fn healthy_on_the_first_attempt() {
     let decision = verify_post_update_health(
-        &mut Script(vec![Health::Healthy], 0),
-        &mut FakeClock(0),
+        &mut Script::new(vec![Health::Healthy]),
+        &mut FakeClock::at(0),
         SETTINGS,
     );
     assert_eq!(
@@ -55,8 +77,8 @@ fn healthy_on_the_first_attempt() {
 #[test]
 fn healthy_reported_after_the_deadline_requires_rollback() {
     let decision = verify_post_update_health(
-        &mut Script(vec![Health::Healthy], 0),
-        &mut FakeClock(1_500),
+        &mut Script::new(vec![Health::Healthy]),
+        &mut FakeClock::at(1_500),
         SETTINGS,
     );
     assert_eq!(
@@ -72,8 +94,8 @@ fn healthy_reported_after_the_deadline_requires_rollback() {
 #[test]
 fn healthy_exactly_at_the_deadline_is_accepted() {
     let decision = verify_post_update_health(
-        &mut Script(vec![Health::Healthy], 0),
-        &mut FakeClock(1_000),
+        &mut Script::new(vec![Health::Healthy]),
+        &mut FakeClock::at(1_000),
         SETTINGS,
     );
     assert_eq!(
@@ -87,8 +109,8 @@ fn healthy_exactly_at_the_deadline_is_accepted() {
 
 #[test]
 fn healthy_after_transient_failures_before_the_timeout() {
-    let mut probe = Script(vec![Health::Pending, Health::Pending, Health::Healthy], 0);
-    let decision = verify_post_update_health(&mut probe, &mut FakeClock(0), SETTINGS);
+    let mut probe = Script::new(vec![Health::Pending, Health::Pending, Health::Healthy]);
+    let decision = verify_post_update_health(&mut probe, &mut FakeClock::at(0), SETTINGS);
     assert_eq!(
         decision,
         Decision::Healthy {
@@ -101,8 +123,8 @@ fn healthy_after_transient_failures_before_the_timeout() {
 #[test]
 fn expired_timeout_requires_rollback_without_overshooting() {
     let decision = verify_post_update_health(
-        &mut Script(vec![Health::Pending], 0),
-        &mut FakeClock(0),
+        &mut Script::new(vec![Health::Pending]),
+        &mut FakeClock::at(0),
         SETTINGS,
     );
     assert_eq!(
@@ -117,8 +139,8 @@ fn expired_timeout_requires_rollback_without_overshooting() {
 
 #[test]
 fn fatal_response_requires_rollback_at_once() {
-    let mut probe = Script(vec![Health::Pending, Health::Fatal], 0);
-    let decision = verify_post_update_health(&mut probe, &mut FakeClock(0), SETTINGS);
+    let mut probe = Script::new(vec![Health::Pending, Health::Fatal]);
+    let decision = verify_post_update_health(&mut probe, &mut FakeClock::at(0), SETTINGS);
     assert_eq!(
         decision,
         Decision::RollbackRequired {
@@ -149,4 +171,31 @@ fn rejects_a_poll_interval_longer_than_the_timeout() {
         "post_update_health_poll_interval_ms = 15001",
     );
     assert!(InstallerConfig::parse(&input).is_err());
+}
+
+#[test]
+fn probe_started_in_time_but_finished_a_fraction_of_a_millisecond_late_rolls_back() {
+    let mut clock = FakeClock::at(0);
+    let mut probe = Script::slow(
+        vec![Health::Healthy],
+        &clock,
+        Duration::from_micros(1_000_500),
+    );
+    let decision = verify_post_update_health(&mut probe, &mut clock, SETTINGS);
+    assert!(matches!(
+        decision,
+        Decision::RollbackRequired {
+            reason: RollbackReason::Timeout,
+            attempts: 1,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn probe_finished_exactly_at_the_deadline_is_accepted() {
+    let mut clock = FakeClock::at(0);
+    let mut probe = Script::slow(vec![Health::Healthy], &clock, Duration::from_millis(1000));
+    let decision = verify_post_update_health(&mut probe, &mut clock, SETTINGS);
+    assert!(matches!(decision, Decision::Healthy { attempts: 1, .. }));
 }

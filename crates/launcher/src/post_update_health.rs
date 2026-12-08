@@ -22,8 +22,8 @@ pub(crate) trait HealthProbe {
 
 /// Time source, so the wait is testable without real sleeping.
 pub(crate) trait Clock {
-    fn elapsed_ms(&self) -> u64;
-    fn sleep_ms(&mut self, ms: u64);
+    fn elapsed(&self) -> Duration;
+    fn sleep(&mut self, duration: Duration);
 }
 
 /// Clamps a millisecond count to `u64::MAX`. Saturation is intentional: an
@@ -41,12 +41,12 @@ impl SystemClock {
 }
 
 impl Clock for SystemClock {
-    fn elapsed_ms(&self) -> u64 {
-        saturate_millis(self.0.elapsed().as_millis())
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
     }
 
-    fn sleep_ms(&mut self, ms: u64) {
-        thread::sleep(Duration::from_millis(ms));
+    fn sleep(&mut self, duration: Duration) {
+        thread::sleep(duration);
     }
 }
 
@@ -92,13 +92,16 @@ pub(crate) fn verify_post_update_health(
     clock: &mut impl Clock,
     settings: HealthSettings,
 ) -> Decision {
+    let timeout = Duration::from_millis(settings.timeout_ms);
+    let interval = Duration::from_millis(settings.poll_interval_ms);
     let mut attempts: u32 = 0;
     loop {
         attempts = attempts.saturating_add(1);
         let health = probe.check();
-        let elapsed_ms = clock.elapsed_ms();
+        let elapsed = clock.elapsed();
+        let elapsed_ms = saturate_millis(elapsed.as_millis());
         let reason = match health {
-            Health::Healthy if elapsed_ms > settings.timeout_ms => RollbackReason::Timeout,
+            Health::Healthy if elapsed > timeout => RollbackReason::Timeout,
             Health::Healthy => {
                 return Decision::Healthy {
                     attempts,
@@ -106,10 +109,9 @@ pub(crate) fn verify_post_update_health(
                 };
             }
             Health::Fatal => RollbackReason::Unhealthy,
-            Health::Pending if elapsed_ms >= settings.timeout_ms => RollbackReason::Timeout,
+            Health::Pending if elapsed >= timeout => RollbackReason::Timeout,
             Health::Pending => {
-                let remaining = settings.timeout_ms - elapsed_ms;
-                clock.sleep_ms(settings.poll_interval_ms.min(remaining));
+                clock.sleep(interval.min(timeout - elapsed));
                 continue;
             }
         };

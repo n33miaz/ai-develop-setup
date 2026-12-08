@@ -17,8 +17,6 @@ mod installer_defaults_tests;
 mod installer_e2e_tests;
 mod journal;
 mod plan;
-// Not called by an update flow yet; the rollback step will use it.
-#[allow(dead_code)]
 mod post_update_health;
 mod powershell_check;
 mod rollback;
