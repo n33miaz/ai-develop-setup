@@ -177,6 +177,7 @@ async fn drive_preserves_task_errors_via_callback() {
 
 #[test]
 fn drift_report_is_written_to_the_private_folder_without_text() {
+    const BODY_SENTINEL: &str = "drifted-body-canary";
     let scratch = temp::Scratch::with_files(
         &format!("drift-{}", ads_daemon::events::new_id().unwrap()),
         &[],
@@ -185,7 +186,7 @@ fn drift_report_is_written_to_the_private_folder_without_text() {
     let private = scratch.path().join("private");
     ads_private_dir::create_dir(&private, &ads_private_dir::Identity::current().unwrap()).unwrap();
     let dir = ControlDir::open_user_owned(&private, false).unwrap();
-    let edited = "<!-- ads:begin instructions v1 -->\nedited\n<!-- ads:end -->\n";
+    let edited = format!("<!-- ads:begin instructions v1 -->\n{BODY_SENTINEL}\n<!-- ads:end -->\n");
     let targets = [
         Target {
             id: "current",
@@ -193,7 +194,7 @@ fn drift_report_is_written_to_the_private_folder_without_text() {
         },
         Target {
             id: "edited",
-            content: Some(edited),
+            content: Some(&edited),
         },
         Target {
             id: "missing",
@@ -216,10 +217,9 @@ fn drift_report_is_written_to_the_private_folder_without_text() {
     let bytes = std::fs::read(private.join(DRIFT_REPORT_FILE)).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(!text.contains("sentinel-text"));
-    // Confidentiality: no installed-target text (RENDERED content "rule one", edited content "edited") appears in the serialized report
-    // Target IDs like "edited" are allowed, but the actual instruction content must not leak
+    // Single-line needles: JSON escapes newlines, so a multi-line one never matches.
     assert!(!text.contains("rule one"));
-    assert!(!text.contains("\nedited\n")); // the edited content without markers
+    assert!(!text.contains(BODY_SENTINEL));
     assert_eq!(serde_json::from_slice::<Report>(&bytes).unwrap(), report);
 
     let again = run_drift_check(&dir, RENDERED, &targets[..1], &[], &config()).unwrap();
