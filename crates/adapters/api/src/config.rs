@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use ads_contracts::CommonIdV1;
 use ads_core::spend::{CapAboveMaximum, MAX_MONTHLY_CAP_MICRO_USD, SpendLimit};
@@ -27,6 +28,8 @@ const KEY_HEADER_EXPECTED: &str = "must be a valid HTTP header name";
 const KEY_PREFIX_EXPECTED: &str = "must be text without control characters";
 const MAX_OUTPUT_TOKENS_EXPECTED: &str = "must be an integer from 1 to 4294967295";
 const MAX_REQUEST_BYTES_EXPECTED: &str = "must be a positive integer in bytes";
+const TIMEOUT_EXPECTED: &str = "must be an integer from 1 to 600000 milliseconds";
+const MAX_TIMEOUT_MS: u32 = 600_000;
 const MONTHLY_CAP_EXPECTED: &str = "must be a finite number";
 const PRICE_EXPECTED: &str =
     "must be a non-negative price up to one billion USD in whole micro-dollars per million tokens";
@@ -61,6 +64,8 @@ struct Raw {
     max_output_tokens: u32,
     max_request_bytes: NonZeroUsize,
     key_aliases: toml::Value,
+    connect_timeout_ms: u32,
+    request_timeout_ms: u32,
 }
 
 struct RawProvider {
@@ -139,6 +144,8 @@ impl Raw {
             max_request_bytes: settings
                 .required("max_request_bytes", MAX_REQUEST_BYTES_EXPECTED)?,
             key_aliases: settings.required("key_aliases", "must be a list of key aliases")?,
+            connect_timeout_ms: settings.required("connect_timeout_ms", TIMEOUT_EXPECTED)?,
+            request_timeout_ms: settings.required("request_timeout_ms", TIMEOUT_EXPECTED)?,
         };
         settings.finish(source)?;
         Ok(raw)
@@ -214,10 +221,19 @@ impl ProviderConfig {
     }
 }
 
+/// How long the network transport waits: to connect (name lookup and TLS included) and for
+/// the whole call, response body included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub request: Duration,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiConfig {
     pub(crate) spend_limit: SpendLimit,
     providers: BTreeMap<String, ProviderConfig>,
+    timeouts: Timeouts,
 }
 
 impl ApiConfig {
@@ -277,6 +293,10 @@ impl ApiConfig {
         check_prefix("key_prefix", &raw.key_prefix)?;
         check_max_tokens("max_output_tokens", raw.max_output_tokens)?;
         let default_aliases = alias_list("key_aliases", &raw.key_aliases)?;
+        let timeouts = Timeouts {
+            connect: timeout("connect_timeout_ms", raw.connect_timeout_ms)?,
+            request: timeout("request_timeout_ms", raw.request_timeout_ms)?,
+        };
 
         let mut providers = BTreeMap::new();
         let mut entries: Vec<_> = entries.into_iter().collect();
@@ -290,6 +310,16 @@ impl ApiConfig {
             }
             let alias = CommonIdV1::new(name.clone())
                 .map_err(|_| invalid(&scope, "alias is not a valid id"))?;
+            // The vault names of keys ignore letter case on Windows.
+            if providers
+                .keys()
+                .any(|other: &String| other.eq_ignore_ascii_case(&name))
+            {
+                return Err(invalid(
+                    scope,
+                    "alias differs from another provider only by letter case",
+                ));
+            }
             let DeValue::Table(table) = entry.into_inner() else {
                 return Err(invalid(scope, "must be a table"));
             };
@@ -300,6 +330,7 @@ impl ApiConfig {
         Ok(Self {
             spend_limit,
             providers,
+            timeouts,
         })
     }
 
@@ -376,6 +407,17 @@ impl ApiConfig {
     pub fn providers(&self) -> impl Iterator<Item = &ProviderConfig> {
         self.providers.values()
     }
+
+    pub fn timeouts(&self) -> Timeouts {
+        self.timeouts
+    }
+}
+
+fn timeout(field: &str, ms: u32) -> Result<Duration, ConfigError> {
+    if ms == 0 || ms > MAX_TIMEOUT_MS {
+        return Err(invalid(field, TIMEOUT_EXPECTED));
+    }
+    Ok(Duration::from_millis(u64::from(ms)))
 }
 
 fn price(field: &str, rate: toml::Spanned<toml::Value>, source: &str) -> Result<u64, ConfigError> {
