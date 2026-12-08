@@ -27,10 +27,12 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 REPO = "example/project"
 VERSION = "0.1.0-rc.1"
 ARCHIVE, MANIFEST, SIGNATURE = (f"ads-{VERSION}{suffix}" for suffix in (".zip", ".update.json", ".update.json.sig"))
+SUFFIX_CASES = ROOT / "crates" / "launcher" / "tests" / "fixtures" / "signature-suffixes.toml"
+ASSET_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 
 
-def plan(tag, **change):
-    return release.draft_plan(dict(CONFIG, **change), tag, ".sig")
+def plan(tag, suffix=".sig", **change):
+    return release.draft_plan(dict(CONFIG, **change), tag, suffix)
 
 
 class DraftConfigTest(unittest.TestCase):
@@ -52,23 +54,31 @@ class DraftConfigTest(unittest.TestCase):
             {"draft_asset_stem": "../ads-{version}"},
             {"draft_asset_stem": ".ads-{version}"},
             {"draft_asset_stem": "ads {version}"},
+            {"draft_asset_stem": "ads-{version}."},
+            {"draft_asset_stem": "ads-{version}.."},
             {"draft_asset_stem": "ads-{version}" + "x" * 100},
             {"draft_asset_stem": 1},
         ):
             with self.subTest(change=change), self.assertRaises(release.ConfigError):
                 release.validate_config(dict(CONFIG, **change))
 
-    def test_signature_suffix_accepts_what_the_launcher_accepts(self):
+    def test_signature_suffix_follows_the_cases_shared_with_the_launcher(self):
+        # The launcher tests read the same file: "release" and "launcher_only" are valid for it, "invalid" is not.
+        with open(SUFFIX_CASES, "rb") as handle:
+            cases = tomllib.load(handle)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "installer.toml"
-            for suffix in (".sig", ".ed25519.sig", ".sig-1", ".a_b"):
-                path.write_text('manifest_signature_suffix = "%s"' % suffix, encoding="utf-8")
-                with self.subTest(suffix=suffix):
-                    self.assertEqual(release.load_signature_suffix(path), suffix)
-            for suffix in (".", ".sig.", "..sig", ".sig/x", ".sig x"):
-                path.write_text('manifest_signature_suffix = "%s"' % suffix, encoding="utf-8")
-                with self.subTest(suffix=suffix), self.assertRaises(release.ConfigError):
-                    release.load_signature_suffix(path)
+            for group in ("release", "launcher_only", "invalid"):
+                for suffix in cases[group]:
+                    with open(path, "wb") as handle:
+                        handle.write(b"manifest_signature_suffix = %s\n" % json.dumps(suffix).encode())
+                    with self.subTest(group=group, suffix=suffix):
+                        if group == "release":
+                            self.assertEqual(release.load_signature_suffix(path), suffix)
+                            self.assertRegex(plan("v0.1.0", suffix=suffix)["signature"], ASSET_NAME)
+                        else:
+                            with self.assertRaises(release.ConfigError):
+                                release.load_signature_suffix(path)
 
     def test_signature_suffix_must_be_an_extension(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -124,6 +134,23 @@ class DraftNameLimitsTest(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 plan(tag)
         self.assertEqual(plan("v0.1.0-rc.locked")["version"], "0.1.0-rc.locked")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_every_accepted_tag_is_a_valid_git_reference(self):
+        def git_accepts(tag):
+            result = subprocess.run(["git", "check-ref-format", f"refs/tags/{tag}"], capture_output=True)
+            return result.returncode == 0
+
+        for tag in ("v0.1.0", "v0.1.0-rc.1", "v1.2.3-alpha-1.x--y.0", "v0.1.0-rc.LOCK", "v0.1.0-lock.rc",
+                    "v0.1.0-a.b.c.d"):
+            with self.subTest(tag=tag):
+                self.assertEqual(plan(tag)["tag"], tag)
+                self.assertTrue(git_accepts(tag))
+        for tag in ("v0.1.0-rc.lock", "v0.1.0-a.lock"):
+            with self.subTest(tag=tag):
+                self.assertFalse(git_accepts(tag))
+                with self.assertRaises(ValueError):
+                    plan(tag)
 
     def test_rejects_windows_reserved_asset_names(self):
         for stem in ("CON.{version}", "nul.{version}", "COM1.{version}", "lpt9.{version}"):
@@ -237,6 +264,11 @@ class DraftWorkflowContractTest(unittest.TestCase):
         for publish in ("gh release edit", "--draft=false", "draft=false", "-X PATCH", "--method PATCH", "-X POST"):
             self.assertNotIn(publish, self.text)
         self.assertIn('[ "$found" != "true $expected" ]', draft)
+
+    def test_sign_and_draft_check_asset_names_with_the_pattern_the_planner_is_tested_against(self):
+        for name in ("sign", "draft"):
+            with self.subTest(job=name):
+                self.assertIn(f"name='{ASSET_NAME}'", self.jobs[name])
 
     def test_no_expression_inside_scripts(self):
         for name, job in self.jobs.items():

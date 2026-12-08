@@ -150,7 +150,7 @@ O workflow `release-draft.yml` roda só por disparo manual na `develop`, com a t
 | Chave de `defaults/release.toml` | Padrão | Uso |
 |---|---|---|
 | `draft_mode` | `create` | `create` cria o rascunho; `dry-run` monta e assina igual, mas só deixa os ativos no artefato da execução. Não há valor que publique. |
-| `draft_asset_stem` | `ads-{version}` | Nome dos ativos sem extensão: `<nome>.zip`, `<nome>.update.json` e `<nome>.update.json` mais o `manifest_signature_suffix` de `defaults/installer.toml`. |
+| `draft_asset_stem` | `ads-{version}` | Nome dos ativos sem extensão, sem terminar em ponto (o Windows o descartaria do nome da pasta de extração): `<nome>.zip`, `<nome>.update.json` e `<nome>.update.json` mais o `manifest_signature_suffix` de `defaults/installer.toml`. |
 
 `wait_attempts` e `wait_interval_seconds`, do mesmo arquivo, limitam a espera até o rascunho aparecer na listagem.
 

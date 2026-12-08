@@ -39,8 +39,10 @@ _PRERELEASE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 DRAFT_VERSION = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-%s(\.%s)*)?$" % (_PRERELEASE_ID, _PRERELEASE_ID)
 )
-ASSET_STEM = re.compile(r"^(?=[A-Za-z0-9{])[A-Za-z0-9._-]*\{version\}[A-Za-z0-9._-]*$")
-SIGNATURE_SUFFIX = re.compile(r"^\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+# Windows drops a trailing dot, so a stem ending in one would not name the extraction folder it announces.
+ASSET_STEM = re.compile(r"^(?=[A-Za-z0-9{])[A-Za-z0-9._-]*\{version\}[A-Za-z0-9._-]*(?<!\.)$")
+# The launcher's rule (installer_config.rs) narrowed to the asset-name characters the release workflow accepts.
+SIGNATURE_SUFFIX = re.compile(r"^\.[A-Za-z0-9._-]*[A-Za-z0-9_-]$")
 RESERVED_NAMES = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])$", re.IGNORECASE)
 MANIFEST_SUFFIX = ".update.json"
 
@@ -84,7 +86,10 @@ def validate_config(raw):
     stem = raw["draft_asset_stem"]
     valid = isinstance(stem, str) and len(stem) <= 100 and ASSET_STEM.fullmatch(stem)
     if not valid or stem.count("{version}") != 1:
-        raise ConfigError("draft_asset_stem deve ter {version} uma vez e só letras, dígitos, ponto, hífen e sublinhado")
+        raise ConfigError(
+            "draft_asset_stem deve ter {version} uma vez e só letras, dígitos, ponto, hífen e sublinhado, sem terminar "
+            "em ponto"
+        )
     return dict(raw)
 
 
@@ -96,7 +101,10 @@ def load_signature_suffix(path=INSTALLER_CONFIG):
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ConfigError("não foi possível ler %s: %s" % (path, error)) from error
     if not isinstance(suffix, str) or not SIGNATURE_SUFFIX.fullmatch(suffix):
-        raise ConfigError("manifest_signature_suffix deve ser um ponto seguido de letras, dígitos, hífen ou sublinhado")
+        raise ConfigError(
+            "manifest_signature_suffix deve começar com ponto, ter só letras, dígitos, ponto, hífen ou sublinhado e "
+            "não terminar em ponto"
+        )
     return suffix
 
 
