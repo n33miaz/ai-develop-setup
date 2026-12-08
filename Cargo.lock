@@ -20,6 +20,7 @@ dependencies = [
  "ads-core",
  "serde",
  "serde_json",
+ "socket2",
  "toml",
  "ureq",
  "zeroize",
