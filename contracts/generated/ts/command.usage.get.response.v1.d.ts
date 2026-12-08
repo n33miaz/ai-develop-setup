@@ -16,6 +16,9 @@ export interface CommandUsageGetResponseV1 {
   jsonrpc: "2.0";
   id: CommonUlidV1;
   result: {
+    /**
+     * Uma entrada por harness, sem repetição; em cada uma, um perfil por account_alias. O JSON Schema não expressa unicidade por campo: o núcleo recusa a resposta com chave repetida.
+     */
     tools: {
       harness: CommonIdV1;
       profiles: {
@@ -40,6 +43,9 @@ export interface CommandUsageGetResponseV1 {
       month: string;
       enabled: boolean;
       monthly_cap_micro_usd: number | null;
+      /**
+       * Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo.
+       */
       spent_micro_usd: number;
     } | null;
   };
