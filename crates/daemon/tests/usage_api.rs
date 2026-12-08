@@ -143,14 +143,14 @@ impl UsageSource for Fixed {
 fn snapshot() -> UsageSnapshot {
     UsageSnapshot {
         tools: vec![UsageTool {
-            harness: "claude".into(),
+            harness: "tool-a".into(),
             profiles: vec![
                 UsageProfile {
                     account_alias: "acct-01".into(),
                     logged_in: true,
                     auth_method: Some("oauth".into()),
-                    provider: Some("anthropic".into()),
-                    plan_type: Some("max".into()),
+                    provider: Some("provider-a".into()),
+                    plan_type: Some("plan-a".into()),
                     quota: Some(UsageQuota {
                         five_hour_pct: Some(42.5),
                         weekly_pct: None,
@@ -191,7 +191,7 @@ async fn serves_the_quota_and_the_budget_of_the_source() {
     let reply = exchange(&mut ws, &command("usage.get", json!({}))).await;
     assert!(valid("urn:ads:command:usage.get.response:1", &reply));
     let tool = &reply["result"]["tools"][0];
-    assert_eq!(tool["harness"], "claude");
+    assert_eq!(tool["harness"], "tool-a");
     assert_eq!(tool["profiles"][0]["quota"]["five_hour_pct"], 42.5);
     assert_eq!(tool["profiles"][0]["quota"]["weekly_pct"], Value::Null);
     assert_eq!(tool["profiles"][1]["quota"], Value::Null);
@@ -244,4 +244,61 @@ async fn an_unknown_param_is_refused() {
     )
     .await;
     assert_eq!(reply["error"]["code"], ApiError::Invalid.code());
+}
+
+async fn refused_as_invalid(snapshot: UsageSnapshot) {
+    let f = fixture(Some(Arc::new(Fixed(snapshot)))).await;
+    let mut ws = authenticated(&f).await;
+    let reply = exchange(&mut ws, &command("usage.get", json!({}))).await;
+    assert!(reply.get("result").is_none(), "{reply}");
+    assert_eq!(reply["error"]["code"], ApiError::UsageInvalid.code());
+    assert_eq!(reply["error"]["message"], ApiError::UsageInvalid.message());
+}
+
+#[tokio::test]
+async fn a_non_finite_percentage_is_never_sent_as_null() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut bad = snapshot();
+        bad.tools[0].profiles[0].quota = Some(UsageQuota {
+            five_hour_pct: Some(10.0),
+            weekly_pct: Some(value),
+        });
+        refused_as_invalid(bad).await;
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_harness_is_never_sent() {
+    let mut bad = snapshot();
+    let mut twin = bad.tools[0].clone();
+    twin.profiles.truncate(1);
+    bad.tools.push(twin);
+    refused_as_invalid(bad).await;
+}
+
+#[tokio::test]
+async fn a_repeated_account_alias_is_never_sent() {
+    let mut bad = snapshot();
+    bad.tools[0].profiles[1].account_alias = "acct-01".into();
+    refused_as_invalid(bad).await;
+}
+
+#[tokio::test]
+async fn a_total_above_the_cap_is_served() {
+    let mut over = snapshot();
+    let cap = ads_core::spend::MAX_MONTHLY_CAP_MICRO_USD;
+    over.budget = Some(UsageBudget::new(
+        2026,
+        12,
+        SpendLimit::new(true, Some(cap)).unwrap(),
+        cap + 250_000,
+    ));
+    let f = fixture(Some(Arc::new(Fixed(over)))).await;
+    let mut ws = authenticated(&f).await;
+    let reply = exchange(&mut ws, &command("usage.get", json!({}))).await;
+    assert!(
+        valid("urn:ads:command:usage.get.response:1", &reply),
+        "{reply}"
+    );
+    assert_eq!(reply["result"]["budget"]["spent_micro_usd"], cap + 250_000);
 }

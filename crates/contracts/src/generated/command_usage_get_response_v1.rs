@@ -52,6 +52,8 @@ pub struct CommandUsageGetResponseV1Result {
     pub budget: Option<CommandUsageGetResponseV1ResultBudget>,
 }
 
+/// Uma entrada por harness, sem repetição; em cada uma, um perfil por account_alias. O JSON Schema não expressa unicidade por campo: o núcleo recusa a resposta com chave repetida.
+///
 /// `result.tools` in `urn:ads:command:usage.get.response:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "Vec<CommandUsageGetResponseV1ResultToolsItem>")]
@@ -409,6 +411,8 @@ impl Serialize for CommandUsageGetResponseV1ResultBudgetMonthlyCapMicroUsd {
     }
 }
 
+/// Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo.
+///
 /// `result.budget.spent_micro_usd` in `urn:ads:command:usage.get.response:1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "u64")]
@@ -416,7 +420,7 @@ pub struct CommandUsageGetResponseV1ResultBudgetSpentMicroUsd(u64);
 
 impl CommandUsageGetResponseV1ResultBudgetSpentMicroUsd {
     pub fn new(value: u64) -> Result<Self, ContractError> {
-        if (0..=1000000000000000).contains(&value) {
+        if (0..=9007199254740991).contains(&value) {
             Ok(Self(value))
         } else {
             Err(ContractError::new(

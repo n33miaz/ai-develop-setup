@@ -93,7 +93,7 @@ async fn serve(service: Option<Arc<OrganizeService>>) -> Fixture {
     .await
 }
 
-/// Sends `value` and reads the reply, which must be a server message of version 11.
+/// Sends `value` and reads the reply, which must be a server message of version 12.
 async fn ask(ws: &mut Socket, value: &Value) -> Value {
     transmit(ws, value).await;
     let Message::Text(text) = bounded(ws.next()).await.unwrap().unwrap() else {

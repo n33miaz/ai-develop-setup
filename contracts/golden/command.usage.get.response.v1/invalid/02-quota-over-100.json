@@ -4,14 +4,14 @@
   "result": {
     "tools": [
       {
-        "harness": "claude",
+        "harness": "tool-a",
         "profiles": [
           {
             "account_alias": "acct-01",
             "logged_in": true,
             "auth_method": "oauth",
-            "provider": "anthropic",
-            "plan_type": "max",
+            "provider": "provider-a",
+            "plan_type": "plan-a",
             "quota": {
               "five_hour_pct": 101,
               "weekly_pct": null

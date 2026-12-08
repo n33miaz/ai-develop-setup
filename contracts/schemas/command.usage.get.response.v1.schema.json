@@ -28,6 +28,7 @@
         "tools": {
           "type": "array",
           "uniqueItems": true,
+          "description": "Uma entrada por harness, sem repetição; em cada uma, um perfil por account_alias. O JSON Schema não expressa unicidade por campo: o núcleo recusa a resposta com chave repetida.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -148,7 +149,8 @@
                 "spent_micro_usd": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 1000000000000000
+                  "maximum": 9007199254740991,
+                  "description": "Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo."
                 }
               }
             },
@@ -168,14 +170,14 @@
       "result": {
         "tools": [
           {
-            "harness": "claude",
+            "harness": "tool-a",
             "profiles": [
               {
                 "account_alias": "acct-01",
                 "logged_in": true,
                 "auth_method": "oauth",
-                "provider": "anthropic",
-                "plan_type": "max",
+                "provider": "provider-a",
+                "plan_type": "plan-a",
                 "quota": {
                   "five_hour_pct": 42.5,
                   "weekly_pct": null

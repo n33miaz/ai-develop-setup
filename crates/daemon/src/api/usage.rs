@@ -3,6 +3,7 @@
 use ads_core::spend::SpendLimit;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// Window of the last quota observation, in percent of the window used.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -59,8 +60,29 @@ pub struct UsageSnapshot {
 }
 
 impl UsageSnapshot {
-    pub(crate) fn result(&self) -> Value {
-        json!({"tools": self.tools, "budget": self.budget})
+    /// The `result` of `usage.get`, or `None` when the snapshot breaks a rule the schema cannot
+    /// state: a non-finite percentage (serde writes it as `null`, which reads as "never observed")
+    /// or a repeated harness or account alias (the keys clients index by).
+    pub(crate) fn result(&self) -> Option<Value> {
+        let mut harnesses = HashSet::new();
+        for tool in &self.tools {
+            let mut aliases = HashSet::new();
+            let unique = harnesses.insert(tool.harness.as_str())
+                && tool
+                    .profiles
+                    .iter()
+                    .all(|p| aliases.insert(p.account_alias.as_str()));
+            let finite = tool.profiles.iter().filter_map(|p| p.quota).all(|q| {
+                [q.five_hour_pct, q.weekly_pct]
+                    .into_iter()
+                    .flatten()
+                    .all(f64::is_finite)
+            });
+            if !unique || !finite {
+                return None;
+            }
+        }
+        Some(json!({"tools": self.tools, "budget": self.budget}))
     }
 }
 

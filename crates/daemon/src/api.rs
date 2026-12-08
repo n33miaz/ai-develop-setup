@@ -1590,8 +1590,11 @@ async fn connection(
                         let result = if command["params"]["_meta"]["origin"] == "local" {
                             let (usage, id) = (usage.clone(), id.clone());
                             tokio::task::spawn_blocking(move || {
-                                let reply = json!({"jsonrpc": "2.0", "id": id, "result": usage.snapshot().result()});
-                                ads_contracts::reencode("urn:ads:command:usage.get.response:1", reply)
+                                usage
+                                    .snapshot()
+                                    .result()
+                                    .map(|result| json!({"jsonrpc": "2.0", "id": id, "result": result}))
+                                    .and_then(|reply| ads_contracts::reencode("urn:ads:command:usage.get.response:1", reply))
                                     .and_then(Result::ok)
                                     .ok_or(ApiError::UsageInvalid)
                             })
