@@ -309,7 +309,7 @@ Recusado inteiro, por falta de definição (o caminho mais restritivo): alvo com
 
 ```
 Targets::new(vec![(Tool::Claude, "<pasta>/CLAUDE.md")], Settings::defaults())
-targets.plan(arquivo, texto_renderizado) -> Plan { change, before, diff }   // nada é gravado
+targets.plan(arquivo, texto_renderizado) -> Plan { change, before, diff, block_bytes, max_block_bytes }   // nada é gravado
 targets.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Applied { change, backup }
                                        // ou Err(Unconfirmed { change, backup, cause }) se falhar depois de gravar
 ```
@@ -330,6 +330,7 @@ targets.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Applied { chang
 | `max_file_bytes` | 1048576 | Maior arquivo lido ou gravado. |
 | `max_backups` | 99 | Cópias do mesmo dia antes de recusar. |
 | `max_diff_cells` | 1000000 | Tamanho máximo da tabela do diff do bloco; acima dele o diff lista o bloco velho como removido e o novo como acrescentado. |
+| `max_block_bytes` | 8192 | Maior bloco gerenciado, do marcador de abertura ao de fechamento. Acima dele `plan` e `apply` recusam com `BlockTooLarge { bytes, cap }` e nada é gravado. |
 
 Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e chave desconhecida são recusados.
 
