@@ -94,6 +94,9 @@ pub enum Error {
     /// The file name is not the one the tool documents, letter by letter.
     WrongFileName,
     DuplicateTarget,
+    /// The folder of a target is the folder of another, as the system compares names: ADR 0031
+    /// allows one instructions file per folder.
+    SharedFolder,
     /// The folder of a target is inside the folder of another: reaching it would list that
     /// folder on Windows, where every folder above is listed to check the spelling.
     NestedTarget,
@@ -283,8 +286,8 @@ fn parse_target(file: &Path) -> Result<AbsPath, Error> {
 
 impl Targets {
     /// Two paths that name one file on this system are one target: on Windows the case of
-    /// ASCII letters does not tell them apart. Two targets may share a folder, but a folder
-    /// inside another, or below a tool folder, is refused.
+    /// ASCII letters does not tell them apart. A folder holds one target (ADR 0031); a folder
+    /// shared with another target, inside another, or below a tool folder is refused.
     pub fn new(list: Vec<(Tool, PathBuf)>, settings: Settings) -> Result<Self, Error> {
         let mut targets: Vec<Target> = Vec::with_capacity(list.len());
         let mut folders: Vec<AbsPath> = Vec::with_capacity(list.len());
@@ -313,6 +316,10 @@ impl Targets {
             let folder = file.parent().and_then(|folder| folder.to_str());
             let folder =
                 AbsPath::parse(folder.ok_or(Error::BadPath)?).map_err(|_| Error::BadPath)?;
+            let shared = |other: &AbsPath| folder.is_within(other) && other.is_within(&folder);
+            if folders.iter().any(shared) {
+                return Err(Error::SharedFolder);
+            }
             let nested = |other: &AbsPath| {
                 folder.is_strictly_within(other) || other.is_strictly_within(&folder)
             };

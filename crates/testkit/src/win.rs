@@ -1,4 +1,4 @@
-//! The one system call of the kit: closing this process, or its token, to every other process.
+//! Windows helpers for test processes.
 //! Every `unsafe` block of the crate lives here and is listed in `docs/unsafe.md`.
 #![allow(unsafe_code)]
 
@@ -15,7 +15,78 @@ use windows::Win32::Security::{
     PSECURITY_DESCRIPTOR, TOKEN_ACCESS_MASK,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::{
+    Foundation::HWND,
+    System::Console::GetConsoleWindow,
+    UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, IsWindowVisible},
+};
 use windows::core::PCWSTR;
+
+/// Checks the window the user sees for this process's console, including a minimized one. Under
+/// a terminal such as Windows Terminal the console window is a hidden pseudo window owned by the
+/// terminal's window, so the root owner counts too.
+pub fn console_window_visible() -> bool {
+    // SAFETY: these calls only read the current console's window handle, its root owner and
+    // their visibility; a stale or null handle makes them return null or false.
+    unsafe {
+        seen_window_visible(
+            GetConsoleWindow(),
+            |window| GetAncestor(window, GA_ROOTOWNER),
+            |window| IsWindowVisible(window).as_bool(),
+        )
+    }
+}
+
+fn seen_window_visible(
+    console: HWND,
+    root_owner: impl Fn(HWND) -> HWND,
+    visible: impl Fn(HWND) -> bool,
+) -> bool {
+    if console.is_invalid() {
+        return false;
+    }
+    let owner = root_owner(console);
+    visible(console) || (!owner.is_invalid() && owner != console && visible(owner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HWND, seen_window_visible};
+
+    const NONE: HWND = HWND(std::ptr::null_mut());
+    const CONSOLE: HWND = HWND(std::ptr::without_provenance_mut(1));
+    const TERMINAL: HWND = HWND(std::ptr::without_provenance_mut(2));
+
+    fn check(console: HWND, owner: HWND, shown: &[HWND]) -> bool {
+        seen_window_visible(
+            console,
+            |window| if window == console { owner } else { NONE },
+            |window| shown.contains(&window),
+        )
+    }
+
+    #[test]
+    fn no_console_window_is_not_visible() {
+        assert!(!check(NONE, NONE, &[NONE]));
+    }
+
+    #[test]
+    fn visible_classic_console_is_visible() {
+        assert!(check(CONSOLE, CONSOLE, &[CONSOLE]));
+    }
+
+    #[test]
+    fn hidden_pseudo_window_of_a_visible_terminal_is_visible() {
+        assert!(check(CONSOLE, TERMINAL, &[TERMINAL]));
+    }
+
+    #[test]
+    fn hidden_console_without_a_visible_owner_is_not_visible() {
+        assert!(!check(CONSOLE, CONSOLE, &[]));
+        assert!(!check(CONSOLE, NONE, &[]));
+        assert!(!check(CONSOLE, TERMINAL, &[]));
+    }
+}
 
 /// Memory the system allocated for the caller, released with `LocalFree` when dropped.
 struct LocalMemory(*mut core::ffi::c_void);

@@ -183,17 +183,40 @@ fn a_folder_inside_another_registered_folder_is_refused() {
     let inner = sandbox.dir("profile/nested");
     let claude = (Tool::Claude, outer.join("CLAUDE.md"));
     let codex = (Tool::Codex, inner.join("AGENTS.md"));
-    for list in [
-        vec![claude.clone(), codex.clone()],
-        vec![codex.clone(), claude.clone()],
-    ] {
+    for list in [vec![claude.clone(), codex.clone()], vec![codex, claude]] {
         assert!(matches!(
             Targets::new(list, Settings::defaults()),
             Err(Error::NestedTarget)
         ));
     }
-    let same_folder = vec![claude, (Tool::Codex, outer.join("AGENTS.md"))];
-    assert!(Targets::new(same_folder, Settings::defaults()).is_ok());
+}
+
+/// ADR 0031 allows one instructions file per folder: a second tool registered in the same
+/// folder would have another file, and its copies, created in a tool's folder.
+#[test]
+fn two_targets_in_one_folder_are_refused() {
+    let sandbox = Sandbox::new("instructions-shared-folder");
+    let dir = sandbox.dir("profile");
+    let other_case = PathBuf::from(dir.to_str().unwrap().replace("profile", "PROFILE"));
+    let claude = (Tool::Claude, dir.join("CLAUDE.md"));
+    for other in [dir.join("AGENTS.md"), other_case.join("AGENTS.md")] {
+        let codex = (Tool::Codex, other.clone());
+        for list in [
+            vec![claude.clone(), codex.clone()],
+            vec![codex.clone(), claude.clone()],
+        ] {
+            let result = Targets::new(list, Settings::defaults());
+            if other.starts_with(&dir) || cfg!(windows) {
+                assert!(matches!(result, Err(Error::SharedFolder)), "{other:?}");
+            } else {
+                assert!(
+                    result.is_ok(),
+                    "two folders on a system that tells case apart"
+                );
+            }
+        }
+    }
+    assert!(sandbox.sentinel_is_intact());
 }
 
 /// A profile below an unregistered tool folder would have that folder listed on Windows,

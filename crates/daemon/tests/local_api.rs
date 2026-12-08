@@ -33,6 +33,8 @@ mod peer;
 mod session_cleanup;
 #[path = "local_api/sessions.rs"]
 mod sessions;
+#[path = "common/temp.rs"]
+mod temp;
 #[path = "local_api/tool_discovery.rs"]
 mod tool_discovery;
 #[path = "local_api/tool_launch.rs"]
