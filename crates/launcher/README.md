@@ -142,11 +142,14 @@ nunca abre credencial (C1). Quem fornece o status implementa `StatusSource` usan
 status da ferramenta. As pastas e as fontes de status vêm de quem chama.
 
 O módulo `vault_check` confere se o cofre do sistema responde para a conta atual, sem gravar, ler
-nem abrir nenhuma entrada. O trait `VaultProbe` devolve `Ready`, `Unavailable { reason }` ou
+nem receber nenhuma entrada. O trait `VaultProbe` devolve `Ready`, `Unavailable { reason }` ou
 `PermissionDenied { reason }`; a razão nunca traz conteúdo de segredo. A sonda padrão
 (`OsVaultProbe`) fica isolada no lançador, que não depende do adaptador de cofre: no Windows ela
-lista o Gerenciador de Credenciais com um filtro que nenhuma entrada casa, e "não encontrado"
-significa cofre pronto; acesso negado vira `PermissionDenied` e qualquer outra falha, `Unavailable`.
+pergunta só a persistência máxima que a sessão aceita por tipo de credencial, pela fronteira
+`SessionPersistence`, que não devolve entradas. Se a sessão aceita, para o tipo de credencial
+genérica, a persistência na máquina com que o adaptador de cofre grava, o cofre está pronto; a
+sonda não confere se existe alguma credencial. Acesso negado vira `PermissionDenied` e qualquer
+outra resposta, `Unavailable`.
 Nas outras plataformas o resultado é `Unavailable`. `first_run::plan_with_vault` guarda o resultado
 em `Plan.vault`; com o cofre sondado e não pronto, `Plan::is_complete` é falso. `plan` e `apply`
 não sondam o cofre (`vault` fica vazio). `--installer-plan` sonda o cofre, mas o relatório de

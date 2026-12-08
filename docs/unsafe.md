@@ -1,6 +1,6 @@
 # Orçamento de `unsafe`
 
-Regra: `unsafe_code = "forbid"` vale para todo o workspace (`[workspace.lints.rust]` no `Cargo.toml` da raiz) e cada crate herda com `[lints] workspace = true`. As exceções em uso são sete, cada uma com uma tabela `[lints]` própria com `unsafe_code = "deny"` e o lint liberado apenas em módulos compilados no Windows: `ads-ptyhost` (`crates/ptyhost/src/win.rs`), `ads-adapter-fs` (`crates/adapters/fs/src/sys/windows.rs`), `ads-testkit` (`crates/testkit/src/win.rs`), `ads-adapter-vault` (`crates/adapters/vault/src/windows.rs`), `ads-private-dir` (`crates/private-dir/src/platform/win.rs`), `ads-launcher` (`crates/launcher/src/console/win.rs` e `crates/launcher/src/shortcuts/win.rs`) e `ads-shell` (`crates/shell/src/stdin.rs`). O `ads-testkit` é só de teste: entra apenas como dependência de desenvolvimento e não chega a nenhum binário do produto, nem com `--all-features`. Fora desses módulos, `unsafe` continua reprovando a compilação. O `python tools/check_deps.py check` (job `rust` do CI) reprova a tabela copiada que divergir de `[workspace.lints]` além do `unsafe_code`, para um lint novo do workspace não ficar de fora dessas exceções.
+Regra: `unsafe_code = "forbid"` vale para todo o workspace (`[workspace.lints.rust]` no `Cargo.toml` da raiz) e cada crate herda com `[lints] workspace = true`. As exceções em uso são sete, cada uma com uma tabela `[lints]` própria com `unsafe_code = "deny"` e o lint liberado apenas em módulos compilados no Windows: `ads-ptyhost` (`crates/ptyhost/src/win.rs`), `ads-adapter-fs` (`crates/adapters/fs/src/sys/windows.rs`), `ads-testkit` (`crates/testkit/src/win.rs`), `ads-adapter-vault` (`crates/adapters/vault/src/windows.rs`), `ads-private-dir` (`crates/private-dir/src/platform/win.rs`), `ads-launcher` (`crates/launcher/src/console/win.rs` e `crates/launcher/src/shortcuts/win.rs`) e `ads-shell` (`crates/shell/src/stdin.rs`). O `ads-testkit` é só de teste: entra apenas como dependência de desenvolvimento (chave `dev_allow` de `defaults/dependency-matrix.toml`, conferida pelo `check_deps.py`) e não chega a nenhum binário do produto, nem com `--all-features`. Fora desses módulos, `unsafe` continua reprovando a compilação. O `python tools/check_deps.py check` (job `rust` do CI) reprova a tabela copiada que divergir de `[workspace.lints]` além do `unsafe_code`, para um lint novo do workspace não ficar de fora dessas exceções.
 
 A contagem só sobe com justificativa aqui.
 
@@ -8,7 +8,7 @@ A contagem só sobe com justificativa aqui.
 |---|---|---|
 | `ads-ptyhost` | 30 | chamadas da API do Windows, listadas abaixo |
 | `ads-adapter-fs` | 11 | chamadas da API do Windows para abrir, mover e apagar por identificador aberto, para classificar o volume e para criar a cópia e o arquivo novo do bloco de instruções só com o usuário na lista de acesso, listadas abaixo; no Linux as mesmas operações vêm do `rustix`, sem `unsafe` |
-| `ads-testkit` | 7 | só de teste, fora de qualquer binário do produto; listados abaixo |
+| `ads-testkit` | 8 | só de teste, fora de qualquer binário do produto; listados abaixo |
 | `ads-adapter-vault` | 6 | operações por nome no cofre do Windows e tratamento da memória devolvida |
 | `ads-private-dir` | 21 | chamadas da API do Windows para criar pastas privadas e arquivos de controle só do usuário, conferir dono e lista de acesso e operar relativo à pasta aberta, listadas abaixo (3 delas habilitadas em testes ou com `test-support`); no Unix o mesmo vem da biblioteca padrão e do `rustix`, sem `unsafe` |
 | `ads-launcher` | 16 | tratador de interrupções do console, leitura do horário de início do próprio processo e serialização de atalhos `.lnk` via COM (`ShellLink`), com 5 blocos de teste |
@@ -56,12 +56,13 @@ A biblioteca padrão só abre, move e apaga por caminho, e um caminho é resolvi
 
 ## `ads-testkit` (`crates/testkit/src/win.rs`), só de teste
 
-Um processo filho do binário de teste fecha o próprio processo ou o próprio token a todos menos à conta do sistema, para fazer o papel do servidor de outra conta sem criar conta nem mudar permissões da máquina. O crate é dependência de desenvolvimento do `ads-ptyhost` e do `ads-daemon` e de nenhum outro alvo.
+Um processo filho do binário de teste fecha o próprio processo ou o próprio token a todos menos à conta do sistema, para fazer o papel do servidor de outra conta sem criar conta nem mudar permissões da máquina. Os testes que criam um console próprio consultam a visibilidade da janela desse console.
 
 | Onde | Blocos | Chamada | Motivo |
 |---|---|---|---|
 | `LocalMemory::drop` | 1 | `LocalFree` | liberar o descritor de segurança que o sistema alocou |
 | `restrict_own_process` | 6 | `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `GetSecurityDescriptorDacl`, `GetCurrentProcess`, `OpenProcessToken` (só `WRITE_DAC`), `OwnedHandle::from_raw_handle`, `SetSecurityInfo` | trocar a lista de acesso do próprio processo ou do próprio token |
+| `console_window_visible` | 1 | `GetConsoleWindow`, `GetAncestor`, `IsWindowVisible` | detectar uma janela de console visível, inclusive minimizada ou hospedada por um terminal como o Windows Terminal (dona da janela oculta do console) |
 
 ## `ads-adapter-vault` (`crates/adapters/vault/src/windows.rs`)
 

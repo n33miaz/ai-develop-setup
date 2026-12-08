@@ -72,6 +72,7 @@ def check_graph(metadata, kinds, crates):
         if declared is not None and declared != actual:
             problems.append("%s lives in %s but the matrix says %s" % (name, actual, declared))
         allow = set(rule.get("allow", []))
+        dev_allow = set(rule.get("dev_allow", []))
         forbid = set(rule.get("forbid_external", []))
         for dep in pkg["dependencies"]:
             kind = dep.get("kind") or "normal"
@@ -79,7 +80,13 @@ def check_graph(metadata, kinds, crates):
                 continue
             dep_name = dep["name"]
             if dep_name in members:
-                if dep_name not in allow:
+                if dep_name in dev_allow and dep_name not in allow:
+                    if kind != "dev":
+                        problems.append(
+                            "%s -> %s (%s dependency not allowed; allowed only as a dev-dependency)"
+                            % (name, dep_name, kind)
+                        )
+                elif dep_name not in allow:
                     problems.append(
                         "%s -> %s (%s dependency not allowed; allowed: %s)"
                         % (name, dep_name, kind, ", ".join(sorted(allow)) or "nothing internal")
@@ -138,7 +145,7 @@ def check_modules_map(crates, modules_text):
 def render_doc(kinds, crates):
     reverse = {name: [] for name in crates}
     for name, rule in crates.items():
-        for dep in rule.get("allow", []):
+        for dep in rule.get("allow", []) + rule.get("dev_allow", []):
             if dep in reverse:
                 reverse[dep].append(name)
     lines = [
@@ -148,7 +155,8 @@ def render_doc(kinds, crates):
         "Não edite à mão: mude a matriz e regenere.",
         "",
         "Regra (P2): cada crate só importa os crates internos da coluna \"Pode depender de\"; "
-        "o que não está lá é proibido. O teste lê `cargo metadata` e reprova a diferença; "
+        "o que não está lá é proibido. Um crate marcado \"(só dev)\" entra só como "
+        "dependência de desenvolvimento. O teste lê `cargo metadata` e reprova a diferença; "
         "o CI roda `python tools/check_deps.py check` em todo PR. "
         "Tipos de dependência que contam: %s." % ", ".join("`%s`" % k for k in sorted(kinds)),
         "",
@@ -157,7 +165,9 @@ def render_doc(kinds, crates):
     ]
     for name in sorted(crates):
         rule = crates[name]
-        allow = ", ".join("`%s`" % a for a in sorted(rule.get("allow", []))) or "nada interno"
+        allowed = ["`%s`" % a for a in sorted(rule.get("allow", []))]
+        allowed += ["`%s` (só dev)" % a for a in sorted(rule.get("dev_allow", []))]
+        allow = ", ".join(allowed) or "nada interno"
         users = ", ".join("`%s`" % u for u in sorted(reverse[name])) or "ninguém"
         forbid = ", ".join("`%s`" % f for f in sorted(rule.get("forbid_external", []))) or "nenhuma listada"
         lines.append("| `%s` | `%s` | %s | %s | %s |" % (name, rule.get("path", ""), allow, users, forbid))
