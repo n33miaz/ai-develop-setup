@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/clean-pc.yml"
+      - "docs/installer.md"
       - "tools/bootstrap.ps1"
       - "tools/test_bootstrap.py"
       - "tools/clean_pc_check.py"
