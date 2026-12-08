@@ -280,6 +280,16 @@ da instalação antes de tentar de novo. A remoção automática dessa montagem 
 | `create_desktop_shortcut` | `false` | Cria o atalho `.lnk` na área de trabalho do usuário no Windows. |
 | `shortcut_name` | `"ai-develop-setup"` | Nome simples do arquivo do atalho, sem `.lnk`. |
 
+### Comando único
+
+`ads-launcher --install --package <dir> [--manifest <file>]` junta o que está acima num só comando.
+Pergunta uma vez se pode instalar (`[y/N]`; só `y` ou `yes` segue, e uma entrada fechada recusa sem
+gravar nada) e depois roda, em ordem: `--installer-apply --consent --package` (conferência do
+pacote, pastas, consulta de status, instalação do pacote e atalhos), o plano de primeiro uso em
+simulação sobre as pastas do instalador e o resumo, com o estado de cada pasta, as ferramentas de
+`first_run_tools` e o caminho do diário. Para na primeira falha, com o motivo e sem resumo, e uma nova
+execução retoma pelo diário. Não grava nada além dos passos que compõe.
+
 ## Diário de instalação
 
 O módulo `journal` grava o resultado de cada passo de instalação num arquivo só-anexo,

@@ -1,0 +1,27 @@
+# Ficha da máquina (tools/machine_facts.py). Explicação de cada chave em docs/machine-facts.md.
+
+[sheet]
+max_bytes = 1600
+timeout_seconds = 10
+git_bash = ""
+
+[binaries]
+names = ["git", "gh", "python", "python3", "node", "npm", "cargo", "pwsh", "winget", "curl", "openssl", "sed", "awk", "grep"]
+
+[[traps]]
+os = "windows"
+text = "Windows PowerShell 5.1 rejects `&&` and `||`."
+source = "PowerShell docs, about_Pipeline_Chain_Operators"
+date = "2026-12-08"
+
+[[traps]]
+os = "windows"
+text = "In Windows PowerShell 5.1 `curl` is an alias of Invoke-WebRequest."
+source = "PowerShell docs, about_Aliases"
+date = "2026-12-08"
+
+[[traps]]
+os = "windows"
+text = "Some agent Bash tools halve double backslashes, even in quoted heredocs."
+source = "issue #905"
+date = "2026-12-08"
