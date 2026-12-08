@@ -278,4 +278,73 @@ mod tests {
         let all = ring.replay(ReplayFrom::Oldest).unwrap();
         assert_eq!(seqs(&all), [3, 4, 5, 6, 7]);
     }
+
+    /// Exercises the ReplayFrom::Seq skip path with a ring that has
+    /// multiple chunks after eviction. The skip calculation is
+    /// `requested - oldest`. An off-by-one error here would return
+    /// the wrong chunk or panic.
+    #[test]
+    fn replay_seq_skip_calculation_after_eviction() {
+        let mut ring = ReplayRing::new(10);
+        // Push 10 chunks of 1 byte each (seqs 1-10), capacity is 10 bytes
+        for i in 1..=10 {
+            ring.push(&[i as u8]);
+        }
+        // All 10 fit exactly
+        assert_eq!(ring.oldest_seq(), Seq(1));
+        assert_eq!(ring.next_seq(), Seq(11));
+
+        // Push one more to trigger eviction of seq 1
+        ring.push(&[11]);
+        // Now oldest is 2, next is 12, held: seqs 2-11 (10 bytes)
+        assert_eq!(ring.oldest_seq(), Seq(2));
+        assert_eq!(ring.next_seq(), Seq(12));
+
+        // Request seq 5: skip = 5 - 2 = 3, should get seqs 5-11
+        let from_five = ring.replay(ReplayFrom::Seq(Seq(5))).unwrap();
+        assert_eq!(seqs(&from_five), [5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(bytes(&from_five), [5, 6, 7, 8, 9, 10, 11]);
+
+        // Request seq 2 (oldest): skip = 2 - 2 = 0, should get all
+        let from_oldest = ring.replay(ReplayFrom::Seq(Seq(2))).unwrap();
+        assert_eq!(seqs(&from_oldest), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+        // Request seq 11 (newest): skip = 11 - 2 = 9, should get only seq 11
+        let from_newest = ring.replay(ReplayFrom::Seq(Seq(11))).unwrap();
+        assert_eq!(seqs(&from_newest), [11]);
+        assert_eq!(bytes(&from_newest), [11]);
+
+        // Request next_seq (12): should return empty
+        let from_next = ring.replay(ReplayFrom::Seq(Seq(12))).unwrap();
+        assert!(from_next.is_empty());
+    }
+
+    /// Tests skip calculation when the ring has wrapped around multiple times
+    /// and we request a sequence in the middle of the held range.
+    #[test]
+    fn replay_seq_skip_multiple_wraps() {
+        let mut ring = ReplayRing::new(4);
+        // Push 20 single-byte chunks, capacity 4 -> only last 4 held
+        for i in 1..=20 {
+            ring.push(&[i as u8]);
+        }
+        // After 20 pushes of 1 byte each with capacity 4:
+        // seqs 17, 18, 19, 20 held (4 bytes)
+        assert_eq!(ring.oldest_seq(), Seq(17));
+        assert_eq!(ring.next_seq(), Seq(21));
+
+        // Request seq 18: skip = 18 - 17 = 1, should get 18, 19, 20
+        let from_18 = ring.replay(ReplayFrom::Seq(Seq(18))).unwrap();
+        assert_eq!(seqs(&from_18), [18, 19, 20]);
+        assert_eq!(bytes(&from_18), [18, 19, 20]);
+
+        // Request seq 19: skip = 19 - 17 = 2, should get 19, 20
+        let from_19 = ring.replay(ReplayFrom::Seq(Seq(19))).unwrap();
+        assert_eq!(seqs(&from_19), [19, 20]);
+        assert_eq!(bytes(&from_19), [19, 20]);
+
+        // Request seq 17 (oldest): skip = 0, should get all 4
+        let from_17 = ring.replay(ReplayFrom::Seq(Seq(17))).unwrap();
+        assert_eq!(seqs(&from_17), [17, 18, 19, 20]);
+    }
 }
