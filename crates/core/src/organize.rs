@@ -107,7 +107,8 @@ pub struct OrganizePolicy {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PolicyError {
     Syntax(String),
-    /// A folder name that is empty, has a separator, or is not safe on Windows and POSIX alike.
+    /// A folder name that is empty, has a separator, is not safe on Windows and POSIX alike, or
+    /// names a repository marker or the configuration folder of an AI CLI.
     FolderName(String),
     /// Two folders (in lower or upper case) share a name, the backup folder included.
     FolderClash(String),
@@ -143,7 +144,8 @@ impl OrganizePolicy {
             .into_iter()
             .chain(raw.categories.keys().map(String::as_str));
         for name in names {
-            if !portable_name(name) {
+            // A folder the planner would refuse as a root is never one it fills.
+            if !portable_name(name) || same_name_loosely(name, ".git") || is_cli_config_dir(name) {
                 return Err(PolicyError::FolderName(name.to_owned()));
             }
             if !folders.insert(name) {
@@ -310,6 +312,15 @@ impl fmt::Display for VerifyError {
 
 impl Error for VerifyError {}
 
+/// Whether a folder of this name holds the login of an AI CLI. By prefix: a second profile is
+/// often named after the first, as in `.codex-work`.
+fn is_cli_config_dir(name: &str) -> bool {
+    let (lower, upper) = (name.to_lowercase(), name.to_uppercase());
+    CLI_CONFIG_DIRS
+        .iter()
+        .any(|dir| lower.starts_with(dir) || upper.starts_with(&dir.to_uppercase()))
+}
+
 fn is_credential_file(name: &str) -> bool {
     CLI_CREDENTIAL_FILES
         .iter()
@@ -361,13 +372,7 @@ fn check_root(
         .cli_profiles
         .iter()
         .any(|profile| root.is_loosely_within(profile) || profile.is_loosely_within(root));
-    // By prefix: a second profile is often named after the first, as in `.codex-work`.
-    let config_dir = root.components().iter().any(|component| {
-        let (lower, upper) = (component.to_lowercase(), component.to_uppercase());
-        CLI_CONFIG_DIRS
-            .iter()
-            .any(|dir| lower.starts_with(dir) || upper.starts_with(&dir.to_uppercase()))
-    });
+    let config_dir = root.components().iter().any(|c| is_cli_config_dir(c));
     if in_profile || config_dir || entries.iter().any(|e| is_credential_file(&e.name)) {
         return Err(PlanError::RootIsCliConfig);
     }
@@ -415,7 +420,8 @@ pub fn admit_root(
 /// backup location under `<backup_dir>/<plan_id>/<name>`. Every item starts without consent.
 /// Folders, links, special files, hidden files and names that clash with a target folder or
 /// with each other are listed as skipped and never moved. So is a file whose target or backup
-/// folder is listed as something other than a directory. A chosen folder outside the roots of the
+/// folder is listed as something other than a directory, or under names that differ only in
+/// case. A chosen folder outside the roots of the
 /// gate, one the `fence` denies, or a repository, backup or quarantine folder gets no plan at all.
 pub fn plan(
     policy: &OrganizePolicy,
@@ -442,9 +448,11 @@ pub fn plan(
             repeated.insert(&entry.name);
         }
     }
+    // A target folder listed as anything but one plain directory: a file, a link, or names
+    // that differ only in case. The same rule as [`verify`] reads from the skipped items.
     let blocked: LooseNames = entries
         .iter()
-        .filter(|e| e.kind != EntryKind::Directory)
+        .filter(|e| e.kind != EntryKind::Directory || repeated.contains(&e.name))
         .map(|e| e.name.as_str())
         .filter(|name| reserved.contains(name))
         .collect();
@@ -545,7 +553,9 @@ pub fn grant_consent(
 
 /// Checks a record that may have been changed since it was planned: its folder still passes the
 /// fence, its entries are within the policy limit and name no repository marker or credential
-/// file, and every move is the one the policy gives its source. It reads no disk, so it cannot see
+/// file, and every move is the one the policy gives its source: no source is also a skipped name,
+/// and no move goes into a target or backup folder that a skipped item other than a directory
+/// names. It reads no disk, so it cannot see
 /// what the folder lists now.
 pub fn verify(
     plan: &RecordOrganizePlanV1,
@@ -567,6 +577,20 @@ pub fn verify(
         }));
     }
     let reserved = policy.reserved();
+    let skipped = plan.skipped.as_slice();
+    let listed: LooseNames = skipped.iter().map(|item| item.name.as_str()).collect();
+    let mut first_seen = LooseNames::default();
+    let mut repeated = LooseNames::default();
+    for item in skipped {
+        if !first_seen.insert(item.name.as_str()) {
+            repeated.insert(item.name.as_str());
+        }
+    }
+    let blocked: LooseNames = skipped
+        .iter()
+        .filter(|item| item.reason != Reason::Directory || repeated.contains(item.name.as_str()))
+        .map(|item| item.name.as_str())
+        .collect();
     let mut seen = LooseNames::default();
     for (index, item) in plan.moves.as_slice().iter().enumerate() {
         let source = item.source.as_str();
@@ -578,7 +602,10 @@ pub fn verify(
         let refused = !movable_name(&root, source)
             || (policy.skip_hidden && source.starts_with('.'))
             || is_credential_file(source)
-            || reserved.contains(source);
+            || reserved.contains(source)
+            || listed.contains(source)
+            || blocked.contains(&policy.backup_dir)
+            || blocked.contains(category);
         let planned = item.category.as_str() == category
             && item.destination.as_str() == format!("{category}/{source}")
             && item.backup.as_str() == backup;
@@ -586,7 +613,7 @@ pub fn verify(
             return Err(VerifyError::Move { index });
         }
     }
-    for item in plan.skipped.as_slice() {
+    for item in skipped {
         let name = item.name.as_str();
         if same_name_loosely(name, ".git") {
             return Err(VerifyError::Root(PlanError::RootIsRepository));
