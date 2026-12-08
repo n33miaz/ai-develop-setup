@@ -17,6 +17,7 @@ pub mod memory_layers;
 pub mod organize;
 pub mod queue;
 pub mod refusal;
+pub mod role_check;
 pub mod routing;
 pub mod spend;
 mod timestamp;
