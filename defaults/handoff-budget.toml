@@ -1,0 +1,29 @@
+# Orçamento de contexto por papel de sessão, em tokens absolutos (ADR 0027).
+# Só decide quando avisar e quando pedir a troca; a passagem em si continua
+# exigindo consentimento, e handoff.toml com mode = "off" silencia tudo.
+
+# Depois do primeiro pedido de troca, repete o pedido a cada vez que o contexto
+# cresce mais isto, em tokens. De 1000 a 1000000.
+repeat_every_tokens = 25000
+
+# Cada papel tem um nome em minúsculas (letras, dígitos e hífen).
+# warn_tokens: avisa uma vez a partir deste contexto. De 1 a 10000000.
+# switch_tokens: pede a troca a partir deste contexto; maior que warn_tokens.
+# switch_transcript_bytes: pede a troca a partir deste tamanho da transcrição,
+# em bytes, mesmo sem medição de tokens.
+# Sem switch_tokens nem switch_transcript_bytes, o papel só recebe o aviso.
+
+# Sessão de coordenação com pessoa presente.
+[roles.interactive]
+warn_tokens = 200000
+switch_tokens = 250000
+switch_transcript_bytes = 15000000
+
+# Sessão sem interface que executa uma tarefa avulsa.
+[roles.headless]
+warn_tokens = 150000
+switch_tokens = 200000
+
+# Sessão curta: só aviso.
+[roles.short]
+warn_tokens = 150000
