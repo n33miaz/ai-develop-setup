@@ -77,7 +77,7 @@ impl Scratch {
 
 impl Scratch {
     fn run_with_input(&self, args: &[&str], input: &str) -> Output {
-        use std::io::Write;
+        use std::io::{ErrorKind, Write};
         use std::process::Stdio;
         let mut child = Command::new(env!("CARGO_BIN_EXE_ads-launcher"))
             .args(args)
@@ -92,12 +92,9 @@ impl Scratch {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        if let Err(error) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+            assert_eq!(error.kind(), ErrorKind::BrokenPipe, "{error}");
+        }
         child.wait_with_output().unwrap()
     }
 }
@@ -143,6 +140,16 @@ fn install_without_consent_or_package_writes_nothing() {
 
     assert!(!declined.status.success(), "{declined:?}");
     assert!(!no_package.status.success(), "{no_package:?}");
+    assert_eq!(scratch.local_entries(), 0);
+}
+
+#[test]
+fn install_tolerates_stdin_closed_by_an_early_exit() {
+    let scratch = Scratch::new("install-early-exit");
+
+    let output = scratch.run_with_input(&["--install"], &"y".repeat(1 << 20));
+
+    assert!(!output.status.success(), "{output:?}");
     assert_eq!(scratch.local_entries(), 0);
 }
 
