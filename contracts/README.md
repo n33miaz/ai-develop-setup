@@ -631,7 +631,7 @@ O contrato `harness-adapter/1` é o descritor abaixo. O contrato `pty-host/1` s�
 
 ### Relé
 
-Só Schema: o relé ainda não tem código.
+O adaptador do relé ([`crates/adapters/relay`](../crates/adapters/relay/README.md)) transporta `urn:ads:relay:envelope:1` sem abrir o texto cifrado; ainda não há transporte real.
 
 | Schema | O que descreve |
 |---|---|
