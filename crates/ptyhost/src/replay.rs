@@ -180,4 +180,100 @@ mod tests {
         assert!(ring.held_bytes() <= 4);
         assert_eq!(bytes(&ring.replay(ReplayFrom::Oldest).unwrap()), b"89");
     }
+
+    #[test]
+    fn minimum_capacity_is_one() {
+        let mut ring = ReplayRing::new(0);
+        assert_eq!(ring.capacity_bytes, 1);
+        let added = ring.push(b"a");
+        assert_eq!(seqs(&added), [1]);
+        assert_eq!(ring.held_bytes(), 1);
+        let all = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert_eq!(bytes(&all), b"a");
+    }
+
+    #[test]
+    fn capacity_boundary_exact_fit() {
+        let mut ring = ReplayRing::new(4);
+        ring.push(b"abcd");
+        assert_eq!(ring.held_bytes(), 4);
+        ring.push(b"ef");
+        assert_eq!(ring.held_bytes(), 2);
+        let all = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert_eq!(seqs(&all), [2]);
+        assert_eq!(bytes(&all), b"ef");
+    }
+
+    #[test]
+    fn wraparound_skip_calculation() {
+        let mut ring = ReplayRing::new(100);
+        ring.push(b"0123456789");
+        ring.push(b"abcdefghij");
+        ring.next_seq = u64::MAX - 2;
+        ring.chunks.clear();
+        ring.held_bytes = 0;
+        ring.push(b"x");
+        let all = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert_eq!(seqs(&all), [u64::MAX - 2]);
+        assert_eq!(bytes(&all), b"x");
+    }
+
+    #[test]
+    fn replay_from_next_seq_returns_empty() {
+        let mut ring = ReplayRing::new(64);
+        ring.push(b"hello");
+        let next = ring.next_seq();
+        let result = ring.replay(ReplayFrom::Seq(next)).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn replay_from_seq_past_next_returns_error() {
+        let mut ring = ReplayRing::new(64);
+        ring.push(b"hello");
+        let next = ring.next_seq();
+        let err = ring.replay(ReplayFrom::Seq(Seq(next.0 + 5))).unwrap_err();
+        match err {
+            PtyError::ReplayAhead { requested, next: n } => {
+                assert_eq!(requested.0, next.0 + 5);
+                assert_eq!(n, next);
+            }
+            _ => panic!("expected ReplayAhead, got {err:?}"),
+        }
+    }
+
+    #[test]
+    fn multiple_empty_pushes_do_not_advance_seq() {
+        let mut ring = ReplayRing::new(64);
+        assert!(ring.push(b"").is_empty());
+        assert!(ring.push(b"").is_empty());
+        assert_eq!(ring.next_seq(), Seq(1));
+        ring.push(b"a");
+        assert_eq!(ring.next_seq(), Seq(2));
+    }
+
+    #[test]
+    fn replay_oldest_on_empty_ring_returns_empty() {
+        let ring = ReplayRing::new(64);
+        let result = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn eviction_preserves_sequence_order() {
+        let mut ring = ReplayRing::new(5);
+        ring.push(b"1");
+        ring.push(b"2");
+        ring.push(b"3");
+        ring.push(b"4");
+        ring.push(b"5");
+        let all = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert_eq!(seqs(&all), [1, 2, 3, 4, 5]);
+        ring.push(b"6");
+        let all = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert_eq!(seqs(&all), [2, 3, 4, 5, 6]);
+        ring.push(b"7");
+        let all = ring.replay(ReplayFrom::Oldest).unwrap();
+        assert_eq!(seqs(&all), [3, 4, 5, 6, 7]);
+    }
 }
