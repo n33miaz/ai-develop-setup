@@ -71,7 +71,7 @@ class BootstrapTests(unittest.TestCase):
             args += ["-Config", str(config)]
         if launcher:
             args += ["-LauncherSha256", launcher]
-        return subprocess.run(args, capture_output=True, text=True, timeout=120)
+        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
 
     def assert_refused(self, result, reason: str) -> None:
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -81,7 +81,7 @@ class BootstrapTests(unittest.TestCase):
     def config_with(self, **overrides) -> Path:
         text = DEFAULTS.read_text(encoding="utf-8")
         for key, value in overrides.items():
-            text, count = re.subn(rf"(?m)^{key} = .*$", f"{key} = {value}", text)
+            text, count = re.subn(rf"(?m)^{key} = .*$", lambda _m, k=key, v=value: f"{k} = {v}", text)
             self.assertEqual(count, 1, key)
         path = self.base / "config.toml"
         path.write_text(text, encoding="utf-8")
@@ -113,7 +113,7 @@ class BootstrapTests(unittest.TestCase):
     def test_check_mode_is_the_default_in_the_config(self) -> None:
         args = [SHELL, "-NoProfile", "-File", str(SCRIPT), "-Version", VERSION, "-Target", str(self.target),
                 "-PublicKey", str(self.key), "-Source", str(self.source)]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.target.exists())
 
@@ -261,13 +261,13 @@ class BootstrapTests(unittest.TestCase):
     def test_refuses_a_bad_version(self) -> None:
         args = [SHELL, "-NoProfile", "-File", str(SCRIPT), "-Version", "..\\x", "-Target", str(self.target),
                 "-PublicKey", str(self.key), "-Source", str(self.source), "-Mode", "check"]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assert_refused(result, "unsafe characters")
 
     def test_no_source_configured_refuses(self) -> None:
         args = [SHELL, "-NoProfile", "-File", str(SCRIPT), "-Version", VERSION, "-Target", str(self.target),
                 "-PublicKey", str(self.key), "-Mode", "check"]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assert_refused(result, "no source configured")
 
     def powershell(self, snippet: str, *functions: str, cwd=None):
@@ -280,7 +280,7 @@ class BootstrapTests(unittest.TestCase):
         path = self.base / "probe.ps1"
         path.write_text("$ErrorActionPreference = 'Stop'\n" + "\n".join(defs) + "\n" + snippet, encoding="utf-8")
         return subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-File", str(path)],
-                              capture_output=True, text=True, timeout=120, cwd=cwd)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=cwd)
 
     def test_download_requires_the_trusted_launcher_hash(self) -> None:
         before = snapshot(self.base)
@@ -365,7 +365,7 @@ class BootstrapTests(unittest.TestCase):
         command = (f"Set-Location '{self.base}'; & '{SCRIPT}' -Version {VERSION} -Target '{self.target}' "
                    f"-PublicKey 'keys/update-signing.pub' -Source 'source' -Mode check")
         result = subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-Command", command],
-                                capture_output=True, text=True, timeout=120, cwd=decoy_dir)
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=decoy_dir)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         digest = hashlib.sha256(self.key.read_bytes()).hexdigest()
         self.assertIn(f"public key sha256: {digest}", result.stdout)
@@ -373,6 +373,16 @@ class BootstrapTests(unittest.TestCase):
     def test_reads_the_documented_toml_value_forms(self) -> None:
         config = self.config_with(bootstrap_mode="'check'", bootstrap_max_entries="5_000 # explained")
         result = self.run_script(mode=None, config=config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing was written", result.stdout)
+
+    def test_reads_escaped_backslashes_in_basic_strings(self) -> None:
+        escaped = str(self.source).replace("\\", "\\\\")
+        config = self.config_with(bootstrap_source=f'"{escaped}"', bootstrap_mode='"check"')
+        args = [SHELL, "-NoProfile", "-NonInteractive", "-File", str(SCRIPT), "-Version", VERSION,
+                "-Target", str(self.target), "-PublicKey", str(self.key), "-Config", str(config)]
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nothing was written", result.stdout)
 

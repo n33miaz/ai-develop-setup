@@ -35,7 +35,16 @@ function Read-InstallerConfig {
         if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.*?)\s*$') {
             $key = $Matches[1]
             $raw = $Matches[2]
-            if ($raw -match '^"([^"\\]*)"\s*(#.*)?$' -or $raw -match "^'([^']*)'\s*(#.*)?$") {
+            if ($raw -match '^"((?:[^"\\]|\\.)*)"\s*(#.*)?$') {
+                $values[$key] = [regex]::Replace($Matches[1], '\\(.)', {
+                    param($m)
+                    switch ($m.Groups[1].Value) {
+                        'b' { "`b" } 't' { "`t" } 'n' { "`n" } 'f' { "`f" } 'r' { "`r" }
+                        '"' { '"' } '\' { '\' }
+                        default { Stop-Bootstrap "unsupported escape in config: \$($m.Groups[1].Value)" }
+                    }
+                })
+            } elseif ($raw -match "^'([^']*)'\s*(#.*)?$") {
                 $values[$key] = $Matches[1]
             } elseif ($raw -match '^\+?(\d+(?:_\d+)*)\s*(#.*)?$') {
                 $values[$key] = [int64] ($Matches[1] -replace '_', '')

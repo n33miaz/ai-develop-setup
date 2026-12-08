@@ -21,6 +21,7 @@ on:
       - "crates/launcher/**"
       - "defaults/installer.toml"
       - "defaults/release-keys.toml"
+      - "docs/installer.md"
 
 permissions:
   contents: read
