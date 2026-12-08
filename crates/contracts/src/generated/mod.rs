@@ -152,6 +152,7 @@ pub mod record_first_run_status_v1;
 pub mod record_host_event_v1;
 pub mod record_host_sample_v1;
 pub mod record_organize_plan_v1;
+pub mod record_organize_portable_v1;
 pub mod record_parameter_v1;
 pub mod record_queue_task_v1;
 pub mod record_queue_task_v2;
@@ -314,6 +315,7 @@ pub use record_first_run_status_v1::*;
 pub use record_host_event_v1::*;
 pub use record_host_sample_v1::*;
 pub use record_organize_plan_v1::*;
+pub use record_organize_portable_v1::*;
 pub use record_parameter_v1::*;
 pub use record_queue_task_v1::*;
 pub use record_queue_task_v2::*;
@@ -766,6 +768,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("record.host_event.v1", "urn:ads:record:host_event:1"),
     ("record.host_sample.v1", "urn:ads:record:host_sample:1"),
     ("record.organize-plan.v1", "urn:ads:record:organize-plan:1"),
+    (
+        "record.organize-portable.v1",
+        "urn:ads:record:organize-portable:1",
+    ),
     ("record.parameter.v1", "urn:ads:record:parameter:1"),
     ("record.queue-task.v1", "urn:ads:record:queue-task:1"),
     ("record.queue-task.v2", "urn:ads:record:queue-task:2"),
@@ -1121,6 +1127,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:record:host_event:1" => support::reencode::<RecordHostEventV1>(value),
         "urn:ads:record:host_sample:1" => support::reencode::<RecordHostSampleV1>(value),
         "urn:ads:record:organize-plan:1" => support::reencode::<RecordOrganizePlanV1>(value),
+        "urn:ads:record:organize-portable:1" => {
+            support::reencode::<RecordOrganizePortableV1>(value)
+        }
         "urn:ads:record:parameter:1" => support::reencode::<RecordParameterV1>(value),
         "urn:ads:record:queue-task:1" => support::reencode::<RecordQueueTaskV1>(value),
         "urn:ads:record:queue-task:2" => support::reencode::<RecordQueueTaskV2>(value),

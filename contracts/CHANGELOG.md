@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-08
+
+- Contrato novo `record.organize-portable:1`: os movimentos aprovados de um plano de organização, só por nome e categoria, sem caminho da máquina e sem consentimento.
+
 ## 2026-12-06
 
 - Contratos novos (`:1`): comandos `organize.plan` e `organize.apply` e as respostas `organize.plan.response` e `organize.apply.response`, para planejar em ensaio e aplicar, item a item consentido, a organização de uma pasta.

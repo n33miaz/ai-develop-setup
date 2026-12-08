@@ -1,0 +1,33 @@
+{
+  "01-with-root.json": {
+    "rule": "O arquivo portátil não leva caminho da máquina.",
+    "keyword": "additionalProperties",
+    "instancePath": "",
+    "params": {
+      "additionalProperty": "root"
+    }
+  },
+  "02-with-consent.json": {
+    "rule": "O arquivo portátil nunca leva consentimento.",
+    "keyword": "additionalProperties",
+    "instancePath": "/items/0",
+    "params": {
+      "additionalProperty": "consent"
+    }
+  },
+  "03-path-source.json": {
+    "rule": "A origem é um nome só, sem separador de caminho.",
+    "keyword": "pattern",
+    "instancePath": "/items/0/source"
+  },
+  "04-parent-category.json": {
+    "rule": "A categoria é um nome só, nunca '..'.",
+    "keyword": "not",
+    "instancePath": "/items/0/category"
+  },
+  "05-no-items.json": {
+    "rule": "O arquivo portátil traz ao menos um item aprovado.",
+    "keyword": "minItems",
+    "instancePath": "/items"
+  }
+}
