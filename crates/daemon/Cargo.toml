@@ -16,6 +16,7 @@ harness = false
 
 [dependencies]
 ads-private-dir.workspace = true
+ads-adapter-api = { path = "../adapters/api" }
 ads-adapter-claude = { path = "../adapters/claude" }
 ads-adapter-codex = { path = "../adapters/codex" }
 ads-adapter-vault = { path = "../adapters/vault" }

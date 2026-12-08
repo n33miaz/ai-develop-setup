@@ -4,15 +4,15 @@ Este guia diz como conferir uma publicação antes de executar qualquer coisa de
 
 ## Estado atual
 
-**Ainda não há publicação assinada.** Não existe chave pública publicada nem SHA-256 confiável do lançador. Os campos abaixo ficam em branco de propósito e os valores reais entram nesta página, na `develop`, na primeira publicação assinada. Nenhum valor de exemplo aqui deve ser usado como chave. Chave privada nunca entra no repositório.
+**Ainda não há publicação assinada.** A chave pública de assinatura está publicada abaixo e embutida no lançador (lista `trusted` de `defaults/release-keys.toml`). O SHA-256 confiável do lançador entra nesta página na primeira publicação assinada. Chave privada nunca entra no repositório.
 
 ## Chave pública de assinatura
 
 | Campo | Valor |
 |---|---|
 | Algoritmo | Ed25519 (32 bytes em base64) |
-| Chave pública | _não publicada ainda_ |
-| SHA-256 da chave pública | _não publicado ainda_ |
+| Chave pública | `+7VdRCSsy4EX6NlEb5+0jdFKKnyRy9O2MBvXtKSyVv4=` |
+| SHA-256 dos 32 bytes da chave | `d2f22278e4a51c554e570ae1aa7dabbcf16aece9bc85e03145f3f734b46fd0b5` |
 
 Esta página fica no repositório, em canal diferente dos ativos da publicação. Quem controla só os ativos da publicação não troca a chave. Compare o SHA-256 com o desta página e com o da página do projeto; se divergirem, pare.
 
@@ -24,10 +24,12 @@ A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de de
 
 1. Baixe os três ativos (`ads-<versão>.zip`, `ads-<versão>.update.json`, `ads-<versão>.update.json.sig`) para uma pasta nova e vazia.
 2. Extraia o ZIP numa pasta `ads-<versão>` dentro da pasta de downloads, ao lado do `.update.json` e do `.sig`; o lançador procura o manifesto nessa pasta, com o nome da pasta de extração. Não execute nada de dentro dela ainda, e não abra nenhum `.exe` pelo Explorer (duplo clique): sem argumentos, o lançador não confere o manifesto e inicia os executáveis da pasta extraída.
-3. Calcule o SHA-256 da chave pública que você salvou:
+3. Salve a chave pública desta página como `update-signing.pub` e calcule o SHA-256 dos 32 bytes da chave, o mesmo valor que o resumo da execução que assinou a publicação mostra (Windows PowerShell 5.1 ou PowerShell 7):
 
    ```powershell
-   Get-FileHash -LiteralPath .\update-signing.pub -Algorithm SHA256
+   Set-Content -LiteralPath .\update-signing.pub -Value '+7VdRCSsy4EX6NlEb5+0jdFKKnyRy9O2MBvXtKSyVv4=' -Encoding Ascii
+   $key = [Convert]::FromBase64String((Get-Content -Raw -LiteralPath .\update-signing.pub).Trim())
+   -join ([Security.Cryptography.SHA256]::Create().ComputeHash($key) | ForEach-Object { $_.ToString('x2') })
    ```
 
 4. Calcule o SHA-256 do lançador extraído:

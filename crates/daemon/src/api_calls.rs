@@ -1,0 +1,91 @@
+//! Direct provider API calls: the adapter configuration, the spend guard and a transport, put
+//! together once at startup. Off by default; no local API command reaches it yet.
+
+use std::sync::Mutex;
+
+use ads_adapter_api::{ApiConfig, CallOutcome, ChatRequest, HttpTransport, Transport, run_call};
+use ads_core::spend::{Month, SpendGuard};
+use ads_core::vault::Vault;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+pub struct ApiCalls<T> {
+    config: ApiConfig,
+    guard: Mutex<SpendGuard>,
+    transport: T,
+}
+
+/// Why a call did not start. Carries no provider alias, request text or key reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiCallError {
+    UnknownProvider,
+    /// The clock gives a date the usage record cannot hold.
+    Clock,
+}
+
+impl<V: Vault> ApiCalls<HttpTransport<V>> {
+    /// `None` while the adapter is off: no transport is built and the vault is not read.
+    pub fn over_network(
+        config: ApiConfig,
+        vault: V,
+        now: OffsetDateTime,
+    ) -> Result<Option<Self>, ApiCallError> {
+        if !config.enabled() {
+            return Ok(None);
+        }
+        let transport = HttpTransport::new(vault, config.timeouts());
+        Self::new(config, transport, now).map(Some)
+    }
+}
+
+impl<T: Transport> ApiCalls<T> {
+    /// The month starts with nothing spent: there is no usage ledger yet to rebuild it from.
+    pub fn new(config: ApiConfig, transport: T, now: OffsetDateTime) -> Result<Self, ApiCallError> {
+        let guard = SpendGuard::new(&config, utc_month(now)?.0, 0);
+        Ok(Self {
+            config,
+            guard: Mutex::new(guard),
+            transport,
+        })
+    }
+
+    /// One call through [`run_call`]. Blocks while the transport sends, so an async caller runs
+    /// it on a blocking thread. The caller writes `record` to the ledger.
+    pub fn call(
+        &self,
+        provider: &str,
+        request: &ChatRequest,
+        now: OffsetDateTime,
+    ) -> Result<CallOutcome, ApiCallError> {
+        let provider = self
+            .config
+            .provider(provider)
+            .ok_or(ApiCallError::UnknownProvider)?;
+        let (month, timestamp) = utc_month(now)?;
+        Ok(run_call(
+            &self.transport,
+            &self.guard,
+            provider,
+            request,
+            month,
+            &timestamp,
+        ))
+    }
+}
+
+/// The month and the whole-second RFC 3339 timestamp of the same UTC instant.
+fn utc_month(now: OffsetDateTime) -> Result<(Month, String), ApiCallError> {
+    let now = now
+        .to_offset(UtcOffset::UTC)
+        .replace_nanosecond(0)
+        .map_err(|_| ApiCallError::Clock)?;
+    let month = u16::try_from(now.year())
+        .ok()
+        .and_then(|year| Month::new(year, u8::from(now.month())))
+        .ok_or(ApiCallError::Clock)?;
+    let timestamp = now.format(&Rfc3339).map_err(|_| ApiCallError::Clock)?;
+    Ok((month, timestamp))
+}
+
+#[cfg(test)]
+#[path = "api_calls_tests.rs"]
+mod tests;
