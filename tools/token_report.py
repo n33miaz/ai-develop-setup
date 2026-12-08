@@ -120,6 +120,8 @@ RAW = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output")
 
 def read_weight(model, table):
     """Cache-read weight of the first pattern contained in the model name, else `default`."""
+    if not isinstance(table, dict):
+        return table
     name = str(model or "").lower()
     for pattern, value in table.items():
         if pattern != "default" and pattern.lower() in name:

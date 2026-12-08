@@ -25,7 +25,7 @@ Sem `--claude-root` e `--codex-root`, usa `CLAUDE_CONFIG_DIR` e `CODEX_HOME`, ou
 
 ## Colunas
 
-- `weighted`: tokens equivalentes a entrada, com os pesos de `[weights]`. Padrão: entrada 1, escrita de cache de 5 min 1,25, de 1 h 2, saída 5. O peso da leitura de cache vem de `[weights.cache_read]` e é aplicado por requisição, conforme o modelo dela: a primeira chave contida no nome do modelo vence, e `default` vale para modelo desconhecido e para o Codex (o log não traz o modelo). Padrões: `fable-5` 0,025; `opus-5-5` e `sonnet-5-5` 0,05; demais (inclui Haiku e modelos antigos) 0,1. Fonte: tabela de preços públicos de cache da Anthropic, conferida em 2026-12-07; remedir os pesos quando os preços mudarem.
+- `weighted`: tokens equivalentes a entrada, com os pesos de `[weights]`. Padrão: entrada 1, escrita de cache de 5 min 1,25, de 1 h 2, saída 5. O peso da leitura de cache vem de `[weights.cache_read]` e é aplicado por requisição, conforme o modelo dela: a primeira chave contida no nome do modelo vence, e `default` vale para modelo desconhecido e para o Codex (o log não traz o modelo). Padrões: `fable-5` 0,025; `opus-5-5` e `sonnet-5-5` 0,05; demais (inclui Haiku e modelos antigos) 0,1. Um número em `cache_read` dentro de `[weights]` (formato de arquivos `--config` anteriores) continua aceito e vale para todos os modelos. Fonte: tabela de preços públicos de cache da Anthropic, conferida em 2026-12-07; remedir os pesos quando os preços mudarem.
 - `input`, `write_5m`, `write_1h`, `read`, `output`: tokens brutos de cada componente, sem peso, para comparar execuções quando os pesos mudam.
 - `median_init`: mediana do contexto da primeira chamada (entrada + leitura + escrita de cache).
 - `max_ctx`: maior contexto de uma chamada no tipo.

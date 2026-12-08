@@ -100,6 +100,14 @@ class ClaudeTests(Base):
         cfg["weights"].update(input=2.0, cache_read={"default": 1.0}, cache_write_5m=0.0, cache_write_1h=0.0, output=0.0)
         self.assertEqual(self.claude(cfg=cfg)["types"]["interactive"]["weighted_tokens"], 1200)
 
+    def test_scalar_cache_read_weight_applies_to_every_model(self):
+        rec = assistant("s1", "m1", usage(read=1000))
+        rec["message"]["model"] = "claude-opus-5-5"
+        self.write("p1/projects/a/s1.jsonl", [rec, assistant("s1", "m2", usage(read=1000))])
+        cfg = config()
+        cfg["weights"]["cache_read"] = 0.5
+        self.assertEqual(self.claude(cfg=cfg)["types"]["interactive"]["weighted_tokens"], 1000)
+
     def test_cache_read_weight_follows_the_model_of_each_request(self):
         def with_model(sid, mid, model, **kw):
             rec = assistant(sid, mid, usage(**kw))
