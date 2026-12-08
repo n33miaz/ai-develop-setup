@@ -209,7 +209,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.sha }}
           # Casca: janela, interface, processos do teste, dependências e entradas da compilação.
-          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/(action-gate|api-adapter|budget|handoff|harnesses|instructions-drift|limit-resume|memory-layers|organize|queue|refusal|routing|daemon|fs-executor|installer|launcher|ptyhost|storage|instructions|devflow|fs-instructions)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/(action-gate|api-adapter|budget|handoff|harnesses|instructions-drift|limit-resume|memory-layers|organize|queue|refusal|routing|daemon|fs-executor|installer|launcher|ptyhost|storage|instructions|devflow|fs-instructions|e2e)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Interface: ela mesma e o que ela lê dos contratos (tipos gerados e os Schemas do teste de contrato).
           UI_PATHS: '^(ui/|contracts/generated/|contracts/schemas/)'
           # Contratos: os Schemas e as ferramentas, os tipos Rust gerados deles e o que muda a forma como o rustfmt os escreve.
