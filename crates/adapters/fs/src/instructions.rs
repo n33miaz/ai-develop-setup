@@ -51,6 +51,7 @@ pub struct Settings {
     pub max_file_bytes: u64,
     pub max_backups: u32,
     pub max_diff_cells: u64,
+    pub max_block_bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +60,7 @@ struct Layer {
     max_file_bytes: Option<u64>,
     max_backups: Option<u32>,
     max_diff_cells: Option<u64>,
+    max_block_bytes: Option<u64>,
 }
 
 impl Settings {
@@ -74,8 +76,18 @@ impl Settings {
             max_file_bytes: user.max_file_bytes.or(shipped.max_file_bytes).unwrap_or(0),
             max_backups: user.max_backups.or(shipped.max_backups).unwrap_or(0),
             max_diff_cells: user.max_diff_cells.or(shipped.max_diff_cells).unwrap_or(0),
+            max_block_bytes: user
+                .max_block_bytes
+                .or(shipped.max_block_bytes)
+                .unwrap_or(0),
         };
-        if settings.max_file_bytes == 0 || settings.max_backups == 0 || settings.max_diff_cells == 0
+        if [
+            settings.max_file_bytes,
+            u64::from(settings.max_backups),
+            settings.max_diff_cells,
+            settings.max_block_bytes,
+        ]
+        .contains(&0)
         {
             return Err(Error::BadSettings);
         }
@@ -111,6 +123,11 @@ pub enum Error {
     /// The target is a link, not a regular file, or has more than one hard link.
     NotPlainFile,
     TooLarge,
+    /// The managed block, from the opening to the closing marker, is over `max_block_bytes`.
+    BlockTooLarge {
+        bytes: u64,
+        cap: u64,
+    },
     NotText,
     /// The rendered text is not one managed block.
     BadRendered,
@@ -204,6 +221,8 @@ pub struct Plan {
     read: Option<Identity>,
     diff: String,
     after: Vec<u8>,
+    block_bytes: u64,
+    max_block_bytes: u64,
 }
 
 impl Plan {
@@ -224,6 +243,16 @@ impl Plan {
         self.before
     }
 
+    /// Size of the managed block, from the opening to the closing marker.
+    pub fn block_bytes(&self) -> u64 {
+        self.block_bytes
+    }
+
+    /// The cap the block was checked against.
+    pub fn max_block_bytes(&self) -> u64 {
+        self.max_block_bytes
+    }
+
     /// Line diff of the managed block only.
     pub fn diff(&self) -> &str {
         &self.diff
@@ -236,6 +265,8 @@ impl fmt::Debug for Plan {
             .field("file", &self.file)
             .field("tool", &self.tool)
             .field("change", &self.change)
+            .field("block_bytes", &self.block_bytes)
+            .field("max_block_bytes", &self.max_block_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -345,6 +376,14 @@ impl Targets {
         }
     }
 
+    fn check_block(&self, bytes: u64) -> Result<(), Error> {
+        let cap = self.settings.max_block_bytes;
+        if bytes > cap {
+            return Err(Error::BlockTooLarge { bytes, cap });
+        }
+        Ok(())
+    }
+
     /// The change of the block of `file` to `rendered`. Reads that file and nothing else.
     pub fn plan(&self, file: &Path, rendered: &str) -> Result<Plan, Error> {
         let target = self.target_of(file)?;
@@ -354,6 +393,8 @@ impl Targets {
         if !matches!(locate(block, version), Ok(Some(range)) if range == (0..block.len())) {
             return Err(Error::BadRendered);
         }
+        let block_bytes = block.len() as u64;
+        self.check_block(block_bytes)?;
         let folder = open_folder(&target.path)?;
         let (existing, read) = match folder.open_file(target.tool.file_name(), false) {
             Err(sys::Error::Missing(_)) => (None, None),
@@ -395,6 +436,8 @@ impl Targets {
             before: existing.as_deref().map(|text| sha(text.as_bytes())),
             read,
             after: after.into_bytes(),
+            block_bytes,
+            max_block_bytes: self.settings.max_block_bytes,
         })
     }
 
@@ -413,6 +456,7 @@ impl Targets {
         if plan.after.len() as u64 > self.settings.max_file_bytes {
             return Err(Error::TooLarge);
         }
+        self.check_block(plan.block_bytes)?;
         let bytes = day.as_bytes();
         if bytes.len() != 10
             || bytes[4] != b'-'

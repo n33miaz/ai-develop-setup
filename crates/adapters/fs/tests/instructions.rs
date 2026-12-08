@@ -541,6 +541,54 @@ fn a_plan_larger_than_the_limit_of_apply_writes_nothing() {
     assert!(names(file.parent().unwrap()).is_empty());
 }
 
+fn block_of(bytes: usize) -> String {
+    let frame = "<!-- ads:begin instructions v1 -->\n\n<!-- ads:end -->".len();
+    format!(
+        "<!-- ads:begin instructions v1 -->\n{}\n<!-- ads:end -->\n",
+        "x".repeat(bytes - frame)
+    )
+}
+
+#[test]
+fn a_block_above_the_cap_is_refused_and_nothing_is_written() {
+    let sandbox = Sandbox::new("instructions-block-cap");
+    let (file, targets) = claude(&sandbox);
+    fs::write(&file, BLOCK_V1).unwrap();
+    let before = snapshot(file.parent().unwrap());
+
+    let plan = targets.plan(&file, &block_of(8192)).unwrap();
+    assert_eq!((plan.block_bytes(), plan.max_block_bytes()), (8192, 8192));
+
+    let result = targets.plan(&file, &block_of(8193));
+    assert!(
+        matches!(
+            result,
+            Err(Error::BlockTooLarge {
+                bytes: 8193,
+                cap: 8192
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(snapshot(file.parent().unwrap()), before);
+}
+
+#[test]
+fn apply_checks_the_block_against_its_own_cap() {
+    let sandbox = Sandbox::new("instructions-block-cap-apply");
+    let (file, targets) = claude(&sandbox);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    let small = Settings::from_toml_str("max_block_bytes = 32").unwrap();
+    let strict = Targets::new(vec![(Tool::Claude, file.clone())], small).unwrap();
+
+    let result = strict.apply(&plan, DAY, |step| panic!("nothing to ask: {step:?}"));
+    assert!(
+        matches!(result, Err(Error::BlockTooLarge { cap: 32, .. })),
+        "{result:?}"
+    );
+    assert!(names(file.parent().unwrap()).is_empty());
+}
+
 #[test]
 fn a_file_that_appears_after_a_create_plan_is_not_overwritten() {
     let sandbox = Sandbox::new("instructions-appeared");
@@ -696,6 +744,10 @@ fn settings_refuse_zero_and_unknown_keys() {
         Err(Error::BadSettings)
     ));
     assert!(matches!(
+        Settings::from_toml_str("max_block_bytes = 0"),
+        Err(Error::BadSettings)
+    ));
+    assert!(matches!(
         Settings::from_toml_str("other = 1"),
         Err(Error::BadSettings)
     ));
@@ -704,9 +756,10 @@ fn settings_refuse_zero_and_unknown_keys() {
         (
             defaults.max_file_bytes,
             defaults.max_backups,
-            defaults.max_diff_cells
+            defaults.max_diff_cells,
+            defaults.max_block_bytes
         ),
-        (1_048_576, 99, 1_000_000)
+        (1_048_576, 99, 1_000_000, 8192)
     );
 }
 
