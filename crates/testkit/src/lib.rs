@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{Restricted, restrict_own_process};
+pub use win::{Restricted, console_window_visible, restrict_own_process};
 
 /// This test binary started again to run one ignored helper test, with one variable telling it
 /// what to do. Its output is read line by line on a thread of its own, so waits have a deadline

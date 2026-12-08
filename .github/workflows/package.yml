@@ -121,7 +121,7 @@ jobs:
           chmod 600 "$key_file"
           printf '%s\n' "$MANIFEST_SIGNING_KEY" > "$key_file"
           for manifest in "$out"/*.update.json; do
-            python tools/package/build_package.py sign --manifest "$manifest" --key-file "$key_file"
+            python tools/package/build_package.py sign --manifest "$manifest" --private-key "$key_file"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

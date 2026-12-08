@@ -20,6 +20,9 @@ toml.workspace = true
 [dev-dependencies]
 ads-private-dir = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+ads-testkit.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 
