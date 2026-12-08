@@ -1,0 +1,280 @@
+use ads_contracts::RecordUsageEventV1Role as Role;
+use ads_core::output_compaction::{DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request};
+
+const ROLES: [Role; 5] = [
+    Role::Executor,
+    Role::Reviewer,
+    Role::Router,
+    Role::Advisor,
+    Role::Orchestrator,
+];
+
+fn parse(text: &str) -> OutputCompactionPolicy {
+    OutputCompactionPolicy::from_toml(text).unwrap()
+}
+
+fn replaced(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "{from} not in defaults");
+    text.replace(from, to)
+}
+
+fn executor_text() -> String {
+    replaced(
+        DEFAULT_POLICY,
+        "enabled_roles = []",
+        "enabled_roles = [\"executor\"]",
+    )
+}
+
+fn executor() -> OutputCompactionPolicy {
+    parse(&executor_text())
+}
+
+fn decide_in(
+    policy: &OutputCompactionPolicy,
+    command: &str,
+    cwd: &str,
+    work_folders: &[&str],
+    restricted: &[&str],
+) -> Result<(), Refusal> {
+    let restricted: Vec<String> = restricted.iter().map(|f| (*f).to_owned()).collect();
+    policy.decide(&Request {
+        role: Role::Executor,
+        command,
+        cwd,
+        work_folders,
+        restricted_folders: &restricted,
+    })
+}
+
+fn decide(policy: &OutputCompactionPolicy, command: &str) -> Result<(), Refusal> {
+    decide_in(policy, command, "/home/user/project", &[], &[])
+}
+
+#[test]
+fn every_role_is_off_by_default() {
+    let policy = parse(DEFAULT_POLICY);
+    for role in ROLES {
+        let request = Request {
+            role,
+            command: "git status",
+            cwd: "/home/user/project",
+            work_folders: &[],
+            restricted_folders: &[],
+        };
+        assert_eq!(policy.decide(&request), Err(Refusal::RoleDisabled));
+    }
+}
+
+#[test]
+fn enabling_one_role_does_not_enable_the_others() {
+    let policy = executor();
+    for role in ROLES {
+        let request = Request {
+            role,
+            command: "git status",
+            cwd: "/home/user/project",
+            work_folders: &[],
+            restricted_folders: &[],
+        };
+        let expected = if role == Role::Executor {
+            Ok(())
+        } else {
+            Err(Refusal::RoleDisabled)
+        };
+        assert_eq!(policy.decide(&request), expected);
+    }
+}
+
+#[test]
+fn listed_commands_are_compactable() {
+    for command in [
+        "git status",
+        "git status -sb",
+        "git log -20 --oneline",
+        "git log --color --pretty=format:%h HEAD~3",
+        "git --no-pager log main..topic",
+        "git -C sub status",
+        "ls -la",
+    ] {
+        assert_eq!(decide(&executor(), command), Ok(()), "{command}");
+    }
+}
+
+#[test]
+fn diff_output_is_excluded_by_default() {
+    for command in [
+        "git diff",
+        "git diff --stat",
+        "git -C sub --no-pager diff HEAD~1",
+        "git log -p",
+        "git log -u -3",
+        "git log -U8",
+        "git log --patch",
+        "git log --pat",
+        "git log --patch-with-stat",
+        "git log --cc",
+        "git log -L10:file.rs",
+        "git log --word-diff=plain",
+        "git status -v",
+        "git status -sv",
+        "git status --verbose",
+    ] {
+        assert_eq!(
+            decide(&executor(), command),
+            Err(Refusal::Diff),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn diff_output_can_be_included() {
+    let policy = parse(&replaced(
+        &executor_text(),
+        "include_diffs = false",
+        "include_diffs = true",
+    ));
+    for command in ["git diff", "git log -p", "git status -v"] {
+        assert_eq!(decide(&policy, command), Ok(()), "{command}");
+    }
+}
+
+#[test]
+fn the_command_list_is_a_parameter() {
+    let policy = parse(&replaced(
+        &executor_text(),
+        "\"git status\", \"git log\", \"ls\"",
+        "\"ls\"",
+    ));
+    assert_eq!(decide(&policy, "ls"), Ok(()));
+    assert_eq!(decide(&policy, "git status"), Err(Refusal::NotListed));
+}
+
+#[test]
+fn unchecked_commands_cannot_be_listed() {
+    let text = replaced(DEFAULT_POLICY, "\"ls\"", "\"git show\"");
+    assert!(OutputCompactionPolicy::from_toml(&text).is_err());
+}
+
+#[test]
+fn forms_that_cannot_be_checked_are_refused() {
+    for command in [
+        "",
+        "git",
+        "cat file",
+        "git show HEAD",
+        "git -c status.verbose=true status",
+        "git --git-dir=/other/.git log",
+        "git status && git diff",
+        "git status; git diff",
+        "git log | head",
+        "git log\ngit diff",
+        "ls $HOME",
+        "ls %USERPROFILE%",
+        "ls ~/notes",
+        "ls *",
+        "ls \"a b\"",
+        "ls a,b",
+        "ls C:notes",
+        "git log -- :/notes",
+    ] {
+        assert_eq!(
+            decide(&executor(), command),
+            Err(Refusal::Unrecognized),
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn restricted_working_folders_are_always_excluded() {
+    let policy = parse(&replaced(
+        &executor_text(),
+        "include_diffs = false",
+        "include_diffs = true",
+    ));
+    let restricted = ["C:/work/restricted"];
+    for cwd in [
+        "C:/work/restricted",
+        "C:\\Work\\Restricted\\repo",
+        "/c/work/restricted/repo",
+        "C:/work/open/../restricted",
+        "C:/work",
+        "relative/folder",
+        "",
+    ] {
+        assert_eq!(
+            decide_in(&policy, "git status", cwd, &[], &restricted),
+            Err(Refusal::RestrictedFolder),
+            "{cwd:?}"
+        );
+    }
+    assert_eq!(
+        decide_in(&policy, "git status", "C:/work/open", &[], &restricted),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_profile_that_works_in_a_restricted_folder_is_excluded_everywhere() {
+    assert_eq!(
+        decide_in(
+            &executor(),
+            "git status",
+            "/home/user/open",
+            &["/home/user/open", "/srv/restricted/repo"],
+            &["/srv/restricted"],
+        ),
+        Err(Refusal::RestrictedFolder)
+    );
+}
+
+#[test]
+fn arguments_cannot_reach_a_restricted_folder() {
+    for command in [
+        "ls /srv/restricted",
+        "ls ../../../srv/restricted/repo",
+        "ls -R /srv",
+        "git -C /srv/restricted status",
+        "git -C /srv -C restricted log",
+        "git log -- /srv/restricted/file",
+        "git diff --no-index /srv/restricted/a b",
+        "ls --hide=x /srv/restricted",
+        "ls ../../../..",
+    ] {
+        assert_eq!(
+            decide_in(
+                &executor(),
+                command,
+                "/home/user/open",
+                &[],
+                &["/srv/restricted"],
+            ),
+            Err(Refusal::RestrictedFolder),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn an_unresolvable_restricted_folder_fails_closed() {
+    assert_eq!(
+        decide_in(&executor(), "ls", "/home/user/open", &[], &["secrets"]),
+        Err(Refusal::RestrictedFolder)
+    );
+}
+
+#[test]
+fn path_case_follows_the_parameter() {
+    let sensitive = parse(&replaced(
+        &executor_text(),
+        "case_sensitive_paths = false",
+        "case_sensitive_paths = true",
+    ));
+    let run = |policy: &OutputCompactionPolicy| {
+        decide_in(policy, "ls", "/srv/Restricted", &[], &["/srv/restricted"])
+    };
+    assert_eq!(run(&executor()), Err(Refusal::RestrictedFolder));
+    assert_eq!(run(&sensitive), Ok(()));
+}
