@@ -1,0 +1,4 @@
+enabled_roles = []
+commands = ["git status", "git log", "ls"]
+include_diffs = false
+case_sensitive_paths = false

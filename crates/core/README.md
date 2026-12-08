@@ -415,6 +415,23 @@ O daemon registra os caminhos de repositório observados como alvos com `repo_ro
 
 O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento que não seja `action.planned` nem `action.denied`; salto ou evento repetido; qualquer evento depois de um estado final; evento de outra ação, de outro `plan_hash` ou de outra aprovação, inclusive a decisão de aprovação tomada para outra ação de mesmo plano e mesmo `approval_id`; `action.started` sem a aprovação que o plano exige; evento fora da validade da aprovação; decisão com instante anterior ao do pedido e início com instante anterior ao da concessão; `action.planned` de risco `high` ou com elevação; e a versão `:1` dos quatro eventos de aprovação, que não diz de qual ação é. O resultado é só leitura: mostra o estado e não entrega licença.
 
+## Compactação de saída de comandos
+
+[`output_compaction`](src/output_compaction.rs) só decide se a saída de um comando pode ser compactada (`decide`). Nada instala, executa ou liga um compactador, nem altera as configurações de um agente. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
+
+| Chave | Padrão | Efeito |
+|---|---|---|
+| `enabled_roles` | `[]` | Papéis que optaram (`executor`, `reviewer`, `router`, `advisor`, `orchestrator`). Vazia: desligado para todos. |
+| `commands` | `["git status", "git log", "ls"]` | Comandos compactáveis; só esses três valores são aceitos. |
+| `include_diffs` | `false` | Com `false`, recusa `git diff`, `git log` com opções que mostram trechos e `git status -v`. Com `true`, libera os três casos. |
+| `case_sensitive_paths` | `false` | Diferencia maiúsculas na comparação de caminhos. |
+
+As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Nenhuma chave desliga essa exclusão.
+
+Só passa um comando simples: aspas, escape, encadeamento, redirecionamento, variável, curinga, opção global do `git` além de `-C` e `--no-pager` e qualquer outro programa são recusados.
+
+Limites: a comparação é textual e não resolve links, junções, montagens nem nomes curtos do Windows; o repositório que envolve a pasta atual só é conhecido se vier em `work_folders`; apelidos de shell e a configuração do `git` não são lidos.
+
 ## Renderização das instruções
 
 [`instructions`](src/instructions.rs) junta o texto comum e a sobreposição pessoal opcional num bloco entre `<!-- ads:begin instructions vN -->` e `<!-- ads:end -->`, um por ferramenta (`claude`, `agents`, `gemini`, `qwen`), mais uma variante curta para pedidos. Recebe a configuração por struct própria (`Config`); a ligação com o manifesto fica para depois. Os marcadores `{{nome}}` são substituídos em uma passagem; marcador sem valor ou malformado, caminho restrito vazio e bloco acima de `max_bytes` falham com `Error` tipado. No texto-fonte, o prefixo `@other-provider ` marca a linha que manda usar outro provedor e recebe a ressalva configurada ("fora de pasta restrita"); `@long ` marca a linha que a variante curta omite. As pastas restritas saem numa seção no fim do bloco. A precedência, da mais forte, é conversa, repositório, restrita, pessoal e comum (`Layer`); só comum e pessoal são renderizados aqui, e `winner` escolhe entre candidatos em conflito. Função pura: não lê nem grava arquivo.
