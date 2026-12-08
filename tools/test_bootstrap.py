@@ -245,7 +245,7 @@ class BootstrapTests(unittest.TestCase):
 
     def test_workflow_triggers_cover_the_bootstrap_files(self) -> None:
         text = (ROOT / ".github" / "workflows" / "clean-pc.yml").read_text(encoding="utf-8")
-        for path in ("tools/bootstrap.ps1", "tools/test_bootstrap.py"):
+        for path in ("tools/bootstrap.ps1", "tools/test_bootstrap.py", "docs/installer.md"):
             self.assertIn(f'- "{path}"', text)
 
     def test_doc_marks_the_launcher_hash_optional_for_check(self) -> None:
@@ -385,6 +385,22 @@ class BootstrapTests(unittest.TestCase):
                                 errors="replace", timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nothing was written", result.stdout)
+
+    def test_reads_unicode_escapes_in_basic_strings(self) -> None:
+        escaped = str(self.source.parent).replace("\\", "\\\\") + "\\\\\\u0073ourc\\U00000065"
+        config = self.config_with(bootstrap_source=f'"{escaped}"')
+        args = [SHELL, "-NoProfile", "-NonInteractive", "-File", str(SCRIPT), "-Version", VERSION,
+                "-Target", str(self.target), "-PublicKey", str(self.key), "-Config", str(config)]
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing was written", result.stdout)
+
+    def test_refuses_invalid_escapes_in_basic_strings(self) -> None:
+        for value in (r"C:\Temp", r"C:\New", r"\u12", r"\uD800", r"\U00110000", r"\UFFFFFFFF"):
+            with self.subTest(value=value):
+                config = self.config_with(bootstrap_source=f'"{value}"')
+                self.assert_refused(self.run_script(mode="check", config=config), "unsupported escape")
 
     def test_refuses_reserved_names_the_launcher_refuses(self) -> None:
         for name in ("NUL .txt", "COM" + chr(0xb9) + ".log", "con", "a/Lpt3.txt"):

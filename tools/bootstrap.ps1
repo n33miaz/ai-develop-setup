@@ -36,13 +36,20 @@ function Read-InstallerConfig {
             $key = $Matches[1]
             $raw = $Matches[2]
             if ($raw -match '^"((?:[^"\\]|\\.)*)"\s*(#.*)?$') {
-                $values[$key] = [regex]::Replace($Matches[1], '\\(.)', {
+                $values[$key] = [regex]::Replace($Matches[1], '\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)', {
                     param($m)
-                    switch ($m.Groups[1].Value) {
-                        'b' { "`b" } 't' { "`t" } 'n' { "`n" } 'f' { "`f" } 'r' { "`r" }
-                        '"' { '"' } '\' { '\' }
-                        default { Stop-Bootstrap "unsupported escape in config: \$($m.Groups[1].Value)" }
+                    $escape = $m.Groups[1].Value
+                    switch -CaseSensitive ($escape) {
+                        'b' { return "`b" } 't' { return "`t" } 'n' { return "`n" }
+                        'f' { return "`f" } 'r' { return "`r" } '"' { return '"' } '\' { return '\' }
                     }
+                    if ($escape.Length -gt 1) {
+                        $code = [Convert]::ToInt64($escape.Substring(1), 16)
+                        if ($code -le 0x10FFFF -and ($code -lt 0xD800 -or $code -gt 0xDFFF)) {
+                            return [char]::ConvertFromUtf32([int] $code)
+                        }
+                    }
+                    Stop-Bootstrap "unsupported escape in config: \$escape"
                 })
             } elseif ($raw -match "^'([^']*)'\s*(#.*)?$") {
                 $values[$key] = $Matches[1]
