@@ -1,0 +1,3 @@
+source = "embedded"
+trusted = ["+7VdRCSsy4EX6NlEb5+0jdFKKnyRy9O2MBvXtKSyVv4="]
+revoked = []

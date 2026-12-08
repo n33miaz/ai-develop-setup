@@ -1,4 +1,10 @@
-use crate::installer_config::{INSTALLER_DEFAULTS, InstallerConfig, PackageChannel, PackageSource};
+use crate::{
+    installer_config::{
+        INSTALLER_DEFAULTS, InstallerConfig, KeySource, PackageChannel, PackageSource,
+        RELEASE_KEYS_DEFAULTS, ReleaseKeys,
+    },
+    verify::TrustedKeys,
+};
 
 #[test]
 fn reads_the_shipped_defaults() {
@@ -26,17 +32,99 @@ fn reads_the_shipped_defaults() {
 }
 
 #[test]
-fn resolves_the_public_key_beside_the_launcher_unless_one_is_given() {
+fn reads_the_shipped_release_keys() {
+    let keys = ReleaseKeys::parse(RELEASE_KEYS_DEFAULTS).unwrap();
+    assert_eq!(keys.source, KeySource::Embedded);
+    let release_key: [u8; 32] = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "+7VdRCSsy4EX6NlEb5+0jdFKKnyRy9O2MBvXtKSyVv4=",
+    )
+    .unwrap()
+    .try_into()
+    .unwrap();
+    let trusted: Vec<[u8; 32]> = keys.trusted.iter().map(|key| key.to_bytes()).collect();
+    assert_eq!(trusted, [release_key]);
+    assert!(keys.revoked.is_empty());
+}
+
+fn key_text(seed: u8) -> String {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key.to_bytes())
+}
+
+#[test]
+fn selects_the_embedded_keys_the_key_file_or_the_option() {
     let config = InstallerConfig::parse(INSTALLER_DEFAULTS).unwrap();
     let launcher = std::path::Path::new("launcher-dir");
-    let trust = config.trust(launcher, None);
-    assert_eq!(trust.public_key, launcher.join("update-signing.pub"));
+    let keys = |source: &str| {
+        ReleaseKeys::parse(&format!(
+            "source = \"{source}\"\ntrusted = [\"{}\"]\nrevoked = [\"{}\"]\n",
+            key_text(1),
+            key_text(2)
+        ))
+        .unwrap()
+    };
+
+    let trust = config.trust(launcher, None, keys("embedded"));
+    let TrustedKeys::Embedded(embedded) = &trust.keys else {
+        panic!("{trust:?}");
+    };
+    assert_eq!(embedded.len(), 1);
+    assert_eq!(trust.revoked.len(), 1);
     assert_eq!(trust.signature_suffix, ".sig");
-    let given = std::path::PathBuf::from("given.pub");
-    assert_eq!(
-        config.trust(launcher, Some(given.clone())).public_key,
-        given
+
+    let trust = config.trust(launcher, None, keys("file"));
+    assert!(
+        matches!(&trust.keys, TrustedKeys::File(path) if *path == launcher.join("update-signing.pub"))
     );
+
+    let given = std::path::PathBuf::from("given.pub");
+    for source in ["embedded", "file"] {
+        let trust = config.trust(launcher, Some(given.clone()), keys(source));
+        assert!(matches!(&trust.keys, TrustedKeys::File(path) if *path == given));
+        assert_eq!(trust.revoked.len(), 1);
+    }
+}
+
+#[test]
+fn rejects_malformed_repeated_or_contradictory_release_keys() {
+    let one = key_text(1);
+    for (input, expected) in [
+        (
+            "source = \"url\"\ntrusted = []\nrevoked = []".to_string(),
+            "source",
+        ),
+        ("trusted = []\nrevoked = []".into(), "source"),
+        ("source = \"embedded\"\nrevoked = []".into(), "trusted"),
+        ("source = \"embedded\"\ntrusted = []".into(), "revoked"),
+        (
+            "source = \"embedded\"\ntrusted = []\nrevoked = []\nkey = \"x\"".into(),
+            "unknown field",
+        ),
+        (
+            "source = \"embedded\"\ntrusted = [\"not a key\"]\nrevoked = []".into(),
+            "trusted entry 0 is not a base64 Ed25519 public key",
+        ),
+        (
+            format!(
+                "source = \"embedded\"\ntrusted = []\nrevoked = [\"{}\"]",
+                &one[..20]
+            ),
+            "revoked entry 0 is not a base64 Ed25519 public key",
+        ),
+        (
+            format!("source = \"embedded\"\ntrusted = [\"{one}\", \"{one}\"]\nrevoked = []"),
+            "trusted entry 1 repeats an earlier key",
+        ),
+        (
+            format!("source = \"embedded\"\ntrusted = [\"{one}\"]\nrevoked = [\"{one}\"]"),
+            "a key cannot be both trusted and revoked",
+        ),
+    ] {
+        let error = ReleaseKeys::parse(&input).unwrap_err().to_string();
+        assert!(error.contains(expected), "{input}: {error}");
+        assert!(!error.contains(&one), "{error}");
+    }
 }
 
 #[test]

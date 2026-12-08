@@ -28,8 +28,16 @@ fn create_root(dir: &TestDir) -> PathBuf {
     root
 }
 
+fn env(dir: &TestDir) -> UserEnv {
+    UserEnv {
+        local_app_data: Some(dir.0.clone().into_os_string()),
+        app_data: Some(dir.0.join("roaming").into_os_string()),
+        user_profile: Some(dir.0.join("profile").into_os_string()),
+    }
+}
+
 fn apply_to(dir: &TestDir, consent: bool) -> Result<Report, String> {
-    run_command(consent, Some(dir.0.clone().into_os_string()), &[])
+    run_command(consent, env(dir), &[])
 }
 
 fn status_of<'a>(report: &'a Report, id: &str) -> &'a Item {
@@ -294,4 +302,125 @@ fn a_linked_recorded_folder_is_blocked_and_its_target_survives() {
     assert_eq!(status_of(&report, "folder:private").status, Status::Blocked);
     assert!(report.has_blocked());
     assert!(target.join("keep.txt").exists());
+}
+
+#[cfg(windows)]
+mod shortcuts {
+    use super::*;
+
+    const STEP: &str = "shortcut:start_menu:ai-develop-setup.lnk";
+
+    fn install_shortcut(dir: &TestDir) -> PathBuf {
+        let roaming = dir.0.join("roaming");
+        fs::create_dir_all(&roaming).unwrap();
+        fs::create_dir_all(dir.0.join("profile")).unwrap();
+        installer_apply::run_command(true, env(dir)).unwrap();
+        roaming
+            .join("Microsoft/Windows/Start Menu/Programs")
+            .join("ai-develop-setup.lnk")
+    }
+
+    // Leaves only the shortcut and the install folder in the journal, as if no data folder existed.
+    fn forget_data_folders(dir: &TestDir) {
+        let settings = config();
+        for slot in &settings.profile_accounts {
+            fs::remove_dir(root(dir).join(&settings.profile_root).join(slot)).unwrap();
+        }
+        for folder in &settings.apply_folders {
+            fs::remove_dir(root(dir).join(folder)).unwrap();
+        }
+        let journal_path = root(dir).join(config().apply_journal_file);
+        let text = fs::read_to_string(&journal_path).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.contains("\"folder:") && !line.contains("\"profile:"))
+            .collect();
+        fs::write(
+            &journal_path,
+            format!(
+                "{}
+",
+                kept.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn removes_the_recorded_shortcut_and_then_the_install_folder() {
+        let dir = TestDir::new();
+        let link = install_shortcut(&dir);
+        assert!(link.is_file());
+        forget_data_folders(&dir);
+
+        let report = apply_to(&dir, true).unwrap();
+
+        assert_eq!(status_of(&report, STEP).status, Status::Removed);
+        assert_eq!(status_of(&report, "install_folder").status, Status::Removed);
+        assert!(!link.exists());
+        assert!(!root(&dir).exists());
+        assert!(!report.has_blocked());
+    }
+
+    #[test]
+    fn a_shortcut_that_changed_since_install_is_left_in_place() {
+        let dir = TestDir::new();
+        let link = install_shortcut(&dir);
+        forget_data_folders(&dir);
+        fs::write(&link, b"someone else wrote this").unwrap();
+
+        let report = apply_to(&dir, true).unwrap();
+
+        assert_eq!(status_of(&report, STEP).status, Status::Blocked);
+        assert_eq!(status_of(&report, "install_folder").status, Status::Blocked);
+        assert_eq!(fs::read(&link).unwrap(), b"someone else wrote this");
+        assert!(root(&dir).exists());
+    }
+
+    #[test]
+    fn a_shortcut_already_deleted_is_reported_absent() {
+        let dir = TestDir::new();
+        let link = install_shortcut(&dir);
+        forget_data_folders(&dir);
+        fs::remove_file(&link).unwrap();
+
+        let report = apply_to(&dir, true).unwrap();
+
+        assert_eq!(status_of(&report, STEP).status, Status::AlreadyAbsent);
+        assert_eq!(status_of(&report, "install_folder").status, Status::Removed);
+    }
+
+    #[test]
+    fn preserved_folders_keep_the_install_folder_but_the_shortcut_goes() {
+        let dir = TestDir::new();
+        let link = install_shortcut(&dir);
+
+        let report = apply_to(&dir, true).unwrap();
+
+        assert_eq!(status_of(&report, STEP).status, Status::Removed);
+        assert_eq!(
+            status_of(&report, "install_folder").status,
+            Status::Preserved
+        );
+        assert!(!link.exists());
+        assert!(root(&dir).exists());
+    }
+
+    #[test]
+    fn missing_user_folders_block_shortcut_removal() {
+        let dir = TestDir::new();
+        let link = install_shortcut(&dir);
+        let bare = UserEnv {
+            local_app_data: Some(dir.0.clone().into_os_string()),
+            ..Default::default()
+        };
+
+        let report = run_command(true, bare, &[]).unwrap();
+
+        assert_eq!(status_of(&report, STEP).status, Status::Blocked);
+        assert!(link.exists());
+    }
 }

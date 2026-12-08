@@ -1,0 +1,113 @@
+import base64
+import hashlib
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOC = ROOT / "docs" / "release-verification.md"
+CLEAN_PC = ROOT / "docs" / "clean-pc-test.md"
+RELEASE_KEYS = ROOT / "defaults" / "release-keys.toml"
+
+PRIVATE_MARKERS = ("PRIVATE KEY", "BEGIN OPENSSH", "BEGIN PGP PRIVATE", "BEGIN RSA")
+
+
+class ReleaseVerificationDocTest(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(DOC.is_file(), "docs/release-verification.md missing")
+        self.text = DOC.read_text(encoding="utf-8")
+
+    def test_required_sections(self):
+        for needle in (
+            "Chave pública de assinatura",
+            "SHA-256 do lançador",
+            "ads-launcher.exe",
+            "Get-FileHash",
+            "--public-key",
+            "Aviso do Windows",
+            "SmartScreen",
+        ):
+            self.assertIn(needle, self.text)
+
+    def test_states_no_release_yet(self):
+        self.assertIn("Ainda não há publicação assinada", self.text)
+
+    def _trusted_key(self):
+        with RELEASE_KEYS.open("rb") as handle:
+            trusted = tomllib.load(handle)["trusted"]
+        self.assertEqual(len(trusted), 1)
+        raw = base64.b64decode(trusted[0], validate=True)
+        self.assertEqual(len(raw), 32)
+        return trusted[0], hashlib.sha256(raw).hexdigest()
+
+    def test_publishes_the_embedded_key_and_its_hash(self):
+        key, digest = self._trusted_key()
+        self.assertIn(f"| Chave pública | `{key}` |", self.text)
+        self.assertIn(f"| SHA-256 dos 32 bytes da chave | `{digest}` |", self.text)
+
+    def test_no_private_key_material(self):
+        for marker in PRIVATE_MARKERS:
+            self.assertNotIn(marker, self.text)
+
+    def test_no_other_key_like_value(self):
+        key, digest = self._trusted_key()
+        self.assertEqual(set(re.findall(r"[A-Za-z0-9+/]{43}=", self.text)), {key})
+        self.assertEqual(set(re.findall(r"\b[0-9a-fA-F]{64}\b", self.text)), {digest})
+
+    def _command_lines(self, flag):
+        return [
+            line
+            for line in self.text.splitlines()
+            if flag in line and "ads-launcher.exe" in line
+        ]
+
+    def test_plan_command_is_explicit(self):
+        lines = self._command_lines("--installer-plan")
+        self.assertTrue(lines, "no explicit --installer-plan command")
+        for line in lines:
+            self.assertIn("--package", line)
+            self.assertIn("--public-key", line)
+
+    def test_apply_repeats_package_and_key(self):
+        plans = self._command_lines("--installer-plan")
+        applies = self._command_lines("--installer-apply")
+        self.assertTrue(applies, "no explicit --installer-apply command")
+        for line in applies:
+            self.assertIn("--consent", line)
+            for flag in ("--package", "--public-key"):
+                self.assertRegex(line, flag + r" \S+")
+        def args(line):
+            return re.findall(r"--(?:package|public-key) (\S+)", line)
+        self.assertEqual(args(plans[0]), args(applies[0]))
+
+    def test_checks_verify_action_before_apply(self):
+        self.assertIn('"id": "verify_package"', self.text)
+        self.assertIn('"action": "verify_package"', self.text)
+        self.assertIn("blocked_package", self.text)
+        self.assertLess(
+            self.text.index('"action": "verify_package"'),
+            self.text.index("--installer-apply"),
+        )
+
+    def test_cancel_explorer_launch(self):
+        self.assertIn("Explorer", self.text)
+        self.assertRegex(self.text, r"(?i)cancele")
+        self.assertNotRegex(self.text, r"(?i)escolha \*\*executar assim mesmo")
+
+    def test_extraction_layout_is_inside_download_folder(self):
+        self.assertNotIn("irmã", self.text)
+        self.assertRegex(self.text, r"dentro da pasta de downloads")
+        self.assertIn(".update.json", self.text)
+
+    def test_no_personal_data(self):
+        self.assertIsNone(re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", self.text))
+        self.assertIsNone(re.search(r"(?i)[a-z]:[\\/]+users[\\/]", self.text))
+        self.assertIsNone(re.search(r"/(?:home|Users)/\w+", self.text))
+
+    def test_clean_pc_links_to_guide(self):
+        self.assertIn("release-verification.md", CLEAN_PC.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1054,3 +1054,130 @@ fn verify_accepts_exactly_max_entries_and_refuses_one_more() {
             if found == limit + 1 && l == limit
     ));
 }
+
+#[test]
+fn policy_refuses_repository_and_cli_config_folder_names() {
+    let base = ads_core::organize::DEFAULT_POLICY;
+    let other = |name: &str| {
+        base.replace(
+            "other_folder = \"other\"",
+            &format!("other_folder = \"{name}\""),
+        )
+    };
+    let backup = |name: &str| {
+        base.replace(
+            "backup_dir = \".ads-backup\"",
+            &format!("backup_dir = \"{name}\""),
+        )
+    };
+    let category = |name: &str| format!("{base}\"{name}\" = [\"cfg\"]\n");
+    for text in [
+        other(".git"),
+        other(".GIT"),
+        backup(".git"),
+        category(".git"),
+        other(".claude"),
+        backup(".Codex"),
+        category(".claude"),
+        category(".gemini-work"),
+        other(".copilot"),
+        backup(".qwen"),
+    ] {
+        let e = OrganizePolicy::parse(&text).unwrap_err();
+        assert!(matches!(e, PolicyError::FolderName(_)), "{e}");
+    }
+    for name in ["git", "claude", "my.codex", ".github"] {
+        assert!(OrganizePolicy::parse(&other(name)).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn verify_refuses_a_move_into_a_folder_listed_as_not_a_directory() {
+    let policy = OrganizePolicy::recommended();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let with_skipped = |skipped: serde_json::Value| {
+        let mut record = serde_json::to_value(make(&[file("photo.jpg")])).unwrap();
+        record["skipped"] = skipped;
+        serde_json::from_value::<RecordOrganizePlanV1>(record).unwrap()
+    };
+    for (name, reason) in [
+        ("images", "symlink"),
+        ("Images", "special"),
+        ("IMAGES", "name_conflict"),
+        (".ads-backup", "hidden"),
+        (".ADS-BACKUP", "symlink"),
+    ] {
+        let record = with_skipped(serde_json::json!([{ "name": name, "reason": reason }]));
+        assert!(
+            matches!(
+                verify(&record, &policy, &fence),
+                Err(VerifyError::Move { index: 0 })
+            ),
+            "{name} {reason}"
+        );
+    }
+    let folder = with_skipped(serde_json::json!([{ "name": "images", "reason": "directory" }]));
+    assert!(verify(&folder, &policy, &fence).is_ok());
+
+    // Two folders that differ only in case are as ambiguous a target as a file under that name.
+    let twins = make(&[
+        entry("images", EntryKind::Directory),
+        entry("IMAGES", EntryKind::Directory),
+        file("photo.jpg"),
+        file("notes.pdf"),
+    ]);
+    assert_eq!(sources(&twins), ["notes.pdf"]);
+    assert!(verify(&twins, &policy, &fence).is_ok());
+}
+
+#[test]
+fn verify_refuses_case_twin_folders_both_labelled_directory() {
+    let policy = OrganizePolicy::recommended();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let mut record = serde_json::to_value(make(&[file("photo.jpg")])).unwrap();
+    record["skipped"] = serde_json::json!([
+        { "name": "images", "reason": "directory" },
+        { "name": "IMAGES", "reason": "directory" }
+    ]);
+    let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+    assert!(matches!(
+        verify(&record, &policy, &fence),
+        Err(VerifyError::Move { index: 0 })
+    ));
+    assert!(ads_core::organize::executable(&record, &policy, &fence).is_err());
+}
+
+#[test]
+fn verify_refuses_a_move_whose_source_is_also_skipped() {
+    let policy = OrganizePolicy::recommended();
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    for (name, reason) in [
+        ("photo.jpg", "symlink"),
+        ("PHOTO.JPG", "name_conflict"),
+        ("Photo.jpg", "directory"),
+    ] {
+        let mut record =
+            serde_json::to_value(make(&[file("photo.jpg"), file("notes.pdf")])).unwrap();
+        record["skipped"] = serde_json::json!([{ "name": name, "reason": reason }]);
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        assert!(
+            matches!(
+                verify(&record, &policy, &fence),
+                Err(VerifyError::Move { index: 1 })
+            ),
+            "{name} {reason}"
+        );
+    }
+}

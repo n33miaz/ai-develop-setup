@@ -1,5 +1,8 @@
 use super::*;
-use crate::supervisor::tests::TestDir;
+use crate::{
+    installer_config::{InstallerConfig, ReleaseKeys},
+    supervisor::tests::TestDir,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
@@ -277,7 +280,8 @@ pub(crate) fn trust_with(dir: &Path, seed: [u8; 32]) -> Trust {
     )
     .unwrap();
     Trust {
-        public_key: path,
+        keys: TrustedKeys::File(path),
+        revoked: Vec::new(),
         signature_suffix: ".sig".into(),
     }
 }
@@ -364,17 +368,18 @@ fn refuses_a_signature_that_is_not_one() {
 #[test]
 fn refuses_a_missing_or_malformed_public_key() {
     let (dir, trust) = signed_package();
-    let content = fs::read(&trust.public_key).unwrap();
-    fs::remove_file(&trust.public_key).unwrap();
+    let key_file = dir.0.join("test.pub");
+    let content = fs::read(&key_file).unwrap();
+    fs::remove_file(&key_file).unwrap();
     let error = check(&dir, &trust).unwrap_err();
     assert!(error.starts_with("public key cannot be read"), "{error}");
 
     for bad in [&content[..20], &b"not a key"[..]] {
-        fs::write(&trust.public_key, bad).unwrap();
+        fs::write(&key_file, bad).unwrap();
         let error = check(&dir, &trust).unwrap_err();
         assert_eq!(error, "public key is not a base64 Ed25519 public key");
     }
-    fs::write(&trust.public_key, vec![b'A'; 2048]).unwrap();
+    fs::write(&key_file, vec![b'A'; 2048]).unwrap();
     let error = check(&dir, &trust).unwrap_err();
     assert_eq!(error, "public key is larger than the file size limit");
 }
@@ -388,5 +393,136 @@ fn checks_the_signature_before_the_package_files() {
     assert!(
         error.starts_with("manifest signature cannot be read"),
         "{error}"
+    );
+}
+
+fn public_key_text(seed: [u8; 32]) -> String {
+    STANDARD.encode(SigningKey::from_bytes(&seed).verifying_key().to_bytes())
+}
+
+/// Release keys parsed the same way as the shipped `defaults/release-keys.toml`.
+fn release_keys(source: &str, trusted: &[[u8; 32]], revoked: &[[u8; 32]]) -> ReleaseKeys {
+    let list = |seeds: &[[u8; 32]]| {
+        let quoted: Vec<String> = seeds
+            .iter()
+            .map(|seed| format!("\"{}\"", public_key_text(*seed)))
+            .collect();
+        format!("[{}]", quoted.join(", "))
+    };
+    ReleaseKeys::parse(&format!(
+        "source = \"{source}\"\ntrusted = {}\nrevoked = {}\n",
+        list(trusted),
+        list(revoked)
+    ))
+    .unwrap()
+}
+
+/// The trust the launcher builds from `keys` with no `--public-key`, its folder being `dir`.
+fn launcher_trust(dir: &TestDir, keys: ReleaseKeys, public_key: Option<PathBuf>) -> Trust {
+    InstallerConfig::defaults()
+        .unwrap()
+        .trust(&dir.0, public_key, keys)
+}
+
+#[test]
+fn accepts_a_manifest_signed_by_an_embedded_release_key() {
+    let (dir, _) = signed_package();
+    let trust = launcher_trust(&dir, release_keys("embedded", &[TEST_SEED], &[]), None);
+    assert!(matches!(trust.keys, TrustedKeys::Embedded(_)));
+    check(&dir, &trust).unwrap();
+}
+
+#[test]
+fn accepts_any_listed_release_key_so_a_new_key_can_be_rolled_out() {
+    let (dir, _) = signed_package();
+    let keys = release_keys("embedded", &[[9; 32], TEST_SEED], &[]);
+    check(&dir, &launcher_trust(&dir, keys, None)).unwrap();
+}
+
+#[test]
+fn refuses_a_manifest_signed_by_a_key_that_is_not_embedded() {
+    let (dir, _) = signed_package();
+    let trust = launcher_trust(&dir, release_keys("embedded", &[[8; 32]], &[]), None);
+    let error = check(&dir, &trust).unwrap_err();
+    assert_eq!(
+        error,
+        "manifest signature does not match any embedded release public key"
+    );
+}
+
+#[test]
+fn embedded_keys_ignore_a_key_file_beside_the_launcher() {
+    let (dir, _) = signed_package();
+    fs::copy(dir.0.join("test.pub"), dir.0.join("update-signing.pub")).unwrap();
+    let trust = launcher_trust(&dir, release_keys("embedded", &[], &[]), None);
+    let error = check(&dir, &trust).unwrap_err();
+    assert_eq!(
+        error,
+        "no release public key is embedded in the launcher; pass --public-key"
+    );
+}
+
+#[test]
+fn the_file_source_reads_the_configured_key_beside_the_launcher() {
+    let (dir, _) = signed_package();
+    let trust = launcher_trust(&dir, release_keys("file", &[[8; 32]], &[]), None);
+    let error = check(&dir, &trust).unwrap_err();
+    assert!(error.starts_with("public key cannot be read"), "{error}");
+    fs::copy(dir.0.join("test.pub"), dir.0.join("update-signing.pub")).unwrap();
+    check(&dir, &trust).unwrap();
+}
+
+#[test]
+fn a_public_key_option_replaces_the_embedded_keys() {
+    let (dir, _) = signed_package();
+    let keys = release_keys("embedded", &[[8; 32]], &[]);
+    let trust = launcher_trust(&dir, keys, Some(dir.0.join("test.pub")));
+    check(&dir, &trust).unwrap();
+}
+
+#[test]
+fn refuses_a_revoked_key_from_any_source() {
+    let (dir, _) = signed_package();
+    fs::copy(dir.0.join("test.pub"), dir.0.join("update-signing.pub")).unwrap();
+    for (source, option) in [("embedded", Some(dir.0.join("test.pub"))), ("file", None)] {
+        let keys = release_keys(source, &[[8; 32]], &[TEST_SEED]);
+        let error = check(&dir, &launcher_trust(&dir, keys, option)).unwrap_err();
+        assert_eq!(error, "public key is revoked", "{source}");
+    }
+}
+
+/// Writes the manifest signature as the release workflow does: Ed25519 over the exact manifest
+/// bytes, standard base64 on one line with a trailing newline.
+fn sign_like_the_release_workflow(dir: &TestDir) {
+    let manifest = fs::read(dir.0.join("pkg.update.json")).unwrap();
+    let signature = SigningKey::from_bytes(&TEST_SEED).sign(&manifest);
+    let line = format!("{}\n", STANDARD.encode(signature.to_bytes()));
+    fs::write(dir.0.join("pkg.update.json.sig"), line).unwrap();
+}
+
+#[test]
+fn accepts_a_release_workflow_signature_with_the_embedded_key() {
+    let (dir, _) = signed_package();
+    sign_like_the_release_workflow(&dir);
+    fs::remove_file(dir.0.join("test.pub")).unwrap();
+    let keys = ReleaseKeys::parse(&format!(
+        "source = \"embedded\"\ntrusted = [\"{}\"]\nrevoked = []\n",
+        public_key_text(TEST_SEED)
+    ))
+    .unwrap();
+    let trust = launcher_trust(&dir, keys, None);
+    assert!(matches!(&trust.keys, TrustedKeys::Embedded(keys) if keys.len() == 1));
+    check(&dir, &trust).unwrap();
+}
+
+#[test]
+fn the_shipped_release_key_refuses_a_manifest_signed_by_another_key() {
+    let (dir, _) = signed_package();
+    sign_like_the_release_workflow(&dir);
+    let trust = launcher_trust(&dir, ReleaseKeys::defaults().unwrap(), None);
+    assert!(matches!(&trust.keys, TrustedKeys::Embedded(keys) if keys.len() == 1));
+    assert_eq!(
+        check(&dir, &trust).unwrap_err(),
+        "manifest signature does not match any embedded release public key"
     );
 }

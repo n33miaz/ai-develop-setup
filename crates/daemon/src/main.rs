@@ -38,8 +38,16 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         };
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
-        let (config, host_config, tools, storage) =
+        let (config, host_config, tools, storage, api_adapter) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
+        let vault = Arc::new(vault);
+        // Held for the whole run; no local API command uses it yet.
+        let _api_calls = ads_daemon::api_calls::ApiCalls::over_network(
+            api_adapter,
+            vault.clone(),
+            time::OffsetDateTime::now_utc(),
+        )
+        .map_err(|_| "the clock gives a date the api adapter cannot record")?;
         let config = if desktop {
             config.for_desktop()
         } else {

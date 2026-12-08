@@ -31,12 +31,13 @@ Estado da mitigação, em cada risco:
 | [Outra conta comanda o lançador pela pasta de controle](#outra-conta-comanda-o-lançador-pela-pasta-de-controle) | lançador e pasta privada | implementada e testada; outra conta simulada nos testes |
 | [Dado sensível em claro no disco](#dado-sensível-em-claro-no-disco) | armazenamento | parcial: `data` dos eventos cifrado no banco e testado; chave no cofre do Windows |
 | [Perda do estado local](#perda-do-estado-local) | armazenamento | parcial: abertura recusa arquivo corrompido sem alterá-lo; backup ausente |
-| [Atualização ruim instalada](#atualização-ruim-instalada) | lançador | decidida, não implementada |
+| [Atualização ruim instalada](#atualização-ruim-instalada) | lançador | parcial: assinatura, atualização e rollback manuais implementados; saúde pós-troca e assinatura no CI pendentes |
 | [Package file replaced during verification](#package-file-replaced-during-verification) | launcher | partial: size and digest checks; metadata check and open are separate |
 | [Elevação de privilégio](#elevação-de-privilégio) | lançador e daemon | parcial: recusa de sessão elevada no Windows |
 | [Exposição pelo transporte remoto](#exposição-pelo-transporte-remoto) | relé e sessão cifrada | decidida, não implementada |
 | [Cliente remoto adulterado pelo Worker](#cliente-remoto-adulterado-pelo-worker) | relé e interface remota | ausente (ADR 0023 aceita, não implementada) |
 | [Comando remoto repetido ou de aparelho indevido](#comando-remoto-repetido-ou-de-aparelho-indevido) | núcleo e sessão cifrada | decidida (ADR 0023 aceita), não implementada |
+| [Tráfego do relé guardado para decifrar depois](#tráfego-do-relé-guardado-para-decifrar-depois) | relé e sessão cifrada | decidida (ADR 0023 emendada), não implementada |
 | [Suspensão de conta por uso automatizado de CLI](#suspensão-de-conta-por-uso-automatizado-de-cli) | adaptadores e política de troca de conta | decidida, não implementada |
 | [Login sem chave do Console desfaz os perfis do Claude](#login-sem-chave-do-console-desfaz-os-perfis-do-claude) | mantenedor e adaptador Claude | só regra escrita |
 | [Isolamento falso entre perfis do Codex](#isolamento-falso-entre-perfis-do-codex) | mantenedor e adaptador Codex | ausente; teste na máquina pendente |
@@ -44,7 +45,9 @@ Estado da mitigação, em cada risco:
 | [Chave passa na frente do login do perfil](#chave-passa-na-frente-do-login-do-perfil) | adaptadores de ferramenta | parcial: filtro do ambiente do pai |
 | [Gasto de IA sem teto](#gasto-de-ia-sem-teto) | núcleo (orçamento) | parcial |
 | [Reserva de gasto presa por falha no transporte](#reserva-de-gasto-presa-por-falha-no-transporte) | adaptador de API | parcial: a guarda em uso retém o valor no mês; sem registro de uso |
+| [Teto mensal recomeça a cada partida do daemon](#teto-mensal-recomeça-a-cada-partida-do-daemon) | daemon e adaptador de API | aberto: sem livro-caixa; adaptador desligado e sem comando na API local |
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
+| [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: parâmetros e conferências testados; nenhum gravador ligado |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
@@ -247,9 +250,9 @@ Estado da mitigação, em cada risco:
 - **Impacto.** Produto parado ou código não confiável rodando.
 - **Dono.** Lançador ([`crates/launcher`](../crates/launcher/README.md)).
 - **Teto.** Duas trocas por dia; prova de 10 minutos com volta em três quedas (ADR 0015).
-- **Mitigação existente (decidida, não implementada).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado no CI e conferido com chave embutida, versão anterior guardada, volta automática. Os Schemas `record.update-manifest` e `record.update-status` existem. Já implementado e testado: `--installer-plan --package` e `--installer-apply --package` recusam o pacote sem assinatura Ed25519 do manifesto que confira com a chave de `manifest_public_key_file` ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto); testes em `crates/launcher/src/verify_tests.rs`).
-- **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015).
-- **O que falta.** A atualização e a conferência de saúde e do commit esperado seguem pendentes, conforme o [README do lançador](../crates/launcher/README.md). O job de artefato do CI está só descrito em comentário. O CI ainda não assina o manifesto nem publica a chave pública.
+- **Mitigação existente (parcial).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado e conferido com chave embutida, versão anterior guardada, volta para ela. Os Schemas `record.update-manifest` e `record.update-status` existem. Implementado e testado no lançador: `--installer-plan`, `--installer-apply` e `--update` recusam o pacote sem assinatura Ed25519 do manifesto que confira com a chave de lançamento, a de `manifest_public_key_file` ou `--public-key`, e recusam chave revogada ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto); testes em `crates/launcher/src/verify_tests.rs`). `--update --consent` instala a nova versão ao lado da anterior, troca o ponteiro `current` de forma atômica e restaura a anterior se a falha vier depois da troca ([atualização de versão](../crates/launcher/README.md#atualização-de-versão)); `--rollback-apply --consent` volta o ponteiro à versão anterior ([rollback](../crates/launcher/README.md#rollback)). O workflow `package.yml` gera o artefato do pacote com o manifesto de atualização ([estado de cada fatia](installer.md#estado-de-cada-fatia)).
+- **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015); rollback manual pelo lançador.
+- **O que falta.** A lista de chaves de lançamento embutidas ainda está vazia, então hoje só passa pacote assinado por chave indicada com `--public-key`. O CI não assina o manifesto nem publica versões. Faltam a consulta de saúde depois da troca, a conferência do commit esperado, a volta automática em três quedas, o limite de duas trocas por dia e o uso do verificador na inicialização. Não há programa de instalação nem desinstalador; `--uninstall-apply` ainda não remove os atalhos.
 
 ### Package file replaced during verification
 
@@ -303,6 +306,16 @@ Estado da mitigação, em cada risco:
 - **Plano B.** Revogar o aparelho; desligar o transporte remoto.
 - **O que falta.** Biblioteca, uso por WASM e conta do Worker aguardam decisão do mantenedor; persistência do contador antes de executar; vetores de teste comuns ao PC e ao celular.
 
+### Tráfego do relé guardado para decifrar depois
+
+- **Descrição.** Quem opera ou compromete o relé guarda os envelopes cifrados hoje e os decifra no futuro com um computador quântico ("guardar agora, decifrar depois"). O [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final) descontinua ECDH depois de 2030 e o proíbe depois de 2035.
+- **Impacto.** Conteúdo das sessões remotas de terminal exposto retroativamente.
+- **Dono.** Sessão cifrada ([`crates/e2e`](../crates/e2e/README.md)).
+- **Teto.** `remote.transport = none` por padrão (ADR 0008). Sem a troca híbrida, o tráfego guardado durante o uso fica exposto.
+- **Mitigação existente (decidida, não implementada).** [ADR 0023](adr/0023-remote-session-encryption.md) (emendada): handshake híbrido X25519 + ML-KEM-768, com recusa de par só clássico. Assinaturas Ed25519 dos comandos ficam como estão (validade curta, nada a guardar).
+- **Plano B.** Desligar o transporte remoto e reinscrever os aparelhos com outra biblioteca ou composição, conforme a condição de reversão da ADR 0023.
+- **O que falta.** Escolher a biblioteca e verificar compilação para WASM, tamanho, licença, auditoria e o conjunto exato X25519 + ML-KEM-768; testes do handshake híbrido e da recusa de par só clássico.
+
 ### Suspensão de conta por uso automatizado de CLI
 
 - **Descrição.** Uso automatizado de uma CLI de IA fora dos termos do fornecedor, inclusive troca automática entre contas de assinatura.
@@ -311,7 +324,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `adapters.agy.headless = false` por padrão, decidido na ADR 0010. Troca de conta: `switch = "propose"` por padrão (o mantenedor confirma cada troca) até o isolamento por perfil estar validado; Antigravity fixo em manual ([ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)). A continuação após o limite de uso segue o mesmo modo de troca e para depois de `max_attempts` continuações (padrão 4) por execução ([ADR 0034](adr/0034-resume-after-usage-limit.md)).
 - **Mitigação existente (decidida, não implementada).** [ADR 0010](adr/0010-api-key-for-automation-agy-headless-on-demand.md): automação pela chave de API, modo sem interface só depois de aceite registrado. [ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md): troca só entre pastas de perfil em que o mantenedor fez o login, nunca no meio da sessão. O FAQ do Antigravity declara a rotação automática fora dos termos; Claude Code e Codex documentam várias contas por pasta, sem dizer se a troca automática entre elas é aceita.
 - **Plano B.** Voltar a troca para manual em todas as ferramentas (condição de reversão da ADR 0022); retirar a CLI do produto (condição de reversão da ADR 0010).
-- **O que falta.** O adaptador de Antigravity é esqueleto, e o de API ainda não tem transporte de rede ([mapa de módulos](modules.md)). O parâmetro `adapters.agy.headless` ainda não existe em `defaults/`. `switch` e `switch_at_pct` estão em [`defaults/harnesses.toml`](../defaults/harnesses.toml) e o núcleo os valida na carga, mas nada aplica a troca de conta ([perfis de conta](../crates/core/README.md#perfis-de-conta)). Os termos atuais de Claude e Codex sobre troca automática entre contas não foram conferidos.
+- **O que falta.** O adaptador de Antigravity é esqueleto, e o de API tem transporte de rede, mas nenhum comando da API local o usa ([mapa de módulos](modules.md)). O parâmetro `adapters.agy.headless` ainda não existe em `defaults/`. `switch` e `switch_at_pct` estão em [`defaults/harnesses.toml`](../defaults/harnesses.toml) e o núcleo os valida na carga, mas nada aplica a troca de conta ([perfis de conta](../crates/core/README.md#perfis-de-conta)). Os termos atuais de Claude e Codex sobre troca automática entre contas não foram conferidos.
 
 ### Gasto de IA sem teto
 
@@ -331,7 +344,17 @@ Estado da mitigação, em cada risco:
 - **Teto.** Por chamada, a reserva do pior caso estimado, retida até a guarda passar para um mês posterior. Na mesma guarda e no mesmo mês, as reservas presas contam para `monthly_cap_usd` em [`defaults/api-adapter.toml`](../defaults/api-adapter.toml). Para o total que escapa a guardas reconstruídas, não definido.
 - **Mitigação existente (parcial).** A guarda do núcleo mantém a reserva no mês em que foi feita. No adaptador, o teste `a_panic_in_the_transport_keeps_the_reservation_held` cobre a retenção e a virada do mês. O adaptador vem desligado.
 - **Plano B.** Conferir a fatura do provedor, que manda sobre a estimativa, e desligar o adaptador (`enabled = false`) para recusar novas chamadas.
-- **O que falta.** Tratar a falha no fluxo da chamada e persistir a reserva antes do envio para reconciliar o valor quando o desfecho for desconhecido. A integração do adaptador com o daemon e o livro-caixa ainda está pendente.
+- **O que falta.** Tratar a falha no fluxo da chamada e persistir a reserva antes do envio para reconciliar o valor quando o desfecho for desconhecido. O livro-caixa ainda está pendente.
+
+### Teto mensal recomeça a cada partida do daemon
+
+- **Descrição.** Sem livro-caixa de uso, o daemon monta a guarda de gasto com o mês corrente e nada gasto a cada partida, e o registro de uso de cada chamada não é gravado.
+- **Impacto.** Reiniciar o daemon libera de novo o teto inteiro do mês: o gasto estimado pode passar de `monthly_cap_usd` tantas vezes quantas forem as partidas.
+- **Dono.** Daemon ([`api_calls`](../crates/daemon/src/api_calls.rs)) e adaptador de API.
+- **Teto.** Por partida, `monthly_cap_usd` em [`defaults/api-adapter.toml`](../defaults/api-adapter.toml). Entre partidas, não definido.
+- **Mitigação existente.** O adaptador vem desligado (`enabled = false`), ligado sem teto recusa tudo, e nenhum comando da API local chega ao fluxo.
+- **Plano B.** Limite de gasto no painel do provedor e `enabled = false`.
+- **O que falta.** Gravar o registro de cada chamada no livro-caixa e remontar a guarda a partir dele na partida, antes de expor um comando que chame o fluxo.
 
 ### Texto de ferramenta tratado como instrução
 
@@ -342,6 +365,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente.** Só regra: o [AGENTS.md](../AGENTS.md) diz que esse texto é dado; o Schema `record.task-packet` diz que permissões vêm da configuração do usuário, não do pacote; toda ação destrutiva passa pelo portão.
 - **Plano B.** O portão de ações limita o dano em arquivos.
 - **O que falta.** Nada no código separa instrução de dado além do portão.
+
+### Gravador de sessões com contexto injetado ou misturado
+
+- **Descrição.** Um gravador de sessões injeta contexto que ninguém lê, gera perfil sem modelo de linguagem, mistura sessões de pastas de trabalho com as pessoais e deixa o armazenamento crescer sem limite.
+- **Impacto.** Custo de contexto, preferências falsas promovidas a regra, dado de trabalho no armazenamento pessoal e disco cheio. Medido numa estação de trabalho do mantenedor em 15 dias: injeção em 98,5% de 1.253 sessões, 2 leituras de volta, 11 GiB.
+- **Dono.** Núcleo ([`memory_layers`](../crates/core/src/memory_layers.rs)).
+- **Teto.** `max_store_gib`, `observation_days`, `log_days` e `backups_kept` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
+- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. Testes em `crates/core/tests/memory_layers.rs`.
+- **Plano B.** Manter `recorder.enabled = false`.
+- **O que falta.** Nenhum código liga um gravador à política; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 
 ## Contas por pasta de perfil
 
@@ -395,7 +428,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Quebra da regra C1, perda de instruções pessoais ou agente seguindo regra errada em toda sessão.
 - **Dono.** Mantenedor e o módulo `instructions` do `ads-adapter-fs`.
 - **Teto.** Um arquivo por pasta registrada, só os nomes da tabela da ADR; escrita desligada por padrão.
-- **Mitigação existente.** O [módulo de escrita](../crates/adapters/fs/README.md#bloco-de-instruções) aceita só caminhos absolutos da lista, com o nome fixo da ferramenta, e recusa `..`, caminho de rede ou de dispositivo e alvo repetido em outra grafia; abre a pasta nome a nome desde a raiz do volume, recusando link ou junção em qualquer pasta do caminho, e age só por essa pasta aberta, nunca por caminho; não lista nem cria a pasta registrada; recusa link, junção, vínculo físico múltiplo e marcador inválido; mostra no ensaio só o diff do bloco; grava só com decisão `Allowed` do portão de quem chama, pedida depois de conferir pasta e arquivo e antes de qualquer gravação; não move, não apaga e não cria outro arquivo além do alvo e das cópias; grava só entre os marcadores, depois da cópia privada (`0600` no Linux; no Windows, lista de acesso protegida só com o usuário), no próprio arquivo, se ele ainda é, em texto e identidade, o do ensaio, mantendo dono e permissões, e relê para conferir. Arquivos sentinela na pasta, fechados ao processo durante a aplicação, provam que nada além do alvo e das cópias é aberto. Testado em pastas temporárias, no Linux e no Windows.
+- **Mitigação existente.** O [módulo de escrita](../crates/adapters/fs/README.md#bloco-de-instruções) aceita só caminhos absolutos da lista, com o nome fixo da ferramenta e um alvo por pasta, e recusa `..`, caminho de rede ou de dispositivo e alvo repetido em outra grafia; abre a pasta nome a nome desde a raiz do volume, recusando link ou junção em qualquer pasta do caminho, e age só por essa pasta aberta, nunca por caminho; não lista nem cria a pasta registrada; recusa link, junção, vínculo físico múltiplo e marcador inválido; mostra no ensaio só o diff do bloco; grava só com decisão `Allowed` do portão de quem chama, pedida depois de conferir pasta e arquivo e antes de qualquer gravação; não move, não apaga e não cria outro arquivo além do alvo e das cópias; grava só entre os marcadores, depois da cópia privada (`0600` no Linux; no Windows, lista de acesso protegida só com o usuário), no próprio arquivo, se ele ainda é, em texto e identidade, o do ensaio, mantendo dono e permissões, e relê para conferir. Arquivos sentinela na pasta, fechados ao processo durante a aplicação, provam que nada além do alvo e das cópias é aberto. Testado em pastas temporárias, no Linux e no Windows.
 - **Janela residual (edição concorrente).** Gatilho: outro programa (editor, a própria ferramenta) grava no arquivo de instruções entre a última conferência do hash e a gravação. No Windows não há janela: o identificador conferido fica aberto sem outro escritor até o fim da gravação. No Linux, sem trava obrigatória, uma gravação no lugar feita nesse intervalo é sobrescrita; uma troca atômica feita pelo editor nesse intervalo deixa o produto gravando no objeto antigo, e a releitura pelo nome acusa (`Unconfirmed`), com a edição do usuário intacta. Consequência: a edição no lugar é descartada sem aviso, porque a releitura compara só com o texto planejado. Limite do backup: a cópia `.antes-AAAA-MM-DD` tem o texto lido antes da janela, não a edição perdida. Teto: entre a conferência final e a gravação não há outra chamada ao sistema.
 - **Gravação interrompida.** Gatilho: queda de energia ou processo encerrado durante a gravação no próprio arquivo. Consequência: o arquivo fica com parte do texto novo. Teto: um arquivo; a cópia do texto anterior já está completa e sincronizada antes de a gravação começar. Um arquivo criado pela metade fica com marcador sem par e é recusado até ser corrigido à mão; uma cópia interrompida fica com o nome, porque cópias nunca são apagadas.
 - **Plano B.** Restaurar a cópia feita antes da escrita e desligar a gravação (condição de reversão da ADR 0031). Para a janela residual: aplicar com as ferramentas e editores do arquivo fechados; uma edição perdida volta pelo histórico do editor ou é refeita sobre a cópia. Para a gravação interrompida: restaurar a cópia do dia ou, num arquivo criado, apagar o bloco pela metade à mão.

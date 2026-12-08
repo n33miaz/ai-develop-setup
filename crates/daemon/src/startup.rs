@@ -66,13 +66,15 @@ impl InstanceLock {
 /// hold the setting; real files are a few kilobytes.
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
-/// The API settings, the host settings and the tools' part of the user file (`[env]`,
-/// `[workdirs]`, `[tools]`, `[accounts]`), still as TOML for the adapters.
+/// The API settings, the host settings, the tools' part of the user file (`[env]`,
+/// `[workdirs]`, `[tools]`, `[accounts]`) still as TOML for the adapters, the storage settings
+/// and the direct provider API settings (`[api_adapter]`).
 pub type StartupConfig = (
     ApiConfig,
     HostConfig,
     String,
     Result<ads_storage::StorageConfig, ads_storage::StorageError>,
+    ads_adapter_api::ApiConfig,
 );
 
 /// Reads `--config` and `--host-config`. Errors name the flag or the line, never the content.
@@ -90,12 +92,17 @@ pub fn load_config(mut args: impl Iterator<Item = String>) -> Result<StartupConf
             _ => return Err("invalid daemon arguments".into()),
         }
     }
-    let (api, tools, storage) = split_config(&overrides)?;
-    Ok((api, host, tools, storage))
+    let (api, tools, storage, api_adapter) = split_config(&overrides)?;
+    Ok((api, host, tools, storage, api_adapter))
 }
 
 type StorageSettings = Result<ads_storage::StorageConfig, ads_storage::StorageError>;
-type SplitConfig = (ApiConfig, String, StorageSettings);
+type SplitConfig = (
+    ApiConfig,
+    String,
+    StorageSettings,
+    ads_adapter_api::ApiConfig,
+);
 
 fn split_config(overrides: &str) -> Result<SplitConfig, String> {
     let mut api: toml::Table =
@@ -113,6 +120,15 @@ fn split_config(overrides: &str) -> Result<SplitConfig, String> {
         }
         Some(_) => Err(ads_storage::StorageError::Configuration),
         None => Ok(ads_storage::StorageConfig::defaults()),
+    };
+    // The adapter error names the field and line, never the value.
+    let api_adapter = match api.remove("api_adapter") {
+        Some(toml::Value::Table(table)) => {
+            ads_adapter_api::ApiConfig::from_toml(&table.to_string())
+                .map_err(|error| format!("invalid api_adapter configuration: {error}"))?
+        }
+        Some(_) => return Err("invalid api_adapter configuration: must be a table".into()),
+        None => ads_adapter_api::ApiConfig::defaults(),
     };
     let mut tools = toml::Table::new();
     for name in ["env", "workdirs", "tools", "accounts"] {
@@ -142,7 +158,7 @@ fn split_config(overrides: &str) -> Result<SplitConfig, String> {
     }
     let api =
         ApiConfig::from_toml_str(&api.to_string()).map_err(|_| "invalid daemon configuration")?;
-    Ok((api, tools.to_string(), storage))
+    Ok((api, tools.to_string(), storage, api_adapter))
 }
 
 /// Attaches the local persistent controls when startup succeeds.
@@ -220,7 +236,7 @@ mod tests {
         } else {
             "/profiles/primary"
         };
-        let (_, tools, _) = split_config(&format!(
+        let (_, tools, _, _) = split_config(&format!(
             "[accounts.claude.primary]\nprofile_dir = '{directory}'"
         ))
         .unwrap();
