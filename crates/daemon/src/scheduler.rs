@@ -78,10 +78,10 @@ impl<C: Clock> Periodic<C> {
     ) {
         let poll = poll.max(Duration::from_millis(1));
         loop {
-            if let Some(result) = self.run_if_due(&mut task) {
-                if let Err(e) = result {
-                    on_error(e);
-                }
+            if let Some(result) = self.run_if_due(&mut task)
+                && let Err(e) = result
+            {
+                on_error(e);
             }
             tokio::time::sleep(poll).await;
         }

@@ -99,7 +99,10 @@ async fn drive_runs_on_each_interval() {
         };
         let drive = periodic.drive(
             Duration::from_secs(1),
-            || Ok::<_, TestError>(runs.set(runs.get() + 1)),
+            || {
+                runs.set(runs.get() + 1);
+                Ok::<_, TestError>(())
+            },
             |_| {},
         );
         tokio::join!(advance, drive)
@@ -124,7 +127,10 @@ async fn drive_with_zero_poll_yields_and_does_not_spin() {
         };
         let drive = periodic.drive(
             Duration::ZERO,
-            || Ok::<_, TestError>(runs.set(runs.get() + 1)),
+            || {
+                runs.set(runs.get() + 1);
+                Ok::<_, TestError>(())
+            },
             |_| {},
         );
         tokio::join!(advance, drive)
