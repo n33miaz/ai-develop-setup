@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "method": "queue.add",
+  "params": {
+    "queue_id": "queue.main_2",
+    "title": "Revisar o README",
+    "workspace_alias": "api-v2",
+    "tool": "codex",
+    "_meta": {
+      "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAG",
+      "origin": "local"
+    }
+  }
+}

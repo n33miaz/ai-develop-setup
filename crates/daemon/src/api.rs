@@ -7,7 +7,8 @@ use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient};
 use crate::queue::{DisabledQueue, QueueControl};
 use ads_contracts::{
-    CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandSessionOpenV1Params,
+    CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
+    CommandSessionOpenV1Params,
     ContractLocalApiErrorCodeV6ApprovalAlreadyAnswered as ApprovalAlreadyAnswered,
     ContractLocalApiErrorCodeV6ApprovalNotApprovable as ApprovalNotApprovable,
     ContractLocalApiErrorCodeV6ApprovalNotConfigured as ApprovalNotConfigured,
@@ -344,6 +345,7 @@ impl PendingMutation {
             command["method"].as_str(),
             Some(
                 "queue.create"
+                    | "queue.add"
                     | "queue.start"
                     | "queue.stop"
                     | "approval.answer"
@@ -465,6 +467,13 @@ impl Service {
                     serde_json::from_value(params.clone()).map_err(|_| ApiError::Invalid)?;
                 let approvals = self.approvals.clone();
                 tokio::task::spawn_blocking(move || approvals.close(&session, &close, &cause))
+            } else if method == "queue.add" {
+                let add: CommandQueueAddV1Params =
+                    serde_json::from_value(params.clone()).map_err(|_| ApiError::Invalid)?;
+                let queue = self.queue.clone();
+                tokio::task::spawn_blocking(move || {
+                    queue.add(&session, &add, &cause).map(|written| !written)
+                })
             } else {
                 let id = queue_id(params)?;
                 let queue = self.queue.clone();
@@ -1283,7 +1292,7 @@ impl LocalApi {
                         deferred.push_back(request);
                         continue;
                     }
-                    if matches!(request.command["method"].as_str(), Some("queue.create" | "queue.start" | "queue.stop" | "approval.answer" | "approval.close")) {
+                    if matches!(request.command["method"].as_str(), Some("queue.create" | "queue.add" | "queue.start" | "queue.stop" | "approval.answer" | "approval.close")) {
                         pending_mutation = service.dispatch_mutation(request);
                         continue;
                     }
@@ -1376,6 +1385,7 @@ fn validate_command(value: Value) -> Result<Value, ApiError> {
             | "queue.get"
             | "queue.configured"
             | "queue.create"
+            | "queue.add"
             | "queue.start"
             | "queue.stop"
             | "approval.list"
