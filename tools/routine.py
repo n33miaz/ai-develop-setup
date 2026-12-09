@@ -122,6 +122,25 @@ def cmd_threads(argv: list[str]) -> int:
     return 0
 
 
+BASE_REF = "origin/develop"
+
+
+def is_error_line(line: str) -> bool:
+    return "##[error]" in line or "::error" in line
+
+
+def ahead_behind(path: Path) -> tuple[int, int] | None:
+    """Return (ahead, behind) of HEAD vs the base ref, or None when the base ref is unavailable."""
+    result = subprocess.run(
+        ["git", "-C", str(path), "rev-list", "--left-right", "--count", f"{BASE_REF}...HEAD"],
+        capture_output=True, text=True, check=False
+    )
+    parts = result.stdout.split()
+    if result.returncode != 0 or len(parts) != 2:
+        return None
+    return int(parts[1]), int(parts[0])
+
+
 def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
     """Parse a failed CI log to extract error lines and context before ##[error].
 
@@ -136,7 +155,7 @@ def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
 
     # Find first error and collect context
     for i, line in enumerate(lines):
-        if "##[error]" in line:
+        if is_error_line(line):
             first_error_idx = i
             start = max(0, i - 10)
             context_lines = lines[start:i]
@@ -157,7 +176,7 @@ def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
             continue
 
         # Collect error lines outside cleanup groups
-        if "##[error]" in line and not in_cleanup_group:
+        if is_error_line(line) and not in_cleanup_group:
             error_lines.append(line)
 
     return context_lines, error_lines
@@ -170,7 +189,8 @@ def cmd_ci(argv: list[str]) -> int:
         description="Failed CI checks, run ids, error lines and context before ##[error]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("target", help="PR number (e.g., 123) or run ID")
+    parser.add_argument("target", help="PR number (e.g., 123), or a run ID with --run")
+    parser.add_argument("--run", action="store_true", help="Treat target as a workflow run ID instead of a PR number")
     parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
     parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
     args = parser.parse_args(argv)
@@ -178,8 +198,10 @@ def cmd_ci(argv: list[str]) -> int:
     token = get_gh_token()
     target = args.target
 
-    # Determine if target is a PR number or run ID
-    is_pr = target.isdigit() and int(target) < 10000  # Heuristic: PR numbers are typically smaller
+    is_pr = not args.run
+    if is_pr and not target.isdigit():
+        print("Error: target must be a number", file=sys.stderr)
+        return 1
     run_ids = []
 
     if is_pr:
@@ -307,17 +329,12 @@ def cmd_lanes(argv: list[str]) -> int:
         dirty_str = f"{dirty_count} dirty" if dirty_count else "clean"
 
         # Get ahead/behind vs base branch (develop)
-        base = "origin/develop"
-        ab_result = subprocess.run(
-            ["git", "-C", str(wt_path), "rev-list", "--left-right", "--count", f"{base}...HEAD"],
-            capture_output=True, text=True, check=False
-        )
-        ahead = behind = 0
-        if ab_result.returncode == 0 and ab_result.stdout.strip():
-            parts = ab_result.stdout.strip().split()
-            if len(parts) == 2:
-                ahead, behind = int(parts[1]), int(parts[0])
-        ab_str = f"ahead {ahead}, behind {behind}" if ahead or behind else "even"
+        ab = ahead_behind(wt_path)
+        if ab is None:
+            ab_str = f"unknown ({BASE_REF} not found)"
+        else:
+            ahead, behind = ab
+            ab_str = f"ahead {ahead}, behind {behind}" if ahead or behind else "even"
 
         # Last commit age
         log_result = subprocess.run(
@@ -469,15 +486,7 @@ def cmd_orient(argv: list[str]) -> int:
     merge_base = base_result.stdout.strip() if base_result.returncode == 0 else ""
 
     # Get ahead/behind
-    ab_result = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-list", "--left-right", "--count", "origin/develop...HEAD"],
-        capture_output=True, text=True, check=False
-    )
-    ahead = behind = 0
-    if ab_result.returncode == 0 and ab_result.stdout.strip():
-        parts = ab_result.stdout.strip().split()
-        if len(parts) == 2:
-            ahead, behind = int(parts[1]), int(parts[0])
+    ab = ahead_behind(repo_path)
 
     # Last 5 commits
     log_result = subprocess.run(
@@ -500,7 +509,8 @@ def cmd_orient(argv: list[str]) -> int:
         f"Repository: {repo_path}",
         f"Branch: {branch}",
         f"Status: {dirty_count} file(s) changed" if dirty_count else "Status: clean",
-        f"Ahead: {ahead}, Behind: {behind}" if ahead or behind else "Ahead: 0, Behind: 0 (even with origin/develop)",
+        (f"Ahead: {ab[0]}, Behind: {ab[1]}" if ab[0] or ab[1] else "Ahead: 0, Behind: 0 (even with origin/develop)")
+        if ab else "Ahead/Behind: unknown (origin/develop not found)",
         "",
         "Last 5 commits:",
     ]

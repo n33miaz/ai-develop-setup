@@ -331,5 +331,43 @@ class CommandLineInterface(unittest.TestCase):
             routine.main(["unknown"])
 
 
+class CiTargetKind(unittest.TestCase):
+    """A large PR number must stay a PR; a small run id needs --run."""
+
+    def _calls(self, argv):
+        calls = []
+
+        def fake(args, token=None, cwd=None):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with mock.patch.object(routine, "get_gh_token", return_value="t"), \
+                mock.patch.object(routine, "run_gh", side_effect=fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            routine.cmd_ci(argv)
+        return calls
+
+    def test_large_number_is_pr(self):
+        calls = self._calls(["15000"])
+        self.assertIn("pulls/15000", calls[0][1])
+
+    def test_small_number_with_run_flag_is_run(self):
+        calls = self._calls(["123", "--run"])
+        self.assertEqual(calls[0][:3], ["run", "view", "123"])
+
+
+class AnnotationErrors(unittest.TestCase):
+    def test_workflow_command_error_detected(self):
+        _, errors = routine.parse_failed_log("step\n::error file=a.py,line=1::boom\n")
+        self.assertEqual(errors, ["::error file=a.py,line=1::boom"])
+
+
+class MissingBaseRef(unittest.TestCase):
+    def test_ahead_behind_none_without_base_ref(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            self.assertIsNone(routine.ahead_behind(Path(d)))
+
+
 if __name__ == "__main__":
     unittest.main()
