@@ -1,0 +1,59 @@
+{
+  "01-config-directory.json": {
+    "rule": "A pasta de configuração é privada e nunca sai do núcleo.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result/tools/0/profiles/0",
+    "params": {
+      "additionalProperty": "config_directory"
+    }
+  },
+  "02-quota-over-100.json": {
+    "rule": "A cota é um percentual de 0 a 100.",
+    "keyword": "maximum",
+    "instancePath": "/result/tools/0/profiles/0/quota/five_hour_pct",
+    "params": {
+      "comparison": "<=",
+      "limit": 100
+    }
+  },
+  "03-missing-budget.json": {
+    "rule": "O orçamento é sempre informado, com null quando não há guarda.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "budget"
+    }
+  },
+  "04-fractional-spend.json": {
+    "rule": "O gasto é um inteiro em micro-dólares.",
+    "keyword": "type",
+    "instancePath": "/result/budget/spent_micro_usd",
+    "params": {
+      "type": "integer"
+    }
+  },
+  "05-bad-month.json": {
+    "rule": "O mês tem a forma AAAA-MM.",
+    "keyword": "pattern",
+    "instancePath": "/result/budget/month",
+    "params": {
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    }
+  },
+  "06-with-accepted.json": {
+    "rule": "A resposta de usage.get não se mistura com a de um comando com efeito.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result",
+    "params": {
+      "additionalProperty": "accepted"
+    }
+  },
+  "07-credential-field.json": {
+    "rule": "Nenhum campo de credencial cabe no perfil.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result/tools/0/profiles/0",
+    "params": {
+      "additionalProperty": "token"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "result": {
+    "tools": [],
+    "budget": {
+      "month": "2026-12",
+      "enabled": true,
+      "monthly_cap_micro_usd": 1000000000000000,
+      "spent_micro_usd": 1000000000250000
+    }
+  }
+}

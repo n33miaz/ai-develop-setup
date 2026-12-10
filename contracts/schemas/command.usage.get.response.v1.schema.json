@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:usage.get.response:1",
+  "title": "Resposta de usage.get",
+  "description": "Resposta JSON-RPC 2.0 aceita de usage.get: por ferramenta, os perfis com os metadados de status permitidos (nunca a pasta de configuração nem credencial) e a última janela de cota observada, mais o estado do guarda de gasto mensal em micro-dólares. Sem fontes ligadas, tools é vazio e budget é null. A recusa volta como command.response:2 com error.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jsonrpc",
+    "id",
+    "result"
+  ],
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0"
+    },
+    "id": {
+      "$ref": "urn:ads:common:ulid:1"
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tools",
+        "budget"
+      ],
+      "properties": {
+        "tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Uma entrada por harness, sem repetição; em cada uma, um perfil por account_alias. O JSON Schema não expressa unicidade por campo: o núcleo recusa a resposta com chave repetida.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "harness",
+              "profiles"
+            ],
+            "properties": {
+              "harness": {
+                "$ref": "urn:ads:common:id:1"
+              },
+              "profiles": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "account_alias",
+                    "logged_in",
+                    "quota"
+                  ],
+                  "properties": {
+                    "account_alias": {
+                      "$ref": "urn:ads:common:id:1"
+                    },
+                    "logged_in": {
+                      "type": "boolean"
+                    },
+                    "auth_method": {
+                      "$ref": "urn:ads:common:id:1"
+                    },
+                    "provider": {
+                      "$ref": "urn:ads:common:id:1"
+                    },
+                    "plan_type": {
+                      "$ref": "urn:ads:common:id:1"
+                    },
+                    "quota": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "five_hour_pct",
+                            "weekly_pct"
+                          ],
+                          "properties": {
+                            "five_hour_pct": {
+                              "anyOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 100
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "weekly_pct": {
+                              "anyOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 100
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Janela de cota da última observação do perfil; null quando nunca observada."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "month",
+                "enabled",
+                "monthly_cap_micro_usd",
+                "spent_micro_usd"
+              ],
+              "properties": {
+                "month": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "monthly_cap_micro_usd": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000000000000
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "spent_micro_usd": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo."
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Estado do guarda de gasto no mês corrente; null quando o núcleo não tem guarda ligado."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "result": {
+        "tools": [
+          {
+            "harness": "tool-a",
+            "profiles": [
+              {
+                "account_alias": "acct-01",
+                "logged_in": true,
+                "auth_method": "oauth",
+                "provider": "provider-a",
+                "plan_type": "plan-a",
+                "quota": {
+                  "five_hour_pct": 42.5,
+                  "weekly_pct": null
+                }
+              },
+              {
+                "account_alias": "acct-02",
+                "logged_in": false,
+                "quota": null
+              }
+            ]
+          }
+        ],
+        "budget": {
+          "month": "2026-12",
+          "enabled": true,
+          "monthly_cap_micro_usd": 50000000,
+          "spent_micro_usd": 1250000
+        }
+      }
+    }
+  ]
+}
