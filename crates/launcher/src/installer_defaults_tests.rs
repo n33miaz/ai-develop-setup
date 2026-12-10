@@ -168,7 +168,10 @@ fn rejects_missing_or_mistyped_settings() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
 
-        let mistyped = if key.starts_with("tool_status_") || key == "uninstall_max_depth" {
+        let mistyped = if key.starts_with("tool_status_")
+            || key.starts_with("bootstrap_max_")
+            || key == "uninstall_max_depth"
+        {
             "32".into()
         } else {
             42.into()
@@ -176,6 +179,22 @@ fn rejects_missing_or_mistyped_settings() {
         config.insert(key.clone(), mistyped);
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
+    }
+}
+
+#[test]
+fn rejects_bootstrap_values_out_of_range() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for (key, value) in [
+        ("bootstrap_mode", toml::Value::from("install")),
+        ("bootstrap_max_asset_bytes", 0.into()),
+        ("bootstrap_max_entries", 100_001.into()),
+        ("bootstrap_max_extracted_bytes", 0.into()),
+    ] {
+        let mut config = defaults.clone();
+        config.insert(key.into(), value);
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{key}: {error}");
     }
 }
 
