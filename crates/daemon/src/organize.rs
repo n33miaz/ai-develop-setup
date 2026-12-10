@@ -16,9 +16,10 @@ use ads_adapter_fs::organize::{ApplyFailure, Organizer, Outcome};
 use ads_adapter_fs::{FenceError, Stop};
 use ads_contracts::{
     CommonTimestampV1, CommonUlidV1, ContractError, RecordOrganizePlanV1,
-    RecordOrganizePlanV1Moves as Moves,
+    RecordOrganizePlanV1Moves as Moves, RecordOrganizePortableV1,
 };
 use ads_core::gate::{AbsPath, GatePolicy};
+use ads_core::organize::portable::{self, Matched, PortableError};
 use ads_core::organize::{
     self, ConsentError, Fence, OrganizePolicy, PlanError, grant_consent, leave_dry_run,
 };
@@ -62,6 +63,7 @@ pub enum OrganizeError {
     Listing(Stop),
     Plan(PlanError),
     Consent(ConsentError),
+    Portable(PortableError),
     Contract(ContractError),
     /// The clock or the identifier source failed.
     Clock(ApiError),
@@ -83,6 +85,7 @@ impl fmt::Display for OrganizeError {
             Self::Listing(e) => write!(f, "the folder could not be listed: {e}"),
             Self::Plan(e) => e.fmt(f),
             Self::Consent(e) => e.fmt(f),
+            Self::Portable(e) => e.fmt(f),
             Self::Contract(e) => e.fmt(f),
             Self::Clock(e) => write!(f, "the clock or the identifier source is unavailable: {e}"),
             Self::Open(e) => write!(f, "the folder could not be opened: {e}"),
@@ -105,6 +108,12 @@ impl From<ConsentError> for OrganizeError {
     }
 }
 
+impl From<PortableError> for OrganizeError {
+    fn from(e: PortableError) -> Self {
+        Self::Portable(e)
+    }
+}
+
 impl From<ContractError> for OrganizeError {
     fn from(e: ContractError) -> Self {
         Self::Contract(e)
@@ -115,6 +124,15 @@ impl From<ApiError> for OrganizeError {
     fn from(e: ApiError) -> Self {
         Self::Clock(e)
     }
+}
+
+/// A portable record brought to one folder of this machine: nothing in it is consented.
+#[derive(Debug)]
+pub struct Imported {
+    /// The dry run of the chosen folder, as [`OrganizeService::dry_run`] makes it.
+    pub plan: RecordOrganizePlanV1,
+    /// What the owner may consent to, and what of the record this folder lacks.
+    pub matched: Matched,
 }
 
 /// The organize operations, bound to the switch, the policy and the gate they run under.
@@ -184,6 +202,35 @@ impl OrganizeService {
         let mut fields = plan.into_fields();
         fields.dry_run = true;
         Ok(RecordOrganizePlanV1::new(fields)?)
+    }
+
+    /// The `approved` moves of `plan` without its folder, identifiers or consent.
+    pub fn export(
+        &self,
+        plan: &RecordOrganizePlanV1,
+        approved: &[&str],
+    ) -> Result<RecordOrganizePortableV1, OrganizeError> {
+        if !self.enabled {
+            return Err(OrganizeError::Disabled);
+        }
+        Ok(portable::export(
+            plan,
+            &self.policy,
+            &self.fence(),
+            approved,
+        )?)
+    }
+
+    /// A dry run of `root`, the folder the owner chose on this machine, matched against
+    /// `record`. Applying still takes [`Self::apply`] with the names the owner consents to.
+    pub fn import(
+        &self,
+        root: &Path,
+        record: &RecordOrganizePortableV1,
+    ) -> Result<Imported, OrganizeError> {
+        let plan = self.dry_run(root)?;
+        let matched = portable::matching(record, &plan, &self.policy);
+        Ok(Imported { plan, matched })
     }
 
     /// Moves the items of `consented` out of `root`, each backed up before it moves and
@@ -256,6 +303,7 @@ fn reason(error: &OrganizeError) -> &'static str {
         OrganizeError::Listing(_) => "listing_refused",
         OrganizeError::Plan(_) => "root_not_admitted",
         OrganizeError::Consent(_) => "consent_refused",
+        OrganizeError::Portable(_) => "portable_refused",
         OrganizeError::Open(_) => "root_not_opened",
         OrganizeError::Apply(_) => "apply_refused",
         OrganizeError::Contract(_) | OrganizeError::Clock(_) => "unavailable",

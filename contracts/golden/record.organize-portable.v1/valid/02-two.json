@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "source": "notes.txt",
+      "category": "documents"
+    },
+    {
+      "source": "photo.jpg",
+      "category": "images"
+    }
+  ]
+}
