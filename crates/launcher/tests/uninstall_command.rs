@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -29,7 +29,9 @@ fn run_with_stdin(local: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Out
         .spawn()
         .unwrap();
     if let Some(bytes) = stdin_data {
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        if let Err(error) = child.stdin.take().unwrap().write_all(bytes) {
+            assert_eq!(error.kind(), ErrorKind::BrokenPipe, "{error}");
+        }
     } else {
         drop(child.stdin.take());
     }
@@ -176,5 +178,16 @@ fn rejects_extra_arguments() {
         String::from_utf8_lossy(&output.stderr).contains("usage"),
         "{output:?}"
     );
+    fs::remove_dir(&local).unwrap();
+}
+
+#[test]
+fn tolerates_stdin_closed_by_an_early_exit() {
+    let local = scratch("early-exit");
+    let input = vec![b'y'; 1 << 20];
+
+    let output = run_with_stdin(&local, &["--uninstall", "--consent"], Some(&input));
+
+    assert!(!output.status.success(), "{output:?}");
     fs::remove_dir(&local).unwrap();
 }
