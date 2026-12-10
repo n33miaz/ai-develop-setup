@@ -1,0 +1,55 @@
+# Integrações opcionais de terceiros. Todas desligadas por padrão; nada é baixado, instalado ou executado
+# por este arquivo. Ligar exige versão fixada (pinned_version) e varredura aprovada nessa mesma versão.
+# pinned_version vazio = ainda não fixada: a integração não pode ser ligada.
+
+[[integration]]
+id = "context7"
+name = "Context7 (ctx7 CLI)"
+license = "MIT"
+pinned_version = ""
+claude_only = false
+status_line_group = false
+# Dados que saem da máquina; mostrado ao usuário antes de ligar. Vazio = nenhum.
+remote_data = "Library names and queries are sent to a remote service. The free tier is limited."
+# Aviso de manutenção mostrado antes de ligar. Vazio = nenhum.
+maintenance_notice = ""
+
+[[integration]]
+id = "beads"
+name = "beads"
+license = "MIT"
+pinned_version = ""
+claude_only = false
+status_line_group = false
+remote_data = ""
+maintenance_notice = "Adds a second task tracker beside issues."
+
+[[integration]]
+id = "ccstatusline"
+name = "ccstatusline"
+license = "MIT"
+pinned_version = ""
+claude_only = true
+status_line_group = true
+remote_data = ""
+maintenance_notice = ""
+
+[[integration]]
+id = "claude-hud"
+name = "claude-hud"
+license = "MIT"
+pinned_version = ""
+claude_only = true
+status_line_group = true
+remote_data = ""
+maintenance_notice = ""
+
+[[integration]]
+id = "vibe-kanban"
+name = "vibe-kanban"
+license = "Apache-2.0"
+pinned_version = ""
+claude_only = false
+status_line_group = false
+remote_data = ""
+maintenance_notice = "The original company shut down; the project is community maintained."
