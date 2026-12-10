@@ -77,16 +77,28 @@ def written_by(item, reviewer):
 
 
 def check_state(rollup, reviewer):
-    """Worst state among the latest run of every check the reviewer owns."""
+    """Worst state among the latest started run of every check the reviewer owns."""
     if not reviewer["check"]:
         return None
-    latest = {}
-    for check in sorted(rollup, key=lambda c: c.get("startedAt") or c.get("completedAt") or ""):
+    by_name = {}
+    has_matching = False
+    for check in rollup:
         name = check.get("name") or check.get("context") or ""
-        if reviewer["check"].fullmatch(name):
-            latest[name] = check
+        if not reviewer["check"].fullmatch(name):
+            continue
+        has_matching = True
+        started = check.get("startedAt")
+        if not started:
+            continue
+        prev = by_name.get(name)
+        if prev is None or started > prev.get("startedAt", ""):
+            by_name[name] = check
+    if not has_matching:
+        return None
+    if not by_name:
+        return "running"
     states = set()
-    for check in latest.values():
+    for check in by_name.values():
         if check.get("status") not in (None, "COMPLETED"):
             states.add("running")
             continue

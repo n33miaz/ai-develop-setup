@@ -131,6 +131,26 @@ class Verdict(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_reviewers.evaluate(pr, config(), LATE)
 
+    # Issue 1: queued re-run loses to older completed run
+    def test_queued_rerun_does_not_beat_older_completed(self):
+        """A queued re-run (no startedAt) should not be treated as the latest run."""
+        # Older completed run (FAILURE) at started=1
+        # New queued re-run (QUEUED, no startedAt) should be ignored in favor of completed
+        pr = pull(checks=[
+            {"name": "bot-check", "status": "QUEUED", "conclusion": None},  # no startedAt
+            check("FAILURE", started=1),
+        ])
+        self.assertEqual(self.verdict(pr), "held")
+
+    def test_latest_completed_run_wins_over_older(self):
+        """The latest completed run should win over older runs."""
+        pr = pull(checks=[
+            check("SUCCESS", started=3),  # latest
+            check("FAILURE", started=2),  # middle
+            check("FAILURE", started=1),  # oldest
+        ])
+        self.assertEqual(self.verdict(pr), "pass")
+
 
 class Config(unittest.TestCase):
     def test_default_has_no_reviewer_and_requires_none(self):
