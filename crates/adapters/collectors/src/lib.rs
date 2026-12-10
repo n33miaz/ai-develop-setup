@@ -1,5 +1,7 @@
 //! Read-only usage collectors.
 
+pub mod status_line;
+
 /// Package name as declared in the manifest.
 pub const fn crate_name() -> &'static str {
     env!("CARGO_PKG_NAME")
