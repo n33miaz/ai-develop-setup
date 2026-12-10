@@ -474,7 +474,7 @@ a nova antes de aposentar a antiga. Chave revogada é recusada em qualquer fonte
 
 Uma lista inválida, repetida ou contraditória reprova a leitura das chaves e encerra o comando. Hoje
 `trusted` traz a chave de lançamento do mantenedor, então um pacote assinado por ela passa sem
-`--public-key`; o CI ainda não assina o manifesto, e uma chave indicada com `--public-key` substitui a embutida.
+`--public-key`; o CI assina o rascunho de versão, e uma chave indicada com `--public-key` substitui a embutida.
 
 `ads-launcher --installer-plan --package <dir>` roda a conferência, assinatura incluída,
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.

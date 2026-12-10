@@ -30,6 +30,7 @@ padrão, uma linha, lida só do arquivo dado em `--private-key` (fora do reposit
 mensagem de erro). `build --private-key ARQUIVO` assina o manifesto de atualização na mesma execução e exige
 `--commit`; sem a opção, nada é assinado. `verify-sig` confere a assinatura com a chave pública (32 bytes em base64,
 uma linha) pela mesma regra estrita do lançador. `public-key` imprime a chave pública da chave privada dada.
+O workflow `release-draft.yml` não usa `sign`: assina o manifesto com `openssl`, sem executar código do repositório.
 Erro de entrada ou de conferência termina com código 1.
 """
 

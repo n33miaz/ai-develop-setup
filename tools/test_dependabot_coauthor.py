@@ -18,6 +18,14 @@ BRANCH = "dependabot/cargo/example-1.2.3"
 REPO = "example/project"
 
 
+def pinned(ref):
+    """Ação de terceiro fixada por commit, ou workflow deste repositório, que vem do mesmo commit do chamador."""
+    local = re.fullmatch(r"\./\.github/workflows/([\w-]+\.yml)", ref)
+    if local:
+        return (WORKFLOWS / local[1]).is_file()
+    return re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref) is not None
+
+
 def block(job, key):
     """Linhas logo abaixo de `    <key>` com recuo maior que o da chave."""
     lines = job.splitlines()
@@ -131,7 +139,20 @@ class WorkflowContractTest(unittest.TestCase):
         for path in workflow_files():
             for ref in re.findall(r"^\s*(?:- )?uses: (\S+)", path.read_text(encoding="utf-8"), re.M):
                 with self.subTest(workflow=path.name, action=ref):
-                    self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+                    self.assertTrue(pinned(ref), ref)
+
+    def test_only_commits_and_workflows_of_this_repository_count_as_pinned(self):
+        for ref in ("actions/checkout@" + "a" * 40, "./.github/workflows/package.yml"):
+            self.assertTrue(pinned(ref), ref)
+        for ref in (
+            "actions/checkout@v7",
+            "actions/checkout@main",
+            "./.github/workflows/missing.yml",
+            "./.github/actions/local",
+            "./.github/workflows/../../tools/x.yml",
+            "owner/repo/.github/workflows/package.yml@main",
+        ):
+            self.assertFalse(pinned(ref), ref)
 
 
 class WriteGrantsTest(unittest.TestCase):
