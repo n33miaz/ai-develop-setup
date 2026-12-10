@@ -176,6 +176,25 @@ class Verdict(unittest.TestCase):
             pr_reviewers.evaluate(pr, config(), LATE)
         self.assertIn("reviewdecision", str(cm.exception).lower())
 
+    # Issue 4: non-finite wait_minutes
+    def test_nan_wait_minutes_rejected(self):
+        """NaN wait_minutes should be rejected."""
+        cfg = {"review_required": False, "wait_minutes": float("nan"), "reviewers": []}
+        with self.assertRaises(ValueError):
+            pr_reviewers.load_config_from_dict(cfg)
+
+    def test_inf_wait_minutes_rejected(self):
+        """Infinity wait_minutes should be rejected."""
+        cfg = {"review_required": False, "wait_minutes": float("inf"), "reviewers": []}
+        with self.assertRaises(ValueError):
+            pr_reviewers.load_config_from_dict(cfg)
+
+    def test_neg_inf_wait_minutes_rejected(self):
+        """Negative infinity wait_minutes should be rejected."""
+        cfg = {"review_required": False, "wait_minutes": float("-inf"), "reviewers": []}
+        with self.assertRaises(ValueError):
+            pr_reviewers.load_config_from_dict(cfg)
+
 
 class Config(unittest.TestCase):
     def test_default_has_no_reviewer_and_requires_none(self):

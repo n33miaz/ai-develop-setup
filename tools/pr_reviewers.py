@@ -8,6 +8,7 @@ Field reference: `docs/pr-reviewers.md`. Exit code: 0 pass, 1 hold, 2 invalid in
 
 import argparse
 import json
+import math
 import re
 import sys
 import tomllib
@@ -69,8 +70,8 @@ def _validate_config(raw):
     if not isinstance(raw["review_required"], bool):
         raise ValueError("review_required must be true or false")
     wait = raw["wait_minutes"]
-    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
-        raise ValueError("wait_minutes must be a number, zero or more")
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0 or not math.isfinite(wait):
+        raise ValueError("wait_minutes must be a finite number, zero or more")
     reviewers = [parse_reviewer(item) for item in raw["reviewers"]]
     seen = set()
     for r in reviewers:
