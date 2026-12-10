@@ -1,0 +1,352 @@
+"""Behaviour of the single-writer inbox, on temporary folders only."""
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import inbox
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class InboxCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.paths = {
+            "store": self.folder / "data" / "inbox.json",
+            "markdown": self.folder / "tasks.md",
+            "lock": self.folder / "data" / "inbox.lock",
+        }
+        self.config = inbox.load_config(overrides=self.paths)
+
+    def add(self, text, **kwargs):
+        return inbox.add(self.config, text, **kwargs)[0]
+
+    def markdown(self):
+        return self.paths["markdown"].read_text(encoding="utf-8")
+
+    def write(self, text):
+        self.paths["markdown"].write_text(text, encoding="utf-8")
+
+    def edit(self, old, new):
+        text = self.markdown()
+        self.assertIn(old, text)
+        self.write(text.replace(old, new))
+
+    def delete_lines(self, *words):
+        kept = [line for line in self.markdown().splitlines() if not any(w in line for w in words)]
+        self.write("\n".join(kept) + "\n")
+
+    def states(self):
+        store = json.loads(self.paths["store"].read_text(encoding="utf-8"))
+        return {i["text"]: i["state"] for i in store["items"]}
+
+
+class Commands(InboxCase):
+    def test_add_renders_by_priority_and_due(self):
+        self.add("later", priority="low")
+        self.add("plain")
+        self.add("now", priority="urgent", due="2030-01-02")
+        lines = self.markdown().splitlines()
+        self.assertEqual(lines[0], "# Owner tasks <!-- inbox-rev:3 -->")
+        self.assertEqual(
+            lines[2:],
+            [
+                "- [ ] !urgent now due:2030-01-02 <!-- inbox:3 -->",
+                "- [ ] !normal plain <!-- inbox:2 -->",
+                "- [ ] !low later <!-- inbox:1 -->",
+            ],
+        )
+
+    def test_done_and_drop_leave_the_file(self):
+        first, second = self.add("first"), self.add("second")
+        inbox.finish(self.config, first, "done")
+        inbox.finish(self.config, second, "dropped")
+        self.assertEqual(self.states(), {"first": "done", "second": "dropped"})
+        self.assertNotIn("- [", self.markdown())
+        with self.assertRaises(inbox.InboxError):
+            inbox.finish(self.config, first, "done")
+
+    def test_add_refuses_text_that_would_not_survive_the_file(self):
+        for text in ("two\nlines", "", "x <!-- y", "pay due:2030-01-01"):
+            with self.subTest(text=text), self.assertRaises(inbox.InboxError):
+                self.add(text)
+        with self.assertRaises(inbox.InboxError):
+            self.add("x", priority="nope")
+        with self.assertRaises(inbox.InboxError):
+            self.add("x", due="2030-13-01")
+        self.assertFalse(self.paths["store"].exists())
+
+    def test_render_without_changes_does_not_rewrite(self):
+        self.add("stable")
+        with mock.patch.object(inbox.os, "replace", side_effect=AssertionError("rewrote")):
+            inbox.sync(self.config)
+
+    def test_command_line(self):
+        base = [sys.executable, str(ROOT / "tools" / "inbox.py")]
+        for name, path in self.paths.items():
+            base += ["--" + name, str(path)]
+
+        def run(*args):
+            return subprocess.run(base + list(args), capture_output=True, text=True)
+
+        self.assertEqual(run("add", "from shell", "--priority", "high").stdout, "added 1\n")
+        self.assertEqual(run("list").stdout, "1 open !high from shell\n")
+        self.assertEqual(run("done", "1").returncode, 0)
+        self.assertEqual(json.loads(run("list", "--all", "--json").stdout)[0]["state"], "done")
+        failed = run("drop", "7")
+        self.assertEqual((failed.returncode, "no open item" in failed.stderr), (1, True))
+
+
+class OwnerEdits(InboxCase):
+    def test_tick_closes_the_item(self):
+        self.add("sign in")
+        self.edit("- [ ] !normal sign in", "- [x] !normal sign in")
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"sign in": "done"})
+        self.assertNotIn("sign in", self.markdown())
+
+    def test_deleted_line_drops_the_item(self):
+        self.add("keep")
+        self.add("remove me")
+        self.delete_lines("remove me")
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"keep": "open", "remove me": "dropped"})
+
+    def test_hand_written_lines_are_imported_once(self):
+        self.add("existing")
+        self.write(self.markdown() + "buy a cable\n* [ ] !urgent plug it in due:2030-05-01\n- [x] already did\n")
+        inbox.sync(self.config)
+        inbox.sync(self.config)
+        self.assertEqual(
+            self.states(),
+            {"existing": "open", "buy a cable": "open", "plug it in": "open", "already did": "done"},
+        )
+        self.assertEqual(self.markdown().count("buy a cable"), 1)
+        self.assertIn("- [ ] !urgent plug it in due:2030-05-01 <!-- inbox:", self.markdown())
+
+    def test_edited_line_updates_the_item(self):
+        self.add("old words")
+        self.edit("!normal old words", "!high new words due:2031-01-01")
+        items = inbox.snapshot(self.config)[0]["items"]
+        self.assertEqual(
+            [(i["id"], i["text"], i["priority"], i["due"]) for i in items],
+            [(1, "new words", "high", "2031-01-01")],
+        )
+
+    def test_command_keeps_pending_owner_edits(self):
+        self.add("first")
+        self.edit("- [ ]", "- [x]")
+        self.write(self.markdown() + "typed by hand\n")
+        self.add("second")
+        self.assertEqual(self.states(), {"first": "done", "typed by hand": "open", "second": "open"})
+
+    def test_many_missing_lines_close_nothing(self):
+        names = ["a1", "b2", "c3", "d4"]
+        for name in names:
+            self.add(name)
+        self.delete_lines(*names)
+        _, warnings = inbox.sync(self.config)
+        self.assertIn("nothing was dropped", warnings[0])
+        self.assertEqual(set(self.states().values()), {"open"})
+        for name in names:
+            self.assertIn(name, self.markdown())
+
+    def test_removal_limit_is_a_parameter(self):
+        self.add("a1")
+        self.config["sync"]["max_removed_lines"] = 0
+        self.delete_lines("a1")
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"a1": "open"})
+
+    def test_missing_empty_or_headerless_file_closes_nothing(self):
+        self.add("survivor")
+        for damage in (self.paths["markdown"].unlink, lambda: self.write(""), lambda: self.write("note\n")):
+            damage()
+            inbox.sync(self.config)
+            self.assertEqual(self.states()["survivor"], "open")
+            self.assertIn("survivor", self.markdown())
+
+    def test_header_without_its_revision_is_not_imported_as_an_item(self):
+        self.add("survivor")
+        self.edit(" <!-- inbox-rev:1 -->", "")
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"survivor": "open"})
+
+    def test_stale_copy_does_not_drop_newer_items_or_reopen(self):
+        first = self.add("first")
+        stale = self.markdown()
+        self.add("second")
+        inbox.finish(self.config, first, "done")
+        self.write(stale)
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"first": "done", "second": "open"})
+
+    def test_undoing_an_owner_tick_reopens(self):
+        self.add("oops")
+        before = self.markdown()
+        self.edit("- [ ]", "- [x]")
+        inbox.sync(self.config)
+        self.write(before)
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"oops": "open"})
+
+    def test_lost_store_is_rebuilt_without_merging_lines(self):
+        for name in ("one", "two"):
+            self.add(name)
+        self.delete_lines("one")
+        self.write(self.markdown() + "- [ ] copy <!-- inbox:2 -->\n- [ ] other <!-- inbox:1 -->\n")
+        self.paths["store"].unlink()
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"two": "open", "copy": "open", "other": "open"})
+
+    def test_bom_and_crlf_from_an_editor_are_accepted(self):
+        self.add("windows")
+        text = self.markdown().replace("- [ ]", "- [x]").replace("\n", "\r\n")
+        self.paths["markdown"].write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"windows": "done"})
+
+
+class Safety(InboxCase):
+    def test_unreadable_inputs_change_nothing(self):
+        self.add("kept")
+        for name, data in (("markdown", b"\xff\xfe-"), ("store", b"{broken")):
+            original = self.paths[name].read_bytes()
+            self.paths[name].write_bytes(data)
+            with self.subTest(name=name), self.assertRaises(inbox.InboxError):
+                inbox.sync(self.config)
+            self.assertEqual(self.paths[name].read_bytes(), data)
+            self.paths[name].write_bytes(original)
+
+    def test_failed_replace_keeps_the_old_file_and_no_temp(self):
+        self.add("old")
+        before = self.paths["store"].read_bytes()
+        with mock.patch.object(inbox.os, "replace", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.add("new")
+        self.assertEqual(self.paths["store"].read_bytes(), before)
+        self.assertEqual(list(self.folder.rglob("*.tmp")), [])
+
+    def test_stop_between_store_and_file_loses_and_duplicates_nothing(self):
+        done = self.add("to close")
+        self.write(self.markdown() + "by hand\n")
+        real = inbox.write_atomic
+
+        def stop_before_file(path, *args):
+            if path == self.config["paths"]["markdown"]:
+                raise OSError("stopped")
+            return real(path, *args)
+
+        def close_and_add(store):
+            inbox.close_item(store, store["items"][0], "done", "command")
+            inbox.new_item(store, "not yet shown", "normal", None)
+
+        with mock.patch.object(inbox, "write_atomic", stop_before_file), self.assertRaises(OSError):
+            inbox.sync(self.config, close_and_add)
+        inbox.sync(self.config)
+        store = json.loads(self.paths["store"].read_text(encoding="utf-8"))
+        self.assertEqual(
+            sorted((i["text"], i["state"]) for i in store["items"]),
+            [("by hand", "open"), ("not yet shown", "open"), ("to close", "done")],
+        )
+        self.assertEqual(done, 1)
+
+    def test_owner_save_during_a_render_is_not_overwritten(self):
+        self.add("base")
+        real = inbox.write_atomic
+        saved = []
+
+        def owner_saves_first(path, *args):
+            if path == self.config["paths"]["markdown"] and not saved:
+                saved.append(True)
+                self.write(self.markdown() + "typed meanwhile\n")
+            return real(path, *args)
+
+        with mock.patch.object(inbox, "write_atomic", owner_saves_first):
+            self.add("added")
+        self.assertEqual(self.states(), {"base": "open", "added": "open", "typed meanwhile": "open"})
+        self.assertEqual(self.markdown().count("typed meanwhile"), 1)
+        self.assertEqual(self.markdown().count("added"), 1)
+
+    def test_second_writer_waits_then_gives_up(self):
+        self.config["sync"]["lock_timeout_seconds"] = 0.2
+        with inbox.locked(self.config):
+            with self.assertRaisesRegex(inbox.InboxError, "locked"):
+                inbox.sync(self.config)
+        inbox.sync(self.config)
+
+    def test_concurrent_processes_keep_every_item(self):
+        base = [sys.executable, str(ROOT / "tools" / "inbox.py")]
+        for name, path in self.paths.items():
+            base += ["--" + name, str(path)]
+        running = [subprocess.Popen(base + ["add", "item %d" % n], stdout=subprocess.DEVNULL) for n in range(8)]
+        self.assertEqual([p.wait(timeout=60) for p in running], [0] * 8)
+        self.assertEqual(len(self.states()), 8)
+
+    def test_paths_must_differ(self):
+        with self.assertRaises(inbox.InboxError):
+            inbox.load_config(overrides=dict(self.paths, store=self.paths["markdown"]))
+
+    def test_no_other_script_names_the_inbox_files(self):
+        defaults = inbox.load_config()["paths"]
+        names = [defaults["markdown"].name, defaults["store"].name, "inbox.toml"]
+        own = {"inbox.py", "test_inbox.py"}
+        offenders = []
+        for folder in ("tools", ".github"):
+            for path in (ROOT / folder).rglob("*"):
+                if path.suffix in (".py", ".sh", ".ps1", ".yml") and path.name not in own:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                    offenders += [(path.name, n) for n in names if n in text]
+        self.assertEqual(offenders, [])
+
+
+class Checks(InboxCase):
+    def test_path_and_pattern_checks_close_items(self):
+        target = self.folder / "flag.txt"
+        self.add("create it", check_path=str(target))
+        self.add("enable it", check_path=str(target), pattern="^enabled = true$")
+        self.add("no check")
+        self.assertEqual(inbox.run_checks(self.config)[0], [])
+        target.write_text("enabled = false\n", encoding="utf-8")
+        self.assertEqual(inbox.run_checks(self.config)[0], [1])
+        target.write_text("x\nenabled = true\n", encoding="utf-8")
+        self.assertEqual(inbox.run_checks(self.config)[0], [2])
+        self.assertEqual(self.states(), {"create it": "done", "enable it": "done", "no check": "open"})
+
+    def test_checks_run_outside_the_lock(self):
+        self.add("slow", check_path=str(self.folder))
+        self.config["sync"]["lock_timeout_seconds"] = 0.2
+        real = inbox.passes
+
+        def add_while_checking(check, config):
+            self.add("added during check")
+            return real(check, config)
+
+        with mock.patch.object(inbox, "passes", add_while_checking):
+            self.assertEqual(inbox.run_checks(self.config)[0], [1])
+        self.assertEqual(self.states(), {"slow": "done", "added during check": "open"})
+
+    def test_credential_like_files_are_never_read(self):
+        secret = self.folder / "credentials.json"
+        secret.write_text("value", encoding="utf-8")
+        with self.assertRaises(inbox.InboxError):
+            self.add("probe", check_path=str(secret), pattern="value")
+        with mock.patch("builtins.open", side_effect=AssertionError("opened")):
+            self.assertFalse(inbox.passes({"path": str(secret), "pattern": "value"}, self.config))
+
+    def test_usage_errors_exit_two(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            inbox.main(["nope"])
+        self.assertEqual(raised.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

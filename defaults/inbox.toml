@@ -1,0 +1,20 @@
+[paths]
+store = "~/.ai-develop-setup/inbox/inbox.json"
+markdown = "~/.ai-develop-setup/inbox/owner-tasks.md"
+lock = "~/.ai-develop-setup/inbox/inbox.lock"
+
+[markdown]
+title = "Owner tasks"
+
+[items]
+priorities = ["urgent", "high", "normal", "low", "waiting"]
+default_priority = "normal"
+
+[sync]
+max_removed_lines = 3
+lock_timeout_seconds = 10.0
+write_attempts = 5
+
+[check]
+max_file_bytes = 1048576
+denied_path_pattern = "(credential|auth|token|secret|keychain|\\.env|\\.claude\\.json|id_rsa|id_ed25519)"
