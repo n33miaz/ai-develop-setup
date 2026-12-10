@@ -56,6 +56,14 @@ def parse_reviewer(raw):
 def load_config(path=CONFIG):
     with open(path, "rb") as handle:
         raw = tomllib.load(handle)
+    return _validate_config(raw)
+
+
+def load_config_from_dict(raw):
+    return _validate_config(raw)
+
+
+def _validate_config(raw):
     if set(raw) != TOP_KEYS:
         raise ValueError(f"config needs exactly these keys: {sorted(TOP_KEYS)}")
     if not isinstance(raw["review_required"], bool):
@@ -63,7 +71,13 @@ def load_config(path=CONFIG):
     wait = raw["wait_minutes"]
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
         raise ValueError("wait_minutes must be a number, zero or more")
-    return {**raw, "reviewers": [parse_reviewer(item) for item in raw["reviewers"]]}
+    reviewers = [parse_reviewer(item) for item in raw["reviewers"]]
+    seen = set()
+    for r in reviewers:
+        if r["name"] in seen:
+            raise ValueError(f"duplicate reviewer name: {r['name']}")
+        seen.add(r["name"])
+    return {**raw, "reviewers": reviewers}
 
 
 def parse_time(value):

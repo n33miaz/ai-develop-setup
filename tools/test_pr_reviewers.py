@@ -151,6 +151,21 @@ class Verdict(unittest.TestCase):
         ])
         self.assertEqual(self.verdict(pr), "pass")
 
+    # Issue 2: duplicate reviewer names
+    def test_duplicate_reviewer_names_rejected(self):
+        """Duplicate reviewer names should be rejected at config load."""
+        cfg = {
+            "review_required": False,
+            "wait_minutes": 15,
+            "reviewers": [
+                {"name": "bot", "login": "bot", "done": "check", "check": "c1"},
+                {"name": "bot", "login": "bot2", "done": "check", "check": "c2"},
+            ],
+        }
+        with self.assertRaises(ValueError) as cm:
+            pr_reviewers.load_config_from_dict(cfg)
+        self.assertIn("duplicate reviewer name", str(cm.exception).lower())
+
 
 class Config(unittest.TestCase):
     def test_default_has_no_reviewer_and_requires_none(self):
