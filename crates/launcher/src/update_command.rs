@@ -12,7 +12,50 @@ use crate::{
     },
     installer_config::InstallerConfig,
     journal,
+    post_update_health::{
+        Clock, Decision, Health, HealthProbe, HealthSettings, SystemClock,
+        verify_post_update_health,
+    },
 };
+
+/// Healthy means the new version is current and its install receipt still matches its files.
+fn observe_activation(product: &ProductRoot, target: &str) -> Health {
+    match product.current_version() {
+        Ok(Some(current)) if current == target => {}
+        Ok(Some(_) | None) => return Health::Fatal,
+        Err(_) => return Health::Pending,
+    }
+    match product.check_installed(target) {
+        Ok(()) => Health::Healthy,
+        Err(_) => Health::Pending,
+    }
+}
+
+struct ActivationProbe<F>(F);
+
+impl<F: FnMut() -> Health> HealthProbe for ActivationProbe<F> {
+    fn check(&mut self) -> Health {
+        (self.0)()
+    }
+}
+
+fn verify_activation(
+    probe: &mut impl HealthProbe,
+    clock: &mut impl Clock,
+    config: &InstallerConfig,
+) -> Result<(), String> {
+    let settings = HealthSettings {
+        timeout_ms: config.post_update_health_timeout_ms,
+        poll_interval_ms: config.post_update_health_poll_interval_ms,
+    };
+    match verify_post_update_health(probe, clock, settings) {
+        Decision::Healthy { .. } => Ok(()),
+        Decision::RollbackRequired { reason, .. } => Err(format!(
+            "the new version failed the health check ({})",
+            reason.label()
+        )),
+    }
+}
 
 /// Consent must be given explicitly unless the run is a dry run; nothing is read without it.
 pub(crate) fn require_consent(consent: bool, dry_run: bool) -> Result<(), String> {
@@ -67,6 +110,26 @@ pub(crate) fn run_command(
     request: PackageRequest,
     protected: &[PathBuf],
 ) -> Result<String, String> {
+    run_with_health(
+        consent,
+        dry_run,
+        local_app_data,
+        request,
+        protected,
+        observe_activation,
+        &mut SystemClock::start(),
+    )
+}
+
+fn run_with_health(
+    consent: bool,
+    dry_run: bool,
+    local_app_data: Option<OsString>,
+    request: PackageRequest,
+    protected: &[PathBuf],
+    observe: impl Fn(&ProductRoot, &str) -> Health,
+    clock: &mut impl Clock,
+) -> Result<String, String> {
     require_consent(consent, dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let data = installer_apply::data_dir(local_app_data)
@@ -103,10 +166,16 @@ pub(crate) fn run_command(
 
     let (error, recording) = match package.install() {
         Err(error) => (error.to_string(), false),
-        Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
-            Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
-            Err(error) => (journal_error_message(&error), true),
-        },
+        Ok(()) => {
+            let mut probe = ActivationProbe(|| observe(product, target));
+            match verify_activation(&mut probe, clock, &config) {
+                Err(error) => (error, false),
+                Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
+                    Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
+                    Err(error) => (journal_error_message(&error), true),
+                },
+            }
+        }
     };
     let restored = restore_current(product, &previous, target).map_err(|rollback_error| {
         format!("update failed: {error}; rollback to {previous} failed: {rollback_error}")

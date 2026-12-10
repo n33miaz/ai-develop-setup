@@ -18,6 +18,7 @@ mod installer_defaults_tests;
 mod installer_e2e_tests;
 mod journal;
 mod plan;
+mod post_update_health;
 mod powershell_check;
 mod rollback;
 #[allow(dead_code)]

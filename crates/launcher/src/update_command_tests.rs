@@ -513,3 +513,87 @@ fn dry_run_refuses_what_the_update_would_refuse() {
     );
     assert_eq!(fs::read_dir(data_of(&empty)).unwrap().count(), 0);
 }
+
+struct JumpClock(std::time::Duration);
+
+impl Clock for JumpClock {
+    fn elapsed(&self) -> std::time::Duration {
+        self.0
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.0 += duration;
+    }
+}
+
+fn update_with(
+    data: &TestDir,
+    package: &TestDir,
+    observe: impl Fn(&ProductRoot, &str) -> Health,
+) -> Result<String, String> {
+    run_with_health(
+        true,
+        false,
+        data_local(data),
+        request_for(package),
+        &[],
+        observe,
+        &mut JumpClock(std::time::Duration::ZERO),
+    )
+}
+
+#[test]
+fn update_rolls_back_when_the_new_version_never_becomes_healthy() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = journal_entries(&data).len();
+
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _| {
+        Health::Pending
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "update failed: the new version failed the health check (health_timeout); \
+             rolled back to {V1}"
+        )
+    );
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+    // Only the previous-version marker may be added; the new version is never recorded as done.
+    let details: Vec<_> = journal_entries(&data)
+        .into_iter()
+        .filter(|entry| entry["step"] == PACKAGE_STEP)
+        .filter_map(|entry| entry["detail"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!details.iter().any(|detail| detail == V2));
+    assert!(journal_entries(&data).len() <= before + 1);
+}
+
+#[test]
+fn update_rolls_back_on_a_fatal_health_observation() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error =
+        update_with(&data, &package_of(V2, b"daemon two"), |_, _| Health::Fatal).unwrap_err();
+
+    assert!(error.contains("(unhealthy)"), "{error}");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+}
+
+#[test]
+fn update_observes_the_activated_version_through_the_real_probe() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let line = update_with(&data, &package_of(V2, b"daemon two"), observe_activation).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
