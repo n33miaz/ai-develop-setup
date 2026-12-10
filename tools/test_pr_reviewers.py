@@ -43,6 +43,7 @@ def pull(checks=(), reviews=(), comments=(), threads=()):
         "reviews": list(reviews),
         "comments": list(comments),
         "reviewThreads": list(threads),
+        "reviewDecision": "APPROVED",
     }
 
 
@@ -165,6 +166,15 @@ class Verdict(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             pr_reviewers.load_config_from_dict(cfg)
         self.assertIn("duplicate reviewer name", str(cm.exception).lower())
+
+    # Issue 3: reviewDecision field required
+    def test_review_decision_field_required(self):
+        """PR data must include reviewDecision field."""
+        pr = pull()
+        del pr["reviewDecision"]  # missing
+        with self.assertRaises(ValueError) as cm:
+            pr_reviewers.evaluate(pr, config(), LATE)
+        self.assertIn("reviewdecision", str(cm.exception).lower())
 
 
 class Config(unittest.TestCase):

@@ -19,7 +19,7 @@ TOP_KEYS = {"review_required", "wait_minutes", "reviewers"}
 PATTERN_KEYS = ("login", "check", "skip_notice", "in_progress_notice")
 LIST_KEYS = ("blocking_severity", "minor_severity")
 REVIEWER_KEYS = {"name", "done", "request_comment", *PATTERN_KEYS, *LIST_KEYS}
-PR_KEYS = ("createdAt", "lastCommitAt", "statusCheckRollup", "reviews", "comments", "reviewThreads")
+PR_KEYS = ("createdAt", "lastCommitAt", "statusCheckRollup", "reviews", "comments", "reviewThreads", "reviewDecision")
 
 
 def compile_pattern(value, where):
