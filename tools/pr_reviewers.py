@@ -72,6 +72,8 @@ def _validate_config(raw):
     wait = raw["wait_minutes"]
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0 or not math.isfinite(wait):
         raise ValueError("wait_minutes must be a finite number, zero or more")
+    if not isinstance(raw["reviewers"], list):
+        raise ValueError("reviewers must be a list")
     reviewers = [parse_reviewer(item) for item in raw["reviewers"]]
     seen = set()
     for r in reviewers:

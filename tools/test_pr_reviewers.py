@@ -195,6 +195,15 @@ class Verdict(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_reviewers.load_config_from_dict(cfg)
 
+    # Issue 5: reviewers must be a list
+    def test_reviewers_not_a_list_rejected(self):
+        """reviewers must be a list, not a dict or other type."""
+        for bad in ({"name": "bot"}, "not-a-list", 123, None):
+            cfg = {"review_required": False, "wait_minutes": 15, "reviewers": bad}
+            with self.assertRaises(ValueError) as cm:
+                pr_reviewers.load_config_from_dict(cfg)
+            self.assertIn("reviewers", str(cm.exception).lower())
+
 
 class Config(unittest.TestCase):
     def test_default_has_no_reviewer_and_requires_none(self):
