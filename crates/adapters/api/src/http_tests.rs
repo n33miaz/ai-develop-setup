@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use ads_core::vault::{Secret, VaultError};
+use socket2::{Domain, Socket, Type};
 
 use super::*;
 use crate::{ApiConfig, ChatRequest, Message, Role, build_request};
@@ -243,14 +244,26 @@ fn a_provider_that_never_answers_is_maybe_sent_after_the_request_timeout() {
     assert_eq!(server.connections.load(Ordering::SeqCst), 1);
 }
 
+/// Bound but never listening: connections are refused and no other test can take the port.
+fn refused_address() -> (Socket, SocketAddr) {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    socket
+        .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .unwrap();
+    let address = socket.local_addr().unwrap().as_socket().unwrap();
+    (socket, address)
+}
+
+#[test]
+fn the_refused_port_cannot_be_taken_by_another_server() {
+    let (_held, address) = refused_address();
+    assert!(TcpListener::bind(address).is_err());
+}
+
 #[test]
 fn a_refused_connection_is_not_sent() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let (_held, address) = refused_address();
+    let url = format!("http://{address}/v1/chat/completions");
     let result = plain(MemoryVault::with(KEY.as_bytes())).send(&request_to(&url));
     assert_eq!(result, Err(TransportError::NotSent));
 }
