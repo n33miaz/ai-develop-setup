@@ -217,7 +217,9 @@ describe('local WebSocket client', () => {
   })
   it('drops the link when an organize reply answers another method', async () => {
     const { client, socket } = await connected()
-    const write = client.send(newCommand('session.write', { session_id: 'session-a', data: 'YQ==' }))
+    const write = client.send(
+      newCommand('session.write', { session_id: 'session-a', data: 'YQ==' }),
+    )
     const id = socket.sent.at(-1)?.id
     socket.receive({
       jsonrpc: '2.0',
