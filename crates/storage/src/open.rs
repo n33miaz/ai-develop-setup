@@ -206,12 +206,25 @@ fn inspect(path: &Path, config: &StorageConfig) -> Result<bool, StorageError> {
 /// `Corrupt`; ones that changed in it, or any seen with a zero timeout, refuse
 /// as `Busy`. SQLite is never reached.
 fn settle(path: &Path, config: &StorageConfig) -> Result<bool, StorageError> {
+    settle_observing(path, config, &mut || {})
+}
+
+/// `sampled` runs after each sample of the files. The wait starts after the
+/// first sample and ends on one taken after the deadline, so a stall of this
+/// thread can neither shorten the watched window nor hide a change in it.
+fn settle_observing(
+    path: &Path,
+    config: &StorageConfig,
+    sampled: &mut dyn FnMut(),
+) -> Result<bool, StorageError> {
     let wait = Duration::from_millis(config.busy_timeout_ms.into());
+    let mut seen = stamp(path);
+    sampled();
     let start = Instant::now();
     let deadline = start + wait;
-    let mut seen = stamp(path);
     let mut changed = None;
     loop {
+        let at = Instant::now();
         let mut outcome = Err(StorageError::Corrupt);
         let mut stable = false;
         let mut blocked = residue(path)?;
@@ -230,8 +243,9 @@ fn settle(path: &Path, config: &StorageConfig) -> Result<bool, StorageError> {
             changed = Some(Instant::now());
         }
         seen = now;
-        if stable || Instant::now() >= deadline {
-            let moving = changed.is_some_and(|at| at >= start + wait / 2);
+        sampled();
+        if stable || at >= deadline {
+            let moving = changed.is_some_and(|when| when >= start + wait / 2);
             if blocked && (moving || config.busy_timeout_ms == 0) {
                 return Err(StorageError::Busy);
             }
@@ -402,6 +416,59 @@ pub(crate) mod tests {
         assert_eq!(result.unwrap_err(), StorageError::CantOpen);
         assert!(!path.exists());
         assert!(moved.exists());
+    }
+
+    fn leftover_journal(name: &str) -> (PathBuf, PathBuf) {
+        let path = test_directory().join(format!("{name}-{}.db", std::process::id()));
+        std::fs::write(&path, []).unwrap();
+        let journal = sibling(&path, "-journal");
+        std::fs::write(&journal, b"0").unwrap();
+        (path, journal)
+    }
+
+    /// Runs `stall` as a pause of the waiting thread right after its `nth` sample.
+    fn settle_stalling(
+        path: &Path,
+        nth: usize,
+        stall: impl FnOnce(),
+    ) -> Result<bool, StorageError> {
+        let config = StorageConfig::from_toml_str("busy_timeout_ms = 200").unwrap();
+        let mut stall = Some(stall);
+        let mut samples = 0;
+        settle_observing(path, &config, &mut || {
+            samples += 1;
+            if samples == nth
+                && let Some(stall) = stall.take()
+            {
+                stall();
+            }
+        })
+    }
+
+    fn sleep_until(instant: Instant) {
+        std::thread::sleep(instant.saturating_duration_since(Instant::now()));
+    }
+
+    #[test]
+    fn stall_before_the_wait_does_not_shorten_it() {
+        let (path, journal) = leftover_journal("stall-before-wait");
+        let result = settle_stalling(&path, 1, || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(&journal, b"01").unwrap();
+        });
+        assert_eq!(result, Err(StorageError::Corrupt));
+    }
+
+    #[test]
+    fn stall_across_the_deadline_still_sees_a_change_in_the_second_half() {
+        let (path, journal) = leftover_journal("stall-across-deadline");
+        let begin = Instant::now();
+        let result = settle_stalling(&path, 2, || {
+            sleep_until(begin + Duration::from_millis(150));
+            std::fs::write(&journal, b"01").unwrap();
+            sleep_until(begin + Duration::from_millis(300));
+        });
+        assert_eq!(result, Err(StorageError::Busy));
     }
 
     #[test]
