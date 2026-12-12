@@ -33,7 +33,9 @@ use crate::timestamp::{epoch_seconds, instant_key};
 use CommonQueueTaskStateV1::{Cancelled, Done, Failed, Queued, Review, Running};
 use RecordTaskQueueV1State::{Enabled, Stopped};
 
+mod add;
 mod clock;
+pub use add::{ManualTaskAdmission, ManualTaskRefusal, ManualTaskRequest, admit_manual_task};
 pub use clock::{ClockAnchor, reanchor_admission_clock};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/queue.toml");
