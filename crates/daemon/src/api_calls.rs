@@ -3,13 +3,15 @@
 
 use std::sync::Mutex;
 
+use crate::api::{UsageBudget, UsageSnapshot, UsageSource};
 use ads_adapter_api::{ApiConfig, CallOutcome, ChatRequest, HttpTransport, Transport, run_call};
-use ads_core::spend::{Month, SpendGuard};
+use ads_core::spend::{Month, SpendGuard, SpendLimit};
 use ads_core::vault::Vault;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub struct ApiCalls<T> {
     config: ApiConfig,
+    limit: SpendLimit,
     guard: Mutex<SpendGuard>,
     transport: T,
 }
@@ -41,8 +43,10 @@ impl<T: Transport> ApiCalls<T> {
     /// The month starts with nothing spent: there is no usage ledger yet to rebuild it from.
     pub fn new(config: ApiConfig, transport: T, now: OffsetDateTime) -> Result<Self, ApiCallError> {
         let guard = SpendGuard::new(&config, utc_month(now)?.0, 0);
+        let limit = SpendLimit::from(&config);
         Ok(Self {
             config,
+            limit,
             guard: Mutex::new(guard),
             transport,
         })
@@ -69,6 +73,26 @@ impl<T: Transport> ApiCalls<T> {
             month,
             &timestamp,
         ))
+    }
+}
+
+/// `usage.get` shows the spend guard of the calls this daemon makes; quota collectors are not bound.
+impl<T: Transport + Send + Sync + 'static> UsageSource for ApiCalls<T> {
+    fn snapshot(&self) -> UsageSnapshot {
+        let guard = self
+            .guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let month = guard.month();
+        UsageSnapshot {
+            tools: Vec::new(),
+            budget: Some(UsageBudget::new(
+                month.year(),
+                month.number(),
+                self.limit,
+                guard.spent_micro_usd(),
+            )),
+        }
     }
 }
 

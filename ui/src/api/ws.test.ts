@@ -215,6 +215,18 @@ describe('local WebSocket client', () => {
     ).rejects.toThrow('invalid local command')
     await expect(client.send(newCommand('fs.delete', {}))).rejects.toThrow('invalid local command')
   })
+  it('drops the link when an organize reply answers another method', async () => {
+    const { client, socket } = await connected()
+    const write = client.send(newCommand('session.write', { session_id: 'session-a', data: 'YQ==' }))
+    const id = socket.sent.at(-1)?.id
+    socket.receive({
+      jsonrpc: '2.0',
+      id,
+      result: { moved: [], failed: null, not_attempted: [] },
+    })
+    await expect(write).rejects.toBeDefined()
+    expect(client.getState()).toBe('link_unavailable')
+  })
   it('rejects malformed server messages without exposing their contents', async () => {
     const { client, socket } = await connected()
     const rejected = expect(

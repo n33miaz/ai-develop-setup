@@ -2,6 +2,8 @@ import * as validators from 'virtual:wire-validators'
 import type {
   CommandApprovalListResponseV4,
   CommandHarnessListResponseV2,
+  CommandOrganizeApplyResponseV1,
+  CommandOrganizePlanResponseV1,
   CommandQueueConfiguredResponseV1,
   CommandQueueGetResponseV2,
   CommandRequestV1,
@@ -40,6 +42,14 @@ export function isQueueConfigured(value: unknown): value is CommandQueueConfigur
 
 export function isUsageGet(value: unknown): value is CommandUsageGetResponseV1 {
   return validate('urn:ads:command:usage.get.response:1', value)
+}
+
+export function isOrganizePlan(value: unknown): value is CommandOrganizePlanResponseV1 {
+  return validate('urn:ads:command:organize.plan.response:1', value)
+}
+
+export function isOrganizeApply(value: unknown): value is CommandOrganizeApplyResponseV1 {
+  return validate('urn:ads:command:organize.apply.response:1', value)
 }
 
 export function isApprovalList(value: unknown): value is CommandApprovalListResponseV4 {

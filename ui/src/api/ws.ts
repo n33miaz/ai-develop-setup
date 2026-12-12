@@ -27,6 +27,8 @@ import {
   isApprovalList,
   isHarnessList,
   isLocalCommand,
+  isOrganizeApply,
+  isOrganizePlan,
   isQueueConfigured,
   isQueueGet,
   isServerMessage,
@@ -281,6 +283,8 @@ export function createCoreClient(
                 isQueueGet(response) !== (request.method === 'queue.get') ||
                 isQueueConfigured(response) !== (request.method === 'queue.configured') ||
                 isUsageGet(response) !== (request.method === 'usage.get') ||
+                isOrganizePlan(response) !== (request.method === 'organize.plan') ||
+                isOrganizeApply(response) !== (request.method === 'organize.apply') ||
                 isApprovalList(response) !== (request.method === 'approval.list'))
             ) {
               fail()
