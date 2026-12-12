@@ -50,6 +50,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+pub use usage::{
+    DisabledUsage, UsageBudget, UsageProfile, UsageQuota, UsageSnapshot, UsageSource, UsageTool,
+};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +82,8 @@ pub enum ApiError {
     /// The audit log refused a queue or gate record; unlike `Unavailable`, the service keeps running.
     Storage,
     StorageBusy,
+    /// The usage source produced a snapshot outside the `usage.get` response contract; nothing is sent.
+    UsageInvalid,
     /// No gate bound to the audit log.
     ApprovalNotConfigured,
     /// No action of a gate served here with that id, or no approval asked for it.
@@ -117,9 +122,11 @@ impl ApiError {
             Self::Replay => SubscriptionReplayUnavailable::VALUE,
             Self::ClosePending => SessionClosePending::VALUE,
             Self::SetupFailed => SessionSetupFailed::VALUE,
-            Self::Unavailable | Self::HostTimeout | Self::Storage | Self::StorageBusy => {
-                InternalError::VALUE
-            }
+            Self::Unavailable
+            | Self::HostTimeout
+            | Self::Storage
+            | Self::StorageBusy
+            | Self::UsageInvalid => InternalError::VALUE,
             Self::QueueNotConfigured => QueueNotConfigured::VALUE,
             Self::QueueNotFound => QueueNotFound::VALUE,
             Self::QueueNotCreated => QueueNotCreated::VALUE,
@@ -156,6 +163,7 @@ impl ApiError {
             Self::QueueAlreadyEnabled => "queue already enabled",
             Self::Storage => "service unavailable",
             Self::StorageBusy => "audit log busy",
+            Self::UsageInvalid => "usage data invalid",
             Self::ApprovalNotConfigured => "approvals not configured",
             Self::ApprovalNotFound => "approval not found",
             Self::ApprovalAlreadyAnswered => "approval already answered",
@@ -399,6 +407,7 @@ struct Service {
     queue: Arc<dyn QueueControl>,
     approvals: Arc<dyn ApprovalControl>,
     organize: Option<Arc<OrganizeService>>,
+    usage: Arc<dyn UsageSource>,
     config: ApiConfig,
     log: Arc<Mutex<EventLog>>,
     sessions: HashMap<String, Session>,
@@ -1167,6 +1176,7 @@ impl LocalApi {
             queue: Arc::new(DisabledQueue),
             approvals: Arc::new(DisabledApprovals),
             organize: None,
+            usage: Arc::new(DisabledUsage),
             config: config.clone(),
             log,
             sessions: HashMap::new(),
@@ -1201,6 +1211,12 @@ impl LocalApi {
     /// `METHOD_NOT_FOUND`.
     pub fn with_organize(mut self, organize: Arc<OrganizeService>) -> Self {
         self.service.organize = Some(organize);
+        self
+    }
+
+    /// Serves `usage.get` from `usage`; without it the answer has no tools and no budget.
+    pub fn with_usage(mut self, usage: Arc<dyn UsageSource>) -> Self {
+        self.service.usage = usage;
         self
     }
     #[doc(hidden)]
@@ -1242,6 +1258,7 @@ impl LocalApi {
         let queue = service.queue.clone();
         let approvals = service.approvals.clone();
         let organize = service.organize.clone();
+        let usage = service.usage.clone();
         let permits = Arc::new(Semaphore::new(config.max_connections));
         let admitter = Admitter {
             listener: &listener,
@@ -1308,10 +1325,10 @@ impl LocalApi {
                 }
                 admission = &mut accepting => {
                     accepting.set(admitter.admit());
-                    let (token, config, commands, log, hooks, catalog, queue, approvals, organize) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone());
+                    let (token, config, commands, log, hooks, catalog, queue, approvals, organize, usage) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone(), usage.clone());
                     let authenticated = permits.clone();
                     connections.spawn(async move {
-                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize)).await;
+                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage)).await;
                     });
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => (),
@@ -1393,6 +1410,7 @@ fn validate_command(value: Value) -> Result<Value, ApiError> {
             | "approval.close"
             | "organize.plan"
             | "organize.apply"
+            | "usage.get"
     ) {
         return Err(ApiError::Method);
     }
@@ -1416,6 +1434,7 @@ type Shared = (
     Arc<dyn QueueControl>,
     Arc<dyn ApprovalControl>,
     Option<Arc<OrganizeService>>,
+    Arc<dyn UsageSource>,
 );
 
 #[allow(clippy::result_large_err)] // A assinatura do callback é definida pela biblioteca WebSocket.
@@ -1426,7 +1445,7 @@ async fn connection(
     config: Arc<ApiConfig>,
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
-    (authenticated, hooks, catalog, queue, approvals, organize): Shared,
+    (authenticated, hooks, catalog, queue, approvals, organize, usage): Shared,
 ) -> Result<(), ApiError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
     let ws_config = WebSocketConfig::default()
@@ -1572,6 +1591,31 @@ async fn connection(
                             json!({"jsonrpc": "2.0", "id": id, "result": *catalog})
                         } else {
                             response(&id, Err(ApiError::Remote))
+                        };
+                        send(&mut ws, reply, &config).await?;
+                        continue;
+                    }
+                    if command["method"] == "usage.get" {
+                        // Só leitura, como harness.list: fora da cache de idempotência, origem conferida aqui.
+                        let result = if command["params"]["_meta"]["origin"] == "local" {
+                            let (usage, id) = (usage.clone(), id.clone());
+                            tokio::task::spawn_blocking(move || {
+                                usage
+                                    .snapshot()
+                                    .result()
+                                    .map(|result| json!({"jsonrpc": "2.0", "id": id, "result": result}))
+                                    .and_then(|reply| ads_contracts::reencode("urn:ads:command:usage.get.response:1", reply))
+                                    .and_then(Result::ok)
+                                    .ok_or(ApiError::UsageInvalid)
+                            })
+                            .await
+                            .unwrap_or(Err(ApiError::Storage))
+                        } else {
+                            Err(ApiError::Remote)
+                        };
+                        let reply = match result {
+                            Ok(reply) => reply,
+                            Err(error) => response(&id, Err(error)),
                         };
                         send(&mut ws, reply, &config).await?;
                         continue;
@@ -1801,7 +1845,7 @@ async fn send<S>(ws: &mut S, value: Value, config: &ApiConfig) -> Result<(), Api
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    let value = checked("urn:ads:contract:local-api.server-message:11", value)?;
+    let value = checked("urn:ads:contract:local-api.server-message:12", value)?;
     timeout(
         Duration::from_millis(config.send_timeout_ms),
         ws.send(Message::Text(value.to_string().into())),
@@ -1810,6 +1854,8 @@ where
     .map_err(|_| ApiError::Unavailable)?
     .map_err(|_| ApiError::Unavailable)
 }
+
+mod usage;
 
 #[cfg(test)]
 mod tests;

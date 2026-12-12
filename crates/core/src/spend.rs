@@ -16,6 +16,14 @@ impl Month {
     pub fn new(year: u16, month: u8) -> Option<Self> {
         (1..=12).contains(&month).then_some(Self { year, month })
     }
+
+    pub fn year(&self) -> u16 {
+        self.year
+    }
+
+    pub fn number(&self) -> u8 {
+        self.month
+    }
 }
 
 /// Whether spending is on and the monthly cap, in micro-dollars, from the caller's configuration.

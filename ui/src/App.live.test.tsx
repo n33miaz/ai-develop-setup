@@ -1152,3 +1152,69 @@ describe('session streams across connections', () => {
     expect(send).not.toHaveBeenCalled()
   })
 })
+
+describe('usage panel', () => {
+  const result = {
+    tools: [
+      {
+        harness: 'claude',
+        profiles: [
+          {
+            account_alias: 'acct-01',
+            logged_in: true,
+            quota: { five_hour_pct: 25, weekly_pct: null },
+          },
+        ],
+      },
+    ],
+    budget: {
+      month: '2026-12',
+      enabled: true,
+      monthly_cap_micro_usd: 5_000_000,
+      spent_micro_usd: 0,
+    },
+  }
+
+  function withUsage(reply: (command: CommandRequestV1) => unknown) {
+    const base = createFakeCoreClient(CATALOG)
+    return {
+      ...base,
+      send: (command: CommandRequestV1) =>
+        command.method === 'usage.get'
+          ? Promise.resolve(reply(command) as CommandResponseV2)
+          : base.send(command),
+    }
+  }
+
+  async function openPanel() {
+    fireEvent.click(await screen.findByText('Usage and accounts'))
+  }
+
+  it('replaces the connected notice with the usage the core serves', async () => {
+    const client = withUsage((command) => ({ jsonrpc: '2.0', id: command.id, result }))
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    await openPanel()
+    expect(await screen.findByText('25% observed usage · 75% quota remaining')).toBeVisible()
+    expect(screen.getByText('Spend for 2026-12 — $0.00 of $5.00')).toBeVisible()
+    expect(screen.queryByText(/not yet available from the local API/)).toBeNull()
+  })
+
+  it('keeps the unavailable notice when the core refuses the command', async () => {
+    const client = withUsage((command) => ({
+      jsonrpc: '2.0',
+      id: command.id,
+      error: { code: -32601, message: 'method not found' },
+    }))
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    await openPanel()
+    expect(await screen.findByText(/not yet available from the local API/)).toBeVisible()
+  })
+})

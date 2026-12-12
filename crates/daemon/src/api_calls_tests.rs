@@ -126,3 +126,21 @@ fn an_unknown_provider_or_a_disabled_adapter_sends_nothing() {
     assert!(outcome.record.is_none());
     assert_eq!(calls.transport.0.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn usage_reports_the_configured_budget_and_its_spend() {
+    let now = at(15, 12, 0, 0);
+    let calls = ApiCalls::new(
+        config("enabled = true\nmonthly_cap_usd = 20.0"),
+        Answering::default(),
+        now,
+    )
+    .unwrap();
+    let before = calls.snapshot().budget.unwrap();
+    assert_eq!(before.month, "2030-01");
+    assert!(before.enabled);
+    assert_eq!(before.monthly_cap_micro_usd, Some(20_000_000));
+    assert_eq!(before.spent_micro_usd, 0);
+    let _ = calls.call("provider-a", &request(), now).unwrap();
+    assert!(calls.snapshot().budget.unwrap().spent_micro_usd > 0);
+}
