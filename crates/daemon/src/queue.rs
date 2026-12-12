@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ads_contracts::{
     CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommonIdV1, CommonQueuePolicyV1,
-    CommonTimestampV1, EventEnvelopeV1, RecordTaskQueueV1, RecordTaskQueueV1State,
-    RecordTaskQueueV1Version,
+    CommonQueueTaskStateV1, CommonTimestampV1, EventEnvelopeV1, RecordQueueTaskV3,
+    RecordTaskQueueV1, RecordTaskQueueV1State, RecordTaskQueueV1Version,
 };
 use ads_core::queue::{
     AdmissionRefusal, DEFAULT_POLICY, ManualTaskAdmission, ManualTaskRefusal, ManualTaskRequest,
     QueuePolicy, QueueRefusal, QueueStateEvent, QueueStreamEvent, admit_manual_task,
-    change_local_queue_state, new_local_stopped, restore_stopped,
+    change_local_queue_state, new_local_stopped, next_dispatchable_task, replay_queue,
+    restore_stopped, runner_task_change,
 };
 use ads_storage::{EventLog, StorageError, queue::queue_stream};
 use serde_json::{Value, json};
@@ -69,6 +70,17 @@ pub trait QueueControl: Send + Sync + 'static {
         queue_id: &CommonIdV1,
         cause: &str,
     ) -> Result<bool, ApiError>;
+    /// Task runner start: when the queue is enabled and no task runs, moves the oldest queued
+    /// task to `running` in the queue stream and returns it. The change is made under the lock of
+    /// the queue, so a task is handed out once; `None` when nothing may start.
+    fn dispatch_next(&self, _: &CommonIdV1) -> Result<Option<RecordQueueTaskV3>, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    /// Task runner end: moves the running `task_id` to `review` when `succeeded`, else to
+    /// `failed`. Returns whether this call wrote the change; a task that is not running gets none.
+    fn finish_task(&self, _: &CommonIdV1, _: &CommonIdV1, _: bool) -> Result<bool, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
 }
 
 /// No queue bound to the audit log: every queue command is refused.
@@ -394,6 +406,28 @@ impl Inner {
             .map_err(|_| ApiError::Storage)
     }
 
+    fn replay(&self) -> Result<ads_core::queue::ReplayedQueue, ApiError> {
+        let events = self.read_stream()?;
+        let (device, owner) = (&self.owner.device_id, &self.owner.owner_id);
+        replay_queue(events.iter().map(QueueStreamEvent::as_log), |id, _| {
+            (id == device).then(|| owner.clone())
+        })
+        .map_err(|_| ApiError::Storage)
+    }
+
+    /// The runner is the daemon itself, so the change carries the daemon actor and no channel.
+    fn append_task_change(
+        &mut self,
+        change: ads_contracts::EventQueueTaskStateChangedV2Data,
+    ) -> Result<(), ApiError> {
+        let data = serde_json::to_value(change).map_err(|_| ApiError::Storage)?;
+        self.append("task_state_changed:2", false, data, None)
+            .map_err(|error| match error {
+                QueueOpenError::Storage(error) => ApiError::from_storage(error),
+                _ => ApiError::Storage,
+            })
+    }
+
     /// Decides and writes under the one lock of the queue: the candidate is checked with the
     /// `seq` and the `ts` it is appended with, and the storage refuses a stale `seq`.
     fn add_task(&mut self, add: &CommandQueueAddV1Params, cause: &str) -> Result<bool, ApiError> {
@@ -644,6 +678,25 @@ impl QueueControl for LocalQueue {
             .ok_or(ApiError::QueueNotCreated)?
             .stop(session, id, cause)
     }
+
+    fn dispatch_next(&self, id: &CommonIdV1) -> Result<Option<RecordQueueTaskV3>, ApiError> {
+        self.lock(id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .dispatch_next(id)
+    }
+
+    fn finish_task(
+        &self,
+        id: &CommonIdV1,
+        task_id: &CommonIdV1,
+        succeeded: bool,
+    ) -> Result<bool, ApiError> {
+        self.lock(id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .finish_task(id, task_id, succeeded)
+    }
 }
 
 impl QueueControl for LoggedQueue {
@@ -723,6 +776,53 @@ impl QueueControl for LoggedQueue {
         inner.record = updated;
         inner.pending_stop = Some(cause.to_owned());
         inner.settle_stop()?;
+        Ok(true)
+    }
+
+    fn dispatch_next(&self, queue_id: &CommonIdV1) -> Result<Option<RecordQueueTaskV3>, ApiError> {
+        let mut inner = self.lock(queue_id)?;
+        inner.settle_stop()?;
+        if inner.record.state != Enabled {
+            return Ok(None);
+        }
+        let queue = inner.replay()?;
+        let Some(task) = next_dispatchable_task(&queue) else {
+            return Ok(None);
+        };
+        let Some(change) = runner_task_change(&inner.record, task, CommonQueueTaskStateV1::Running)
+        else {
+            return Ok(None);
+        };
+        inner.append_task_change(change)?;
+        let mut started = task.clone();
+        started.state = CommonQueueTaskStateV1::Running;
+        Ok(Some(started))
+    }
+
+    fn finish_task(
+        &self,
+        queue_id: &CommonIdV1,
+        task_id: &CommonIdV1,
+        succeeded: bool,
+    ) -> Result<bool, ApiError> {
+        let mut inner = self.lock(queue_id)?;
+        let queue = inner.replay()?;
+        let Some(task) = queue
+            .tasks
+            .iter()
+            .find(|task| task.id == *task_id && task.state == CommonQueueTaskStateV1::Running)
+        else {
+            return Ok(false);
+        };
+        let next = if succeeded {
+            CommonQueueTaskStateV1::Review
+        } else {
+            CommonQueueTaskStateV1::Failed
+        };
+        let Some(change) = runner_task_change(&inner.record, task, next) else {
+            return Ok(false);
+        };
+        inner.append_task_change(change)?;
         Ok(true)
     }
 }
@@ -972,6 +1072,121 @@ mod tests {
             panic!("expected one task");
         };
         assert_eq!(task.attempt_limit.get(), 3);
+    }
+
+    fn runner_queue(name: &str, enabled: bool) -> (Folder, LoggedQueue, CommonIdV1, LocalSession) {
+        let folder = Folder::new(name);
+        let anchor = Anchor::default();
+        let queue = id(name);
+        let token = Token::generate().unwrap();
+        let session = session(&token);
+        let logged = LoggedQueue::open(
+            &session,
+            Arc::new(Mutex::new(folder.log(&anchor))),
+            queue.clone(),
+            owner(),
+        )
+        .unwrap();
+        if enabled {
+            logged.start(&session, &queue, &new_id().unwrap()).unwrap();
+        }
+        (folder, logged, queue, session)
+    }
+
+    fn add_task(logged: &LoggedQueue, session: &LocalSession, queue: &CommonIdV1, title: &str) {
+        let params = serde_json::from_value(json!({
+            "queue_id": queue.as_str(), "title": title, "workspace_alias": "docs",
+            "tool": "tool-a",
+            "_meta": {"idempotency_key": new_id().unwrap(), "origin": "local"}
+        }))
+        .unwrap();
+        assert!(logged.add(session, &params, &new_id().unwrap()).unwrap());
+    }
+
+    fn task_states(
+        logged: &LoggedQueue,
+        queue: &CommonIdV1,
+    ) -> Vec<(String, CommonQueueTaskStateV1)> {
+        let replayed = logged.lock(queue).unwrap().replay().unwrap();
+        replayed
+            .tasks
+            .iter()
+            .map(|task| (task.id.as_str().to_owned(), task.state))
+            .collect()
+    }
+
+    #[test]
+    fn the_runner_starts_nothing_while_the_queue_is_disabled_or_stopped() {
+        assert_eq!(
+            DisabledQueue
+                .dispatch_next(&id("queue-run-off"))
+                .unwrap_err(),
+            ApiError::QueueNotConfigured
+        );
+        assert_eq!(
+            DisabledQueue
+                .finish_task(&id("queue-run-off"), &id("task-01"), true)
+                .unwrap_err(),
+            ApiError::QueueNotConfigured
+        );
+
+        let (_folder, logged, queue, session) = runner_queue("queue-run-stopped", false);
+        // A stopped queue admits no task, so the queue holds none; the runner still starts none.
+        assert!(logged.dispatch_next(&queue).unwrap().is_none());
+        logged.start(&session, &queue, &new_id().unwrap()).unwrap();
+        add_task(&logged, &session, &queue, "First");
+        logged.stop(&session, &queue, &new_id().unwrap()).unwrap();
+        assert!(logged.dispatch_next(&queue).unwrap().is_none());
+        assert_eq!(
+            task_states(&logged, &queue)[0].1,
+            CommonQueueTaskStateV1::Queued
+        );
+    }
+
+    #[test]
+    fn the_runner_hands_out_the_oldest_task_once() {
+        let (_folder, logged, queue, session) = runner_queue("queue-run-once", true);
+        add_task(&logged, &session, &queue, "First");
+        add_task(&logged, &session, &queue, "Second");
+        let first_id = task_states(&logged, &queue)[0].0.clone();
+
+        let started = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert_eq!(started.id.as_str(), first_id);
+        assert_eq!(started.state, CommonQueueTaskStateV1::Running);
+        // A second call while the task runs hands out nothing, and writes nothing.
+        let events = logged.lock(&queue).unwrap().read_stream().unwrap().len();
+        assert!(logged.dispatch_next(&queue).unwrap().is_none());
+        assert_eq!(
+            logged.lock(&queue).unwrap().read_stream().unwrap().len(),
+            events
+        );
+        let states = task_states(&logged, &queue);
+        assert_eq!(states[0].1, CommonQueueTaskStateV1::Running);
+        assert_eq!(states[1].1, CommonQueueTaskStateV1::Queued);
+    }
+
+    #[test]
+    fn completion_and_failure_free_the_runner_for_the_next_task() {
+        let (_folder, logged, queue, session) = runner_queue("queue-run-finish", true);
+        add_task(&logged, &session, &queue, "First");
+        add_task(&logged, &session, &queue, "Second");
+        let first = logged.dispatch_next(&queue).unwrap().unwrap();
+
+        // Nothing runs under another id, and an unfinished task cannot finish twice.
+        assert!(!logged.finish_task(&queue, &id("task-other"), true).unwrap());
+        assert!(logged.finish_task(&queue, &first.id, true).unwrap());
+        assert!(!logged.finish_task(&queue, &first.id, true).unwrap());
+        assert_eq!(
+            task_states(&logged, &queue)[0].1,
+            CommonQueueTaskStateV1::Review
+        );
+
+        let second = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert_ne!(second.id, first.id);
+        assert!(logged.finish_task(&queue, &second.id, false).unwrap());
+        let states = task_states(&logged, &queue);
+        assert_eq!(states[1].1, CommonQueueTaskStateV1::Failed);
+        assert!(logged.dispatch_next(&queue).unwrap().is_none());
     }
 
     /// The run token as the UI receives it, read back from the launch URL.
