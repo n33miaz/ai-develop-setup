@@ -1,0 +1,318 @@
+use ads_core::graph::{
+    DEFAULT_POLICY, Edge, EdgeKind, Entry, FileKind, Graph, GraphPolicy, LinkKind, NodeKind,
+    Omitted, Reference, Source, Target, build,
+};
+
+fn policy(nodes: usize, edges: usize, references: usize, opaque: &str) -> GraphPolicy {
+    GraphPolicy::from_toml(&format!(
+        "[limits]\nmax_nodes = {nodes}\nmax_edges = {edges}\n\
+         max_references_per_entry = {references}\nmax_id_bytes = 64\n\
+         [scope]\nopaque_folders = [{opaque}]\n"
+    ))
+    .expect("valid policy")
+}
+
+fn open() -> GraphPolicy {
+    policy(100, 100, 20, "")
+}
+
+fn entry<'a>(source: Source<'a>, references: &'a [Reference<'a>]) -> Entry<'a> {
+    Entry {
+        source,
+        date: Some(1_700_000_000),
+        size: Some(42),
+        references,
+    }
+}
+
+fn file<'a>(path: &'a str, references: &'a [Reference<'a>]) -> Entry<'a> {
+    entry(
+        Source::File {
+            path,
+            kind: FileKind::File,
+        },
+        references,
+    )
+}
+
+fn to(kind: LinkKind, target: Target<'_>) -> Reference<'_> {
+    Reference { kind, target }
+}
+
+fn position(graph: &Graph, id: &str) -> usize {
+    graph
+        .nodes
+        .iter()
+        .position(|node| node.id == id)
+        .unwrap_or_else(|| panic!("no node {id}"))
+}
+
+fn has_edge(graph: &Graph, from: &str, to: &str, kind: EdgeKind) -> bool {
+    graph.edges.contains(&Edge {
+        from: position(graph, from),
+        to: position(graph, to),
+        kind,
+    })
+}
+
+#[test]
+fn default_policy_is_valid() {
+    GraphPolicy::from_toml(DEFAULT_POLICY).expect("default policy");
+}
+
+#[test]
+fn policy_refuses_bad_values() {
+    for (from, to) in [
+        ("max_nodes = 5000", "max_nodes = 0"),
+        ("max_nodes = 5000", "max_nodes = 20001"),
+        ("max_edges = 20000", "max_edges = 100001"),
+        ("max_id_bytes = 1024", "max_id_bytes = 15"),
+        ("opaque_folders = []", "opaque_folders = [\"../other\"]"),
+        ("opaque_folders = []", "opaque_folders = [\"/abs\"]"),
+        ("[scope]", "[scope]\nextra = 1"),
+    ] {
+        let text = DEFAULT_POLICY.replace(from, to);
+        assert_ne!(text, DEFAULT_POLICY, "{from}");
+        assert!(GraphPolicy::from_toml(&text).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn builds_nodes_and_typed_edges_from_the_three_sources() {
+    let report = [
+        to(LinkKind::Link, Target::File("notes/plan.md")),
+        to(LinkKind::Mentions, Target::Memory("topics/layout.md")),
+        to(LinkKind::Github, Target::Github("Owner/Repo#7")),
+    ];
+    let page = [
+        to(LinkKind::Name, Target::FileName("plan.md")),
+        to(LinkKind::Github, Target::Github("owner/repo#7")),
+    ];
+    let task = [to(LinkKind::Path, Target::File("reports"))];
+    let plan = [to(LinkKind::Task, Target::Task("t1"))];
+    let graph = build(
+        &open(),
+        &[
+            entry(
+                Source::File {
+                    path: "reports\\a.md",
+                    kind: FileKind::Report,
+                },
+                &report,
+            ),
+            file("notes/plan.md", &plan),
+            entry(
+                Source::Memory {
+                    path: "topics/layout.md",
+                },
+                &page,
+            ),
+            entry(
+                Source::Task {
+                    id: "t1",
+                    path: Some("notes/queue.md"),
+                },
+                &task,
+            ),
+        ],
+    );
+
+    assert_eq!(graph.omitted, Omitted::default());
+    let kinds: Vec<_> = graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("reports", NodeKind::Folder),
+            ("reports/a.md", NodeKind::Report),
+            ("notes", NodeKind::Folder),
+            ("notes/plan.md", NodeKind::File),
+            ("topics/layout.md", NodeKind::Memory),
+            ("t1", NodeKind::Task),
+            ("owner/repo#7", NodeKind::Github),
+        ]
+    );
+    let report = &graph.nodes[position(&graph, "reports/a.md")];
+    assert_eq!(report.source_path.as_deref(), Some("reports/a.md"));
+    assert_eq!((report.date, report.size), (Some(1_700_000_000), Some(42)));
+    assert_eq!(
+        graph.nodes[position(&graph, "t1")].source_path.as_deref(),
+        Some("notes/queue.md")
+    );
+    for (from, target, kind) in [
+        ("reports/a.md", "notes/plan.md", LinkKind::Link),
+        ("reports/a.md", "topics/layout.md", LinkKind::Mentions),
+        ("reports/a.md", "owner/repo#7", LinkKind::Github),
+        ("topics/layout.md", "notes/plan.md", LinkKind::Name),
+        ("topics/layout.md", "owner/repo#7", LinkKind::Github),
+        ("t1", "reports", LinkKind::Path),
+        ("notes/plan.md", "t1", LinkKind::Task),
+    ] {
+        assert!(
+            has_edge(&graph, from, target, EdgeKind::Reference(kind)),
+            "{from} -> {target}"
+        );
+    }
+    assert!(has_edge(
+        &graph,
+        "reports",
+        "reports/a.md",
+        EdgeKind::Contains
+    ));
+    assert!(has_edge(
+        &graph,
+        "notes",
+        "notes/plan.md",
+        EdgeKind::Contains
+    ));
+    assert_eq!(graph.edges.len(), 9);
+}
+
+#[test]
+fn counts_references_that_cannot_be_resolved() {
+    let references = [
+        to(LinkKind::Name, Target::FileName("same.md")),
+        to(LinkKind::Link, Target::File("missing.md")),
+        to(LinkKind::Task, Target::Task("none")),
+        to(LinkKind::Github, Target::Github("owner/repo#x")),
+        to(LinkKind::Github, Target::Github("repo#1")),
+        to(LinkKind::Link, Target::File("c.md")),
+        to(LinkKind::Link, Target::File("a/same.md")),
+        to(LinkKind::Link, Target::File("a/same.md")),
+    ];
+    let graph = build(
+        &open(),
+        &[
+            file("c.md", &references),
+            file("a/same.md", &[]),
+            file("b/same.md", &[]),
+        ],
+    );
+
+    assert_eq!(graph.omitted.unresolved_references, 5);
+    let links = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.kind != EdgeKind::Contains)
+        .count();
+    assert_eq!(links, 1, "self links and repeats are not edges");
+}
+
+#[test]
+fn skips_invalid_and_duplicate_entries() {
+    let long = "x".repeat(65);
+    let mut entries: Vec<_> = [
+        "",
+        "/etc/a",
+        "C:/a",
+        "a/../b",
+        "./a",
+        "a//b",
+        "a/b.",
+        "a /b",
+        "a\nb",
+        long.as_str(),
+    ]
+    .into_iter()
+    .map(|path| file(path, &[]))
+    .collect();
+    entries.push(file("keep.md", &[]));
+    entries.push(file("keep.md", &[]));
+    entries.push(file("keep.md/child", &[]));
+    entries.push(entry(Source::Task { id: "", path: None }, &[]));
+    let graph = build(&open(), &entries);
+
+    assert_eq!(graph.nodes.len(), 1);
+    assert_eq!(graph.omitted.invalid_entries, 12);
+    assert_eq!(graph.omitted.duplicate_entries, 1);
+}
+
+#[test]
+fn collapses_folders_outside_the_scope() {
+    let hidden_links = [to(LinkKind::Github, Target::Github("owner/repo#1"))];
+    let links = [
+        to(LinkKind::Path, Target::File("work/private/deep/one.md")),
+        to(LinkKind::Name, Target::FileName("two.md")),
+    ];
+    let graph = build(
+        &policy(100, 100, 20, "\"Work/Private\""),
+        &[
+            file("work/private/deep/one.md", &hidden_links),
+            file("WORK/Private/two.md", &[]),
+            file("work\\private\\three.md", &[]),
+            file("work/open.md", &links),
+            entry(
+                Source::Task {
+                    id: "t1",
+                    path: Some("work/private/queue.md"),
+                },
+                &[],
+            ),
+        ],
+    );
+
+    assert_eq!(graph.omitted.hidden_entries, 3);
+    assert_eq!(graph.omitted.unresolved_references, 1);
+    for node in &graph.nodes {
+        for name in ["deep", "one.md", "two.md", "three.md", "queue.md"] {
+            assert!(!format!("{node:?}").contains(name), "{name} leaked");
+        }
+    }
+    assert!(!graph.nodes.iter().any(|node| node.kind == NodeKind::Github));
+    let opaque = &graph.nodes[position(&graph, "work/private")];
+    assert_eq!(opaque.kind, NodeKind::Opaque);
+    assert_eq!((opaque.date, opaque.size), (None, None));
+    assert!(has_edge(
+        &graph,
+        "work/open.md",
+        "work/private",
+        EdgeKind::Reference(LinkKind::Path)
+    ));
+    let from_opaque = position(&graph, "work/private");
+    assert!(!graph.edges.iter().any(|edge| edge.from == from_opaque));
+}
+
+#[test]
+fn node_limit_adds_a_file_with_its_folders_or_not_at_all() {
+    let links = [to(LinkKind::Github, Target::Github("owner/repo#1"))];
+    let graph = build(
+        &policy(2, 100, 20, ""),
+        &[
+            file("a.md", &links),
+            file("deep/er/b.md", &[]),
+            file("c.md", &[]),
+            file("d.md", &[]),
+        ],
+    );
+
+    let ids: Vec<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert_eq!(ids, ["a.md", "c.md"]);
+    assert_eq!(graph.omitted.entries_over_node_limit, 2);
+    assert_eq!(graph.omitted.references_over_node_limit, 1);
+    assert!(graph.edges.is_empty());
+}
+
+#[test]
+fn edge_and_reference_limits_are_counted() {
+    let links = [
+        to(LinkKind::Link, Target::File("d/b.md")),
+        to(LinkKind::Github, Target::Github("owner/repo#1")),
+        to(LinkKind::Link, Target::File("d/c.md")),
+    ];
+    let graph = build(
+        &policy(100, 2, 2, ""),
+        &[
+            file("d/a.md", &links),
+            file("d/b.md", &[]),
+            file("d/c.md", &[]),
+        ],
+    );
+
+    assert_eq!(graph.edges.len(), 2);
+    assert_eq!(graph.omitted.edges_over_limit, 3);
+    assert_eq!(graph.omitted.references_over_entry_limit, 1);
+    assert!(!graph.nodes.iter().any(|node| node.kind == NodeKind::Github));
+}
