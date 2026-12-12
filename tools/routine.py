@@ -30,14 +30,38 @@ DEFAULT_WIDTH_CAP = 200
 GITHUB_REPO = "n33miaz/ai-develop-setup"
 
 
+GH_CMD = ["gh"]
+OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref}"
+SEVERITY_RE = re.compile(r"\b(critical|high|medium|low|nit|info)\b", re.IGNORECASE)
+GRAPHQL_THREADS = (
+    "query($owner:String!,$name:String!,$number:Int!,$endCursor:String){"
+    "repository(owner:$owner,name:$name){pullRequest(number:$number){"
+    "reviewThreads(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} "
+    "nodes{isResolved path line comments(first:1){nodes{author{login} body}}}}}}}"
+)
+THREADS_JQ = (
+    ".data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false) | "
+    "{path: .path, line: .line, author: .comments.nodes[0].author.login, title: .comments.nodes[0].body}"
+)
+
+
+def _run(cmd: list[str], env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """Run a command decoding output as UTF-8 regardless of the Windows code page."""
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          env=env, cwd=cwd, check=False)
+
+
+def run_git(path: Path, args: list[str]) -> subprocess.CompletedProcess:
+    """Run a read-only git command that never takes optional locks or refreshes the index."""
+    return _run(["git", "--no-optional-locks", "-C", str(path)] + args)
+
+
 def run_gh(args: list[str], token: str | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
     """Run a gh command with the token from the credential store."""
     env = os.environ.copy()
     if token:
         env["GH_TOKEN"] = token
-    # Ensure gh uses the credential store for auth
-    cmd = ["gh"] + args
-    return subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd, check=False)
+    return _run(GH_CMD + args, env=env, cwd=cwd)
 
 
 def get_gh_token() -> str:
@@ -49,28 +73,62 @@ def get_gh_token() -> str:
 
 
 def cap_lines(text: str, line_cap: int, width_cap: int) -> str:
-    """Cap output to line_cap lines and width_cap columns per line."""
+    """Cap output to at most line_cap lines of at most width_cap columns, markers included."""
     if not text:
         return ""
+    line_cap = max(line_cap, 1)
+    width_cap = max(width_cap, 2)
     lines = text.splitlines()
     if len(lines) > line_cap:
-        lines = lines[:line_cap]
-        lines.append(f"... ({len(text.splitlines()) - line_cap} more lines)")
-    # Cap width per line
-    capped = []
-    for line in lines:
-        if len(line) > width_cap:
-            line = line[:width_cap] + "…"
-        capped.append(line)
-    return "\n".join(capped)
+        hidden = len(lines) - (line_cap - 1)
+        lines = lines[: line_cap - 1] + [f"... ({hidden} more lines)"]
+    return "\n".join(line if len(line) <= width_cap else line[: width_cap - 1] + "…" for line in lines)
 
 
-def parse_pr_arg(arg: str) -> tuple[str, int | None]:
+def positive_int(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"not a positive number: {value!r}")
+    return int(value)
+
+
+def pr_arg(value: str) -> tuple[str, int]:
+    """Argparse type for a PR argument like '123' or 'owner/repo#123'."""
+    try:
+        return parse_pr_arg(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a PR reference: {value!r}")
+
+
+def parse_pr_arg(arg: str) -> tuple[str, int]:
     """Parse PR argument like '123' or 'owner/repo#123'."""
-    if "#" in arg:
-        repo_part, num_part = arg.split("#", 1)
-        return repo_part, int(num_part)
-    return GITHUB_REPO, int(arg)
+    repo, sep, num = arg.partition("#")
+    if not sep:
+        repo, num = GITHUB_REPO, arg
+    if not num.isdigit() or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ValueError(arg)
+    return repo, int(num)
+
+
+def fetch_open_prs(token: str) -> tuple[list[tuple[int, str]], str | None]:
+    """Return ([(number, head branch)], error) for all open PRs, paginated."""
+    result = run_gh(["api", f"repos/{GITHUB_REPO}/pulls?state=open&per_page=100", "--paginate",
+                     "--jq", OPEN_PRS_JQ], token=token)
+    if result.returncode != 0:
+        return [], result.stderr.strip() or "gh failed"
+    prs = []
+    for line in result.stdout.splitlines():
+        try:
+            item = json.loads(line)
+            prs.append((int(item["number"]), str(item["ref"])))
+        except (json.JSONDecodeError, KeyError, ValueError):
+            continue
+    return prs, None
+
+
+def branch_issue_number(branch: str) -> int | None:
+    """Issue number of a branch like fix/123-name or feature/#123, compared as a whole integer."""
+    m = re.search(r"[/#](\d+)(?!\d)", branch)
+    return int(m.group(1)) if m else None
 
 
 def cmd_threads(argv: list[str]) -> int:
@@ -80,7 +138,7 @@ def cmd_threads(argv: list[str]) -> int:
         description="Unresolved review threads as path:line [author] severity: title",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("prs", nargs="+", help="PR numbers (e.g., 123) or owner/repo#123")
+    parser.add_argument("prs", nargs="+", type=pr_arg, help="PR numbers (e.g., 123) or owner/repo#123")
     parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
     parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
     args = parser.parse_args(argv)
@@ -88,34 +146,30 @@ def cmd_threads(argv: list[str]) -> int:
     token = get_gh_token()
     all_threads = []
 
-    for pr_arg in args.prs:
-        repo, pr_num = parse_pr_arg(pr_arg)
-        # Get PR review threads with pagination
-        page = 1
-        while True:
-            result = run_gh([
-                "api",
-                f"repos/{repo}/pulls/{pr_num}/review_threads",
-                "--paginate",
-                "--jq", ".[] | select(.is_resolved == false) | {path: .comments[0].path, line: .comments[0].line, author: .comments[0].user.login, severity: .comments[0].reaction_groups[0].content if .comments[0].reaction_groups else \"NONE\", title: .comments[0].body}",
-            ], token=token)
-            if result.returncode != 0:
-                print(f"Error fetching threads for {repo}#{pr_num}: {result.stderr.strip()}", file=sys.stderr)
-                return 1
-            if not result.stdout.strip():
-                break
-            for line in result.stdout.strip().splitlines():
-                try:
-                    thread = json.loads(line)
-                    path = thread.get("path", "?")
-                    line_num = thread.get("line", "?")
-                    author = thread.get("author", "?")
-                    severity = thread.get("severity", "NONE")
-                    title = thread.get("title", "").splitlines()[0] if thread.get("title") else ""
-                    all_threads.append(f"{path}:{line_num} [{author}] {severity}: {title}")
-                except json.JSONDecodeError:
-                    continue
-            break  # --paginate gets all pages
+    for repo, pr_num in args.prs:
+        owner, name = repo.split("/", 1)
+        result = run_gh([
+            "api", "graphql", "--paginate",
+            "-f", f"query={GRAPHQL_THREADS}",
+            "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={pr_num}",
+            "--jq", THREADS_JQ,
+        ], token=token)
+        if result.returncode != 0:
+            print(f"Error fetching threads for {repo}#{pr_num}: {result.stderr.strip()}", file=sys.stderr)
+            return 1
+        for line in result.stdout.splitlines():
+            try:
+                thread = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            body = (thread.get("title") or "").strip()
+            title = body.splitlines()[0] if body else ""
+            sev = SEVERITY_RE.search(title)
+            severity = sev.group(1).upper() if sev else "NONE"
+            all_threads.append(
+                f"{thread.get('path') or '?'}:{thread.get('line') or '?'} "
+                f"[{thread.get('author') or '?'}] {severity}: {title}"
+            )
 
     output = "\n".join(all_threads) if all_threads else "(no unresolved threads)"
     print(cap_lines(output, args.lines, args.width))
@@ -123,6 +177,8 @@ def cmd_threads(argv: list[str]) -> int:
 
 
 BASE_REF = "origin/develop"
+CLEANUP_GROUP_RE = re.compile(r"\b(cleanup|teardown|post)\b", re.IGNORECASE)
+RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 
 def is_error_line(line: str) -> bool:
@@ -131,10 +187,7 @@ def is_error_line(line: str) -> bool:
 
 def ahead_behind(path: Path) -> tuple[int, int] | None:
     """Return (ahead, behind) of HEAD vs the base ref, or None when the base ref is unavailable."""
-    result = subprocess.run(
-        ["git", "-C", str(path), "rev-list", "--left-right", "--count", f"{BASE_REF}...HEAD"],
-        capture_output=True, text=True, check=False
-    )
+    result = run_git(path, ["rev-list", "--left-right", "--count", f"{BASE_REF}...HEAD"])
     parts = result.stdout.split()
     if result.returncode != 0 or len(parts) != 2:
         return None
@@ -142,44 +195,27 @@ def ahead_behind(path: Path) -> tuple[int, int] | None:
 
 
 def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
-    """Parse a failed CI log to extract error lines and context before ##[error].
+    """Parse a failed CI log to extract error lines and context before the first real error.
 
-    Returns (context_lines, error_lines) where:
-    - context_lines: up to 10 lines before the first ##[error]
-    - error_lines: all lines containing ##[error], skipping cleanup/teardown/post groups
+    Returns (context_lines, error_lines): up to 10 lines before the first error outside a
+    cleanup/teardown/post group, and every error line outside such groups. Group state is
+    tracked from the first line of the log.
     """
-    error_lines = []
-    context_lines = []
     lines = log.splitlines()
-    first_error_idx = -1
-
-    # Find first error and collect context
-    for i, line in enumerate(lines):
-        if is_error_line(line):
-            first_error_idx = i
-            start = max(0, i - 10)
-            context_lines = lines[start:i]
-            break
-
-    if first_error_idx == -1:
-        return [], []
-
-    # Collect all error lines, tracking group state to skip cleanup sections
+    real_errors = []
     in_cleanup_group = False
-    for line in lines[first_error_idx:]:
-        # Check for group start/end
-        if "##[group]" in line and ("cleanup" in line.lower() or "teardown" in line.lower() or "post" in line.lower()):
-            in_cleanup_group = True
+    for i, line in enumerate(lines):
+        if "##[group]" in line:
+            in_cleanup_group = bool(CLEANUP_GROUP_RE.search(line.split("##[group]", 1)[1]))
             continue
         if "##[endgroup]" in line:
             in_cleanup_group = False
             continue
-
-        # Collect error lines outside cleanup groups
         if is_error_line(line) and not in_cleanup_group:
-            error_lines.append(line)
-
-    return context_lines, error_lines
+            real_errors.append(i)
+    if not real_errors:
+        return [], []
+    return lines[max(0, real_errors[0] - 10):real_errors[0]], [lines[i] for i in real_errors]
 
 
 def cmd_ci(argv: list[str]) -> int:
@@ -189,84 +225,71 @@ def cmd_ci(argv: list[str]) -> int:
         description="Failed CI checks, run ids, error lines and context before ##[error]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("target", help="PR number (e.g., 123), or a run ID with --run")
+    parser.add_argument("target", type=positive_int, help="PR number (e.g., 123), or a run ID with --run")
     parser.add_argument("--run", action="store_true", help="Treat target as a workflow run ID instead of a PR number")
     parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
     parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
     args = parser.parse_args(argv)
 
     token = get_gh_token()
-    target = args.target
+    repo = GITHUB_REPO
+    exit_code = 0
+    run_ids: list[str] = []
 
-    is_pr = not args.run
-    if is_pr and not target.isdigit():
-        print("Error: target must be a number", file=sys.stderr)
-        return 1
-    run_ids = []
-
-    if is_pr:
-        repo = GITHUB_REPO
-        pr_num = int(target)
-        # Get failed check runs for the PR
+    if not args.run:
+        head = run_gh(["api", f"repos/{repo}/pulls/{args.target}", "--jq", ".head.sha"], token=token)
+        sha = head.stdout.strip()
+        if head.returncode != 0 or not sha:
+            print(f"Error fetching PR head: {head.stderr.strip()}", file=sys.stderr)
+            return 1
         result = run_gh([
-            "api",
-            f"repos/{repo}/pulls/{pr_num}/check-runs",
-            "--jq", ".check_runs[] | select(.conclusion == \"failure\") | {name: .name, id: .id, url: .html_url}",
+            "api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--paginate",
+            "--jq", ".check_runs[] | select(.conclusion == \"failure\" or .conclusion == \"timed_out\") "
+                    "| {name: .name, id: .id, url: .details_url}",
         ], token=token)
         if result.returncode != 0:
             print(f"Error fetching check runs: {result.stderr.strip()}", file=sys.stderr)
             return 1
 
         failed_checks = []
-        for line in result.stdout.strip().splitlines():
-            if line:
-                try:
-                    check = json.loads(line)
-                    failed_checks.append(f"{check['name']} (id: {check['id']})")
-                    # Get the run ID from the check run
-                    run_result = run_gh([
-                        "api",
-                        f"repos/{repo}/check-runs/{check['id']}",
-                        "--jq", ".check_suite.id",
-                    ], token=token)
-                    if run_result.returncode == 0 and run_result.stdout.strip():
-                        run_ids.append(run_result.stdout.strip())
-                except json.JSONDecodeError:
-                    continue
+        for line in result.stdout.splitlines():
+            try:
+                check = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            failed_checks.append(f"{check['name']} (id: {check['id']})")
+            m = RUN_URL_RE.search(check.get("url") or "")
+            if m and m.group(1) not in run_ids:
+                run_ids.append(m.group(1))
 
         output_lines = ["Failed checks:"]
         output_lines.extend(f"  {c}" for c in failed_checks) if failed_checks else output_lines.append("  (none)")
         output_lines.append("")
-
     else:
-        # Target is a run ID
-        run_ids = [target]
-        output_lines = [f"Run ID: {target}", ""]
+        run_ids = [str(args.target)]
+        output_lines = [f"Run ID: {args.target}", ""]
 
-    # For each run ID, get the failed log
     for run_id in run_ids:
         output_lines.append(f"Run {run_id} failed log:")
-        log_result = run_gh(["run", "view", run_id, "--log-failed"], token=token)
+        log_result = run_gh(["run", "view", run_id, "--repo", repo, "--log-failed"], token=token)
         if log_result.returncode != 0:
             output_lines.append(f"  Error fetching log: {log_result.stderr.strip()}")
+            exit_code = 1
             continue
 
         context, errors = parse_failed_log(log_result.stdout)
         if context:
             output_lines.append("  Context before first error:")
-            for line in context:
-                output_lines.append(f"    {line}")
+            output_lines.extend(f"    {line}" for line in context)
         if errors:
             output_lines.append("  Error lines:")
-            for line in errors:
-                output_lines.append(f"    {line}")
+            output_lines.extend(f"    {line}" for line in errors)
         else:
             output_lines.append("  (no error lines found)")
         output_lines.append("")
 
-    output = "\n".join(output_lines).rstrip()
-    print(cap_lines(output, args.lines, args.width))
-    return 0
+    print(cap_lines("\n".join(output_lines).rstrip(), args.lines, args.width))
+    return exit_code
 
 
 def cmd_lanes(argv: list[str]) -> int:
@@ -280,11 +303,7 @@ def cmd_lanes(argv: list[str]) -> int:
     parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
     args = parser.parse_args(argv)
 
-    # Get worktrees
-    result = subprocess.run(
-        ["git", "worktree", "list", "--porcelain"],
-        capture_output=True, text=True, check=False
-    )
+    result = _run(["git", "--no-optional-locks", "worktree", "list", "--porcelain"])
     if result.returncode != 0:
         print(f"git worktree list failed: {result.stderr.strip()}", file=sys.stderr)
         return 1
@@ -311,6 +330,14 @@ def cmd_lanes(argv: list[str]) -> int:
         worktrees.append(current)
 
     token = get_gh_token()
+    exit_code = 0
+    prs, pr_error = fetch_open_prs(token)
+    if pr_error:
+        print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
+        exit_code = 1
+    pr_by_branch = {}
+    for number, ref in prs:
+        pr_by_branch.setdefault(ref, number)
     output_lines = []
 
     for wt in worktrees:
@@ -320,15 +347,14 @@ def cmd_lanes(argv: list[str]) -> int:
             branch = branch[11:]
 
         wt_path = Path(path)
-        # Check for dirty files
-        dirty_result = subprocess.run(
-            ["git", "-C", str(wt_path), "status", "--porcelain"],
-            capture_output=True, text=True, check=False
-        )
-        dirty_count = len(dirty_result.stdout.strip().splitlines()) if dirty_result.stdout.strip() else 0
-        dirty_str = f"{dirty_count} dirty" if dirty_count else "clean"
+        dirty_result = run_git(wt_path, ["status", "--porcelain"])
+        if dirty_result.returncode != 0:
+            dirty_str = "status unavailable"
+            exit_code = 1
+        else:
+            dirty_count = len(dirty_result.stdout.strip().splitlines())
+            dirty_str = f"{dirty_count} dirty" if dirty_count else "clean"
 
-        # Get ahead/behind vs base branch (develop)
         ab = ahead_behind(wt_path)
         if ab is None:
             ab_str = f"unknown ({BASE_REF} not found)"
@@ -336,11 +362,7 @@ def cmd_lanes(argv: list[str]) -> int:
             ahead, behind = ab
             ab_str = f"ahead {ahead}, behind {behind}" if ahead or behind else "even"
 
-        # Last commit age
-        log_result = subprocess.run(
-            ["git", "-C", str(wt_path), "log", "-1", "--format=%ct %s"],
-            capture_output=True, text=True, check=False
-        )
+        log_result = run_git(wt_path, ["log", "-1", "--format=%ct %s"])
         age_str = "?"
         subject = ""
         if log_result.returncode == 0 and log_result.stdout.strip():
@@ -356,29 +378,19 @@ def cmd_lanes(argv: list[str]) -> int:
                 else:
                     age_str = f"{age.seconds // 60}m ago"
 
-        # Find open PR for this branch
-        pr_num = "?"
-        if not branch.startswith("(") and branch != "?":
-            pr_result = run_gh([
-                "api",
-                f"repos/{GITHUB_REPO}/pulls",
-                "--jq", f".[] | select(.head.ref == \"{branch}\") | .number",
-            ], token=token)
-            if pr_result.returncode == 0 and pr_result.stdout.strip():
-                pr_num = pr_result.stdout.strip().splitlines()[0]
-
+        pr_num = pr_by_branch.get(branch, "?")
         output_lines.append(f"{path}  {branch}  {dirty_str}  {ab_str}  {age_str}  PR #{pr_num}  {subject[:60]}")
 
     output = "\n".join(output_lines) if output_lines else "(no worktrees)"
     print(cap_lines(output, args.lines, args.width))
-    return 0
+    return exit_code
 
 
 def cmd_issues(argv: list[str]) -> int:
-    """List open issues, marked when an open PR branch or queued item already covers them."""
+    """List open issues, marked when an open PR branch already covers them."""
     parser = argparse.ArgumentParser(
         prog="routine issues",
-        description="Open issues, marked when an open PR branch or queued item already covers them",
+        description="Open issues, marked when an open PR branch already covers them",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
@@ -387,7 +399,6 @@ def cmd_issues(argv: list[str]) -> int:
 
     token = get_gh_token()
 
-    # Get open issues
     issues_result = run_gh([
         "api",
         f"repos/{GITHUB_REPO}/issues",
@@ -399,50 +410,28 @@ def cmd_issues(argv: list[str]) -> int:
         return 1
 
     issues = []
-    for line in issues_result.stdout.strip().splitlines():
-        if line:
-            try:
-                issues.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+    for line in issues_result.stdout.splitlines():
+        try:
+            issues.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
 
-    # Get open PR branches
-    prs_result = run_gh([
-        "api",
-        f"repos/{GITHUB_REPO}/pulls",
-        "--paginate",
-        "--jq", ".[] | select(.state == \"open\") | .head.ref",
-    ], token=token)
-    pr_branches = set()
-    if prs_result.returncode == 0:
-        for line in prs_result.stdout.strip().splitlines():
-            if line:
-                pr_branches.add(line.strip())
-
-    # Check for queued items (look for branch names in a queue file or similar)
-    # For now, we'll just check if issue number appears in branch names
-    queued = set()
-    for branch in pr_branches:
-        # Look for issue references like #123, fix/123, etc.
-        m = re.search(r"[/#](\d+)", branch)
-        if m:
-            queued.add(int(m.group(1)))
+    prs, pr_error = fetch_open_prs(token)
+    if pr_error:
+        print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
+        return 1
+    covering: dict[int, str] = {}
+    for _, branch in prs:
+        num = branch_issue_number(branch)
+        if num is not None:
+            covering.setdefault(num, branch)
 
     output_lines = []
     for issue in issues:
         num = issue["number"]
-        title = issue["title"]
         labels = ", ".join(issue.get("labels", []))
-        covered = []
-        if num in queued:
-            covered.append("queued")
-        # Check if any PR branch references this issue
-        for branch in pr_branches:
-            if f"#{num}" in branch or f"/{num}" in branch or f"-{num}-" in branch:
-                covered.append(f"PR branch: {branch}")
-                break
-        marker = f" [{', '.join(covered)}]" if covered else ""
-        output_lines.append(f"#{num} {title} ({labels}){marker}")
+        marker = f" [PR branch: {covering[num]}]" if num in covering else ""
+        output_lines.append(f"#{num} {issue['title']} ({labels}){marker}")
 
     output = "\n".join(output_lines) if output_lines else "(no open issues)"
     print(cap_lines(output, args.lines, args.width))
@@ -463,45 +452,30 @@ def cmd_orient(argv: list[str]) -> int:
 
     repo_path = Path(args.path).resolve()
 
-    # Get current branch
-    branch_result = subprocess.run(
-        ["git", "-C", str(repo_path), "branch", "--show-current"],
-        capture_output=True, text=True, check=False
-    )
-    branch = branch_result.stdout.strip() if branch_result.returncode == 0 else "?"
-
-    # Get status
-    status_result = subprocess.run(
-        ["git", "-C", str(repo_path), "status", "--short"],
-        capture_output=True, text=True, check=False
-    )
-    status_lines = status_result.stdout.strip().splitlines() if status_result.stdout.strip() else []
+    status_result = run_git(repo_path, ["status", "--short"])
+    if status_result.returncode != 0:
+        print(f"git status failed for {repo_path}: {status_result.stderr.strip()}", file=sys.stderr)
+        return 1
+    status_lines = status_result.stdout.strip().splitlines()
     dirty_count = len(status_lines)
 
-    # Get merge base with origin/develop
-    base_result = subprocess.run(
-        ["git", "-C", str(repo_path), "merge-base", "origin/develop", "HEAD"],
-        capture_output=True, text=True, check=False
-    )
+    branch_result = run_git(repo_path, ["branch", "--show-current"])
+    branch = branch_result.stdout.strip() if branch_result.returncode == 0 else ""
+    if not branch:
+        sha = run_git(repo_path, ["rev-parse", "--short", "HEAD"]).stdout.strip() or "?"
+        branch = f"HEAD (detached at {sha})"
+
+    base_result = run_git(repo_path, ["merge-base", BASE_REF, "HEAD"])
     merge_base = base_result.stdout.strip() if base_result.returncode == 0 else ""
 
-    # Get ahead/behind
     ab = ahead_behind(repo_path)
 
-    # Last 5 commits
-    log_result = subprocess.run(
-        ["git", "-C", str(repo_path), "log", "-5", "--oneline"],
-        capture_output=True, text=True, check=False
-    )
+    log_result = run_git(repo_path, ["log", "-5", "--oneline"])
     commits = log_result.stdout.strip().splitlines() if log_result.returncode == 0 and log_result.stdout.strip() else []
 
-    # Diff --stat against merge base
     diff_stat = ""
     if merge_base:
-        diff_result = subprocess.run(
-            ["git", "-C", str(repo_path), "diff", "--stat", merge_base, "HEAD"],
-            capture_output=True, text=True, check=False
-        )
+        diff_result = run_git(repo_path, ["diff", "--stat", merge_base, "HEAD"])
         if diff_result.returncode == 0:
             diff_stat = diff_result.stdout.strip()
 
@@ -524,8 +498,7 @@ def cmd_orient(argv: list[str]) -> int:
     else:
         output_lines.extend(["", "Diff --stat vs merge-base (origin/develop): (no merge base or no changes)"])
 
-    output = "\n".join(output_lines)
-    print(cap_lines(output, args.lines, args.width))
+    print(cap_lines("\n".join(output_lines), args.lines, args.width))
     return 0
 
 

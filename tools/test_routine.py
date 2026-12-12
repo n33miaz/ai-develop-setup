@@ -100,22 +100,22 @@ class CapLines(unittest.TestCase):
         text = "\n".join(f"line{i}" for i in range(15))
         result = routine.cap_lines(text, 5, 100)
         lines = result.splitlines()
-        self.assertEqual(len(lines), 6)  # 5 lines + ellipsis line
+        self.assertEqual(len(lines), 5)  # marker counts toward the cap
         self.assertTrue(lines[-1].startswith("... ("))
 
     def test_width_capping(self):
         text = "x" * 250
         result = routine.cap_lines(text, 10, 200)
-        self.assertEqual(len(result), 201)  # 200 chars + ellipsis
+        self.assertEqual(len(result), 200)  # ellipsis counts toward the width
         self.assertTrue(result.endswith("…"))
 
     def test_both_capping(self):
         text = "\n".join("x" * 250 for _ in range(15))
         result = routine.cap_lines(text, 5, 200)
         lines = result.splitlines()
-        self.assertEqual(len(lines), 6)
-        for line in lines[:-1]:
-            self.assertEqual(len(line), 201)
+        self.assertEqual(len(lines), 5)
+        for line in lines:
+            self.assertLessEqual(len(line), 200)
 
     def test_empty_string(self):
         result = routine.cap_lines("", 10, 100)
@@ -331,29 +331,223 @@ class CommandLineInterface(unittest.TestCase):
             routine.main(["unknown"])
 
 
+def cp(stdout="", rc=0, stderr=""):
+    return subprocess.CompletedProcess([], rc, stdout=stdout, stderr=stderr)
+
+
+def run_cli(fn, argv, responder):
+    """Run a command with run_gh answered by responder(args); return (rc, stdout, stderr, calls)."""
+    calls = []
+
+    def fake(args, token=None, cwd=None):
+        calls.append(args)
+        return responder(args)
+
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(routine, "get_gh_token", return_value="t"), \
+            mock.patch.object(routine, "run_gh", side_effect=fake), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = fn(argv)
+    return rc, out.getvalue(), err.getvalue(), calls
+
+
+SHA = "7e3214a07c394866d3579213e99e90a70b2d37c3"
+
+
+def ci_responder(log_rc=0):
+    def responder(args):
+        if args[:2] == ["run", "view"]:
+            return cp("a\n##[error] boom\n", rc=log_rc, stderr="HTTP 404" if log_rc else "")
+        if args[1].endswith("/pulls/928"):
+            return cp(SHA + "\n")
+        checks = [
+            {"name": "unit", "id": 11, "url": "https://github.com/o/r/actions/runs/500/job/11"},
+            {"name": "lint", "id": 12, "url": "https://github.com/o/r/actions/runs/500/job/12"},
+            {"name": "e2e", "id": 13, "url": "https://github.com/o/r/actions/runs/600/job/13"},
+        ]
+        return cp("\n".join(json.dumps(c) for c in checks))
+    return responder
+
+
 class CiTargetKind(unittest.TestCase):
     """A large PR number must stay a PR; a small run id needs --run."""
 
-    def _calls(self, argv):
-        calls = []
-
-        def fake(args, token=None, cwd=None):
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-        with mock.patch.object(routine, "get_gh_token", return_value="t"), \
-                mock.patch.object(routine, "run_gh", side_effect=fake), \
-                contextlib.redirect_stdout(io.StringIO()):
-            routine.cmd_ci(argv)
-        return calls
-
     def test_large_number_is_pr(self):
-        calls = self._calls(["15000"])
+        _, _, _, calls = run_cli(routine.cmd_ci, ["15000"], lambda a: cp())
         self.assertIn("pulls/15000", calls[0][1])
 
     def test_small_number_with_run_flag_is_run(self):
-        calls = self._calls(["123", "--run"])
+        _, _, _, calls = run_cli(routine.cmd_ci, ["123", "--run"], lambda a: cp())
         self.assertEqual(calls[0][:3], ["run", "view", "123"])
+
+
+class CiPullRequest(unittest.TestCase):
+    def test_uses_head_sha_and_distinct_run_ids(self):
+        rc, out, _, calls = run_cli(routine.cmd_ci, ["928"], ci_responder())
+        self.assertEqual(rc, 0)
+        self.assertIn(f"commits/{SHA}/check-runs", calls[1][1])
+        self.assertIn("--paginate", calls[1])
+        views = [c for c in calls if c[:2] == ["run", "view"]]
+        self.assertEqual([c[2] for c in views], ["500", "600"])
+        for c in views:
+            self.assertEqual(c[c.index("--repo") + 1], routine.GITHUB_REPO)
+        self.assertIn("unit (id: 11)", out)
+
+    def test_log_failure_is_nonzero(self):
+        rc, out, _, _ = run_cli(routine.cmd_ci, ["928"], ci_responder(log_rc=1))
+        self.assertEqual(rc, 1)
+        self.assertIn("Error fetching log", out)
+
+    def test_run_mode_log_failure_is_nonzero(self):
+        rc, _, _, calls = run_cli(routine.cmd_ci, ["999", "--run"], lambda a: cp(rc=1, stderr="HTTP 404"))
+        self.assertEqual(rc, 1)
+        self.assertIn("--repo", calls[0])
+
+
+class UsageErrors(unittest.TestCase):
+    def test_non_numeric_arguments_exit_2(self):
+        for fn, argv in ((routine.cmd_threads, ["abc"]), (routine.cmd_ci, ["abc"]), (routine.cmd_ci, ["x", "--run"])):
+            with self.subTest(argv=argv), mock.patch.object(routine, "get_gh_token") as tok, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    fn(argv)
+                self.assertEqual(cm.exception.code, 2)
+                tok.assert_not_called()
+
+
+class ThreadsCommand(unittest.TestCase):
+    def test_graphql_paginated_and_formatted(self):
+        node = {"path": "a.py", "line": 7, "author": "rev", "title": "High: broken\nmore"}
+        rc, out, _, calls = run_cli(routine.cmd_threads, ["928"], lambda a: cp(json.dumps(node) + "\n"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0][:2], ["api", "graphql"])
+        self.assertIn("--paginate", calls[0])
+        self.assertIn("reviewThreads", " ".join(calls[0]))
+        self.assertEqual(out.strip(), "a.py:7 [rev] HIGH: High: broken")
+
+    def test_null_line_and_error_exit(self):
+        node = {"path": "a.py", "line": None, "author": None, "title": None}
+        _, out, _, _ = run_cli(routine.cmd_threads, ["928"], lambda a: cp(json.dumps(node)))
+        self.assertIn("a.py:? [?] NONE:", out)
+        rc, _, _, _ = run_cli(routine.cmd_threads, ["928"], lambda a: cp(rc=1, stderr="x"))
+        self.assertEqual(rc, 1)
+
+    def test_jq_filter_selects_unresolved_only(self):
+        self.assertIn("isResolved == false", routine.THREADS_JQ)
+        self.assertNotIn(" if ", routine.THREADS_JQ)
+
+
+class IssuesCommand(unittest.TestCase):
+    def _run(self, branches, issues):
+        def responder(args):
+            if "issues" in args[1]:
+                return cp("\n".join(json.dumps(i) for i in issues))
+            return cp("\n".join(json.dumps({"number": n, "ref": b}) for n, b in enumerate(branches, 1)))
+        return run_cli(routine.cmd_issues, [], responder)
+
+    def test_issue_number_matched_as_whole_integer(self):
+        issues = [{"number": 12, "title": "a", "labels": []}, {"number": 123, "title": "b", "labels": []}]
+        _, out, _, _ = self._run(["fix/123-beta"], issues)
+        lines = out.splitlines()
+        self.assertNotIn("PR branch", lines[0])
+        self.assertIn("PR branch: fix/123-beta", lines[1])
+
+    def test_pr_list_failure_is_nonzero(self):
+        def responder(args):
+            if "issues" in args[1]:
+                return cp(json.dumps({"number": 1, "title": "a", "labels": []}))
+            return cp(rc=1, stderr="boom")
+        rc, _, err, _ = run_cli(routine.cmd_issues, [], responder)
+        self.assertEqual(rc, 1)
+        self.assertIn("open PRs", err)
+
+
+class LanesCommand(unittest.TestCase):
+    def test_pr_beyond_first_page_found_with_one_paginated_call(self):
+        prs = "\n".join(json.dumps({"number": n, "ref": f"fix/{n}-x"}) for n in range(1, 32))
+        porcelain = "worktree C:/wt\nHEAD abc12345\nbranch refs/heads/fix/31-x\n\n"
+
+        def fake_run(cmd, env=None, cwd=None):
+            return cp(porcelain if "worktree" in cmd else "", rc=0)
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            rc, out, _, calls = run_cli(routine.cmd_lanes, [], lambda a: cp(prs))
+        self.assertIn("PR #31", out)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--paginate", calls[0])
+
+    def test_status_failure_not_reported_clean(self):
+        porcelain = "worktree C:/gone\nHEAD abc12345\nbranch refs/heads/b\n\n"
+
+        def fake_run(cmd, env=None, cwd=None):
+            return cp(porcelain) if "worktree" in cmd else cp(rc=128, stderr="fatal")
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            rc, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
+        self.assertEqual(rc, 1)
+        self.assertIn("status unavailable", out)
+        self.assertNotIn("clean", out)
+
+
+class GitReadOnly(unittest.TestCase):
+    def test_git_calls_disable_optional_locks(self):
+        seen = []
+
+        def fake(cmd, env=None, cwd=None):
+            seen.append(cmd)
+            return cp()
+
+        with mock.patch.object(routine, "_run", side_effect=fake):
+            routine.run_git(Path("."), ["status", "--porcelain"])
+        self.assertEqual(seen[0][:2], ["git", "--no-optional-locks"])
+
+
+class OrientCommand(unittest.TestCase):
+    def test_missing_path_is_error_not_clean(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = routine.cmd_orient([str(Path(d) / "nope")])
+        self.assertEqual(rc, 1)
+        self.assertNotIn("clean", out.getvalue())
+
+    def test_detached_head_shows_sha(self):
+        with tempfile.TemporaryDirectory() as d:
+            for cmd in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q",
+                                         "--allow-empty", "-m", "x"], ["checkout", "-q", "--detach"]):
+                subprocess.run(["git", "-C", d] + cmd, check=True, capture_output=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = routine.cmd_orient([d])
+        self.assertEqual(rc, 0)
+        self.assertRegex(out.getvalue(), r"Branch: HEAD \(detached at [0-9a-f]+\)")
+
+
+class Utf8Boundary(unittest.TestCase):
+    def test_run_gh_decodes_utf8(self):
+        code = "import sys; sys.stdout.buffer.write('revis\\u00e3o'.encode('utf-8'))"
+        with mock.patch.object(routine, "GH_CMD", [sys.executable, "-c", code]):
+            self.assertEqual(routine.run_gh([]).stdout, "revis\u00e3o")
+
+
+class CleanupGroups(unittest.TestCase):
+    def test_cleanup_group_before_first_error_ignored(self):
+        log = "##[group]Cleanup\n##[error] cleanup noise\n##[endgroup]\n##[group]Run tests\nout\n##[error] real\n"
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(errors, ["##[error] real"])
+        self.assertIn("out", context)
+        self.assertEqual(context[-1], "out")
+
+    def test_postgresql_group_is_not_post(self):
+        log = "##[group]Run PostgreSQL tests\n##[error] db failed\n##[endgroup]\n"
+        self.assertEqual(routine.parse_failed_log(log)[1], ["##[error] db failed"])
+
+
+class CapMarkers(unittest.TestCase):
+    def test_markers_respect_both_caps(self):
+        lines = routine.cap_lines("abcdef\nabcdef\nabcdef", 1, 3).splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertLessEqual(max(len(x) for x in lines), 3)
 
 
 class AnnotationErrors(unittest.TestCase):
