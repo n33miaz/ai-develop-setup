@@ -29,6 +29,11 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.uninstall_max_depth, 32);
     assert_eq!(config.manifest_public_key_file, "update-signing.pub");
     assert_eq!(config.manifest_signature_suffix, ".sig");
+    assert_eq!(config.bootstrap_source, "");
+    assert_eq!(config.bootstrap_mode, "check");
+    assert_eq!(config.bootstrap_max_asset_bytes, 536_870_912);
+    assert_eq!(config.bootstrap_max_entries, 5000);
+    assert_eq!(config.bootstrap_max_extracted_bytes, 2_147_483_648);
 }
 
 #[test]
