@@ -52,6 +52,11 @@ dependencies = [
 [[package]]
 name = "ads-adapter-collectors"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
 
 [[package]]
 name = "ads-adapter-fs"
