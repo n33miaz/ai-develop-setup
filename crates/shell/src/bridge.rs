@@ -433,8 +433,33 @@ mod tests {
         };
         let (result, ()) = tokio::join!(check_ready(&bootstrap), daemon);
         assert_eq!(result, Ok(()));
-        drop(listener);
-        assert!(check_ready(&bootstrap).await.is_err());
+        assert!(not_ready_while_port_is_held(&listener, &bootstrap).await);
+    }
+
+    /// Readiness against a peer that drops every connection. The listener stays bound, so no
+    /// other test can take the port in between.
+    async fn not_ready_while_port_is_held(listener: &TcpListener, bootstrap: &Bootstrap) -> bool {
+        let closer = async {
+            loop {
+                drop(listener.accept().await.unwrap());
+            }
+        };
+        tokio::select! {
+            result = check_ready(bootstrap) => result.is_err(),
+            () = closer => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_port_of_a_closing_peer_cannot_be_taken_by_another_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bootstrap = bootstrap(&listener);
+        assert!(not_ready_while_port_is_held(&listener, &bootstrap).await);
+        assert!(
+            TcpListener::bind(listener.local_addr().unwrap())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
