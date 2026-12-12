@@ -127,6 +127,33 @@ fn rejects_malformed_repeated_or_contradictory_release_keys() {
     }
 }
 
+/// Suffix cases shared with the release planner's tests (`tools/test_release_draft.py`).
+fn suffix_cases(group: &str) -> Vec<String> {
+    let cases: toml::Table =
+        toml::from_str(include_str!("../tests/fixtures/signature-suffixes.toml")).unwrap();
+    cases[group]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn accepts_the_signature_suffixes_shared_with_the_release_planner() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for value in suffix_cases("release")
+        .into_iter()
+        .chain(suffix_cases("launcher_only"))
+    {
+        let mut config = defaults.clone();
+        config.insert("manifest_signature_suffix".into(), value.clone().into());
+        let config = InstallerConfig::parse(&config.to_string())
+            .unwrap_or_else(|error| panic!("{value:?}: {error}"));
+        assert_eq!(config.manifest_signature_suffix, value);
+    }
+}
+
 #[test]
 fn rejects_unsafe_public_key_paths_and_signature_suffixes() {
     let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
@@ -134,15 +161,16 @@ fn rejects_unsafe_public_key_paths_and_signature_suffixes() {
         ("manifest_public_key_file", ""),
         ("manifest_public_key_file", "../outside.pub"),
         ("manifest_public_key_file", "keys/NUL.pub"),
-        ("manifest_signature_suffix", ""),
-        ("manifest_signature_suffix", "."),
-        ("manifest_signature_suffix", "sig"),
-        ("manifest_signature_suffix", ".sig/x"),
-        ("manifest_signature_suffix", r".sig\x"),
-        ("manifest_signature_suffix", ".sig."),
-    ] {
+    ]
+    .map(|(key, value)| (key, value.to_owned()))
+    .into_iter()
+    .chain(
+        suffix_cases("invalid")
+            .into_iter()
+            .map(|value| ("manifest_signature_suffix", value)),
+    ) {
         let mut config = defaults.clone();
-        config.insert(key.into(), value.into());
+        config.insert(key.into(), value.clone().into());
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(
             error.to_string().contains(key),
