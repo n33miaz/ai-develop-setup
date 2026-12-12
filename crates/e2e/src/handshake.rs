@@ -70,7 +70,9 @@ impl<A: KeyAgreement> Handshake<A> {
     /// Whether the next message is ours to write.
     pub fn is_our_turn(&self) -> bool {
         let initiator_turn = self.next.is_multiple_of(2);
-        self.next < self.count && initiator_turn == (self.role == Role::Initiator)
+        self.agreement.is_some()
+            && self.next < self.count
+            && initiator_turn == (self.role == Role::Initiator)
     }
 
     pub fn write(&mut self) -> Result<Vec<u8>, Error> {

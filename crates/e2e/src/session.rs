@@ -83,16 +83,18 @@ impl Session {
 
     /// A refused frame leaves the session as it was, so forged input cannot move the counter.
     pub fn open(&mut self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+        if self.next_receive >= self.limits.max_frames_per_direction {
+            return Err(Error::Exhausted);
+        }
         let max_body = self.limits.max_plaintext_bytes + TAG_BYTES;
         let frame = frame::parse(bytes, Kind::Data, max_body)?;
         let missing = frame
             .sequence
             .checked_sub(self.next_receive)
             .ok_or(Error::Replayed)?;
-        if frame.sequence >= self.limits.max_frames_per_direction {
-            return Err(Error::Exhausted);
-        }
-        if missing > self.limits.max_sequence_gap {
+        if frame.sequence >= self.limits.max_frames_per_direction
+            || missing > self.limits.max_sequence_gap
+        {
             return Err(Error::Gap);
         }
         let plaintext = self

@@ -227,9 +227,37 @@ fn sizes_and_frame_count_are_bounded() {
 fn receiver_enforces_its_own_frame_count() {
     let (mut a, _) = pair(limits(64, 0, 10));
     let (_, mut strict) = pair(limits(64, 5, 1));
-    a.seal(b"x").unwrap();
+    let first = a.seal(b"x").unwrap();
     let second = a.seal(b"x").unwrap();
+    assert_eq!(open(&mut strict, &second), Err(Error::Gap));
+    assert!(open(&mut strict, &first).is_ok());
     assert_eq!(open(&mut strict, &second), Err(Error::Exhausted));
+}
+
+#[test]
+fn deserialized_limits_get_the_same_range_check() {
+    let text: String = DEFAULT_LIMITS
+        .lines()
+        .map(|line| match line.starts_with("max_plaintext_bytes") {
+            true => "max_plaintext_bytes = 65520\n".to_string(),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    assert!(Limits::from_toml(&text).is_err());
+    assert!(toml::from_str::<Limits>(&text).is_err());
+}
+
+#[test]
+fn failed_write_ends_our_turn() {
+    let tight = Limits::from_toml(
+        &DEFAULT_LIMITS.replace("max_handshake_bytes = ", "max_handshake_bytes = 1 #"),
+    )
+    .unwrap();
+    let mut handshake = start(Role::Initiator, [1, 2], tight);
+    assert!(handshake.is_our_turn());
+    assert_eq!(handshake.write().err(), Some(Error::TooLarge));
+    assert!(!handshake.is_our_turn());
+    assert_eq!(handshake.write().err(), Some(Error::Agreement));
 }
 
 #[test]
