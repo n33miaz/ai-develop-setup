@@ -32,9 +32,9 @@ function Read-InstallerConfig {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Stop-Bootstrap "config file not found" }
     $values = @{}
     foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
-        if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.*?)\s*$') {
-            $key = $Matches[1]
-            $raw = $Matches[2]
+        if ($line -match '^\s*(?:([A-Za-z0-9_-]+)|"([A-Za-z0-9_-]+)"|''([A-Za-z0-9_-]+)'')\s*=\s*(.*?)\s*$') {
+            $key = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+            $raw = $Matches[4]
             if ($raw -match '^"((?:[^"\\]|\\.)*)"\s*(#.*)?$') {
                 $values[$key] = [regex]::Replace($Matches[1], '\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)', {
                     param($m)
@@ -55,6 +55,10 @@ function Read-InstallerConfig {
                 $values[$key] = $Matches[1]
             } elseif ($raw -match '^\+?(\d+(?:_\d+)*)\s*(#.*)?$') {
                 $values[$key] = [int64] ($Matches[1] -replace '_', '')
+            } elseif ($raw -match '^0([xob])([0-9A-Fa-f]+(?:_[0-9A-Fa-f]+)*)\s*(#.*)?$') {
+                $base = @{ x = 16; o = 8; b = 2 }[$Matches[1]]
+                try { $values[$key] = [Convert]::ToInt64(($Matches[2] -replace '_', ''), $base) }
+                catch { Stop-Bootstrap "config value is not a valid number: $key" }
             }
         }
     }
@@ -94,7 +98,7 @@ function Assert-NoLinkInPath {
 function Resolve-TargetFolder {
     param([string] $Path)
 
-    if ($Path -match '[\x00-\x1f<>"|?*]' -or $Path.StartsWith('\\') -or $Path.StartsWith('//')) {
+    if ($Path -match '[\x00-\x1f<>"|?*]' -or $Path -match '^[\\/]{2}') {
         Stop-Bootstrap 'target path is not a plain local path'
     }
     if (-not [IO.Path]::IsPathRooted($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]') {
@@ -134,6 +138,66 @@ function Get-ZipEntryProblem {
     return $null
 }
 
+function Initialize-HandleApi {
+    if ('AdsBootstrapNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class AdsBootstrapNative {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint length, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    public static string FinalPath(IntPtr handle) {
+        var builder = new StringBuilder(1024);
+        uint length = GetFinalPathNameByHandleW(handle, builder, (uint) builder.Capacity, 0);
+        if (length == 0 || length >= builder.Capacity) { throw new InvalidOperationException("cannot read the final path"); }
+        return builder.ToString();
+    }
+    public static SafeFileHandle OpenDirectory(string path) {
+        // Read and write sharing only: nobody can rename or delete this folder, or any folder above it, while it is held.
+        SafeFileHandle handle = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (handle.IsInvalid) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
+        return handle;
+    }
+ }
+'@
+}
+
+function Get-HandlePath {
+    param([IntPtr] $Handle)
+
+    Initialize-HandleApi
+    $path = [AdsBootstrapNative]::FinalPath($Handle)
+    if ($path.StartsWith('\\?\UNC\')) { return '\\' + $path.Substring(8) }
+    if ($path.StartsWith('\\?\')) { return $path.Substring(4) }
+    return $path
+}
+
+function Assert-HandleInside {
+    param($Handle, [string] $Root)
+
+    $actual = Get-HandlePath $Handle.DangerousGetHandle()
+    if (-not $actual.StartsWith($Root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Bootstrap "write leaves the target folder: $actual"
+    }
+}
+
+function Lock-Folder {
+    param([string] $Path)
+
+    Initialize-HandleApi
+    $handle = [AdsBootstrapNative]::OpenDirectory($Path)
+    try {
+        $actual = Get-HandlePath $handle.DangerousGetHandle()
+        if ($actual -ne $Path.TrimEnd('\')) { Stop-Bootstrap "folder changed while it was checked: $Path" }
+        Assert-NoLinkInPath $Path
+    } catch { $handle.Dispose(); throw }
+    return $handle
+}
+
 function Get-StreamSha256 {
     param([IO.Stream] $Stream, [int64] $MaxBytes)
 
@@ -151,31 +215,60 @@ function Get-StreamSha256 {
     } finally { $hasher.Dispose() }
 }
 
+function Read-ExactBytes {
+    param([IO.Stream] $Stream, [int64] $Offset, [int] $Count)
+
+    if ($Offset -lt 0 -or $Offset + $Count -gt $Stream.Length) { return $null }
+    [void] $Stream.Seek($Offset, [IO.SeekOrigin]::Begin)
+    $bytes = New-Object byte[] $Count
+    $filled = 0
+    while ($filled -lt $Count) {
+        $got = $Stream.Read($bytes, $filled, $Count - $filled)
+        if ($got -le 0) { return $null }
+        $filled += $got
+    }
+    return , $bytes
+}
+
 function Assert-ZipDirectoryWithinLimit {
     param([string] $ZipPath, [int64] $MaxEntries)
 
     $file = [IO.File]::Open($ZipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try {
         $tail = [Math]::Min($file.Length, 65557)
-        $buffer = New-Object byte[] $tail
-        [void] $file.Seek(-$tail, [IO.SeekOrigin]::End)
-        $filled = 0
-        while ($filled -lt $tail) {
-            $got = $file.Read($buffer, $filled, $tail - $filled)
-            if ($got -le 0) { break }
-            $filled += $got
+        $buffer = Read-ExactBytes $file ($file.Length - $tail) ([int] $tail)
+        if (-not $buffer) { Stop-Bootstrap 'archive directory not found' }
+        $found = -1
+        for ($i = $tail - 22; $i -ge 0; $i--) {
+            if ($buffer[$i] -eq 0x50 -and $buffer[$i + 1] -eq 0x4B -and $buffer[$i + 2] -eq 5 -and $buffer[$i + 3] -eq 6) { $found = $i; break }
+        }
+        if ($found -lt 0) { Stop-Bootstrap 'archive directory not found' }
+        $eocdOffset = $file.Length - $tail + $found
+        $count = [int64] [BitConverter]::ToUInt16($buffer, $found + 10)
+        $size = [int64] [BitConverter]::ToUInt32($buffer, $found + 12)
+        $start = [int64] [BitConverter]::ToUInt32($buffer, $found + 16)
+        if ($count -eq 0xFFFF -or $size -eq 0xFFFFFFFFL -or $start -eq 0xFFFFFFFFL) {
+            $locator = Read-ExactBytes $file ($eocdOffset - 20) 20
+            if (-not $locator -or [BitConverter]::ToUInt32($locator, 0) -ne 0x07064B50) { Stop-Bootstrap 'archive directory not found' }
+            $record = Read-ExactBytes $file ([int64] [BitConverter]::ToUInt64($locator, 8)) 56
+            if (-not $record -or [BitConverter]::ToUInt32($record, 0) -ne 0x06064B50) { Stop-Bootstrap 'archive directory not found' }
+            $count = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 32), [uint64] [int64]::MaxValue)
+            $size = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 40), [uint64] [int64]::MaxValue)
+            $start = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 48), [uint64] [int64]::MaxValue)
+        }
+        if ($count -gt $MaxEntries -or $size -gt ($MaxEntries * 1024)) { Stop-Bootstrap 'archive has too many entries' }
+        # Count the records themselves: the reader may keep every record it meets before it
+        # compares the declared total, so the limit is applied while walking them.
+        $seen = [int64] 0
+        $offset = $start
+        while ($true) {
+            $header = Read-ExactBytes $file $offset 46
+            if (-not $header -or [BitConverter]::ToUInt32($header, 0) -ne 0x02014B50) { break }
+            $seen++
+            if ($seen -gt $MaxEntries) { Stop-Bootstrap 'archive has too many entries' }
+            $offset += 46 + [BitConverter]::ToUInt16($header, 28) + [BitConverter]::ToUInt16($header, 30) + [BitConverter]::ToUInt16($header, 32)
         }
     } finally { $file.Dispose() }
-    for ($i = $tail - 22; $i -ge 0; $i--) {
-        if ($buffer[$i] -eq 0x50 -and $buffer[$i + 1] -eq 0x4B -and $buffer[$i + 2] -eq 5 -and $buffer[$i + 3] -eq 6) {
-            $count = [int64] [BitConverter]::ToUInt16($buffer, $i + 10)
-            $size = [int64] [BitConverter]::ToUInt32($buffer, $i + 12)
-            if ($count -eq 0xFFFF -or $size -eq 0xFFFFFFFFL) { Stop-Bootstrap 'archive has too many entries' }
-            if ($count -gt $MaxEntries -or $size -gt ($MaxEntries * 1024)) { Stop-Bootstrap 'archive has too many entries' }
-            return
-        }
-    }
-    Stop-Bootstrap 'archive directory not found'
 }
 
 function Expand-Package {
@@ -204,6 +297,7 @@ function Expand-Package {
         if ($packed -ne $LauncherHash) { Stop-Bootstrap 'ads-launcher.exe does not match the trusted sha256' }
 
         New-Item -ItemType Directory -Path $Destination | Out-Null
+        $rootLock = Lock-Folder $Destination
         $root = $Destination.TrimEnd('\') + '\'
         $written = [int64] 0
         foreach ($entry in $archive.Entries) {
@@ -220,6 +314,8 @@ function Expand-Package {
             try {
                 $out = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
                 try {
+                    try { Assert-HandleInside $out.SafeFileHandle $Destination }
+                    catch { $out.Dispose(); Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; throw }
                     $buffer = New-Object byte[] 81920
                     $count = [int64] 0
                     while (($read = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
@@ -231,7 +327,7 @@ function Expand-Package {
                 } finally { $out.Dispose() }
             } finally { $in.Dispose() }
         }
-    } finally { $archive.Dispose() }
+    } finally { $archive.Dispose(); if ($rootLock) { $rootLock.Dispose() } }
 
     $stream = [IO.File]::Open((Join-Path $Destination 'ads-launcher.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try { $onDisk = Get-StreamSha256 $stream $MaxBytes } finally { $stream.Dispose() }
@@ -242,19 +338,19 @@ function Resolve-LocalPath {
     param([string] $Path)
 
     if (-not $Path -or $Path.Contains('::')) { return $null }
-    if ($Path.StartsWith('\\') -or $Path.StartsWith('//')) { return $null }
+    if ($Path -match '^[\\/]{2}') { return $null }
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $resolved -or @($resolved).Count -ne 1 -or $resolved.Provider.Name -ne 'FileSystem') { return $null }
     return $resolved.ProviderPath
 }
 
 function Get-AssetPlan {
-    param([string] $Origin, [string] $Channel, [string] $Name, [string] $Folder)
+    param([string] $Origin, [string] $Channel, [string] $Name, [string] $Folder, [string] $SignatureSuffix)
 
-    $files = @("ads-$Name.zip", "ads-$Name.update.json", "ads-$Name.update.json.sig")
+    $files = @("ads-$Name.zip", "ads-$Name.update.json", "ads-$Name.update.json$SignatureSuffix")
     $remote = $Origin -match '^https://[^/]'
     if (-not $remote) {
-        if ($Origin -match '^[A-Za-z][A-Za-z0-9+.-]*://' -or $Origin.StartsWith('\\') -or $Origin.StartsWith('//')) {
+        if ($Origin -match '^[A-Za-z][A-Za-z0-9+.-]*://' -or $Origin -match '^[\\/]{2}') {
             Stop-Bootstrap 'source must be https or a local folder'
         }
         $originFull = Resolve-LocalPath $Origin
@@ -321,12 +417,20 @@ function Test-Asset {
     }
 }
 
+function Confirm-DownloadAssets {
+    param($Assets)
+
+    foreach ($asset in $Assets) { if (-not $asset.Remote) { Test-Asset $asset } }
+}
+
 function Copy-Limited {
-    param([IO.Stream] $In, [string] $Path, [int64] $MaxBytes, [string] $Name)
+    param([IO.Stream] $In, [string] $Path, [int64] $MaxBytes, [string] $Name, [string] $Root)
 
     try { $out = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
     catch [IO.IOException] { Stop-Bootstrap "file already exists in the target folder: $Name" }
     try {
+        try { Assert-HandleInside $out.SafeFileHandle $Root }
+        catch { $out.Dispose(); Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue; throw }
         $buffer = New-Object byte[] 81920
         $total = [int64] 0
         while ($true) {
@@ -350,12 +454,12 @@ function Save-Asset {
         try {
             if ($response.ContentLength -gt $MaxBytes) { Stop-Bootstrap "asset has an unexpected size: $($Asset.Name)" }
             $stream = $response.GetResponseStream()
-            try { Copy-Limited $stream $Asset.To $MaxBytes $Asset.Name } finally { $stream.Dispose() }
+            try { Copy-Limited $stream $Asset.To $MaxBytes $Asset.Name $Folder } finally { $stream.Dispose() }
         } finally { $response.Dispose() }
     } else {
         Test-Asset $Asset
         $stream = [IO.File]::Open($Asset.From, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        try { Copy-Limited $stream $Asset.To $MaxBytes $Asset.Name } finally { $stream.Dispose() }
+        try { Copy-Limited $stream $Asset.To $MaxBytes $Asset.Name $Folder } finally { $stream.Dispose() }
     }
 }
 
@@ -368,6 +472,10 @@ if (-not $Source) { Stop-Bootstrap 'no source configured: set bootstrap_source o
 $channel = [string] $settings['package_channel']
 if ($channel -notin @('prerelease', 'stable')) { Stop-Bootstrap 'package_channel must be prerelease or stable' }
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$') { Stop-Bootstrap 'version has unsafe characters' }
+$suffix = [string] $settings['manifest_signature_suffix']
+if ($suffix -notmatch '^\.[A-Za-z0-9_-][A-Za-z0-9._-]*$' -or $suffix.EndsWith('.') -or $suffix.Contains('..')) {
+    Stop-Bootstrap 'manifest_signature_suffix must be a file extension such as .sig'
+}
 $maxAsset = Get-IntSetting $settings 'bootstrap_max_asset_bytes' 1 4294967296
 $maxEntries = Get-IntSetting $settings 'bootstrap_max_entries' 1 100000
 $maxExtracted = Get-IntSetting $settings 'bootstrap_max_extracted_bytes' 1 8589934592
@@ -387,16 +495,19 @@ if ((Get-Item -LiteralPath $keyPath).Length -gt 1024) { Stop-Bootstrap 'public k
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $keyHash = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($keyPath))) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
 
-$assets = @(Get-AssetPlan $Source $channel $Version $folder)
+$assets = @(Get-AssetPlan $Source $channel $Version $folder $suffix)
 if ($Mode -eq 'check') {
     $assets | ForEach-Object { Test-Asset $_ }
     Write-Output "check only, nothing was written: target folder and $($assets.Count) assets are usable"
 } else {
-    $assets | ForEach-Object { Test-Asset $_ }
+    Confirm-DownloadAssets $assets
     if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
-    $assets | ForEach-Object { Save-Asset $_ $folder $maxAsset }
-    $extractTo = Join-Path $folder "ads-$Version"
-    Expand-Package $assets[0].To $extractTo $maxEntries $maxExtracted $LauncherSha256.ToLowerInvariant()
+    $folderLock = Lock-Folder $folder
+    try {
+        $assets | ForEach-Object { Save-Asset $_ $folder $maxAsset }
+        $extractTo = Join-Path $folder "ads-$Version"
+        Expand-Package $assets[0].To $extractTo $maxEntries $maxExtracted $LauncherSha256.ToLowerInvariant()
+    } finally { $folderLock.Dispose() }
     Write-Output "prepared: $folder"
     Write-Output "extracted: $extractTo (nothing was run)"
     Write-Output "launcher sha256 matches the trusted value"

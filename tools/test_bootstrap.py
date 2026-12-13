@@ -6,6 +6,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -311,8 +312,8 @@ class BootstrapTests(unittest.TestCase):
         sentinel.write_text("mine")
         result = self.powershell(
             f"$bytes = [byte[]](1,2,3); $s = New-Object IO.MemoryStream(,$bytes); "
-            f"Copy-Limited $s '{sentinel}' 100 'x'",
-            "Copy-Limited",
+            f"Copy-Limited $s '{sentinel}' 100 'x' '{self.base}'",
+            "Copy-Limited", "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stdout + result.stderr)
@@ -409,6 +410,125 @@ class BootstrapTests(unittest.TestCase):
                 result = self.run_script(target=self.work / f"r{abs(hash(name))}")
                 self.assertNotEqual(result.returncode, 0, name)
                 self.assertIn("reserved name", result.stdout + result.stderr)
+
+    def test_mixed_separator_unc_paths_never_reach_the_resolver(self) -> None:
+        bs = chr(92)
+        paths = [bs + "/host/share/key.pub", "/" + bs + "host/share/key.pub"]
+        literal = ", ".join("'" + p + "'" for p in paths)
+        snippet = (
+            "$script:touched = 0\n"
+            "function Resolve-Path { $script:touched++; $null }\n"
+            f"foreach ($p in {literal}) {{ if (Resolve-LocalPath $p) {{ throw 'resolved' }} }}\n"
+            "if ($script:touched -ne 0) { throw \"Resolve-Path was called $($script:touched) times\" }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_download_does_not_probe_remote_assets_with_head(self) -> None:
+        snippet = (
+            "$script:methods = @()\n"
+            "function Open-Remote { param($Uri, $Method) $script:methods += $Method; throw 'server answered 405' }\n"
+            "$assets = @(1..3 | ForEach-Object { [pscustomobject]@{ Name = \"a$_\"; From = \"https://h/x$_\"; To = 'C:/x'; Remote = $true } })\n"
+            "Confirm-DownloadAssets $assets\n"
+            "if ($script:methods -contains 'HEAD') { throw 'HEAD was sent' }\n"
+        )
+        result = self.powershell(snippet, "Confirm-DownloadAssets", "Test-Asset")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_reads_hex_octal_binary_integers_and_quoted_keys(self) -> None:
+        for value in ("0x20", "0o40", "0b100000", "0x2_0"):
+            with self.subTest(value=value):
+                config = self.config_with(bootstrap_max_entries=value)
+                self.assertEqual(self.run_script(mode="check", config=config).returncode, 0, value)
+        config = self.config_with(bootstrap_max_entries="0x1")
+        self.assert_refused(self.run_script(config=config), "too many entries")
+        text = DEFAULTS.read_text(encoding="utf-8")
+        text = re.sub(r'(?m)^bootstrap_mode = .*$', "\"bootstrap_mode\" = 'download'", text)
+        path = self.base / "quoted.toml"
+        path.write_text(text, encoding="utf-8")
+        self.assert_refused(self.run_script(mode=None, config=path, launcher=""), "launcher sha256 missing")
+
+    def test_uses_the_configured_signature_suffix(self) -> None:
+        folder = self.source / "prerelease"
+        sig = folder / f"ads-{VERSION}.update.json.sig"
+        config = self.config_with(manifest_signature_suffix='".asc"')
+        self.assert_refused(self.run_script(mode="check", config=config), "update.json.asc")
+        sig.rename(folder / f"ads-{VERSION}.update.json.asc")
+        self.assertEqual(self.run_script(mode="check", config=config).returncode, 0)
+        self.assertEqual(self.run_script(config=config).returncode, 0)
+        self.assertTrue((self.target / f"ads-{VERSION}.update.json.asc").is_file())
+        for bad in ('"sig"', '"."', '"./x"', '"..\\\\x"'):
+            with self.subTest(suffix=bad):
+                config = self.config_with(manifest_signature_suffix=bad)
+                self.assert_refused(self.run_script(mode="check", config=config), "manifest_signature_suffix")
+
+    def test_a_version_the_packager_accepts_can_be_downloaded(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools" / "package"))
+        try:
+            import build_package
+        finally:
+            sys.path.pop(0)
+        longest = "1.2.3+" + "a" * 58
+        too_long = longest + "a"
+        build_package.check_version(longest)
+        with self.assertRaises(build_package.PackageError):
+            build_package.check_version(too_long)
+        folder = self.source / "prerelease"
+        for suffix in (".zip", ".update.json", ".update.json.sig"):
+            shutil.copy(folder / f"ads-{VERSION}{suffix}", folder / f"ads-{longest}{suffix}")
+        args = [SHELL, "-NoProfile", "-NonInteractive", "-File", str(SCRIPT), "-Version", longest,
+                "-Target", str(self.target), "-PublicKey", str(self.key), "-Source", str(self.source),
+                "-Mode", "check"]
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def zip_with_entries(self, count: int, declared: int | None = None) -> Path:
+        path = self.base / "many.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for i in range(count):
+                archive.writestr(f"f{i}", b"")
+        if declared is not None:
+            raw = path.read_bytes()
+            end = raw.rfind(b"PK\x05\x06")
+            raw = raw[:end + 8] + struct.pack("<HH", declared, declared) + raw[end + 12:]
+            path.write_bytes(raw)
+        return path
+
+    def test_accepts_a_zip64_directory_within_the_configured_limit(self) -> None:
+        path = self.zip_with_entries(70000)
+        ok = self.powershell(f"Assert-ZipDirectoryWithinLimit '{path}' 100000", "Assert-ZipDirectoryWithinLimit", "Read-ExactBytes")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        over = self.powershell(f"Assert-ZipDirectoryWithinLimit '{path}' 60000", "Assert-ZipDirectoryWithinLimit", "Read-ExactBytes")
+        self.assertNotEqual(over.returncode, 0)
+        self.assertIn("too many entries", over.stdout + over.stderr)
+
+    def test_counts_the_records_not_the_declared_total(self) -> None:
+        path = self.zip_with_entries(10, declared=1)
+        result = self.powershell(f"Assert-ZipDirectoryWithinLimit '{path}' 5", "Assert-ZipDirectoryWithinLimit", "Read-ExactBytes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("too many entries", result.stdout + result.stderr)
+
+    def test_a_write_that_lands_outside_the_folder_is_refused_and_removed(self) -> None:
+        inside = self.base / "inside"
+        outside = self.base / "outside"
+        inside.mkdir()
+        outside.mkdir()
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(inside / "swap"), str(outside)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a junction here")
+        snippet = (
+            f"$bytes = [byte[]](1,2,3); $s = New-Object IO.MemoryStream(,$bytes); "
+            f"Copy-Limited $s '{inside / 'swap' / 'x.bin'}' 100 'x' '{inside}'"
+        )
+        result = self.powershell(snippet, "Copy-Limited", "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("leaves the target folder", result.stdout + result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_workflow_filter_lists_each_path_once(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "clean-pc.yml").read_text(encoding="utf-8")
+        paths = re.findall(r'(?m)^\s+- "([^"]+)"$', text)
+        self.assertEqual(len(paths), len(set(paths)), paths)
 
 
 class BootstrapDefaultsTests(unittest.TestCase):
