@@ -51,6 +51,25 @@ describe('PairingPanel', () => {
     },
   )
 
+  it.each(['123 456', '12 3456'])(
+    'rejects interior whitespace the same when typed or pasted: %j',
+    async (code) => {
+      const { onPair } = setup({ kind: 'unpaired' })
+      const input = screen.getByLabelText('Pairing code')
+      await userEvent.type(input, code)
+      await userEvent.click(screen.getByRole('button', { name: 'Pair' }))
+      expect(onPair).not.toHaveBeenCalled()
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    },
+  )
+
+  it('trims surrounding whitespace once on submit', () => {
+    const { onPair } = setup({ kind: 'unpaired' })
+    fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: ' 123456 ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Pair' }))
+    expect(onPair).toHaveBeenCalledWith('123456')
+  })
+
   it('clears the error when the code is edited', async () => {
     setup({ kind: 'unpaired' })
     const input = screen.getByLabelText('Pairing code')

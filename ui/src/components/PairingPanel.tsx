@@ -27,13 +27,14 @@ export function PairingPanel({
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!online) return
-    if (code.length !== codeLength || !/^[0-9]+$/.test(code)) {
+    const trimmed = code.trim()
+    if (trimmed.length !== codeLength || !/^[0-9]+$/.test(trimmed)) {
       setInvalid(true)
       return
     }
     setInvalid(false)
     setCode('')
-    onPair(code)
+    onPair(trimmed)
   }
 
   return (
@@ -50,7 +51,7 @@ export function PairingPanel({
               autoComplete="one-time-code"
               value={code}
               onChange={(event) => {
-                setCode(event.target.value.trim())
+                setCode(event.target.value)
                 setInvalid(false)
               }}
               aria-invalid={invalid}
