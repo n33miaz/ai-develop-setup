@@ -413,5 +413,38 @@ class Checks(InboxCase):
         self.assertEqual(raised.exception.code, 2)
 
 
+class AuditRegressions(InboxCase):
+    def test_rebuilt_store_does_not_reuse_marker_ids(self):
+        self.write("# Owner tasks <!-- inbox-rev:5 -->\n\n- [ ] !normal two <!-- inbox:2 -->\n- [ ] !normal three <!-- inbox:3 -->\n")
+        inbox.sync(self.config)
+        store = json.loads(self.paths["store"].read_text(encoding="utf-8"))
+        self.assertTrue(all(i["id"] > 3 for i in store["items"]))
+        self.assertGreater(store["next_id"], 3)
+
+    def test_headerless_file_keeps_new_task_matching_a_closed_one(self):
+        self.write("renew cert\n")
+        inbox.sync(self.config)
+        ident = json.loads(self.paths["store"].read_text(encoding="utf-8"))["items"][0]["id"]
+        inbox.finish(self.config, ident, "done")
+        self.write("renew cert\n")
+        inbox.sync(self.config)
+        self.assertIn("renew cert", self.markdown())
+
+    def test_reopen_at_current_revision_gets_a_new_fence(self):
+        self.add("item")
+        self.edit("- [ ] !normal item", "- [x] !normal item")
+        inbox.sync(self.config)
+        empty = self.markdown()
+        self.write(empty + "\n- [ ] !normal item <!-- inbox:1 -->\n")
+        inbox.sync(self.config)
+        self.write(empty)
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"item": "open"})
+
+    def test_denied_path_is_not_resolved_on_disk(self):
+        with mock.patch.object(inbox.os.path, "realpath", side_effect=AssertionError("probed")):
+            self.assertTrue(inbox.denied(str(self.folder / "auth.json"), self.config))
+
+
 if __name__ == "__main__":
     unittest.main()

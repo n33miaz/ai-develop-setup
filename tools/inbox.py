@@ -185,9 +185,14 @@ def import_edits(store, markdown, config):
     if revision is not None:
         # The file may be newer than a missing or older store; fences must use the real base.
         store["revision"] = max(store["revision"], revision)
+    # Markers already in the file are taken ids, even when the store lags behind it.
+    marked = [int(m.group(1)) for m in map(MARKER.search, lines) if m]
+    if marked:
+        store["next_id"] = max(store["next_id"], max(marked) + 1)
     known = {item["id"]: item for item in store["items"]}
     # Lines already imported by a run that stopped before rewriting the file.
-    pending = [i for i in known.values() if i.get("hand_rev", 0) > (revision or 0)]
+    flushed = revision if revision is not None else store.get("rendered_rev", 0)
+    pending = [i for i in known.values() if i.get("hand_rev", 0) > flushed]
     seen = set()
 
     for line in lines:
@@ -270,7 +275,7 @@ def sync(config, operation=None):
 
             revision = store["revision"]
             rendered = render_markdown(store, revision, config)
-            stale = rendered != markdown
+            stale = rendered != markdown or store != before
             if stale:
                 header = HEADER.match((markdown or "").split("\n")[0])
                 revision = max(revision, int(header.group(1)) if header else 0) + 1
@@ -286,6 +291,9 @@ def sync(config, operation=None):
             operation = None
             unchanged = lambda: read_text(paths["markdown"]) == markdown
             if not stale or write_atomic(paths["markdown"], rendered, attempts, unchanged):
+                if store.get("rendered_rev") != revision:
+                    store["rendered_rev"] = revision
+                    write_atomic(paths["store"], json.dumps(store, indent=2, ensure_ascii=False) + "\n", attempts)
                 return result, warnings
         raise InboxError("%s kept changing while being rendered; run again" % paths["markdown"])
 
@@ -336,7 +344,7 @@ def finish(config, ident, state):
 
 def denied(path, config):
     pattern = re.compile(config["check"]["denied_path_pattern"], re.I)
-    return any(pattern.search(p) for p in (path, os.path.realpath(path)))
+    return bool(pattern.search(path) or pattern.search(os.path.realpath(path)))
 
 
 def passes(check, config):
