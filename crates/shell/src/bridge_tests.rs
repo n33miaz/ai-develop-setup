@@ -123,15 +123,18 @@ async fn readiness_requires_a_pong_on_the_authenticated_connection() {
 /// Readiness against a peer that drops every connection. The listener stays bound, so no
 /// other test can take the port in between.
 async fn not_ready_while_port_is_held(listener: &TcpListener, bootstrap: &Bootstrap) -> bool {
+    let accepted = std::cell::Cell::new(0_u32);
     let closer = async {
         loop {
             drop(listener.accept().await.unwrap());
+            accepted.set(accepted.get() + 1);
         }
     };
-    tokio::select! {
+    let failed = tokio::select! {
         result = check_ready(bootstrap) => result.is_err(),
         () = closer => unreachable!(),
-    }
+    };
+    failed && accepted.get() > 0
 }
 
 #[tokio::test]
