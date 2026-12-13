@@ -31,3 +31,7 @@ close_retry_ms = 1000
 # desktop recebe; padrao 4 MiB, que comporta oito registros no teto padrao de efeitos do executor
 # (`max_effects_bytes`, 512 KiB).
 approval_list_max_bytes = 4194304
+# Tamanho do terminal, em colunas e linhas, da sessão em que uma tarefa da fila roda. O contrato
+# de `session.open` aceita de 1 a 1000 em cada eixo.
+queue_session_cols = 120
+queue_session_rows = 32

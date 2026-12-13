@@ -2,14 +2,14 @@
 
 use crate::approvals::{ApprovalControl, DisabledApprovals};
 use crate::auth::{LocalSession, Token, permits_upgrade};
-use crate::events::{Closing, EventLog, Poll, Stream};
+use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient};
 use crate::queue::{DisabledQueue, QueueControl};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
-    CommandSessionOpenV1Params,
-    ContractLocalApiErrorCodeV6ApprovalAlreadyAnswered as ApprovalAlreadyAnswered,
+    CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
+    CommonIdV1, ContractLocalApiErrorCodeV6ApprovalAlreadyAnswered as ApprovalAlreadyAnswered,
     ContractLocalApiErrorCodeV6ApprovalNotApprovable as ApprovalNotApprovable,
     ContractLocalApiErrorCodeV6ApprovalNotConfigured as ApprovalNotConfigured,
     ContractLocalApiErrorCodeV6ApprovalNotFound as ApprovalNotFound,
@@ -206,6 +206,9 @@ pub struct ApiConfig {
     pub close_retry_ms: u64,
     /// The ceiling, in bytes, of one `approval.list` response.
     pub approval_list_max_bytes: usize,
+    /// Terminal size of the session a queue task runs in.
+    pub queue_session_cols: u16,
+    pub queue_session_rows: u16,
 }
 
 /// The highest `approval_list_max_bytes`: half of the 16 MiB frame the desktop client takes,
@@ -261,6 +264,8 @@ impl ApiConfig {
             .iter()
             .any(|n| *n == 0 || *n > 300_000)
             || !valid_ui_base(&self.ui_base_url)
+            || CommandSessionOpenV1ParamsCols::new(self.queue_session_cols).is_err()
+            || CommandSessionOpenV1ParamsRows::new(self.queue_session_rows).is_err()
             || self.allowed_origins.is_empty()
             || self.allowed_origins.iter().any(|s| {
                 let Ok(uri) = s.parse::<tokio_tungstenite::tungstenite::http::Uri>() else {
@@ -336,6 +341,9 @@ struct PendingMutation {
     job: tokio::task::JoinHandle<Result<bool, ApiError>>,
     entry: Option<Entry>,
     reply: oneshot::Sender<Result<Reply, ApiError>>,
+    /// Queue and command id of a local `queue.start` or `queue.add`: once accepted, the queue may
+    /// start its next task.
+    dispatch: Option<(CommonIdV1, String)>,
 }
 
 impl PendingMutation {
@@ -406,8 +414,103 @@ struct Service {
     retries: VecDeque<Retry>,
     released: VecDeque<SessionId>,
     generations: u64,
+    /// Queue and task each session opened for the queue runs, by session id.
+    queue_runs: HashMap<String, (CommonIdV1, CommonIdV1)>,
+    /// Queue tasks whose session ended, and whether it exited with success; the loop records them.
+    ended_runs: VecDeque<((CommonIdV1, CommonIdV1), bool)>,
+    /// Task named in the `created` record of the `session.open` the queue makes.
+    opening_task: Option<CommonIdV1>,
+    /// Queues that may start a task once a session slot is free.
+    waiting_queues: Vec<CommonIdV1>,
 }
 impl Service {
+    /// Starts the oldest queued task of `queue_id` in a tool session, through the same launcher
+    /// and host as `session.open`. The queue decides eligibility under its lock; nothing is
+    /// claimed without a free session slot. A task whose session does not open finishes as
+    /// failed and the next one is tried.
+    async fn dispatch_queue(
+        &mut self,
+        queue_id: &CommonIdV1,
+        cause: Option<&str>,
+    ) -> Result<(), ApiError> {
+        loop {
+            if !self.free_slot() {
+                if !self.waiting_queues.contains(queue_id) {
+                    self.waiting_queues.push(queue_id.clone());
+                }
+                return Ok(());
+            }
+            let (queue, id) = (self.queue.clone(), queue_id.clone());
+            let task = match tokio::task::spawn_blocking(move || queue.dispatch_next(&id)).await {
+                Ok(Ok(Some(task))) => task,
+                Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
+                _ => {
+                    eprintln!("ads-daemon: queue dispatch failed");
+                    return Ok(());
+                }
+            };
+            let run = (queue_id.clone(), task.id.clone());
+            let opened = match (new_id(), new_id()) {
+                (Ok(session_id), Ok(key)) => {
+                    let params = json!({"session_id": session_id, "harness": task.tool, "workdir_alias": task.workspace_alias, "cols": self.config.queue_session_cols, "rows": self.config.queue_session_rows, "_meta": {"idempotency_key": key, "origin": "local"}});
+                    // Mapped before the open: the session may end while its setup still runs.
+                    self.queue_runs.insert(session_id.clone(), run.clone());
+                    self.opening_task = Some(task.id.clone());
+                    let deadline =
+                        Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
+                    let opened = self.execute("session.open", &params, cause, deadline).await;
+                    self.opening_task = None;
+                    if opened.is_err() {
+                        self.queue_runs.remove(&session_id);
+                    }
+                    opened.map(|_| ())
+                }
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
+            let Err(error) = opened else {
+                return Ok(());
+            };
+            self.finish_run(run, false).await;
+            if matches!(error, ApiError::Unavailable | ApiError::HostTimeout) {
+                return Err(error);
+            }
+        }
+    }
+    /// Records how a queue task ended. A failed write leaves the task `running` for restart
+    /// recovery to settle.
+    async fn finish_run(&self, (queue_id, task_id): (CommonIdV1, CommonIdV1), succeeded: bool) {
+        let queue = self.queue.clone();
+        let finished =
+            tokio::task::spawn_blocking(move || queue.finish_task(&queue_id, &task_id, succeeded))
+                .await;
+        if !matches!(finished, Ok(Ok(_))) {
+            eprintln!("ads-daemon: queue task outcome not recorded");
+        }
+    }
+    fn free_slot(&self) -> bool {
+        self.sessions.values().filter(|s| !s.released).count() < self.config.max_sessions
+    }
+    /// Records the queue tasks whose session ended; once a slot is free, starts the next task of
+    /// each queue that waits for one.
+    async fn settle_runs(&mut self) -> Result<(), ApiError> {
+        while let Some((run, succeeded)) = self.ended_runs.pop_front() {
+            if !self.waiting_queues.contains(&run.0) {
+                self.waiting_queues.push(run.0.clone());
+            }
+            self.finish_run(run, succeeded).await;
+        }
+        if !self.waiting_queues.is_empty() && self.free_slot() {
+            for queue_id in std::mem::take(&mut self.waiting_queues) {
+                self.dispatch_queue(&queue_id, None).await?;
+            }
+        }
+        Ok(())
+    }
+    fn run_ended(&mut self, id: &str, succeeded: bool) {
+        if let Some(run) = self.queue_runs.remove(id) {
+            self.ended_runs.push_back((run, succeeded));
+        }
+    }
     fn idempotency(&self, method: &str, params: &Value) -> Result<Option<Entry>, ApiError> {
         let key = params["_meta"]["idempotency_key"]
             .as_str()
@@ -456,6 +559,11 @@ impl Service {
                 return Ok(None);
             };
             let cause = command["id"].as_str().ok_or(ApiError::Invalid)?.to_owned();
+            // Only reached with a local origin: a remote command never starts a task.
+            let dispatch = match method {
+                "queue.start" | "queue.add" => Some((queue_id(params)?, cause.clone())),
+                _ => None,
+            };
             let job = if method == "approval.answer" {
                 // A key this cache no longer holds may still be in the log.
                 let answer: CommandApprovalAnswerV1Params =
@@ -487,10 +595,15 @@ impl Service {
                     }
                 })
             };
-            Ok(Some((entry, job)))
+            Ok(Some((entry, job, dispatch)))
         };
         match prepare() {
-            Ok(Some((entry, job))) => Some(PendingMutation { job, entry, reply }),
+            Ok(Some((entry, job, dispatch))) => Some(PendingMutation {
+                job,
+                entry,
+                reply,
+                dispatch,
+            }),
             outcome => {
                 let _ = reply.send(outcome.map(|_| Reply {
                     replayed: true,
@@ -537,6 +650,7 @@ impl Service {
         let id = params["session_id"].as_str().unwrap_or("");
         match method {
             "session.open" => {
+                let task_id = self.opening_task.take();
                 if self.sessions.values().filter(|s| !s.released).count()
                     >= self.config.max_sessions
                 {
@@ -576,7 +690,7 @@ impl Service {
                 let setup = async {
                     #[cfg(test)]
                     self.before_setup.pass().await;
-                    self.log.lock().await.append(id, "created", json!({"session_id": id, "task_id": null, "harness": params["harness"], "mode": "interactive", "cols": params["cols"], "rows": params["rows"], "workdir_alias": params["workdir_alias"]}), cause)?;
+                    self.log.lock().await.append(id, "created", json!({"session_id": id, "task_id": task_id, "harness": params["harness"], "mode": "interactive", "cols": params["cols"], "rows": params["rows"], "workdir_alias": params["workdir_alias"]}), cause)?;
                     self.wait_host(host.subscribe(request.session_id.clone(), Some(0)), deadline).await?;
                     Ok(())
                 }.await;
@@ -681,6 +795,9 @@ impl Service {
                     json!({"session_id": id.as_str(), "reason": "error", "exit_code": null}),
                     None,
                 );
+                if let Some(run) = self.queue_runs.remove(id.as_str()) {
+                    self.ended_runs.push_back((run, false));
+                }
             }
             if session.invalidated {
                 log.invalidate(id.as_str(), Closing::Closed);
@@ -812,6 +929,10 @@ impl Service {
             && !session.invalidated
         {
             session.invalidated = true;
+            // A broken stream hides how the task ended: it is recorded as failed.
+            if let Some(run) = self.queue_runs.remove(id.as_str()) {
+                self.ended_runs.push_back((run, false));
+            }
             // A invalidação pode ocorrer enquanto o daemon espera outra resposta do host.
             let closing = if session.released {
                 Closing::Closed
@@ -891,7 +1012,9 @@ impl Service {
                     return Ok(());
                 }
                 session.ended = true;
-                self.log.lock().await.append(id, "ended", json!({"session_id": id, "reason": if session.closing || session.released { "killed" } else if exit.exit_code.is_some() { "exit" } else { "error" }, "exit_code": exit.exit_code}), None)?;
+                let killed = session.closing || session.released;
+                self.log.lock().await.append(id, "ended", json!({"session_id": id, "reason": if killed { "killed" } else if exit.exit_code.is_some() { "exit" } else { "error" }, "exit_code": exit.exit_code}), None)?;
+                self.run_ended(id, !killed && exit.exit_code == Some(0));
                 self.release_ended(&exit.session_id);
             }
             Event::Notification(Notification::SubscriptionClosed(closed))
@@ -913,6 +1036,7 @@ impl Service {
                         json!({"session_id": id, "reason": "killed", "exit_code": null}),
                         None,
                     )?;
+                    self.run_ended(id, false);
                     self.release_ended(&closed.session_id);
                 }
             }
@@ -1174,6 +1298,10 @@ impl LocalApi {
             retries: VecDeque::new(),
             released: VecDeque::new(),
             generations: 0,
+            queue_runs: HashMap::new(),
+            ended_runs: VecDeque::new(),
+            opening_task: None,
+            waiting_queues: Vec::new(),
         };
         Ok(Self {
             listener,
@@ -1256,6 +1384,10 @@ impl LocalApi {
         let mut pending_mutation: Option<PendingMutation> = None;
         let mut deferred = VecDeque::new();
         loop {
+            if let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.settle_runs().await
+            {
+                return Err(ApiError::Unavailable);
+            }
             let retry_due = service.retries.iter().map(|r| r.due).min();
             let mutation_idle = pending_mutation.is_none();
             tokio::select! {
@@ -1277,10 +1409,16 @@ impl LocalApi {
                         let _ = pending.reply.send(Err(ApiError::Unavailable));
                         return Err(ApiError::Unavailable);
                     }
+                    let dispatch = pending.dispatch.filter(|_| replayed.is_ok());
                     if replayed.is_ok() && let Some(entry) = pending.entry {
                         service.remember(entry);
                     }
                     let _ = pending.reply.send(replayed.map(|replayed| Reply { replayed, stream: None }));
+                    if let Some((queue_id, cause)) = dispatch
+                        && let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.dispatch_queue(&queue_id, Some(&cause)).await
+                    {
+                        return Err(ApiError::Unavailable);
+                    }
                 }
                 Some(request) = async {
                     if mutation_idle && let Some(request) = deferred.pop_front() {

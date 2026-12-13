@@ -220,9 +220,9 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   fila com origem manual, o aparelho do dono como ator, o id do comando em
   `cause` e o `ts` do relógio do daemon, depois de `admit_manual_task` do núcleo
   conferir, sobre o stream inteiro e a política em vigor, o teto de tentativas, o
-  limite total, a janela manual e o relógio. Vale com a fila parada ou ligada e
-  não abre sessão: executar a tarefa é outra etapa
-  ([ADR 0037](../../docs/adr/0037-queue-task-execution.md)). A chave de
+  limite total, a janela manual e o relógio. Vale com a fila parada ou ligada; a
+  gravação em si não abre sessão, e a execução segue a fila ligada (abaixo,
+  [ADR 0037](../../docs/adr/0037-queue-task-execution.md)). A chave de
   idempotência do pedido é a origem manual. Repetir o pedido na cache responde
   `replayed: true`; depois de a cache esquecer a chave ou de reiniciar, o mesmo
   conteúdo ainda responde `replayed: true` sem gravar, e conteúdo diferente com a
@@ -262,6 +262,16 @@ recebe `REMOTE_ORIGIN_REFUSED`.
 - `queue.configured` informa à sessão local o id da fila configurada, criada
   ou não, sem que a interface precise ler o arquivo de identidades. É só
   leitura e fica fora da cache de idempotência, como `queue.get`.
+
+Depois de um `queue.start` ou `queue.add` local aceito, o daemon pede à fila a próxima tarefa
+(`QueueControl::dispatch_next`, que só entrega com a fila ligada e nenhuma tarefa em `running`) e
+a abre pelo mesmo caminho de `session.open`: lançador de ferramentas, host de terminal e limite
+`max_sessions`, com a ferramenta e o apelido da tarefa e o id dela no `session.created`. Sem vaga
+de sessão, nada é retirado da fila; a tentativa se repete quando uma vaga é devolvida. Comando de
+origem remota é recusado antes e não inicia tarefa. A sessão que não abre (ferramenta ou apelido
+desconhecido, recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
+tentada. Ao fim da sessão, saída com código 0 leva a tarefa a `review`; outro código, sessão
+morta, fechada pelo dono ou invalidada a leva a `failed`, e a fila segue com a próxima.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
@@ -513,6 +523,7 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `subscription_ids_per_stream` | 2 | Ids de assinatura por conexão: este valor vezes `max_sessions`. Reassinar a mesma encarnação na mesma conexão soma um id, que só sai quando o stream termina; ids de encarnação já terminada não contam. A interface mantém uma assinatura por stream e conexão, então raramente passa de um id por stream; aumente para clientes que reassinam muito. |
 | `close_retries` | 3 | Tentativas do fechamento automático de sessão invalidada, de `open` que falhou ou de sessão que terminou sozinha; esgotadas numa sessão invalidada, a assinatura do stream recebe `SESSION_CLOSE_PENDING`. |
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
+| `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
 
 Os inteiros de capacidade aceitam de 1 a 1048576 (`max_message_bytes`: mínimo
 1024); prazos aceitam de 1 a 300000 ms. Valores altos elevam o teto de memória.
