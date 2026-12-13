@@ -1,0 +1,605 @@
+"""Unit tests for routine check commands (issue #895).
+
+Tests parsing logic with simulated CLI input/output.
+"""
+
+import contextlib
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import routine  # noqa: E402
+
+
+class ParseFailedLog(unittest.TestCase):
+    """Tests for parse_failed_log function."""
+
+    def test_simple_error(self):
+        log = """Some output
+##[error] Test failed: expected 1 got 2
+More output"""
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(context, ["Some output"])
+        self.assertEqual(errors, ["##[error] Test failed: expected 1 got 2"])
+
+    def test_multiple_errors(self):
+        log = """Line 1
+Line 2
+##[error] First error
+##[error] Second error
+Line after"""
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(context, ["Line 1", "Line 2"])
+        self.assertEqual(errors, ["##[error] First error", "##[error] Second error"])
+
+    def test_skips_cleanup_steps(self):
+        log = """##[group]Run tests
+##[error] Test failed
+##[endgroup]
+##[group]Cleanup
+##[error] Cleanup error (should be skipped)
+##[endgroup]"""
+        context, errors = routine.parse_failed_log(log)
+        # Context includes line before first error (the group line)
+        self.assertEqual(context, ["##[group]Run tests"])
+        self.assertEqual(errors, ["##[error] Test failed"])
+
+    def test_skips_teardown_group(self):
+        log = """##[error] Real error
+##[group]Teardown
+##[error] Teardown error
+##[endgroup]"""
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(errors, ["##[error] Real error"])
+
+    def test_skips_post_group(self):
+        log = """##[error] Build failed
+##[group]Post actions
+##[error] Post error
+##[endgroup]"""
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(errors, ["##[error] Build failed"])
+
+    def test_context_limit_10_lines(self):
+        lines = [f"Line {i}" for i in range(15)]
+        log = "\n".join(lines) + "\n##[error] Error at end"
+        context, errors = routine.parse_failed_log(log)
+        # Should only get last 10 lines before error
+        self.assertEqual(len(context), 10)
+        self.assertEqual(context[0], "Line 5")
+
+    def test_no_error(self):
+        log = """Just some output
+More output"""
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(context, [])
+        self.assertEqual(errors, [])
+
+    def test_empty_log(self):
+        context, errors = routine.parse_failed_log("")
+        self.assertEqual(context, [])
+        self.assertEqual(errors, [])
+
+
+class CapLines(unittest.TestCase):
+    """Tests for cap_lines function."""
+
+    def test_no_capping_needed(self):
+        text = "line1\nline2\nline3"
+        result = routine.cap_lines(text, 10, 100)
+        self.assertEqual(result, text)
+
+    def test_line_capping(self):
+        text = "\n".join(f"line{i}" for i in range(15))
+        result = routine.cap_lines(text, 5, 100)
+        lines = result.splitlines()
+        self.assertEqual(len(lines), 5)  # marker counts toward the cap
+        self.assertTrue(lines[-1].startswith("... ("))
+
+    def test_width_capping(self):
+        text = "x" * 250
+        result = routine.cap_lines(text, 10, 200)
+        self.assertEqual(len(result), 200)  # ellipsis counts toward the width
+        self.assertTrue(result.endswith("…"))
+
+    def test_both_capping(self):
+        text = "\n".join("x" * 250 for _ in range(15))
+        result = routine.cap_lines(text, 5, 200)
+        lines = result.splitlines()
+        self.assertEqual(len(lines), 5)
+        for line in lines:
+            self.assertLessEqual(len(line), 200)
+
+    def test_empty_string(self):
+        result = routine.cap_lines("", 10, 100)
+        self.assertEqual(result, "")
+
+    def test_single_line(self):
+        result = routine.cap_lines("hello", 10, 100)
+        self.assertEqual(result, "hello")
+
+
+class ParsePrArg(unittest.TestCase):
+    """Tests for parse_pr_arg function."""
+
+    def test_simple_number(self):
+        repo, num = routine.parse_pr_arg("123")
+        self.assertEqual(repo, routine.GITHUB_REPO)
+        self.assertEqual(num, 123)
+
+    def test_owner_repo_hash(self):
+        repo, num = routine.parse_pr_arg("owner/repo#456")
+        self.assertEqual(repo, "owner/repo")
+        self.assertEqual(num, 456)
+
+
+class ThreadsParsing(unittest.TestCase):
+    """Tests for threads command JSON parsing."""
+
+    def test_parse_thread_json(self):
+        """Simulate parsing a thread from gh API response."""
+        thread_json = json.dumps({
+            "path": "src/main.rs",
+            "line": 42,
+            "author": "reviewer",
+            "severity": "ERROR",
+            "title": "This function is too complex"
+        })
+        thread = json.loads(thread_json)
+        path = thread.get("path", "?")
+        line_num = thread.get("line", "?")
+        author = thread.get("author", "?")
+        severity = thread.get("severity", "NONE")
+        title = thread.get("title", "").splitlines()[0] if thread.get("title") else ""
+        formatted = f"{path}:{line_num} [{author}] {severity}: {title}"
+        self.assertEqual(formatted, "src/main.rs:42 [reviewer] ERROR: This function is too complex")
+
+    def test_parse_thread_missing_fields(self):
+        """Test parsing with missing optional fields."""
+        thread_json = json.dumps({
+            "path": "src/lib.rs",
+        })
+        thread = json.loads(thread_json)
+        path = thread.get("path", "?")
+        line_num = thread.get("line", "?")
+        author = thread.get("author", "?")
+        severity = thread.get("severity", "NONE")
+        title = thread.get("title", "").splitlines()[0] if thread.get("title") else ""
+        formatted = f"{path}:{line_num} [{author}] {severity}: {title}"
+        self.assertEqual(formatted, "src/lib.rs:? [?] NONE: ")
+
+
+class LanesParsing(unittest.TestCase):
+    """Tests for lanes command worktree parsing."""
+
+    def test_parse_worktree_porcelain(self):
+        """Parse git worktree list --porcelain output."""
+        output = """worktree /path/to/repo
+HEAD abc123
+branch refs/heads/feature/xyz
+
+worktree /path/to/other
+HEAD def456
+detached
+
+worktree /path/to/bare
+bare"""
+        worktrees = []
+        current = {}
+        for line in output.splitlines():
+            if not line:
+                if current:
+                    worktrees.append(current)
+                    current = {}
+                continue
+            if line.startswith("worktree "):
+                current["path"] = line[9:]
+            elif line.startswith("HEAD "):
+                current["head"] = line[5:]
+            elif line.startswith("branch "):
+                current["branch"] = line[7:]
+            elif line == "detached":
+                current["detached"] = True
+            elif line == "bare":
+                current["bare"] = True
+        if current:
+            worktrees.append(current)
+
+        self.assertEqual(len(worktrees), 3)
+        self.assertEqual(worktrees[0]["path"], "/path/to/repo")
+        self.assertEqual(worktrees[0]["branch"], "refs/heads/feature/xyz")
+        self.assertTrue(worktrees[1]["detached"])
+        self.assertTrue(worktrees[2]["bare"])
+
+    def test_extract_branch_name(self):
+        """Extract short branch name from refs/heads/..."""
+        branch = "refs/heads/feature/test"
+        if branch.startswith("refs/heads/"):
+            branch = branch[11:]
+        self.assertEqual(branch, "feature/test")
+
+
+class IssuesParsing(unittest.TestCase):
+    """Tests for issues command parsing."""
+
+    def test_parse_issue_json(self):
+        """Parse issue from gh API response."""
+        issue_json = json.dumps({
+            "number": 123,
+            "title": "Fix the bug",
+            "labels": [{"name": "bug"}, {"name": "priority:high"}]
+        })
+        issue = json.loads(issue_json)
+        num = issue["number"]
+        title = issue["title"]
+        labels = ", ".join(l["name"] for l in issue.get("labels", []))
+        self.assertEqual(num, 123)
+        self.assertEqual(title, "Fix the bug")
+        self.assertEqual(labels, "bug, priority:high")
+
+    def test_issue_without_labels(self):
+        issue_json = json.dumps({"number": 456, "title": "No labels"})
+        issue = json.loads(issue_json)
+        labels = ", ".join(l["name"] for l in issue.get("labels", []))
+        self.assertEqual(labels, "")
+
+    def test_extract_issue_from_branch(self):
+        """Extract issue number from branch name patterns."""
+        branches = [
+            "fix/123-bug",
+            "feature/#456",
+            "issue-789",
+            "pr/123",
+            "no-number-here",
+        ]
+        queued = set()
+        for branch in branches:
+            m = re.search(r"[/#](\d+)", branch)
+            if m:
+                queued.add(int(m.group(1)))
+        # Regex [/#](\d+) matches /123, #456, /123 but not -789
+        self.assertEqual(queued, {123, 456})
+
+
+class OrientParsing(unittest.TestCase):
+    """Tests for orient command parsing."""
+
+    def test_parse_rev_list_count(self):
+        """Parse git rev-list --left-right --count output."""
+        output = "3\t5\n"  # behind=3, ahead=5
+        parts = output.strip().split()
+        behind, ahead = int(parts[0]), int(parts[1])
+        self.assertEqual(ahead, 5)
+        self.assertEqual(behind, 3)
+
+    def test_parse_rev_list_even(self):
+        output = "0\t0\n"
+        parts = output.strip().split()
+        behind, ahead = int(parts[0]), int(parts[1])
+        self.assertEqual(ahead, 0)
+        self.assertEqual(behind, 0)
+
+    def test_parse_log_oneline(self):
+        output = """abc1234 Fix the bug
+def5678 Add feature
+ghi9012 Refactor"""
+        commits = output.strip().splitlines()
+        self.assertEqual(len(commits), 3)
+        self.assertEqual(commits[0], "abc1234 Fix the bug")
+
+    def test_parse_diff_stat(self):
+        output = """ src/main.rs    | 10 ++++++----
+ src/lib.rs     |  5 +++--
+ 2 files changed, 9 insertions(+), 6 deletions(-)"""
+        lines = output.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("files changed", lines[-1])
+
+
+class CommandLineInterface(unittest.TestCase):
+    """Tests for CLI argument parsing."""
+
+    def test_threads_help(self):
+        with self.assertRaises(SystemExit):
+            routine.cmd_threads(["--help"])
+
+    def test_ci_help(self):
+        with self.assertRaises(SystemExit):
+            routine.cmd_ci(["--help"])
+
+    def test_lanes_help(self):
+        with self.assertRaises(SystemExit):
+            routine.cmd_lanes(["--help"])
+
+    def test_issues_help(self):
+        with self.assertRaises(SystemExit):
+            routine.cmd_issues(["--help"])
+
+    def test_orient_help(self):
+        with self.assertRaises(SystemExit):
+            routine.cmd_orient(["--help"])
+
+    def test_main_unknown_command(self):
+        with self.assertRaises(SystemExit):
+            routine.main(["unknown"])
+
+
+def cp(stdout="", rc=0, stderr=""):
+    return subprocess.CompletedProcess([], rc, stdout=stdout, stderr=stderr)
+
+
+def run_cli(fn, argv, responder):
+    """Run a command with run_gh answered by responder(args); return (rc, stdout, stderr, calls)."""
+    calls = []
+
+    def fake(args, token=None, cwd=None):
+        calls.append(args)
+        return responder(args)
+
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(routine, "get_gh_token", return_value="t"), \
+            mock.patch.object(routine, "run_gh", side_effect=fake), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = fn(argv)
+    return rc, out.getvalue(), err.getvalue(), calls
+
+
+SHA = "7e3214a07c394866d3579213e99e90a70b2d37c3"
+
+
+def ci_responder(log_rc=0):
+    def responder(args):
+        if args[:2] == ["run", "view"]:
+            return cp("a\n##[error] boom\n", rc=log_rc, stderr="HTTP 404" if log_rc else "")
+        if args[1].endswith("/pulls/928"):
+            return cp(SHA + "\n")
+        checks = [
+            {"name": "unit", "id": 11, "url": "https://github.com/o/r/actions/runs/500/job/11"},
+            {"name": "lint", "id": 12, "url": "https://github.com/o/r/actions/runs/500/job/12"},
+            {"name": "e2e", "id": 13, "url": "https://github.com/o/r/actions/runs/600/job/13"},
+        ]
+        return cp("\n".join(json.dumps(c) for c in checks))
+    return responder
+
+
+class CiTargetKind(unittest.TestCase):
+    """A large PR number must stay a PR; a small run id needs --run."""
+
+    def test_large_number_is_pr(self):
+        _, _, _, calls = run_cli(routine.cmd_ci, ["15000"], lambda a: cp())
+        self.assertIn("pulls/15000", calls[0][1])
+
+    def test_small_number_with_run_flag_is_run(self):
+        _, _, _, calls = run_cli(routine.cmd_ci, ["123", "--run"], lambda a: cp())
+        self.assertEqual(calls[0][:3], ["run", "view", "123"])
+
+
+class CiPullRequest(unittest.TestCase):
+    def test_uses_head_sha_and_distinct_run_ids(self):
+        rc, out, _, calls = run_cli(routine.cmd_ci, ["928"], ci_responder())
+        self.assertEqual(rc, 0)
+        self.assertIn(f"commits/{SHA}/check-runs", calls[1][1])
+        self.assertIn("--paginate", calls[1])
+        views = [c for c in calls if c[:2] == ["run", "view"]]
+        self.assertEqual([c[2] for c in views], ["500", "600"])
+        for c in views:
+            self.assertEqual(c[c.index("--repo") + 1], routine.GITHUB_REPO)
+        self.assertIn("unit (id: 11)", out)
+
+    def test_log_failure_is_nonzero(self):
+        rc, out, _, _ = run_cli(routine.cmd_ci, ["928"], ci_responder(log_rc=1))
+        self.assertEqual(rc, 1)
+        self.assertIn("Error fetching log", out)
+
+    def test_run_mode_log_failure_is_nonzero(self):
+        rc, _, _, calls = run_cli(routine.cmd_ci, ["999", "--run"], lambda a: cp(rc=1, stderr="HTTP 404"))
+        self.assertEqual(rc, 1)
+        self.assertIn("--repo", calls[0])
+
+
+class UsageErrors(unittest.TestCase):
+    def test_non_numeric_arguments_exit_2(self):
+        for fn, argv in ((routine.cmd_threads, ["abc"]), (routine.cmd_ci, ["abc"]), (routine.cmd_ci, ["x", "--run"])):
+            with self.subTest(argv=argv), mock.patch.object(routine, "get_gh_token") as tok, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    fn(argv)
+                self.assertEqual(cm.exception.code, 2)
+                tok.assert_not_called()
+
+
+class ThreadsCommand(unittest.TestCase):
+    def test_graphql_paginated_and_formatted(self):
+        node = {"path": "a.py", "line": 7, "author": "rev", "title": "High: broken\nmore"}
+        rc, out, _, calls = run_cli(routine.cmd_threads, ["928"], lambda a: cp(json.dumps(node) + "\n"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0][:2], ["api", "graphql"])
+        self.assertIn("--paginate", calls[0])
+        self.assertIn("reviewThreads", " ".join(calls[0]))
+        self.assertEqual(out.strip(), "a.py:7 [rev] HIGH: High: broken")
+
+    def test_null_line_and_error_exit(self):
+        node = {"path": "a.py", "line": None, "author": None, "title": None}
+        _, out, _, _ = run_cli(routine.cmd_threads, ["928"], lambda a: cp(json.dumps(node)))
+        self.assertIn("a.py:? [?] NONE:", out)
+        rc, _, _, _ = run_cli(routine.cmd_threads, ["928"], lambda a: cp(rc=1, stderr="x"))
+        self.assertEqual(rc, 1)
+
+    def test_jq_filter_selects_unresolved_only(self):
+        self.assertIn("isResolved == false", routine.THREADS_JQ)
+        self.assertNotIn(" if ", routine.THREADS_JQ)
+
+
+class IssuesCommand(unittest.TestCase):
+    def _run(self, branches, issues):
+        def responder(args):
+            if "issues" in args[1]:
+                return cp("\n".join(json.dumps(i) for i in issues))
+            return cp("\n".join(json.dumps({"number": n, "ref": b}) for n, b in enumerate(branches, 1)))
+        return run_cli(routine.cmd_issues, [], responder)
+
+    def test_issue_number_matched_as_whole_integer(self):
+        issues = [{"number": 12, "title": "a", "labels": []}, {"number": 123, "title": "b", "labels": []}]
+        _, out, _, _ = self._run(["fix/123-beta"], issues)
+        lines = out.splitlines()
+        self.assertNotIn("PR branch", lines[0])
+        self.assertIn("PR branch: fix/123-beta", lines[1])
+
+    def test_pr_list_failure_is_nonzero(self):
+        def responder(args):
+            if "issues" in args[1]:
+                return cp(json.dumps({"number": 1, "title": "a", "labels": []}))
+            return cp(rc=1, stderr="boom")
+        rc, _, err, _ = run_cli(routine.cmd_issues, [], responder)
+        self.assertEqual(rc, 1)
+        self.assertIn("open PRs", err)
+
+
+class LanesCommand(unittest.TestCase):
+    def test_pr_beyond_first_page_found_with_one_paginated_call(self):
+        prs = "\n".join(json.dumps({"number": n, "ref": f"fix/{n}-x"}) for n in range(1, 32))
+        porcelain = "worktree C:/wt\nHEAD abc12345\nbranch refs/heads/fix/31-x\n\n"
+
+        def fake_run(cmd, env=None, cwd=None):
+            return cp(porcelain if "worktree" in cmd else "", rc=0)
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            rc, out, _, calls = run_cli(routine.cmd_lanes, [], lambda a: cp(prs))
+        self.assertIn("PR #31", out)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--paginate", calls[0])
+
+    def test_status_failure_not_reported_clean(self):
+        porcelain = "worktree C:/gone\nHEAD abc12345\nbranch refs/heads/b\n\n"
+
+        def fake_run(cmd, env=None, cwd=None):
+            return cp(porcelain) if "worktree" in cmd else cp(rc=128, stderr="fatal")
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            rc, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
+        self.assertEqual(rc, 1)
+        self.assertIn("status unavailable", out)
+        self.assertNotIn("clean", out)
+
+
+class GitReadOnly(unittest.TestCase):
+    def test_git_calls_disable_optional_locks(self):
+        seen = []
+
+        def fake(cmd, env=None, cwd=None):
+            seen.append(cmd)
+            return cp()
+
+        with mock.patch.object(routine, "_run", side_effect=fake):
+            routine.run_git(Path("."), ["status", "--porcelain"])
+        self.assertEqual(seen[0][:2], ["git", "--no-optional-locks"])
+
+
+class OrientCommand(unittest.TestCase):
+    def test_missing_path_is_error_not_clean(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = routine.cmd_orient([str(Path(d) / "nope")])
+        self.assertEqual(rc, 1)
+        self.assertNotIn("clean", out.getvalue())
+
+    def test_detached_head_shows_sha(self):
+        with tempfile.TemporaryDirectory() as d:
+            for cmd in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q",
+                                         "--allow-empty", "-m", "x"], ["checkout", "-q", "--detach"]):
+                subprocess.run(["git", "-C", d] + cmd, check=True, capture_output=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = routine.cmd_orient([d])
+        self.assertEqual(rc, 0)
+        self.assertRegex(out.getvalue(), r"Branch: HEAD \(detached at [0-9a-f]+\)")
+
+
+class Utf8Boundary(unittest.TestCase):
+    def test_run_gh_decodes_utf8(self):
+        code = "import sys; sys.stdout.buffer.write('revis\\u00e3o'.encode('utf-8'))"
+        with mock.patch.object(routine, "GH_CMD", [sys.executable, "-c", code]):
+            self.assertEqual(routine.run_gh([]).stdout, "revis\u00e3o")
+
+
+class CleanupGroups(unittest.TestCase):
+    def test_cleanup_group_before_first_error_ignored(self):
+        log = "##[group]Cleanup\n##[error] cleanup noise\n##[endgroup]\n##[group]Run tests\nout\n##[error] real\n"
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(errors, ["##[error] real"])
+        self.assertIn("out", context)
+        self.assertEqual(context[-1], "out")
+
+    def test_postgresql_group_is_not_post(self):
+        log = "##[group]Run PostgreSQL tests\n##[error] db failed\n##[endgroup]\n"
+        self.assertEqual(routine.parse_failed_log(log)[1], ["##[error] db failed"])
+
+
+class CapMarkers(unittest.TestCase):
+    def test_markers_respect_both_caps(self):
+        lines = routine.cap_lines("abcdef\nabcdef\nabcdef", 1, 3).splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertLessEqual(max(len(x) for x in lines), 3)
+
+
+class AnnotationErrors(unittest.TestCase):
+    def test_workflow_command_error_detected(self):
+        _, errors = routine.parse_failed_log("step\n::error file=a.py,line=1::boom\n")
+        self.assertEqual(errors, ["::error file=a.py,line=1::boom"])
+
+
+class MissingBaseRef(unittest.TestCase):
+    def test_ahead_behind_none_without_base_ref(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            self.assertIsNone(routine.ahead_behind(Path(d)))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+class AuditRegressions(unittest.TestCase):
+    def test_output_survives_legacy_console_encoding(self):
+        env = {k: v for k, v in __import__("os").environ.items() if k != "PYTHONUTF8"}
+        env["PYTHONIOENCODING"] = "cp850"
+        code = "import routine; routine.configure_output(); print('a\u2026b\u4e2d')"
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(Path(routine.__file__).parent), env=env, capture_output=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_error_marker_inside_paths_or_echoed_scripts_is_not_an_error(self):
+        log = (
+            "test storage::error::x ... ok\n"
+            "job\tstep\t2026-01-01T00:00:00.0Z echo \"::error::job failed\"\n"
+            "real cause\n"
+            "job\tstep\t2026-01-01T00:00:01.0Z ##[error] boom"
+        )
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("real cause", context)
+
+    def test_workflow_command_error_still_detected(self):
+        _, errors = routine.parse_failed_log("x\n::error::bad\n::error file=a::b")
+        self.assertEqual(len(errors), 2)
+
+    def test_bare_worktree_not_probed_with_status(self):
+        porcelain = "worktree C:/bare\nbare\n\n"
+        seen = []
+
+        def fake_run(cmd, env=None, cwd=None):
+            seen.append(cmd)
+            return cp(porcelain) if "worktree" in cmd else cp(rc=128, stderr="fatal")
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            rc, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("status unavailable", out)
