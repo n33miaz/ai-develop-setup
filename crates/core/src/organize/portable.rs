@@ -84,7 +84,9 @@ pub fn export(
     })
 }
 
-/// Matches the record against a plan made on this machine. The plan is only read.
+/// Matches the record against a plan made on this machine. The plan is only read. A record
+/// source that collides with another record source under the case rule is never approvable:
+/// its items are reported as unmatched, so a crafted record cannot probe categories.
 pub fn matching(
     record: &RecordOrganizePortableV1,
     plan: &RecordOrganizePlanV1,
@@ -97,6 +99,14 @@ pub fn matching(
             name.to_lowercase()
         }
     };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut collided: HashSet<String> = HashSet::new();
+    for item in record.items.as_slice() {
+        let name = key(item.source.as_str());
+        if !seen.insert(name.clone()) {
+            collided.insert(name);
+        }
+    }
     let mut local: HashMap<String, (&str, String)> = plan
         .moves
         .as_slice()
@@ -110,7 +120,9 @@ pub fn matching(
     for item in record.items.as_slice() {
         let name = key(item.source.as_str());
         match local.get(&name) {
-            Some((source, category)) if *category == key(item.category.as_str()) => {
+            Some((source, category))
+                if !collided.contains(&name) && *category == key(item.category.as_str()) =>
+            {
                 matched.approvable.push((*source).to_owned());
                 local.remove(&name);
             }

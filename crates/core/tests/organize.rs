@@ -1229,3 +1229,30 @@ fn matching_follows_the_category_and_case_parameter() {
     assert_eq!(loose.approvable, ["photo.jpg"]);
     assert_eq!(loose.unmatched, ["notes.txt"]);
 }
+
+#[test]
+fn matching_never_approves_a_source_that_collides_with_another_record_item() {
+    let plan = make(&[file("photo.jpg")]);
+
+    // The same source under two categories cannot probe which one the local plan picks.
+    let record = serde_json::from_value(serde_json::json!({"version": 1, "items": [
+        {"source": "photo.jpg", "category": "images"},
+        {"source": "photo.jpg", "category": "archives"},
+    ]}))
+    .unwrap();
+    let matched = portable::matching(&record, &plan, &OrganizePolicy::recommended());
+    assert!(matched.approvable.is_empty());
+    assert_eq!(matched.unmatched, ["photo.jpg", "photo.jpg"]);
+
+    // Under loose case matching, case variants of one source collide the same way.
+    let record = serde_json::from_value(serde_json::json!({"version": 1, "items": [
+        {"source": "Photo.JPG", "category": "images"},
+        {"source": "photo.jpg", "category": "images"},
+    ]}))
+    .unwrap();
+    let loose = ads_core::organize::DEFAULT_POLICY
+        .replace("portable_match_case = true", "portable_match_case = false");
+    let matched = portable::matching(&record, &plan, &OrganizePolicy::parse(&loose).unwrap());
+    assert!(matched.approvable.is_empty());
+    assert_eq!(matched.unmatched, ["Photo.JPG", "photo.jpg"]);
+}
