@@ -259,6 +259,54 @@ class Safety(InboxCase):
         )
         self.assertEqual(done, 1)
 
+    def stop_markdown_write(self):
+        real = inbox.write_atomic
+
+        def stop(path, *args):
+            if path == self.config["paths"]["markdown"]:
+                raise OSError("stopped")
+            return real(path, *args)
+
+        return mock.patch.object(inbox, "write_atomic", stop)
+
+    def test_headerless_import_survives_an_incomplete_write(self):
+        self.write("buy a cable\n")
+        with self.stop_markdown_write(), self.assertRaises(OSError):
+            inbox.sync(self.config)
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"buy a cable": "open"})
+        self.assertEqual(self.markdown().count("buy a cable"), 1)
+
+    def test_store_behind_the_file_still_fences_imports(self):
+        self.write("# Owner tasks <!-- inbox-rev:20 -->\n\nby hand\n")
+        with self.stop_markdown_write(), self.assertRaises(OSError):
+            inbox.sync(self.config)
+        store = json.loads(self.paths["store"].read_text(encoding="utf-8"))
+        self.assertEqual([i["hand_rev"] for i in store["items"]], [21])
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"by hand": "open"})
+
+    def test_reopened_item_survives_an_older_file(self):
+        self.add("item")
+        unticked = self.markdown()
+        self.edit("- [ ]", "- [x]")
+        inbox.sync(self.config)
+        emptied = self.markdown()
+        self.write(unticked)
+        inbox.sync(self.config)
+        self.write(emptied)
+        inbox.sync(self.config)
+        self.assertEqual(self.states(), {"item": "open"})
+
+    def test_edit_in_the_same_save_as_a_reopen_is_kept(self):
+        self.add("old text")
+        unticked = self.markdown()
+        self.edit("- [ ]", "- [x]")
+        inbox.sync(self.config)
+        self.write(unticked.replace("!normal old text", "!high new text due:2030-01-02"))
+        inbox.sync(self.config)
+        self.assertIn("- [ ] !high new text due:2030-01-02 <!-- inbox:1 -->", self.markdown())
+
     def test_owner_save_during_a_render_is_not_overwritten(self):
         self.add("base")
         real = inbox.write_atomic
@@ -341,6 +389,23 @@ class Checks(InboxCase):
             self.add("probe", check_path=str(secret), pattern="value")
         with mock.patch("builtins.open", side_effect=AssertionError("opened")):
             self.assertFalse(inbox.passes({"path": str(secret), "pattern": "value"}, self.config))
+
+    def test_protected_paths_are_not_probed_even_without_a_pattern(self):
+        secret = self.folder / "auth.json"
+        secret.write_text("x", encoding="utf-8")
+        with self.assertRaises(inbox.InboxError):
+            self.add("probe", check_path=str(secret))
+        with mock.patch.object(inbox.os.path, "exists", side_effect=AssertionError("probed")):
+            self.assertFalse(inbox.passes({"path": str(secret)}, self.config))
+
+    def test_content_read_limit_must_be_positive(self):
+        for value in (-1, 0, "1", True):
+            config = self.folder / "bad.toml"
+            text = (ROOT / "defaults" / "inbox.toml").read_text(encoding="utf-8")
+            literal = "true" if value is True else json.dumps(value)
+            config.write_text(text.replace("max_file_bytes = 1048576", "max_file_bytes = %s" % literal), encoding="utf-8")
+            with self.subTest(value=value), self.assertRaises(inbox.InboxError):
+                inbox.load_config(config, self.paths)
 
     def test_usage_errors_exit_two(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:

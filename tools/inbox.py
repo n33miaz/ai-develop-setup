@@ -42,6 +42,9 @@ def load_config(path=CONFIG, overrides=None):
     config["paths"] = paths
     if config["items"]["default_priority"] not in config["items"]["priorities"]:
         raise InboxError("items.default_priority is not one of items.priorities")
+    limit = config["check"]["max_file_bytes"]
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise InboxError("check.max_file_bytes must be a positive integer")
     return config
 
 
@@ -168,7 +171,8 @@ def close_item(store, item, state, by):
 
 def reopen_item(item):
     item["state"] = "open"
-    for key in ("closed", "closed_by", "closed_rev"):
+    # shown_rev is reassigned by the next render; an old fence would let a stale file drop the item.
+    for key in ("closed", "closed_by", "closed_rev", "shown_rev"):
         item.pop(key, None)
 
 
@@ -178,9 +182,12 @@ def import_edits(store, markdown, config):
         return []
     lines = markdown.split("\n")
     revision = next((int(m.group(1)) for m in map(HEADER.match, lines) if m), None)
+    if revision is not None:
+        # The file may be newer than a missing or older store; fences must use the real base.
+        store["revision"] = max(store["revision"], revision)
     known = {item["id"]: item for item in store["items"]}
     # Lines already imported by a run that stopped before rewriting the file.
-    pending = [i for i in known.values() if revision is not None and i.get("hand_rev", 0) > revision]
+    pending = [i for i in known.values() if i.get("hand_rev", 0) > (revision or 0)]
     seen = set()
 
     for line in lines:
@@ -203,6 +210,8 @@ def import_edits(store, markdown, config):
             elif not ticked and revision is not None:
                 if item.get("closed_by") == "owner" or revision >= item.get("closed_rev", 0):
                     reopen_item(item)
+                    if text:
+                        item.update(text=text, priority=priority, due=due)
         elif text:
             same = next((i for i in pending if (i["text"], i["priority"], i["due"]) == (text, priority, due)), None)
             if same is not None:
@@ -300,6 +309,8 @@ def add(config, text, priority=None, due=None, check_path=None, pattern=None):
     if len(text.splitlines()) != 1 or "<!--" in text or not survives:
         raise InboxError("text must be one line, without '<!--' and without a trailing due:DATE")
     check = None
+    if check_path is not None and denied(os.path.abspath(os.path.expanduser(check_path)), config):
+        raise InboxError("refusing to check a credential-like file")
     if pattern is not None and check_path is None:
         raise InboxError("--check-pattern needs --check-path")
     if check_path is not None:
@@ -309,8 +320,6 @@ def add(config, text, priority=None, due=None, check_path=None, pattern=None):
                 re.compile(pattern)
             except re.error as error:
                 raise InboxError("invalid pattern: %s" % error) from None
-            if denied(check["path"], config):
-                raise InboxError("refusing to read a credential-like file")
             check["pattern"] = pattern
     return sync(config, lambda store: new_item(store, text, priority, due, check)["id"])
 
@@ -332,9 +341,11 @@ def denied(path, config):
 
 def passes(check, config):
     path = check["path"]
+    if denied(path, config):
+        return False
     if "pattern" not in check:
         return os.path.exists(path)
-    if denied(path, config) or not os.path.isfile(path):
+    if not os.path.isfile(path):
         return False
     try:
         with open(path, "rb") as fh:

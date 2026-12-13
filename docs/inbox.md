@@ -28,8 +28,8 @@ O arquivo só tem itens abertos. Cada linha não vazia, fora o cabeçalho, é um
 - Arquivo ausente, vazio ou sem o cabeçalho com revisão: nada é descartado.
 - A revisão no cabeçalho identifica uma cópia antiga salva por um editor: itens mais novos que ela não são descartados.
 - Armazenamento inválido ou arquivo fora de UTF-8: erro, sem gravar nada.
-- Gravações por arquivo temporário e troca atômica, sob trava do sistema operacional, liberada se o processo morrer. Se o arquivo muda durante a renderização, ela é refeita. Resta uma janela mínima entre a última conferência e a troca, porque o editor não participa da trava.
-- `--check-pattern` recusa caminhos que casam com `check.denied_path_pattern` (arquivos com cara de credencial) e lê no máximo `check.max_file_bytes`.
+- Gravações por arquivo temporário e troca atômica, sob trava do sistema operacional, liberada se o processo morrer. Se o arquivo muda durante a renderização, ela é refeita. Resta uma janela mínima entre a última conferência e a troca, porque o editor não participa da trava. Dono, teto e plano B em [Salvamento do editor perdido na lista do dono](risks.md#salvamento-do-editor-perdido-na-lista-do-dono).
+- `--check-path` recusa caminhos que casam com `check.denied_path_pattern` (arquivos com cara de credencial), com ou sem padrão, e nunca os confere; o conteúdo lido é limitado a `check.max_file_bytes`, que precisa ser um inteiro positivo.
 
 ## Parâmetros
 
