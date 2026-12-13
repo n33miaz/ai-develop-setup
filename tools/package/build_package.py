@@ -52,6 +52,7 @@ SEMVER = re.compile(
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(-" + _PRERELEASE_ID + r"(\." + _PRERELEASE_ID + r")*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
 )
+VERSION_MAX = 64
 WINDOWS_COMPONENTS = ("ads-launcher", "ads-daemon", "ads-ptyhost", "ads-shell")
 EXE_SUFFIX = ".exe"
 FIXED_TIME =(1980, 1, 1, 0, 0, 0)
@@ -76,7 +77,7 @@ def sha256_file(path):
 
 
 def check_version(version):
-    if not isinstance(version, str) or not SEMVER.fullmatch(version):
+    if not isinstance(version, str) or len(version) > VERSION_MAX or not SEMVER.fullmatch(version):
         raise PackageError("versão inválida: %r" % (version,))
 
 
