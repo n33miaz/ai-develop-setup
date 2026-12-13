@@ -13,6 +13,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
 use ads_private_dir::{ControlDir, Identity, create_dir};
@@ -485,6 +486,15 @@ impl ProductRoot {
     /// Whether `version` is a published folder with a finalized receipt that its files still match.
     /// Changes nothing.
     pub(crate) fn check_installed(&self, version: &str) -> io::Result<()> {
+        self.check_installed_until(version, None)
+    }
+
+    /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` between files.
+    pub(crate) fn check_installed_until(
+        &self,
+        version: &str,
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
         if !safe_name(version, MAX_VERSION_LEN) {
             return Err(io::Error::other("invalid version name"));
         }
@@ -504,7 +514,7 @@ impl ProductRoot {
         if expected.version != version {
             return Err(io::Error::other("install receipt names another version"));
         }
-        self.capture_receipt(&target, version, Some(&expected))
+        self.capture_receipt_until(&target, version, Some(&expected), deadline)
             .map(drop)
     }
 

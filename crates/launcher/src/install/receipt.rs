@@ -1,4 +1,4 @@
-use super::{BTreeMap, BTreeSet, Path, PathBuf, ProductRoot, Read, fs, io};
+use super::{BTreeMap, BTreeSet, Instant, Path, PathBuf, ProductRoot, Read, fs, io};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -103,6 +103,17 @@ impl ProductRoot {
         version: &str,
         expected: Option<&Receipt>,
     ) -> io::Result<Receipt> {
+        self.capture_receipt_until(folder, version, expected, None)
+    }
+
+    /// With a `deadline`, stops between files once it has passed with `TimedOut`.
+    pub(super) fn capture_receipt_until(
+        &self,
+        folder: &Path,
+        version: &str,
+        expected: Option<&Receipt>,
+        deadline: Option<Instant>,
+    ) -> io::Result<Receipt> {
         let (mut files, mut dirs) = (Vec::new(), Vec::new());
         self.list(folder, 1, &mut files, &mut dirs)?;
         let relative = |path: &Path| -> io::Result<PathBuf> {
@@ -122,6 +133,12 @@ impl ProductRoot {
             files: BTreeMap::new(),
         };
         for path in files {
+            if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "deadline passed while reading the installed version",
+                ));
+            }
             let name = relative(&path)?;
             if expected.is_some_and(|record| !record.files.contains_key(&name)) {
                 return Err(io::Error::other("unrecorded file in installed version"));
