@@ -181,8 +181,18 @@ CLEANUP_GROUP_RE = re.compile(r"\b(cleanup|teardown|post)\b", re.IGNORECASE)
 RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 
+ERROR_LINE_RE = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?(?:\d{4}-\d\d-\d\dT\S+ )?(?:##\[error\]|::error(?: |::))")
+
+
+def configure_output() -> None:
+    """Make stdout/stderr UTF-8 and never raise on unencodable characters."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def is_error_line(line: str) -> bool:
-    return "##[error]" in line or "::error" in line
+    return bool(ERROR_LINE_RE.match(line))
 
 
 def ahead_behind(path: Path) -> tuple[int, int] | None:
@@ -346,6 +356,9 @@ def cmd_lanes(argv: list[str]) -> int:
         if branch.startswith("refs/heads/"):
             branch = branch[11:]
 
+        if wt.get("bare"):
+            output_lines.append(f"{path}  (bare)")
+            continue
         wt_path = Path(path)
         dirty_result = run_git(wt_path, ["status", "--porcelain"])
         if dirty_result.returncode != 0:
@@ -511,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["threads", "ci", "lanes", "issues", "orient"])
     parser.add_argument("args", nargs=argparse.REMAINDER, help="Command arguments")
     args = parser.parse_args(argv)
+    configure_output()
 
     commands = {
         "threads": cmd_threads,

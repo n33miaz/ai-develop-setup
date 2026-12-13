@@ -565,3 +565,41 @@ class MissingBaseRef(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class AuditRegressions(unittest.TestCase):
+    def test_output_survives_legacy_console_encoding(self):
+        env = {k: v for k, v in __import__("os").environ.items() if k != "PYTHONUTF8"}
+        env["PYTHONIOENCODING"] = "cp850"
+        code = "import routine; routine.configure_output(); print('a\u2026b\u4e2d')"
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(Path(routine.__file__).parent), env=env, capture_output=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_error_marker_inside_paths_or_echoed_scripts_is_not_an_error(self):
+        log = (
+            "test storage::error::x ... ok\n"
+            "job\tstep\t2026-01-01T00:00:00.0Z echo \"::error::job failed\"\n"
+            "real cause\n"
+            "job\tstep\t2026-01-01T00:00:01.0Z ##[error] boom"
+        )
+        context, errors = routine.parse_failed_log(log)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("real cause", context)
+
+    def test_workflow_command_error_still_detected(self):
+        _, errors = routine.parse_failed_log("x\n::error::bad\n::error file=a::b")
+        self.assertEqual(len(errors), 2)
+
+    def test_bare_worktree_not_probed_with_status(self):
+        porcelain = "worktree C:/bare\nbare\n\n"
+        seen = []
+
+        def fake_run(cmd, env=None, cwd=None):
+            seen.append(cmd)
+            return cp(porcelain) if "worktree" in cmd else cp(rc=128, stderr="fatal")
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            rc, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("status unavailable", out)
