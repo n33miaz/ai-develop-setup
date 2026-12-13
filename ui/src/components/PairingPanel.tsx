@@ -1,0 +1,74 @@
+import { useState, type SubmitEvent } from 'react'
+import { useT } from '../i18n'
+
+export type PairingState =
+  { kind: 'unpaired' } | { kind: 'awaiting_confirmation'; shortCode: string } | { kind: 'paired' }
+
+export const DEFAULT_PAIRING_CODE_LENGTH = 6
+
+interface Props {
+  state: PairingState
+  online: boolean
+  onPair: (code: string) => void
+  codeLength?: number
+}
+
+/** Pareamento por código mostrado no PC. Pareado é só leitura; sem conexão, nada é enviado. */
+export function PairingPanel({
+  state,
+  online,
+  onPair,
+  codeLength = DEFAULT_PAIRING_CODE_LENGTH,
+}: Props) {
+  const t = useT()
+  const [code, setCode] = useState('')
+  const [invalid, setInvalid] = useState(false)
+
+  function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!online) return
+    const trimmed = code.trim()
+    if (trimmed.length !== codeLength || !/^[0-9]+$/.test(trimmed)) {
+      setInvalid(true)
+      return
+    }
+    setInvalid(false)
+    setCode('')
+    onPair(trimmed)
+  }
+
+  return (
+    <section aria-label={t('pairing.heading')} data-state={state.kind} data-online={online}>
+      <h2>{t('pairing.heading')}</h2>
+      {!online && <p role="status">{t('pairing.offline')}</p>}
+      {state.kind === 'unpaired' && (
+        <form onSubmit={submit} noValidate>
+          <p>{t('pairing.unpaired', { length: String(codeLength) })}</p>
+          <label>
+            {t('pairing.codeLabel')}
+            <input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={code}
+              onChange={(event) => {
+                setCode(event.target.value)
+                setInvalid(false)
+              }}
+              aria-invalid={invalid}
+            />
+          </label>
+          {invalid && (
+            <p role="alert">{t('pairing.invalidCode', { length: String(codeLength) })}</p>
+          )}
+          <button type="submit" disabled={!online}>
+            {t('pairing.submit')}
+          </button>
+        </form>
+      )}
+      {state.kind === 'awaiting_confirmation' && (
+        <p role="status">{t('pairing.awaitingConfirm', { code: state.shortCode })}</p>
+      )}
+      {state.kind === 'paired' && <p role="status">{t('pairing.paired')}</p>}
+    </section>
+  )
+}
