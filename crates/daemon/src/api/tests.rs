@@ -651,3 +651,177 @@ async fn invalidation_during_a_batch_suspends_the_remaining_frames() {
     assert_eq!(after, 1);
     assert_eq!(stream.poll(after), Poll::Wait);
 }
+
+/// A queue that hands out its tasks oldest first, one running at a time, and records outcomes.
+#[derive(Default)]
+struct StubQueue {
+    enabled: bool,
+    queued: std::sync::Mutex<VecDeque<ads_contracts::RecordQueueTaskV3>>,
+    running: std::sync::Mutex<Option<CommonIdV1>>,
+    finished: std::sync::Mutex<Vec<(String, bool)>>,
+}
+impl StubQueue {
+    fn with_tasks(enabled: bool, tools: &[Option<&str>]) -> Arc<Self> {
+        let queued = tools
+            .iter()
+            .enumerate()
+            .map(|(n, tool)| {
+                serde_json::from_value(json!({"version": 3, "id": format!("task-{n}"), "queue_id": "queue-01", "origin": {"kind": "manual", "request_id": format!("request-{n}")}, "title": "Check the docs", "workspace_alias": "docs", "tool": tool, "state": "queued", "attempts": 0, "attempt_limit": 2, "created_at": "2030-01-02T03:04:05Z", "updated_at": "2030-01-02T03:04:05Z"}))
+                    .unwrap()
+            })
+            .collect();
+        Arc::new(Self {
+            enabled,
+            queued: std::sync::Mutex::new(queued),
+            ..Self::default()
+        })
+    }
+    fn queued(&self) -> usize {
+        self.queued.lock().unwrap().len()
+    }
+    fn finished(&self) -> Vec<(String, bool)> {
+        self.finished.lock().unwrap().clone()
+    }
+}
+impl QueueControl for StubQueue {
+    fn state(
+        &self,
+        _: &LocalSession,
+        _: &CommonIdV1,
+    ) -> Result<ads_contracts::RecordTaskQueueV1State, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn get(
+        &self,
+        _: &LocalSession,
+        _: &CommonIdV1,
+    ) -> Result<ads_contracts::CommandQueueGetResponseV2Result, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn start(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn stop(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<bool, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn dispatch_next(
+        &self,
+        _: &CommonIdV1,
+    ) -> Result<Option<ads_contracts::RecordQueueTaskV3>, ApiError> {
+        let mut running = self.running.lock().unwrap();
+        if !self.enabled || running.is_some() {
+            return Ok(None);
+        }
+        let task = self.queued.lock().unwrap().pop_front();
+        *running = task.as_ref().map(|task| task.id.clone());
+        Ok(task)
+    }
+    fn finish_task(&self, _: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
+        let mut running = self.running.lock().unwrap();
+        if running.as_ref() != Some(task) {
+            return Ok(false);
+        }
+        *running = None;
+        self.finished
+            .lock()
+            .unwrap()
+            .push((task.as_str().to_owned(), ok));
+        Ok(true)
+    }
+}
+
+fn queue_01() -> CommonIdV1 {
+    CommonIdV1::new("queue-01").unwrap()
+}
+
+#[tokio::test]
+async fn a_stopped_queue_opens_no_session() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(false, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert!(host.sessions().is_empty());
+    assert_eq!(queue.queued(), 1);
+    assert!(queue.finished().is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn an_enabled_queue_opens_one_session_for_its_oldest_task() {
+    let (mut api, backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service
+        .dispatch_queue(&queue_01(), Some("01ARZ3NDEKTSV4RRFFQ69G5FAB"))
+        .await
+        .unwrap();
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(host.sessions().len(), 1);
+    assert_eq!(queue.queued(), 1, "a second dispatch starts nothing");
+    let spec = backend.terminals()[0].spec();
+    let config = ApiConfig::from_toml_str("").unwrap();
+    assert_eq!(
+        (spec.size.cols, spec.size.rows),
+        (config.queue_session_cols, config.queue_session_rows)
+    );
+    let (session, run) = api.service.queue_runs.iter().next().unwrap();
+    assert_eq!(run.1.as_str(), "task-0");
+    let stream = api
+        .service
+        .log
+        .lock()
+        .await
+        .subscribe(&format!("session/{session}"), 0)
+        .unwrap();
+    let Poll::Events(events) = stream.poll(0) else {
+        panic!("expected events")
+    };
+    assert_eq!(events[0]["data"]["task_id"], "task-0");
+    assert_eq!(events[0]["cause"], "01ARZ3NDEKTSV4RRFFQ69G5FAB");
+    assert!(queue.finished().is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_task_whose_session_does_not_open_is_finished_failed() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    // The first task names no tool, so the launcher cannot open its session.
+    let queue = StubQueue::with_tasks(true, &[None, Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    assert_eq!(
+        host.sessions().len(),
+        1,
+        "the released runner starts the next task"
+    );
+    assert_eq!(queue.queued(), 0);
+    let run = api.service.queue_runs.values().next().unwrap();
+    assert_eq!(run.1.as_str(), "task-1");
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_task_session_that_exits_cleanly_is_finished_for_review() {
+    let (mut api, backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    backend.terminals()[0].exit(0);
+    timeout(Duration::from_secs(10), async {
+        while api.service.ended_runs.is_empty() {
+            let event = api.service.host.next().await.unwrap();
+            api.service.event(event).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    // The ended session keeps its slot until the host confirms the close.
+    assert_eq!(queue.queued(), 1);
+    api.service.retry_close().await.unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.queued(), 0, "the freed slot starts the next task");
+    peer.abort();
+}
