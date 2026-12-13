@@ -2,7 +2,11 @@
 //! the current one to keep the previous version for rollback, switches `current` atomically and
 //! records the activation in the installation journal. Needs `--consent`; `--dry-run` only checks.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crate::{
     install::ProductRoot,
@@ -19,13 +23,14 @@ use crate::{
 };
 
 /// Healthy means the new version is current and its install receipt still matches its files.
-fn observe_activation(product: &ProductRoot, target: &str) -> Health {
+/// It gives up between files once `remaining` is spent.
+fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) -> Health {
     match product.current_version() {
         Ok(Some(current)) if current == target => {}
         Ok(Some(_) | None) => return Health::Fatal,
         Err(_) => return Health::Pending,
     }
-    match product.check_installed(target) {
+    match product.check_installed_until(target, Instant::now().checked_add(remaining)) {
         Ok(()) => Health::Healthy,
         Err(_) => Health::Pending,
     }
@@ -33,9 +38,9 @@ fn observe_activation(product: &ProductRoot, target: &str) -> Health {
 
 struct ActivationProbe<F>(F);
 
-impl<F: FnMut() -> Health> HealthProbe for ActivationProbe<F> {
-    fn check(&mut self) -> Health {
-        (self.0)()
+impl<F: FnMut(Duration) -> Health> HealthProbe for ActivationProbe<F> {
+    fn check(&mut self, remaining: Duration) -> Health {
+        (self.0)(remaining)
     }
 }
 
@@ -127,7 +132,7 @@ fn run_with_health(
     local_app_data: Option<OsString>,
     request: PackageRequest,
     protected: &[PathBuf],
-    observe: impl Fn(&ProductRoot, &str) -> Health,
+    observe: impl Fn(&ProductRoot, &str, Duration) -> Health,
     clock: &mut impl Clock,
 ) -> Result<String, String> {
     require_consent(consent, dry_run)?;
@@ -164,18 +169,20 @@ fn run_with_health(
             .map_err(|error| journal_error_message(&error))?;
     }
 
+    // The activation is journaled before the health wait, so an interrupted run leaves a journal
+    // that matches `current` and stays recoverable with `--rollback-apply`.
     let (error, recording) = match package.install() {
         Err(error) => (error.to_string(), false),
-        Ok(()) => {
-            let mut probe = ActivationProbe(|| observe(product, target));
-            match verify_activation(&mut probe, clock, &config) {
-                Err(error) => (error, false),
-                Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
+        Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
+            Err(error) => (journal_error_message(&error), true),
+            Ok(()) => {
+                let mut probe = ActivationProbe(|remaining| observe(product, target, remaining));
+                match verify_activation(&mut probe, clock, &config) {
                     Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
-                    Err(error) => (journal_error_message(&error), true),
-                },
+                    Err(error) => (error, true),
+                }
             }
-        }
+        },
     };
     let restored = restore_current(product, &previous, target).map_err(|rollback_error| {
         format!("update failed: {error}; rollback to {previous} failed: {rollback_error}")

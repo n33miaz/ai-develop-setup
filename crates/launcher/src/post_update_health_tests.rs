@@ -31,20 +31,28 @@ impl Clock for FakeClock {
 }
 
 /// Returns scripted answers; each `check()` also advances the shared clock by `cost`.
-struct Script(Vec<Health>, usize, Option<(FakeClock, Duration)>);
+struct Script(Vec<Health>, usize, Option<(FakeClock, Duration)>, bool);
 
 impl Script {
     fn new(answers: Vec<Health>) -> Self {
-        Self(answers, 0, None)
+        Self(answers, 0, None, false)
     }
     fn slow(answers: Vec<Health>, clock: &FakeClock, cost: Duration) -> Self {
-        Self(answers, 0, Some((clock.clone(), cost)))
+        Self(answers, 0, Some((clock.clone(), cost)), false)
+    }
+    fn bounded(answers: Vec<Health>, clock: &FakeClock, cost: Duration) -> Self {
+        Self(answers, 0, Some((clock.clone(), cost)), true)
     }
 }
 
 impl HealthProbe for Script {
-    fn check(&mut self) -> Health {
+    fn check(&mut self, remaining: Duration) -> Health {
         if let Some((clock, cost)) = &mut self.2 {
+            // A well-behaved probe gives up when the remaining time is spent.
+            if self.3 && *cost > remaining {
+                clock.sleep(remaining);
+                return Health::Pending;
+            }
             clock.sleep(*cost);
         }
         let i = self.1.min(self.0.len() - 1);
@@ -76,9 +84,10 @@ fn healthy_on_the_first_attempt() {
 
 #[test]
 fn healthy_reported_after_the_deadline_requires_rollback() {
+    let mut clock = FakeClock::at(0);
     let decision = verify_post_update_health(
-        &mut Script::new(vec![Health::Healthy]),
-        &mut FakeClock::at(1_500),
+        &mut Script::slow(vec![Health::Healthy], &clock, Duration::from_millis(1_500)),
+        &mut clock,
         SETTINGS,
     );
     assert_eq!(
@@ -93,9 +102,10 @@ fn healthy_reported_after_the_deadline_requires_rollback() {
 
 #[test]
 fn healthy_exactly_at_the_deadline_is_accepted() {
+    let mut clock = FakeClock::at(0);
     let decision = verify_post_update_health(
-        &mut Script::new(vec![Health::Healthy]),
-        &mut FakeClock::at(1_000),
+        &mut Script::slow(vec![Health::Healthy], &clock, Duration::from_millis(1_000)),
+        &mut clock,
         SETTINGS,
     );
     assert_eq!(
@@ -198,4 +208,33 @@ fn probe_finished_exactly_at_the_deadline_is_accepted() {
     let mut probe = Script::slow(vec![Health::Healthy], &clock, Duration::from_millis(1000));
     let decision = verify_post_update_health(&mut probe, &mut clock, SETTINGS);
     assert!(matches!(decision, Decision::Healthy { attempts: 1, .. }));
+}
+
+#[test]
+fn slow_observation_is_cut_at_the_deadline_so_rollback_is_not_postponed() {
+    let mut clock = FakeClock::at(0);
+    let mut probe = Script::bounded(vec![Health::Healthy], &clock, Duration::from_secs(5));
+    let decision = verify_post_update_health(&mut probe, &mut clock, SETTINGS);
+    assert!(matches!(
+        decision,
+        Decision::RollbackRequired {
+            reason: RollbackReason::Timeout,
+            attempts: 1,
+            elapsed_ms: 1000,
+        }
+    ));
+}
+
+#[test]
+fn time_before_the_call_does_not_count_against_the_deadline() {
+    let mut clock = FakeClock::at(16_000);
+    let mut probe = Script::new(vec![Health::Healthy]);
+    let decision = verify_post_update_health(&mut probe, &mut clock, SETTINGS);
+    assert!(matches!(
+        decision,
+        Decision::Healthy {
+            attempts: 1,
+            elapsed_ms: 0
+        }
+    ));
 }

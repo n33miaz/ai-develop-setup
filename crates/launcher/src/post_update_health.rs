@@ -17,7 +17,9 @@ pub(crate) enum Health {
 }
 
 pub(crate) trait HealthProbe {
-    fn check(&mut self) -> Health;
+    /// Observes once. An implementation must return within `remaining`, reporting `Pending` when
+    /// it could not finish, so a slow observation never postpones the rollback decision.
+    fn check(&mut self, remaining: Duration) -> Health;
 }
 
 /// Time source, so the wait is testable without real sleeping.
@@ -85,8 +87,9 @@ pub(crate) enum Decision {
     },
 }
 
-/// Polls until the probe reports healthy, fatal, or the timeout passes. The probe always runs at
-/// least once, and the last wait is cut short so the deadline is never overshot by a full interval.
+/// Polls until the probe reports healthy, fatal, or the timeout passes, counted from this call
+/// (time spent installing before it does not count). The probe always runs at least once, and the
+/// last wait is cut short so the deadline is never overshot by a full interval.
 pub(crate) fn verify_post_update_health(
     probe: &mut impl HealthProbe,
     clock: &mut impl Clock,
@@ -94,11 +97,12 @@ pub(crate) fn verify_post_update_health(
 ) -> Decision {
     let timeout = Duration::from_millis(settings.timeout_ms);
     let interval = Duration::from_millis(settings.poll_interval_ms);
+    let start = clock.elapsed();
     let mut attempts: u32 = 0;
     loop {
         attempts = attempts.saturating_add(1);
-        let health = probe.check();
-        let elapsed = clock.elapsed();
+        let health = probe.check(timeout.saturating_sub(clock.elapsed().saturating_sub(start)));
+        let elapsed = clock.elapsed().saturating_sub(start);
         let elapsed_ms = saturate_millis(elapsed.as_millis());
         let reason = match health {
             Health::Healthy if elapsed > timeout => RollbackReason::Timeout,

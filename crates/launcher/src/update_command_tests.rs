@@ -528,7 +528,16 @@ impl Clock for JumpClock {
 fn update_with(
     data: &TestDir,
     package: &TestDir,
-    observe: impl Fn(&ProductRoot, &str) -> Health,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Health,
+) -> Result<String, String> {
+    update_at(data, package, observe, std::time::Duration::ZERO)
+}
+
+fn update_at(
+    data: &TestDir,
+    package: &TestDir,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Health,
+    start: std::time::Duration,
 ) -> Result<String, String> {
     run_with_health(
         true,
@@ -537,7 +546,7 @@ fn update_with(
         request_for(package),
         &[],
         observe,
-        &mut JumpClock(std::time::Duration::ZERO),
+        &mut JumpClock(start),
     )
 }
 
@@ -547,7 +556,7 @@ fn update_rolls_back_when_the_new_version_never_becomes_healthy() {
     seed_install(&data, V1, b"daemon one");
     let before = journal_entries(&data).len();
 
-    let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _| {
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| {
         Health::Pending
     })
     .unwrap_err();
@@ -563,14 +572,12 @@ fn update_rolls_back_when_the_new_version_never_becomes_healthy() {
         product(&data).current_version().unwrap().as_deref(),
         Some(V1)
     );
-    // Only the previous-version marker may be added; the new version is never recorded as done.
-    let details: Vec<_> = journal_entries(&data)
-        .into_iter()
-        .filter(|entry| entry["step"] == PACKAGE_STEP)
-        .filter_map(|entry| entry["detail"].as_str().map(str::to_owned))
-        .collect();
-    assert!(!details.iter().any(|detail| detail == V2));
-    assert!(journal_entries(&data).len() <= before + 1);
+    // The cancelled activation leaves the previous version as the latest one.
+    let cfg = config();
+    let dir = journal::open(&data_of(&data).join(&cfg.install_dir_relative)).unwrap();
+    let history = journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history.last().map(String::as_str), Some(V1));
+    assert!(journal_entries(&data).len() <= before + 3);
 }
 
 #[test]
@@ -578,8 +585,10 @@ fn update_rolls_back_on_a_fatal_health_observation() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 
-    let error =
-        update_with(&data, &package_of(V2, b"daemon two"), |_, _| Health::Fatal).unwrap_err();
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| {
+        Health::Fatal
+    })
+    .unwrap_err();
 
     assert!(error.contains("(unhealthy)"), "{error}");
     assert_eq!(
@@ -596,4 +605,50 @@ fn update_observes_the_activated_version_through_the_real_probe() {
     let line = update_with(&data, &package_of(V2, b"daemon two"), observe_activation).unwrap();
 
     assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn install_time_before_activation_does_not_use_up_the_health_deadline() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let line = update_at(
+        &data,
+        &package_of(V2, b"daemon two"),
+        |_, _, _| Health::Healthy,
+        std::time::Duration::from_secs(16),
+    )
+    .unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn interrupted_health_wait_leaves_a_journal_that_rollback_can_recover() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = update_with(&data, &package, |_, _, _| panic!("interrupted"));
+    }));
+
+    assert!(interrupted.is_err());
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+}
+
+#[test]
+fn expired_deadline_stops_the_installed_version_check() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let health = observe_activation(&product(&data), V1, std::time::Duration::ZERO);
+
+    assert_eq!(health, Health::Pending);
+    let error = product(&data)
+        .check_installed_until(V1, Some(std::time::Instant::now()))
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
 }
