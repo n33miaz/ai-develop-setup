@@ -103,17 +103,25 @@ function Get-DriveKind {
     return [string] (New-Object IO.DriveInfo($root)).DriveType
 }
 
+function Test-LocalDrive {
+    param([string] $Path)
+
+    # A PSDrive letter or a mapped share reports NoRootDirectory or Network; only OS-local volumes pass.
+    return (Get-DriveKind $Path) -in @('Fixed', 'Removable', 'CDRom', 'Ram')
+}
+
 function Resolve-TargetFolder {
     param([string] $Path)
 
-    if ($Path -match '[\x00-\x1f<>"|?*]' -or $Path -match '^[\\/]{2}') {
+    # A colon after the drive letter names a stream or a PSDrive, not a folder.
+    if ($Path -match '[\x00-\x1f<>"|?*]' -or $Path -match '^[\\/]{2}' -or $Path -match '^.{2,}:') {
         Stop-Bootstrap 'target path is not a plain local path'
     }
     if (-not [IO.Path]::IsPathRooted($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]') {
         Stop-Bootstrap 'target path must be absolute with a drive letter'
     }
     # A mapped drive letter is a share under another name.
-    if ((Get-DriveKind $Path) -eq 'Network') { Stop-Bootstrap 'target path is not a plain local path' }
+    if (-not (Test-LocalDrive $Path)) { Stop-Bootstrap 'target path is not a plain local path' }
     foreach ($segment in $Path -split '[\\/]') {
         if ($segment -eq '..' -or $segment -eq '.') { Stop-Bootstrap 'target path must not contain . or .. segments' }
     }
@@ -471,10 +479,10 @@ function Resolve-LocalPath {
     if ($Path -match '^~($|[\\/])' -or $Path -match '^.{2,}:' -or ($Path.Contains(':') -and $Path -notmatch '^[A-Za-z]:')) { return $null }
     # A path without a drive letter resolves against the current location, which may itself be a share.
     $base = if ($Path -match '^[A-Za-z]:') { $Path } else { [string] (Get-Location).ProviderPath }
-    if ($base.StartsWith('\\') -or (Get-DriveKind $base) -eq 'Network') { return $null }
+    if ($base.StartsWith('\\') -or -not (Test-LocalDrive $base)) { return $null }
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $resolved -or @($resolved).Count -ne 1 -or $resolved.Provider.Name -ne 'FileSystem') { return $null }
-    if (([string] $resolved.ProviderPath).StartsWith('\\') -or (Get-DriveKind $resolved.ProviderPath) -eq 'Network') { return $null }
+    if (([string] $resolved.ProviderPath).StartsWith('\\') -or -not (Test-LocalDrive $resolved.ProviderPath)) { return $null }
     return $resolved.ProviderPath
 }
 

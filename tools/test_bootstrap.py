@@ -241,7 +241,7 @@ class BootstrapTests(unittest.TestCase):
             "}\n"
             "if ($script:touched) { throw 'Resolve-Path was called' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind", "Test-LocalDrive")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_workflow_triggers_cover_the_bootstrap_files(self) -> None:
@@ -461,7 +461,7 @@ class BootstrapTests(unittest.TestCase):
             f"foreach ($p in {literal}) {{ if (Resolve-LocalPath $p) {{ throw 'resolved' }} }}\n"
             "if ($script:touched -ne 0) { throw \"Resolve-Path was called $($script:touched) times\" }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind", "Test-LocalDrive")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_download_does_not_probe_remote_assets_with_head(self) -> None:
@@ -595,7 +595,7 @@ class BootstrapTests(unittest.TestCase):
         folder = self.base / "mapped"
         folder.mkdir()
         functions = ("Resolve-TargetFolder", "Get-CanonicalFolder", "Assert-NoLinkInPath", "Test-ReparsePoint",
-                     "Get-HandlePath", "Initialize-HandleApi", "Get-DriveKind")
+                     "Get-HandlePath", "Initialize-HandleApi", "Get-DriveKind", "Test-LocalDrive")
         by_letter = self.powershell(
             "function Get-DriveKind { 'Network' }\n"
             f"Resolve-TargetFolder '{folder / 'prepared'}'", *functions)
@@ -621,7 +621,7 @@ class BootstrapTests(unittest.TestCase):
             "}\n"
             "if ($script:touched) { throw 'Resolve-Path was called' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind", "Test-LocalDrive")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_named_drive_or_home_path_is_not_resolved(self) -> None:
@@ -638,8 +638,37 @@ class BootstrapTests(unittest.TestCase):
             "if ($script:touched.Count) { throw \"Resolve-Path was called for $($script:touched -join ', ')\" }\n"
             "if (-not (Resolve-LocalPath 'installer.toml')) { throw 'a plain relative path was refused' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind", "Test-LocalDrive")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_single_letter_psdrive_is_not_touched(self) -> None:
+        snippet = (
+            "$free = [char[]] 'QRSTUVWXYPONMLKJIH' | Where-Object { -not (Get-PSDrive -Name $_ -ErrorAction SilentlyContinue) }\n"
+            "$fs, $reg = [string] $free[0], [string] $free[1]\n"
+            f"New-PSDrive -Name $fs -PSProvider FileSystem -Root '{self.base}' | Out-Null\n"
+            "New-PSDrive -Name $reg -PSProvider Registry -Root 'HKCU:\\' | Out-Null\n"
+            "$script:touched = @()\n"
+            "function Resolve-Path { param($LiteralPath) $script:touched += $LiteralPath }\n"
+            "function Test-Path { param($LiteralPath, $PathType) $script:touched += $LiteralPath; $true }\n"
+            "foreach ($p in \"${fs}:\\keys\\update-signing.pub\", \"${reg}:\\Software\") {\n"
+            "  if (Resolve-LocalPath $p) { throw \"resolved $p\" }\n"
+            "}\n"
+            "$refused = $false\n"
+            "try { Resolve-TargetFolder \"${fs}:\\prepared\" } catch { $refused = \"$_\" -like '*not a plain local path*' }\n"
+            "if (-not $refused) { throw 'a PSDrive target was not refused as non-local' }\n"
+            "if ($script:touched.Count) { throw \"touched $($script:touched -join ', ')\" }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath", "Resolve-TargetFolder", "Get-DriveKind", "Test-LocalDrive",
+                                 "Get-CanonicalFolder", "Assert-NoLinkInPath", "Test-ReparsePoint")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_target_with_a_stream_colon_is_refused(self) -> None:
+        before = snapshot(self.base)
+        target = str(self.work) + "\\t1:stream"
+        for mode in ("check", "download"):
+            with self.subTest(mode=mode):
+                self.assert_refused(self.run_script(target=target, mode=mode), "not a plain local path")
+        self.assertEqual(snapshot(self.base), before)
 
     def test_lock_folder_refuses_a_file(self) -> None:
         file = self.base / "plain.txt"
@@ -722,7 +751,7 @@ class BootstrapTests(unittest.TestCase):
             "}\n"
             "if ($script:touched) { throw 'Resolve-Path was called' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind", "Test-LocalDrive")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_path_that_resolves_to_unc_is_not_returned(self) -> None:
@@ -735,7 +764,7 @@ class BootstrapTests(unittest.TestCase):
             "$script:answer = 'C:\\work\\installer.toml'\n"
             "if ((Resolve-LocalPath 'installer.toml') -ne 'C:\\work\\installer.toml') { throw 'local path refused' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind", "Test-LocalDrive")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_an_extracted_folder_swapped_for_a_junction_gets_nothing_outside(self) -> None:
