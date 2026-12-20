@@ -151,15 +151,19 @@ def _valid_item(item):
         return False
     if not all(isinstance(item.get(k), str) for k in ("text", "priority")):
         return False
-    if item.get("due") is not None and not isinstance(item["due"], str):
+    if "due" not in item or (item["due"] is not None and not isinstance(item["due"], str)):
         return False
     if item.get("state") not in ("open", "done", "dropped"):
         return False
     for key in ("hand_rev", "shown_rev", "closed_rev"):
         if key in item and (isinstance(item[key], bool) or not isinstance(item[key], int) or item[key] < 0):
             return False
-    check = item.get("check")
-    return check is None or (isinstance(check, dict) and isinstance(check.get("path"), str))
+    if "check" not in item:
+        return True
+    check = item["check"]
+    if not isinstance(check, dict) or not isinstance(check.get("path"), str) or not check["path"].strip():
+        return False
+    return "pattern" not in check or isinstance(check["pattern"], str)
 
 
 def load_store(path):
@@ -427,7 +431,7 @@ def passes(check, config):
 def run_checks(config):
     """Evaluate item checks outside the lock, then close the ones that passed."""
     store, _ = snapshot(config)
-    checked = [i for i in open_items(store, config) if "check" in i]
+    checked = [i for i in open_items(store, config) if i.get("check")]
     passed = {i["id"]: i["check"] for i in checked if passes(i["check"], config)}
 
     def operation(current):

@@ -502,6 +502,11 @@ class AuditRegressions(InboxCase):
             "bad state": {"items": [dict(good, state="weird")]},
             "bad check": {"items": [dict(good, check={"path": 3})]},
             "non-int id": {"items": [dict(good, id="1")]},
+            "missing due": {"items": [{k: v for k, v in good.items() if k != "due"}]},
+            "null check": {"items": [dict(good, check=None)]},
+            "empty check path": {"items": [dict(good, check={"path": " "})]},
+            "non-string pattern": {"items": [dict(good, check={"path": "x", "pattern": 123})]},
+            "null pattern": {"items": [dict(good, check={"path": "x", "pattern": None})]},
         }
         self.paths["store"].parent.mkdir(parents=True, exist_ok=True)
         for name, patch in cases.items():
