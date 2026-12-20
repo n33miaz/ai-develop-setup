@@ -167,6 +167,14 @@ class Verdict(unittest.TestCase):
             pr_reviewers.load_config_from_dict(cfg)
         self.assertIn("duplicate reviewer name", str(cm.exception).lower())
 
+    def test_evaluate_rejects_duplicate_names(self):
+        """evaluate must not collapse duplicate reviewer names into one state."""
+        cfg = config()
+        cfg["reviewers"].append(dict(cfg["reviewers"][0]))
+        with self.assertRaises(ValueError) as cm:
+            pr_reviewers.evaluate(pull(), cfg, now=LATE)
+        self.assertIn("duplicate reviewer name", str(cm.exception).lower())
+
     # Issue 3: reviewDecision field required
     def test_review_decision_field_required(self):
         """PR data must include reviewDecision field."""

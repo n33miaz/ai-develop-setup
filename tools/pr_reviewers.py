@@ -174,6 +174,10 @@ def evaluate(pr, config, now=None):
     missing = [key for key in PR_KEYS if pr.get(key) is None]
     if missing:
         raise ValueError(f"pull request data is missing: {missing}")
+    names = [r["name"] for r in config["reviewers"]]
+    for name in names:
+        if names.count(name) > 1:
+            raise ValueError(f"duplicate reviewer name: {name}")
     now = now or datetime.now(timezone.utc)
     age = (now - parse_time(pr["createdAt"])).total_seconds() / 60
     posted = {(c.get("body") or "").strip() for c in pr["comments"]}
