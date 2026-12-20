@@ -31,8 +31,20 @@ class InboxError(Exception):
 
 
 def load_config(path=CONFIG, overrides=None):
-    with open(path, "rb") as fh:
-        config = tomllib.load(fh)
+    try:
+        with open(path, "rb") as fh:
+            config = tomllib.load(fh)
+        return _checked_config(config, overrides)
+    except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
+        raise InboxError("invalid inbox config %s: %s" % (path, error)) from None
+
+
+def _positive_int(value, name, minimum):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise InboxError("%s must be an integer of at least %d" % (name, minimum))
+
+
+def _checked_config(config, overrides):
     for key, value in (overrides or {}).items():
         if value is not None:
             config["paths"][key] = str(value)
@@ -42,9 +54,10 @@ def load_config(path=CONFIG, overrides=None):
     config["paths"] = paths
     if config["items"]["default_priority"] not in config["items"]["priorities"]:
         raise InboxError("items.default_priority is not one of items.priorities")
-    limit = config["check"]["max_file_bytes"]
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-        raise InboxError("check.max_file_bytes must be a positive integer")
+    _positive_int(config["check"]["max_file_bytes"], "check.max_file_bytes", 1)
+    _positive_int(config["sync"]["write_attempts"], "sync.write_attempts", 1)
+    _positive_int(config["sync"]["max_removed_lines"], "sync.max_removed_lines", 0)
+    re.compile(config["check"]["denied_path_pattern"], re.I)
     return config
 
 
@@ -122,8 +135,12 @@ def load_store(path):
         return {"version": 1, "revision": 0, "next_id": 1, "items": []}
     try:
         store = json.loads(text)
-        if store["version"] != 1 or not isinstance(store["items"], list):
+        version = store["version"]
+        if isinstance(version, bool) or version != 1 or not isinstance(store["items"], list):
             raise ValueError
+        for key in ("revision", "next_id"):
+            if isinstance(store[key], bool) or not isinstance(store[key], int):
+                raise ValueError
     except (ValueError, KeyError, TypeError):
         raise InboxError("%s is not a version 1 inbox store; nothing was changed" % path) from None
     return store
@@ -191,7 +208,7 @@ def import_edits(store, markdown, config):
         store["next_id"] = max(store["next_id"], max(marked) + 1)
     known = {item["id"]: item for item in store["items"]}
     # Lines already imported by a run that stopped before rewriting the file.
-    flushed = revision if revision is not None else store.get("rendered_rev", 0)
+    flushed = max(revision or 0, store.get("rendered_rev", 0))
     pending = [i for i in known.values() if i.get("hand_rev", 0) > flushed]
     seen = set()
 

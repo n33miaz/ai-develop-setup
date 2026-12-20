@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -429,6 +430,42 @@ class AuditRegressions(InboxCase):
         self.write("renew cert\n")
         inbox.sync(self.config)
         self.assertIn("renew cert", self.markdown())
+
+    def test_stale_header_keeps_new_task_matching_a_closed_hand_written_one(self):
+        self.add("base")
+        stale = self.markdown()
+        self.write(self.markdown() + "renew cert\n")
+        inbox.sync(self.config)
+        inbox.finish(self.config, 2, "done")
+        self.write(stale + "renew cert\n")
+        inbox.sync(self.config)
+        self.assertIn("renew cert", self.markdown())
+
+    def test_broken_config_and_store_are_refused_cleanly(self):
+        folder = self.folder
+        cases = {
+            "[[[invalid": "not valid",
+            "[sync]\nwrite_attempts = 0\n": "write_attempts",
+            "[sync]\nmax_removed_lines = -1\n": "max_removed_lines",
+            "[check]\ndenied_path_pattern = \"[unclosed\"\n": "denied_path_pattern",
+        }
+        base = (inbox.CONFIG).read_text(encoding="utf-8")
+        for index, (patch, word) in enumerate(cases.items()):
+            if patch.startswith("[["):
+                text = patch
+            else:
+                section = patch.split("]")[0] + "]"
+                key = patch.split("]\n")[1].split("=")[0].strip()
+                text = re.sub(r"(?m)^%s = .*$" % key, patch.split("]\n")[1].rstrip(), base)
+            path = folder / ("bad%d.toml" % index)
+            path.write_text(text, encoding="utf-8")
+            with self.assertRaises(inbox.InboxError, msg=word):
+                inbox.load_config(path, overrides=self.paths)
+        for bad in ('{"version": 1, "items": []}', '{"version": true, "revision": 0, "next_id": 1, "items": []}'):
+            self.paths["store"].parent.mkdir(parents=True, exist_ok=True)
+            self.paths["store"].write_text(bad, encoding="utf-8")
+            with self.assertRaises(inbox.InboxError):
+                inbox.load_store(self.paths["store"])
 
     def test_reopen_at_current_revision_gets_a_new_fence(self):
         self.add("item")
