@@ -156,6 +156,23 @@ public static class AdsBootstrapNative {
         if (length == 0 || length >= builder.Capacity) { throw new InvalidOperationException("cannot read the final path"); }
         return builder.ToString();
     }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(IntPtr handle, int infoClass, ref int info, int size);
+    public static SafeFileHandle CreateNew(string path, uint share) {
+        // Write and delete access, so a refused file can be removed through this very handle.
+        SafeFileHandle handle = CreateFileW(path, 0x40010000, share, IntPtr.Zero, 1, 0x80, IntPtr.Zero);
+        if (handle.IsInvalid) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 80 || error == 183 || error == 32) { throw new System.IO.IOException("file exists or is in use"); }
+            throw new System.ComponentModel.Win32Exception(error);
+        }
+        return handle;
+    }
+    public static void MarkDelete(IntPtr handle) {
+        // Removes the file this handle points at, whatever its path resolves to later.
+        int flag = 1;
+        if (!SetFileInformationByHandle(handle, 4, ref flag, 4)) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
+    }
     public static SafeFileHandle OpenDirectory(string path) {
         // Read and write sharing only: nobody can rename or delete this folder, or any folder above it, while it is held.
         SafeFileHandle handle = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
@@ -183,6 +200,22 @@ function Assert-HandleInside {
     if (-not $actual.StartsWith($Root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         Stop-Bootstrap "write leaves the target folder: $actual"
     }
+}
+
+function Open-NewFile {
+    param([string] $Path, [uint32] $Share)
+
+    Initialize-HandleApi
+    $handle = [AdsBootstrapNative]::CreateNew($Path, $Share)
+    return New-Object IO.FileStream($handle, [IO.FileAccess]::Write, 4096)
+}
+
+function Remove-WrittenFile {
+    param($Stream)
+
+    # Removal goes through the open handle, never through the path, which may point elsewhere by now.
+    try { [AdsBootstrapNative]::MarkDelete($Stream.SafeFileHandle.DangerousGetHandle()) } catch { }
+    $Stream.Dispose()
 }
 
 function Lock-Folder {
@@ -244,13 +277,18 @@ function Assert-ZipDirectoryWithinLimit {
         }
         if ($found -lt 0) { Stop-Bootstrap 'archive directory not found' }
         $eocdOffset = $file.Length - $tail + $found
+        $disk = [int64] [BitConverter]::ToUInt16($buffer, $found + 4)
+        $directoryDisk = [int64] [BitConverter]::ToUInt16($buffer, $found + 6)
+        $diskEntries = [int64] [BitConverter]::ToUInt16($buffer, $found + 8)
         $count = [int64] [BitConverter]::ToUInt16($buffer, $found + 10)
         $size = [int64] [BitConverter]::ToUInt32($buffer, $found + 12)
         $start = [int64] [BitConverter]::ToUInt32($buffer, $found + 16)
-        if ($count -eq 0xFFFF -or $size -eq 0xFFFFFFFFL -or $start -eq 0xFFFFFFFFL) {
+        # The reader switches to the ZIP64 record on any 0xFFFF disk field, so each one counts as a marker.
+        if ($disk -eq 0xFFFF -or $directoryDisk -eq 0xFFFF -or $diskEntries -eq 0xFFFF -or $count -eq 0xFFFF -or $size -eq 0xFFFFFFFFL -or $start -eq 0xFFFFFFFFL) {
             $locator = Read-ExactBytes $file ($eocdOffset - 20) 20
             if (-not $locator -or [BitConverter]::ToUInt32($locator, 0) -ne 0x07064B50) { Stop-Bootstrap 'archive directory not found' }
-            $record = Read-ExactBytes $file ([int64] [BitConverter]::ToUInt64($locator, 8)) 56
+            $recordOffset = [int64] [Math]::Min([BitConverter]::ToUInt64($locator, 8), [uint64] [int64]::MaxValue)
+            $record = Read-ExactBytes $file $recordOffset 56
             if (-not $record -or [BitConverter]::ToUInt32($record, 0) -ne 0x06064B50) { Stop-Bootstrap 'archive directory not found' }
             $count = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 32), [uint64] [int64]::MaxValue)
             $size = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 40), [uint64] [int64]::MaxValue)
@@ -312,10 +350,10 @@ function Expand-Package {
             New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($path)) | Out-Null
             $in = $entry.Open()
             try {
-                $out = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+                $out = Open-NewFile $path 1
                 try {
                     try { Assert-HandleInside $out.SafeFileHandle $Destination }
-                    catch { $out.Dispose(); Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; throw }
+                    catch { Remove-WrittenFile $out; throw }
                     $buffer = New-Object byte[] 81920
                     $count = [int64] 0
                     while (($read = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
@@ -327,11 +365,15 @@ function Expand-Package {
                 } finally { $out.Dispose() }
             } finally { $in.Dispose() }
         }
-    } finally { $archive.Dispose(); if ($rootLock) { $rootLock.Dispose() } }
 
-    $stream = [IO.File]::Open((Join-Path $Destination 'ads-launcher.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-    try { $onDisk = Get-StreamSha256 $stream $MaxBytes } finally { $stream.Dispose() }
-    if ($onDisk -ne $LauncherHash) { Stop-Bootstrap 'extracted ads-launcher.exe does not match the trusted sha256' }
+        # Verified while the folder is still held, through a handle that is checked to sit inside it.
+        $stream = [IO.File]::Open((Join-Path $Destination 'ads-launcher.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+            Assert-HandleInside $stream.SafeFileHandle $Destination
+            $onDisk = Get-StreamSha256 $stream $MaxBytes
+        } finally { $stream.Dispose() }
+        if ($onDisk -ne $LauncherHash) { Stop-Bootstrap 'extracted ads-launcher.exe does not match the trusted sha256' }
+    } finally { $archive.Dispose(); if ($rootLock) { $rootLock.Dispose() } }
 }
 
 function Resolve-LocalPath {
@@ -426,11 +468,11 @@ function Confirm-DownloadAssets {
 function Copy-Limited {
     param([IO.Stream] $In, [string] $Path, [int64] $MaxBytes, [string] $Name, [string] $Root)
 
-    try { $out = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
+    try { $out = Open-NewFile $Path 0 }
     catch [IO.IOException] { Stop-Bootstrap "file already exists in the target folder: $Name" }
     try {
         try { Assert-HandleInside $out.SafeFileHandle $Root }
-        catch { $out.Dispose(); Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue; throw }
+        catch { Remove-WrittenFile $out; throw }
         $buffer = New-Object byte[] 81920
         $total = [int64] 0
         while ($true) {
@@ -441,8 +483,8 @@ function Copy-Limited {
             $out.Write($buffer, 0, $read)
             $total += $read
         }
+        if ($total -le 0) { Stop-Bootstrap "asset has an unexpected size: $Name" }
     } finally { $out.Dispose() }
-    if ($total -le 0) { Stop-Bootstrap "asset has an unexpected size: $Name" }
 }
 
 function Save-Asset {
@@ -464,7 +506,10 @@ function Save-Asset {
 }
 
 if (-not $Config) { $Config = Join-Path $PSScriptRoot '..\defaults\installer.toml' }
-$settings = Read-InstallerConfig $Config
+$configPath = Resolve-LocalPath $Config
+if (-not $configPath -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)) { Stop-Bootstrap 'config file not found' }
+Assert-NoLinkInPath $configPath
+$settings = Read-InstallerConfig $configPath
 if (-not $Source) { $Source = [string] $settings['bootstrap_source'] }
 if (-not $Mode) { $Mode = [string] $settings['bootstrap_mode'] }
 if ($Mode -notin @('check', 'download')) { Stop-Bootstrap 'bootstrap_mode must be check or download' }

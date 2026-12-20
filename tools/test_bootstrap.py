@@ -313,7 +313,7 @@ class BootstrapTests(unittest.TestCase):
         result = self.powershell(
             f"$bytes = [byte[]](1,2,3); $s = New-Object IO.MemoryStream(,$bytes); "
             f"Copy-Limited $s '{sentinel}' 100 'x' '{self.base}'",
-            "Copy-Limited", "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi",
+            "Copy-Limited", "Open-NewFile", "Remove-WrittenFile", "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stdout + result.stderr)
@@ -520,9 +520,64 @@ class BootstrapTests(unittest.TestCase):
             f"$bytes = [byte[]](1,2,3); $s = New-Object IO.MemoryStream(,$bytes); "
             f"Copy-Limited $s '{inside / 'swap' / 'x.bin'}' 100 'x' '{inside}'"
         )
-        result = self.powershell(snippet, "Copy-Limited", "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi")
+        result = self.powershell(snippet, "Copy-Limited", "Open-NewFile", "Remove-WrittenFile",
+                                 "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("leaves the target folder", result.stdout + result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_zip64_marker_in_a_disk_field_is_read_from_the_zip64_record(self) -> None:
+        path = self.zip_with_entries(70000)
+        raw = path.read_bytes()
+        end = raw.rfind(b"PK\x05\x06")
+        # Small 32-bit totals, but a disk field the reader treats as the ZIP64 marker.
+        raw = raw[:end + 4] + struct.pack("<HHHHII", 0xFFFF, 0xFFFF, 1, 1, 0, 0) + raw[end + 20:]
+        path.write_bytes(raw)
+        result = self.powershell(f"Assert-ZipDirectoryWithinLimit '{path}' 5", "Assert-ZipDirectoryWithinLimit", "Read-ExactBytes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("too many entries", result.stdout + result.stderr)
+
+    def test_an_oversized_zip64_locator_offset_is_a_clean_refusal(self) -> None:
+        path = self.zip_with_entries(70000)
+        raw = path.read_bytes()
+        end = raw.rfind(b"PK\x05\x06")
+        locator = end - 20
+        self.assertEqual(raw[locator:locator + 4], b"PK\x06\x07")
+        raw = raw[:locator + 8] + b"\xff" * 8 + raw[locator + 16:]
+        path.write_bytes(raw)
+        result = self.powershell(f"Assert-ZipDirectoryWithinLimit '{path}' 100000", "Assert-ZipDirectoryWithinLimit", "Read-ExactBytes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("archive directory not found", result.stdout + result.stderr)
+
+    def test_a_config_behind_a_junction_or_on_unc_is_refused(self) -> None:
+        real = self.base / "cfg"
+        real.mkdir()
+        (real / "installer.toml").write_text(DEFAULTS.read_text(encoding="utf-8"), encoding="utf-8")
+        link = self.base / "cfg_link"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a junction here")
+        self.assert_refused(self.run_script(mode="check", config=link / "installer.toml"), "path goes through a link")
+        self.assert_refused(self.run_script(mode="check", config="\\\\host\\share\\installer.toml"), "config file not found")
+
+    def test_a_refused_write_is_removed_through_its_handle_not_its_path(self) -> None:
+        inside = self.base / "inside2"
+        outside = self.base / "outside2"
+        inside.mkdir()
+        outside.mkdir()
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(inside / "swap"), str(outside)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a junction here")
+        snippet = (
+            "function Remove-Item { throw 'removed by path' }\n"
+            f"$bytes = [byte[]](1,2,3); $s = New-Object IO.MemoryStream(,$bytes); "
+            f"Copy-Limited $s '{inside / 'swap' / 'x.bin'}' 100 'x' '{inside}'"
+        )
+        result = self.powershell(snippet, "Copy-Limited", "Open-NewFile", "Remove-WrittenFile",
+                                 "Assert-HandleInside", "Get-HandlePath", "Initialize-HandleApi")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("leaves the target folder", result.stdout + result.stderr)
+        self.assertNotIn("removed by path", result.stdout + result.stderr)
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_workflow_filter_lists_each_path_once(self) -> None:
