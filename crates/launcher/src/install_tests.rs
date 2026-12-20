@@ -1136,3 +1136,33 @@ fn a_linked_ancestor_above_the_product_root_is_still_allowed() {
         io::ErrorKind::Unsupported
     );
 }
+
+/// Yields `chunks` reads of zeros, each taking `pause`.
+struct SlowReader {
+    chunks: u32,
+    pause: std::time::Duration,
+}
+
+impl io::Read for SlowReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.chunks == 0 {
+            return Ok(0);
+        }
+        self.chunks -= 1;
+        std::thread::sleep(self.pause);
+        buffer.fill(0);
+        Ok(buffer.len())
+    }
+}
+
+#[test]
+fn file_digest_gives_up_between_reads_once_the_deadline_passes() {
+    let pause = std::time::Duration::from_millis(20);
+    let reader = SlowReader { chunks: 50, pause };
+    let deadline = Instant::now() + pause * 3;
+
+    let error = receipt::digest_until(reader, Some(deadline)).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(Instant::now() < deadline + pause * 10);
+}

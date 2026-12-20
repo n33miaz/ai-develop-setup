@@ -670,3 +670,96 @@ fn expired_deadline_stops_the_installed_version_check() {
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
 }
+
+fn versions_of(data: &TestDir) -> PathBuf {
+    let cfg = config();
+    data_of(data)
+        .join(&cfg.product_dir_name)
+        .join(&cfg.versions_dir_name)
+}
+
+#[test]
+fn tampered_or_unreceipted_activation_is_fatal_at_once() {
+    let long = std::time::Duration::from_secs(15);
+    let tampered = TestDir::new();
+    seed_install(&tampered, V1, b"daemon one");
+    fs::write(versions_of(&tampered).join(V1).join("bin/daemon"), b"evil").unwrap();
+    assert_eq!(
+        observe_activation(&product(&tampered), V1, long),
+        Health::Fatal
+    );
+
+    let planted = TestDir::new();
+    seed_install(&planted, V1, b"daemon one");
+    fs::write(versions_of(&planted).join(V1).join("bin/extra"), b"x").unwrap();
+    assert_eq!(
+        observe_activation(&product(&planted), V1, long),
+        Health::Fatal
+    );
+
+    let unreceipted = TestDir::new();
+    seed_install(&unreceipted, V1, b"daemon one");
+    fs::remove_file(versions_of(&unreceipted).join(format!(".{V1}.receipt"))).unwrap();
+    assert_eq!(
+        observe_activation(&product(&unreceipted), V1, long),
+        Health::Fatal
+    );
+}
+
+#[test]
+fn update_rolls_back_a_tampered_activation_as_unhealthy() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error = update_with(
+        &data,
+        &package_of(V2, b"daemon two"),
+        |product, target, remaining| {
+            let daemon = versions_of(&data).join(target).join("bin/daemon");
+            fs::write(daemon, b"tampered").unwrap();
+            observe_activation(product, target, remaining)
+        },
+    )
+    .unwrap_err();
+
+    assert!(error.contains("(unhealthy)"), "{error}");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+}
+
+#[test]
+fn expired_deadline_stops_the_check_of_a_version_without_files() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let versions = versions_of(&data);
+    fs::create_dir(versions.join(V3)).unwrap();
+    let receipt = serde_json::json!({ "version": V3, "files": {}, "directories": [] });
+    fs::write(
+        versions.join(format!(".{V3}.receipt")),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    product(&data).check_installed(V3).unwrap();
+
+    let error = product(&data)
+        .check_installed_until(V3, Some(std::time::Instant::now()))
+        .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn only_transient_errors_keep_the_activation_pending() {
+    use std::io::{Error, ErrorKind};
+
+    assert!(is_transient(&Error::from(ErrorKind::TimedOut)));
+    assert!(is_transient(&Error::from(ErrorKind::Interrupted)));
+    assert!(!is_transient(&Error::other(
+        "version differs from its install receipt"
+    )));
+    assert!(!is_transient(&Error::from(ErrorKind::PermissionDenied)));
+    assert!(!is_transient(&Error::from(ErrorKind::NotFound)));
+    assert_eq!(is_transient(&Error::from_raw_os_error(32)), cfg!(windows));
+}

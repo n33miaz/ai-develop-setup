@@ -489,7 +489,8 @@ impl ProductRoot {
         self.check_installed_until(version, None)
     }
 
-    /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` between files.
+    /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` once it has passed,
+    /// at any step, so only `TimedOut` means the check could not finish.
     pub(crate) fn check_installed_until(
         &self,
         version: &str,
@@ -498,6 +499,7 @@ impl ProductRoot {
         if !safe_name(version, MAX_VERSION_LEN) {
             return Err(io::Error::other("invalid version name"));
         }
+        receipt::check_deadline(deadline)?;
         let _root = ControlDir::open_user_owned(&self.path, false)?;
         let versions = self.versions_dir();
         let _versions = ControlDir::open_user_owned(&versions, false)?;
@@ -510,7 +512,7 @@ impl ProductRoot {
         }
         self.check_planned_entry(&target, EntryKind::Directory)?;
         let _target = ControlDir::open_user_owned(&target, false)?;
-        let expected = self.read_receipt(&record)?;
+        let expected = self.read_receipt_until(&record, deadline)?;
         if expected.version != version {
             return Err(io::Error::other("install receipt names another version"));
         }
@@ -666,6 +668,7 @@ impl ProductRoot {
         &self,
         dir: &Path,
         depth: usize,
+        deadline: Option<Instant>,
         files: &mut Vec<PathBuf>,
         dirs: &mut Vec<PathBuf>,
     ) -> io::Result<()> {
@@ -677,10 +680,11 @@ impl ProductRoot {
         let _checked = self.check_planned_entry(dir, EntryKind::Directory)?;
         dirs.push(dir.to_path_buf());
         for entry in fs::read_dir(dir)? {
+            receipt::check_deadline(deadline)?;
             let path = entry?.path();
             let meta = fs::symlink_metadata(&path)?;
             if is_plain_dir(&meta) {
-                self.list(&path, depth + 1, files, dirs)?;
+                self.list(&path, depth + 1, deadline, files, dirs)?;
             } else if is_plain_file(&meta) {
                 self.ensure_inside(&path)?;
                 files.push(path);

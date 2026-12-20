@@ -4,6 +4,7 @@
 
 use std::{
     ffi::OsString,
+    io,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -22,17 +23,41 @@ use crate::{
     },
 };
 
+/// Whether a failed observation may still succeed by asking again: the deadline ran out, or
+/// another process (an antivirus scan, an indexer) briefly holds a file of the new version.
+fn is_transient(error: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    ) || (cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(SHARING_VIOLATION | LOCK_VIOLATION)
+        ))
+}
+
+fn observed(error: &io::Error) -> Health {
+    if is_transient(error) {
+        Health::Pending
+    } else {
+        Health::Fatal
+    }
+}
+
 /// Healthy means the new version is current and its install receipt still matches its files.
-/// It gives up between files once `remaining` is spent.
+/// An integrity or access error is fatal; only a transient one (see `is_transient`) is pending.
+/// It gives up with `Pending` once `remaining` is spent.
 fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) -> Health {
     match product.current_version() {
         Ok(Some(current)) if current == target => {}
         Ok(Some(_) | None) => return Health::Fatal,
-        Err(_) => return Health::Pending,
+        Err(error) => return observed(&error),
     }
     match product.check_installed_until(target, Instant::now().checked_add(remaining)) {
         Ok(()) => Health::Healthy,
-        Err(_) => Health::Pending,
+        Err(error) => observed(&error),
     }
 }
 
