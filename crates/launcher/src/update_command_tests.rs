@@ -581,6 +581,24 @@ fn update_rolls_back_when_the_new_version_never_becomes_healthy() {
 }
 
 #[test]
+fn update_cancels_the_journaled_activation_when_current_returns_to_previous() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |product, _, _| {
+        product.switch_current(V1).unwrap();
+        Health::Fatal
+    })
+    .unwrap_err();
+
+    assert!(error.contains("current version kept at"), "{error}");
+    let cfg = config();
+    let dir = journal::open(&data_of(&data).join(&cfg.install_dir_relative)).unwrap();
+    let history = journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history.last().map(String::as_str), Some(V1));
+}
+
+#[test]
 fn update_rolls_back_on_a_fatal_health_observation() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");

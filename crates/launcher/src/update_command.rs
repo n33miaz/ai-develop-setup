@@ -187,17 +187,14 @@ fn run_with_health(
     let restored = restore_current(product, &previous, target).map_err(|rollback_error| {
         format!("update failed: {error}; rollback to {previous} failed: {rollback_error}")
     })?;
-    if !restored {
-        return Err(format!(
-            "update failed: {error}; current version kept at {previous}"
-        ));
-    }
+    let outcome = if restored {
+        format!("update failed: {error}; rolled back to {previous}")
+    } else {
+        format!("update failed: {error}; current version kept at {previous}")
+    };
     if recording {
-        let recovery_error = |journal_error| {
-            format!(
-                "update failed: {error}; rolled back to {previous}; journal recovery failed: {journal_error}"
-            )
-        };
+        let recovery_error =
+            |journal_error| format!("{outcome}; journal recovery failed: {journal_error}");
         // A failed flush can leave the new activation line readable. Cancel it in the journal.
         let activations = locked
             .completion_details(PACKAGE_STEP)
@@ -211,7 +208,7 @@ fn run_with_health(
                 .map_err(recovery_error)?;
         }
     }
-    Err(format!("update failed: {error}; rolled back to {previous}"))
+    Err(outcome)
 }
 
 #[cfg(test)]
