@@ -127,6 +127,26 @@ describe('PairingPanel', () => {
     expect(onPair).toHaveBeenCalledWith('654321')
   })
 
+  it('drops typed code and error when leaving and re-entering unpaired', async () => {
+    const { onPair, view } = setup({ kind: 'unpaired' })
+    await userEvent.type(screen.getByLabelText('Pairing code'), '12')
+    await userEvent.click(screen.getByRole('button', { name: 'Pair' }))
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    const show = (state: PairingState) => {
+      view.rerender(
+        <I18nContext value={createTranslator('en')}>
+          <PairingPanel state={state} online onPair={onPair} />
+        </I18nContext>,
+      )
+    }
+    show({ kind: 'paired' })
+    show({ kind: 'unpaired' })
+    const input = screen.getByLabelText('Pairing code')
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows the short code to confirm on the PC and offers no input', () => {
     setup({ kind: 'awaiting_confirmation', shortCode: '48 15' })
     expect(screen.getByText('Confirm on the PC that the short code is 48 15.')).toBeInTheDocument()

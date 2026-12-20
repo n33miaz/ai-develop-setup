@@ -21,6 +21,31 @@ export function PairingPanel({
   codeLength = DEFAULT_PAIRING_CODE_LENGTH,
 }: Props) {
   const t = useT()
+
+  return (
+    <section aria-label={t('pairing.heading')} data-state={state.kind} data-online={online}>
+      <h2>{t('pairing.heading')}</h2>
+      {!online && <p role="status">{t('pairing.offline')}</p>}
+      {state.kind === 'unpaired' && (
+        <PairingForm key={codeLength} online={online} onPair={onPair} codeLength={codeLength} />
+      )}
+      {state.kind === 'awaiting_confirmation' && (
+        <p role="status">{t('pairing.awaitingConfirm', { code: state.shortCode })}</p>
+      )}
+      {state.kind === 'paired' && <p role="status">{t('pairing.paired')}</p>}
+    </section>
+  )
+}
+
+interface FormProps {
+  online: boolean
+  onPair: (code: string) => void
+  codeLength: number
+}
+
+/** Mounted only while unpaired, so leaving that state drops the typed code and the error. */
+function PairingForm({ online, onPair, codeLength }: FormProps) {
+  const t = useT()
   const [code, setCode] = useState('')
   const [invalid, setInvalid] = useState(false)
 
@@ -38,37 +63,25 @@ export function PairingPanel({
   }
 
   return (
-    <section aria-label={t('pairing.heading')} data-state={state.kind} data-online={online}>
-      <h2>{t('pairing.heading')}</h2>
-      {!online && <p role="status">{t('pairing.offline')}</p>}
-      {state.kind === 'unpaired' && (
-        <form onSubmit={submit} noValidate>
-          <p>{t('pairing.unpaired', { length: String(codeLength) })}</p>
-          <label>
-            {t('pairing.codeLabel')}
-            <input
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              value={code}
-              onChange={(event) => {
-                setCode(event.target.value)
-                setInvalid(false)
-              }}
-              aria-invalid={invalid}
-            />
-          </label>
-          {invalid && (
-            <p role="alert">{t('pairing.invalidCode', { length: String(codeLength) })}</p>
-          )}
-          <button type="submit" disabled={!online}>
-            {t('pairing.submit')}
-          </button>
-        </form>
-      )}
-      {state.kind === 'awaiting_confirmation' && (
-        <p role="status">{t('pairing.awaitingConfirm', { code: state.shortCode })}</p>
-      )}
-      {state.kind === 'paired' && <p role="status">{t('pairing.paired')}</p>}
-    </section>
+    <form onSubmit={submit} noValidate>
+      <p>{t('pairing.unpaired', { length: String(codeLength) })}</p>
+      <label>
+        {t('pairing.codeLabel')}
+        <input
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          value={code}
+          onChange={(event) => {
+            setCode(event.target.value)
+            setInvalid(false)
+          }}
+          aria-invalid={invalid}
+        />
+      </label>
+      {invalid && <p role="alert">{t('pairing.invalidCode', { length: String(codeLength) })}</p>}
+      <button type="submit" disabled={!online}>
+        {t('pairing.submit')}
+      </button>
+    </form>
   )
 }
