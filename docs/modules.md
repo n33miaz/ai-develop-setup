@@ -11,7 +11,7 @@ No daemon, `api` compõe os comandos autenticados da interface com o host;
 limitados em memória; `gate` liga o executor de arquivos ao diário do portão nesse log;
 `product` prepara as identidades e a chave dos controles persistentes;
 `diagnostic` escreve avisos para o dono na saída de erro;
-`organize` liga o planejador do núcleo ao executor de arquivos para a organização de pasta, só na biblioteca ([serviço](../crates/daemon/README.md)), sem comando da API;
+`organize` liga o planejador do núcleo ao executor de arquivos para a organização de pasta (e leva a aprovação a outra máquina sem caminhos nem consentimento), só na biblioteca ([serviço](../crates/daemon/README.md)), sem comando da API;
 `pty_client` transporta o contrato público do host;
 `queue` liga o controle da fila pelo dono ao stream da fila no log ancorado;
 `startup` carrega a configuração e acopla os controles persistentes à API;
