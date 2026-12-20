@@ -410,6 +410,24 @@ class CiPullRequest(unittest.TestCase):
         self.assertIn("(none)", out)
         self.assertEqual([c for c in calls if c[:2] == ["run", "view"]], [])
 
+    def test_blocking_conclusions_are_reported(self):
+        for conclusion in ("startup_failure", "action_required", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                check = {"name": "CI", "id": 1, "url": "https://github.com/o/r/actions/runs/10/job/1",
+                         "conclusion": conclusion, "started": "2026-12-20T00:00:00Z"}
+
+                def responder(args, check=check):
+                    if args[:2] == ["run", "view"]:
+                        return cp("")
+                    if args[1].endswith("/pulls/928"):
+                        return cp(SHA + "\n")
+                    return cp(json.dumps(check))
+
+                _, out, _, calls = run_cli(routine.cmd_ci, ["928"], responder)
+                self.assertIn("CI (id: 1)", out)
+                self.assertNotIn("(none)", out)
+                self.assertEqual([c[2] for c in calls if c[:2] == ["run", "view"]], ["10"])
+
     def test_log_failure_is_nonzero(self):
         rc, out, _, _ = run_cli(routine.cmd_ci, ["928"], ci_responder(log_rc=1))
         self.assertEqual(rc, 1)

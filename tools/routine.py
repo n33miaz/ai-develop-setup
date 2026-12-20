@@ -31,6 +31,9 @@ GITHUB_REPO = "n33miaz/ai-develop-setup"
 
 
 GH_CMD = ["gh"]
+FAILED_CONCLUSIONS = frozenset({
+    "failure", "timed_out", "startup_failure", "action_required", "cancelled",
+})
 OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref}"
 SEVERITY_RE = re.compile(r"\b(critical|high|medium|low|nit|info)\b", re.IGNORECASE)
 GRAPHQL_THREADS = (
@@ -289,7 +292,7 @@ def cmd_ci(argv: list[str]) -> int:
 
         failed_checks = []
         for check in latest.values():
-            if check.get("conclusion") not in ("failure", "timed_out"):
+            if check.get("conclusion") not in FAILED_CONCLUSIONS:
                 continue
             failed_checks.append(f"{check['name']} (id: {check['id']})")
             m = RUN_URL_RE.search(check.get("url") or "")
