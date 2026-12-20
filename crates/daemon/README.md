@@ -524,6 +524,7 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retries` | 3 | Tentativas do fechamento automático de sessão invalidada, de `open` que falhou ou de sessão que terminou sozinha; esgotadas numa sessão invalidada, a assinatura do stream recebe `SESSION_CLOSE_PENDING`. |
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
+| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, de 1 a 300000. |
 
 Os inteiros de capacidade aceitam de 1 a 1048576 (`max_message_bytes`: mínimo
 1024); prazos aceitam de 1 a 300000 ms. Valores altos elevam o teto de memória.

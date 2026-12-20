@@ -659,6 +659,9 @@ struct StubQueue {
     queued: std::sync::Mutex<VecDeque<ads_contracts::RecordQueueTaskV3>>,
     running: std::sync::Mutex<Option<CommonIdV1>>,
     finished: std::sync::Mutex<Vec<(String, bool)>>,
+    /// Storage failures the next dispatches and outcome writes answer with, before they work.
+    dispatch_failures: std::sync::atomic::AtomicUsize,
+    finish_failures: std::sync::atomic::AtomicUsize,
 }
 impl StubQueue {
     fn with_tasks(enabled: bool, tools: &[Option<&str>]) -> Arc<Self> {
@@ -708,6 +711,14 @@ impl QueueControl for StubQueue {
         &self,
         _: &CommonIdV1,
     ) -> Result<Option<ads_contracts::RecordQueueTaskV3>, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .dispatch_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
         let mut running = self.running.lock().unwrap();
         if !self.enabled || running.is_some() {
             return Ok(None);
@@ -717,6 +728,14 @@ impl QueueControl for StubQueue {
         Ok(task)
     }
     fn finish_task(&self, _: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .finish_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
         let mut running = self.running.lock().unwrap();
         if running.as_ref() != Some(task) {
             return Ok(false);
@@ -779,6 +798,48 @@ async fn an_enabled_queue_opens_one_session_for_its_oldest_task() {
     assert_eq!(events[0]["data"]["task_id"], "task-0");
     assert_eq!(events[0]["cause"], "01ARZ3NDEKTSV4RRFFQ69G5FAB");
     assert!(queue.finished().is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_dispatch_that_fails_on_storage_is_tried_again() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .dispatch_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert!(host.sessions().is_empty());
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    assert!(api.service.queue_retry_due.is_some());
+    // Nothing starts while the wait lasts; once it ends, the queue gets its session.
+    api.service.settle_runs().await.unwrap();
+    assert!(host.sessions().is_empty());
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(host.sessions().len(), 1);
+    assert_eq!(queue.queued(), 0);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn an_outcome_that_fails_on_storage_is_written_again() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let run = api.service.queue_runs.values().next().unwrap().clone();
+    queue
+        .finish_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api.service.finish_run(run, true).await;
+    assert!(queue.finished().is_empty());
+    assert_eq!(api.service.unrecorded.len(), 1);
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    assert!(api.service.unrecorded.is_empty());
     peer.abort();
 }
 

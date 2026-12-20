@@ -35,3 +35,7 @@ approval_list_max_bytes = 4194304
 # de `session.open` aceita de 1 a 1000 em cada eixo.
 queue_session_cols = 120
 queue_session_rows = 32
+
+# Espera, em milissegundos, antes de repetir um despacho da fila ou a gravação do resultado de
+# uma tarefa que falhou por erro recuperável do armazenamento. De 1 a 300000.
+queue_retry_ms = 1000

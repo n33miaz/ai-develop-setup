@@ -81,6 +81,11 @@ pub trait QueueControl: Send + Sync + 'static {
     fn finish_task(&self, _: &CommonIdV1, _: &CommonIdV1, _: bool) -> Result<bool, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
+    /// Daemon start: the sessions of the previous run are gone, so every task still `running` in
+    /// the queue stream is moved to `failed`. Returns how many tasks it settled.
+    fn reconcile_running(&self) -> Result<usize, ApiError> {
+        Ok(0)
+    }
 }
 
 /// No queue bound to the audit log: every queue command is refused.
@@ -697,6 +702,13 @@ impl QueueControl for LocalQueue {
             .ok_or(ApiError::QueueNotCreated)?
             .finish_task(id, task_id, succeeded)
     }
+
+    fn reconcile_running(&self) -> Result<usize, ApiError> {
+        match self.lock(&self.id)?.as_ref() {
+            Some(queue) => queue.reconcile_running(),
+            None => Ok(0),
+        }
+    }
 }
 
 impl QueueControl for LoggedQueue {
@@ -824,6 +836,25 @@ impl QueueControl for LoggedQueue {
         };
         inner.append_task_change(change)?;
         Ok(true)
+    }
+
+    fn reconcile_running(&self) -> Result<usize, ApiError> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = inner.replay()?;
+        let mut settled = 0;
+        for task in queue
+            .tasks
+            .iter()
+            .filter(|task| task.state == CommonQueueTaskStateV1::Running)
+        {
+            if let Some(change) =
+                runner_task_change(&inner.record, task, CommonQueueTaskStateV1::Failed)
+            {
+                inner.append_task_change(change)?;
+                settled += 1;
+            }
+        }
+        Ok(settled)
     }
 }
 
@@ -1187,6 +1218,24 @@ mod tests {
         let states = task_states(&logged, &queue);
         assert_eq!(states[1].1, CommonQueueTaskStateV1::Failed);
         assert!(logged.dispatch_next(&queue).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_restart_fails_the_task_left_running_and_frees_the_runner() {
+        let (_folder, logged, queue, session) = runner_queue("queue-run-restart", true);
+        add_task(&logged, &session, &queue, "First");
+        add_task(&logged, &session, &queue, "Second");
+        let first = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert!(logged.dispatch_next(&queue).unwrap().is_none());
+
+        assert_eq!(logged.reconcile_running().unwrap(), 1);
+        assert_eq!(logged.reconcile_running().unwrap(), 0);
+        assert_eq!(
+            task_states(&logged, &queue)[0].1,
+            CommonQueueTaskStateV1::Failed
+        );
+        let second = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert_ne!(second.id, first.id);
     }
 
     /// The run token as the UI receives it, read back from the launch URL.

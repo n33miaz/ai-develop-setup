@@ -209,6 +209,9 @@ pub struct ApiConfig {
     /// Terminal size of the session a queue task runs in.
     pub queue_session_cols: u16,
     pub queue_session_rows: u16,
+    /// Wait, in milliseconds, before a queue dispatch or outcome write that failed on storage
+    /// is tried again.
+    pub queue_retry_ms: u64,
 }
 
 /// The highest `approval_list_max_bytes`: half of the 16 MiB frame the desktop client takes,
@@ -260,6 +263,7 @@ impl ApiConfig {
                 self.send_timeout_ms,
                 self.host_timeout_ms,
                 self.close_retry_ms,
+                self.queue_retry_ms,
             ]
             .iter()
             .any(|n| *n == 0 || *n > 300_000)
@@ -422,6 +426,10 @@ struct Service {
     opening_task: Option<CommonIdV1>,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
+    /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
+    unrecorded: Vec<((CommonIdV1, CommonIdV1), bool)>,
+    /// Earliest moment the queue work above is tried again; `None` when nothing waits for storage.
+    queue_retry_due: Option<Instant>,
 }
 impl Service {
     /// Starts the oldest queued task of `queue_id` in a tool session, through the same launcher
@@ -444,6 +452,15 @@ impl Service {
             let task = match tokio::task::spawn_blocking(move || queue.dispatch_next(&id)).await {
                 Ok(Ok(Some(task))) => task,
                 Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
+                Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
+                    // Recoverable: the queue keeps its place and is tried again later.
+                    eprintln!("ads-daemon: queue dispatch deferred");
+                    if !self.waiting_queues.contains(queue_id) {
+                        self.waiting_queues.push(queue_id.clone());
+                    }
+                    self.arm_queue_retry();
+                    return Ok(());
+                }
                 _ => {
                     eprintln!("ads-daemon: queue dispatch failed");
                     return Ok(());
@@ -476,16 +493,27 @@ impl Service {
             }
         }
     }
-    /// Records how a queue task ended. A failed write leaves the task `running` for restart
-    /// recovery to settle.
-    async fn finish_run(&self, (queue_id, task_id): (CommonIdV1, CommonIdV1), succeeded: bool) {
+    /// Records how a queue task ended. A write that fails on storage is kept and tried again
+    /// later; one that cannot be recorded at all is left `running` for restart recovery.
+    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), succeeded: bool) {
         let queue = self.queue.clone();
+        let (queue_id, task_id) = run.clone();
         let finished =
             tokio::task::spawn_blocking(move || queue.finish_task(&queue_id, &task_id, succeeded))
                 .await;
-        if !matches!(finished, Ok(Ok(_))) {
-            eprintln!("ads-daemon: queue task outcome not recorded");
+        match finished {
+            Ok(Ok(_)) => {}
+            Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
+                eprintln!("ads-daemon: queue task outcome deferred");
+                self.unrecorded.push((run, succeeded));
+                self.arm_queue_retry();
+            }
+            _ => eprintln!("ads-daemon: queue task outcome not recorded"),
         }
+    }
+    fn arm_queue_retry(&mut self) {
+        self.queue_retry_due =
+            Some(Instant::now() + Duration::from_millis(self.config.queue_retry_ms));
     }
     fn free_slot(&self) -> bool {
         self.sessions.values().filter(|s| !s.released).count() < self.config.max_sessions
@@ -493,15 +521,25 @@ impl Service {
     /// Records the queue tasks whose session ended; once a slot is free, starts the next task of
     /// each queue that waits for one.
     async fn settle_runs(&mut self) -> Result<(), ApiError> {
+        let waiting_for_storage = self.queue_retry_due.is_some();
+        if !waiting_for_storage {
+            for (run, succeeded) in std::mem::take(&mut self.unrecorded) {
+                self.finish_run(run, succeeded).await;
+            }
+        }
         while let Some((run, succeeded)) = self.ended_runs.pop_front() {
             if !self.waiting_queues.contains(&run.0) {
                 self.waiting_queues.push(run.0.clone());
             }
             self.finish_run(run, succeeded).await;
         }
-        if !self.waiting_queues.is_empty() && self.free_slot() {
-            for queue_id in std::mem::take(&mut self.waiting_queues) {
-                self.dispatch_queue(&queue_id, None).await?;
+        if !self.waiting_queues.is_empty() && self.free_slot() && self.queue_retry_due.is_none() {
+            let mut queues = std::mem::take(&mut self.waiting_queues);
+            while let Some(queue_id) = queues.pop() {
+                if let Err(error) = self.dispatch_queue(&queue_id, None).await {
+                    self.waiting_queues.extend(queues);
+                    return Err(error);
+                }
             }
         }
         Ok(())
@@ -1302,6 +1340,8 @@ impl LocalApi {
             ended_runs: VecDeque::new(),
             opening_task: None,
             waiting_queues: Vec::new(),
+            unrecorded: Vec::new(),
+            queue_retry_due: None,
         };
         Ok(Self {
             listener,
@@ -1383,14 +1423,25 @@ impl LocalApi {
         let mut accepting = Box::pin(admitter.admit());
         let mut pending_mutation: Option<PendingMutation> = None;
         let mut deferred = VecDeque::new();
+        // The sessions of the previous run are gone: a task still `running` can only be failed.
+        let reconcile = service.queue.clone();
+        if let Ok(Err(_)) | Err(_) =
+            tokio::task::spawn_blocking(move || reconcile.reconcile_running()).await
+        {
+            eprintln!("ads-daemon: queue recovery after restart failed");
+        }
         loop {
             if let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.settle_runs().await
             {
                 return Err(ApiError::Unavailable);
             }
             let retry_due = service.retries.iter().map(|r| r.due).min();
+            let queue_retry_due = service.queue_retry_due;
             let mutation_idle = pending_mutation.is_none();
             tokio::select! {
+                _ = tokio::time::sleep_until(queue_retry_due.unwrap_or_else(Instant::now)), if queue_retry_due.is_some() => {
+                    service.queue_retry_due = None;
+                },
                 _ = async {
                     tokio::time::sleep_until(retry_due.unwrap_or_else(Instant::now)).await;
                     hooks.automatic_close.pass().await;
