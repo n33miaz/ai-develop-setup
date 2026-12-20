@@ -1,0 +1,13 @@
+# Padrão embutido do adaptador do relé remoto. O adaptador só transporta envelopes cifrados de ponta a
+# ponta (urn:ads:relay:envelope:1): mede o tamanho e confere o endereço, nunca abre o texto cifrado.
+# Quem sobrepõe este arquivo só precisa das chaves que quer mudar; chave desconhecida é recusada.
+
+# Teto do texto cifrado de cada envelope, em bytes do base64, de 4 a 16777216. O padrão é 64 KiB.
+# Envio acima do teto é recusado antes de chegar ao transporte; envelope recebido acima dele é
+# descartado e contado. Suba se a sessão cifrada passar a mandar blocos maiores.
+max_ciphertext_bytes = 65536
+
+# Quantos envelopes uma leitura pede ao relé, de 1 a 1024. Envelopes além disso que o transporte
+# entregue são descartados e contados, nunca guardados. Menor limita a memória de cada leitura;
+# maior esvazia a caixa de mensagens em menos idas ao relé.
+max_frames_per_receive = 64

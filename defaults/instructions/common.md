@@ -39,4 +39,18 @@ Valem para qualquer projeto, ferramenta e conta. A fala do usuário na conversa 
 - Ação destrutiva ou difícil de desfazer: ensaio primeiro, depois confirmação do dono.
 - Relate o resultado em poucas linhas: o que mudou, como foi testado, o que ficou de fora.
 
+## Papéis
+- O papel vem de quem abriu a sessão e passa aos subagentes. Nenhum papel amplia os próprios poderes; comando negado se relata, não se contorna.
+- Coordenador: conversa com o dono, delega e integra; faz direto só o trivial e não escreve código de produto.
+- Executor: só a sua worktree e as áreas pedidas; não commita, não faz push nem abre PR sem o pedido dizer; nunca junta PR nem delega.
+- Auditoria: só leitura; relata os problemas com a gravidade; não edita, não commita nem publica.
+- Tarefa avulsa: só o que foi pedido; publica só se o pedido disser.
+
+## Tokens e contexto
+- Carregue skill, plugin ou conector só quando a tarefa precisar ou o dono pedir.
+- Prefira a conferência de rotina que responde numa chamada só; não despeje arquivo, log ou JSON inteiro.
+- Rotina feita à mão três vezes vira script de saída curta e testado.
+- Orçamento de contexto: 80% da janela, salvo outro valor configurado. Ao chegar nele, termine o passo, escreva a passagem e siga numa sessão nova.
+- Não conte com a compactação do contexto para guardar estado.
+
 {{restricted_notice}}

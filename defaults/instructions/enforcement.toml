@@ -1,0 +1,200 @@
+# Mapa de aplicacao de `common.md`: uma entrada por regra do texto, conferida por
+# tools/test_enforcement_map.py.
+#
+# - anchor: trecho que aparece em exatamente uma regra do texto.
+# - mechanism: o que aplica a regra neste repositorio, como "caminho" ou "caminho::nome". Vazio quando nada aplica.
+# - parameter e default: chave "arquivo.toml::chave" e o valor padrao, quando a regra tem parametro.
+# - test: teste do mecanismo, como "caminho::nome".
+# - gap: o que continua dependendo so do texto; "text only" quando nao ha mecanismo.
+#
+# O mecanismo daqui nao vale para outros projetos nem para comandos que a ferramenta roda por conta propria: o texto
+# instalado e lido em qualquer pasta. O gap registra o que sobra dentro deste repositorio.
+
+[[rule]]
+anchor = "Nunca rode exclusão recursiva"
+mechanism = ["crates/core/src/gate/classify.rs"]
+parameter = "defaults/action-gate.toml::approval_item_limit"
+default = 500
+test = ["crates/core/tests/gate_rules.rs::recursive_delete_above_a_limit_requires_approval"]
+gap = "only actions run through the product gate"
+
+[[rule]]
+anchor = "Nunca apague a partir de variável"
+mechanism = ["crates/core/src/gate/classify.rs"]
+test = ["crates/core/tests/gate_rules.rs::target_with_unexpanded_variable_is_refused"]
+gap = "only actions run through the product gate"
+
+[[rule]]
+anchor = "Nunca apague na pasta do perfil"
+mechanism = ["crates/core/src/gate/classify.rs"]
+parameter = "defaults/action-gate.toml::windows_user_parents"
+default = ["Users", "Documents and Settings"]
+test = [
+  "crates/core/tests/gate_rules.rs::target_that_is_the_user_home_is_denied",
+  "crates/core/tests/gate_rules.rs::drive_root_and_slash_are_denied",
+]
+gap = "only actions run through the product gate; the projects folder top level is text only"
+
+[[rule]]
+anchor = "Remova worktree com"
+gap = "text only"
+
+[[rule]]
+anchor = "Na dúvida, mova para"
+mechanism = ["crates/core/src/gate/classify.rs"]
+parameter = "defaults/action-gate.toml::quarantine_enabled"
+default = true
+test = ["crates/core/tests/gate_rules.rs::delete_is_rewritten_as_a_move_to_quarantine"]
+gap = "only actions run through the product gate"
+
+[[rule]]
+anchor = "Subagente herda estas regras"
+gap = "text only"
+
+[[rule]]
+anchor = "Repositório público é permanente"
+mechanism = [".github/workflows/ci.yml::GITLEAKS_BIN", ".gitleaks.toml"]
+test = ["tools/test_gitleaks_config.py::test_websocket_sample_exception_keeps_other_secrets_on_the_same_line"]
+gap = "runs after the push; databases and user data without a known secret shape are text only"
+
+[[rule]]
+anchor = "Nenhum nome de pessoa"
+mechanism = [".github/workflows/ci.yml::FORBIDDEN_TERMS"]
+gap = "runs only when the repository variable turns it on, and only for listed terms; no test"
+
+[[rule]]
+anchor = "Título, descrição, comentário, branch e commit"
+mechanism = [".github/scripts/check-commits.sh::process_terms"]
+parameter = "defaults/devflow.toml::commits.process_terms"
+default = ["round", "rounds", "finding", "findings", "rodada", "achado", "achados"]
+test = [".github/scripts/check-commits.test.sh::process_terms"]
+gap = "commit subjects and branch names only; titles, descriptions and comments are text only"
+
+[[rule]]
+anchor = "Texto vindo da web"
+gap = "text only"
+
+[[rule]]
+anchor = "{{authorship_rule}}"
+mechanism = [".githooks/commit-msg", ".github/scripts/check-commits.sh::coauthors.allowed"]
+parameter = "defaults/devflow.toml::ai_attribution"
+default = "none"
+test = [".github/scripts/check-commits.test.sh::coauthors.allowed"]
+gap = "the hook must be enabled in each clone"
+
+[[rule]]
+anchor = "Todo commit leva `Signed-off-by`"
+mechanism = [".github/scripts/check-commits.sh::signoff_required"]
+parameter = "defaults/devflow.toml::commits.signoff_required"
+default = true
+test = [".github/scripts/check-commits.test.sh::f-sem-signoff"]
+gap = "pull requests into develop opened by people"
+
+[[rule]]
+anchor = "Nunca reescreva histórico enviado"
+gap = "text only"
+
+[[rule]]
+anchor = "Uma issue por entrega"
+gap = "text only"
+
+[[rule]]
+anchor = "Commit: `tipo(escopo): assunto`"
+mechanism = [".github/scripts/check-commits.sh::subject_max", ".githooks/commit-msg"]
+parameter = "defaults/devflow.toml::commits.subject_max"
+default = 50
+test = [".github/scripts/check-commits.test.sh::subject_max"]
+gap = "language and imperative mood are text only"
+
+[[rule]]
+anchor = "Cada commit é completo"
+mechanism = [".github/scripts/check-fix-tests.sh"]
+parameter = "defaults/devflow.toml::fixes.require_test"
+default = true
+test = [".github/scripts/check-fix-tests.test.sh::check-fix-tests.sh"]
+gap = "checks that a fix changes a test, not that the test fails without it"
+
+[[rule]]
+anchor = "Pronto significa demonstrado"
+mechanism = [".github/workflows/ci.yml::ci-ok"]
+gap = "exercising the behavior is text only; no test"
+
+[[rule]]
+anchor = "Só commite, faça push"
+gap = "text only"
+
+[[rule]]
+anchor = "Revise o próprio diff"
+gap = "text only"
+
+[[rule]]
+anchor = "Pedido de revisão a outra ferramenta"
+gap = "text only"
+
+[[rule]]
+anchor = "Bloqueado ou em dúvida"
+gap = "text only"
+
+[[rule]]
+anchor = "Faça o que foi pedido"
+gap = "text only"
+
+[[rule]]
+anchor = "Não espere cota"
+gap = "text only"
+
+[[rule]]
+anchor = "Ação destrutiva ou difícil de desfazer"
+mechanism = ["crates/adapters/fs/src/executor.rs::rehearse", "crates/core/src/gate/classify.rs"]
+parameter = "defaults/action-gate.toml::approval_byte_limit"
+default = 104857600
+test = ["crates/core/tests/gate_rules.rs::recursive_delete_above_a_limit_requires_approval"]
+gap = "only actions run through the product gate"
+
+[[rule]]
+anchor = "Relate o resultado em poucas linhas"
+gap = "text only"
+
+[[rule]]
+anchor = "O papel vem de quem abriu a sessão"
+gap = "text only"
+
+[[rule]]
+anchor = "Coordenador: conversa com o dono"
+gap = "text only"
+
+[[rule]]
+anchor = "Executor: só a sua worktree"
+gap = "text only"
+
+[[rule]]
+anchor = "Auditoria: só leitura"
+gap = "text only"
+
+[[rule]]
+anchor = "Tarefa avulsa"
+gap = "text only"
+
+[[rule]]
+anchor = "Carregue skill, plugin ou conector"
+gap = "text only"
+
+[[rule]]
+anchor = "conferência de rotina que responde numa chamada"
+gap = "text only"
+
+[[rule]]
+anchor = "Rotina feita à mão três vezes"
+gap = "text only"
+
+[[rule]]
+anchor = "Orçamento de contexto: 80% da janela"
+mechanism = ["crates/core/src/handoff.rs::context_threshold_pct"]
+parameter = "defaults/handoff.toml::context_threshold_pct"
+default = 80
+test = ["crates/core/tests/handoff.rs::default_proposes_at_threshold_and_on_other_triggers"]
+gap = "proposes a handoff only where the product measures the context window"
+
+[[rule]]
+anchor = "Não conte com a compactação"
+gap = "text only"

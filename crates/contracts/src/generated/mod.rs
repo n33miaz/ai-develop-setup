@@ -20,6 +20,7 @@ pub mod command_organize_apply_response_v1;
 pub mod command_organize_apply_v1;
 pub mod command_organize_plan_response_v1;
 pub mod command_organize_plan_v1;
+pub mod command_queue_add_v1;
 pub mod command_queue_configured_response_v1;
 pub mod command_queue_configured_v1;
 pub mod command_queue_create_v1;
@@ -182,6 +183,7 @@ pub use command_organize_apply_response_v1::*;
 pub use command_organize_apply_v1::*;
 pub use command_organize_plan_response_v1::*;
 pub use command_organize_plan_v1::*;
+pub use command_queue_add_v1::*;
 pub use command_queue_configured_response_v1::*;
 pub use command_queue_configured_v1::*;
 pub use command_queue_create_v1::*;
@@ -388,6 +390,7 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         "command.organize.plan.v1",
         "urn:ads:command:organize.plan:1",
     ),
+    ("command.queue.add.v1", "urn:ads:command:queue.add:1"),
     (
         "command.queue.configured.response.v1",
         "urn:ads:command:queue.configured.response:1",
@@ -913,6 +916,7 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
             support::reencode::<CommandOrganizePlanResponseV1>(value)
         }
         "urn:ads:command:organize.plan:1" => support::reencode::<CommandOrganizePlanV1>(value),
+        "urn:ads:command:queue.add:1" => support::reencode::<CommandQueueAddV1>(value),
         "urn:ads:command:queue.configured.response:1" => {
             support::reencode::<CommandQueueConfiguredResponseV1>(value)
         }

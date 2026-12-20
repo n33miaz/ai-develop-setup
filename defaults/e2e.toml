@@ -1,0 +1,14 @@
+# Limites da sessao cifrada do transporte remoto (crates/e2e). Os dois lados usam os mesmos valores.
+# A ordem dos quadros, a recusa de repetidos e as primitivas nao sao parametros (ADR 0023).
+#
+# max_handshake_bytes: maior mensagem de handshake aceita ou enviada, sem o cabecalho. De 1 a 65535
+#   (limite de mensagem do Noise). O padrao acomoda a troca hibrida com ML-KEM-768.
+# max_plaintext_bytes: maior texto em claro por quadro de dados. De 1 a 65519 (65535 menos a etiqueta).
+# max_sequence_gap: quantos quadros seguidos o receptor aceita faltar. 0 exige todos, em ordem;
+#   acima disso o relé pode descartar quadros sem encerrar a sessao.
+# max_frames_per_direction: quadros de dados por direcao antes de exigir um novo handshake. Minimo 1.
+
+max_handshake_bytes = 8192
+max_plaintext_bytes = 65519
+max_sequence_gap = 0
+max_frames_per_direction = 4294967296
