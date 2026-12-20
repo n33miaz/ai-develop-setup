@@ -297,3 +297,122 @@ fn unterminated_input_never_panics() {
         words(&[&["echo", "git push"]])
     );
 }
+
+const GIT_PUSH: &[&str] = &["git", "push"];
+
+#[test]
+fn deep_nesting_does_not_overflow_the_stack() {
+    let handle = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            for unit in ["$(( ", "$(\"", "$( ", "\"${x:-", "`"] {
+                parse(&unit.repeat(3000), Dialect::Posix, 0);
+                parse(&unit.repeat(3000), Dialect::Powershell, 0);
+            }
+        })
+        .unwrap();
+    handle.join().unwrap();
+}
+
+#[test]
+fn posix_subshell_inside_substitution_is_not_arithmetic() {
+    assert!(has("echo $((git push) )", Dialect::Posix, 3, GIT_PUSH));
+    assert!(has(
+        "echo $((git push); echo ok)",
+        Dialect::Posix,
+        3,
+        GIT_PUSH
+    ));
+    assert!(!has("echo $((1 + 2))", Dialect::Posix, 3, &["1", "+", "2"]));
+}
+
+#[test]
+fn close_paren_inside_a_substitution_does_not_end_it() {
+    let posix = [
+        "echo \"$(case x in x) git push ;; esac)\"",
+        "echo \"$(echo ${x:-)}; git push)\"",
+        "echo \"$(printf $'\\')'; git push)\"",
+        "echo \"$(echo `echo \\\\)`; echo '`' ; git push)\"",
+        "echo \"$(cat <<'EOF'\n)\nEOF\ngit push)\"",
+    ];
+    for input in posix {
+        assert!(has(input, Dialect::Posix, 3, GIT_PUSH), "{input:?}");
+    }
+    let pwsh = [
+        "Write-Output $( <# ) #> git push )",
+        "Write-Output $(Write-Output ok # ) '\ngit push)",
+        "Write-Output $(\n$x = @'\n')\n'@\ngit push\n)",
+    ];
+    for input in pwsh {
+        assert!(has(input, Dialect::Powershell, 3, GIT_PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn parameter_expansion_in_double_quotes_nests_quotes() {
+    for input in [
+        "echo \"${x:-\" # \"}\"; git push",
+        "echo \"${x:-\"'\"}\" ; git push",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, GIT_PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn heredoc_delimiters_follow_shell_quoting() {
+    for input in [
+        "cat <<\"E\\\\OF\"\nbody\nE\\OF\ngit push",
+        "cat <<$'EOF'\nbody\nEOF\ngit push",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, GIT_PUSH), "{input:?}");
+    }
+    assert!(has(
+        "$x=@'\n'\n'@\ngit push",
+        Dialect::Powershell,
+        3,
+        GIT_PUSH
+    ));
+}
+
+#[test]
+fn command_splitting_gaps_are_closed() {
+    assert!(has("git &>/dev/null push", Dialect::Posix, 3, GIT_PUSH));
+    assert!(has("git `\r\npush", Dialect::Powershell, 3, GIT_PUSH));
+    assert!(has("&{git push}", Dialect::Powershell, 3, GIT_PUSH));
+    assert!(has(
+        "Write-Output \u{201c}'\u{201d}; git push",
+        Dialect::Powershell,
+        3,
+        GIT_PUSH
+    ));
+    assert!(has(
+        "cmd /c echo --% '\ngit push",
+        Dialect::Powershell,
+        3,
+        GIT_PUSH
+    ));
+}
+
+#[test]
+fn quoting_decodes_like_the_shell() {
+    assert_eq!(
+        commands("git $\"push\"", Dialect::Posix),
+        words(&[GIT_PUSH])
+    );
+    assert_eq!(
+        commands("git $'push\\0ignored'", Dialect::Posix),
+        words(&[GIT_PUSH])
+    );
+    assert_eq!(
+        commands("git \"p`u{75}sh\"", Dialect::Powershell),
+        words(&[GIT_PUSH])
+    );
+    assert_eq!(
+        commands("Write-Output \"a\"\"b\"", Dialect::Powershell),
+        words(&[&["Write-Output", "a\"b"]])
+    );
+    assert_eq!(
+        commands("git *>$null push", Dialect::Powershell),
+        words(&[GIT_PUSH])
+    );
+}
