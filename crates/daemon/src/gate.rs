@@ -838,3 +838,7 @@ pub struct ExecutionOutcome {
     pub operation: Result<Report, Box<Failure>>,
     pub recorded: Result<ActionSnapshot, JournalError>,
 }
+
+#[cfg(test)]
+#[path = "gate_mutation_tests.rs"]
+mod mutation_tests;
