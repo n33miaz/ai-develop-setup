@@ -449,7 +449,7 @@ impl Service {
     ) -> Result<(), ApiError> {
         loop {
             // One task per queue: the previous session keeps running or draining until released.
-            if !self.free_slot() || self.queue_busy(queue_id) {
+            if self.reconcile_pending || !self.free_slot() || self.queue_busy(queue_id) {
                 if !self.waiting_queues.contains(queue_id) {
                     self.waiting_queues.push(queue_id.clone());
                 }

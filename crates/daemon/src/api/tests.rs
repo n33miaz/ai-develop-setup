@@ -783,6 +783,7 @@ async fn a_stopped_queue_opens_no_session() {
     let (mut api, _backend, host, peer) = fake_service().await;
     let queue = StubQueue::with_tasks(false, &[Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     assert!(host.sessions().is_empty());
     assert_eq!(queue.queued(), 1);
@@ -795,6 +796,7 @@ async fn an_enabled_queue_opens_one_session_for_its_oldest_task() {
     let (mut api, backend, host, peer) = fake_service().await;
     let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service
         .dispatch_queue(&queue_01(), Some("01ARZ3NDEKTSV4RRFFQ69G5FAB"))
         .await
@@ -834,6 +836,7 @@ async fn a_dispatch_that_fails_on_storage_is_tried_again() {
         .dispatch_failures
         .store(1, std::sync::atomic::Ordering::SeqCst);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     assert!(host.sessions().is_empty());
     assert_eq!(api.service.waiting_queues, [queue_01()]);
@@ -853,6 +856,7 @@ async fn an_outcome_that_fails_on_storage_is_written_again() {
     let (mut api, _backend, _host, peer) = fake_service().await;
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     let run = api.service.queue_runs.values().next().unwrap().clone();
     queue
@@ -874,6 +878,7 @@ async fn a_task_whose_session_does_not_open_is_finished_failed() {
     // The first task names no tool, so the launcher cannot open its session.
     let queue = StubQueue::with_tasks(true, &[None, Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
     assert_eq!(
@@ -892,6 +897,7 @@ async fn a_task_session_that_exits_cleanly_is_finished_for_review() {
     let (mut api, backend, _host, peer) = fake_service().await;
     let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     backend.terminals()[0].exit(0);
     timeout(Duration::from_secs(10), async {
@@ -917,6 +923,7 @@ async fn an_exited_task_session_holds_its_queue_until_released() {
     let (mut api, backend, host, peer) = fake_service_with("max_sessions = 2").await;
     let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     backend.terminals()[0].exit(0);
     timeout(Duration::from_secs(10), async {
@@ -945,6 +952,7 @@ async fn a_failed_outcome_write_in_dispatch_keeps_the_queue_waiting() {
         .finish_failures
         .store(1, std::sync::atomic::Ordering::SeqCst);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     assert_eq!(api.service.waiting_queues, [queue_01()]);
     api.service.queue_retry_due = None;
@@ -981,6 +989,7 @@ async fn closing_a_task_session_settles_its_run() {
     let (mut api, _backend, _host, peer) = fake_service().await;
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
     api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     let session = api.service.queue_runs.keys().next().unwrap().clone();
     let params = SessionParams {
@@ -993,5 +1002,27 @@ async fn closing_a_task_session_settles_its_run() {
     assert!(api.service.queue_runs.is_empty());
     api.service.settle_runs().await.unwrap();
     assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn dispatch_waits_for_pending_restart_recovery() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .reconcile_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending);
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.queued(), 1, "nothing starts before recovery ran");
+    assert!(host.sessions().is_empty());
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert!(!api.service.reconcile_pending);
+    assert_eq!(queue.queued(), 0);
+    assert_eq!(host.sessions().len(), 1);
     peer.abort();
 }
