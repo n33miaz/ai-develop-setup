@@ -563,9 +563,6 @@ class MissingBaseRef(unittest.TestCase):
             self.assertIsNone(routine.ahead_behind(Path(d)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class AuditRegressions(unittest.TestCase):
     def test_output_survives_legacy_console_encoding(self):
         env = {k: v for k, v in __import__("os").environ.items() if k != "PYTHONUTF8"}
@@ -603,3 +600,55 @@ class AuditRegressions(unittest.TestCase):
             rc, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
         self.assertEqual(rc, 0)
         self.assertNotIn("status unavailable", out)
+
+    def test_bom_prefixed_first_line_error_is_detected(self):
+        _, errors = routine.parse_failed_log("job\tstep\t\ufeff2026-12-12T22:54:10.3Z ##[error]boom")
+        self.assertEqual(len(errors), 1)
+
+    def test_echoed_group_marker_does_not_hide_later_errors(self):
+        log = (
+            'tools\tRun tests\t2026-12-12T22:54:10.0Z > log = "##[group]Cleanup\\n##[error] x"\n'
+            "tools\tRun tests\t2026-12-12T22:54:11.0Z ##[error]Process completed with exit code 1.\n"
+        )
+        _, errors = routine.parse_failed_log(log)
+        self.assertEqual(len(errors), 1)
+
+    def test_unclosed_cleanup_group_resets_on_step_change(self):
+        log = (
+            "job1\tCleanup\t2026-12-12T22:54:10.0Z ##[group]Cleanup\n"
+            "job1\tCleanup\t2026-12-12T22:54:11.0Z ##[error]killed\n"
+            "job2\tTests\t2026-12-12T22:54:12.0Z fail\n"
+            "job2\tTests\t2026-12-12T22:54:13.0Z ##[error]exit 1\n"
+        )
+        _, errors = routine.parse_failed_log(log)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("exit 1", errors[0])
+
+    def test_auth_failure_exits_cleanly(self):
+        out, errio = io.StringIO(), io.StringIO()
+        with mock.patch.object(routine, "get_gh_token", side_effect=RuntimeError("gh auth token failed")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(errio):
+            rc = routine.main(["ci", "1"])
+        err = errio.getvalue()
+        self.assertEqual(rc, 1)
+        self.assertIn("gh auth token failed", err)
+
+    def test_lanes_lists_worktrees_when_auth_fails(self):
+        porcelain = "worktree C:/w\nHEAD abc\nbranch refs/heads/x\n\n"
+
+        def fake_run(cmd, env=None, cwd=None):
+            return cp(porcelain) if "worktree" in cmd else cp(rc=128, stderr="fatal")
+
+        o, e = io.StringIO(), io.StringIO()
+        with mock.patch.object(routine, "_run", side_effect=fake_run), \
+                mock.patch.object(routine, "get_gh_token", side_effect=RuntimeError("no auth")), \
+                contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            rc = routine.cmd_lanes([])
+        out, err = o.getvalue(), e.getvalue()
+        self.assertEqual(rc, 1)
+        self.assertIn("C:/w", out)
+        self.assertIn("no auth", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

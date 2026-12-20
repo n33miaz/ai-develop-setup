@@ -181,7 +181,14 @@ CLEANUP_GROUP_RE = re.compile(r"\b(cleanup|teardown|post)\b", re.IGNORECASE)
 RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 
-ERROR_LINE_RE = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?(?:\d{4}-\d\d-\d\dT\S+ )?(?:##\[error\]|::error(?: |::))")
+LOG_LINE_RE = re.compile(r"^(?:([^\t]*\t[^\t]*)\t)?\ufeff*(?:\d{4}-\d\d-\d\dT\S+ )?\ufeff*(.*)$", re.DOTALL)
+ERROR_PAYLOAD_RE = re.compile(r"^(?:##\[error\]|::error(?: |::))")
+
+
+def split_log_line(line: str) -> tuple[str | None, str]:
+    """Split a CI log line into (job/step key or None, payload without BOM and timestamp)."""
+    m = LOG_LINE_RE.match(line)
+    return m.group(1), m.group(2)
 
 
 def configure_output() -> None:
@@ -192,7 +199,7 @@ def configure_output() -> None:
 
 
 def is_error_line(line: str) -> bool:
-    return bool(ERROR_LINE_RE.match(line))
+    return bool(ERROR_PAYLOAD_RE.match(split_log_line(line)[1]))
 
 
 def ahead_behind(path: Path) -> tuple[int, int] | None:
@@ -214,14 +221,19 @@ def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
     lines = log.splitlines()
     real_errors = []
     in_cleanup_group = False
+    last_key = None
     for i, line in enumerate(lines):
-        if "##[group]" in line:
-            in_cleanup_group = bool(CLEANUP_GROUP_RE.search(line.split("##[group]", 1)[1]))
+        key, payload = split_log_line(line)
+        if key != last_key:
+            in_cleanup_group = False
+            last_key = key
+        if payload.startswith("##[group]"):
+            in_cleanup_group = bool(CLEANUP_GROUP_RE.search(payload[len("##[group]"):]))
             continue
-        if "##[endgroup]" in line:
+        if payload.startswith("##[endgroup]"):
             in_cleanup_group = False
             continue
-        if is_error_line(line) and not in_cleanup_group:
+        if ERROR_PAYLOAD_RE.match(payload) and not in_cleanup_group:
             real_errors.append(i)
     if not real_errors:
         return [], []
@@ -339,9 +351,12 @@ def cmd_lanes(argv: list[str]) -> int:
     if current:
         worktrees.append(current)
 
-    token = get_gh_token()
     exit_code = 0
-    prs, pr_error = fetch_open_prs(token)
+    try:
+        token = get_gh_token()
+        prs, pr_error = fetch_open_prs(token)
+    except (RuntimeError, OSError) as exc:
+        prs, pr_error = [], str(exc)
     if pr_error:
         print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
         exit_code = 1
@@ -534,7 +549,11 @@ def main(argv: list[str] | None = None) -> int:
         "orient": cmd_orient,
     }
 
-    return commands[args.command](args.args)
+    try:
+        return commands[args.command](args.args)
+    except (RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
