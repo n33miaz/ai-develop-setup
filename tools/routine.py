@@ -220,20 +220,23 @@ def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
     """
     lines = log.splitlines()
     real_errors = []
-    in_cleanup_group = False
+    groups: list[bool] = []
     last_key = None
     for i, line in enumerate(lines):
         key, payload = split_log_line(line)
         if key != last_key:
-            in_cleanup_group = False
+            groups = []
             last_key = key
         if payload.startswith("##[group]"):
-            in_cleanup_group = bool(CLEANUP_GROUP_RE.search(payload[len("##[group]"):]))
+            groups.append(bool(CLEANUP_GROUP_RE.search(payload[len("##[group]"):])))
             continue
         if payload.startswith("##[endgroup]"):
-            in_cleanup_group = False
+            if groups:
+                groups.pop()
             continue
-        if ERROR_PAYLOAD_RE.match(payload) and not in_cleanup_group:
+        step = key.split("\t", 1)[1] if key and "\t" in key else ""
+        in_cleanup = any(groups) or bool(CLEANUP_GROUP_RE.search(step))
+        if ERROR_PAYLOAD_RE.match(payload) and not in_cleanup:
             real_errors.append(i)
     if not real_errors:
         return [], []
@@ -266,18 +269,27 @@ def cmd_ci(argv: list[str]) -> int:
             return 1
         result = run_gh([
             "api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--paginate",
-            "--jq", ".check_runs[] | select(.conclusion == \"failure\" or .conclusion == \"timed_out\") "
-                    "| {name: .name, id: .id, url: .details_url}",
+            "--jq", ".check_runs[] | {name: .name, id: .id, url: .details_url, "
+                    "conclusion: .conclusion, started: .started_at}",
         ], token=token)
         if result.returncode != 0:
             print(f"Error fetching check runs: {result.stderr.strip()}", file=sys.stderr)
             return 1
 
-        failed_checks = []
+        latest: dict[str, dict] = {}
         for line in result.stdout.splitlines():
             try:
                 check = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            order = (check.get("started") or "", check.get("id") or 0)
+            prev = latest.get(check["name"])
+            if prev is None or order > (prev.get("started") or "", prev.get("id") or 0):
+                latest[check["name"]] = check
+
+        failed_checks = []
+        for check in latest.values():
+            if check.get("conclusion") not in ("failure", "timed_out"):
                 continue
             failed_checks.append(f"{check['name']} (id: {check['id']})")
             m = RUN_URL_RE.search(check.get("url") or "")

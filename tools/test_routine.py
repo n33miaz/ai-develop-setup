@@ -361,9 +361,10 @@ def ci_responder(log_rc=0):
         if args[1].endswith("/pulls/928"):
             return cp(SHA + "\n")
         checks = [
-            {"name": "unit", "id": 11, "url": "https://github.com/o/r/actions/runs/500/job/11"},
-            {"name": "lint", "id": 12, "url": "https://github.com/o/r/actions/runs/500/job/12"},
-            {"name": "e2e", "id": 13, "url": "https://github.com/o/r/actions/runs/600/job/13"},
+            {"name": "unit", "id": 11, "url": "https://github.com/o/r/actions/runs/500/job/11", "conclusion": "failure"},
+            {"name": "lint", "id": 12, "url": "https://github.com/o/r/actions/runs/500/job/12", "conclusion": "failure"},
+            {"name": "e2e", "id": 13, "url": "https://github.com/o/r/actions/runs/600/job/13", "conclusion": "timed_out"},
+            {"name": "docs", "id": 14, "url": "https://github.com/o/r/actions/runs/700/job/14", "conclusion": "success"},
         ]
         return cp("\n".join(json.dumps(c) for c in checks))
     return responder
@@ -392,6 +393,22 @@ class CiPullRequest(unittest.TestCase):
         for c in views:
             self.assertEqual(c[c.index("--repo") + 1], routine.GITHUB_REPO)
         self.assertIn("unit (id: 11)", out)
+
+    def test_superseded_failure_is_ignored(self):
+        old = {"name": "ci-ok", "id": 1, "url": "https://github.com/o/r/actions/runs/10/job/1",
+               "conclusion": "failure", "started": "2026-12-20T06:52:26Z"}
+        new = {"name": "ci-ok", "id": 2, "url": "https://github.com/o/r/actions/runs/20/job/2",
+               "conclusion": "success", "started": "2026-12-20T06:56:06Z"}
+
+        def responder(args):
+            if args[1].endswith("/pulls/928"):
+                return cp(SHA + "\n")
+            return cp("\n".join(json.dumps(c) for c in (old, new)))
+
+        rc, out, _, calls = run_cli(routine.cmd_ci, ["928"], responder)
+        self.assertEqual(rc, 0)
+        self.assertIn("(none)", out)
+        self.assertEqual([c for c in calls if c[:2] == ["run", "view"]], [])
 
     def test_log_failure_is_nonzero(self):
         rc, out, _, _ = run_cli(routine.cmd_ci, ["928"], ci_responder(log_rc=1))
@@ -537,6 +554,18 @@ class CleanupGroups(unittest.TestCase):
         self.assertEqual(errors, ["##[error] real"])
         self.assertIn("out", context)
         self.assertEqual(context[-1], "out")
+
+    def test_error_after_endgroup_in_post_step_ignored(self):
+        log = (
+            "job\tPost Checkout\t2026-12-20T06:52:20.0Z ##[group]Post Checkout\n"
+            "job\tPost Checkout\t2026-12-20T06:52:20.1Z ##[endgroup]\n"
+            "job\tPost Checkout\t2026-12-20T06:52:20.2Z ##[error]canceled\n"
+        )
+        self.assertEqual(routine.parse_failed_log(log), ([], []))
+
+    def test_nested_group_keeps_cleanup_state(self):
+        log = "##[group]Cleanup\n##[group]inner\n##[endgroup]\n##[error] noise\n##[endgroup]\n"
+        self.assertEqual(routine.parse_failed_log(log), ([], []))
 
     def test_postgresql_group_is_not_post(self):
         log = "##[group]Run PostgreSQL tests\n##[error] db failed\n##[endgroup]\n"
