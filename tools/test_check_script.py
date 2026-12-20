@@ -1,0 +1,138 @@
+import contextlib
+import io
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_script as cs
+import machine_facts as facts
+
+HAS_PS51 = shutil.which("powershell.exe") is not None
+BOM = b"\xef\xbb\xbf"
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def script(self, content):
+        path = self.root / "case.ps1"
+        path.write_bytes(content if isinstance(content, bytes) else content.encode("ascii"))
+        return path
+
+
+class StaticTests(unittest.TestCase):
+    def test_ascii_needs_no_bom(self):
+        self.assertEqual(cs.non_ascii_findings(b"Get-Date\n"), [])
+
+    def test_non_ascii_without_bom_is_reported_with_its_line(self):
+        found = cs.non_ascii_findings("a\nolá\n".encode("utf-8"))
+        self.assertEqual([(f["code"], f["line"]) for f in found], [("non-ascii-no-bom", 2)])
+
+    def test_bom_clears_non_ascii(self):
+        self.assertEqual(cs.non_ascii_findings(BOM + "olá\n".encode("utf-8")), [])
+
+    def test_defaults_are_parameters(self):
+        settings = facts.load_config()["script_check"]
+        self.assertEqual(settings["powershell"], "powershell.exe")
+        self.assertIn("Read-Host", settings["avoid_commands"])
+        self.assertGreater(settings["timeout_seconds"], 0)
+
+    def test_hand_over_line_is_one_line(self):
+        line = cs.hand_over_line(Path("x.ps1"), {"powershell": "powershell.exe"})
+        self.assertNotIn("\n", line)
+        self.assertNotIn("&&", line)
+
+    def test_missing_script_is_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cs.main(["no-such-file.ps1"]), 2)
+
+    def test_config_without_the_table_falls_back_to_defaults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "empty.toml"
+            config.write_bytes(b"")
+            script = Path(folder) / "ok.ps1"
+            script.write_bytes(b"Get-Date\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = cs.main([str(script), "--config", str(config), "--powershell", str(Path(folder) / "absent.exe")])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_unusable_powershell_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "ok.ps1"
+            script.write_bytes(b"Get-Date\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = cs.main([str(script), "--powershell", str(Path(folder) / "absent.exe")])
+        self.assertEqual(code, 2)
+
+
+@unittest.skipUnless(HAS_PS51, "needs Windows PowerShell 5.1")
+class LiveTests(TempDirTest):
+    settings = None
+
+    def codes(self, content):
+        settings = facts.load_config()["script_check"]
+        found = cs.check(self.script(content), settings, facts.human_path())
+        self.assertIsNotNone(found)
+        return [item["code"] for item in found]
+
+    def test_clean_script_passes(self):
+        self.assertEqual(self.codes("Get-ChildItem -Path $PSScriptRoot -Force | Out-Null\n"), [])
+
+    def test_chain_operator_is_a_parse_error(self):
+        self.assertEqual(self.codes("Get-Date && Get-Date\n"), ["parse-error"])
+
+    def test_missing_binary(self):
+        self.assertEqual(self.codes("NoSuchTool905 --version\n"), ["command-not-found"])
+
+    def test_own_function_is_not_missing(self):
+        self.assertEqual(self.codes("function Hello { 1 }\nHello\n"), [])
+
+    def test_invalid_enum_value(self):
+        self.assertEqual(
+            self.codes("Set-Content -Path $PSScriptRoot -Value 1 -Encoding Bogus\n"),
+            ["parameter-value-invalid"],
+        )
+
+    def test_missing_parameter(self):
+        self.assertEqual(self.codes("'{}' | ConvertFrom-Json -AsHashtable\n"), ["parameter-missing"])
+
+    def test_read_host_is_avoided(self):
+        self.assertEqual(self.codes("Read-Host\n"), ["avoid-command"])
+
+    def test_relative_path(self):
+        self.assertEqual(self.codes("Get-Content .\\data.txt\n"), ["relative-path"])
+
+    def test_required_elevation(self):
+        self.assertIn("requires-admin", self.codes("#Requires -RunAsAdministrator\nGet-Date\n"))
+
+    def test_bom_script_with_accents_passes(self):
+        self.assertEqual(self.codes(BOM + "Write-Output 'olá'\n".encode("utf-8")), [])
+
+    def test_main_prints_the_hand_over_line_for_a_clean_script(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cs.main([str(self.script("Get-Date | Out-Null\n"))])
+        self.assertEqual(code, 0)
+        self.assertIn("-File", out.getvalue().splitlines()[-1])
+
+    def test_run_executes_a_clean_script(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cs.main([str(self.script("Write-Output 'ran-905'\n")), "--run"])
+        self.assertEqual(code, 0)
+        self.assertIn("ran-905", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
