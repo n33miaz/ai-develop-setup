@@ -467,6 +467,58 @@ class AuditRegressions(InboxCase):
             with self.assertRaises(inbox.InboxError):
                 inbox.load_store(self.paths["store"])
 
+    def test_config_values_are_validated_as_a_class(self):
+        base = inbox.CONFIG.read_text(encoding="utf-8")
+        cases = {
+            "no lock path": re.sub(r"(?m)^lock = .*$\n", "", base),
+            "nan timeout": base.replace("lock_timeout_seconds = 10.0", "lock_timeout_seconds = nan"),
+            "negative timeout": base.replace("lock_timeout_seconds = 10.0", "lock_timeout_seconds = -1"),
+            "string timeout": base.replace("lock_timeout_seconds = 10.0", 'lock_timeout_seconds = "5"'),
+            "no timeout": base.replace("lock_timeout_seconds = 10.0\n", ""),
+            "multiline title": base.replace('title = "Owner tasks"', 'title = """Owner\ntasks"""'),
+            "comment title": base.replace('title = "Owner tasks"', 'title = "a <!-- b"'),
+            "string priorities": re.sub(r"(?m)^priorities = .*$", 'priorities = "normal"', base),
+            "spaced priority": re.sub(r"(?m)^priorities = .*$", 'priorities = ["normal", "very high"]', base),
+        }
+        for index, (name, text) in enumerate(cases.items()):
+            path = self.folder / ("cfg%d.toml" % index)
+            path.write_text(text, encoding="utf-8")
+            overrides = dict(self.paths)
+            if name == "no lock path":
+                overrides["lock"] = None
+            with self.assertRaises(inbox.InboxError, msg=name):
+                inbox.load_config(path, overrides=overrides)
+
+    def test_store_schema_and_bounds_are_validated(self):
+        good = {"id": 1, "text": "a", "priority": "normal", "due": None, "state": "open"}
+        cases = {
+            "negative next_id": {"next_id": -2, "items": []},
+            "zero next_id": {"next_id": 0, "items": []},
+            "negative revision": {"revision": -1, "items": []},
+            "bad rendered_rev": {"rendered_rev": "bad", "items": []},
+            "empty item": {"items": [{}]},
+            "non-dict item": {"items": ["x"]},
+            "duplicate ids": {"items": [good, dict(good)]},
+            "bad state": {"items": [dict(good, state="weird")]},
+            "bad check": {"items": [dict(good, check={"path": 3})]},
+            "non-int id": {"items": [dict(good, id="1")]},
+        }
+        self.paths["store"].parent.mkdir(parents=True, exist_ok=True)
+        for name, patch in cases.items():
+            store = {"version": 1, "revision": 0, "next_id": 5, "items": []}
+            store.update(patch)
+            self.paths["store"].write_text(json.dumps(store), encoding="utf-8")
+            with self.assertRaises(inbox.InboxError, msg=name):
+                inbox.load_store(self.paths["store"])
+        store = {"version": 1, "revision": 0, "next_id": 5, "rendered_rev": 0, "items": [good]}
+        self.paths["store"].write_text(json.dumps(store), encoding="utf-8")
+        self.assertEqual(inbox.load_store(self.paths["store"])["items"], [good])
+
+    def test_empty_check_path_is_refused(self):
+        for value in ("", "   "):
+            with self.assertRaises(inbox.InboxError):
+                inbox.add(self.config, "wait for file", check_path=value)
+
     def test_reopen_at_current_revision_gets_a_new_fence(self):
         self.add("item")
         self.edit("- [ ] !normal item", "- [x] !normal item")

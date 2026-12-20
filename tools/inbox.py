@@ -48,11 +48,25 @@ def _checked_config(config, overrides):
     for key, value in (overrides or {}).items():
         if value is not None:
             config["paths"][key] = str(value)
-    paths = {k: Path(os.path.realpath(os.path.expanduser(v))) for k, v in config["paths"].items()}
+    names = ("store", "markdown", "lock")
+    if not all(isinstance(config["paths"].get(k), str) and config["paths"][k].strip() for k in names):
+        raise InboxError("paths.store, paths.markdown and paths.lock must be non-empty strings")
+    paths = {k: Path(os.path.realpath(os.path.expanduser(config["paths"][k]))) for k in names}
     if len({os.path.normcase(p) for p in paths.values()}) != len(paths):
         raise InboxError("store, markdown and lock must be different files")
     config["paths"] = paths
-    if config["items"]["default_priority"] not in config["items"]["priorities"]:
+    title = config["markdown"]["title"]
+    if not isinstance(title, str) or not title.strip() or title != title.strip() or "<!--" in title or len(title.splitlines()) != 1:
+        raise InboxError("markdown.title must be one non-empty line without '<!--'")
+    priorities = config["items"]["priorities"]
+    if not isinstance(priorities, list) or not priorities or not all(
+        isinstance(p, str) and p and not re.search(r"\s", p) for p in priorities
+    ):
+        raise InboxError("items.priorities must be a list of names without whitespace")
+    timeout = config["sync"]["lock_timeout_seconds"]
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
+        raise InboxError("sync.lock_timeout_seconds must be a finite number of at least 0")
+    if config["items"]["default_priority"] not in priorities:
         raise InboxError("items.default_priority is not one of items.priorities")
     _positive_int(config["check"]["max_file_bytes"], "check.max_file_bytes", 1)
     _positive_int(config["sync"]["write_attempts"], "sync.write_attempts", 1)
@@ -129,6 +143,25 @@ def write_atomic(path, text, attempts, unchanged=None):
             os.unlink(temp)
 
 
+def _valid_item(item):
+    if not isinstance(item, dict):
+        return False
+    ident = item.get("id")
+    if isinstance(ident, bool) or not isinstance(ident, int) or ident < 1:
+        return False
+    if not all(isinstance(item.get(k), str) for k in ("text", "priority")):
+        return False
+    if item.get("due") is not None and not isinstance(item["due"], str):
+        return False
+    if item.get("state") not in ("open", "done", "dropped"):
+        return False
+    for key in ("hand_rev", "shown_rev", "closed_rev"):
+        if key in item and (isinstance(item[key], bool) or not isinstance(item[key], int) or item[key] < 0):
+            return False
+    check = item.get("check")
+    return check is None or (isinstance(check, dict) and isinstance(check.get("path"), str))
+
+
 def load_store(path):
     text = read_text(path)
     if text is None:
@@ -138,9 +171,17 @@ def load_store(path):
         version = store["version"]
         if isinstance(version, bool) or version != 1 or not isinstance(store["items"], list):
             raise ValueError
-        for key in ("revision", "next_id"):
-            if isinstance(store[key], bool) or not isinstance(store[key], int):
+        for key, minimum in (("revision", 0), ("next_id", 1), ("rendered_rev", 0)):
+            if key in store and (isinstance(store[key], bool) or not isinstance(store[key], int) or store[key] < minimum):
                 raise ValueError
+        for key in ("revision", "next_id"):
+            if key not in store:
+                raise ValueError
+        ids = set()
+        for item in store["items"]:
+            if not _valid_item(item) or item["id"] in ids or item["id"] >= store["next_id"]:
+                raise ValueError
+            ids.add(item["id"])
     except (ValueError, KeyError, TypeError):
         raise InboxError("%s is not a version 1 inbox store; nothing was changed" % path) from None
     return store
@@ -334,6 +375,8 @@ def add(config, text, priority=None, due=None, check_path=None, pattern=None):
     if len(text.splitlines()) != 1 or "<!--" in text or not survives:
         raise InboxError("text must be one line, without '<!--' and without a trailing due:DATE")
     check = None
+    if check_path is not None and not check_path.strip():
+        raise InboxError("--check-path must not be empty")
     if check_path is not None and denied(os.path.abspath(os.path.expanduser(check_path)), config):
         raise InboxError("refusing to check a credential-like file")
     if pattern is not None and check_path is None:
