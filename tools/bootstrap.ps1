@@ -309,6 +309,26 @@ function Assert-ZipDirectoryWithinLimit {
     } finally { $file.Dispose() }
 }
 
+function New-ExtractFolder {
+    param([string] $Root, [string] $Relative, [hashtable] $Locks)
+
+    # One segment at a time, each held open until extraction ends, so no folder can be swapped for a link.
+    $current = $Root.TrimEnd('\')
+    $key = ''
+    foreach ($segment in $Relative -split '\\') {
+        if (-not $segment) { continue }
+        $current = $current + '\' + $segment
+        $key = ($key + '\' + $segment).ToLowerInvariant()
+        if ($Locks.ContainsKey($key)) { continue }
+        if (Test-Path -LiteralPath $current) {
+            if (Test-ReparsePoint $current) { Stop-Bootstrap "path goes through a link: $current" }
+        } else {
+            [void] [IO.Directory]::CreateDirectory($current)
+        }
+        $Locks[$key] = Lock-Folder $current
+    }
+}
+
 function Expand-Package {
     param([string] $ZipPath, [string] $Destination, [int64] $MaxEntries, [int64] $MaxBytes, [string] $LauncherHash)
 
@@ -336,6 +356,7 @@ function Expand-Package {
 
         New-Item -ItemType Directory -Path $Destination | Out-Null
         $rootLock = Lock-Folder $Destination
+        $folderLocks = @{}
         $root = $Destination.TrimEnd('\') + '\'
         $written = [int64] 0
         foreach ($entry in $archive.Entries) {
@@ -344,10 +365,10 @@ function Expand-Package {
                 Stop-Bootstrap "entry leaves the target folder: $($entry.FullName)"
             }
             if ($entry.FullName.EndsWith('/')) {
-                New-Item -ItemType Directory -Force -Path $path | Out-Null
+                New-ExtractFolder $Destination $path.Substring($root.Length) $folderLocks
                 continue
             }
-            New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($path)) | Out-Null
+            New-ExtractFolder $Destination ([IO.Path]::GetDirectoryName($path) + '\').Substring($root.Length) $folderLocks
             $in = $entry.Open()
             try {
                 $out = Open-NewFile $path 1
@@ -373,7 +394,20 @@ function Expand-Package {
             $onDisk = Get-StreamSha256 $stream $MaxBytes
         } finally { $stream.Dispose() }
         if ($onDisk -ne $LauncherHash) { Stop-Bootstrap 'extracted ads-launcher.exe does not match the trusted sha256' }
-    } finally { $archive.Dispose(); if ($rootLock) { $rootLock.Dispose() } }
+    } finally {
+        $archive.Dispose()
+        if ($folderLocks) { foreach ($lock in $folderLocks.Values) { $lock.Dispose() } }
+        if ($rootLock) { $rootLock.Dispose() }
+    }
+}
+
+function Test-PackageVersion {
+    param([string] $Value)
+
+    # Same rule as tools/package/build_package.py, so only names the packager can produce are fetched.
+    $id = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+    $pattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-' + $id + '(\.' + $id + ')*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z'
+    return [bool] ($Value.Length -le 64 -and $Value -cmatch $pattern)
 }
 
 function Resolve-LocalPath {
@@ -381,8 +415,11 @@ function Resolve-LocalPath {
 
     if (-not $Path -or $Path.Contains('::')) { return $null }
     if ($Path -match '^[\\/]{2}') { return $null }
+    # A path without a drive letter resolves against the current location, which may itself be a share.
+    if ($Path -notmatch '^[A-Za-z]:' -and ([string] (Get-Location).ProviderPath).StartsWith('\\')) { return $null }
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $resolved -or @($resolved).Count -ne 1 -or $resolved.Provider.Name -ne 'FileSystem') { return $null }
+    if (([string] $resolved.ProviderPath).StartsWith('\\')) { return $null }
     return $resolved.ProviderPath
 }
 
@@ -517,6 +554,7 @@ if (-not $Source) { Stop-Bootstrap 'no source configured: set bootstrap_source o
 $channel = [string] $settings['package_channel']
 if ($channel -notin @('prerelease', 'stable')) { Stop-Bootstrap 'package_channel must be prerelease or stable' }
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$') { Stop-Bootstrap 'version has unsafe characters' }
+if (-not (Test-PackageVersion $Version)) { Stop-Bootstrap 'version must be a semantic version such as 0.1.0-dev.1' }
 $suffix = [string] $settings['manifest_signature_suffix']
 if ($suffix -notmatch '^\.[A-Za-z0-9_-][A-Za-z0-9._-]*$' -or $suffix.EndsWith('.') -or $suffix.Contains('..')) {
     Stop-Bootstrap 'manifest_signature_suffix must be a file extension such as .sig'

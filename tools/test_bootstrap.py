@@ -274,6 +274,8 @@ class BootstrapTests(unittest.TestCase):
     def powershell(self, snippet: str, *functions: str, cwd=None):
         script = SCRIPT.read_text(encoding="utf-8")
         defs = []
+        if functions == ("*",):
+            functions = tuple(n for n in re.findall(r"(?m)^function ([A-Za-z0-9-]+) \{", script) if n != "Stop-Bootstrap")
         for name in ("Stop-Bootstrap", *functions):
             match = re.search(rf"(?ms)^function {re.escape(name)} {{.*?^}}", script)
             self.assertIsNotNone(match, name)
@@ -579,6 +581,129 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("leaves the target folder", result.stdout + result.stderr)
         self.assertNotIn("removed by path", result.stdout + result.stderr)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_relative_path_from_a_unc_location_is_not_resolved(self) -> None:
+        snippet = (
+            "$script:touched = $false\n"
+            "function Get-Location { [pscustomobject]@{ ProviderPath = '\\\\host\\share\\dir' } }\n"
+            "function Resolve-Path { $script:touched = $true\n"
+            "  [pscustomobject]@{ ProviderPath = '\\\\host\\share\\dir\\installer.toml'; Provider = [pscustomobject]@{ Name = 'FileSystem' } } }\n"
+            "foreach ($p in 'installer.toml', '.\\installer.toml', '\\installer.toml', 'sub/installer.toml') {\n"
+            "  if (Resolve-LocalPath $p) { throw \"resolved $p\" }\n"
+            "}\n"
+            "if ($script:touched) { throw 'Resolve-Path was called' }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_path_that_resolves_to_unc_is_not_returned(self) -> None:
+        snippet = (
+            "function Get-Location { [pscustomobject]@{ ProviderPath = 'C:\\work' } }\n"
+            "$script:answer = '\\\\host\\share\\installer.toml'\n"
+            "function Resolve-Path { [pscustomobject]@{ ProviderPath = $script:answer; Provider = [pscustomobject]@{ Name = 'FileSystem' } } }\n"
+            "if (Resolve-LocalPath 'X:\\installer.toml') { throw 'unc resolved' }\n"
+            "if (Resolve-LocalPath 'installer.toml') { throw 'unc resolved from a relative path' }\n"
+            "$script:answer = 'C:\\work\\installer.toml'\n"
+            "if ((Resolve-LocalPath 'installer.toml') -ne 'C:\\work\\installer.toml') { throw 'local path refused' }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_extracted_folder_swapped_for_a_junction_gets_nothing_outside(self) -> None:
+        inside = self.base / "inside3"
+        outside = self.base / "outside3"
+        inside.mkdir()
+        outside.mkdir()
+        probe = inside / "probe"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(probe), str(outside)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a junction here")
+        os.rmdir(probe)
+        package = self.base / "swap.zip"
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("ads-launcher.exe", b"launcher")
+            archive.writestr("sub/a.txt", b"a")
+            archive.writestr("other.txt", b"o")
+            archive.mkdir("sub/nested/dir")
+            archive.writestr("sub/nested/b.txt", b"b")
+        destination = inside / "ads-x"
+        # Once sub/a.txt is closed, another principal tries to replace sub with a junction to outside.
+        snippet = (
+            "Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem\n"
+            "$script:original = ${function:Assert-HandleInside}\n"
+            "$script:swap = 'not tried'\n"
+            "function Assert-HandleInside { param($Handle, [string] $Root)\n"
+            "  & $script:original $Handle $Root\n"
+            "  if ($script:swap -eq 'not tried' -and (Get-HandlePath $Handle.DangerousGetHandle()).EndsWith('\\other.txt')) {\n"
+            "    try { [IO.Directory]::Move(\"$Root\\sub\", \"$Root\\sub-old\") } catch { $script:swap = 'refused'; return }\n"
+            f"    cmd /c mklink /J \"$Root\\sub\" \"{outside}\" | Out-Null\n"
+            "    $script:swap = 'done'\n"
+            "  }\n"
+            "}\n"
+            f"try {{ Expand-Package '{package}' '{destination}' 100 100000 '{LAUNCHER_SHA}' }}\n"
+            "finally { Write-Output \"swap: $script:swap\" }\n"
+        )
+        result = self.powershell(snippet, "*")
+        self.assertIn("swap:", result.stdout, result.stderr)
+        self.assertEqual(list(outside.iterdir()), [], result.stdout + result.stderr)
+        self.assertIn("swap: refused", result.stdout, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((destination / "sub" / "nested" / "b.txt").read_bytes(), b"b")
+        self.assertTrue((destination / "sub" / "nested" / "dir").is_dir())
+
+    def test_extraction_refuses_a_folder_that_is_a_junction(self) -> None:
+        inside = self.base / "inside4"
+        outside = self.base / "outside4"
+        inside.mkdir()
+        outside.mkdir()
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(inside / "sub"), str(outside)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("cannot create a junction here")
+        snippet = (
+            f"$root = '{inside}'; $locks = @{{}}\n"
+            "try { New-ExtractFolder $root 'sub\\nested' $locks } finally { $locks.Values | ForEach-Object { $_.Dispose() } }\n"
+        )
+        result = self.powershell(snippet, "*")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bootstrap blocked", result.stdout + result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_refuses_a_version_the_packager_refuses(self) -> None:
+        folder = self.source / "prerelease"
+        for index, bad in enumerate(("0.1.0.", "0.1..0", "0.1.0-dev..1", "01.2.3")):
+            with self.subTest(version=bad):
+                for suffix in (".zip", ".update.json", ".update.json.sig"):
+                    shutil.copy(folder / f"ads-{VERSION}{suffix}", folder / f"ads-{bad}{suffix}")
+                target = self.work / f"t{index}"
+                args = [SHELL, "-NoProfile", "-NonInteractive", "-File", str(SCRIPT), "-Version", bad,
+                        "-Target", str(target), "-PublicKey", str(self.key), "-Source", str(self.source),
+                        "-Mode", "download", "-LauncherSha256", LAUNCHER_SHA]
+                result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                        errors="replace", timeout=120)
+                self.assert_refused(result, "semantic version")
+                self.assertFalse(target.exists())
+
+    def test_version_check_matches_the_packager(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools" / "package"))
+        try:
+            import build_package
+        finally:
+            sys.path.pop(0)
+        samples = ["0.1.0", "0.1.0-dev.1", "1.2.3+build.5", "1.2.3-rc.1+b", "1.2.3+" + "a" * 58,
+                   "1.2.3+" + "a" * 59, "0.1.0.", "0.1..0", "1.2", "01.2.3", "1.2.3-01", "1.2.3-",
+                   "1.2.3+", "1.2.3-a..b", "1.2.3\n", "v1.2.3", "1.2.3-0a", "1.2.3-x-y"]
+        expected = []
+        for sample in samples:
+            try:
+                build_package.check_version(sample)
+                expected.append("1")
+            except build_package.PackageError:
+                expected.append("0")
+        literals =", ".join('"' + s.replace("\n", "`n") + '"' for s in samples)
+        snippet = f"(@({literals}) | ForEach-Object {{ if (Test-PackageVersion $_) {{ '1' }} else {{ '0' }} }}) -join ''\n"
+        result = self.powershell(snippet, "Test-PackageVersion")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "".join(expected))
 
     def test_workflow_filter_lists_each_path_once(self) -> None:
         text = (ROOT / ".github" / "workflows" / "clean-pc.yml").read_text(encoding="utf-8")
