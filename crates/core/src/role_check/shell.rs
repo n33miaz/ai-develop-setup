@@ -60,7 +60,7 @@ struct CaseArm {
 
 /// Words that may precede `case` in the same simple command.
 const CASE_PREFIX: &[&str] = &[
-    "if", "then", "elif", "else", "do", "while", "until", "!", "time",
+    "if", "then", "elif", "else", "do", "while", "until", "!", "time", "{", "coproc",
 ];
 
 struct Lexer {
@@ -81,6 +81,9 @@ struct Lexer {
     closed: bool,
     cases: Vec<CaseArm>,
     case_wait: bool,
+    /// Only finds where the text ends; substitutions are left to the caller.
+    scan: bool,
+    after_quote: bool,
 }
 
 impl Lexer {
@@ -103,6 +106,8 @@ impl Lexer {
             closed: false,
             cases: Vec::new(),
             case_wait: false,
+            scan: false,
+            after_quote: false,
         }
     }
 
@@ -111,11 +116,45 @@ impl Lexer {
     }
 
     fn push(&mut self, c: char) {
+        self.after_quote = false;
         self.word.get_or_insert_with(String::new).push(c);
     }
 
     fn push_text(&mut self, text: &str) {
+        self.after_quote = false;
         self.word.get_or_insert_with(String::new).push_str(text);
+    }
+
+    /// Offset of the `n`-th char after the cursor once `\<newline>` pairs are removed.
+    fn nth(&self, n: usize) -> usize {
+        let mut ahead = 0;
+        for _ in 0..n {
+            ahead = self.skip_cont(ahead + 1);
+        }
+        ahead
+    }
+
+    fn is_newline(&self, c: char) -> bool {
+        c == '\n' || (c == '\r' && self.dialect == Dialect::Powershell)
+    }
+
+    /// PowerShell starts a new token here, so `#`, `<#` and `@'` are special.
+    fn token_start(&self) -> bool {
+        let Some(word) = self.word.as_deref() else {
+            return true;
+        };
+        if self.after_quote || word.ends_with(',') {
+            return true;
+        }
+        let first = self.words.first().map_or(word, String::as_str);
+        if !first.starts_with(|c: char| c == '$' || c.is_ascii_digit()) {
+            return false;
+        }
+        let tail = word
+            .rsplit(['=', '+', '-', '*', '/', '%', ','])
+            .next()
+            .unwrap_or("");
+        tail.is_empty() || tail.starts_with('$') || tail.chars().all(|c| c.is_ascii_digit())
     }
 
     fn touch(&mut self) {
@@ -155,15 +194,26 @@ impl Lexer {
     /// keyword that may precede it.
     fn case_head(&self) -> Option<usize> {
         let mut i = 0;
-        while i < self.words.len() && self.plain[i] && CASE_PREFIX.contains(&self.words[i].as_str())
-        {
-            i += 1;
+        while i < self.words.len() && self.plain[i] {
+            let w = self.words[i].as_str();
+            if w == "function" && i + 2 < self.words.len() && self.words[i + 2] == "{" {
+                i += 3;
+            } else if w == "time" && self.words.get(i + 1).is_some_and(|p| p == "-p") {
+                i += 2;
+            } else if CASE_PREFIX.contains(&w) {
+                i += 1;
+            } else {
+                break;
+            }
         }
         (i < self.words.len() && self.plain[i] && self.words[i] == "case").then_some(i)
     }
 
     /// The `in` about to be pushed completes `case WORD in`, on one line or after a newline.
     fn opens_case(&self) -> bool {
+        if self.dialect != Dialect::Posix {
+            return false;
+        }
         if self.words.is_empty() {
             return self.case_wait;
         }
@@ -224,10 +274,11 @@ impl Lexer {
                     self.pos += 1;
                     self.read_heredocs();
                 }
-                '&' if posix && self.peek(1) == Some('>') => {
-                    self.pos += 1;
+                '&' if posix && self.peek(self.nth(1)) == Some('>') => {
+                    self.pos += self.nth(1);
                     self.redirection('>');
                 }
+                ';' if self.esac_first() && self.cases.len() > 1 => self.end_command(),
                 '(' if self.in_pattern() => {
                     let leading = self.words.is_empty() && self.word.is_none();
                     if let Some(arm) = self.cases.last_mut().filter(|_| !leading) {
@@ -256,12 +307,12 @@ impl Lexer {
                     self.end_word();
                     self.pos += 1;
                 }
-                ';' if self.in_case_body() && matches!(self.peek(1), Some(';' | '&')) => {
+                ';' if self.in_case_body() && matches!(self.peek(self.nth(1)), Some(';' | '&')) => {
                     self.end_command();
-                    let and = self.peek(1) == Some('&');
-                    self.pos += 2;
-                    if !and && self.peek(0) == Some('&') {
-                        self.pos += 1;
+                    let and = self.peek(self.nth(1)) == Some('&');
+                    self.pos += self.nth(1) + 1;
+                    if !and && self.peek(self.skip_cont(0)) == Some('&') {
+                        self.pos += self.skip_cont(0) + 1;
                     }
                     if let Some(arm) = self.cases.last_mut() {
                         arm.pattern = true;
@@ -289,7 +340,7 @@ impl Lexer {
                     self.end_command();
                     self.pos += 1;
                 }
-                '#' if self.word.is_none() => self.skip_line(),
+                '#' if self.word.is_none() || (!posix && self.token_start()) => self.skip_line(),
                 '\'' => {
                     self.pos += 1;
                     self.quoted = true;
@@ -303,8 +354,12 @@ impl Lexer {
                             break;
                         }
                     }
+                    self.after_quote = true;
                 }
-                '"' => self.double_quoted(),
+                '"' => {
+                    self.double_quoted();
+                    self.after_quote = true;
+                }
                 '\\' if posix => {
                     self.pos += 1;
                     match self.peek(0) {
@@ -327,8 +382,10 @@ impl Lexer {
                     self.pos += 1;
                     self.quoted = true;
                     match self.peek(0) {
-                        Some('\r') if self.peek(1) == Some('\n') => self.pos += 2,
-                        Some('\n') => self.pos += 1,
+                        Some('\r') if self.word.is_none() && self.peek(1) == Some('\n') => {
+                            self.pos += 2;
+                        }
+                        Some('\r' | '\n') if self.word.is_none() => self.pos += 1,
                         Some('u') if self.peek(1) == Some('{') => {
                             self.pos += 2;
                             let ch = self.unicode_escape();
@@ -342,7 +399,7 @@ impl Lexer {
                     }
                 }
                 '$' => self.dollar(),
-                '<' if !posix && self.peek(1) == Some('#') && self.word.is_none() => {
+                '<' if !posix && self.peek(1) == Some('#') && self.token_start() => {
                     self.skip_block_comment();
                 }
                 '<' if !posix && self.peek(1) == Some('#') => {
@@ -350,7 +407,9 @@ impl Lexer {
                     self.pos += 1;
                 }
                 '<' | '>' => self.redirection(c),
-                '@' if !posix && self.here_string_opens() => self.here_string(),
+                '@' if !posix && self.token_start() && self.here_string_opens() => {
+                    self.here_string();
+                }
                 _ => {
                     self.push(c);
                     self.pos += 1;
@@ -371,7 +430,7 @@ impl Lexer {
 
     fn skip_line(&mut self) {
         while let Some(c) = self.peek(0) {
-            if c == '\n' {
+            if self.is_newline(c) {
                 break;
             }
             self.pos += 1;
@@ -424,15 +483,27 @@ impl Lexer {
         text
     }
 
-    /// Text of a `$'...'` word with its ANSI-C escapes decoded.
+    /// Text of a `$'...'` word with its ANSI-C escapes decoded. Like bash, the
+    /// closing quote is found first (a backslash pairs with the next char).
     fn ansi_c_text(&mut self) -> String {
-        let mut text = String::new();
+        let start = self.pos;
         while let Some(c) = self.peek(0) {
-            self.pos += 1;
-            match c {
-                '\'' => break,
-                '\\' => self.ansi_c_escape(&mut text),
-                _ => text.push(c),
+            if c == '\'' {
+                break;
+            }
+            self.pos += if c == '\\' { 2 } else { 1 };
+        }
+        let end = self.pos.min(self.src.len());
+        self.pos = (end + 1).min(self.src.len());
+        let raw: Rc<[char]> = self.src[start..end].into();
+        let mut decoder = Lexer::new(raw, 0, Dialect::Posix, 0, self.nest);
+        let mut text = String::new();
+        while let Some(c) = decoder.peek(0) {
+            decoder.pos += 1;
+            if c == '\\' {
+                decoder.ansi_c_escape(&mut text);
+            } else {
+                text.push(c);
             }
         }
         if let Some(nul) = text.find('\0') {
@@ -482,7 +553,11 @@ impl Lexer {
             'u' => self.hex_digits(4, 16).and_then(char::from_u32),
             'U' => self.hex_digits(8, 16).and_then(char::from_u32),
             'c' => self.peek(0).map(|k| {
-                self.pos += 1;
+                self.pos += if k == '\\' && self.peek(1) == Some('\\') {
+                    2
+                } else {
+                    1
+                };
                 char::from_u32(u32::from(k) & 0x1f).unwrap_or('\0')
             }),
             _ => None,
@@ -541,7 +616,7 @@ impl Lexer {
                 }
                 '$' if matches!(self.peek(self.skip_cont(0)), Some('(' | '{')) => {
                     self.pos -= 1;
-                    self.dollar();
+                    self.dollar_in(true);
                 }
                 _ => self.push(c),
             }
@@ -559,15 +634,21 @@ impl Lexer {
     }
 
     fn dollar(&mut self) {
+        self.dollar_in(false);
+    }
+
+    fn dollar_in(&mut self, in_double_quotes: bool) {
         self.pos += self.skip_cont(1) - 1;
-        match (self.peek(1), self.peek(2)) {
+        match (self.peek(1), self.peek(self.skip_cont(2))) {
             (Some('('), Some('(')) if self.dialect == Dialect::Posix => {
                 self.pos += 1;
                 let body = self.paren_body();
-                if is_arithmetic(&body) {
-                    self.scan_substitutions(&body);
-                } else {
-                    self.substitute(&body);
+                if !self.scan {
+                    if self.is_arithmetic(&body) {
+                        self.scan_substitutions(&body);
+                    } else {
+                        self.substitute(&body);
+                    }
                 }
                 self.touch();
             }
@@ -583,7 +664,7 @@ impl Lexer {
             }
             (Some('{'), _) => {
                 self.pos += 1;
-                self.braced();
+                self.braced(in_double_quotes);
                 self.touch();
             }
             (Some('\''), _) if self.dialect == Dialect::Posix => {
@@ -611,6 +692,7 @@ impl Lexer {
         }
         let mut sub = Lexer::new(Rc::clone(&self.src), start, self.dialect, 0, self.nest + 1);
         sub.stop_at_close = true;
+        sub.scan = true;
         sub.run();
         self.out.incomplete |= sub.out.incomplete;
         let end = sub.pos.min(self.src.len());
@@ -619,7 +701,7 @@ impl Lexer {
     }
 
     /// Text after the `{` of a `${...}` at the cursor.
-    fn braced(&mut self) {
+    fn braced(&mut self, in_double_quotes: bool) {
         if self.nest >= NEST_LIMIT {
             self.out.incomplete = true;
             self.pos = self.src.len();
@@ -627,7 +709,7 @@ impl Lexer {
         }
         self.nest += 1;
         if self.dialect == Dialect::Posix {
-            self.braced_posix();
+            self.braced_posix(in_double_quotes);
         } else {
             self.braced_powershell();
         }
@@ -646,28 +728,38 @@ impl Lexer {
         self.pos = self.pos.min(self.src.len());
     }
 
-    /// POSIX parameter expansion: only `${` nests, quotes and `$(...)` inside are respected.
-    fn braced_posix(&mut self) {
+    /// POSIX parameter expansion: only `${` nests, quotes and substitutions inside are respected.
+    fn braced_posix(&mut self, in_double_quotes: bool) {
         self.pos += 1;
         let mut level = 1usize;
         while let Some(c) = self.peek(0) {
             match c {
                 '\\' => self.pos += 2,
+                '\'' if in_double_quotes => self.ambiguous_quote(),
                 '\'' => {
                     self.pos += 1;
                     self.until_quote('\'');
+                }
+                '$' if !in_double_quotes && self.peek(self.skip_cont(1)) == Some('\'') => {
+                    self.pos += self.skip_cont(1) + 1;
+                    self.ansi_c_text();
+                }
+                '`' => {
+                    self.pos += 1;
+                    let body = self.backtick_body(in_double_quotes);
+                    self.substitute(&body);
                 }
                 '"' => {
                     self.pos += 1;
                     self.skip_double_quoted();
                 }
-                '$' if self.peek(1) == Some('(') => {
-                    self.pos += 1;
+                '$' if self.peek(self.skip_cont(1)) == Some('(') => {
+                    self.pos += self.skip_cont(1);
                     self.paren_body();
                 }
-                '$' if self.peek(1) == Some('{') => {
+                '$' if self.peek(self.skip_cont(1)) == Some('{') => {
                     level += 1;
-                    self.pos += 2;
+                    self.pos += self.skip_cont(1) + 1;
                 }
                 '}' => {
                     level -= 1;
@@ -682,6 +774,17 @@ impl Lexer {
         self.pos = self.pos.min(self.src.len());
     }
 
+    /// Inside `"${...}"` bash reads `'...'` as quotes and POSIX `sh` as literal
+    /// text; if the two readings could end the expansion differently, fail closed.
+    fn ambiguous_quote(&mut self) {
+        self.pos += 1;
+        let rest = &self.src[self.pos.min(self.src.len())..];
+        match rest.iter().position(|&c| c == '\'') {
+            Some(i) if !rest[..i].iter().any(|c| "}\"$`\\".contains(*c)) => self.pos += i + 1,
+            _ => self.out.incomplete = true,
+        }
+    }
+
     /// Skip to the closing `"`; substitutions inside open their own quote contexts.
     fn skip_double_quoted(&mut self) {
         while let Some(c) = self.peek(0) {
@@ -690,19 +793,18 @@ impl Lexer {
                     self.pos += 1;
                     return;
                 }
-                '\\' if self.dialect == Dialect::Posix => self.pos += 2,
-                '`' if self.dialect != Dialect::Posix => self.pos += 2,
+                '\\' => self.pos += 2,
                 '`' => {
                     self.pos += 1;
                     self.backtick_body(true);
                 }
-                '$' if self.peek(1) == Some('(') => {
-                    self.pos += 1;
+                '$' if self.peek(self.skip_cont(1)) == Some('(') => {
+                    self.pos += self.skip_cont(1);
                     self.paren_body();
                 }
-                '$' if self.peek(1) == Some('{') => {
-                    self.pos += 1;
-                    self.braced();
+                '$' if self.peek(self.skip_cont(1)) == Some('{') => {
+                    self.pos += self.skip_cont(1);
+                    self.braced(true);
                 }
                 _ => self.pos += 1,
             }
@@ -711,6 +813,9 @@ impl Lexer {
     }
 
     fn substitute(&mut self, body: &str) {
+        if self.scan {
+            return;
+        }
         if self.depth == 0 {
             self.out.incomplete |= !body.trim().is_empty();
             return;
@@ -727,26 +832,26 @@ impl Lexer {
         }
         self.end_word();
         let posix = self.dialect == Dialect::Posix;
-        if posix && self.peek(1) == Some('(') {
-            self.pos += 1;
+        if posix && self.peek(self.nth(1)) == Some('(') {
+            self.pos += self.nth(1);
             let body = self.paren_body();
             self.substitute(&body);
             self.skip_word = false;
             return;
         }
-        if posix && c == '<' && self.peek(1) == Some('<') {
-            if self.peek(2) == Some('<') {
-                self.pos += 3;
+        if posix && c == '<' && self.peek(self.nth(1)) == Some('<') {
+            if self.peek(self.nth(2)) == Some('<') {
+                self.pos += self.nth(2) + 1;
                 self.skip_word = true;
             } else {
-                self.pos += 2;
+                self.pos += self.nth(1) + 1;
                 self.heredoc_operator();
             }
             return;
         }
         self.pos += 1;
-        while matches!(self.peek(0), Some('>' | '&' | '|')) {
-            self.pos += 1;
+        while matches!(self.peek(self.skip_cont(0)), Some('>' | '&' | '|')) {
+            self.pos += self.skip_cont(0) + 1;
         }
         self.skip_word = true;
     }
@@ -773,9 +878,9 @@ impl Lexer {
     }
 
     fn heredoc_operator(&mut self) {
-        let strip_tabs = self.peek(0) == Some('-');
+        let strip_tabs = self.peek(self.skip_cont(0)) == Some('-');
         if strip_tabs {
-            self.pos += 1;
+            self.pos += self.skip_cont(0) + 1;
         }
         while matches!(self.peek(0), Some(' ' | '\t')) {
             self.pos += 1;
@@ -868,6 +973,7 @@ impl Lexer {
             self.depth,
             self.nest + 1,
         );
+        inner.scan = self.scan;
         let backtick_runs = self.dialect == Dialect::Posix;
         while let Some(c) = inner.peek(0) {
             match c {
@@ -905,6 +1011,22 @@ impl Lexer {
         }
     }
 
+    /// `$((...))` is arithmetic only when the first `(` of the body closes at its
+    /// end; quotes and comments are read as in a subshell.
+    fn is_arithmetic(&self, body: &str) -> bool {
+        let chars: Rc<[char]> = body.chars().collect();
+        let mut sub = Lexer::new(chars, 0, self.dialect, 0, self.nest + 1);
+        let open = sub.skip_cont(0);
+        if sub.peek(open) != Some('(') {
+            return false;
+        }
+        sub.pos = open + 1;
+        sub.stop_at_close = true;
+        sub.scan = true;
+        sub.run();
+        sub.closed && sub.pos + 1 == sub.src.len()
+    }
+
     /// After `--%` PowerShell passes the rest of the line (up to a pipe) as it is.
     fn raw_to_line_end(&mut self) {
         let mut raw = String::new();
@@ -934,10 +1056,13 @@ impl Lexer {
             return false;
         }
         let mut ahead = 2;
-        while matches!(self.peek(ahead), Some(' ' | '\t' | '\r')) {
+        while self
+            .peek(ahead)
+            .is_some_and(|c| c.is_whitespace() && !self.is_newline(c))
+        {
             ahead += 1;
         }
-        self.peek(ahead) == Some('\n')
+        self.peek(ahead).is_some_and(|c| self.is_newline(c))
     }
 
     fn here_string(&mut self) {
@@ -945,7 +1070,7 @@ impl Lexer {
         self.pos += 2;
         let start = self.pos;
         while self.pos < self.src.len() {
-            if self.peek(0) == Some('\n')
+            if self.peek(0).is_some_and(|c| self.is_newline(c))
                 && self.peek(1) == Some(quote)
                 && self.peek(2) == Some('@')
             {
@@ -960,26 +1085,4 @@ impl Lexer {
         }
         self.touch();
     }
-}
-
-/// `$((...))` is arithmetic only when the first `(` of the body closes at its end.
-fn is_arithmetic(body: &str) -> bool {
-    if !body.starts_with('(') || !body.ends_with(')') {
-        return false;
-    }
-    let mut level = 0usize;
-    let last = body.chars().count() - 1;
-    for (i, c) in body.chars().enumerate() {
-        match c {
-            '(' => level += 1,
-            ')' => {
-                level = level.saturating_sub(1);
-                if level == 0 && i < last {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    true
 }
