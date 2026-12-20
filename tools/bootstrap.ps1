@@ -95,6 +95,14 @@ function Assert-NoLinkInPath {
     }
 }
 
+function Get-DriveKind {
+    param([string] $Path)
+
+    $root = [IO.Path]::GetPathRoot($Path)
+    if (-not $root -or $root.StartsWith('\\') -or $root.StartsWith('//')) { return 'Network' }
+    return [string] (New-Object IO.DriveInfo($root)).DriveType
+}
+
 function Resolve-TargetFolder {
     param([string] $Path)
 
@@ -104,6 +112,8 @@ function Resolve-TargetFolder {
     if (-not [IO.Path]::IsPathRooted($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]') {
         Stop-Bootstrap 'target path must be absolute with a drive letter'
     }
+    # A mapped drive letter is a share under another name.
+    if ((Get-DriveKind $Path) -eq 'Network') { Stop-Bootstrap 'target path is not a plain local path' }
     foreach ($segment in $Path -split '[\\/]') {
         if ($segment -eq '..' -or $segment -eq '.') { Stop-Bootstrap 'target path must not contain . or .. segments' }
     }
@@ -201,6 +211,7 @@ function Get-CanonicalFolder {
     Initialize-HandleApi
     $handle = [AdsBootstrapNative]::OpenDirectory($existing)
     try { $canonical = Get-HandlePath $handle.DangerousGetHandle() } finally { $handle.Dispose() }
+    if ($canonical.StartsWith('\\')) { Stop-Bootstrap 'target path is not a plain local path' }
     if ($existing -eq $Path) { return $canonical.TrimEnd('\') }
     return (Join-Path $canonical.TrimEnd('\') ([IO.Path]::GetFileName($Path)))
 }
@@ -295,28 +306,35 @@ function Assert-ZipDirectoryWithinLimit {
         $count = [int64] [BitConverter]::ToUInt16($buffer, $found + 10)
         $size = [int64] [BitConverter]::ToUInt32($buffer, $found + 12)
         $start = [int64] [BitConverter]::ToUInt32($buffer, $found + 16)
-        # The reader switches to the ZIP64 record on any 0xFFFF disk field, so each one counts as a marker.
+        # Readers disagree on which marker switches to the ZIP64 record, so both directories are checked.
+        $starts = @($start)
         if ($disk -eq 0xFFFF -or $directoryDisk -eq 0xFFFF -or $diskEntries -eq 0xFFFF -or $count -eq 0xFFFF -or $size -eq 0xFFFFFFFFL -or $start -eq 0xFFFFFFFFL) {
             $locator = Read-ExactBytes $file ($eocdOffset - 20) 20
             if (-not $locator -or [BitConverter]::ToUInt32($locator, 0) -ne 0x07064B50) { Stop-Bootstrap 'archive directory not found' }
             $recordOffset = [int64] [Math]::Min([BitConverter]::ToUInt64($locator, 8), [uint64] [int64]::MaxValue)
             $record = Read-ExactBytes $file $recordOffset 56
             if (-not $record -or [BitConverter]::ToUInt32($record, 0) -ne 0x06064B50) { Stop-Bootstrap 'archive directory not found' }
-            $count = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 32), [uint64] [int64]::MaxValue)
-            $size = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 40), [uint64] [int64]::MaxValue)
-            $start = [int64] [Math]::Min([BitConverter]::ToUInt64($record, 48), [uint64] [int64]::MaxValue)
+            $wide = foreach ($at in 24, 32, 40, 48) { [int64] [Math]::Min([BitConverter]::ToUInt64($record, $at), [uint64] [int64]::MaxValue) }
+            # A 32-bit field still counts when it is not its sentinel, since some readers keep using it.
+            if ($count -eq 0xFFFF) { $count = 0 }
+            if ($diskEntries -eq 0xFFFF) { $diskEntries = 0 }
+            if ($size -eq 0xFFFFFFFFL) { $size = 0 }
+            $count = [Math]::Max($count, [Math]::Max($wide[0], $wide[1]))
+            $size = [Math]::Max($size, $wide[2])
+            $starts = @($wide[3]) + @($starts | Where-Object { $_ -ne 0xFFFFFFFFL -and $_ -ne $wide[3] })
         }
-        if ($count -gt $MaxEntries -or $size -gt ($MaxEntries * 1024)) { Stop-Bootstrap 'archive has too many entries' }
+        if ($count -gt $MaxEntries -or $diskEntries -gt $MaxEntries -or $size -gt ($MaxEntries * 1024)) { Stop-Bootstrap 'archive has too many entries' }
         # Count the records themselves: the reader may keep every record it meets before it
         # compares the declared total, so the limit is applied while walking them.
-        $seen = [int64] 0
-        $offset = $start
-        while ($true) {
-            $header = Read-ExactBytes $file $offset 46
-            if (-not $header -or [BitConverter]::ToUInt32($header, 0) -ne 0x02014B50) { break }
-            $seen++
-            if ($seen -gt $MaxEntries) { Stop-Bootstrap 'archive has too many entries' }
-            $offset += 46 + [BitConverter]::ToUInt16($header, 28) + [BitConverter]::ToUInt16($header, 30) + [BitConverter]::ToUInt16($header, 32)
+        foreach ($offset in $starts) {
+            $seen = [int64] 0
+            while ($true) {
+                $header = Read-ExactBytes $file $offset 46
+                if (-not $header -or [BitConverter]::ToUInt32($header, 0) -ne 0x02014B50) { break }
+                $seen++
+                if ($seen -gt $MaxEntries) { Stop-Bootstrap 'archive has too many entries' }
+                $offset += 46 + [BitConverter]::ToUInt16($header, 28) + [BitConverter]::ToUInt16($header, 30) + [BitConverter]::ToUInt16($header, 32)
+            }
         }
     } finally { $file.Dispose() }
 }
@@ -428,10 +446,11 @@ function Resolve-LocalPath {
     if (-not $Path -or $Path.Contains('::')) { return $null }
     if ($Path -match '^[\\/]{2}') { return $null }
     # A path without a drive letter resolves against the current location, which may itself be a share.
-    if ($Path -notmatch '^[A-Za-z]:' -and ([string] (Get-Location).ProviderPath).StartsWith('\\')) { return $null }
+    $base = if ($Path -match '^[A-Za-z]:') { $Path } else { [string] (Get-Location).ProviderPath }
+    if ($base.StartsWith('\\') -or (Get-DriveKind $base) -eq 'Network') { return $null }
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $resolved -or @($resolved).Count -ne 1 -or $resolved.Provider.Name -ne 'FileSystem') { return $null }
-    if (([string] $resolved.ProviderPath).StartsWith('\\')) { return $null }
+    if (([string] $resolved.ProviderPath).StartsWith('\\') -or (Get-DriveKind $resolved.ProviderPath) -eq 'Network') { return $null }
     return $resolved.ProviderPath
 }
 

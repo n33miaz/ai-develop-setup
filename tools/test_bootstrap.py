@@ -241,7 +241,7 @@ class BootstrapTests(unittest.TestCase):
             "}\n"
             "if ($script:touched) { throw 'Resolve-Path was called' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_workflow_triggers_cover_the_bootstrap_files(self) -> None:
@@ -461,7 +461,7 @@ class BootstrapTests(unittest.TestCase):
             f"foreach ($p in {literal}) {{ if (Resolve-LocalPath $p) {{ throw 'resolved' }} }}\n"
             "if ($script:touched -ne 0) { throw \"Resolve-Path was called $($script:touched) times\" }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_download_does_not_probe_remote_assets_with_head(self) -> None:
@@ -577,6 +577,53 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("too many entries", result.stdout + result.stderr)
 
+    def test_a_decoy_zip64_record_does_not_hide_the_real_directory(self) -> None:
+        path = self.zip_with_entries(20)
+        raw = path.read_bytes()
+        end = raw.rfind(b"PK\x05\x06")
+        real_start = struct.unpack_from("<I", raw, end + 16)[0]
+        # A ZIP64 record that points at a tiny fake directory, while the 32-bit fields keep the real one.
+        record = struct.pack("<IQHHIIQQQQ", 0x06064B50, 44, 45, 45, 0, 0, 1, 1, 10, 0)
+        locator = struct.pack("<IIQI", 0x07064B50, 0, end, 1)
+        eocd = raw[end:end + 4] + struct.pack("<HHHHII", 0, 0, 1, 1, 0xFFFFFFFF, real_start) + raw[end + 20:]
+        path.write_bytes(raw[:end] + record + locator + eocd)
+        result = self.powershell(f"Assert-ZipDirectoryWithinLimit '{path}' 5", "Assert-ZipDirectoryWithinLimit", "Read-ExactBytes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("too many entries", result.stdout + result.stderr)
+
+    def test_a_target_on_a_network_drive_is_refused(self) -> None:
+        folder = self.base / "mapped"
+        folder.mkdir()
+        functions = ("Resolve-TargetFolder", "Get-CanonicalFolder", "Assert-NoLinkInPath", "Test-ReparsePoint",
+                     "Get-HandlePath", "Initialize-HandleApi", "Get-DriveKind")
+        by_letter = self.powershell(
+            "function Get-DriveKind { 'Network' }\n"
+            f"Resolve-TargetFolder '{folder / 'prepared'}'", *functions)
+        self.assertNotEqual(by_letter.returncode, 0)
+        self.assertIn("not a plain local path", by_letter.stdout + by_letter.stderr)
+        by_handle = self.powershell(
+            "function Get-HandlePath { '\\\\host\\share\\mapped' }\n"
+            f"Resolve-TargetFolder '{folder / 'prepared'}'", *functions)
+        self.assertNotEqual(by_handle.returncode, 0)
+        self.assertIn("not a plain local path", by_handle.stdout + by_handle.stderr)
+        local = self.powershell(f"Resolve-TargetFolder '{folder / 'prepared'}'", *functions)
+        self.assertEqual(local.returncode, 0, local.stdout + local.stderr)
+
+    def test_a_path_on_a_network_drive_is_not_resolved(self) -> None:
+        snippet = (
+            "$script:touched = $false\n"
+            "function Get-DriveKind { param($Path) if ($Path -like 'Z:*') { 'Network' } else { 'Fixed' } }\n"
+            "function Get-Location { [pscustomobject]@{ ProviderPath = 'Z:\\work' } }\n"
+            "function Resolve-Path { param($LiteralPath) $script:touched = $true\n"
+            "  [pscustomobject]@{ ProviderPath = 'Z:\\work\\installer.toml'; Provider = [pscustomobject]@{ Name = 'FileSystem' } } }\n"
+            "foreach ($p in 'Z:\\installer.toml', 'installer.toml', '.\\installer.toml') {\n"
+            "  if (Resolve-LocalPath $p) { throw \"resolved $p\" }\n"
+            "}\n"
+            "if ($script:touched) { throw 'Resolve-Path was called' }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_an_oversized_zip64_locator_offset_is_a_clean_refusal(self) -> None:
         path = self.zip_with_entries(70000)
         raw = path.read_bytes()
@@ -631,7 +678,7 @@ class BootstrapTests(unittest.TestCase):
             "}\n"
             "if ($script:touched) { throw 'Resolve-Path was called' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_path_that_resolves_to_unc_is_not_returned(self) -> None:
@@ -644,7 +691,7 @@ class BootstrapTests(unittest.TestCase):
             "$script:answer = 'C:\\work\\installer.toml'\n"
             "if ((Resolve-LocalPath 'installer.toml') -ne 'C:\\work\\installer.toml') { throw 'local path refused' }\n"
         )
-        result = self.powershell(snippet, "Resolve-LocalPath")
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_an_extracted_folder_swapped_for_a_junction_gets_nothing_outside(self) -> None:
