@@ -285,9 +285,9 @@ def cmd_ci(argv: list[str]) -> int:
                 check = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            order = (check.get("started") or "", check.get("id") or 0)
+            # Check-run ids grow monotonically; started_at is null for runs that never started.
             prev = latest.get(check["name"])
-            if prev is None or order > (prev.get("started") or "", prev.get("id") or 0):
+            if prev is None or (check.get("id") or 0) > (prev.get("id") or 0):
                 latest[check["name"]] = check
 
         failed_checks = []
@@ -327,6 +327,15 @@ def cmd_ci(argv: list[str]) -> int:
 
     print(cap_lines("\n".join(output_lines).rstrip(), args.lines, args.width))
     return exit_code
+
+
+def format_age(seconds: float) -> str:
+    total = max(0, int(seconds))
+    if total >= 86400:
+        return f"{total // 86400}d ago"
+    if total >= 3600:
+        return f"{total // 3600}h ago"
+    return f"{total // 60}m ago"
 
 
 def cmd_lanes(argv: list[str]) -> int:
@@ -409,17 +418,10 @@ def cmd_lanes(argv: list[str]) -> int:
         age_str = "?"
         subject = ""
         if log_result.returncode == 0 and log_result.stdout.strip():
-            parts = log_result.stdout.strip().split(" ", 1)
-            if len(parts) == 2:
-                ts = int(parts[0])
-                subject = parts[1]
-                age = datetime.now(timezone.utc) - datetime.fromtimestamp(ts, timezone.utc)
-                if age.days > 0:
-                    age_str = f"{age.days}d ago"
-                elif age.seconds > 3600:
-                    age_str = f"{age.seconds // 3600}h ago"
-                else:
-                    age_str = f"{age.seconds // 60}m ago"
+            ts_text, _, subject = log_result.stdout.strip("\r\n").partition(" ")
+            if ts_text.isdigit():
+                age = datetime.now(timezone.utc) - datetime.fromtimestamp(int(ts_text), timezone.utc)
+                age_str = format_age(age.total_seconds())
 
         pr_num = pr_by_branch.get(branch, "?")
         output_lines.append(f"{path}  {branch}  {dirty_str}  {ab_str}  {age_str}  PR #{pr_num}  {subject[:60]}")

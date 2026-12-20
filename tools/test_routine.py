@@ -410,6 +410,23 @@ class CiPullRequest(unittest.TestCase):
         self.assertIn("(none)", out)
         self.assertEqual([c for c in calls if c[:2] == ["run", "view"]], [])
 
+    def test_newer_unstarted_failure_is_reported(self):
+        old = {"name": "ci-ok", "id": 100, "url": "https://github.com/o/r/actions/runs/10/job/100",
+               "conclusion": "success", "started": "2026-12-20T06:52:26Z"}
+        new = {"name": "ci-ok", "id": 200, "url": "https://github.com/o/r/actions/runs/20/job/200",
+               "conclusion": "startup_failure", "started": None}
+
+        def responder(args):
+            if args[:2] == ["run", "view"]:
+                return cp("")
+            if args[1].endswith("/pulls/928"):
+                return cp(SHA + "\n")
+            return cp("\n".join(json.dumps(c) for c in (old, new)))
+
+        _, out, _, _ = run_cli(routine.cmd_ci, ["928"], responder)
+        self.assertIn("ci-ok (id: 200)", out)
+        self.assertNotIn("(none)", out)
+
     def test_blocking_conclusions_are_reported(self):
         for conclusion in ("startup_failure", "action_required", "cancelled"):
             with self.subTest(conclusion=conclusion):
@@ -522,6 +539,31 @@ class LanesCommand(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("status unavailable", out)
         self.assertNotIn("clean", out)
+
+
+class FormatAge(unittest.TestCase):
+    def test_future_timestamp_is_zero_minutes(self):
+        self.assertEqual(routine.format_age(-10), "0m ago")
+
+    def test_hour_boundary(self):
+        self.assertEqual(routine.format_age(3599), "59m ago")
+        self.assertEqual(routine.format_age(3600), "1h ago")
+        self.assertEqual(routine.format_age(86400), "1d ago")
+
+    def test_lanes_handles_empty_subject(self):
+        porcelain = "worktree C:/wt\nHEAD abc12345\nbranch refs/heads/b\n\n"
+        ts = int(__import__("time").time()) - 120
+
+        def fake_run(cmd, env=None, cwd=None):
+            if "worktree" in cmd:
+                return cp(porcelain)
+            if "log" in cmd:
+                return cp(f"{ts} \n")
+            return cp("")
+
+        with mock.patch.object(routine, "_run", side_effect=fake_run):
+            _, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
+        self.assertIn("2m ago", out)
 
 
 class GitReadOnly(unittest.TestCase):
