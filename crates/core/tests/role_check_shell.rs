@@ -150,6 +150,124 @@ fn substitutions_stop_at_the_depth() {
     assert!(parse("echo $(git push)", Dialect::Posix, 0).commands == words(&[&["echo", ""]]));
 }
 
+fn has(input: &str, dialect: Dialect, depth: u32, cmd: &[&str]) -> bool {
+    parse(input, dialect, depth)
+        .commands
+        .contains(&words(&[cmd])[0])
+}
+
+#[test]
+fn powershell_single_quotes_double_the_apostrophe() {
+    assert_eq!(
+        commands("Write-Output 'it''s'", Dialect::Powershell),
+        words(&[&["Write-Output", "it's"]])
+    );
+    assert_eq!(
+        commands("echo 'a''b'", Dialect::Posix),
+        words(&[&["echo", "ab"]])
+    );
+}
+
+#[test]
+fn backtick_bodies_keep_backslashes_the_shell_keeps() {
+    let printf = &["printf", ";", "git", "push"];
+    for input in [
+        "echo `printf \\; git push`",
+        "echo \"`printf \\; git push`\"",
+        "cat <<EOF\n`printf \\; git push`\nEOF",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, printf), "{input:?}");
+        assert!(
+            !has(input, Dialect::Posix, 3, &["git", "push"]),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn posix_double_quotes_escape_only_special_characters() {
+    assert_eq!(
+        commands("git \"\\push\"", Dialect::Posix),
+        words(&[&["git", "\\push"]])
+    );
+    assert_eq!(
+        commands("git \"pu\\\nsh\"", Dialect::Posix),
+        words(&[&["git", "push"]])
+    );
+}
+
+#[test]
+fn arithmetic_expansion_runs_its_substitutions() {
+    assert_eq!(
+        commands("echo $(( $(printf 1) + 2 ))", Dialect::Posix),
+        words(&[&["printf", "1"], &["echo", ""]])
+    );
+    assert!(has(
+        "echo \"$(( $(git push) + 2 ))\"",
+        Dialect::Posix,
+        3,
+        &["git", "push"]
+    ));
+}
+
+#[test]
+fn ansi_c_quotes_decode_escapes() {
+    assert_eq!(
+        commands("git $'\\x70ush'", Dialect::Posix),
+        words(&[&["git", "push"]])
+    );
+    assert_eq!(
+        commands("git $'\\160ush\\u0021'", Dialect::Posix),
+        words(&[&["git", "push!"]])
+    );
+}
+
+#[test]
+fn nested_substitutions_keep_their_own_quote_context() {
+    assert!(has(
+        "echo $(echo \"$(printf \"x)\"; git push)\")",
+        Dialect::Posix,
+        3,
+        &["git", "push"]
+    ));
+}
+
+#[test]
+fn parentheses_in_comments_do_not_close_substitutions() {
+    assert!(has(
+        "echo $(echo a # (\n) ; $(git push)",
+        Dialect::Posix,
+        1,
+        &["git", "push"]
+    ));
+}
+
+#[test]
+fn process_substitution_can_be_a_redirection_target() {
+    for input in ["> >(cat) git push", "< <(cat) git push"] {
+        assert!(has(input, Dialect::Posix, 3, &["git", "push"]), "{input:?}");
+    }
+    assert_eq!(
+        commands("diff <(git push) b", Dialect::Posix),
+        words(&[&["git", "push"], &["diff", "b"]])
+    );
+}
+
+#[test]
+fn escaped_heredoc_delimiter_characters_stay_together() {
+    let script = parse("cat <<E\\;OF\nbody\nE;OF\ngit push", Dialect::Posix, 3);
+    assert_eq!(script.commands, words(&[&["cat"], &["git", "push"]]));
+    assert_eq!(script.bodies, vec!["body\n".to_owned()]);
+}
+
+#[test]
+fn escaped_powershell_substitutions_stay_literal() {
+    assert_eq!(
+        commands("$b = @\"\n`$(git push)\n\"@", Dialect::Powershell),
+        words(&[&["$b", "=", ""]])
+    );
+}
+
 #[test]
 fn unterminated_input_never_panics() {
     let inputs = [

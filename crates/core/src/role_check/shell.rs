@@ -109,8 +109,16 @@ impl Lexer {
                 '#' if self.word.is_none() => self.skip_line(),
                 '\'' => {
                     self.pos += 1;
-                    let text = self.until_quote('\'');
-                    self.push_text(&text);
+                    loop {
+                        let text = self.until_quote('\'');
+                        self.push_text(&text);
+                        if !posix && self.peek(0) == Some('\'') {
+                            self.push('\'');
+                            self.pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
                 }
                 '"' => self.double_quoted(),
                 '\\' if posix => {
@@ -126,7 +134,7 @@ impl Lexer {
                 }
                 '`' if posix => {
                     self.pos += 1;
-                    let body = self.until_unescaped('`');
+                    let body = self.backtick_body(false);
                     self.substitute(&body);
                     self.touch();
                 }
@@ -189,23 +197,97 @@ impl Lexer {
         text
     }
 
-    fn until_unescaped(&mut self, end: char) -> String {
+    /// Body of a POSIX backquote substitution: a backslash is dropped only
+    /// before `$`, a backquote or another backslash (and `"` inside double quotes).
+    fn backtick_body(&mut self, in_double_quotes: bool) -> String {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             self.pos += 1;
-            if c == '\\' {
-                if let Some(next) = self.peek(0) {
-                    text.push(next);
-                    self.pos += 1;
-                }
-                continue;
+            match c {
+                '`' => break,
+                '\\' => match self.peek(0) {
+                    Some(next @ ('$' | '`' | '\\')) => {
+                        text.push(next);
+                        self.pos += 1;
+                    }
+                    Some('"') if in_double_quotes => {
+                        text.push('"');
+                        self.pos += 1;
+                    }
+                    _ => text.push('\\'),
+                },
+                _ => text.push(c),
             }
-            if c == end {
-                break;
-            }
-            text.push(c);
         }
         text
+    }
+
+    /// Text of a `$'...'` word with its ANSI-C escapes decoded.
+    fn ansi_c_text(&mut self) -> String {
+        let mut text = String::new();
+        while let Some(c) = self.peek(0) {
+            self.pos += 1;
+            match c {
+                '\'' => break,
+                '\\' => self.ansi_c_escape(&mut text),
+                _ => text.push(c),
+            }
+        }
+        text
+    }
+
+    fn hex_digits(&mut self, max: usize, radix: u32) -> Option<u32> {
+        let mut value = 0u32;
+        let mut count = 0;
+        while count < max {
+            match self.peek(0).and_then(|d| d.to_digit(radix)) {
+                Some(d) => {
+                    value = value.saturating_mul(radix).saturating_add(d);
+                    self.pos += 1;
+                    count += 1;
+                }
+                None => break,
+            }
+        }
+        (count > 0).then_some(value)
+    }
+
+    fn ansi_c_escape(&mut self, text: &mut String) {
+        let Some(next) = self.peek(0) else {
+            text.push('\\');
+            return;
+        };
+        self.pos += 1;
+        let decoded = match next {
+            'a' => Some('\u{7}'),
+            'b' => Some('\u{8}'),
+            'e' | 'E' => Some('\u{1b}'),
+            'f' => Some('\u{c}'),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            'v' => Some('\u{b}'),
+            '\\' | '\'' | '"' | '?' => Some(next),
+            '0'..='7' => {
+                self.pos -= 1;
+                self.hex_digits(3, 8).and_then(char::from_u32)
+            }
+            'x' => self.hex_digits(2, 16).and_then(char::from_u32),
+            'u' => self.hex_digits(4, 16).and_then(char::from_u32),
+            'U' => self.hex_digits(8, 16).and_then(char::from_u32),
+            'c' => self.peek(0).map(|k| {
+                self.pos += 1;
+                char::from_u32(u32::from(k) & 0x1f).unwrap_or('\0')
+            }),
+            _ => None,
+        };
+        match decoded {
+            Some(ch) => text.push(ch),
+            None => {
+                text.push('\\');
+                text.push(next);
+            }
+        }
     }
 
     fn double_quoted(&mut self) {
@@ -220,6 +302,14 @@ impl Lexer {
             self.pos += 1;
             match c {
                 '"' => return,
+                c if c == escape && self.dialect == Dialect::Posix => match self.peek(0) {
+                    Some('\n') => self.pos += 1,
+                    Some(next @ ('$' | '`' | '"' | '\\')) => {
+                        self.push(next);
+                        self.pos += 1;
+                    }
+                    _ => self.push('\\'),
+                },
                 c if c == escape => {
                     if let Some(next) = self.peek(0) {
                         self.push(next);
@@ -227,7 +317,7 @@ impl Lexer {
                     }
                 }
                 '`' => {
-                    let body = self.until_unescaped('`');
+                    let body = self.backtick_body(true);
                     self.substitute(&body);
                 }
                 '$' if self.peek(0) == Some('(') => {
@@ -243,7 +333,8 @@ impl Lexer {
         match (self.peek(1), self.peek(2)) {
             (Some('('), Some('(')) if self.dialect == Dialect::Posix => {
                 self.pos += 1;
-                self.balanced('(', ')');
+                let body = self.balanced('(', ')');
+                self.scan_substitutions(&body);
                 self.touch();
             }
             (Some('('), _) => {
@@ -259,7 +350,7 @@ impl Lexer {
             }
             (Some('\''), _) if self.dialect == Dialect::Posix => {
                 self.pos += 2;
-                let text = self.until_unescaped('\'');
+                let text = self.ansi_c_text();
                 self.push_text(&text);
             }
             _ => {
@@ -274,9 +365,10 @@ impl Lexer {
         self.pos += 1;
         let start = self.pos;
         let mut level = 1usize;
+        let posix = self.dialect == Dialect::Posix;
         while let Some(c) = self.peek(0) {
             match c {
-                '\\' if self.dialect == Dialect::Posix => self.pos += 1,
+                '\\' if posix => self.pos += 1,
                 '\'' => {
                     self.pos += 1;
                     self.until_quote('\'');
@@ -284,7 +376,13 @@ impl Lexer {
                 }
                 '"' => {
                     self.pos += 1;
-                    self.until_unescaped('"');
+                    self.skip_double_quoted();
+                    continue;
+                }
+                '#' if posix && open == '(' && self.at_word_start(start) => {
+                    while self.peek(0).is_some_and(|d| d != '\n') {
+                        self.pos += 1;
+                    }
                     continue;
                 }
                 c if c == open => level += 1,
@@ -302,6 +400,42 @@ impl Lexer {
         }
         self.pos = self.pos.min(self.src.len());
         self.src[start.min(self.src.len())..].iter().collect()
+    }
+
+    fn at_word_start(&self, start: usize) -> bool {
+        self.pos == start
+            || self
+                .src
+                .get(self.pos - 1)
+                .is_some_and(|p| p.is_whitespace() || matches!(p, ';' | '&' | '|' | '(' | ')'))
+    }
+
+    /// Skip to the closing `"`; substitutions inside open their own quote contexts.
+    fn skip_double_quoted(&mut self) {
+        while let Some(c) = self.peek(0) {
+            match c {
+                '"' => {
+                    self.pos += 1;
+                    return;
+                }
+                '\\' if self.dialect == Dialect::Posix => self.pos += 2,
+                '`' if self.dialect != Dialect::Posix => self.pos += 2,
+                '`' => {
+                    self.pos += 1;
+                    self.backtick_body(true);
+                }
+                '$' if self.peek(1) == Some('(') => {
+                    self.pos += 1;
+                    self.balanced('(', ')');
+                }
+                '$' if self.peek(1) == Some('{') => {
+                    self.pos += 1;
+                    self.balanced('{', '}');
+                }
+                _ => self.pos += 1,
+            }
+        }
+        self.pos = self.pos.min(self.src.len());
     }
 
     fn substitute(&mut self, body: &str) {
@@ -327,6 +461,7 @@ impl Lexer {
             self.pos += 1;
             let body = self.balanced('(', ')');
             self.substitute(&body);
+            self.skip_word = false;
             return;
         }
         if posix && c == '<' && self.peek(1) == Some('<') {
@@ -367,6 +502,14 @@ impl Lexer {
                 '\\' => {
                     expands = false;
                     self.pos += 1;
+                    match self.peek(0) {
+                        Some('\n') => self.pos += 1,
+                        Some(next) => {
+                            delimiter.push(next);
+                            self.pos += 1;
+                        }
+                        None => {}
+                    }
                 }
                 _ => {
                     delimiter.push(c);
@@ -426,10 +569,11 @@ impl Lexer {
         let backtick_runs = self.dialect == Dialect::Posix;
         while let Some(c) = inner.peek(0) {
             match c {
+                '`' if !backtick_runs => inner.pos += 2,
                 '\\' if backtick_runs => inner.pos += 2,
                 '`' if backtick_runs => {
                     inner.pos += 1;
-                    let body = inner.until_unescaped('`');
+                    let body = inner.backtick_body(false);
                     inner.substitute(&body);
                 }
                 '$' if inner.peek(1) == Some('(') => inner.dollar(),
