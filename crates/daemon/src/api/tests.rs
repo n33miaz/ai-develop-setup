@@ -963,6 +963,67 @@ async fn a_failed_outcome_write_in_dispatch_keeps_the_queue_waiting() {
     peer.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_task_whose_setup_fails_is_finished_once_after_the_storage_wait() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .finish_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    let gate = api.service.before_setup.clone();
+    gate.hold();
+    let budget = Duration::from_millis(api.service.config.host_timeout_ms);
+    let queue_id = queue_01();
+    let (result, ()) = timeout(Duration::from_secs(60), async {
+        tokio::join!(api.service.dispatch_queue(&queue_id, None), async {
+            gate.reached.notified().await;
+            tokio::time::advance(budget).await;
+            gate.release();
+        })
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert_eq!(api.service.unrecorded.len(), 1);
+    assert!(
+        api.service.ended_runs.is_empty(),
+        "the failed open owns the outcome"
+    );
+    api.service.settle_runs().await.unwrap();
+    assert!(
+        queue.finished().is_empty(),
+        "nothing is written while waiting"
+    );
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    assert!(api.service.unrecorded.is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn ended_runs_wait_for_the_storage_retry() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let session = api.service.queue_runs.keys().next().unwrap().clone();
+    api.service.run_ended(&session, true);
+    api.service.arm_queue_retry();
+    api.service.settle_runs().await.unwrap();
+    assert!(
+        queue.finished().is_empty(),
+        "nothing is written while waiting"
+    );
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    peer.abort();
+}
+
 #[tokio::test]
 async fn restart_recovery_is_tried_again_after_a_storage_error() {
     let (mut api, _backend, _host, peer) = fake_service().await;

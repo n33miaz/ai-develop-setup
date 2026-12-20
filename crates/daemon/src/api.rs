@@ -487,7 +487,9 @@ impl Service {
                     self.opening_task = None;
                     self.opening_queue = None;
                     if opened.is_err() {
+                        // A failed open owns the outcome: drop any end already queued for this run.
                         self.queue_runs.remove(&session_id);
+                        self.ended_runs.retain(|(ended, _)| *ended != run);
                     }
                     opened.map(|_| ())
                 }
@@ -571,7 +573,9 @@ impl Service {
                 self.finish_run(run, succeeded).await;
             }
         }
-        while let Some((run, succeeded)) = self.ended_runs.pop_front() {
+        while self.queue_retry_due.is_none()
+            && let Some((run, succeeded)) = self.ended_runs.pop_front()
+        {
             if !self.waiting_queues.contains(&run.0) {
                 self.waiting_queues.push(run.0.clone());
             }
