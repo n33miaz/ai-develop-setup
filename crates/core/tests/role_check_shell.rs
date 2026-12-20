@@ -668,3 +668,114 @@ fn nested_substitutions_within_depth_are_complete() {
         .incomplete
     );
 }
+
+#[test]
+fn powershell_quoted_tokens_and_block_comments_end_words() {
+    for (input, expected) in [
+        ("&'git'push", &["git", "push"][..]),
+        ("&\"git\"push", &["git", "push"]),
+        ("&'git'\"push\"", &["git", "push"]),
+        ("&'git'<#x#>push", &["git", "push"]),
+        (
+            "git \"-c\"<#x#>\"a.b=1\"<#x#>push",
+            &["git", "-c", "a.b=1", "push"],
+        ),
+        ("show a'b'c", &["show", "abc"]),
+        ("show 'a''b'", &["show", "a'b"]),
+    ] {
+        assert_eq!(
+            commands(input, Dialect::Powershell),
+            words(&[expected]),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn powershell_angle_brackets_inside_a_word_are_text() {
+    assert_eq!(
+        commands("git -c a.b=x< push", Dialect::Powershell),
+        words(&[&["git", "-c", "a.b=x<", "push"]])
+    );
+    assert_eq!(
+        commands("git -c a.b=x> push", Dialect::Powershell),
+        words(&[&["git", "-c", "a.b=x>", "push"]])
+    );
+    assert_eq!(
+        commands("show 'a'>f 2>g x", Dialect::Powershell),
+        words(&[&["show", "a", "x"]])
+    );
+}
+
+#[test]
+fn powershell_ambiguous_comments_and_here_strings_fail_closed() {
+    for input in [
+        "[string]@'\n'\n'@; git push",
+        "[string]@\"\n\"\n\"@; git push",
+        "'a'+@'\n'\n'@; git push",
+        "Write-Output $x.a#'\ngit push",
+        "Write-Output $x.a<#'#>; git push",
+        "Write-Output $x[0]#'\ngit push",
+        "Write-Output $x.a<#$(#>; git push",
+    ] {
+        assert!(reaches(input, Dialect::Powershell), "{input:?}");
+    }
+    assert!(!parse("Write-Host http://x/#a", Dialect::Powershell, 3).incomplete);
+}
+
+#[test]
+fn posix_carriage_returns_follow_both_shell_readings() {
+    assert!(reaches("echo a\r#'\necho '\ngit push", Dialect::Posix));
+    assert!(reaches(
+        "cat <<'EOF'\nEOF\r\necho '\nEOF\ngit push",
+        Dialect::Posix
+    ));
+    assert!(reaches("echo \r#'\necho '\ngit push", Dialect::Posix));
+    assert_eq!(
+        commands("git push\r\necho ok\r\n", Dialect::Posix),
+        words(&[PUSH, &["echo", "ok"]])
+    );
+    let crlf = parse(
+        "cat <<EOF\r\nbody\r\nEOF\r\ngit push\r\n",
+        Dialect::Posix,
+        3,
+    );
+    assert!(!crlf.incomplete);
+    assert!(crlf.commands.contains(&words(&[PUSH])[0]));
+}
+
+#[test]
+fn posix_line_continuations_reach_heredocs_and_backquotes() {
+    for input in [
+        "cat <<\\\n EOF\n\necho '\nEOF\ngit push",
+        "cat <<$\\\n'EOF'\n$EOF\necho '\nEOF\ngit push",
+        "cat <<$\\\n\"EOF\"\n$EOF\necho '\nEOF\ngit push",
+        "echo `echo $'\\\\\\\n'' ; git push`",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn case_patterns_after_a_paren_and_more_prefixes() {
+    for input in [
+        "echo \"$(case esac in (esac) git push ;; esac)\"",
+        "echo \"$(case x in (esac|x) git push ;; esac)\"",
+        "echo \"$(coproc foo { case x in x) git push ;; esac; }; cat <&${foo[0]})\"",
+        "echo \"$(time -- case x in x) git push ;; esac)\"",
+        "echo \"$(time -p -- case x in x) git push ;; esac)\"",
+        "echo \"$(function f case x in x) git push ;; esac; f)\"",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn backquotes_in_heredocs_and_arithmetic_follow_both_shells() {
+    for input in [
+        "echo \"$(( `echo \\\"'\\\"; git push; echo 1` ))\"",
+        "cat <<EOF\n`echo \\\"'\\\"; git push`\nEOF",
+    ] {
+        assert!(reaches(input, Dialect::Posix), "{input:?}");
+    }
+}

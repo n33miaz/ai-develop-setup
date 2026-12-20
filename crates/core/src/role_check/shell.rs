@@ -56,6 +56,8 @@ struct Heredoc {
 struct CaseArm {
     pattern: bool,
     paren: usize,
+    /// The pattern opened with `(`, so even `esac` is a pattern word.
+    lead: bool,
 }
 
 /// Words that may precede `case` in the same simple command.
@@ -157,6 +159,31 @@ impl Lexer {
         tail.is_empty() || tail.starts_with('$') || tail.chars().all(|c| c.is_ascii_digit())
     }
 
+    /// PowerShell ends a token that starts with a quote at its closing quote.
+    fn end_quoted_token(&mut self, starts: bool) {
+        if starts && self.dialect == Dialect::Powershell {
+            self.end_word();
+        }
+    }
+
+    /// A PowerShell `#` or `<#` inside a token may or may not open a comment;
+    /// if reading it as text could open a quote or an expansion, fail closed.
+    fn ambiguous_comment(&mut self, opener: usize) {
+        let rest = &self.src[(self.pos + opener).min(self.src.len())..];
+        let end = if opener == 2 {
+            rest.windows(2)
+                .position(|w| w == ['#', '>'])
+                .unwrap_or(rest.len())
+        } else {
+            rest.iter()
+                .position(|&c| self.is_newline(c))
+                .unwrap_or(rest.len())
+        };
+        if rest[..end].iter().any(|c| "'\"`$@".contains(*c)) {
+            self.out.incomplete = true;
+        }
+    }
+
     fn touch(&mut self) {
         self.word.get_or_insert_with(String::new);
     }
@@ -177,6 +204,7 @@ impl Lexer {
             self.cases.push(CaseArm {
                 pattern: true,
                 paren: 0,
+                lead: false,
             });
             self.case_wait = false;
             self.flush_words();
@@ -196,9 +224,21 @@ impl Lexer {
         let mut i = 0;
         while i < self.words.len() && self.plain[i] {
             let w = self.words[i].as_str();
-            if w == "function" && i + 2 < self.words.len() && self.words[i + 2] == "{" {
-                i += 3;
-            } else if w == "time" && self.words.get(i + 1).is_some_and(|p| p == "-p") {
+            let next = self.words.get(i + 1).map(String::as_str);
+            if w == "function" && next.is_some() {
+                i += 2;
+            } else if w == "time" && next.is_some_and(|p| p.starts_with('-')) {
+                i += 1;
+                while self.words.get(i).is_some_and(|p| p.starts_with('-')) {
+                    i += 1;
+                }
+            } else if w == "coproc"
+                && next.is_some_and(|n| n != "case" && !CASE_PREFIX.contains(&n))
+                && self
+                    .words
+                    .get(i + 2)
+                    .is_some_and(|c| c == "case" || CASE_PREFIX.contains(&c.as_str()))
+            {
                 i += 2;
             } else if CASE_PREFIX.contains(&w) {
                 i += 1;
@@ -222,6 +262,10 @@ impl Lexer {
 
     fn in_pattern(&self) -> bool {
         self.cases.last().is_some_and(|c| c.pattern)
+    }
+
+    fn lead_paren(&self) -> bool {
+        self.cases.last().is_some_and(|c| c.lead)
     }
 
     fn in_case_body(&self) -> bool {
@@ -267,7 +311,15 @@ impl Lexer {
                     self.end_command();
                     self.pos += 1;
                 }
-                ' ' | '\t' | '\r' => self.blank(),
+                // bash keeps `\r` in the word and Git Bash drops it, so neither splits there.
+                '\r' => {
+                    let next = self.src[self.pos..].iter().find(|&&n| n != '\r');
+                    if self.word.is_none() && next == Some(&'#') {
+                        self.out.incomplete = true;
+                    }
+                    self.pos += 1;
+                }
+                ' ' | '\t' => self.blank(),
                 c if !posix && c != '\n' && c.is_whitespace() => self.blank(),
                 '\n' => {
                     self.end_command();
@@ -281,19 +333,24 @@ impl Lexer {
                 ';' if self.esac_first() && self.cases.len() > 1 => self.end_command(),
                 '(' if self.in_pattern() => {
                     let leading = self.words.is_empty() && self.word.is_none();
-                    if let Some(arm) = self.cases.last_mut().filter(|_| !leading) {
-                        arm.paren += 1;
-                        self.touch();
+                    if let Some(arm) = self.cases.last_mut() {
+                        if leading {
+                            arm.lead = true;
+                        } else {
+                            arm.paren += 1;
+                            self.touch();
+                        }
                     }
                     self.pos += 1;
                 }
-                ')' if self.in_pattern() && !self.esac_first() => {
+                ')' if self.in_pattern() && (self.lead_paren() || !self.esac_first()) => {
                     if let Some(arm) = self.cases.last_mut() {
                         if arm.paren > 0 {
                             arm.paren -= 1;
                             self.touch();
                         } else {
                             arm.pattern = false;
+                            arm.lead = false;
                             self.word = None;
                             self.quoted = false;
                             self.words.clear();
@@ -340,8 +397,17 @@ impl Lexer {
                     self.end_command();
                     self.pos += 1;
                 }
-                '#' if self.word.is_none() || (!posix && self.token_start()) => self.skip_line(),
+                '#' if self.word.is_none() || (!posix && self.token_start()) => {
+                    self.end_word();
+                    self.skip_line();
+                }
+                '#' if !posix => {
+                    self.ambiguous_comment(1);
+                    self.push('#');
+                    self.pos += 1;
+                }
                 '\'' => {
+                    let starts = self.word.is_none();
                     self.pos += 1;
                     self.quoted = true;
                     loop {
@@ -355,10 +421,13 @@ impl Lexer {
                         }
                     }
                     self.after_quote = true;
+                    self.end_quoted_token(starts);
                 }
                 '"' => {
+                    let starts = self.word.is_none();
                     self.double_quoted();
                     self.after_quote = true;
+                    self.end_quoted_token(starts);
                 }
                 '\\' if posix => {
                     self.pos += 1;
@@ -400,15 +469,29 @@ impl Lexer {
                 }
                 '$' => self.dollar(),
                 '<' if !posix && self.peek(1) == Some('#') && self.token_start() => {
+                    self.end_word();
                     self.skip_block_comment();
                 }
                 '<' if !posix && self.peek(1) == Some('#') => {
+                    self.ambiguous_comment(2);
                     self.push('<');
                     self.pos += 1;
                 }
+                '<' | '>'
+                    if !posix && self.word.as_deref().is_some_and(|w| !self.is_fd_prefix(w)) =>
+                {
+                    self.push(c);
+                    self.pos += 1;
+                }
                 '<' | '>' => self.redirection(c),
-                '@' if !posix && self.token_start() && self.here_string_opens() => {
-                    self.here_string();
+                '@' if !posix && self.here_string_opens() => {
+                    if self.token_start() {
+                        self.here_string();
+                    } else {
+                        self.out.incomplete = true;
+                        self.push(c);
+                        self.pos += 1;
+                    }
                 }
                 _ => {
                     self.push(c);
@@ -467,6 +550,7 @@ impl Lexer {
             match c {
                 '`' => break,
                 '\\' => match self.peek(0) {
+                    Some('\n') => self.pos += 1,
                     Some(next @ ('$' | '`' | '\\')) => {
                         text.push(next);
                         self.pos += 1;
@@ -882,20 +966,20 @@ impl Lexer {
         if strip_tabs {
             self.pos += self.skip_cont(0) + 1;
         }
-        while matches!(self.peek(0), Some(' ' | '\t')) {
-            self.pos += 1;
+        while matches!(self.peek(self.skip_cont(0)), Some(' ' | '\t')) {
+            self.pos += self.skip_cont(0) + 1;
         }
         let mut delimiter = String::new();
         let mut expands = true;
         while let Some(c) = self.peek(0) {
             match c {
-                ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => break,
-                '$' if self.peek(1) == Some('\'') => {
+                ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => break,
+                '$' if self.peek(self.skip_cont(1)) == Some('\'') => {
                     expands = false;
-                    self.pos += 2;
+                    self.pos += self.skip_cont(1) + 1;
                     delimiter.push_str(&self.ansi_c_text());
                 }
-                '$' if self.peek(1) == Some('"') => self.pos += 1,
+                '$' if self.peek(self.skip_cont(1)) == Some('"') => self.pos += self.skip_cont(1),
                 '"' => {
                     expands = false;
                     self.pos += 1;
@@ -941,13 +1025,18 @@ impl Lexer {
                 }
                 let line: String = self.src[start..self.pos].iter().collect();
                 self.pos = (self.pos + 1).min(self.src.len());
-                let line = line.strip_suffix('\r').unwrap_or(&line);
                 let bare = if doc.strip_tabs {
                     line.trim_start_matches('\t')
                 } else {
-                    line
+                    &line
                 };
-                if bare == doc.delimiter {
+                // bash compares `\r` too, Git Bash drops it: when they disagree, fail closed.
+                let kept = bare == doc.delimiter;
+                let dropped = bare.replace('\r', "") == doc.delimiter.replace('\r', "");
+                if kept != dropped {
+                    self.out.incomplete = true;
+                }
+                if kept || dropped {
                     break;
                 }
                 body.push_str(bare);
@@ -980,9 +1069,18 @@ impl Lexer {
                 '`' if !backtick_runs => inner.pos += 2,
                 '\\' if backtick_runs => inner.pos += 2,
                 '`' if backtick_runs => {
+                    // bash keeps `\"` here and dash drops the backslash: split both readings.
                     inner.pos += 1;
+                    let start = inner.pos;
                     let body = inner.backtick_body(false);
+                    let end = inner.pos;
+                    inner.pos = start;
+                    let dash = inner.backtick_body(true);
+                    inner.pos = end;
                     inner.substitute(&body);
+                    if dash != body {
+                        inner.substitute(&dash);
+                    }
                 }
                 '$' if inner.peek(inner.skip_cont(1)) == Some('(') => inner.dollar(),
                 _ => inner.pos += 1,
