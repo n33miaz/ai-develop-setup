@@ -624,6 +624,50 @@ class BootstrapTests(unittest.TestCase):
         result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_a_named_drive_or_home_path_is_not_resolved(self) -> None:
+        snippet = (
+            "$script:touched = @()\n"
+            "function Get-DriveKind { param($Path) 'Fixed' }\n"
+            "function Get-Location { [pscustomobject]@{ ProviderPath = 'C:\\work' } }\n"
+            "function Resolve-Path { param($LiteralPath) $script:touched += $LiteralPath\n"
+            "  [pscustomobject]@{ ProviderPath = 'C:\\work\\installer.toml'; Provider = [pscustomobject]@{ Name = 'FileSystem' } } }\n"
+            "foreach ($p in 'NetShare:\\installer.toml', 'ab:installer.toml', '~', '~\\installer.toml', '~/installer.toml',\n"
+            "            'cfg\\installer.toml:stream', 'C:\\work\\installer.toml:stream') {\n"
+            "  if (Resolve-LocalPath $p) { throw \"resolved $p\" }\n"
+            "}\n"
+            "if ($script:touched.Count) { throw \"Resolve-Path was called for $($script:touched -join ', ')\" }\n"
+            "if (-not (Resolve-LocalPath 'installer.toml')) { throw 'a plain relative path was refused' }\n"
+        )
+        result = self.powershell(snippet, "Resolve-LocalPath", "Get-DriveKind")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_lock_folder_refuses_a_file(self) -> None:
+        file = self.base / "plain.txt"
+        file.write_text("x")
+        result = self.powershell(f"Lock-Folder '{file}'", "Lock-Folder", "Initialize-HandleApi", "Get-HandlePath",
+                                 "Assert-NoLinkInPath", "Test-ReparsePoint")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a folder", result.stdout + result.stderr)
+
+    def test_a_target_filled_or_replaced_after_the_check_is_refused(self) -> None:
+        functions = ("Open-TargetFolder", "Lock-Folder", "Initialize-HandleApi", "Get-HandlePath",
+                     "Assert-NoLinkInPath", "Test-ReparsePoint")
+        filled = self.work / "filled"
+        filled.mkdir()
+        (filled / "late.txt").write_text("x")
+        result = self.powershell(f"Open-TargetFolder '{filled}'", *functions)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("target folder is not empty", result.stdout + result.stderr)
+        replaced = self.work / "replaced"
+        replaced.write_text("x")
+        result = self.powershell(f"Open-TargetFolder '{replaced}'", *functions)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a folder", result.stdout + result.stderr)
+        fresh = self.work / "fresh"
+        result = self.powershell(f"$h = Open-TargetFolder '{fresh}'; $h.Dispose(); 'ok'", *functions)
+        self.assertEqual(result.stdout.strip(), "ok", result.stdout + result.stderr)
+        self.assertTrue(fresh.is_dir())
+
     def test_an_oversized_zip64_locator_offset_is_a_clean_refusal(self) -> None:
         path = self.zip_with_entries(70000)
         raw = path.read_bytes()

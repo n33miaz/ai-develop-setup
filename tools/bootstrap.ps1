@@ -189,6 +189,14 @@ public static class AdsBootstrapNative {
         if (handle.IsInvalid) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
         return handle;
     }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(IntPtr handle, [Out] uint[] info);
+    public static bool IsDirectory(IntPtr handle) {
+        // BY_HANDLE_FILE_INFORMATION is 13 DWORDs; the first holds the attributes.
+        var info = new uint[13];
+        if (!GetFileInformationByHandle(handle, info)) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
+        return (info[0] & 0x10) != 0;
+    }
  }
 '@
 }
@@ -247,9 +255,23 @@ function Lock-Folder {
     Initialize-HandleApi
     $handle = [AdsBootstrapNative]::OpenDirectory($Path)
     try {
+        # The directory flag also opens plain files, so check what was actually opened.
+        if (-not [AdsBootstrapNative]::IsDirectory($handle.DangerousGetHandle())) { Stop-Bootstrap "path is not a folder: $Path" }
         $actual = Get-HandlePath $handle.DangerousGetHandle()
         if ($actual -ne $Path.TrimEnd('\')) { Stop-Bootstrap "folder changed while it was checked: $Path" }
         Assert-NoLinkInPath $Path
+    } catch { $handle.Dispose(); throw }
+    return $handle
+}
+
+function Open-TargetFolder {
+    param([string] $Path)
+
+    # Checked again once held: the folder may have been filled or replaced since Resolve-TargetFolder.
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path | Out-Null }
+    $handle = Lock-Folder $Path
+    try {
+        if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) { Stop-Bootstrap 'target folder is not empty' }
     } catch { $handle.Dispose(); throw }
     return $handle
 }
@@ -445,6 +467,8 @@ function Resolve-LocalPath {
 
     if (-not $Path -or $Path.Contains('::')) { return $null }
     if ($Path -match '^[\\/]{2}') { return $null }
+    # Named drives and ~ resolve elsewhere than the location checked below; a later colon is a stream.
+    if ($Path -match '^~($|[\\/])' -or $Path -match '^.{2,}:' -or ($Path.Contains(':') -and $Path -notmatch '^[A-Za-z]:')) { return $null }
     # A path without a drive letter resolves against the current location, which may itself be a share.
     $base = if ($Path -match '^[A-Za-z]:') { $Path } else { [string] (Get-Location).ProviderPath }
     if ($base.StartsWith('\\') -or (Get-DriveKind $base) -eq 'Network') { return $null }
@@ -615,8 +639,7 @@ if ($Mode -eq 'check') {
     Write-Output "check only, nothing was written: target folder and $($assets.Count) assets are usable"
 } else {
     Confirm-DownloadAssets $assets
-    if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
-    $folderLock = Lock-Folder $folder
+    $folderLock = Open-TargetFolder $folder
     try {
         $assets | ForEach-Object { Save-Asset $_ $folder $maxAsset }
         $extractTo = Join-Path $folder "ads-$Version"
