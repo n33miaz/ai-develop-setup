@@ -120,6 +120,7 @@ fn heredoc_bodies_are_data() {
         Script {
             commands: words(&[&["cat"], &["git", "commit", "-F", "-"], &["git", "status"]]),
             bodies: vec!["git push\n$(git push)\n".to_owned()],
+            incomplete: false,
         }
     );
     let tabs = parse("cat <<-EOF\n\tgit push\n\tEOF\necho", Dialect::Posix, 3);
@@ -415,4 +416,134 @@ fn quoting_decodes_like_the_shell() {
         commands("git *>$null push", Dialect::Powershell),
         words(&[GIT_PUSH])
     );
+}
+
+const PUSH: &[&str] = &["git", "push"];
+
+#[test]
+fn case_arms_keep_their_subshells_and_boundaries() {
+    for input in [
+        "case x in x) (git push) ;; esac",
+        "false && 'case' x in; (git push)",
+        "echo \"$(case x\nin\nx) git push ;;\nesac)\"",
+        "echo \"$(if true; then case x in x) git push ;; esac; fi)\"",
+        "echo \"$(case x in (x) echo ok ;; esac)\"; git push",
+        "echo \"$(case x in x) echo ok ;; esac >/dev/null)\"; git push",
+        "{ case x in x) git push;; esac; }",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn nesting_limit_marks_the_script_incomplete() {
+    let braces = format!(
+        "echo {}a{}; git push",
+        "\"${x:-".repeat(33),
+        "}\"".repeat(33)
+    );
+    let posix = format!(
+        "echo {}echo ok{}; git push",
+        "$( ".repeat(36),
+        " )".repeat(36)
+    );
+    let ps = format!(
+        "Write-Output {}1{}; git push",
+        "$(".repeat(36),
+        ")".repeat(36)
+    );
+    assert!(parse(&braces, Dialect::Posix, 3).incomplete);
+    assert!(parse(&posix, Dialect::Posix, 3).incomplete);
+    assert!(parse(&ps, Dialect::Powershell, 3).incomplete);
+    assert!(parse("echo $(echo $(git push))", Dialect::Posix, 1).incomplete);
+    assert!(!parse("echo $(git push)", Dialect::Posix, 3).incomplete);
+}
+
+#[test]
+fn braced_names_and_expansions_keep_their_boundaries() {
+    for input in ["${'}; git push", "${\"}; git push"] {
+        assert!(has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+    for input in [
+        "echo ${x:-{}; git push",
+        "echo \"${x:-\"$(case x in x) echo '\"' ;; esac)\"}\"; git push",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_stop_parsing_needs_an_unquoted_token_and_ends_at_and() {
+    for input in [
+        "Write-Output '--%' ; git push",
+        "Write-Output \"--%\" ; git push",
+        "cmd.exe /c echo --% a && git push",
+    ] {
+        assert!(has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_word_and_statement_boundaries() {
+    for input in [
+        "Write-Output a<#; git push",
+        "Write-Output ok\rgit push",
+        "git\u{a0}push",
+        "git\u{b}push",
+        "git\u{c}push",
+    ] {
+        assert!(has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+    assert_eq!(
+        commands("git p`u{75}sh", Dialect::Powershell),
+        words(&[PUSH])
+    );
+}
+
+#[test]
+fn posix_line_continuations_hide_nothing() {
+    for input in [
+        "echo \"$\\\n(git push)\"",
+        "cat <<EOF\n$\\\n(git push)\nEOF",
+        "cat <<E\\\nOF\n$(git push)\nEOF",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+    for input in [
+        "cat <<\"E\\\nOF\"\nbody\nEOF\ngit push",
+        "cat <<\"\\$EOF\"\nbody\n$EOF\ngit push",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn ansi_c_octal_wraps_and_bad_escapes_stay_whole() {
+    assert_eq!(
+        commands("git $'push\\400ignored'", Dialect::Posix),
+        words(&[PUSH])
+    );
+    assert_eq!(
+        commands("echo $'\\uD800'", Dialect::Posix),
+        words(&[&["echo", "\\uD800"]])
+    );
+}
+
+#[test]
+fn named_descriptors_and_quoted_numbers_follow_the_shell() {
+    assert_eq!(
+        commands("git {fd}>/dev/null push", Dialect::Posix),
+        words(&[PUSH])
+    );
+    assert_eq!(
+        commands("echo \"2\">out", Dialect::Posix),
+        words(&[&["echo", "2"]])
+    );
+}
+
+#[test]
+fn many_sibling_substitutions_stay_fast() {
+    let start = std::time::Instant::now();
+    parse(&"$(a)".repeat(20_000), Dialect::Posix, 3);
+    assert!(start.elapsed().as_secs() < 5);
 }
