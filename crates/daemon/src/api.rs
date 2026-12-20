@@ -382,6 +382,8 @@ struct Session {
     closing: bool,
     invalidated: bool,
     released: bool,
+    /// Queue whose task this session runs; the queue starts nothing else until the session is released.
+    queue_id: Option<CommonIdV1>,
     /// O `open` falhou depois de chegar ao host: o fechamento confirmado remove o registro e devolve o id.
     failed_open: bool,
     /// Terminou sozinha e o daemon devolveu a vaga: um `session.close` depois disso é aceito sem efeito.
@@ -424,6 +426,10 @@ struct Service {
     ended_runs: VecDeque<((CommonIdV1, CommonIdV1), bool)>,
     /// Task named in the `created` record of the `session.open` the queue makes.
     opening_task: Option<CommonIdV1>,
+    /// Queue that owns the session the `session.open` in progress creates.
+    opening_queue: Option<CommonIdV1>,
+    /// The restart recovery of `running` tasks has not succeeded yet.
+    reconcile_pending: bool,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
@@ -442,7 +448,8 @@ impl Service {
         cause: Option<&str>,
     ) -> Result<(), ApiError> {
         loop {
-            if !self.free_slot() {
+            // One task per queue: the previous session keeps running or draining until released.
+            if !self.free_slot() || self.queue_busy(queue_id) {
                 if !self.waiting_queues.contains(queue_id) {
                     self.waiting_queues.push(queue_id.clone());
                 }
@@ -473,10 +480,12 @@ impl Service {
                     // Mapped before the open: the session may end while its setup still runs.
                     self.queue_runs.insert(session_id.clone(), run.clone());
                     self.opening_task = Some(task.id.clone());
+                    self.opening_queue = Some(queue_id.clone());
                     let deadline =
                         Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
                     let opened = self.execute("session.open", &params, cause, deadline).await;
                     self.opening_task = None;
+                    self.opening_queue = None;
                     if opened.is_err() {
                         self.queue_runs.remove(&session_id);
                     }
@@ -487,28 +496,59 @@ impl Service {
             let Err(error) = opened else {
                 return Ok(());
             };
-            self.finish_run(run, false).await;
+            let deferred = self.finish_run(run, false).await;
             if matches!(error, ApiError::Unavailable | ApiError::HostTimeout) {
                 return Err(error);
+            }
+            if deferred {
+                // The failed task is still `running` in the log: the queue goes on once it is recorded.
+                if !self.waiting_queues.contains(queue_id) {
+                    self.waiting_queues.push(queue_id.clone());
+                }
+                return Ok(());
             }
         }
     }
     /// Records how a queue task ended. A write that fails on storage is kept and tried again
     /// later; one that cannot be recorded at all is left `running` for restart recovery.
-    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), succeeded: bool) {
+    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), succeeded: bool) -> bool {
         let queue = self.queue.clone();
         let (queue_id, task_id) = run.clone();
         let finished =
             tokio::task::spawn_blocking(move || queue.finish_task(&queue_id, &task_id, succeeded))
                 .await;
         match finished {
-            Ok(Ok(_)) => {}
+            Ok(Ok(_)) => false,
             Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
                 eprintln!("ads-daemon: queue task outcome deferred");
                 self.unrecorded.push((run, succeeded));
                 self.arm_queue_retry();
+                true
             }
-            _ => eprintln!("ads-daemon: queue task outcome not recorded"),
+            _ => {
+                eprintln!("ads-daemon: queue task outcome not recorded");
+                false
+            }
+        }
+    }
+    fn queue_busy(&self, queue_id: &CommonIdV1) -> bool {
+        self.sessions
+            .values()
+            .any(|s| !s.released && s.queue_id.as_ref() == Some(queue_id))
+    }
+    /// Fails the tasks a previous run left `running`; a storage error is tried again later.
+    async fn reconcile(&mut self) {
+        let queue = self.queue.clone();
+        match tokio::task::spawn_blocking(move || queue.reconcile_running()).await {
+            Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
+                eprintln!("ads-daemon: queue recovery after restart deferred");
+                self.arm_queue_retry();
+            }
+            Ok(Err(_)) | Err(_) => {
+                eprintln!("ads-daemon: queue recovery after restart failed");
+                self.reconcile_pending = false;
+            }
+            Ok(Ok(_)) => self.reconcile_pending = false,
         }
     }
     fn arm_queue_retry(&mut self) {
@@ -521,6 +561,10 @@ impl Service {
     /// Records the queue tasks whose session ended; once a slot is free, starts the next task of
     /// each queue that waits for one.
     async fn settle_runs(&mut self) -> Result<(), ApiError> {
+        let waiting_for_storage = self.queue_retry_due.is_some();
+        if self.reconcile_pending && !waiting_for_storage {
+            self.reconcile().await;
+        }
         let waiting_for_storage = self.queue_retry_due.is_some();
         if !waiting_for_storage {
             for (run, succeeded) in std::mem::take(&mut self.unrecorded) {
@@ -689,6 +733,7 @@ impl Service {
         match method {
             "session.open" => {
                 let task_id = self.opening_task.take();
+                let queue_id = self.opening_queue.take();
                 if self.sessions.values().filter(|s| !s.released).count()
                     >= self.config.max_sessions
                 {
@@ -722,6 +767,7 @@ impl Service {
                         closing: false,
                         invalidated: false,
                         released: false,
+                        queue_id,
                         self_released: false,
                     },
                 );
@@ -841,6 +887,10 @@ impl Service {
                 log.invalidate(id.as_str(), Closing::Closed);
             }
             session.released = true;
+            // The close may be confirmed before the host reports the end: settle the run now.
+            if let Some(run) = self.queue_runs.remove(id.as_str()) {
+                self.ended_runs.push_back((run, false));
+            }
             self.released.push_back(id);
             if self.released.len() > self.config.max_sessions
                 && let Some(expired) = self.released.pop_front()
@@ -1339,6 +1389,8 @@ impl LocalApi {
             queue_runs: HashMap::new(),
             ended_runs: VecDeque::new(),
             opening_task: None,
+            opening_queue: None,
+            reconcile_pending: true,
             waiting_queues: Vec::new(),
             unrecorded: Vec::new(),
             queue_retry_due: None,
@@ -1423,13 +1475,6 @@ impl LocalApi {
         let mut accepting = Box::pin(admitter.admit());
         let mut pending_mutation: Option<PendingMutation> = None;
         let mut deferred = VecDeque::new();
-        // The sessions of the previous run are gone: a task still `running` can only be failed.
-        let reconcile = service.queue.clone();
-        if let Ok(Err(_)) | Err(_) =
-            tokio::task::spawn_blocking(move || reconcile.reconcile_running()).await
-        {
-            eprintln!("ads-daemon: queue recovery after restart failed");
-        }
         loop {
             if let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.settle_runs().await
             {
