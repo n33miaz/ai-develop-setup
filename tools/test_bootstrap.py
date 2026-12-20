@@ -361,6 +361,44 @@ class BootstrapTests(unittest.TestCase):
                     self.assert_refused(self.run_script(source=source, mode=mode), "https or a local folder")
         self.assertFalse(self.target.exists())
 
+    def test_a_locked_folder_cannot_be_opened_for_writing(self) -> None:
+        folder = self.base / "locked"
+        folder.mkdir()
+        script = (
+            "$src = Get-Content -Raw -LiteralPath $env:ADS_SCRIPT;"
+            "$m = [regex]::Match($src, \"(?s)Add-Type -TypeDefinition @'\\r?\\n(.*?)\\r?\\n'@\");"
+            "Add-Type -TypeDefinition $m.Groups[1].Value;"
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; "
+            "using Microsoft.Win32.SafeHandles; public static class Probe { "
+            "[DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] "
+            "static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t); "
+            "public static int Try(string p) { var h = CreateFileW(p, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); "
+            "return h.IsInvalid ? Marshal.GetLastWin32Error() : 0; } }';"
+            "$h = [AdsBootstrapNative]::OpenDirectory($env:ADS_FOLDER);"
+            "[Probe]::Try($env:ADS_FOLDER)"
+        )
+        env = dict(os.environ, ADS_SCRIPT=str(SCRIPT), ADS_FOLDER=str(folder))
+        result = subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-Command", script], env=env,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(result.stdout.strip(), "32", result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("powershell"), "needs Windows PowerShell")
+    def test_a_short_name_parent_in_the_target_is_accepted(self) -> None:
+        import ctypes
+        parent = self.base / "a_very_long_directory_name_for_short_path"
+        parent.mkdir()
+        buffer = ctypes.create_unicode_buffer(520)
+        ctypes.windll.kernel32.GetShortPathNameW(str(parent), buffer, 520)
+        if "~" not in buffer.value:
+            self.skipTest("8.3 names are disabled on this volume")
+        target = Path(buffer.value) / "prepared"
+        args = [shutil.which("powershell"), "-NoProfile", "-NonInteractive", "-File", str(SCRIPT),
+                "-Version", VERSION, "-Target", str(target), "-PublicKey", str(self.key),
+                "-Source", str(self.source), "-Mode", "download", "-LauncherSha256", LAUNCHER_SHA]
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((parent / "prepared" / f"ads-{VERSION}" / "ads-launcher.exe").is_file())
+
     def test_relative_paths_resolve_in_the_powershell_location(self) -> None:
         decoy_dir = self.base / "elsewhere"
         (decoy_dir / "keys").mkdir(parents=True)

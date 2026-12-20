@@ -117,7 +117,7 @@ function Resolve-TargetFolder {
         $parent = [IO.Path]::GetDirectoryName($full)
         if (-not (Test-Path -LiteralPath $parent -PathType Container)) { Stop-Bootstrap 'parent of the target folder does not exist' }
     }
-    return $full
+    return Get-CanonicalFolder $full
 }
 
 function Get-ZipEntryProblem {
@@ -174,8 +174,8 @@ public static class AdsBootstrapNative {
         if (!SetFileInformationByHandle(handle, 4, ref flag, 4)) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
     }
     public static SafeFileHandle OpenDirectory(string path) {
-        // Read and write sharing only: nobody can rename or delete this folder, or any folder above it, while it is held.
-        SafeFileHandle handle = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        // Read sharing only: nobody can rename, delete or reparse this folder, or any folder above it, while it is held.
+        SafeFileHandle handle = CreateFileW(path, 0x80000000, 1, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (handle.IsInvalid) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
         return handle;
     }
@@ -191,6 +191,18 @@ function Get-HandlePath {
     if ($path.StartsWith('\\?\UNC\')) { return '\\' + $path.Substring(8) }
     if ($path.StartsWith('\\?\')) { return $path.Substring(4) }
     return $path
+}
+
+function Get-CanonicalFolder {
+    param([string] $Path)
+
+    # Windows PowerShell 5.1 keeps 8.3 short names; the handle path is the long form Lock-Folder compares with.
+    $existing = if (Test-Path -LiteralPath $Path) { $Path } else { [IO.Path]::GetDirectoryName($Path) }
+    Initialize-HandleApi
+    $handle = [AdsBootstrapNative]::OpenDirectory($existing)
+    try { $canonical = Get-HandlePath $handle.DangerousGetHandle() } finally { $handle.Dispose() }
+    if ($existing -eq $Path) { return $canonical.TrimEnd('\') }
+    return (Join-Path $canonical.TrimEnd('\') ([IO.Path]::GetFileName($Path)))
 }
 
 function Assert-HandleInside {
