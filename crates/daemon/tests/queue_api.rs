@@ -5,8 +5,8 @@
 mod temp;
 
 use ads_contracts::{
-    CommandQueueGetResponseV2Result, CommandQueueGetResponseV2ResultState, CommonIdV1,
-    RecordTaskQueueV1State,
+    CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommandQueueGetResponseV2ResultState,
+    CommonIdV1, RecordTaskQueueV1State,
 };
 use ads_core::queue::{DEFAULT_POLICY, QueuePolicy, new_local_stopped};
 use ads_daemon::api::{ApiConfig, ApiError, DisabledLauncher, LocalApi};
@@ -253,6 +253,15 @@ impl<Q: QueueControl> QueueControl for QueueWithScratch<Q> {
         id: &CommonIdV1,
     ) -> Result<CommandQueueGetResponseV2Result, ApiError> {
         self.queue.get(session, id)
+    }
+
+    fn add(
+        &self,
+        session: &LocalSession,
+        add: &CommandQueueAddV1Params,
+        cause: &str,
+    ) -> Result<bool, ApiError> {
+        self.queue.add(session, add, cause)
     }
 
     fn start(&self, session: &LocalSession, id: &CommonIdV1, cause: &str) -> Result<(), ApiError> {
@@ -723,6 +732,15 @@ impl QueueControl for Counting {
     fn state(&self, _: &LocalSession, _: &CommonIdV1) -> Result<RecordTaskQueueV1State, ApiError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(RecordTaskQueueV1State::Stopped)
+    }
+    fn add(
+        &self,
+        _: &LocalSession,
+        _: &CommandQueueAddV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
     }
     fn start(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -1302,4 +1320,141 @@ fn startup_binding_times_out_while_the_shared_log_is_locked() {
     ));
     assert!(elapsed >= Duration::from_millis(50));
     assert!(bench.bind_shared(log).is_ok());
+}
+
+fn add_params(queue: &str, title: &str) -> Value {
+    json!({"queue_id": queue, "title": title, "workspace_alias": "docs", "tool": "claude"})
+}
+
+#[tokio::test]
+async fn refused_queue_add_never_reaches_the_queue() {
+    let counting = Arc::new(Counting::default());
+    let f = fixture(Some(counting.clone())).await;
+    let params = add_params("queue-add-refusals", "Fix the parser");
+    let mut unauthenticated = connect(&f).await;
+    let first = command("queue.add", params.clone()).to_string();
+    bounded(unauthenticated.send(Message::Text(first.into())))
+        .await
+        .unwrap();
+    assert!(matches!(
+        bounded(unauthenticated.next()).await,
+        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+    ));
+    let mut ws = authenticated(&f).await;
+    let reply = exchange(&mut ws, &remote(command("queue.add", params.clone()))).await;
+    assert_eq!(reply["error"]["code"], -32010);
+    let mut forged = params.clone();
+    forged["owner_id"] = json!("owner-01");
+    let reply = exchange(&mut ws, &command("queue.add", forged)).await;
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(counting.0.load(Ordering::SeqCst), 0);
+    let reply = exchange(&mut ws, &command("queue.add", params)).await;
+    assert_eq!(
+        reply["result"],
+        json!({"accepted": true, "replayed": false})
+    );
+    assert_eq!(counting.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn add_records_a_task_with_the_queue_stopped_and_enabled() {
+    let bench = Bench::new("queue-add-states");
+    let f = bench.fixture(bench.open()).await;
+    let mut ws = authenticated(&f).await;
+    let first = command("queue.add", add_params(&bench.queue, "Fix the parser"));
+    let reply = exchange(&mut ws, &first).await;
+    assert_eq!(
+        reply["result"],
+        json!({"accepted": true, "replayed": false})
+    );
+    assert_eq!(state(&mut ws, &bench.params()).await, "stopped");
+    exchange(&mut ws, &command("queue.start", bench.params())).await;
+    let second = command("queue.add", add_params(&bench.queue, "Review the docs"));
+    assert_eq!(exchange(&mut ws, &second).await["result"]["accepted"], true);
+    assert_eq!(
+        bench.kinds(),
+        ["created:2", "task_created:4", "enabled:1", "task_created:4"]
+    );
+    let events = bench.audit();
+    let created = &events[1];
+    assert_eq!(
+        created["actor"],
+        json!({"kind": "device", "id": "device-01"})
+    );
+    assert_eq!(created["cause"], first["id"]);
+    assert_eq!(created["data_class"], "internal");
+    let data = &created["data"];
+    assert_eq!(data["queue_id"], bench.queue);
+    assert_eq!(data["title"], "Fix the parser");
+    assert_eq!(data["workspace_alias"], "docs");
+    assert_eq!(data["tool"], "claude");
+    assert_eq!(data["state"], "queued");
+    assert_eq!(data["attempts"], 0);
+    assert_eq!(data["attempt_limit"], 2);
+    assert_eq!(
+        data["origin"],
+        json!({"kind": "manual", "request_id": first["params"]["_meta"]["idempotency_key"]})
+    );
+    bench.finish(f).await;
+}
+
+#[tokio::test]
+async fn a_repeated_add_writes_one_task() {
+    let bench = Bench::new("queue-add-repeat");
+    let f = bench.fixture(bench.open()).await;
+    let mut ws = authenticated(&f).await;
+    let add = command("queue.add", add_params(&bench.queue, "Fix the parser"));
+    assert_eq!(exchange(&mut ws, &add).await["result"]["replayed"], false);
+    assert_eq!(exchange(&mut ws, &add).await["result"]["replayed"], true);
+    let mut other = add.clone();
+    other["params"]["title"] = json!("Another title");
+    assert_eq!(exchange(&mut ws, &other).await["error"]["code"], -32012);
+    assert_eq!(bench.kinds(), ["created:2", "task_created:4"]);
+    // Same key after the cache forgot it: the stream still holds the origin.
+    f.close().await;
+    let queue = wait_for_queue(|| bench.open_as("owner-01")).await;
+    let f = bench.fixture(queue).await;
+    let mut ws = authenticated(&f).await;
+    assert_eq!(exchange(&mut ws, &add).await["result"]["replayed"], true);
+    let mut changed = add.clone();
+    changed["params"]["tool"] = json!("codex");
+    assert_eq!(exchange(&mut ws, &changed).await["error"]["code"], -32012);
+    assert_eq!(bench.kinds(), ["created:2", "task_created:4"]);
+    bench.finish(f).await;
+}
+
+#[tokio::test]
+async fn add_stops_at_the_recorded_manual_window() {
+    let bench = Bench::new("queue-add-window");
+    let policy: QueuePolicy =
+        toml::from_str("attempt_limit = 2\nadmission_limit = 1000\nmanual_window_admissions = 1")
+            .unwrap();
+    let (_, created) = new_local_stopped(id(&bench.queue), &id("owner-01"), &policy);
+    bench.seed(1, "created:2", serde_json::to_value(created).unwrap());
+    let f = bench.fixture(bench.open_as("owner-01").unwrap()).await;
+    let mut ws = authenticated(&f).await;
+    let first = command("queue.add", add_params(&bench.queue, "First task"));
+    assert_eq!(exchange(&mut ws, &first).await["result"]["accepted"], true);
+    let second = command("queue.add", add_params(&bench.queue, "Second task"));
+    assert_eq!(exchange(&mut ws, &second).await["error"]["code"], -32003);
+    assert_eq!(bench.kinds(), ["created:2", "task_created:4"]);
+    bench.finish(f).await;
+}
+
+#[tokio::test]
+async fn add_needs_a_created_and_configured_queue() {
+    let bench = Bench::new("queue-add-pending");
+    let f = bench.fixture(bench.bind_or_pending()).await;
+    let mut ws = authenticated(&f).await;
+    let add = command("queue.add", add_params(&bench.queue, "Fix the parser"));
+    assert_eq!(exchange(&mut ws, &add).await["error"]["code"], -32027);
+    assert!(bench.audit().is_empty());
+    let wrong = command("queue.add", add_params("other-queue", "Fix the parser"));
+    assert_eq!(exchange(&mut ws, &wrong).await["error"]["code"], -32026);
+    bench.finish(f).await;
+
+    let f = fixture(None).await;
+    let mut ws = authenticated(&f).await;
+    let add = command("queue.add", add_params("queue-none", "Fix the parser"));
+    assert_eq!(exchange(&mut ws, &add).await["error"]["code"], -32015);
 }

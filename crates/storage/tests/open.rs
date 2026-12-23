@@ -4,8 +4,14 @@ use ads_storage::{
 };
 use rusqlite::Connection;
 use std::{
+    fs::OpenOptions,
+    io::Write,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Barrier,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 fn fixture() -> PathBuf {
@@ -922,28 +928,94 @@ fn leftover_journal_with_zero_timeout_is_busy() {
     refused(&path, &immediate(), StorageError::Busy);
 }
 
-#[test]
-fn journal_still_changing_at_deadline_is_busy() {
+/// What the writer's own clock proves about the journal during one open.
+#[derive(Debug)]
+enum Growth {
+    /// It grew at least once in every quarter of the wait, from before the
+    /// open began until after it returned, so it grew in the second half.
+    Throughout,
+    /// It did not grow at all while the open ran.
+    None,
+    /// The writer stalled, so neither can be shown.
+    Unproven,
+}
+
+/// Each growth of the journal lands between the end of the previous append and
+/// the end of its own, so `ticks` (append end times) bound every change.
+fn growth(ticks: &[Instant], before: Instant, after: Instant, wait: Duration) -> Growth {
+    if !ticks.windows(2).any(|w| w[1] >= before && w[0] <= after) {
+        return Growth::None;
+    }
+    let dense = ticks.windows(2).all(|w| w[1] - w[0] < wait / 4);
+    let covers = ticks[0] <= before && ticks.iter().filter(|&&t| t >= after).count() >= 2;
+    if dense && covers {
+        Growth::Throughout
+    } else {
+        Growth::Unproven
+    }
+}
+
+/// Opens beside a journal that another thread grows by one byte every few
+/// milliseconds, after that thread stalls for `stall` once the open begins.
+/// Asserts the outcome the observed growth requires and returns whether it
+/// proved growth throughout.
+fn open_beside_growing_journal(wait: Duration, stall: Duration) -> bool {
     let path = fixture();
     std::fs::write(&path, []).unwrap();
     let journal = sibling(&path, "-journal");
     std::fs::write(&journal, b"0").unwrap();
-    let done = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut length = 1;
+    let config =
+        StorageConfig::from_toml_str(&format!("busy_timeout_ms = {}", wait.as_millis())).unwrap();
+    let begun = Barrier::new(2);
+    let done = AtomicBool::new(false);
+    let (result, before, after, ticks) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut file = OpenOptions::new().append(true).open(&journal).unwrap();
+            let mut tick = || {
+                file.write_all(&[1]).unwrap();
+                Instant::now()
+            };
+            let mut ticks = vec![tick()];
+            begun.wait();
+            std::thread::sleep(stall);
             while !done.load(Ordering::Relaxed) {
-                length += 1;
-                std::fs::write(&journal, vec![1; length]).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                ticks.push(tick());
+                std::thread::sleep(Duration::from_millis(5));
             }
+            ticks.extend([tick(), tick()]);
+            ticks
         });
-        let config = StorageConfig::from_toml_str("busy_timeout_ms = 200").unwrap();
+        begun.wait();
+        let before = Instant::now();
         let result = AuditStore::open(&path, &config).map(drop);
+        let after = Instant::now();
         done.store(true, Ordering::Relaxed);
-        assert_eq!(result, Err(StorageError::Busy));
+        (result, before, after, writer.join().unwrap())
     });
     assert_eq!(std::fs::read(&path).unwrap(), b"");
+    let growth = growth(&ticks, before, after, wait);
+    match growth {
+        Growth::Throughout => assert_eq!(result, Err(StorageError::Busy), "{growth:?}"),
+        Growth::None => assert_eq!(result, Err(StorageError::Corrupt), "{growth:?}"),
+        Growth::Unproven => assert!(
+            matches!(result, Err(StorageError::Busy | StorageError::Corrupt)),
+            "{result:?}"
+        ),
+    }
+    matches!(growth, Growth::Throughout)
+}
+
+#[test]
+fn journal_still_changing_at_deadline_is_busy() {
+    let wait = Duration::from_millis(200);
+    // A writer stalled past the whole wait, as on a loaded runner, must not fail the check.
+    open_beside_growing_journal(wait, wait * 3);
+    for _ in 0..5 {
+        if open_beside_growing_journal(wait, Duration::ZERO) {
+            return;
+        }
+    }
+    panic!("environment too slow: the journal writer stalled in every attempt");
 }
 
 #[test]

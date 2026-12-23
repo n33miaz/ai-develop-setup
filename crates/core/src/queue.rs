@@ -33,7 +33,9 @@ use crate::timestamp::{epoch_seconds, instant_key};
 use CommonQueueTaskStateV1::{Cancelled, Done, Failed, Queued, Review, Running};
 use RecordTaskQueueV1State::{Enabled, Stopped};
 
+mod add;
 mod clock;
+pub use add::{ManualTaskAdmission, ManualTaskRefusal, ManualTaskRequest, admit_manual_task};
 pub use clock::{ClockAnchor, reanchor_admission_clock};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/queue.toml");
@@ -1398,6 +1400,38 @@ fn check_admission<'a>(
         return Err(Refusal::BugRuleWindowFull);
     }
     Ok(())
+}
+
+/// Picks the task the runner starts next: the oldest `queued` task, and none while a task of the
+/// queue is `running`, so one queue never runs two tasks at once. The caller checks that the
+/// queue is enabled; `next_attempt_count` refuses the start otherwise.
+pub fn next_dispatchable_task(queue: &ReplayedQueue) -> Option<&RecordQueueTaskV3> {
+    if queue.tasks.iter().any(|task| task.state == Running) {
+        return None;
+    }
+    queue.tasks.iter().find(|task| task.state == Queued)
+}
+
+/// Data of the `queue.task_state_changed` event the runner appends for `task` moving to `next`
+/// (`running` at the start, `review` or `failed` at the end), or `None` when the queue refuses
+/// the change. The daemon makes the change itself, so no device channel is named.
+pub fn runner_task_change<'a>(
+    queue: &RecordTaskQueueV1,
+    task: impl Into<TaskSnapshot<'a>>,
+    next: CommonQueueTaskStateV1,
+) -> Option<EventQueueTaskStateChangedV2Data> {
+    let task = task.into();
+    let attempts = next_attempt_count(queue, task, next, None)?;
+    EventQueueTaskStateChangedV2Data::new(EventQueueTaskStateChangedV2DataFields {
+        queue_id: task.queue_id.clone(),
+        task_id: task.id.clone(),
+        from: task.state,
+        to: next,
+        attempts: EventQueueTaskStateChangedV2DataAttempts::new(attempts.get()).ok()?,
+        via: None,
+        reason: None,
+    })
+    .ok()
 }
 
 /// Returns the attempt count after an allowed transition in the current queue.

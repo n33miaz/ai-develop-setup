@@ -32,6 +32,34 @@ Padrões em `defaults/machine-facts.toml`.
 
 `--config` troca o arquivo inteiro e `--out` grava em arquivo em vez da saída padrão.
 
+## Conferência de scripts para o humano
+
+`tools/check_script.py <arquivo.ps1>` confere, dentro do Windows PowerShell 5.1 e com o PATH do registro, um script que vai ser entregue ao humano:
+
+```
+python tools/check_script.py <arquivo.ps1>
+python tools/check_script.py <arquivo.ps1> --run
+```
+
+| Código | O que reprova |
+|---|---|
+| `parse-error` | Erro de sintaxe na 5.1, como `&&` e `||`. |
+| `command-not-found` | Comando que não resolve com o PATH do registro. Funções do próprio script não contam. |
+| `parameter-missing` | Parâmetro que o cmdlet não tem na 5.1, como `-AsHashtable`. |
+| `parameter-value-invalid` | Valor fora do enum ou do `ValidateSet`, como `-Encoding utf8NoBOM`. |
+| `non-ascii-no-bom` | Texto fora do ASCII sem BOM, que a 5.1 lê como ANSI. |
+| `avoid-command` | Comando da lista `script_check.avoid_commands` (padrão `Read-Host`). |
+| `relative-path` | Caminho `.\x` ou `..\x`, que segue a pasta do console; use `$PSScriptRoot`. |
+| `requires-admin` | `#Requires -RunAsAdministrator`. |
+
+Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é 1. Script limpo imprime `clean` e a linha única a entregar (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<arquivo>"`). `--run` executa essa linha com o PATH do registro e a pasta do script; use só em script que apenas lê. Sem a 5.1 disponível o código de saída é 2 e nada é considerado conferido.
+
+| Chave | Padrão | Opção | Efeito |
+|---|---|---|---|
+| `script_check.powershell` | `powershell.exe` | `--powershell` | Executável da 5.1. |
+| `script_check.timeout_seconds` | 60 | `--timeout` | Limite de cada execução. |
+| `script_check.avoid_commands` | `["Read-Host"]` | | Comandos que reprovam o script. |
+
 ## Ainda não coberto
 
-A injeção da ficha pelo lançador, a conferência de scripts no shell do humano e a guarda de segredo pela área de transferência ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).
+A injeção da ficha pelo lançador e a guarda de segredo pela área de transferência ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).
