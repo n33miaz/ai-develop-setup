@@ -17,6 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
+#[path = "approvals_tests/gate_records.rs"]
+mod gate_records;
 #[path = "approvals_tests/unreadable_requests.rs"]
 mod unreadable_requests;
 

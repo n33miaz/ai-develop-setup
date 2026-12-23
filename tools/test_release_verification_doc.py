@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "release-verification.md"
 CLEAN_PC = ROOT / "docs" / "clean-pc-test.md"
+ACCEPTANCE = ROOT / "docs" / "signed-package-acceptance.md"
+WORKFLOWS = ROOT / ".github" / "workflows"
 RELEASE_KEYS = ROOT / "defaults" / "release-keys.toml"
 
 PRIVATE_MARKERS = ("PRIVATE KEY", "BEGIN OPENSSH", "BEGIN PGP PRIVATE", "BEGIN RSA")
@@ -107,6 +109,38 @@ class ReleaseVerificationDocTest(unittest.TestCase):
 
     def test_clean_pc_links_to_guide(self):
         self.assertIn("release-verification.md", CLEAN_PC.read_text(encoding="utf-8"))
+
+
+class SignedPackageAcceptanceDocTest(unittest.TestCase):
+    def setUp(self):
+        self.text = ACCEPTANCE.read_text(encoding="utf-8")
+
+    def test_does_not_deny_that_ci_signs(self):
+        for claim in (
+            r"CI (?:ainda )?não assina",
+            r"não há assinatura no CI",
+            r"manual, fora do CI",
+        ):
+            self.assertNotRegex(self.text, "(?i)" + claim)
+
+    def test_names_each_signing_workflow_and_its_secret(self):
+        rows = [
+            line
+            for line in self.text.splitlines()
+            if line.startswith("| `ads-<versão>.update.json.sig` |")
+        ]
+        self.assertEqual(len(rows), 1)
+        for workflow, secret in (
+            ("release-draft.yml", "UPDATE_SIGNING_KEY"),
+            ("package.yml", "MANIFEST_SIGNING_KEY"),
+        ):
+            source = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+            self.assertIn("secrets." + secret, source)
+            self.assertIn(f"`{workflow}`", rows[0])
+            self.assertIn(f"`{secret}`", rows[0])
+
+    def test_states_that_only_publishing_is_manual(self):
+        self.assertIn("Só a publicação é manual", self.text)
 
 
 if __name__ == "__main__":

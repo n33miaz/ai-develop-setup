@@ -6,6 +6,10 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 
 - Campo opcional acrescentado (a versão não muda): `command.queue.get.response:2`: `running_session_id`, o id da sessão da tarefa em `running`, para o dono assistir, escrever nela ou fechá-la.
 
+## 2026-12-08
+
+- Contrato novo `record.organize-portable:1`: os movimentos aprovados de um plano de organização, só por nome e categoria, sem caminho da máquina e sem consentimento.
+
 ## 2026-12-06
 
 - Contrato novo `command.queue.add:1`: o dono pede uma tarefa manual (`title`, `workspace_alias`, `tool`) pela interface local. A chave de idempotência do pedido é a origem manual da tarefa e o núcleo gera o id. Sem versão nova de evento: o fato é `queue.task_created:4`.
