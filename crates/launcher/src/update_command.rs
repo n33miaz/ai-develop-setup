@@ -14,7 +14,7 @@ use crate::{
     activation_check::{
         CheckSettings, Clock, Decision, Observation, Probe, SystemClock, await_activation,
     },
-    install::ProductRoot,
+    install::{PointerTarget, ProductRoot},
     installer_apply::{
         self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
         journal_error_message,
@@ -109,10 +109,17 @@ fn current_for_update(product: &ProductRoot, target: &str) -> Result<String, Str
     Ok(current)
 }
 
+/// Returns `current` to `previous`, even when `target` lost its folder or its receipt.
 fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> io::Result<bool> {
-    match product.current_version()? {
-        Some(current) if current == previous => Ok(false),
-        Some(current) if current == target => product.switch_current(previous).map(|()| true),
+    match product.pointer_target()? {
+        PointerTarget::Named(current) if current == target => {
+            product.switch_back(target, previous).map(|()| true)
+        }
+        PointerTarget::Named(current)
+            if current == previous && product.current_version()?.is_some() =>
+        {
+            Ok(false)
+        }
         _ => Err(io::Error::other(
             "the current version changed during the update",
         )),

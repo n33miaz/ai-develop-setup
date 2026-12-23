@@ -738,6 +738,122 @@ fn update_rolls_back_a_tampered_activation() {
     );
 }
 
+type Damage = (&'static str, fn(&Path));
+
+/// Ways the version being left can be damaged after the switch.
+const DAMAGES: [Damage; 4] = [
+    ("installed file missing", |versions| {
+        fs::remove_file(versions.join(V2).join("bin/daemon")).unwrap();
+    }),
+    ("receipt missing", |versions| {
+        fs::remove_file(versions.join(format!(".{V2}.receipt"))).unwrap();
+    }),
+    ("receipt truncated", |versions| {
+        fs::write(versions.join(format!(".{V2}.receipt")), b"{").unwrap();
+    }),
+    ("folder moved", |versions| {
+        fs::rename(
+            versions.join(V2),
+            versions.parent().unwrap().join("moved-version"),
+        )
+        .unwrap();
+    }),
+];
+
+#[test]
+fn update_rolls_back_from_a_version_damaged_after_the_switch() {
+    for (name, damage) in DAMAGES {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error = update_with(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |product, target, remaining| {
+                damage(&versions_of(&data));
+                observe_activation(product, target, remaining)
+            },
+        )
+        .unwrap_err();
+
+        assert!(
+            error.ends_with(&format!("(check_rejected); rolled back to {V1}")),
+            "{name}: {error}"
+        );
+        assert!(product(&data).is_installed_current(V1).unwrap(), "{name}");
+        assert_eq!(activation_history(&data), [V1], "{name}");
+    }
+}
+
+#[test]
+fn rollback_command_leaves_a_damaged_version() {
+    for (name, damage) in DAMAGES {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+        update(&data, &package_of(V2, b"daemon two")).unwrap();
+        damage(&versions_of(&data));
+
+        let run = |consent, dry_run| {
+            rollback::run_command(consent, dry_run, data_local(&data), &[])
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+        };
+
+        assert_eq!(
+            run(false, true),
+            [format!("rollback: would_run ({V2} -> {V1})")]
+        );
+        assert_eq!(run(true, false), [format!("rollback: done ({V2} -> {V1})")]);
+        assert!(product(&data).is_installed_current(V1).unwrap(), "{name}");
+        assert_eq!(activation_history(&data).last().unwrap(), V1, "{name}");
+    }
+}
+
+#[test]
+fn rollback_from_a_damaged_version_still_verifies_the_destination() {
+    for (name, damage) in DAMAGES {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error = update_with(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |product, target, remaining| {
+                damage(&versions_of(&data));
+                fs::write(versions_of(&data).join(V1).join("bin/daemon"), b"evil").unwrap();
+                observe_activation(product, target, remaining)
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&format!("rollback to {V1} failed")),
+            "{name}: {error}"
+        );
+
+        let error = rollback::run_command(true, false, data_local(&data), &[]).unwrap_err();
+        assert!(error.contains("cannot be used"), "{name}: {error}");
+        assert_eq!(
+            product(&data).pointer_target().unwrap(),
+            install::PointerTarget::Named(V2.into()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn rollback_leaves_a_missing_version_whose_reactivation_was_not_journaled() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    update(&data, &package_of(V2, b"daemon two")).unwrap();
+    rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    product(&data).switch_current(V2).unwrap();
+    DAMAGES[3].1(&versions_of(&data));
+
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+    assert!(product(&data).is_installed_current(V1).unwrap());
+}
+
 #[test]
 fn expired_deadline_stops_the_check_of_a_version_without_files() {
     let data = TestDir::new();

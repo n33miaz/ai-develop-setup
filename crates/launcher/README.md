@@ -358,8 +358,10 @@ imprime `update: done (<anterior> -> <nova>)`. Depois de um sucesso, use
 Depois da troca, o comando confere que `current` nomeia a nova versão e que os arquivos dela batem
 com o recibo final, e repete a conferência até `activation_check_timeout_ms` enquanto outro processo
 segurar um arquivo. Se não confirmar (`check_timeout`) ou se algo divergir (`check_rejected`), volta à
-versão anterior. Essa conferência não inicia nem consulta o daemon: um daemon assinado que falha ao
-iniciar ainda termina em `update: done`, e a volta é manual, pelo rollback.
+versão anterior, mesmo que a pasta ou o recibo da versão nova tenha sumido ou esteja danificado; só a
+versão anterior precisa conferir com o recibo final dela. Essa conferência não inicia nem consulta o
+daemon: um daemon assinado que falha ao iniciar ainda termina em `update: done`, e a volta é manual,
+pelo rollback.
 
 Uma falha antes da troca mantém a versão anterior em uso. Ao detectar uma falha depois da troca,
 o comando tenta restaurar o ponteiro automaticamente usando a versão anterior e relata o resultado.
@@ -427,8 +429,9 @@ bloqueado. Pastas de dados do usuário e arquivos fora do diário nunca são rem
 anterior é a última ativação registrada que difere da atual. Um segundo rollback volta, portanto,
 à versão que o primeiro deixou. Antes de trocar, o comando confere que a pasta da versão anterior
 existe, é privada da conta e bate com o recibo final dela; qualquer divergência recusa, sem alterar
-nada. A troca usa a mesma gravação atômica do ponteiro da instalação. Nenhuma pasta de versão é
-criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
+nada. Da versão que sai, basta que `current` a nomeie e que ela conste do diário: a volta funciona
+mesmo sem a pasta ou o recibo dela, ou com eles danificados. A troca usa a mesma gravação atômica do
+ponteiro da instalação. Nenhuma pasta de versão é criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
 
 Sem `--consent` o comando recusa e não lê nada; com `--dry-run`, no lugar de `--consent`, imprime
 `rollback: would_run (<atual> -> <anterior>)` e não grava nada. Sem instalação, sem versão atual ou

@@ -443,6 +443,23 @@ fn a_pointer_with_a_trailing_newline_is_current_for_no_reader() {
     assert!(root.recorded_pointer().is_err());
 }
 
+#[test]
+fn only_the_recovery_switch_leaves_a_version_without_a_receipt() {
+    let root = root_in(&base());
+    for version in ["1", "2", "3"] {
+        root.install_version(version, |dir| fs::write(dir.join("bin"), version))
+            .unwrap();
+    }
+    fs::remove_file(root.versions_dir().join(".3.receipt")).unwrap();
+
+    assert!(root.switch_current("1").is_err());
+    assert!(root.switch_back("2", "1").is_err());
+    assert_eq!(root.read_pointer().unwrap(), "3");
+
+    root.switch_back("3", "1").unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+}
+
 fn grant_access_to_others(path: &Path) {
     #[cfg(windows)]
     assert!(

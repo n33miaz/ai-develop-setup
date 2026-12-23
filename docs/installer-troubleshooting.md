@@ -95,7 +95,7 @@ O rollback volta o ponteiro `current` para a versão anterior registrada no diá
 
    Saída esperada: `rollback: done (<atual> -> <anterior>)`.
 
-Antes de trocar, o comando confere que a pasta da versão anterior existe, é privada da conta e bate com o recibo final; qualquer divergência recusa sem alterar nada. Sem instalação, sem versão atual ou sem versão anterior no diário, o comando sai com erro. Um segundo rollback volta à versão que o primeiro deixou. Sem `--consent` nem `--dry-run`, o comando recusa e não lê nada.
+Antes de trocar, o comando confere que a pasta da versão anterior existe, é privada da conta e bate com o recibo final; qualquer divergência recusa sem alterar nada. A versão atual não precisa estar íntegra: basta que `current` a nomeie e que ela conste do diário, mesmo que a pasta ou o recibo dela tenha sumido ou esteja danificado. Sem instalação, sem versão atual ou sem versão anterior no diário, o comando sai com erro. Um segundo rollback volta à versão que o primeiro deixou. Sem `--consent` nem `--dry-run`, o comando recusa e não lê nada.
 
 ## Revisão antes de compartilhar trechos do diário
 

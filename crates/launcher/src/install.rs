@@ -363,11 +363,21 @@ impl ProductRoot {
         &self,
         _root: &ControlDir,
         version: &str,
-        mut sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
+        sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
     ) -> io::Result<()> {
         if exists(&self.pointer())? {
             self.recorded_pointer()?;
         }
+        self.write_pointer(_root, version, sync_pointer)
+    }
+
+    /// Replaces the pointer atomically. The caller has already checked what it named.
+    fn write_pointer(
+        &self,
+        _root: &ControlDir,
+        version: &str,
+        mut sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut temp = self.pointer_temp();
         for attempt in 0u64.. {
             #[cfg(windows)]
@@ -491,7 +501,8 @@ impl ProductRoot {
     }
 
     /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` once it has passed,
-    /// at any step, so only `TimedOut` means the check could not finish.
+    /// at any step. The check also could not finish when it returns a Windows sharing or lock
+    /// violation (32 or 33): another process holds a file, which says nothing about its integrity.
     pub(crate) fn check_installed_until(
         &self,
         version: &str,
@@ -527,6 +538,18 @@ impl ProductRoot {
         self.check_installed(version)?;
         let root = ControlDir::open_user_owned(&self.path, true)?;
         self.activate(&root, version, fs::File::sync_all)
+    }
+
+    /// Recovery switch: leaves `leaving`, which the caller knows was activated, for the installed
+    /// version `to`. Only `to` is verified; `leaving` may have lost its folder or its receipt, so
+    /// it is enough that the pointer names it.
+    pub(crate) fn switch_back(&self, leaving: &str, to: &str) -> io::Result<()> {
+        self.check_installed(to)?;
+        let root = ControlDir::open_user_owned(&self.path, false)?;
+        if self.read_pointer()? != leaving {
+            return Err(io::Error::other("the current version changed"));
+        }
+        self.write_pointer(&root, to, fs::File::sync_all)
     }
 
     /// Whether `version` has a finalized install receipt, current or not.
