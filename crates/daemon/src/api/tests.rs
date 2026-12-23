@@ -90,21 +90,26 @@ async fn service_on(
     host: &Arc<ads_ptyhost::PtyHost>,
     config: &str,
 ) -> (LocalApi, tokio::task::JoinHandle<()>) {
-    use crate::pty_client::ClientConfig;
-    use ads_ptyhost::server;
     let (near, far) = tokio::io::duplex(4096);
-    let peer = tokio::spawn(server::connection(host.clone(), far));
+    let peer = tokio::spawn(ads_ptyhost::server::connection(host.clone(), far));
+    (service_over(near, host, config).await, peer)
+}
+async fn service_over(
+    near: tokio::io::DuplexStream,
+    host: &ads_ptyhost::PtyHost,
+    config: &str,
+) -> LocalApi {
+    use crate::pty_client::ClientConfig;
     let client = PtyClient::over(near, ClientConfig::recommended(host.config()))
         .await
         .unwrap();
-    let api = LocalApi::bind(
+    LocalApi::bind(
         ApiConfig::from_toml_str(config).unwrap(),
         client,
         Arc::new(FakeLauncher),
     )
     .await
-    .unwrap();
-    (api, peer)
+    .unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -678,6 +683,7 @@ struct StubQueue {
     enabled: bool,
     queued: std::sync::Mutex<VecDeque<ads_contracts::RecordQueueTaskV3>>,
     running: std::sync::Mutex<Option<RecordQueueTaskV3>>,
+    ended: std::sync::Mutex<Vec<RecordQueueTaskV3>>,
     finished: std::sync::Mutex<Vec<(String, bool)>>,
     /// Storage failures the next dispatches and outcome writes answer with, before they work.
     dispatch_failures: std::sync::atomic::AtomicUsize,
@@ -753,7 +759,7 @@ impl QueueControl for StubQueue {
         *running = task.clone();
         Ok(task)
     }
-    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+    fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         use std::sync::atomic::Ordering::SeqCst;
         if self
             .reconcile_failures
@@ -763,7 +769,9 @@ impl QueueControl for StubQueue {
             return Err(ApiError::StorageBusy);
         }
         self.reconciled.fetch_add(1, SeqCst);
-        Ok(self.running.lock().unwrap().iter().cloned().collect())
+        let mut tasks = self.ended.lock().unwrap().clone();
+        tasks.extend(self.running.lock().unwrap().clone());
+        Ok(tasks)
     }
     fn restore_task(
         &self,
@@ -795,7 +803,9 @@ impl QueueControl for StubQueue {
         if running.as_ref().map(|running| &running.id) != Some(task) {
             return Ok(false);
         }
-        *running = None;
+        let mut ended = running.take().unwrap();
+        ended.state = ads_contracts::CommonQueueTaskStateV1::Cancelled;
+        self.ended.lock().unwrap().push(ended);
         self.finished
             .lock()
             .unwrap()
@@ -1176,6 +1186,8 @@ async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
     let mut api = api.with_queue(queue.clone());
     api.service.settle_runs().await.unwrap();
     assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    let closed = api.service.leftovers.join_next().await;
+    closed.unwrap().unwrap().unwrap();
     assert!(host.sessions().is_empty(), "its slot on the host is free");
     peer.abort();
 }
@@ -1212,7 +1224,7 @@ async fn an_unanswered_open_leaves_its_task_to_the_restart_recovery() {
     let result = api.service.dispatch_queue(&queue_01(), None).await;
     assert_eq!(result, Err(ApiError::HostTimeout), "the service stops here");
     assert!(queue.finished().is_empty(), "the session may be open");
-    assert_eq!(queue.running_tasks().unwrap()[0].id.as_str(), "task-0");
+    assert_eq!(queue.started_tasks().unwrap()[0].id.as_str(), "task-0");
     drop(api);
 }
 
@@ -1261,4 +1273,126 @@ async fn a_restart_takes_over_the_session_of_an_unanswered_open() {
     assert!(queue.finished().is_empty());
     api.service.active("task-0-1").unwrap();
     peer.abort();
+}
+
+fn session_ids(host: &ads_ptyhost::PtyHost) -> Vec<String> {
+    let ids = host.sessions();
+    ids.iter().map(|s| s.id.as_str().to_owned()).collect()
+}
+
+async fn until(mut done: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(300), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_back_after_the_deadline_closes_the_old_session_first() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    // The requests of the daemon stop on the way to the host while `silent` is true.
+    let (near, middle) = tokio::io::duplex(4096);
+    let (relay, far) = tokio::io::duplex(4096);
+    let (silent, mut held) = tokio::sync::watch::channel(false);
+    let peer = tokio::spawn(ads_ptyhost::server::connection(host.clone(), far));
+    let (mut from_daemon, mut to_daemon) = tokio::io::split(middle);
+    let (mut from_host, mut to_host) = tokio::io::split(relay);
+    let answers =
+        tokio::spawn(async move { tokio::io::copy(&mut from_host, &mut to_daemon).await });
+    let requests = tokio::spawn(async move {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = from_daemon.read(&mut buffer).await {
+            held.wait_for(|silent| !silent).await.unwrap();
+            to_host.write_all(&buffer[..read]).await.unwrap();
+        }
+    });
+    let api = service_over(near, &host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.waiting_queues.push(queue_01());
+    silent.send(true).unwrap();
+    let service = tokio::spawn(api.run());
+    until(|| !queue.finished().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(queue.queued(), 1, "the old session may still be alive");
+    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert!(!service.is_finished());
+    silent.send(false).unwrap();
+    until(|| queue.queued() == 0 && session_ids(&host) == ["task-1-1"]).await;
+    for task in [answers.abort_handle(), requests.abort_handle()] {
+        task.abort();
+    }
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_restart_closes_the_session_an_ended_task_left_on_the_host() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    // The previous run recorded the end and stopped before the host confirmed the close.
+    let task = CommonIdV1::new("task-0").unwrap();
+    queue.finish_task(&queue_01(), &task, false).unwrap();
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.waiting_queues.push(queue_01());
+    let service = tokio::spawn(api.run());
+    until(|| queue.queued() == 0 && !session_ids(&host).is_empty()).await;
+    until(|| session_ids(&host).contains(&"task-1-1".to_owned())).await;
+    assert_eq!(session_ids(&host), ["task-1-1"]);
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_close_of_a_leftover_session_is_tried_again() {
+    use ads_ptyhost::wire::{self, Call, Closed, ResultBody};
+    use tokio::io::AsyncWriteExt;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    api.service.waiting_queues.push(queue_01());
+    let service = tokio::spawn(api.run());
+    let mut closes = 0;
+    loop {
+        let frame = timeout(Duration::from_secs(60), wire::read_frame(&mut far, 131072)).await;
+        let wire::Frame::Json(payload) = frame.unwrap().unwrap().unwrap() else {
+            panic!("expected a request")
+        };
+        let request = wire::Request::parse(&payload).unwrap();
+        let outcome = match request.call {
+            Call::List(_) => {
+                let entry = json!({"session_id": "task-0-1", "running": false, "exit_code": 0, "oldest_seq": 1, "next_seq": 1});
+                let sessions = if closes < 2 { vec![entry] } else { vec![] };
+                Ok(ResultBody::SessionList(
+                    serde_json::from_value(json!({"sessions": sessions})).unwrap(),
+                ))
+            }
+            Call::Close(_) => {
+                closes += 1;
+                if closes == 1 {
+                    Err(wire::ErrorBody {
+                        code: ErrorCode::InternalError,
+                        message: "refused".into(),
+                        data: None,
+                    })
+                } else {
+                    Ok(ResultBody::Closed(Closed { exit_code: None }))
+                }
+            }
+            Call::Open(_) => break,
+            _ => panic!("unexpected request"),
+        };
+        let id = Some(request.id);
+        let answer = wire::encode_json(&wire::Response { id, outcome }).unwrap();
+        far.write_all(&answer).await.unwrap();
+    }
+    assert_eq!(closes, 2, "nothing opens before the host confirms");
+    service.abort();
 }

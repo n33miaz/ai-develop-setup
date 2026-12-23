@@ -287,6 +287,12 @@ retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` 
 `queue_retry_ms`, até `host_confirm_seconds` da política; depois a tarefa vai a `cancelled` com
 `host_unconfirmed`.
 
+A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
+em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
+última tentativa de cada tarefa encerrada, fecha as que o host ainda lista e repete a cada
+`queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o host confirmar que não resta
+nenhuma; com o host em silêncio, a fila espera sem prazo.
+
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
 fila parada e grava `queue.stopped` com `reason: restart` se o log dizia ligada.

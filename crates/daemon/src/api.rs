@@ -4,12 +4,13 @@ use crate::approvals::{ApprovalControl, DisabledApprovals};
 use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
-use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient};
+use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands};
 use crate::queue::{DisabledQueue, QueueControl, task_session_id};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
     CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
-    CommonIdV1, ContractLocalApiErrorCodeV6ApprovalAlreadyAnswered as ApprovalAlreadyAnswered,
+    CommonIdV1, CommonQueueTaskStateV1,
+    ContractLocalApiErrorCodeV6ApprovalAlreadyAnswered as ApprovalAlreadyAnswered,
     ContractLocalApiErrorCodeV6ApprovalNotApprovable as ApprovalNotApprovable,
     ContractLocalApiErrorCodeV6ApprovalNotConfigured as ApprovalNotConfigured,
     ContractLocalApiErrorCodeV6ApprovalNotFound as ApprovalNotFound,
@@ -315,6 +316,51 @@ fn host_error(error: ClientError) -> ApiError {
     }
 }
 
+/// Closes the sessions in `ids` that the host still lists, until it lists none. Each request waits
+/// for its answer without a deadline, so a silent host never piles them up. Only a lost host is
+/// an error.
+async fn close_leftovers(
+    host: PtyCommands,
+    ids: Vec<CommonIdV1>,
+    retry: Duration,
+) -> Result<(), ApiError> {
+    let mut reported = false;
+    loop {
+        let refused = match host.list().await.map_err(host_error) {
+            Ok(list) => {
+                let mut alive = list.sessions;
+                alive.retain(|entry| {
+                    ids.iter()
+                        .any(|id| id.as_str() == entry.session_id.as_str())
+                });
+                if alive.is_empty() {
+                    return Ok(());
+                }
+                let mut refused = false;
+                for entry in alive {
+                    let close = SessionParams {
+                        session_id: entry.session_id,
+                    };
+                    match host.close(close).await.map_err(host_error) {
+                        Ok(_) | Err(ApiError::Host(ErrorCode::UnknownSession)) => (),
+                        Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+                        Err(_) => refused = true,
+                    }
+                }
+                refused
+            }
+            Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+            Err(_) => true,
+        };
+        if refused {
+            if !std::mem::replace(&mut reported, true) {
+                eprintln!("ads-daemon: leftover queue session not closed; retrying");
+            }
+            tokio::time::sleep(retry).await;
+        }
+    }
+}
+
 /// What `harness.list` answers: names only, never programs, arguments, environment or paths.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessCatalog {
@@ -434,6 +480,9 @@ struct Service {
     reconcile_pending: bool,
     /// When the recovery first asked the host about the sessions of those tasks.
     recovery_asked: Option<Instant>,
+    /// Closing, in the background, the sessions of ended tasks that the host may still hold;
+    /// no queue task starts before the host confirms.
+    leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
@@ -453,7 +502,11 @@ impl Service {
     ) -> Result<(), ApiError> {
         loop {
             // One task per queue: the previous session keeps running or draining until released.
-            if self.reconcile_pending || !self.free_slot() || self.queue_busy(queue_id) {
+            if self.reconcile_pending
+                || !self.leftovers.is_empty()
+                || !self.free_slot()
+                || self.queue_busy(queue_id)
+            {
                 if !self.waiting_queues.contains(queue_id) {
                     self.waiting_queues.push(queue_id.clone());
                 }
@@ -566,10 +619,20 @@ impl Service {
     /// those go on under this daemon, the others end their task. False while the host is silent.
     async fn recover_running(&mut self) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
-        let tasks = tokio::task::spawn_blocking(move || queue.running_tasks())
+        let started = tokio::task::spawn_blocking(move || queue.started_tasks())
             .await
             .map_err(|_| ApiError::Invalid)??;
+        let (tasks, ended): (Vec<_>, Vec<_>) = started
+            .into_iter()
+            .partition(|task| task.state == CommonQueueTaskStateV1::Running);
+        // An earlier run may have ended a task without the host confirming its session closed.
+        let mut leftovers: Vec<_> = ended
+            .iter()
+            .filter_map(|task| task_session_id(task).ok())
+            .filter(|id| !self.sessions.contains_key(id.as_str()))
+            .collect();
         if tasks.is_empty() {
+            self.close_leftovers(leftovers);
             return Ok(true);
         }
         let asked = *self.recovery_asked.get_or_insert_with(Instant::now);
@@ -610,24 +673,22 @@ impl Service {
                 (RunningAfterRestart::Keep, Some(entry)) => {
                     self.adopt(&task, entry.session_id.clone()).await?;
                 }
-                (_, Some(entry)) => {
-                    // The task is over: its session only holds a slot on the host.
-                    let close = SessionParams {
-                        session_id: entry.session_id.clone(),
-                    };
-                    match self
-                        .wait_host(host.close(close), Instant::now() + budget)
-                        .await
-                    {
-                        Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
-                        Err(_) => eprintln!("ads-daemon: leftover queue session not closed"),
-                        Ok(_) => (),
-                    }
-                }
-                (_, None) => (),
+                (RunningAfterRestart::Keep, None) => (),
+                // The task is over, but the host holds its session or did not say.
+                _ => leftovers.extend(session_id),
             }
         }
+        if settled {
+            self.close_leftovers(leftovers);
+        }
         Ok(settled)
+    }
+    fn close_leftovers(&mut self, ids: Vec<CommonIdV1>) {
+        if !ids.is_empty() {
+            let retry = Duration::from_millis(self.config.queue_retry_ms);
+            self.leftovers
+                .spawn(close_leftovers(self.host.commands(), ids, retry));
+        }
     }
     /// Takes over the live session of a task the previous run started: its end settles the task.
     async fn adopt(&mut self, task: &RecordQueueTaskV3, id: SessionId) -> Result<(), ApiError> {
@@ -1525,6 +1586,7 @@ impl LocalApi {
             opening_queue: None,
             reconcile_pending: true,
             recovery_asked: None,
+            leftovers: tokio::task::JoinSet::new(),
             waiting_queues: Vec::new(),
             unrecorded: Vec::new(),
             queue_retry_due: None,
@@ -1620,6 +1682,9 @@ impl LocalApi {
             tokio::select! {
                 _ = tokio::time::sleep_until(queue_retry_due.unwrap_or_else(Instant::now)), if queue_retry_due.is_some() => {
                     service.queue_retry_due = None;
+                },
+                Some(closed) = service.leftovers.join_next(), if !service.leftovers.is_empty() => {
+                    closed.map_err(|_| ApiError::Unavailable)??;
                 },
                 _ = async {
                     tokio::time::sleep_until(retry_due.unwrap_or_else(Instant::now)).await;

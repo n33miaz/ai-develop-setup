@@ -82,8 +82,9 @@ pub trait QueueControl: Send + Sync + 'static {
     fn finish_task(&self, _: &CommonIdV1, _: &CommonIdV1, _: bool) -> Result<bool, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
-    /// Tasks the queue stream holds as `running`. On daemon start they come from a previous run.
-    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+    /// Tasks of the queue stream that are `running` or had an attempt. On daemon start they come
+    /// from a previous run.
+    fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         Ok(Vec::new())
     }
     /// Daemon start: decides a task left `running` from what the terminal host says of its
@@ -720,9 +721,9 @@ impl QueueControl for LocalQueue {
             .finish_task(id, task_id, succeeded)
     }
 
-    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+    fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         match self.lock(&self.id)?.as_ref() {
-            Some(queue) => queue.running_tasks(),
+            Some(queue) => queue.started_tasks(),
             None => Ok(Vec::new()),
         }
     }
@@ -875,10 +876,12 @@ impl QueueControl for LoggedQueue {
         Ok(true)
     }
 
-    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+    fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut tasks = inner.replay()?.tasks;
-        tasks.retain(|task| task.state == CommonQueueTaskStateV1::Running);
+        tasks.retain(|task| {
+            task.state == CommonQueueTaskStateV1::Running || task.attempts.get() > 0
+        });
         Ok(tasks)
     }
 
@@ -1278,7 +1281,9 @@ mod tests {
         }
         let silent = |waited_seconds| HostProcess::Unconfirmed { waited_seconds };
         let first = logged.dispatch_next(&queue).unwrap().unwrap();
-        assert_eq!(logged.running_tasks().unwrap()[0].id, first.id);
+        let started = logged.started_tasks().unwrap();
+        assert_eq!(started.len(), 1, "a task never started has no session");
+        assert_eq!(started[0].id, first.id);
         for (host, expected) in [
             (HostProcess::Kept, RunningAfterRestart::Keep),
             (silent(0), RunningAfterRestart::AwaitHost),
@@ -1290,7 +1295,13 @@ mod tests {
         logged
             .restore_task(&queue, &first.id, HostProcess::Lost)
             .unwrap();
-        assert!(logged.running_tasks().unwrap().is_empty());
+        let ended = logged.started_tasks().unwrap();
+        assert_eq!(ended[0].state, CommonQueueTaskStateV1::Failed);
+        assert_eq!(
+            task_session_id(&ended[0]).unwrap(),
+            task_session_id(&first).unwrap(),
+            "an ended task still names the session of its last attempt"
+        );
         let second = logged.dispatch_next(&queue).unwrap().unwrap();
         logged
             .restore_task(&queue, &second.id, silent(3600))
