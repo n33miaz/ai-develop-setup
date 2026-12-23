@@ -539,6 +539,10 @@ fn named_descriptors_and_quoted_numbers_follow_the_shell() {
         commands("echo \"2\">out", Dialect::Posix),
         words(&[&["echo", "2"]])
     );
+    assert_eq!(
+        commands("git -C ${x}2>/dev/null push", Dialect::Posix),
+        words(&[&["git", "-C", "2", "push"]])
+    );
 }
 
 #[test]
@@ -778,4 +782,252 @@ fn backquotes_in_heredocs_and_arithmetic_follow_both_shells() {
     ] {
         assert!(reaches(input, Dialect::Posix), "{input:?}");
     }
+}
+
+fn fast(input: &str, dialect: Dialect) -> bool {
+    let start = std::time::Instant::now();
+    parse(input, dialect, 3);
+    start.elapsed().as_secs() < 5
+}
+
+#[test]
+fn posix_shift_operators_open_no_heredoc() {
+    for input in [
+        "(( 1 << 2 ))\ngit push",
+        "(( x <<= 2 ))\ngit push",
+        "(\\\n( 1 <\\\n< 2 ))\ngit push",
+        "if (( 1 << 2 )); then\ngit push\nfi",
+        "for (( i=0; i < (1 << 1); i++ ))\ndo\ngit push\ndone",
+        "case x in x) (( 1 << 2 )) ;; esac\ngit push",
+        "echo $(( 1 << 2\n))\ngit push",
+        "echo \"$(( 1 << 2\n))\"\ngit push",
+        "echo \"$(echo $(( 1 << 2\n)) ; git push)\"",
+        "echo ${x:-$(( 1 << 2\n))}\ngit push",
+        "echo \"${x:-\"$(( 1 << 2\n))\"}\"\ngit push",
+        "echo \"$(( a[1 << 2\n] ))\"\ngit push",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+    }
+    for input in [
+        "(( 1 << \"2\" ))\necho $(git push)",
+        "(( 1 <(1 << 2\n) ))\ngit push",
+        "echo \"$[ 1 << 2\n]\"\ngit push",
+        "echo \"${x:-$[ 1 << 2\n]}\"\ngit push",
+        "a[1<<2]=3\ngit push",
+        "a[1 << 2]=3\ngit push",
+        "a[1|2<<3]=x\ngit push",
+        "a[(1+2)<<3]=x\ngit push",
+        "a[b[0] << 2]=x\ngit push",
+        "x=([ 1<<2 ]=a)\ngit push",
+        "x=([(1+2)<<3]=a)\ngit push",
+    ] {
+        assert!(reaches(input, Dialect::Posix), "{input:?}");
+    }
+    let shift = parse("echo $(( 1 << 2 ))\ngit push", Dialect::Posix, 3);
+    assert!(!shift.incomplete);
+    assert_eq!(shift.commands, words(&[&["echo", ""], PUSH]));
+}
+
+#[test]
+fn posix_arithmetic_text_is_not_shell_syntax() {
+    for input in [
+        "(( 1 # 2 )); git push",
+        "(( '$(git push)' ))",
+        "(( $'\\x24(git push)' ))",
+        "echo $(( $'\\x24(git push)' ))",
+        "a['$(git push)']=1",
+        "declare -A a; a[1 # 2]=3; git push",
+        "declare -A a; a=([1 # 2]=x); git push",
+        "declare -A a; echo \"$(a[)]=3)\" ; git push # \"",
+        "echo \"$( (( case x in )) )\" ; git push # \"",
+        "echo \"$(case x in x) for ((;;)); do break; done;; esac)\" ; git push # \"",
+        "echo \"$(case x in x) (( esac )) ;; y) echo ;; esac)\" ; git push # \"",
+        "echo $((cat <<E\nhi\nE\n); git push)",
+        "((cat <<E\nhi\nE\n) ; git push)",
+        "echo \"$((echo a); case x in x) echo \" ; git push",
+        "echo $((echo a); echo b # )\ngit push\n)",
+    ] {
+        assert!(reaches(input, Dialect::Posix), "{input:?}");
+    }
+    for input in [
+        "(( x > 2 )) && git push",
+        "for ((i=0; i<3; i++))\ndo\ngit push\ndone",
+        "echo $(( 16#ff )); git push",
+        "((echo a); git push)",
+        "((awk '{print $1}' f) | cat); git push",
+        "echo $((awk '{print $1}' f) | cat); git push",
+        "x=(a b # note\n); git push",
+        "[[ $x =~ ^(a|b)$ ]] && git push",
+        "a[0]=1; cat <<E\nbody\nE\ngit push",
+    ] {
+        assert!(has(input, Dialect::Posix, 3, PUSH), "{input:?}");
+        assert!(!parse(input, Dialect::Posix, 3).incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_block_comments_after_an_expression_hide_nothing() {
+    for input in [
+        "Write-Host $x.a<# # #>; git push",
+        "Write-Host $x.a<# #>; git push",
+        "Write-Host $x.a<# --% #>; git push",
+        "Write-Host $(Write-Host $x.a<# ) #>; git push)",
+        "Write-Host $x[0]<# # #>; git push",
+        "Write-Host $(1)<# # #>; git push",
+        "Write-Host @'\nhi\n'@<# # #>; git push",
+        "[void]1<# # #>; git push",
+        "Write-Host $x.a# <#\ngit push\n#>",
+        "Write-Host $x.a# `\ngit push",
+    ] {
+        assert!(reaches(input, Dialect::Powershell), "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_hash_inside_an_argument_is_text() {
+    for input in [
+        "Write-Host a'b'#c; git push",
+        "Write-Host a\"b\"#c; git push",
+        "Write-Host a','#c; git push",
+        "$x = Write-Output 1#c; git push",
+        "$x = Write-Output 1<#c; git push #>",
+        "$y = git = 1#c; git push",
+        "$a=b=1#c; git push",
+        "$a=`1#c; git push",
+        "Write-Host $x.a()1#c; git push",
+        "Write-Host (1) 1#c; git push",
+        "Write-Host @{} 1#c; git push",
+    ] {
+        assert!(has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+    for input in ["$x = 1#c; git push", "$x=$a#c; git push"] {
+        assert!(!has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_stop_parsing_starts_at_any_delimiter() {
+    for delimiter in [";", "(", ")", "{", "}", ",", "&", " "] {
+        let input = format!("cmd /c echo --%{delimiter}'\ngit push");
+        let script = parse(&input, Dialect::Powershell, 3);
+        let raw = format!("{}'", delimiter.trim());
+        assert_eq!(
+            script.commands,
+            words(&[&["cmd", "/c", "echo", "--%", &raw], PUSH]),
+            "{input:?}"
+        );
+        assert!(!script.incomplete, "{input:?}");
+    }
+    for input in [
+        "cmd /c echo --%&& git push",
+        "cmd /c echo --%|git push",
+        "cmd /c echo `\n--% '\ngit push",
+        "` git push",
+    ] {
+        assert!(has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_decrement_and_modulo_are_not_stop_parsing() {
+    for input in [
+        "$x --% 3; git push",
+        "$x --%(3); git push",
+        "$x[(0)] --% 3; git push",
+        "$x.\na --% 3; git push",
+        "return $x --% 3; git push",
+        "\"a\" + $x --% 3; git push",
+        "@{a = $x --% 3; b = (git push)}",
+    ] {
+        assert!(reaches(input, Dialect::Powershell), "{input:?}");
+    }
+    for input in [
+        "Write-Host $x.a--%;'\ngit push",
+        "Write-Host $x['a']--% '\ngit push",
+        "Write-Host $x.a--% # | git push",
+        "Write-Host a#b $x.a--% # | git push",
+        "Write-Host ${x}--%;'\n'\ngit push #'",
+    ] {
+        assert!(reaches(input, Dialect::Powershell), "{input:?}");
+    }
+    let acl = parse(
+        "icacls C:\\x --% /grant Users:(OI)F",
+        Dialect::Powershell,
+        3,
+    );
+    assert!(!acl.incomplete);
+}
+
+#[test]
+fn powershell_dot_invokes_like_the_call_operator() {
+    for input in [
+        ".'git'push",
+        ".\"git\"push",
+        ".'git' push",
+        ". 'git'push",
+        ". git push",
+        "Get-Date;.'git'push",
+        "if ($x) {.'git'push}",
+        "$y=.'git'push",
+        "$y = .'git'push",
+        "${y}=.'git'push",
+        "$y['a']=.'git'push",
+        "[string] $y=. git push",
+        "return .'git'push",
+        "foreach ($i in . git push) {}",
+    ] {
+        assert!(has(input, Dialect::Powershell, 3, PUSH), "{input:?}");
+    }
+    for (input, expected) in [
+        ("git -C .'push'", &["git", "-C", ".", "push"][..]),
+        ("git -C . push", &["git", "-C", ".", "push"]),
+        ("git -C ..'a' push", &["git", "-C", "..a", "push"]),
+        ("git add .", &["git", "add", "."]),
+        (".\\git push", &[".\\git", "push"]),
+        ("show a=.'b'c", &["show", "a=.bc"]),
+    ] {
+        assert_eq!(
+            commands(input, Dialect::Powershell),
+            words(&[expected]),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn bash_array_elements_name_descriptors() {
+    for input in [
+        "{a[0]}>/dev/null git push",
+        "git {a[0]}>/dev/null push",
+        "git {m[k]}</dev/null push",
+        "git {a[b[0]]}>/dev/null push",
+    ] {
+        assert_eq!(commands(input, Dialect::Posix), words(&[PUSH]), "{input:?}");
+    }
+    assert!(has(
+        "echo \"$(case x in x) echo ok ;; esac {a[0]}>/dev/null ; echo hi)\" ; git push # \"",
+        Dialect::Posix,
+        3,
+        PUSH
+    ));
+    for input in [
+        "git {a[${x:-0}]}>/dev/null push",
+        "git {a[\"0\"]}>/dev/null push",
+    ] {
+        assert!(reaches(input, Dialect::Posix), "{input:?}");
+    }
+    for name in ["{a[0][1]}", "{a[0]]}"] {
+        assert_eq!(
+            commands(&format!("git -C {name}>/dev/null push"), Dialect::Posix),
+            words(&[&["git", "-C", name, "push"]])
+        );
+    }
+}
+
+#[test]
+fn repeated_mid_word_characters_stay_fast() {
+    for unit in ["a<#", "a#", "1+a#", "a--% "] {
+        assert!(fast(&unit.repeat(20_000), Dialect::Powershell), "{unit:?}");
+    }
+    assert!(fast(&"\r".repeat(60_000), Dialect::Posix));
 }
