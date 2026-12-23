@@ -2,10 +2,12 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   desktopBridge,
+  followNewLinks,
   replaySettings,
   selectCoreClient,
   selectDesktopClient,
 } from './api/bootstrap'
+import type { CoreClient } from './api'
 import { App } from './App'
 import { createTranslator, I18nContext, resolveLocale } from './i18n'
 import './styles/theme.css'
@@ -50,21 +52,14 @@ function render(root: HTMLElement) {
   const bridge = desktopBridge(window)
   const t = createTranslator(locale)
   const react = createRoot(root)
-  try {
-    const { client, live } = bridge
-      ? selectDesktopClient(
-          bridge,
-          replay,
-          import.meta.env.VITE_DESKTOP_RETRY_INITIAL_MS,
-          import.meta.env.VITE_DESKTOP_RETRY_MAX_MS,
-          import.meta.env.VITE_DESKTOP_RETRY_STABLE_MS,
-          import.meta.env.VITE_DESKTOP_RETRY_MAX_ATTEMPTS,
-        )
-      : selectCoreClient(window, undefined, replay)
+  let connections = 0
+  const show = ({ client, live }: { client: CoreClient; live: boolean }) => {
     react.render(
       <StrictMode>
         <I18nContext value={t}>
+          {/* A chave nova descarta sessões e avisos da conexão anterior, que se desliga ao sair. */}
           <App
+            key={connections++}
             client={client}
             live={live}
             desktop={Boolean(bridge)}
@@ -75,6 +70,22 @@ function render(root: HTMLElement) {
           />
         </I18nContext>
       </StrictMode>,
+    )
+  }
+  // Na janela do desktop a conexão vem da casca, nunca do endereço.
+  if (!bridge) followNewLinks(window, show, undefined, replay)
+  try {
+    show(
+      bridge
+        ? selectDesktopClient(
+            bridge,
+            replay,
+            import.meta.env.VITE_DESKTOP_RETRY_INITIAL_MS,
+            import.meta.env.VITE_DESKTOP_RETRY_MAX_MS,
+            import.meta.env.VITE_DESKTOP_RETRY_STABLE_MS,
+            import.meta.env.VITE_DESKTOP_RETRY_MAX_ATTEMPTS,
+          )
+        : selectCoreClient(window, undefined, replay),
     )
   } catch {
     react.render(<p role="alert">{t('connection.bootstrapFailed')}</p>)

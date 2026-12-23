@@ -30,7 +30,7 @@ export function ConnectionStatus({ state }: { state: ConnectionState }) {
       data-state={state}
     >
       <span className={styles.dot} aria-hidden="true" />
-      <span className={styles.text} data-actionable={actionable} aria-hidden="true">
+      <span className={styles.text} data-actionable={actionable}>
         {label}
       </span>
     </p>
