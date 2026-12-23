@@ -54,7 +54,7 @@ Critérios comuns a todo cenário de recusa: em `--installer-apply`, código de 
 ## Lacunas conhecidas
 
 - A comparação do SHA-256 da chave com o valor publicado no repositório (etapa 4a da ADR 0029) não existe no lançador.
-- Não há assinatura no CI nem chave publicada; o cenário de ponta a ponta com ativos reais fica para a fatia de publicação.
+- Não há assinatura no CI nem publicação assinada; o cenário de ponta a ponta com ativos reais fica para a fatia de publicação.
 - Os cenários 2 a 13 rodam no lançador com fixtures criadas pelos próprios testes; não há ainda um script que monte os três ativos a partir da saída de `build_package.py` e execute a tabela inteira.
 
 ## Como repetir
