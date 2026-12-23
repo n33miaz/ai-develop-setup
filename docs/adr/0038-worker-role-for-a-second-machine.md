@@ -62,8 +62,8 @@ O que se garante é **no máximo um resultado aceito por tentativa**, e não que
 
 - **Credenciais.** Nenhuma atravessa. O trabalhador usa as próprias contas das ferramentas e o próprio acesso ao repositório. A concessão é um objeto fechado, sem campo para caminho, ambiente ou credencial.
 - **Repositório.** Cada máquina associa o apelido ao seu clone. O trabalhador usa uma árvore de trabalho nova por concessão, a partir do `base_commit` exato. Se não o encontrar no remoto, responde `base_unavailable`; não usa outro.
-- **Entrega.** O trabalhador envia o ramo `worker/<lease_id>` ao remoto do repositório. O nome deriva da concessão e não vem no resultado, para ele não apontar outro ramo. `head_commit` é o commit exato, ou `null` se nada mudou.
-- **No principal.** O núcleo busca esse ramo numa referência separada, confere que a ponta é o `head_commit` e que ele descende do `base_commit`. Se não conferir, a tarefa falha. Não faz checkout, junção nem executa o conteúdo.
+- **Entrega.** O trabalhador envia o ramo `worker/<lease_id>` ao remoto do repositório. O nome deriva da concessão e não vem no resultado, para ele não apontar outro ramo. `head_commit` é o commit exato. Se nada mudou, é `null` e o trabalhador não envia ramo.
+- **No principal.** Com um commit em `head_commit`, o núcleo busca esse ramo numa referência separada, confere que a ponta é o `head_commit` e que ele descende do `base_commit`. Se não conferir, a tarefa falha. Com `null`, não busca nem confere ramo: registra que não há mudança a entregar e ignora um ramo com esse nome, se existir. Nos dois casos, não faz checkout, junção nem executa o conteúdo.
 - **Aceite.** Sucesso leva a `review`. Só o dono leva a `done`. O resultado é alegação de quem executou, não prova.
 - **Processos.** No trabalhador, tudo roda como usuário comum, com o ambiente filtrado por `child-env`. O texto da tarefa é dado; as permissões vêm da configuração local dele.
 
