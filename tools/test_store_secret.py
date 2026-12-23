@@ -94,8 +94,22 @@ class StoreTests(unittest.TestCase):
         self.assertIn("bad ***", out)
         self.assertFalse(fake.cleared())
 
-    def test_gh_that_does_not_finish_is_a_failure(self):
-        self.assertEqual(self.store(Fake(gh=None))[0], 1)
+    def test_gh_that_does_not_start_stores_nothing(self):
+        code, out = self.store(Fake(gh=None))
+        self.assertEqual(code, 1)
+        self.assertIn("could not be started; nothing was stored", out)
+
+    def test_gh_timeout_is_reported_as_an_unknown_result(self):
+        hang = [sys.executable, "-c", "import sys, time; sys.stdin.buffer.read(); time.sleep(60)"]
+        for clear_on_failure in (False, True):
+            with self.subTest(clear_on_failure=clear_on_failure):
+                fake = Fake(gh=ss.run(hang, {"timeout_seconds": 1}, VALUE.encode()))
+                code, out = self.store(fake, clear_on_failure=clear_on_failure)
+                self.assertEqual(code, 1)
+                self.assertNotIn("nothing was stored", out)
+                self.assertIn("may or may not have been stored", out)
+                self.assertIn("gh secret list --repo owner/repo", out)
+                self.assertEqual(fake.cleared(), clear_on_failure)
 
     def test_unreadable_clipboard_stores_nothing(self):
         fake = Fake(read=done(1))

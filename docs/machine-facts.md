@@ -68,7 +68,7 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 python tools/store_secret.py <NOME> --repo <dono>/<repo> --prefix <prefixo>
 ```
 
-Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). 2: falta o `gh` ou o PowerShell, ou a área de transferência não pôde ser lida. A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
+Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). Se o `gh` passar do limite de tempo, o resultado é desconhecido: o segredo pode ter sido guardado; confira a data com `gh secret list` ou rode de novo. 2: falta o `gh` ou o PowerShell, ou a área de transferência não pôde ser lida. A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
 
 | Chave | Padrão | Opção | Efeito |
 |---|---|---|---|
@@ -77,7 +77,7 @@ Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` o
 | `secret.timeout_seconds` | 60 | | Limite de cada execução. |
 | `secret.min_length` | 8 | `--min-length` | Menor segredo aceito. |
 | `secret.trim` | `true` | | Tira espaços e quebras de linha das pontas; desligue se o valor precisar dos espaços das pontas. Desligado, um valor que termina em quebra de linha é recusado, porque o `gh secret set` a descartaria. |
-| `secret.clear_on_failure` | `false` | | Limpa a área de transferência também quando nada foi guardado. |
+| `secret.clear_on_failure` | `false` | | Limpa a área de transferência também quando nada foi guardado ou o resultado é desconhecido. |
 
 `--prefix` é opcional e não tem padrão; `--config` troca o arquivo de parâmetros.
 

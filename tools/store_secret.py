@@ -29,7 +29,7 @@ def clipboard_command(script, settings):
 
 
 def run(argv, settings, data=None):
-    """The finished process, or None when it could not run."""
+    """The process, with returncode None when stopped by the timeout; None when it did not start."""
     try:
         return subprocess.run(
             argv,
@@ -38,7 +38,9 @@ def run(argv, settings, data=None):
             timeout=settings["timeout_seconds"],
             creationflags=NO_WINDOW,
         )
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(argv, None, b"", b"")
+    except OSError:
         return None
 
 
@@ -73,8 +75,8 @@ def store(name, repo, prefix, settings, runner=run):
         print("The clipboard could not be cleared; clear it by hand.", file=sys.stderr)
         return False
 
-    def fail(reason):
-        print(f"{reason}; nothing was stored.", file=sys.stderr)
+    def fail(reason, outcome="nothing was stored"):
+        print(f"{reason}; {outcome}.", file=sys.stderr)
         if settings["clear_on_failure"]:
             clear()
         elif value:
@@ -85,12 +87,16 @@ def store(name, repo, prefix, settings, runner=run):
     if problem:
         return fail(problem[0].upper() + problem[1:])
 
-    argv = [settings["gh"], "secret", "set", name]
-    if repo:
-        argv += ["--repo", repo]
-    done = runner(argv, settings, value.encode("utf-8"))
+    target = ["--repo", repo] if repo else []
+    done = runner([settings["gh"], "secret", "set", name, *target], settings, value.encode("utf-8"))
     if done is None:
-        return fail("gh did not finish")
+        return fail("gh could not be started")
+    if done.returncode is None:
+        # gh may have uploaded the value before it was stopped.
+        check = " ".join(["gh secret list", *target])
+        return fail(f"gh did not finish in {settings['timeout_seconds']} s",
+                    f"{name} may or may not have been stored; check its date with `{check}` "
+                    "or run this again")
     if done.returncode != 0:
         detail = done.stderr.decode("utf-8", "replace").replace(value, "***").strip()
         return fail(f"gh failed ({detail})")
