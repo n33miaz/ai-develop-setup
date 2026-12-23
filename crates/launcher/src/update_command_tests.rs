@@ -734,7 +734,11 @@ fn expired_deadline_stops_the_check_of_a_version_without_files() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
     let versions = versions_of(&data);
-    fs::create_dir(versions.join(V3)).unwrap();
+    ads_private_dir::create_dir(
+        &versions.join(V3),
+        &ads_private_dir::Identity::current().unwrap(),
+    )
+    .unwrap();
     let receipt = serde_json::json!({ "version": V3, "files": {}, "directories": [] });
     fs::write(
         versions.join(format!(".{V3}.receipt")),
