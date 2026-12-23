@@ -278,6 +278,30 @@ fn rolls_back_the_pointer_when_recording_the_activation_fails() {
 }
 
 #[test]
+fn a_partially_written_activation_leaves_update_and_rollback_available() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = journal_entries(&data);
+    journal::PARTIAL_WRITE_FAILURE.set(Some(std::io::Error::other("injected write error")));
+
+    let error = update(&data, &package_of(V2, b"daemon two")).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "update failed: progress journal not written: injected write error; rolled back to {V1}"
+        )
+    );
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(journal_entries(&data), before);
+
+    let line = update(&data, &package_of(V3, b"daemon three")).unwrap();
+    assert_eq!(line, format!("update: done ({V1} -> {V3})"));
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V3} -> {V1})")]);
+}
+
+#[test]
 fn refuses_an_invalid_manifest_signature_before_touching_the_installation() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
