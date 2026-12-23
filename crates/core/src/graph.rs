@@ -58,13 +58,21 @@ impl GraphPolicy {
         Ok(policy)
     }
 
-    /// The shortest leading part of `path` that is an opaque folder.
-    fn opaque_prefix<'a>(&self, path: &'a str) -> Option<&'a str> {
-        prefixes(path).find(|prefix| {
-            let lower = prefix.to_lowercase();
-            self.scope.opaque_folders.contains(&lower)
-        })
+    /// The only way in for a workspace path, whatever source or target carries
+    /// it. `None` when the path is invalid.
+    fn scoped_path(&self, text: &str) -> Option<ScopedPath> {
+        let path = relative_path(text, self.limits.max_id_bytes)?;
+        let folder = prefixes(&path)
+            .find(|prefix| self.scope.opaque_folders.contains(&prefix.to_lowercase()))
+            .map(str::to_owned);
+        Some(folder.map_or(ScopedPath::Visible(path), ScopedPath::Opaque))
     }
+}
+
+enum ScopedPath {
+    Visible(String),
+    /// Only the opaque folder; the path below it is dropped.
+    Opaque(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +88,8 @@ pub enum Source<'a> {
     File { path: &'a str, kind: FileKind },
     /// A memory page, by its path inside the memory store.
     Memory { path: &'a str },
-    /// A task, with the workspace file that records it when there is one.
+    /// A task, with the workspace file that records it when there is one. The
+    /// task is left out when that path is invalid or in an opaque folder.
     Task { id: &'a str, path: Option<&'a str> },
 }
 
@@ -241,8 +250,10 @@ impl Builder<'_> {
         let max = self.policy.limits.max_id_bytes;
         let (space, id, kind, source_path) = match entry.source {
             Source::File { path, kind } => {
-                let path = relative_path(path, max).ok_or(Skip::Invalid)?;
-                return self.add_file(&path, kind, entry);
+                return match self.policy.scoped_path(path).ok_or(Skip::Invalid)? {
+                    ScopedPath::Visible(path) => self.add_file(&path, false, kind, entry),
+                    ScopedPath::Opaque(folder) => self.add_file(&folder, true, kind, entry),
+                };
             }
             Source::Memory { path } => {
                 let path = relative_path(path, max).ok_or(Skip::Invalid)?;
@@ -250,9 +261,13 @@ impl Builder<'_> {
             }
             Source::Task { id, path } => {
                 let id = identifier(id, max).ok_or(Skip::Invalid)?;
-                let path = path
-                    .and_then(|path| relative_path(path, max))
-                    .filter(|path| self.policy.opaque_prefix(path).is_none());
+                let path = match path {
+                    None => None,
+                    Some(path) => match self.policy.scoped_path(path).ok_or(Skip::Invalid)? {
+                        ScopedPath::Visible(path) => Some(path),
+                        ScopedPath::Opaque(_) => return Err(Skip::Hidden),
+                    },
+                };
                 (Space::Task, id.to_owned(), NodeKind::Task, path)
             }
         };
@@ -274,11 +289,16 @@ impl Builder<'_> {
         ))
     }
 
-    /// Adds a file with its missing folders, all of them or none.
-    fn add_file(&mut self, path: &str, kind: FileKind, entry: &Entry<'_>) -> Result<usize, Skip> {
-        let hidden = self.policy.opaque_prefix(path);
-        let leaf = hidden.unwrap_or(path);
-        if hidden.is_some() && self.opaque.contains_key(&leaf.to_lowercase()) {
+    /// Adds a file, or the opaque folder that hides it, with the missing
+    /// folders above, all of them or none.
+    fn add_file(
+        &mut self,
+        leaf: &str,
+        hidden: bool,
+        kind: FileKind,
+        entry: &Entry<'_>,
+    ) -> Result<usize, Skip> {
+        if hidden && self.opaque.contains_key(&leaf.to_lowercase()) {
             return Err(Skip::Hidden);
         }
         let mut missing = Vec::new();
@@ -299,14 +319,14 @@ impl Builder<'_> {
             let is_leaf = prefix == leaf;
             let kind = match (is_leaf, hidden) {
                 (false, _) => NodeKind::Folder,
-                (true, Some(_)) => NodeKind::Opaque,
-                (true, None) => match kind {
+                (true, true) => NodeKind::Opaque,
+                (true, false) => match kind {
                     FileKind::File => NodeKind::File,
                     FileKind::Report => NodeKind::Report,
                     FileKind::Decision => NodeKind::Decision,
                 },
             };
-            let visible_file = is_leaf && hidden.is_none();
+            let visible_file = is_leaf && !hidden;
             let node = self.push(
                 Space::Workspace,
                 Node {
@@ -322,7 +342,7 @@ impl Builder<'_> {
                 self.add_edge(from, node, EdgeKind::Contains);
             }
         }
-        if hidden.is_some() {
+        if hidden {
             let node = self.index[&(Space::Workspace, leaf.to_owned())];
             self.opaque.insert(leaf.to_lowercase(), node);
             return Err(Skip::Hidden);
@@ -339,12 +359,10 @@ impl Builder<'_> {
     fn add_reference(&mut self, from: usize, reference: &Reference<'_>) {
         let max = self.policy.limits.max_id_bytes;
         let to = match reference.target {
-            Target::File(path) => {
-                relative_path(path, max).and_then(|path| match self.policy.opaque_prefix(&path) {
-                    Some(folder) => self.opaque.get(&folder.to_lowercase()).copied(),
-                    None => self.index.get(&(Space::Workspace, path)).copied(),
-                })
-            }
+            Target::File(path) => self.policy.scoped_path(path).and_then(|path| match path {
+                ScopedPath::Visible(path) => self.index.get(&(Space::Workspace, path)).copied(),
+                ScopedPath::Opaque(folder) => self.opaque.get(&folder.to_lowercase()).copied(),
+            }),
             Target::FileName(name) => self.names.get(name).copied().flatten(),
             Target::Memory(path) => relative_path(path, max)
                 .and_then(|path| self.index.get(&(Space::Memory, path)).copied()),

@@ -254,7 +254,7 @@ fn collapses_folders_outside_the_scope() {
         ],
     );
 
-    assert_eq!(graph.omitted.hidden_entries, 3);
+    assert_eq!(graph.omitted.hidden_entries, 4);
     assert_eq!(graph.omitted.unresolved_references, 1);
     for node in &graph.nodes {
         for name in ["deep", "one.md", "two.md", "three.md", "queue.md"] {
@@ -273,6 +273,64 @@ fn collapses_folders_outside_the_scope() {
     ));
     let from_opaque = position(&graph, "work/private");
     assert!(!graph.edges.iter().any(|edge| edge.from == from_opaque));
+}
+
+#[test]
+fn hides_tasks_recorded_in_opaque_folders() {
+    let from_task = [to(LinkKind::Github, Target::Github("owner/repo#1"))];
+    let to_task = [to(LinkKind::Task, Target::Task("t1"))];
+    let graph = build(
+        &policy(100, 100, 20, "\"private\""),
+        &[
+            entry(
+                Source::Task {
+                    id: "t1",
+                    path: Some("Private\\queue.md"),
+                },
+                &from_task,
+            ),
+            file("open.md", &to_task),
+        ],
+    );
+
+    let ids: Vec<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert_eq!(ids, ["open.md"]);
+    assert!(graph.edges.is_empty());
+    assert_eq!(
+        graph.omitted,
+        Omitted {
+            hidden_entries: 1,
+            unresolved_references: 1,
+            ..Omitted::default()
+        }
+    );
+}
+
+#[test]
+fn refuses_tasks_whose_path_cannot_be_checked_against_the_scope() {
+    let links = [to(LinkKind::Github, Target::Github("owner/repo#1"))];
+    let paths = [
+        "",
+        "/ws/private/a.md",
+        "C:/ws/private/a.md",
+        "x/../private/a.md",
+    ];
+    let entries: Vec<_> = paths
+        .into_iter()
+        .map(|path| {
+            entry(
+                Source::Task {
+                    id: "t1",
+                    path: Some(path),
+                },
+                &links,
+            )
+        })
+        .collect();
+    let graph = build(&policy(100, 100, 20, "\"private\""), &entries);
+
+    assert!(graph.nodes.is_empty(), "{:?}", graph.nodes);
+    assert_eq!(graph.omitted.invalid_entries, paths.len());
 }
 
 #[test]
