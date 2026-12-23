@@ -15,6 +15,10 @@ AFTER = "2" * 40
 BASE = "3" * 40
 HEAD = "4" * 40
 
+# Jobs that build the core, which embeds files of `defaults/`.
+CORE_JOBS = {"shell", "pty", "fs", "storage", "vault"}
+LAUNCHER_DEFAULTS = {"harnesses", "host-tuning", "installer", "launcher", "readiness", "release-keys"}
+
 # Records each call on stderr; stdout is the changed file list the script captures.
 GIT_DOUBLE = r'''
 git() {
@@ -86,15 +90,63 @@ class PathFilterTest(unittest.TestCase):
         self.assertEqual(selected["pty"], "true")
         self.assertEqual(selected["ui"], "false")
 
-    def test_installer_defaults_select_launcher_and_daemon_jobs(self):
-        selected, _ = self.run_filter("pull_request", "refs/pull/1/merge", files="defaults/installer.toml")
-        self.assertEqual({k for k, v in selected.items() if v == "true"}, {"launcher", "shell", "pty"}, selected)
+    def selected_jobs(self, path):
+        selected, _ = self.run_filter("pull_request", "refs/pull/1/merge", files=path)
+        return {job for job, value in selected.items() if value == "true"}
 
-    def test_instruction_drift_defaults_select_core_dependents(self):
-        selected, _ = self.run_filter("pull_request", "refs/pull/1/merge", files="defaults/instructions-drift.toml")
-        self.assertEqual(
-            {k for k, v in selected.items() if v == "true"}, {"shell", "pty", "fs", "storage", "vault"}, selected,
-        )
+    def test_a_new_defaults_file_selects_the_core_jobs(self):
+        for path in ("defaults/new-file.toml", "defaults/instructions/new-file.md"):
+            with self.subTest(path):
+                self.assertEqual(self.selected_jobs(path), CORE_JOBS)
+
+    def test_every_defaults_file_selects_the_core_jobs(self):
+        files = sorted((ROOT / "defaults").glob("*.toml"))
+        self.assertLessEqual(LAUNCHER_DEFAULTS, {file.stem for file in files})
+        for file in files:
+            with self.subTest(file.name):
+                launcher = {"launcher"} if file.stem in LAUNCHER_DEFAULTS else set()
+                self.assertEqual(self.selected_jobs(f"defaults/{file.name}"), CORE_JOBS | launcher)
+
+    def test_only_the_defaults_folder_counts_as_defaults(self):
+        for path in ("defaults.toml", "docs/defaults/queue.toml"):
+            with self.subTest(path):
+                self.assertEqual(self.selected_jobs(path), set())
+
+    def test_source_paths_select_their_jobs(self):
+        everything = CORE_JOBS | {"launcher"}
+        for path, jobs in {
+            "crates/core/src/lib.rs": CORE_JOBS,
+            "crates/child-env/src/lib.rs": everything,
+            "crates/contracts/src/lib.rs": everything | {"contracts"},
+            "contracts/schemas/example.json": everything | {"contracts", "ui"},
+            "crates/storage/src/lib.rs": {"shell", "pty", "storage"},
+            "crates/daemon/src/lib.rs": {"shell", "pty"},
+            "crates/ptyhost/src/lib.rs": {"shell", "pty"},
+            "crates/testkit/src/lib.rs": {"shell", "pty", "launcher"},
+            "crates/private-dir/src/lib.rs": {"shell", "pty", "launcher"},
+            "crates/launcher/src/lib.rs": {"shell", "launcher"},
+            "crates/shell/src/lib.rs": {"shell"},
+            "crates/e2e/src/lib.rs": {"shell"},
+            "crates/adapters/api/src/lib.rs": {"shell", "pty"},
+            "crates/adapters/fs/src/lib.rs": {"shell", "pty", "fs"},
+            "crates/adapters/vault/src/lib.rs": {"shell", "pty", "vault"},
+            "crates/adapters/claude/src/lib.rs": {"shell", "pty", "vault"},
+            "crates/adapters/codex/src/lib.rs": {"shell", "pty", "vault"},
+            "crates/adapters/antigravity/src/lib.rs": {"shell", "pty", "vault"},
+            "ui/src/main.ts": {"shell", "ui"},
+            "tools/smoke_desktop.py": {"shell"},
+            "tools/check_script.py": {"launcher"},
+            "tools/check_script.ps1": {"launcher"},
+            "tools/machine_facts.py": {"launcher"},
+            "tools/test_check_script.py": {"launcher"},
+            ".github/workflows/ci.yml": everything,
+            "Cargo.lock": everything,
+            "Cargo.toml": everything,
+            "rust-toolchain.toml": everything | {"contracts"},
+            ".cargo/config.toml": everything,
+        }.items():
+            with self.subTest(path):
+                self.assertEqual(self.selected_jobs(path), jobs)
 
     def test_push_to_another_branch_follows_the_pushed_range(self):
         for ref in ("refs/heads/main", "refs/heads/develop-next"):
