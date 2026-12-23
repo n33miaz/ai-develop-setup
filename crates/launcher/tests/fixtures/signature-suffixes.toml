@@ -1,0 +1,3 @@
+release = [".sig", ".ed25519.sig", ".sig-1", ".a_b", "..sig", ".a..b", ".-"]
+launcher_only = [".sig+1", ".sig~", ".sig x", ".sigé"]
+invalid = ["", ".", "..", "sig", ".sig/x", '.sig\x', ".sig.", ".sig ", ".sig:x", ".sig*", ".sig\u0001"]

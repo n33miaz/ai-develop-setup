@@ -69,6 +69,36 @@ A política de autorização e reserva do mês fica no núcleo (`ads_core::spend
 - A troca é manual: muda-se `active_key` e recarrega-se a configuração. Não há rotação nem troca automática quando uma chamada falha.
 - Os erros de apelido apontam o campo e não repetem o valor. A recusa de texto com cara de segredo é uma heurística (prefixos comuns de chave e trechos longos com dígitos), não uma garantia: o apelido é um nome curto, nunca a chave.
 
+## DeepSeek pelo OpenRouter
+
+**Hoje a entrada não responde.** Em 2026-12-08, o modelo `deepseek/deepseek-v4-flash-0731:free` não aparecia na [lista pública de modelos](https://openrouter.ai/api/v1/models) do OpenRouter e a [consulta dos seus pontos de atendimento](https://openrouter.ai/api/v1/models/deepseek/deepseek-v4-flash-0731:free/endpoints) voltava vazia; a lista também não tinha outro modelo DeepSeek `:free`. Confira as duas antes de usar.
+
+A API direta da DeepSeek é paga e não é padrão do produto, assim como o modelo de mesmo nome sem o sufixo `:free`. Modelos gratuitos do OpenRouter têm limite de requisições e podem ser retirados. Essas condições comerciais são externas ao repositório, que não as verifica.
+
+A entrada vai no arquivo de configuração do daemon:
+
+```toml
+[api_adapter]
+enabled = true
+monthly_cap_usd = 1.0
+
+[api_adapter.providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+chat_path = "/chat/completions"
+key_header = "Authorization"
+key_prefix = "Bearer "
+key_aliases = ["default"]
+model = "deepseek/deepseek-v4-flash-0731:free"
+input_usd_per_mtok = 0.0
+output_usd_per_mtok = 0.0
+price_version = "openrouter-free-2026-12-08"
+```
+
+- A chave não entra no arquivo: ela fica no cofre, em `api-key/openrouter/default` ([como gravar](../vault/README.md)).
+- O adaptador falha fechado: uma resposta fora de 2xx encerra a chamada com erro, após um único envio, sem repetição e sem trocar de modelo. A resposta que o OpenRouter dá hoje para este modelo não foi verificada, por falta de uma chamada autenticada.
+- Com os preços em zero, `monthly_cap_usd` continua obrigatório, mas nunca é consumido. Quem trocar `model` por um pago precisa preencher os preços no mesmo ato, senão o teto não segura o gasto.
+- O daemon ainda não tem comando que dispare a chamada (ver [docs/modules.md](../../../docs/modules.md)).
+
 ## Configuração
 
 Todas as chaves estão documentadas em `defaults/api-adapter.toml`; a do usuário só precisa das que muda. O formato é o mesmo para qualquer provedor compatível: o que muda por provedor é a URL base, o modelo, o caminho, o cabeçalho da chave e os preços.

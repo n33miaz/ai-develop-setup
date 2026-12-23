@@ -128,6 +128,7 @@ Ratificada pelo mantenedor em 24/11/2026. Mudanças nos módulos abaixo exigem u
 | Armazenamento e cifra (`crates/storage`, cofre) | Guarda texto de terminal, prompts e caminhos cifrados, e a chave |
 | Autenticação da API local ([ADR 0020](docs/adr/0020-local-api-authentication.md)) | Decide quem comanda os terminais do usuário |
 | Ambiente do processo filho e entrada de comandos (adaptadores de ferramenta, `session.open` e `session.write` no núcleo) | Decide o que roda, com que ambiente e com que entrada; é onde credencial de CLI de IA poderia vazar (C1) |
+| Sessão cifrada do transporte remoto (`crates/e2e`) | Protege o que passa pelo relé e recusa quadro adulterado ou repetido |
 | Canal do `ptyhost` (pipe do usuário) | Separa as sessões de um usuário das de outro (P3) |
 | Ponte da casca (`crates/shell/src/bridge.rs`, `crates/shell/src/stdin.rs`) | Recebe o token pelo pipe herdado, exige a prova do daemon antes de enviá-lo e decide o que chega à janela pelo IPC |
 | Pastas privadas e sinais do lançador (`crates/private-dir`, sinais em `crates/launcher/src/supervisor.rs`) | Decidem quem para ou reinicia a instalação e quem alcança a pasta de controle e a pasta da auditoria |
@@ -151,7 +152,7 @@ Depois do CI verde num PR do Dependabot, o workflow `dependabot-coauthor.yml` ac
 
 ## Versões
 
-Até a primeira versão estável, quando o CI de uma junção na `develop` termina verde, sai um pré-lançamento (junções muito próximas podem sair num só) em SemVer, `0.1.0-dev.<AAAAMMDD>.<N>+<commit curto>`, com tag `v0.1.0-dev.<AAAAMMDD>.<N>` e notas geradas dos PRs; ficam os dez mais novos ([ADR 0025](docs/adr/0025-semver-dev-prereleases-until-first-installer.md)). Os parâmetros estão em `defaults/release.toml`. Ninguém cria tag nem release à mão: o workflow `prerelease.yml` faz isso.
+Até a primeira versão estável, quando o CI de uma junção na `develop` termina verde, sai um pré-lançamento (junções muito próximas podem sair num só) em SemVer, `0.1.0-dev.<AAAAMMDD>.<N>+<commit curto>`, com tag `v0.1.0-dev.<AAAAMMDD>.<N>` e notas geradas dos PRs; ficam os dez mais novos ([ADR 0025](docs/adr/0025-semver-dev-prereleases-until-first-installer.md)). Os parâmetros estão em `defaults/release.toml`. Ninguém cria tag nem release à mão: o workflow `prerelease.yml` faz isso. A versão com pacote assinado sai do workflow manual `release-draft.yml`, que só cria rascunho; publicá-lo é do mantenedor ([Rascunho de versão](docs/installer.md#rascunho-de-versão)).
 
 ## Segredos e dados
 

@@ -442,6 +442,7 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:command:organize.apply:1` | Aplica o plano que o dono viu, só nos itens que ele consentiu pelo nome. |
 | `urn:ads:command:organize.apply.response:1` | Resposta aceita de `organize.apply`: os itens movidos, o que falhou e o que não foi tentado. |
 | `urn:ads:command:queue.create:1` | O dono cria a fila parada com a política padrão pela interface local. A resposta usa `command.response:2`. Um novo pedido para uma fila existente recebe `QUEUE_ALREADY_CREATED`. |
+| `urn:ads:command:queue.add:1` | O dono pede uma tarefa manual com texto, apelido da pasta e ferramenta; o núcleo grava `queue.task_created:4` com a chave de idempotência como origem, com a fila parada ou ligada, e não abre sessão. A resposta usa `command.response:2`. |
 | `urn:ads:command:queue.start:1` | O dono liga a fila pela interface local; o núcleo registra `queue.enabled` antes de admitir tarefas. |
 | `urn:ads:command:queue.stop:1` | O dono para a fila; parar a fila já parada é aceito sem evento novo, e falha na gravação da auditoria ainda volta `INTERNAL_ERROR`. |
 | `urn:ads:contract:local-api.server-message:3` | A `:2` mais a resposta de `queue.get`. Versão anterior à `:4`, sem alteração. |
@@ -609,6 +610,7 @@ regra do validador confere isso nos eventos, e o núcleo ainda não emite a
 | `urn:ads:manifest:package:1` | O manifesto que acompanha o zip do pacote de instalação: versão, nome, tamanho e SHA-256 do zip e, de cada arquivo dentro dele, caminho, tamanho e SHA-256 em hexadecimal minúsculo, sem prefixo. Sem SHA-256 o instalador não confere nada, por isso nenhum dos dois pode faltar. A assinatura fica em arquivo à parte. |
 | `urn:ads:manifest:instructions:1` | Os parâmetros de `defaults/instructions.toml`: texto comum e seus marcadores, teto de bytes do texto renderizado, marcadores do bloco gerenciado, origem da regra de autoria (o `ai_attribution` do devflow), pastas restritas (vazia por padrão) e um alvo por ferramenta da tabela fechada da ADR 0031 (Claude, Codex, Gemini) com o nome do arquivo de instruções. O teste de contrato lê o TOML e confere contra este Schema. |
 | `urn:ads:record:organize-plan:1` | Plano de organização de uma pasta: movimentos de arquivos para subpastas por categoria, cada um com origem, destino, local da cópia de segurança e consentimento próprio, tudo relativo à pasta escolhida. Com `dry_run` verdadeiro nenhum item pode estar consentido. Quem planeja é o núcleo ([`organize`](../crates/core/src/organize.rs)); o plano não executa nada. |
+| `urn:ads:record:organize-portable:1` | Movimentos aprovados de um plano de organização, só por nome do arquivo e categoria, para outra máquina: sem caminho e sem consentimento. |
 | `urn:ads:record:update-status:1` | Estado visível da auto-atualização, escrito pelo lançador: o que está rodando, a versão anterior guardada, a candidata em andamento, a prova depois da troca, as quedas contadas e as versões bloqueadas. Baixando, conferindo e trocando têm candidata; em prova há prazo; falha traz código de erro. |
 | `urn:ads:record:first-run-status:1` | Resultado da consulta de status das ferramentas no primeiro uso: `observed` (só os metadados não secretos permitidos por C1), `unavailable` (ferramenta ausente) ou `failed` (código de erro estável e código de saída, sem saída bruta). |
 | `urn:ads:record:parameter:1` | Um parâmetro do produto como o núcleo o apresenta: a chave, o tipo, o padrão recomendado, o valor em vigor e a explicação. Todo comportamento com mais de uma escolha razoável é um registro destes. Parâmetro nunca guarda segredo: segredo fica no cofre. |
@@ -631,7 +633,7 @@ O contrato `harness-adapter/1` é o descritor abaixo. O contrato `pty-host/1` s�
 
 ### Relé
 
-Só Schema: o relé ainda não tem código.
+O adaptador do relé ([`crates/adapters/relay`](../crates/adapters/relay/README.md)) transporta `urn:ads:relay:envelope:1` sem abrir o texto cifrado; ainda não há transporte real.
 
 | Schema | O que descreve |
 |---|---|

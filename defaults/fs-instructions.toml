@@ -18,3 +18,8 @@ max_backups = 99
 # (linhas do bloco novo + 1). Acima dele, o diff cai para substituicao completa do bloco, sem matriz
 # quadratica. 1000000 equivale a cerca de 1000 linhas de cada lado.
 max_diff_cells = 1000000
+
+# Maior bloco gerenciado, em bytes (UTF-8), do marcador de abertura ao de fechamento. O bloco e lido em toda
+# sessao da ferramenta; acima do teto o ensaio recusa, informa o tamanho e o teto, e nada e gravado. O padrao
+# so muda com o custo medido: tokens por sessao vezes sessoes por dia.
+max_block_bytes = 8192
