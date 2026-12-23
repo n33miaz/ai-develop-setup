@@ -434,7 +434,7 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:contract:local-api.server-message:2` | A `:1` mais a resposta de `harness.list`. Versão anterior à `:3`, sem alteração. |
 | `urn:ads:command:queue.get:1` | Pede, só para leitura, o estado de uma fila de tarefas (`stopped` ou `enabled`). |
 | `urn:ads:command:queue.get.response:1` | Resposta anterior de `queue.get`: o id da fila e o estado. |
-| `urn:ads:command:queue.get.response:2` | Resposta de `queue.get` com a política gravada vigente ou `null` se nunca foi gravada. |
+| `urn:ads:command:queue.get.response:2` | Resposta de `queue.get` com a política gravada vigente ou `null` se nunca foi gravada e, com uma tarefa em execução, o id da sessão dela (`running_session_id`). |
 | `urn:ads:command:queue.configured:1` | Pede, só para leitura, o id da fila que o núcleo serve, criada ou não. |
 | `urn:ads:command:queue.configured.response:1` | Resposta aceita de `queue.configured`: só o id da fila. |
 | `urn:ads:command:organize.plan:1` | Pede, só para leitura, o plano em ensaio de organização de uma pasta dentro das raízes de trabalho. |

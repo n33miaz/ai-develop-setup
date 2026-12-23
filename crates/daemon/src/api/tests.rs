@@ -73,16 +73,25 @@ async fn fake_service_with(
     Arc<ads_ptyhost::PtyHost>,
     tokio::task::JoinHandle<()>,
 ) {
+    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
+    let backend = Arc::new(FakeBackend::new());
+    let host = Arc::new(PtyHost::new(backend.clone(), HostConfig::defaults()).unwrap());
+    let (api, peer) = service_on(&host, config).await;
+    (api, backend, host, peer)
+}
+/// A new daemon service on a host that may already hold sessions.
+async fn service_on(
+    host: &Arc<ads_ptyhost::PtyHost>,
+    config: &str,
+) -> (LocalApi, tokio::task::JoinHandle<()>) {
     use crate::pty_client::ClientConfig;
-    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
+    use ads_ptyhost::server;
     struct FakeLauncher;
     impl Launcher for FakeLauncher {
         fn prepare(&self, request: &CommandSessionOpenV1Params) -> Result<OpenParams, ApiError> {
             serde_json::from_value(json!({"session_id": request.session_id, "cols": request.cols, "rows": request.rows, "program": "fake", "args": [], "env": {}, "cwd": null})).map_err(|_| ApiError::Invalid)
         }
     }
-    let backend = Arc::new(FakeBackend::new());
-    let host = Arc::new(PtyHost::new(backend.clone(), HostConfig::defaults()).unwrap());
     let (near, far) = tokio::io::duplex(4096);
     let peer = tokio::spawn(server::connection(host.clone(), far));
     let client = PtyClient::over(near, ClientConfig::recommended(host.config()))
@@ -95,7 +104,7 @@ async fn fake_service_with(
     )
     .await
     .unwrap();
-    (api, backend, host, peer)
+    (api, peer)
 }
 
 #[tokio::test(start_paused = true)]
@@ -668,7 +677,7 @@ async fn invalidation_during_a_batch_suspends_the_remaining_frames() {
 struct StubQueue {
     enabled: bool,
     queued: std::sync::Mutex<VecDeque<ads_contracts::RecordQueueTaskV3>>,
-    running: std::sync::Mutex<Option<CommonIdV1>>,
+    running: std::sync::Mutex<Option<RecordQueueTaskV3>>,
     finished: std::sync::Mutex<Vec<(String, bool)>>,
     /// Storage failures the next dispatches and outcome writes answer with, before they work.
     dispatch_failures: std::sync::atomic::AtomicUsize,
@@ -736,11 +745,15 @@ impl QueueControl for StubQueue {
         if !self.enabled || running.is_some() {
             return Ok(None);
         }
-        let task = self.queued.lock().unwrap().pop_front();
-        *running = task.as_ref().map(|task| task.id.clone());
+        let mut task = self.queued.lock().unwrap().pop_front();
+        if let Some(task) = &mut task {
+            task.state = ads_contracts::CommonQueueTaskStateV1::Running;
+            task.attempts = ads_contracts::RecordQueueTaskV3Attempts::new(1).unwrap();
+        }
+        *running = task.clone();
         Ok(task)
     }
-    fn reconcile_running(&self) -> Result<usize, ApiError> {
+    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         use std::sync::atomic::Ordering::SeqCst;
         if self
             .reconcile_failures
@@ -750,7 +763,24 @@ impl QueueControl for StubQueue {
             return Err(ApiError::StorageBusy);
         }
         self.reconciled.fetch_add(1, SeqCst);
-        Ok(0)
+        Ok(self.running.lock().unwrap().iter().cloned().collect())
+    }
+    fn restore_task(
+        &self,
+        queue: &CommonIdV1,
+        task: &CommonIdV1,
+        process: HostProcess,
+    ) -> Result<RunningAfterRestart, ApiError> {
+        let policy = toml::from_str(ads_core::queue::DEFAULT_POLICY).unwrap();
+        let running = self.running.lock().unwrap().clone().unwrap();
+        let restored = ads_core::queue::restore_running_task(&running, process, &policy);
+        if !matches!(
+            restored,
+            RunningAfterRestart::Keep | RunningAfterRestart::AwaitHost
+        ) {
+            self.finish_task(queue, task, false)?;
+        }
+        Ok(restored)
     }
     fn finish_task(&self, _: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
         use std::sync::atomic::Ordering::SeqCst;
@@ -762,7 +792,7 @@ impl QueueControl for StubQueue {
             return Err(ApiError::StorageBusy);
         }
         let mut running = self.running.lock().unwrap();
-        if running.as_ref() != Some(task) {
+        if running.as_ref().map(|running| &running.id) != Some(task) {
             return Ok(false);
         }
         *running = None;
@@ -1086,4 +1116,88 @@ async fn dispatch_waits_for_pending_restart_recovery() {
     assert_eq!(queue.queued(), 0);
     assert_eq!(host.sessions().len(), 1);
     peer.abort();
+}
+
+/// Runs the first task of `queue` on a daemon that then goes away, leaving the host behind.
+async fn leave_a_running_task(
+    queue: &Arc<StubQueue>,
+) -> (Arc<ads_ptyhost::FakeBackend>, Arc<ads_ptyhost::PtyHost>) {
+    let (api, backend, host, peer) = fake_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(host.sessions().len(), 1);
+    drop(api);
+    peer.abort();
+    (backend, host)
+}
+
+#[tokio::test]
+async fn a_restart_takes_over_the_session_the_host_kept() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (backend, host) = leave_a_running_task(&queue).await;
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(!api.service.reconcile_pending);
+    assert!(queue.finished().is_empty(), "the task is still running");
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.queued(), 1, "no second tool beside the first");
+    assert_eq!(host.sessions().len(), 1);
+    api.service.active("task-0-1").unwrap();
+    let events = api.service.log.lock().await.after("session/task-0-1", 0);
+    assert_eq!(events.unwrap()[0]["data"]["task_id"], "task-0");
+    // Its real end decides the task and frees the queue.
+    backend.terminals()[0].exit(0);
+    timeout(Duration::from_secs(10), async {
+        while api.service.ended_runs.is_empty() {
+            let event = api.service.host.next().await.unwrap();
+            api.service.event(event).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    api.service.retry_close().await.unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.queued(), 0);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let (backend, host) = leave_a_running_task(&queue).await;
+    backend.terminals()[0].exit(0);
+    let id = SessionId::new("task-0-1").unwrap();
+    host.wait_exit(&id).await.unwrap();
+    let (api, peer) = service_on(&host, "max_sessions = 1").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    assert!(host.sessions().is_empty(), "its slot on the host is free");
+    peer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_host_holds_the_queue_until_the_deadline() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, _far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    let started = Instant::now();
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending);
+    assert!(queue.finished().is_empty());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.queued(), 1, "nothing starts while the host is silent");
+    api.service.waiting_queues.clear();
+    while api.service.reconcile_pending {
+        tokio::time::sleep_until(api.service.queue_retry_due.unwrap()).await;
+        api.service.queue_retry_due = None;
+        api.service.settle_runs().await.unwrap();
+    }
+    assert!(started.elapsed() >= Duration::from_secs(60));
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
 }

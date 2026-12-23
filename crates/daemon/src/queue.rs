@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use ads_contracts::{
     CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommonIdV1, CommonQueuePolicyV1,
     CommonQueueTaskStateV1, CommonTimestampV1, EventEnvelopeV1, RecordQueueTaskV3,
-    RecordTaskQueueV1, RecordTaskQueueV1State, RecordTaskQueueV1Version,
+    RecordQueueTaskV3Attempts, RecordTaskQueueV1, RecordTaskQueueV1State, RecordTaskQueueV1Version,
 };
 use ads_core::queue::{
-    AdmissionRefusal, DEFAULT_POLICY, ManualTaskAdmission, ManualTaskRefusal, ManualTaskRequest,
-    QueuePolicy, QueueRefusal, QueueStateEvent, QueueStreamEvent, admit_manual_task,
-    change_local_queue_state, new_local_stopped, next_dispatchable_task, replay_queue,
-    restore_stopped, runner_task_change,
+    AdmissionRefusal, DEFAULT_POLICY, HostProcess, ManualTaskAdmission, ManualTaskRefusal,
+    ManualTaskRequest, QueuePolicy, QueueRefusal, QueueStateEvent, QueueStreamEvent,
+    RunningAfterRestart, admit_manual_task, change_local_queue_state, new_local_stopped,
+    next_dispatchable_task, replay_queue, restore_running_task, restore_stopped,
+    runner_task_change,
 };
 use ads_storage::{EventLog, StorageError, queue::queue_stream};
 use serde_json::{Value, json};
@@ -81,11 +82,27 @@ pub trait QueueControl: Send + Sync + 'static {
     fn finish_task(&self, _: &CommonIdV1, _: &CommonIdV1, _: bool) -> Result<bool, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
-    /// Daemon start: the sessions of the previous run are gone, so every task still `running` in
-    /// the queue stream is moved to `failed`. Returns how many tasks it settled.
-    fn reconcile_running(&self) -> Result<usize, ApiError> {
-        Ok(0)
+    /// Tasks the queue stream holds as `running`. On daemon start they come from a previous run.
+    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+        Ok(Vec::new())
     }
+    /// Daemon start: decides a task left `running` from what the terminal host says of its
+    /// session, and records the change, if any.
+    fn restore_task(
+        &self,
+        _: &CommonIdV1,
+        _: &CommonIdV1,
+        _: HostProcess,
+    ) -> Result<RunningAfterRestart, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+}
+
+/// Id of the session that runs an attempt of a task. It derives from what the queue stream
+/// records, so a restarted daemon finds the session on the host without another record.
+pub(crate) fn task_session_id(task: &RecordQueueTaskV3) -> Result<CommonIdV1, ApiError> {
+    CommonIdV1::new(format!("{}-{}", task.id.as_str(), task.attempts.get()))
+        .map_err(|_| ApiError::Invalid)
 }
 
 /// No queue bound to the audit log: every queue command is refused.
@@ -703,11 +720,23 @@ impl QueueControl for LocalQueue {
             .finish_task(id, task_id, succeeded)
     }
 
-    fn reconcile_running(&self) -> Result<usize, ApiError> {
+    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         match self.lock(&self.id)?.as_ref() {
-            Some(queue) => queue.reconcile_running(),
-            None => Ok(0),
+            Some(queue) => queue.running_tasks(),
+            None => Ok(Vec::new()),
         }
+    }
+
+    fn restore_task(
+        &self,
+        id: &CommonIdV1,
+        task_id: &CommonIdV1,
+        host: HostProcess,
+    ) -> Result<RunningAfterRestart, ApiError> {
+        self.lock(id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .restore_task(id, task_id, host)
     }
 }
 
@@ -760,6 +789,12 @@ impl QueueControl for LoggedQueue {
             queue_id: queue_id.clone(),
             state,
             policy: inner.recorded_policy()?,
+            running_session_id: inner
+                .replay()?
+                .tasks
+                .iter()
+                .find(|task| task.state == CommonQueueTaskStateV1::Running)
+                .and_then(|task| task_session_id(task).ok()),
         })
     }
 
@@ -805,9 +840,11 @@ impl QueueControl for LoggedQueue {
         else {
             return Ok(None);
         };
-        inner.append_task_change(change)?;
         let mut started = task.clone();
         started.state = CommonQueueTaskStateV1::Running;
+        started.attempts =
+            RecordQueueTaskV3Attempts::new(change.attempts.get()).map_err(|_| ApiError::Storage)?;
+        inner.append_task_change(change)?;
         Ok(Some(started))
     }
 
@@ -838,23 +875,36 @@ impl QueueControl for LoggedQueue {
         Ok(true)
     }
 
-    fn reconcile_running(&self) -> Result<usize, ApiError> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    fn running_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tasks = inner.replay()?.tasks;
+        tasks.retain(|task| task.state == CommonQueueTaskStateV1::Running);
+        Ok(tasks)
+    }
+
+    fn restore_task(
+        &self,
+        queue_id: &CommonIdV1,
+        task_id: &CommonIdV1,
+        host: HostProcess,
+    ) -> Result<RunningAfterRestart, ApiError> {
+        let mut inner = self.lock(queue_id)?;
         let queue = inner.replay()?;
-        let mut settled = 0;
-        for task in queue
-            .tasks
-            .iter()
-            .filter(|task| task.state == CommonQueueTaskStateV1::Running)
+        let policy = match queue.policy {
+            Some(policy) => policy,
+            None => toml::from_str(DEFAULT_POLICY).map_err(|_| ApiError::Storage)?,
+        };
+        let Some(task) = queue.tasks.iter().find(|task| task.id == *task_id) else {
+            return Ok(RunningAfterRestart::Keep);
+        };
+        let restored = restore_running_task(task, host, &policy);
+        if let RunningAfterRestart::Fail(change)
+        | RunningAfterRestart::Abandon(change)
+        | RunningAfterRestart::Cancel(change) = &restored
         {
-            if let Some(change) =
-                runner_task_change(&inner.record, task, CommonQueueTaskStateV1::Failed)
-            {
-                inner.append_task_change(change)?;
-                settled += 1;
-            }
+            inner.append_task_change(change.clone())?;
         }
-        Ok(settled)
+        Ok(restored)
     }
 }
 
@@ -1221,21 +1271,51 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_fails_the_task_left_running_and_frees_the_runner() {
+    fn a_restart_decides_the_running_task_by_what_the_host_says() {
         let (_folder, logged, queue, session) = runner_queue("queue-run-restart", true);
-        add_task(&logged, &session, &queue, "First");
-        add_task(&logged, &session, &queue, "Second");
+        for title in ["First", "Second", "Third"] {
+            add_task(&logged, &session, &queue, title);
+        }
+        let silent = |waited_seconds| HostProcess::Unconfirmed { waited_seconds };
         let first = logged.dispatch_next(&queue).unwrap().unwrap();
-        assert!(logged.dispatch_next(&queue).unwrap().is_none());
-
-        assert_eq!(logged.reconcile_running().unwrap(), 1);
-        assert_eq!(logged.reconcile_running().unwrap(), 0);
-        assert_eq!(
-            task_states(&logged, &queue)[0].1,
-            CommonQueueTaskStateV1::Failed
-        );
+        assert_eq!(logged.running_tasks().unwrap()[0].id, first.id);
+        for (host, expected) in [
+            (HostProcess::Kept, RunningAfterRestart::Keep),
+            (silent(0), RunningAfterRestart::AwaitHost),
+        ] {
+            let restored = logged.restore_task(&queue, &first.id, host).unwrap();
+            assert_eq!(restored, expected);
+            assert!(logged.dispatch_next(&queue).unwrap().is_none());
+        }
+        logged
+            .restore_task(&queue, &first.id, HostProcess::Lost)
+            .unwrap();
+        assert!(logged.running_tasks().unwrap().is_empty());
         let second = logged.dispatch_next(&queue).unwrap().unwrap();
-        assert_ne!(second.id, first.id);
+        logged
+            .restore_task(&queue, &second.id, silent(3600))
+            .unwrap();
+        let states = task_states(&logged, &queue);
+        assert_eq!(states[0].1, CommonQueueTaskStateV1::Failed);
+        assert_eq!(states[1].1, CommonQueueTaskStateV1::Cancelled);
+        assert!(logged.dispatch_next(&queue).unwrap().is_some());
+    }
+
+    #[test]
+    fn get_names_the_session_of_the_running_task_only() {
+        let (_folder, logged, queue, session) = runner_queue("queue-run-session", true);
+        add_task(&logged, &session, &queue, "First");
+        let shown = || logged.get(&session, &queue).unwrap().running_session_id;
+        assert_eq!(shown(), None);
+        let task = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert_eq!(shown().unwrap(), task_session_id(&task).unwrap());
+        assert_eq!(
+            shown().unwrap().as_str(),
+            format!("{}-1", task.id.as_str()),
+            "the first attempt is counted"
+        );
+        logged.finish_task(&queue, &task.id, true).unwrap();
+        assert_eq!(shown(), None);
     }
 
     /// The run token as the UI receives it, read back from the launch URL.

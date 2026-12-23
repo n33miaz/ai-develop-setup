@@ -740,6 +740,7 @@ impl QueueControl for Counting {
             queue_id: id.clone(),
             state: CommandQueueGetResponseV2ResultState::Stopped,
             policy: None,
+            running_session_id: None,
         })
     }
 

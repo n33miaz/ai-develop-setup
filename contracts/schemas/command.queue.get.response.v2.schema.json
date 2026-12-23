@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ads:command:queue.get.response:2",
   "title": "Resposta de queue.get",
-  "description": "Resposta aceita de queue.get: estado da fila e política vigente registrada no histórico. A política é null se nunca foi registrada.",
+  "description": "Resposta aceita de queue.get: estado da fila e política vigente registrada no histórico. A política é null se nunca foi registrada. Com uma tarefa em execução, traz também o id da sessão dela.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -44,6 +44,10 @@
               "type": "null"
             }
           ]
+        },
+        "running_session_id": {
+          "$ref": "urn:ads:common:id:1",
+          "description": "Sessão da tarefa em running; ausente quando nenhuma roda. O dono a usa para assinar session/<id>, escrever nela ou fechá-la."
         }
       }
     }

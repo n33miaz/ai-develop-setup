@@ -236,7 +236,8 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   limites e janelas do log de auditoria ancorado. Vale o último
   `queue.policy_changed:1` ou, na ausência desse evento, a política de
   `queue.created:2`. Uma fila criada por `queue.created:1` sem mudança de
-  política retorna `policy: null`. A consulta fica fora da cache de idempotência.
+  política retorna `policy: null`. Com uma tarefa em execução, traz também
+  `running_session_id`. A consulta fica fora da cache de idempotência.
 - `queue.start` liga a fila só depois de gravar `queue.enabled` no log de
   auditoria ancorado, com o aparelho local como ator, o dono, `via: local_ui`,
   o `ts` do relógio do daemon e o id do comando em `cause`. A fila já ligada
@@ -272,6 +273,16 @@ origem remota é recusado antes e não inicia tarefa. A sessão que não abre (f
 desconhecido, recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
 tentada. Ao fim da sessão, saída com código 0 leva a tarefa a `review`; outro código, sessão
 morta, fechada pelo dono ou invalidada a leva a `failed`, e a fila segue com a próxima.
+
+O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
+devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
+`session/<id>`, escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
+das tarefas que o log mostra em `running`, antes de despachar qualquer outra. Sessão viva é
+retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` por
+`queue_session_rows`, e o fim dela decide a tarefa. Sessão encerrada ou ausente leva a tarefa a
+`failed` e é fechada no host. Host sem resposta segura a fila, com nova pergunta a cada
+`queue_retry_ms`, até `host_confirm_seconds` da política; depois a tarefa vai a `cancelled` com
+`host_unconfirmed`.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
@@ -608,7 +619,7 @@ contrapressão ao canal, e o anel limitado recusa assinantes lentos. Falha depoi
 de abrir uma sessão agenda seu fechamento no host antes de liberar o id.
 Lacuna na sequência ou recusa da reassinatura do host invalida somente o stream
 afetado, que passa a recusar replay até reiniciar; os demais continuam disponíveis.
-Reiniciar não adota sessões antigas nesta implementação. Para desfazer, pare o daemon e volte
+Reiniciar só retoma a sessão da tarefa em execução da fila; as demais sessões antigas não são adotadas. Para desfazer, pare o daemon e volte
 ao consumidor anterior do cliente, sem migração de dados.
 
 ## Dependências e diagnóstico

@@ -5,7 +5,7 @@ use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient};
-use crate::queue::{DisabledQueue, QueueControl};
+use crate::queue::{DisabledQueue, QueueControl, task_session_id};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
     CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
@@ -32,7 +32,9 @@ use ads_contracts::{
     ContractLocalApiErrorCodeV6SessionClosePending as SessionClosePending,
     ContractLocalApiErrorCodeV6SessionSetupFailed as SessionSetupFailed,
     ContractLocalApiErrorCodeV6SubscriptionReplayUnavailable as SubscriptionReplayUnavailable,
+    RecordQueueTaskV3,
 };
+use ads_core::queue::{HostProcess, RunningAfterRestart};
 use ads_ptyhost::wire::{
     Notification, OpenParams, ResizeParams, SessionId, SessionParams, WriteParams,
 };
@@ -430,6 +432,8 @@ struct Service {
     opening_queue: Option<CommonIdV1>,
     /// The restart recovery of `running` tasks has not succeeded yet.
     reconcile_pending: bool,
+    /// When the recovery first asked the host about the sessions of those tasks.
+    recovery_asked: Option<Instant>,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
@@ -474,8 +478,9 @@ impl Service {
                 }
             };
             let run = (queue_id.clone(), task.id.clone());
-            let opened = match (new_id(), new_id()) {
+            let opened = match (task_session_id(&task), new_id()) {
                 (Ok(session_id), Ok(key)) => {
+                    let session_id = session_id.as_str().to_owned();
                     let params = json!({"session_id": session_id, "harness": task.tool, "workdir_alias": task.workspace_alias, "cols": self.config.queue_session_cols, "rows": self.config.queue_session_rows, "_meta": {"idempotency_key": key, "origin": "local"}});
                     // Mapped before the open: the session may end while its setup still runs.
                     self.queue_runs.insert(session_id.clone(), run.clone());
@@ -538,19 +543,143 @@ impl Service {
             .values()
             .any(|s| !s.released && s.queue_id.as_ref() == Some(queue_id))
     }
-    /// Fails the tasks a previous run left `running`; a storage error is tried again later.
-    async fn reconcile(&mut self) {
-        let queue = self.queue.clone();
-        match tokio::task::spawn_blocking(move || queue.reconcile_running()).await {
-            Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
+    /// Settles the tasks a previous run left `running`; what the storage or a silent host leaves
+    /// open is tried again later. Only a lost host is an error.
+    async fn reconcile(&mut self) -> Result<(), ApiError> {
+        match self.recover_running().await {
+            Ok(settled) => self.reconcile_pending = !settled,
+            Err(ApiError::Storage | ApiError::StorageBusy) => {
                 eprintln!("ads-daemon: queue recovery after restart deferred");
-                self.arm_queue_retry();
             }
-            Ok(Err(_)) | Err(_) => {
+            Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+            Err(_) => {
                 eprintln!("ads-daemon: queue recovery after restart failed");
                 self.reconcile_pending = false;
             }
-            Ok(Ok(_)) => self.reconcile_pending = false,
+        }
+        if self.reconcile_pending {
+            self.arm_queue_retry();
+        }
+        Ok(())
+    }
+    /// The host outlives the daemon, so it says which sessions of the previous run still live:
+    /// those go on under this daemon, the others end their task. False while the host is silent.
+    async fn recover_running(&mut self) -> Result<bool, ApiError> {
+        let queue = self.queue.clone();
+        let tasks = tokio::task::spawn_blocking(move || queue.running_tasks())
+            .await
+            .map_err(|_| ApiError::Invalid)??;
+        if tasks.is_empty() {
+            return Ok(true);
+        }
+        let asked = *self.recovery_asked.get_or_insert_with(Instant::now);
+        let host = self.host.commands();
+        let budget = Duration::from_millis(self.config.host_timeout_ms);
+        let listed = match self.wait_host(host.list(), Instant::now() + budget).await {
+            Ok(list) => Some(list.sessions),
+            Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+            Err(_) => None,
+        };
+        let mut settled = true;
+        for task in tasks {
+            let session_id = task_session_id(&task).ok();
+            // Adopted by an earlier attempt that stopped at another task.
+            if session_id
+                .as_ref()
+                .is_some_and(|id| self.sessions.contains_key(id.as_str()))
+            {
+                continue;
+            }
+            let entry = listed.iter().flatten().find(|entry| {
+                session_id.as_ref().map(CommonIdV1::as_str) == Some(entry.session_id.as_str())
+            });
+            let process = match (&listed, entry) {
+                (None, _) => HostProcess::Unconfirmed {
+                    waited_seconds: asked.elapsed().as_secs(),
+                },
+                (_, Some(entry)) if entry.running => HostProcess::Kept,
+                _ => HostProcess::Lost,
+            };
+            let (queue, run) = (self.queue.clone(), (task.queue_id.clone(), task.id.clone()));
+            let restored =
+                tokio::task::spawn_blocking(move || queue.restore_task(&run.0, &run.1, process))
+                    .await
+                    .map_err(|_| ApiError::Invalid)??;
+            match (restored, entry) {
+                (RunningAfterRestart::AwaitHost, _) => settled = false,
+                (RunningAfterRestart::Keep, Some(entry)) => {
+                    self.adopt(&task, entry.session_id.clone()).await?;
+                }
+                (_, Some(entry)) => {
+                    // The task is over: its session only holds a slot on the host.
+                    let close = SessionParams {
+                        session_id: entry.session_id.clone(),
+                    };
+                    match self
+                        .wait_host(host.close(close), Instant::now() + budget)
+                        .await
+                    {
+                        Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+                        Err(_) => eprintln!("ads-daemon: leftover queue session not closed"),
+                        Ok(_) => (),
+                    }
+                }
+                (_, None) => (),
+            }
+        }
+        Ok(settled)
+    }
+    /// Takes over the live session of a task the previous run started: its end settles the task.
+    async fn adopt(&mut self, task: &RecordQueueTaskV3, id: SessionId) -> Result<(), ApiError> {
+        self.generations += 1;
+        self.sessions.insert(
+            id.as_str().to_owned(),
+            Session {
+                generation: self.generations,
+                failed_open: false,
+                offset: 0,
+                last_host_seq: 0,
+                ended: false,
+                closing: false,
+                invalidated: false,
+                released: false,
+                queue_id: Some(task.queue_id.clone()),
+                self_released: false,
+            },
+        );
+        self.queue_runs.insert(
+            id.as_str().to_owned(),
+            (task.queue_id.clone(), task.id.clone()),
+        );
+        let host = self.host.commands();
+        let deadline = Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
+        let (cols, rows) = (
+            self.config.queue_session_cols,
+            self.config.queue_session_rows,
+        );
+        let setup = async {
+            // The host does not tell the current size: set the one the stream announces.
+            let resize = serde_json::from_value(json!({"session_id": id, "cols": cols, "rows": rows}))
+                .map_err(|_| ApiError::Invalid)?;
+            self.wait_host(host.resize(resize), deadline).await?;
+            self.log.lock().await.append(id.as_str(), "created", json!({"session_id": id, "task_id": task.id, "harness": task.tool, "mode": "interactive", "cols": cols, "rows": rows, "workdir_alias": task.workspace_alias}), None)?;
+            // The stream restarts at the oldest output the host still holds.
+            let bounds = self.wait_host(host.subscribe(id.clone(), None), deadline).await?;
+            if let Some(session) = self.sessions.get_mut(id.as_str()) {
+                session.last_host_seq = bounds.oldest_seq.get() - 1;
+            }
+            Ok(())
+        }
+        .await;
+        match setup {
+            Err(ApiError::Unavailable) => Err(ApiError::Unavailable),
+            Err(_) => {
+                // Without its output the end cannot be told: close it and record the task as failed.
+                eprintln!("ads-daemon: leftover queue session not taken over");
+                self.invalidate(id).await;
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
     fn arm_queue_retry(&mut self) {
@@ -565,7 +694,7 @@ impl Service {
     async fn settle_runs(&mut self) -> Result<(), ApiError> {
         let waiting_for_storage = self.queue_retry_due.is_some();
         if self.reconcile_pending && !waiting_for_storage {
-            self.reconcile().await;
+            self.reconcile().await?;
         }
         let waiting_for_storage = self.queue_retry_due.is_some();
         if !waiting_for_storage {
@@ -1395,6 +1524,7 @@ impl LocalApi {
             opening_task: None,
             opening_queue: None,
             reconcile_pending: true,
+            recovery_asked: None,
             waiting_queues: Vec::new(),
             unrecorded: Vec::new(),
             queue_retry_due: None,
