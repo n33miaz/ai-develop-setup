@@ -1,9 +1,12 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
+import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { useT } from '../../i18n'
 import type { ByteSource } from './byteSource'
 import { isMacPlatform } from './isMacPlatform'
+import { DEFAULT_LEAVE_KEY, parseLeaveKey } from './leaveKey'
+import { loadScreenReaderMode, saveScreenReaderMode } from './screenReaderMode'
 import styles from './Terminal.module.css'
 import { readTerminalTheme, watchTheme } from './terminalTheme'
 
@@ -23,6 +26,24 @@ interface TerminalProps {
   resizeDebounceMs?: number
   browserClipboard?: boolean
 
+  /** Sessão mostrada; marca o terminal para quem precisa saber se o foco está nela. */
+  sessionId?: string | undefined
+
+  /** Se o terminal pode tomar o foco sozinho ao receber entrada. */
+  autoFocus?: boolean
+
+  /** O foco entrou no terminal, por escolha do usuário ou por `autoFocus`. */
+  onFocus?: (() => void) | undefined
+
+  /** Combinação que tira o teclado do terminal, como `Ctrl+Shift+X`; não vai para o programa. */
+  leaveKey?: string
+
+  /** Para onde levar o foco; sem isto, o terminal só o perde. */
+  onLeave?: (() => void) | undefined
+
+  /** Contraste mínimo entre texto e fundo, de 1 (não ajusta as cores) a 21. */
+  minimumContrastRatio?: number
+
   ref?: Ref<TerminalHandle>
 }
 
@@ -36,17 +57,27 @@ export function Terminal({
   onResize,
   resizeDebounceMs = 150,
   browserClipboard = true,
+  sessionId,
+  autoFocus = true,
+  onFocus,
+  leaveKey = DEFAULT_LEAVE_KEY,
+  onLeave,
+  minimumContrastRatio = 4.5,
 }: TerminalProps) {
+  const t = useT()
+  const hintId = useId()
+  const leave = useMemo(() => parseLeaveKey(leaveKey), [leaveKey])
+  const [screenReaderMode, setScreenReaderMode] = useState(loadScreenReaderMode)
   const container = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm | null>(null)
 
-  const callbacks = useRef({ onInput, onResize })
+  const callbacks = useRef({ onInput, onResize, onLeave, leave })
 
   useEffect(() => {
-    callbacks.current = { onInput, onResize }
+    callbacks.current = { onInput, onResize, onLeave, leave }
 
     if (term.current) term.current.options.disableStdin = !onInput
-  }, [onInput, onResize])
+  }, [onInput, onResize, onLeave, leave])
 
   useImperativeHandle(ref, () => ({
     readScreen() {
@@ -78,30 +109,38 @@ export function Terminal({
     xterm.loadAddon(fit)
     xterm.open(element)
     term.current = xterm
+    xterm.textarea?.setAttribute('aria-describedby', hintId)
 
-    if (browserClipboard && !isMacPlatform(globalThis.navigator)) {
-      xterm.attachCustomKeyEventHandler((event) => {
-        if (
-          event.type !== 'keydown' ||
-          !event.ctrlKey ||
-          event.altKey ||
-          event.metaKey ||
-          event.shiftKey
-        )
-          return true
-        let key = event.key.toLowerCase()
-        if (/^\p{L}$/u.test(key) && !/^\p{Script=Latin}$/u.test(key)) {
-          // eslint-disable-next-line @typescript-eslint/no-deprecated -- O xterm usa esse código virtual para gerar o byte de Ctrl+letra.
-          const virtualKey = event.keyCode
-          key =
-            virtualKey >= 65 && virtualKey <= 90
-              ? String.fromCharCode(virtualKey).toLowerCase()
-              : event.code.replace(/^Key/, '').toLowerCase()
-        }
-        // Deixa o navegador disparar os eventos de clipboard que o xterm já trata.
-        return key !== 'v' && (key !== 'c' || !xterm.hasSelection())
-      })
-    }
+    const nativeClipboard = browserClipboard && !isMacPlatform(globalThis.navigator)
+    xterm.attachCustomKeyEventHandler((event) => {
+      if (event.type === 'keydown' && callbacks.current.leave.matches(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (callbacks.current.onLeave) callbacks.current.onLeave()
+        else xterm.blur()
+        return false
+      }
+      if (
+        !nativeClipboard ||
+        event.type !== 'keydown' ||
+        !event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return true
+      let key = event.key.toLowerCase()
+      if (/^\p{L}$/u.test(key) && !/^\p{Script=Latin}$/u.test(key)) {
+        // eslint-disable-next-line @typescript-eslint/no-deprecated -- O xterm usa esse código virtual para gerar o byte de Ctrl+letra.
+        const virtualKey = event.keyCode
+        key =
+          virtualKey >= 65 && virtualKey <= 90
+            ? String.fromCharCode(virtualKey).toLowerCase()
+            : event.code.replace(/^Key/, '').toLowerCase()
+      }
+      // Deixa o navegador disparar os eventos de clipboard que o xterm já trata.
+      return key !== 'v' && (key !== 'c' || !xterm.hasSelection())
+    })
 
     const refit = (): void => {
       try {
@@ -172,8 +211,6 @@ export function Terminal({
       drain()
     })
 
-    if (callbacks.current.onInput) xterm.focus()
-
     return () => {
       disposed = true
 
@@ -191,11 +228,48 @@ export function Terminal({
       term.current = null
       xterm.dispose()
     }
-  }, [source, resizeDebounceMs, browserClipboard])
+  }, [source, resizeDebounceMs, browserClipboard, hintId])
 
+  // Depois da montagem acima e a cada terminal refeito, porque o xterm novo nasce com os padrões.
+  useEffect(() => {
+    if (!term.current) return
+    term.current.options.minimumContrastRatio = minimumContrastRatio
+    term.current.options.screenReaderMode = screenReaderMode
+  }, [source, resizeDebounceMs, browserClipboard, hintId, minimumContrastRatio, screenReaderMode])
+
+  useEffect(() => {
+    if (autoFocus && callbacks.current.onInput) term.current?.focus()
+  }, [source, resizeDebounceMs, browserClipboard, hintId, autoFocus])
+
+  // A barra vem antes do terminal: tudo se alcança pelo teclado sem ter de atravessá-lo.
   return (
-    <div className={styles.terminal} role="region" aria-label={label}>
-      <div ref={container} className={styles.screen} />
-    </div>
+    <>
+      <div className={styles.toolbar}>
+        <p id={hintId} className={styles.hint}>
+          {t('terminal.leaveHint', { key: leave.label })}
+        </p>
+        <label className={styles.switch}>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={screenReaderMode}
+            onChange={(event) => {
+              setScreenReaderMode(event.target.checked)
+              saveScreenReaderMode(event.target.checked)
+            }}
+          />
+          {t('terminal.screenReaderMode')}
+        </label>
+      </div>
+      <div
+        className={styles.terminal}
+        role="region"
+        aria-label={label}
+        data-session={sessionId}
+        onFocus={onFocus}
+      >
+        <div ref={container} className={styles.screen} />
+      </div>
+    </>
   )
 }
