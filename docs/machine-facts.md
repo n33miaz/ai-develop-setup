@@ -76,7 +76,7 @@ Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` o
 | `secret.powershell` | `powershell.exe` | | Executável que lê e limpa a área de transferência. |
 | `secret.timeout_seconds` | 60 | | Limite de cada execução. |
 | `secret.min_length` | 8 | `--min-length` | Menor segredo aceito. |
-| `secret.trim` | `true` | | Tira espaços e quebras de linha das pontas; desligue se o valor precisar da quebra final. |
+| `secret.trim` | `true` | | Tira espaços e quebras de linha das pontas; desligue se o valor precisar dos espaços das pontas. Desligado, um valor que termina em quebra de linha é recusado, porque o `gh secret set` a descartaria. |
 | `secret.clear_on_failure` | `false` | | Limpa a área de transferência também quando nada foi guardado. |
 
 `--prefix` é opcional e não tem padrão; `--config` troca o arquivo de parâmetros.

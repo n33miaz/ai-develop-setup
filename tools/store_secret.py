@@ -50,6 +50,9 @@ def check_value(value, settings, prefix):
         return f"the clipboard has {len(value)} characters, fewer than {settings['min_length']}"
     if prefix and not value.startswith(prefix):
         return "the clipboard text does not start with the expected prefix"
+    # `gh secret set` drops trailing CR and LF from stdin, so the stored value would differ.
+    if value.endswith(("\r", "\n")):
+        return "the clipboard text ends with a line break, which gh would drop"
     return None
 
 

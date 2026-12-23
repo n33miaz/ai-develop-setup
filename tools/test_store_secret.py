@@ -60,9 +60,19 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(fake.cleared())
 
     def test_trim_is_a_parameter(self):
-        fake = Fake(clipboard=VALUE + "\n")
-        self.store(fake, trim=False)
-        self.assertEqual(fake.sent()[0][1], (VALUE + "\n").encode())
+        fake = Fake(clipboard=f"\n {VALUE} ")
+        self.assertEqual(self.store(fake, trim=False)[0], 0)
+        self.assertEqual(fake.sent()[0][1], f"\n {VALUE} ".encode())
+
+    def test_final_line_break_that_gh_would_drop_is_refused(self):
+        for ending in ("\n", "\r\n", "\r"):
+            with self.subTest(ending=ending):
+                fake = Fake(clipboard=VALUE + ending)
+                code, out = self.store(fake, trim=False)
+                self.assertEqual(code, 1)
+                self.assertIn("line break", out)
+                self.assertEqual(fake.sent(), [])
+                self.assertFalse(fake.cleared())
 
     def test_rejected_value_is_not_sent_and_stays_in_the_clipboard(self):
         for clipboard, prefix in (("", None), ("v", None), (VALUE, "other_")):
