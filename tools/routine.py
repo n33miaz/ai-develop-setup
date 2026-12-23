@@ -180,7 +180,8 @@ def cmd_threads(argv: list[str]) -> int:
 
 
 BASE_REF = "origin/develop"
-CLEANUP_GROUP_RE = re.compile(r"\b(cleanup|teardown|post)\b", re.IGNORECASE)
+# GitHub names its own post-action steps "Post <step>"; the other words count only as the whole name.
+CLEANUP_GROUP_RE = re.compile(r"^(?:Post \S.*|(?i:clean ?up|teardown))$")
 RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 

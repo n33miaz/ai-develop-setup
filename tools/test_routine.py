@@ -631,6 +631,18 @@ class CleanupGroups(unittest.TestCase):
         log = "##[group]Run PostgreSQL tests\n##[error] db failed\n##[endgroup]\n"
         self.assertEqual(routine.parse_failed_log(log)[1], ["##[error] db failed"])
 
+    def test_cleanup_word_inside_a_name_keeps_errors(self):
+        for name in (
+            "Verify post-update health", "Test HTTP POST", "POST /login returns 200",
+            "Run session cleanup tests", "Cleanup session tests", "Check teardown order",
+        ):
+            with self.subTest(step=name):
+                log = f"ci\t{name}\t2026-12-20T00:00:01Z ##[error]exit 1\n"
+                self.assertEqual(routine.parse_failed_log(log)[1], log.splitlines())
+            with self.subTest(group=name):
+                log = f"##[group]{name}\n##[error]exit 1\n##[endgroup]\n"
+                self.assertEqual(routine.parse_failed_log(log)[1], ["##[error]exit 1"])
+
 
 class CapMarkers(unittest.TestCase):
     def test_markers_respect_both_caps(self):
