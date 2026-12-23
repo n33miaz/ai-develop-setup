@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import recorded from '../../../contracts/golden/command.approval.list.response.v4/valid/02-with-effects.json'
 import policyChanged from '../../../contracts/golden/command.approval.list.response.v4/valid/06-policy-changed.json'
@@ -298,6 +299,101 @@ it('shows the recorded effects and requires confirmation before answering', asyn
     plan_hash: item.plan_hash,
     decision: 'approve',
   })
+})
+
+type RecordedPage = Awaited<ReturnType<Api['list']>>
+
+async function openRecorded(change: (page: RecordedPage) => void = () => undefined) {
+  const api = mockApi()
+  const response: unknown = structuredClone(recorded)
+  if (!isApprovalList(response)) throw new Error('invalid recorded fixture')
+  change(response.result)
+  api.list
+    .mockResolvedValueOnce(response.result)
+    .mockResolvedValue({ approvals: [], more: false, unreadable: 0 })
+  render(<ApprovalsPanel api={api} />)
+  const panel = open('Aprovações')
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  return { api, panel, approve: await panel.findByRole('button', { name: 'Aprovar' }) }
+}
+
+// A browser clicks the focused button on every Enter keydown that is not prevented.
+function pressEnter(repeat: boolean) {
+  const target = document.activeElement
+  if (!target) throw new Error('nothing focused')
+  if (fireEvent.keyDown(target, { key: 'Enter', repeat })) fireEvent.click(target, { detail: 0 })
+}
+
+it('does not approve on a double click', async () => {
+  const { api, panel, approve } = await openRecorded()
+  await userEvent.dblClick(approve)
+  expect(api.answer).not.toHaveBeenCalled()
+  expect(panel.getByRole('button', { name: 'Confirmar aprovação' })).toBeVisible()
+})
+
+it('ignores the second click of a double click on every confirmation button', async () => {
+  const { api, panel, approve } = await openRecorded()
+  fireEvent.click(approve, { detail: 1 })
+  for (const name of ['Cancelar', 'Confirmar aprovação']) {
+    fireEvent.click(panel.getByRole('button', { name }), { detail: 2 })
+    expect(panel.getByRole('button', { name: 'Confirmar aprovação' })).toBeVisible()
+  }
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('does not approve while Enter is held down', async () => {
+  const { api, panel, approve } = await openRecorded()
+  approve.focus()
+  pressEnter(false)
+  for (let press = 0; press < 5; press += 1) pressEnter(true)
+  expect(api.answer).not.toHaveBeenCalled()
+  const confirm = panel.getByRole('button', { name: 'Confirmar aprovação' })
+  confirm.focus()
+  pressEnter(true)
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('approves once after one click on each step', async () => {
+  const { api, panel, approve } = await openRecorded()
+  await userEvent.click(approve)
+  await userEvent.click(panel.getByRole('button', { name: 'Confirmar aprovação' }))
+  expect(await panel.findByText('Nenhuma aprovação pendente.')).toBeVisible()
+  expect(api.answer).toHaveBeenCalledTimes(1)
+})
+
+it('puts a focused Cancel in the place of Approve and returns the focus', async () => {
+  const { panel, approve } = await openRecorded()
+  const place = Array.from(approve.parentElement?.children ?? []).indexOf(approve)
+  await userEvent.click(approve)
+  const cancel = panel.getByRole('button', { name: 'Cancelar' })
+  expect(cancel).not.toBe(approve)
+  expect(cancel).toHaveFocus()
+  expect(Array.from(cancel.parentElement?.children ?? []).indexOf(cancel)).toBe(place)
+  await userEvent.click(cancel)
+  expect(panel.getByRole('button', { name: 'Aprovar' })).toHaveFocus()
+})
+
+it.each([['Confirmar aprovação'], ['Negar'], ['Consultar']])(
+  'keeps the focus in the panel when "%s" reloads the list',
+  async (name) => {
+    const { api, panel, approve } = await openRecorded()
+    if (name === 'Confirmar aprovação') await userEvent.click(approve)
+    await userEvent.click(panel.getByRole('button', { name }))
+    expect(await panel.findByText('Nenhuma aprovação pendente.')).toBeVisible()
+    expect(api.list).toHaveBeenCalledTimes(2)
+    expect(panel.getByRole('button', { name: 'Consultar' })).toHaveFocus()
+  },
+)
+
+it('isolates file names and shows invisible direction characters as codes', async () => {
+  const { panel } = await openRecorded((page) => {
+    const target = page.approvals[0]?.plan.targets[0]
+    if (!target) throw new Error('missing recorded target')
+    target.path = 'items/report\u202Egpj.exe\u2069'
+  })
+  const name = panel.getByText('items/report[U+202E]gpj.exe[U+2069]')
+  expect(name.tagName).toBe('BDI')
+  expect(panel.getByText('items/build.log').tagName).toBe('BDI')
 })
 
 it('marks omitted and unapprovable items while allowing denial', async () => {
