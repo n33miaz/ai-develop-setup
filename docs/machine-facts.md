@@ -32,6 +32,59 @@ Padrões em `defaults/machine-facts.toml`.
 
 `--config` troca o arquivo inteiro e `--out` grava em arquivo em vez da saída padrão.
 
+## Conferência de scripts para o humano
+
+`tools/check_script.py <arquivo.ps1>` confere, dentro do Windows PowerShell 5.1 e com o PATH do registro, um script que vai ser entregue ao humano:
+
+```
+python tools/check_script.py <arquivo.ps1>
+python tools/check_script.py <arquivo.ps1> --run
+```
+
+| Código | O que reprova |
+|---|---|
+| `parse-error` | Erro de sintaxe na 5.1, como `&&` e `||`. |
+| `command-not-found` | Comando que não resolve com o PATH do registro. Funções do próprio script não contam. |
+| `parameter-missing` | Parâmetro que o cmdlet não tem na 5.1, como `-AsHashtable`. |
+| `parameter-value-invalid` | Valor fora do enum ou do `ValidateSet`, como `-Encoding utf8NoBOM`. |
+| `non-ascii-no-bom` | Texto fora do ASCII sem BOM, que a 5.1 lê como ANSI. |
+| `avoid-command` | Comando da lista `script_check.avoid_commands` (padrão `Read-Host`). |
+| `relative-path` | Caminho `.\x` ou `..\x`, que segue a pasta do console; use `$PSScriptRoot`. |
+| `requires-admin` | `#Requires -RunAsAdministrator`. |
+
+Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é 1. Script limpo imprime `clean` e a linha única a entregar (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<arquivo>"`). `--run` executa essa linha com o PATH do registro e a pasta do script; use só em script que apenas lê. Sem a 5.1 disponível o código de saída é 2 e nada é considerado conferido.
+
+| Chave | Padrão | Opção | Efeito |
+|---|---|---|---|
+| `script_check.powershell` | `powershell.exe` | `--powershell` | Executável da 5.1: nome ou caminho absoluto. |
+| `script_check.timeout_seconds` | 60 | `--timeout` | Limite de cada execução. |
+| `script_check.avoid_commands` | `["Read-Host"]` | | Comandos que reprovam o script. |
+
+## Guarda de segredo pela área de transferência
+
+`tools/store_secret.py` é rodado pelo humano, no Windows, depois de copiar o segredo. Ele confere o tamanho e o prefixo, envia o valor ao `gh secret set` pela entrada padrão e limpa a área de transferência. O valor nunca é impresso nem passa por argumentos, ambiente ou arquivo.
+
+```
+python tools/store_secret.py <NOME> --repo <dono>/<repo> --prefix <prefixo>
+```
+
+Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). Se o `gh` passar do limite de tempo, o resultado é desconhecido: o segredo pode ter sido guardado; confira a data com `gh secret list` ou rode de novo. 2: falta o `gh` ou o PowerShell, ou a área de transferência não pôde ser lida. A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
+
+| Chave | Padrão | Opção | Efeito |
+|---|---|---|---|
+| `secret.gh` | `gh` | | Executável do GitHub CLI: nome ou caminho absoluto. |
+| `secret.powershell` | `powershell.exe` | | Executável que lê e limpa a área de transferência: nome ou caminho absoluto. |
+| `secret.timeout_seconds` | 60 | | Limite de cada execução. |
+| `secret.min_length` | 8 | `--min-length` | Menor segredo aceito. |
+| `secret.trim` | `true` | | Tira espaços e quebras de linha das pontas; desligue se o valor precisar dos espaços das pontas. Desligado, um valor que termina em quebra de linha é recusado, porque o `gh secret set` a descartaria. |
+| `secret.clear_on_failure` | `false` | | Limpa a área de transferência também quando nada foi guardado ou o resultado é desconhecido. |
+
+`--prefix` é opcional e não tem padrão; `--config` troca o arquivo de parâmetros.
+
+## Onde os executáveis são procurados
+
+`check_script.py` e `store_secret.py` procuram um nome só nas pastas absolutas do PATH e rodam o caminho encontrado. A pasta atual e entradas relativas do PATH ficam de fora, para um `gh.exe` ou `powershell.exe` deixado ali não rodar nem receber o segredo. Caminho relativo na configuração é recusado como não encontrado.
+
 ## Ainda não coberto
 
-A injeção da ficha pelo lançador, a conferência de scripts no shell do humano e a guarda de segredo pela área de transferência ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).
+A injeção da ficha pelo lançador ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "source": "a/photo.jpg",
+      "category": "images"
+    }
+  ]
+}

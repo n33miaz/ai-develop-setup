@@ -29,3 +29,14 @@ prune = "apply"
 # refeita. Se o alvo continuar lá na última tentativa, ou a consulta falhar de outro modo, o job falha.
 wait_attempts = 6
 wait_interval_seconds = 5
+
+# Rascunho de versão assinada (workflow release-draft.yml, disparo manual com a tag). O workflow nunca publica: quem
+# publica é o mantenedor, na interface do GitHub.
+# "create": monta o pacote, assina o manifesto e cria a release como rascunho com os três ativos. "dry-run": monta e
+# assina igual, mas só deixa os ativos como artefato da execução, sem criar release.
+draft_mode = "create"
+
+# Nome dos ativos sem extensão; {version} é a tag sem o prefixo. Saem "<nome>.zip", "<nome>.update.json" e
+# "<nome>.update.json" mais o manifest_signature_suffix de installer.toml. Extraia o zip numa pasta "<nome>" para o
+# lançador achar o manifesto vizinho sem --manifest.
+draft_asset_stem = "ads-{version}"
