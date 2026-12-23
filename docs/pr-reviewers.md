@@ -58,7 +58,7 @@ A saída é um JSON com `verdict`, o estado de cada revisor, `held_by`, `minor` 
 |---|---|---|
 | `pass` | Os revisores não seguram o PR. | 0 |
 | `held` | Apontamento grave, check de revisor com falha ou mudança pedida. | 1 |
-| `running` | Há revisão em andamento. | 1 |
+| `running` | Há revisão em andamento ou na fila. | 1 |
 | `waiting` | Dentro do prazo, sem sinal. | 1 |
 | `missing` | `review_required = true` e ninguém concluiu. | 1 |
 | (sem JSON) | Configuração ou entrada inválida. | 2 |

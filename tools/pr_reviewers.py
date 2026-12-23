@@ -21,6 +21,7 @@ PATTERN_KEYS = ("login", "check", "skip_notice", "in_progress_notice")
 LIST_KEYS = ("blocking_severity", "minor_severity")
 REVIEWER_KEYS = {"name", "done", "request_comment", *PATTERN_KEYS, *LIST_KEYS}
 PR_KEYS = ("createdAt", "lastCommitAt", "statusCheckRollup", "reviews", "comments", "reviewThreads", "reviewDecision")
+NOT_STARTED = ("", "0001-01-01T00:00:00Z")
 
 
 def compile_pattern(value, where):
@@ -93,41 +94,34 @@ def written_by(item, reviewer):
     return bool(reviewer["login"].fullmatch(login))
 
 
+def run_state(check):
+    """One of done, running, skipped or failed for a single check run or status."""
+    if check.get("status") not in (None, "COMPLETED"):
+        return "running"
+    result = check.get("conclusion") or check.get("state")
+    if result in ("PENDING", "EXPECTED"):
+        return "running"
+    if result == "SUCCESS":
+        return "done"
+    return "skipped" if result in ("SKIPPED", "NEUTRAL") else "failed"
+
+
 def check_state(rollup, reviewer):
-    """Worst state among the latest started run of every check the reviewer owns."""
+    """Worst state among the latest run of every check the reviewer owns."""
     if not reviewer["check"]:
         return None
-    by_name = {}
-    has_matching = False
+    latest = {}
     for check in rollup:
         name = check.get("name") or check.get("context") or ""
         if not reviewer["check"].fullmatch(name):
             continue
-        has_matching = True
-        started = check.get("startedAt")
-        if not started:
-            continue
-        prev = by_name.get(name)
-        if prev is None or started > prev.get("startedAt", ""):
-            by_name[name] = check
-    if not has_matching:
-        return None
-    if not by_name:
-        return "running"
-    states = set()
-    for check in by_name.values():
-        if check.get("status") not in (None, "COMPLETED"):
-            states.add("running")
-            continue
-        result = check.get("conclusion") or check.get("state")
-        if result in ("PENDING", "EXPECTED"):
-            states.add("running")
-        elif result == "SUCCESS":
-            states.add("done")
-        elif result in ("SKIPPED", "NEUTRAL"):
-            states.add("skipped")
-        else:
-            states.add("failed")
+        state = run_state(check)
+        started = check.get("startedAt") or ""
+        # A queued run has no start time yet, so it is newer than any started one.
+        order = (state == "running" and started in NOT_STARTED, started)
+        if name not in latest or order > latest[name][0]:
+            latest[name] = (order, state)
+    states = {state for _, state in latest.values()}
     return next((s for s in ("failed", "running", "skipped", "done") if s in states), None)
 
 

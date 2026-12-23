@@ -132,16 +132,18 @@ class Verdict(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_reviewers.evaluate(pr, config(), LATE)
 
-    # Issue 1: queued re-run loses to older completed run
-    def test_queued_rerun_does_not_beat_older_completed(self):
-        """A queued re-run (no startedAt) should not be treated as the latest run."""
-        # Older completed run (FAILURE) at started=1
-        # New queued re-run (QUEUED, no startedAt) should be ignored in favor of completed
-        pr = pull(checks=[
-            {"name": "bot-check", "status": "QUEUED", "conclusion": None},  # no startedAt
-            check("FAILURE", started=1),
-        ])
-        self.assertEqual(self.verdict(pr), "held")
+    def test_queued_rerun_counts_as_running(self):
+        # gh reports a run that has not started without startedAt or with the zero date.
+        for conclusion in ("SUCCESS", "FAILURE"):
+            for start in ({}, {"startedAt": None}, {"startedAt": "0001-01-01T00:00:00Z"}):
+                queued = {"name": "bot-check", "status": "QUEUED", "conclusion": "", **start}
+                for checks in ([check(conclusion), queued], [queued, check(conclusion)]):
+                    with self.subTest(conclusion=conclusion, start=start, queued_first=checks[0] is queued):
+                        self.assertEqual(self.verdict(pull(checks=checks)), "running")
+
+    def test_queued_check_is_not_hidden_by_another_check(self):
+        queued = {"name": "bot-lint", "status": "QUEUED", "conclusion": ""}
+        self.assertEqual(self.verdict(pull(checks=[check(), queued]), config(check="bot-.*")), "running")
 
     def test_latest_completed_run_wins_over_older(self):
         """The latest completed run should win over older runs."""
