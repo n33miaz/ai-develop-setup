@@ -72,7 +72,10 @@ name = "ads-adapter-relay"
 version = "0.0.0"
 dependencies = [
  "ads-contracts",
+ "log",
  "serde",
+ "serde_json",
+ "tokio-tungstenite",
  "toml",
 ]
 
