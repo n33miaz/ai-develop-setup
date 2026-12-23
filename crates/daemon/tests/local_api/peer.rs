@@ -340,6 +340,15 @@ fn subscription_closed(id: &wire::SessionId, last_seq: u64, reason: wire::CloseR
     .unwrap()
 }
 
+/// Expires the host deadline of the request already waiting, so no test depends on a short real one.
+/// The clock runs again afterwards: a paused one jumps ahead whenever only socket work is left.
+pub(super) async fn expire_host_wait() {
+    let wait = ApiConfig::from_toml_str("").unwrap().host_timeout_ms;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(wait)).await;
+    tokio::time::resume();
+}
+
 // A peer implements the public codec and injects refusals independent of terminal timing.
 pub(super) async fn refusing_fixture(
     overrides: &str,
