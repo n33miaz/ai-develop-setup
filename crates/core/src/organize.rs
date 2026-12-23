@@ -18,6 +18,8 @@ use serde::Deserialize;
 
 use crate::gate::{AbsPath, GatePolicy, PathStyle, Protection, same_name_loosely};
 
+pub mod portable;
+
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/organize.toml");
 
 /// Most entries each list of the record holds.
@@ -89,6 +91,7 @@ struct RawPolicy {
     backup_dir: String,
     other_folder: String,
     skip_hidden: bool,
+    portable_match_case: bool,
     max_entries: usize,
     categories: BTreeMap<String, Vec<String>>,
 }
@@ -99,6 +102,7 @@ pub struct OrganizePolicy {
     backup_dir: String,
     other_folder: String,
     skip_hidden: bool,
+    portable_match_case: bool,
     max_entries: usize,
     categories: Vec<String>,
     by_extension: HashMap<String, String>,
@@ -169,6 +173,7 @@ impl OrganizePolicy {
             backup_dir: raw.backup_dir,
             other_folder: raw.other_folder,
             skip_hidden: raw.skip_hidden,
+            portable_match_case: raw.portable_match_case,
             max_entries: raw.max_entries,
             categories: raw.categories.into_keys().collect(),
             by_extension,

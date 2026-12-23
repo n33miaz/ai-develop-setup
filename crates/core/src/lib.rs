@@ -8,6 +8,7 @@ pub mod drift;
 pub mod gate;
 pub mod graph;
 pub mod handoff;
+pub mod handoff_budget;
 pub mod handoff_chain;
 pub mod handoff_document;
 pub mod handoff_proposal;
