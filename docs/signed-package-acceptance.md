@@ -4,7 +4,8 @@ Roteiro de aceite, por fixture, do caminho que vai dos ativos de uma publicaçã
 
 ## Estado e limites
 
-- A publicação é manual: o CI não assina nem publica (os workflows não mudam aqui), e a lista `trusted` de `defaults/release-keys.toml` traz a chave pública das publicações, que não assina as fixtures. Por isso todo cenário abaixo usa `--public-key <arquivo>` com uma chave de teste, nunca uma chave real; o cenário 6, que exige `trusted` vazia, só é reproduzido pelo teste citado.
+- Só a publicação é manual, feita pelo mantenedor na interface do GitHub. O workflow `release-draft.yml` assina o manifesto e cria a release como rascunho ([Rascunho de versão](installer.md#rascunho-de-versão)); o build de CI (`package.yml`) só assina quando o segredo `MANIFEST_SIGNING_KEY` está definido.
+- A lista `trusted` de `defaults/release-keys.toml` traz a chave pública das publicações, que não assina as fixtures. Por isso todo cenário abaixo usa `--public-key <arquivo>` com uma chave de teste, nunca uma chave real; o cenário 6, que exige `trusted` vazia, só é reproduzido pelo teste citado.
 - Fixture é sempre sintética: bytes fixos, chave de teste derivada de uma semente fixa, pasta nova e vazia por cenário. Nenhum ativo, chave ou assinatura real entra no repositório, em teste ou em captura de tela.
 - O lançador nunca baixa nada; a conferência lê só a pasta já preparada. O passo de partida (download, comparação do SHA-256 da chave e do `ads-launcher.exe`) ainda não existe; ele é uma fatia futura da ADR 0029.
 
@@ -16,7 +17,7 @@ Todos obrigatórios, na mesma pasta, com o mesmo prefixo `ads-<versão>`:
 |---|---|---|
 | `ads-<versão>.zip` | Pacote (lançador, daemon, host de terminal e casca) | CI (`tools/package/build_package.py build`) |
 | `ads-<versão>.update.json` | Manifesto `urn:ads:record:update-manifest:1`, SHA-256 por arquivo | CI |
-| `ads-<versão>.update.json.sig` | Assinatura Ed25519 dos bytes exatos do manifesto, base64 numa linha | Manual, fora do CI |
+| `ads-<versão>.update.json.sig` | Assinatura Ed25519 dos bytes exatos do manifesto, base64 numa linha | CI: `release-draft.yml`, com o segredo `UPDATE_SIGNING_KEY`; `package.yml`, só se `MANIFEST_SIGNING_KEY` estiver definido |
 
 A chave pública não é ativo da publicação nem entra no zip. O CI também grava `ads-<versão>.manifest.json`, o manifesto de montagem usado por `build_package.py verify`; ele não faz parte da conferência do lançador.
 
@@ -54,7 +55,7 @@ Critérios comuns a todo cenário de recusa: em `--installer-apply`, código de 
 ## Lacunas conhecidas
 
 - A comparação do SHA-256 da chave com o valor publicado no repositório (etapa 4a da ADR 0029) não existe no lançador.
-- Não há assinatura no CI nem publicação assinada; o cenário de ponta a ponta com ativos reais fica para a fatia de publicação.
+- Ainda não há publicação assinada; o cenário de ponta a ponta com ativos reais fica para a fatia de publicação.
 - Os cenários 2 a 13 rodam no lançador com fixtures criadas pelos próprios testes; não há ainda um script que monte os três ativos a partir da saída de `build_package.py` e execute a tabela inteira.
 
 ## Como repetir
