@@ -71,6 +71,20 @@ class BinaryTests(TempDirTest):
         value = os.pathsep.join([".", "tools", "", '"%s"' % self.root])
         self.assertEqual(facts.split_path(value), [str(self.root)])
 
+    def test_program_is_looked_up_only_in_absolute_path_entries(self):
+        current, trusted = self.root / "current", self.root / "trusted"
+        make_tool(current / "sub", "gh")
+        make_tool(current, "gh")
+        expected = make_tool(trusted, "gh")
+        path = os.pathsep.join(["", ".", "sub", str(trusted)])
+        with contextlib.chdir(current), mock.patch.dict(os.environ, {"PATH": path}):
+            for name in ("gh", "gh" + EXT, expected):
+                with self.subTest(name=name):
+                    self.assertEqual(os.path.normcase(facts.find_program(name)), os.path.normcase(expected))
+            for name in (os.path.join("sub", "gh"), os.path.join(".", "gh"), "absent", str(self.root / "gh"), ""):
+                with self.subTest(name=name):
+                    self.assertIsNone(facts.find_program(name))
+
     def test_git_bash_is_found_next_to_git(self):
         git = make_tool(self.root / "cmd", "git")
         (self.root / "bin").mkdir()

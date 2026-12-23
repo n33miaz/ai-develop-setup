@@ -1,10 +1,13 @@
 import contextlib
 import io
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -74,6 +77,28 @@ class StaticTests(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 code = cs.main([str(script), "--powershell", str(Path(folder) / "absent.exe")])
         self.assertEqual(code, 2)
+
+
+class ProgramLookupTests(TempDirTest):
+    def test_powershell_in_the_current_folder_is_not_run(self):
+        script = self.script("Get-Date\n")
+        for name in ("current", "trusted"):
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "powershell.exe").write_bytes(b"")
+            (folder / "powershell.exe").chmod(0o755)
+        settings = facts.load_config()["script_check"]
+        path = os.pathsep.join([".", str(self.root / "trusted")])
+        answer = subprocess.CompletedProcess([], 0, b"[]", b"")
+        with contextlib.chdir(self.root / "current"), \
+                mock.patch.dict(os.environ, {"PATH": path}), \
+                mock.patch.object(cs.subprocess, "run", return_value=answer) as run:
+            self.assertEqual(cs.powershell_findings(script, settings, None), [])
+            self.assertEqual(cs.run_like_human(script, settings, None)[0], 0)
+        self.assertEqual(
+            [call.args[0][0] for call in run.call_args_list],
+            [str(self.root / "trusted" / "powershell.exe")] * 2,
+        )
 
 
 @unittest.skipUnless(HAS_PS51, "needs Windows PowerShell 5.1")
