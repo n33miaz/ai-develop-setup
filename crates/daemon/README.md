@@ -271,8 +271,10 @@ a abre pelo mesmo caminho de `session.open`: lançador de ferramentas, host de t
 de sessão, nada é retirado da fila; a tentativa se repete quando uma vaga é devolvida. Comando de
 origem remota é recusado antes e não inicia tarefa. A sessão que não abre (ferramenta ou apelido
 desconhecido, recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
-tentada. Ao fim da sessão, saída com código 0 leva a tarefa a `review`; outro código, sessão
-morta, fechada pelo dono ou invalidada a leva a `failed`, e a fila segue com a próxima.
+tentada. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
+`running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída
+com código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada
+a leva a `failed`, e a fila segue com a próxima.
 
 O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
 devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina

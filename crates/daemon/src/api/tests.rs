@@ -79,6 +79,12 @@ async fn fake_service_with(
     let (api, peer) = service_on(&host, config).await;
     (api, backend, host, peer)
 }
+struct FakeLauncher;
+impl Launcher for FakeLauncher {
+    fn prepare(&self, request: &CommandSessionOpenV1Params) -> Result<OpenParams, ApiError> {
+        serde_json::from_value(json!({"session_id": request.session_id, "cols": request.cols, "rows": request.rows, "program": "fake", "args": [], "env": {}, "cwd": null})).map_err(|_| ApiError::Invalid)
+    }
+}
 /// A new daemon service on a host that may already hold sessions.
 async fn service_on(
     host: &Arc<ads_ptyhost::PtyHost>,
@@ -86,12 +92,6 @@ async fn service_on(
 ) -> (LocalApi, tokio::task::JoinHandle<()>) {
     use crate::pty_client::ClientConfig;
     use ads_ptyhost::server;
-    struct FakeLauncher;
-    impl Launcher for FakeLauncher {
-        fn prepare(&self, request: &CommandSessionOpenV1Params) -> Result<OpenParams, ApiError> {
-            serde_json::from_value(json!({"session_id": request.session_id, "cols": request.cols, "rows": request.rows, "program": "fake", "args": [], "env": {}, "cwd": null})).map_err(|_| ApiError::Invalid)
-        }
-    }
     let (near, far) = tokio::io::duplex(4096);
     let peer = tokio::spawn(server::connection(host.clone(), far));
     let client = PtyClient::over(near, ClientConfig::recommended(host.config()))
@@ -1200,4 +1200,65 @@ async fn a_silent_host_holds_the_queue_until_the_deadline() {
     }
     assert!(started.elapsed() >= Duration::from_secs(60));
     assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_open_leaves_its_task_to_the_restart_recovery() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (api, _far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    api.service.reconcile_pending = false;
+    let result = api.service.dispatch_queue(&queue_01(), None).await;
+    assert_eq!(result, Err(ApiError::HostTimeout), "the service stops here");
+    assert!(queue.finished().is_empty(), "the session may be open");
+    assert_eq!(queue.running_tasks().unwrap()[0].id.as_str(), "task-0");
+    drop(api);
+}
+
+#[tokio::test]
+async fn a_restart_takes_over_the_session_of_an_unanswered_open() {
+    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    api.service.reconcile_pending = false;
+    let host =
+        Arc::new(PtyHost::new(Arc::new(FakeBackend::new()), HostConfig::defaults()).unwrap());
+    // The host opens the terminal and the channel drops before its answer.
+    let queue_id = queue_01();
+    let (result, ()) = tokio::join!(api.service.dispatch_queue(&queue_id, None), async {
+        use ads_ptyhost::wire::{Call, Frame, Request, read_frame};
+        let Frame::Json(payload) = read_frame(&mut far, 131072).await.unwrap().unwrap() else {
+            panic!("expected a request")
+        };
+        let Call::Open(open) = Request::parse(&payload).unwrap().call else {
+            panic!("expected an open")
+        };
+        let size = ads_ptyhost::TerminalSize {
+            rows: open.rows.get(),
+            cols: open.cols.get(),
+        };
+        let spec = ads_ptyhost::SpawnSpec {
+            program: "fake".into(),
+            args: vec![],
+            cwd: None,
+            env: Default::default(),
+            size,
+        };
+        host.open(&open.session_id, &spec).unwrap();
+        drop(far);
+    });
+    assert_eq!(result, Err(ApiError::Unavailable));
+    drop(api);
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(host.sessions().len(), 1, "no second tool beside the first");
+    assert_eq!(queue.queued(), 1);
+    assert!(queue.finished().is_empty());
+    api.service.active("task-0-1").unwrap();
+    peer.abort();
 }

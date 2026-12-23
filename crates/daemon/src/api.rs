@@ -503,11 +503,11 @@ impl Service {
             let Err(error) = opened else {
                 return Ok(());
             };
-            let deferred = self.finish_run(run, false).await;
             if matches!(error, ApiError::Unavailable | ApiError::HostTimeout) {
+                // The host may have opened it: the task stays `running` for the restart recovery.
                 return Err(error);
             }
-            if deferred {
+            if self.finish_run(run, false).await {
                 // The failed task is still `running` in the log: the queue goes on once it is recorded.
                 if !self.waiting_queues.contains(queue_id) {
                     self.waiting_queues.push(queue_id.clone());
