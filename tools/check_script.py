@@ -47,7 +47,10 @@ def child_env(path_entries, avoid):
 
 
 def powershell_findings(script, settings, path_entries):
-    argv = [settings["powershell"], "-NoProfile", "-NonInteractive", "-File", str(HELPER), str(script)]
+    program = facts.find_program(settings["powershell"])
+    if program is None:
+        return None
+    argv = [program, "-NoProfile", "-NonInteractive", "-File", str(HELPER), str(script)]
     try:
         done = subprocess.run(
             argv,
@@ -80,10 +83,13 @@ def check(script, settings, path_entries):
 
 
 def run_like_human(script, settings, path_entries):
+    program = facts.find_program(settings["powershell"])
+    if program is None:
+        return None, f'{settings["powershell"]} was not found'
     env = dict(os.environ)
     if path_entries:
         env["PATH"] = os.pathsep.join(path_entries)
-    argv = [settings["powershell"], "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    argv = [program, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)]
     try:
         done = subprocess.run(
             argv,

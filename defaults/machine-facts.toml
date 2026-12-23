@@ -10,6 +10,14 @@ powershell = "powershell.exe"
 timeout_seconds = 60
 avoid_commands = ["Read-Host"]
 
+[secret]
+gh = "gh"
+powershell = "powershell.exe"
+timeout_seconds = 60
+min_length = 8
+trim = true
+clear_on_failure = false
+
 [binaries]
 names = ["git", "gh", "python", "python3", "node", "npm", "cargo", "pwsh", "winget", "curl", "openssl", "sed", "awk", "grep"]
 
