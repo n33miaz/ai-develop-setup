@@ -2667,3 +2667,89 @@ fn a_task_added_after_a_stop_waits_queued_until_the_queue_is_enabled_again() {
         .change(DAEMON, "queued", "running", 1);
     assert_eq!(resumed.replay(), Ok((Running, 1)));
 }
+
+fn replayed(stream: Stream) -> ReplayedQueue {
+    let events = typed(stream.numbered());
+    replay_queue(events.iter().map(Owned::as_log), registry).unwrap()
+}
+
+fn enabled_record() -> RecordTaskQueueV1 {
+    let mut record = stopped_record(id("queue-01"), &device("device-01", "owner-01", LocalUi));
+    record.state = RecordTaskQueueV1State::Enabled;
+    record
+}
+
+#[test]
+fn the_runner_picks_the_oldest_queued_task() {
+    let queue = replayed(
+        Stream::new()
+            .enabled(OWNER_DEVICE)
+            .admit("task-01", 2)
+            .admit("task-02", 2)
+            .change_of("task-01", DAEMON, "queued", "running", 1)
+            .change_of("task-01", DAEMON, "running", "review", 1)
+            .admit("task-03", 2),
+    );
+    let next = next_dispatchable_task(&queue).unwrap();
+    assert_eq!(next.id.as_str(), "task-02");
+}
+
+#[test]
+fn the_runner_picks_nothing_while_a_task_runs_or_none_is_queued() {
+    let running = replayed(
+        Stream::new()
+            .enabled(OWNER_DEVICE)
+            .admit("task-01", 2)
+            .admit("task-02", 2)
+            .change_of("task-01", DAEMON, "queued", "running", 1),
+    );
+    assert!(next_dispatchable_task(&running).is_none());
+
+    let drained = replayed(
+        Stream::new()
+            .enabled(OWNER_DEVICE)
+            .admit("task-01", 2)
+            .change_of("task-01", DAEMON, "queued", "running", 1)
+            .change_of("task-01", DAEMON, "running", "failed", 1),
+    );
+    assert!(next_dispatchable_task(&drained).is_none());
+    assert!(next_dispatchable_task(&replayed(Stream::new())).is_none());
+}
+
+#[test]
+fn the_runner_change_follows_the_queue_rules_and_replays() {
+    let queue = replayed(Stream::new().enabled(OWNER_DEVICE).admit("task-01", 2));
+    let task = &queue.tasks[0];
+
+    let start = runner_task_change(&enabled_record(), task, Running).unwrap();
+    assert_eq!(
+        (start.from, start.to, start.attempts.get()),
+        (Queued, Running, 1)
+    );
+    assert!(start.via.is_none());
+
+    // A stopped queue starts nothing; a queued task cannot jump to review.
+    let stopped = stopped_record(id("queue-01"), &device("device-01", "owner-01", LocalUi));
+    assert!(runner_task_change(&stopped, task, Running).is_none());
+    assert!(runner_task_change(&enabled_record(), task, Review).is_none());
+
+    // The data the runner builds is accepted by the replay for both endings.
+    for (end, state) in [(Review, "review"), (Failed, "failed")] {
+        let running = replayed(
+            Stream::new()
+                .enabled(OWNER_DEVICE)
+                .admit("task-01", 2)
+                .change(DAEMON, "queued", "running", 1),
+        );
+        let change = runner_task_change(&enabled_record(), &running.tasks[0], end).unwrap();
+        assert_eq!(
+            (change.from, change.to, change.attempts.get()),
+            (Running, end, 1)
+        );
+        let finished = Stream::new()
+            .started()
+            .change(DAEMON, "running", state, 1)
+            .replay();
+        assert_eq!(finished, Ok((end, 1)));
+    }
+}

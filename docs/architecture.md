@@ -1,6 +1,6 @@
 # Arquitetura local
 
-O fluxo local no Windows usa processos separados para manter os terminais ativos durante reinícios do daemon. A interface roda na janela da casca desktop ou, no modo navegador, numa aba. O estado de cada módulo está no [mapa de módulos](modules.md). Linhas tracejadas no diagrama são o transporte remoto, ainda previsto: relé e sessão cifrada são esqueletos.
+O fluxo local no Windows usa processos separados para manter os terminais ativos durante reinícios do daemon. A interface roda na janela da casca desktop ou, no modo navegador, numa aba. O estado de cada módulo está no [mapa de módulos](modules.md). Linhas tracejadas no diagrama são o transporte remoto, ainda previsto: o relé tem só a porta de transporte, sem conexão real, e a sessão cifrada é esqueleto.
 
 ```mermaid
 flowchart LR
