@@ -1,4 +1,4 @@
-//! Decides, after an update switched `current`, whether the new version came up healthy or the
+//! Decides, after an update switched `current`, whether the new version is accepted or the
 //! previous one must be restored. Only fixed reason labels leave this module, never probe output.
 
 use std::{
@@ -6,20 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// One health observation of the freshly activated version.
+/// One observation of the freshly activated version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Health {
-    Healthy,
-    /// Not healthy yet; worth asking again until the deadline.
+pub(crate) enum Observation {
+    Intact,
+    /// Not confirmed yet; worth asking again until the deadline.
     Pending,
     /// Will not recover by waiting; roll back at once.
-    Fatal,
+    Rejected,
 }
 
-pub(crate) trait HealthProbe {
+pub(crate) trait Probe {
     /// Observes once. An implementation must return within `remaining`, reporting `Pending` when
     /// it could not finish, so a slow observation never postpones the rollback decision.
-    fn check(&mut self, remaining: Duration) -> Health;
+    fn check(&mut self, remaining: Duration) -> Observation;
 }
 
 /// Time source, so the wait is testable without real sleeping.
@@ -53,7 +53,7 @@ impl Clock for SystemClock {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HealthSettings {
+pub(crate) struct CheckSettings {
     pub(crate) timeout_ms: u64,
     pub(crate) poll_interval_ms: u64,
 }
@@ -62,21 +62,21 @@ pub(crate) struct HealthSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RollbackReason {
     Timeout,
-    Unhealthy,
+    Rejected,
 }
 
 impl RollbackReason {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Timeout => "health_timeout",
-            Self::Unhealthy => "unhealthy",
+            Self::Timeout => "check_timeout",
+            Self::Rejected => "check_rejected",
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision {
-    Healthy {
+    Accepted {
         attempts: u32,
         elapsed_ms: u64,
     },
@@ -87,13 +87,13 @@ pub(crate) enum Decision {
     },
 }
 
-/// Polls until the probe reports healthy, fatal, or the timeout passes, counted from this call
+/// Polls until the probe reports intact, rejected, or the timeout passes, counted from this call
 /// (time spent installing before it does not count). The probe always runs at least once, and the
 /// last wait is cut short so the deadline is never overshot by a full interval.
-pub(crate) fn verify_post_update_health(
-    probe: &mut impl HealthProbe,
+pub(crate) fn await_activation(
+    probe: &mut impl Probe,
     clock: &mut impl Clock,
-    settings: HealthSettings,
+    settings: CheckSettings,
 ) -> Decision {
     let timeout = Duration::from_millis(settings.timeout_ms);
     let interval = Duration::from_millis(settings.poll_interval_ms);
@@ -101,20 +101,21 @@ pub(crate) fn verify_post_update_health(
     let mut attempts: u32 = 0;
     loop {
         attempts = attempts.saturating_add(1);
-        let health = probe.check(timeout.saturating_sub(clock.elapsed().saturating_sub(start)));
+        let observation =
+            probe.check(timeout.saturating_sub(clock.elapsed().saturating_sub(start)));
         let elapsed = clock.elapsed().saturating_sub(start);
         let elapsed_ms = saturate_millis(elapsed.as_millis());
-        let reason = match health {
-            Health::Healthy if elapsed > timeout => RollbackReason::Timeout,
-            Health::Healthy => {
-                return Decision::Healthy {
+        let reason = match observation {
+            Observation::Intact if elapsed > timeout => RollbackReason::Timeout,
+            Observation::Intact => {
+                return Decision::Accepted {
                     attempts,
                     elapsed_ms,
                 };
             }
-            Health::Fatal => RollbackReason::Unhealthy,
-            Health::Pending if elapsed >= timeout => RollbackReason::Timeout,
-            Health::Pending => {
+            Observation::Rejected => RollbackReason::Rejected,
+            Observation::Pending if elapsed >= timeout => RollbackReason::Timeout,
+            Observation::Pending => {
                 clock.sleep(interval.min(timeout - elapsed));
                 continue;
             }
@@ -128,5 +129,5 @@ pub(crate) fn verify_post_update_health(
 }
 
 #[cfg(test)]
-#[path = "post_update_health_tests.rs"]
+#[path = "activation_check_tests.rs"]
 mod tests;

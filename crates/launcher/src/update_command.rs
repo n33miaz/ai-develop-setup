@@ -1,6 +1,7 @@
 //! `--update`: checks the signed manifest and package digests, installs the new version alongside
 //! the current one to keep the previous version for rollback, switches `current` atomically and
-//! records the activation in the installation journal. Needs `--consent`; `--dry-run` only checks.
+//! records the activation in the installation journal. A version already installed by an earlier run
+//! is only made current again. Needs `--consent`; `--dry-run` only checks.
 
 use std::{
     ffi::OsString,
@@ -10,6 +11,9 @@ use std::{
 };
 
 use crate::{
+    activation_check::{
+        CheckSettings, Clock, Decision, Observation, Probe, SystemClock, await_activation,
+    },
     install::ProductRoot,
     installer_apply::{
         self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
@@ -17,10 +21,6 @@ use crate::{
     },
     installer_config::InstallerConfig,
     journal,
-    post_update_health::{
-        Clock, Decision, Health, HealthProbe, HealthSettings, SystemClock,
-        verify_post_update_health,
-    },
 };
 
 /// Whether a failed observation may still succeed by asking again: the deadline ran out, or
@@ -38,50 +38,51 @@ fn is_transient(error: &io::Error) -> bool {
         ))
 }
 
-fn observed(error: &io::Error) -> Health {
+fn observed(error: &io::Error) -> Observation {
     if is_transient(error) {
-        Health::Pending
+        Observation::Pending
     } else {
-        Health::Fatal
+        Observation::Rejected
     }
 }
 
-/// Healthy means the new version is current and its install receipt still matches its files.
-/// An integrity or access error is fatal; only a transient one (see `is_transient`) is pending.
+/// Intact means the new version is current and its install receipt still matches its files. The
+/// daemon is not started: its control folder would land in the version folder and break the receipt.
+/// An integrity or access error is a rejection; only a transient one (see `is_transient`) is pending.
 /// It gives up with `Pending` once `remaining` is spent.
-fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) -> Health {
+fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) -> Observation {
     match product.current_version() {
         Ok(Some(current)) if current == target => {}
-        Ok(Some(_) | None) => return Health::Fatal,
+        Ok(Some(_) | None) => return Observation::Rejected,
         Err(error) => return observed(&error),
     }
     match product.check_installed_until(target, Instant::now().checked_add(remaining)) {
-        Ok(()) => Health::Healthy,
+        Ok(()) => Observation::Intact,
         Err(error) => observed(&error),
     }
 }
 
 struct ActivationProbe<F>(F);
 
-impl<F: FnMut(Duration) -> Health> HealthProbe for ActivationProbe<F> {
-    fn check(&mut self, remaining: Duration) -> Health {
+impl<F: FnMut(Duration) -> Observation> Probe for ActivationProbe<F> {
+    fn check(&mut self, remaining: Duration) -> Observation {
         (self.0)(remaining)
     }
 }
 
 fn verify_activation(
-    probe: &mut impl HealthProbe,
+    probe: &mut impl Probe,
     clock: &mut impl Clock,
     config: &InstallerConfig,
 ) -> Result<(), String> {
-    let settings = HealthSettings {
-        timeout_ms: config.post_update_health_timeout_ms,
-        poll_interval_ms: config.post_update_health_poll_interval_ms,
+    let settings = CheckSettings {
+        timeout_ms: config.activation_check_timeout_ms,
+        poll_interval_ms: config.activation_check_poll_interval_ms,
     };
-    match verify_post_update_health(probe, clock, settings) {
-        Decision::Healthy { .. } => Ok(()),
+    match await_activation(probe, clock, settings) {
+        Decision::Accepted { .. } => Ok(()),
         Decision::RollbackRequired { reason, .. } => Err(format!(
-            "the new version failed the health check ({})",
+            "the new version failed the installed files check ({})",
             reason.label()
         )),
     }
@@ -130,7 +131,8 @@ fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> Resul
 
 /// Checks the manifest signature and every listed file before inspecting or modifying the
 /// installation, refuses when no version is current or when the package names the current version,
-/// installs the new version next to the previous one, switches `current` atomically and appends
+/// installs the new version next to the previous one (or reuses it when it is already installed from
+/// the same package), switches `current` atomically and appends
 /// the step to the installation journal. With `dry_run` the same checks run, the journal is only
 /// read and nothing is written.
 pub(crate) fn run_command(
@@ -140,7 +142,7 @@ pub(crate) fn run_command(
     request: PackageRequest,
     protected: &[PathBuf],
 ) -> Result<String, String> {
-    run_with_health(
+    run_with_check(
         consent,
         dry_run,
         local_app_data,
@@ -151,13 +153,13 @@ pub(crate) fn run_command(
     )
 }
 
-fn run_with_health(
+fn run_with_check(
     consent: bool,
     dry_run: bool,
     local_app_data: Option<OsString>,
     request: PackageRequest,
     protected: &[PathBuf],
-    observe: impl Fn(&ProductRoot, &str, Duration) -> Health,
+    observe: impl Fn(&ProductRoot, &str, Duration) -> Observation,
     clock: &mut impl Clock,
 ) -> Result<String, String> {
     require_consent(consent, dry_run)?;
@@ -194,9 +196,16 @@ fn run_with_health(
             .map_err(|error| journal_error_message(&error))?;
     }
 
-    // The activation is journaled before the health wait, so an interrupted run leaves a journal
+    // The activation is journaled before the check, so an interrupted run leaves a journal
     // that matches `current` and stays recoverable with `--rollback-apply`.
-    let (error, recording) = match package.install() {
+    let activated = product.is_finalized(target).and_then(|finalized| {
+        if finalized {
+            product.reactivate(&package.manifest)
+        } else {
+            package.install()
+        }
+    });
+    let (error, recording) = match activated {
         Err(error) => (error.to_string(), false),
         Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
             Err(error) => (journal_error_message(&error), true),

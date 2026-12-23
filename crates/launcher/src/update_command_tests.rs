@@ -528,7 +528,7 @@ impl Clock for JumpClock {
 fn update_with(
     data: &TestDir,
     package: &TestDir,
-    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Health,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
 ) -> Result<String, String> {
     update_at(data, package, observe, std::time::Duration::ZERO)
 }
@@ -536,10 +536,10 @@ fn update_with(
 fn update_at(
     data: &TestDir,
     package: &TestDir,
-    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Health,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
     start: std::time::Duration,
 ) -> Result<String, String> {
-    run_with_health(
+    run_with_check(
         true,
         false,
         data_local(data),
@@ -551,20 +551,20 @@ fn update_at(
 }
 
 #[test]
-fn update_rolls_back_when_the_new_version_never_becomes_healthy() {
+fn update_rolls_back_when_the_new_version_is_never_confirmed() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
     let before = journal_entries(&data).len();
 
     let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| {
-        Health::Pending
+        Observation::Pending
     })
     .unwrap_err();
 
     assert_eq!(
         error,
         format!(
-            "update failed: the new version failed the health check (health_timeout); \
+            "update failed: the new version failed the installed files check (check_timeout); \
              rolled back to {V1}"
         )
     );
@@ -587,7 +587,7 @@ fn update_cancels_the_journaled_activation_when_current_returns_to_previous() {
 
     let error = update_with(&data, &package_of(V2, b"daemon two"), |product, _, _| {
         product.switch_current(V1).unwrap();
-        Health::Fatal
+        Observation::Rejected
     })
     .unwrap_err();
 
@@ -599,16 +599,16 @@ fn update_cancels_the_journaled_activation_when_current_returns_to_previous() {
 }
 
 #[test]
-fn update_rolls_back_on_a_fatal_health_observation() {
+fn update_rolls_back_on_a_rejected_observation() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 
     let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| {
-        Health::Fatal
+        Observation::Rejected
     })
     .unwrap_err();
 
-    assert!(error.contains("(unhealthy)"), "{error}");
+    assert!(error.contains("(check_rejected)"), "{error}");
     assert_eq!(
         product(&data).current_version().unwrap().as_deref(),
         Some(V1)
@@ -616,7 +616,7 @@ fn update_rolls_back_on_a_fatal_health_observation() {
 }
 
 #[test]
-fn update_observes_the_activated_version_through_the_real_probe() {
+fn update_accepts_intact_files_without_starting_the_daemon() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 
@@ -626,14 +626,14 @@ fn update_observes_the_activated_version_through_the_real_probe() {
 }
 
 #[test]
-fn install_time_before_activation_does_not_use_up_the_health_deadline() {
+fn install_time_before_activation_does_not_use_up_the_check_deadline() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 
     let line = update_at(
         &data,
         &package_of(V2, b"daemon two"),
-        |_, _, _| Health::Healthy,
+        |_, _, _| Observation::Intact,
         std::time::Duration::from_secs(16),
     )
     .unwrap();
@@ -642,7 +642,7 @@ fn install_time_before_activation_does_not_use_up_the_health_deadline() {
 }
 
 #[test]
-fn interrupted_health_wait_leaves_a_journal_that_rollback_can_recover() {
+fn interrupted_check_leaves_a_journal_that_rollback_can_recover() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
     let package = package_of(V2, b"daemon two");
@@ -662,9 +662,9 @@ fn expired_deadline_stops_the_installed_version_check() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 
-    let health = observe_activation(&product(&data), V1, std::time::Duration::ZERO);
+    let observation = observe_activation(&product(&data), V1, std::time::Duration::ZERO);
 
-    assert_eq!(health, Health::Pending);
+    assert_eq!(observation, Observation::Pending);
     let error = product(&data)
         .check_installed_until(V1, Some(std::time::Instant::now()))
         .unwrap_err();
@@ -679,14 +679,14 @@ fn versions_of(data: &TestDir) -> PathBuf {
 }
 
 #[test]
-fn tampered_or_unreceipted_activation_is_fatal_at_once() {
+fn tampered_or_unreceipted_activation_is_rejected_at_once() {
     let long = std::time::Duration::from_secs(15);
     let tampered = TestDir::new();
     seed_install(&tampered, V1, b"daemon one");
     fs::write(versions_of(&tampered).join(V1).join("bin/daemon"), b"evil").unwrap();
     assert_eq!(
         observe_activation(&product(&tampered), V1, long),
-        Health::Fatal
+        Observation::Rejected
     );
 
     let planted = TestDir::new();
@@ -694,7 +694,7 @@ fn tampered_or_unreceipted_activation_is_fatal_at_once() {
     fs::write(versions_of(&planted).join(V1).join("bin/extra"), b"x").unwrap();
     assert_eq!(
         observe_activation(&product(&planted), V1, long),
-        Health::Fatal
+        Observation::Rejected
     );
 
     let unreceipted = TestDir::new();
@@ -702,12 +702,12 @@ fn tampered_or_unreceipted_activation_is_fatal_at_once() {
     fs::remove_file(versions_of(&unreceipted).join(format!(".{V1}.receipt"))).unwrap();
     assert_eq!(
         observe_activation(&product(&unreceipted), V1, long),
-        Health::Fatal
+        Observation::Rejected
     );
 }
 
 #[test]
-fn update_rolls_back_a_tampered_activation_as_unhealthy() {
+fn update_rolls_back_a_tampered_activation() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 
@@ -722,7 +722,7 @@ fn update_rolls_back_a_tampered_activation_as_unhealthy() {
     )
     .unwrap_err();
 
-    assert!(error.contains("(unhealthy)"), "{error}");
+    assert!(error.contains("(check_rejected)"), "{error}");
     assert_eq!(
         product(&data).current_version().unwrap().as_deref(),
         Some(V1)
@@ -766,4 +766,95 @@ fn only_transient_errors_keep_the_activation_pending() {
     assert!(!is_transient(&Error::from(ErrorKind::PermissionDenied)));
     assert!(!is_transient(&Error::from(ErrorKind::NotFound)));
     assert_eq!(is_transient(&Error::from_raw_os_error(32)), cfg!(windows));
+}
+
+fn activation_history(data: &TestDir) -> Vec<String> {
+    let cfg = config();
+    let dir = journal::open(&data_of(data).join(&cfg.install_dir_relative)).unwrap();
+    journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap()
+}
+
+#[test]
+fn a_version_rolled_back_by_a_timeout_is_activated_by_the_next_update() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    let error = update_with(&data, &package, |_, _, _| Observation::Pending).unwrap_err();
+    assert!(error.contains(&format!("rolled back to {V1}")), "{error}");
+    let versions = snapshot(&versions_of(&data));
+
+    let line = update(&data, &package).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    assert_eq!(snapshot(&versions_of(&data)), versions);
+    assert_eq!(activation_history(&data), [V1, V2]);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_past_the_deadline_does_not_block_the_version_after_its_release() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    let error = update_with(&data, &package, |product, target, remaining| {
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(versions_of(&data).join(target).join("bin/daemon"))
+            .unwrap();
+        observe_activation(product, target, remaining)
+    })
+    .unwrap_err();
+    assert!(error.contains("timeout"), "{error}");
+
+    let line = update(&data, &package).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn a_finalized_version_is_not_reactivated_by_a_different_package_or_with_altered_files() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    update_with(&data, &package, |_, _, _| Observation::Pending).unwrap_err();
+    let versions = snapshot(&versions_of(&data));
+
+    let error = update(&data, &package_of(V2, b"daemon other")).unwrap_err();
+
+    assert!(
+        error.contains("package differs from the installed version"),
+        "{error}"
+    );
+    assert!(error.contains(&format!("kept at {V1}")), "{error}");
+    assert_eq!(snapshot(&versions_of(&data)), versions);
+
+    fs::write(versions_of(&data).join(V2).join("bin/daemon"), b"altered").unwrap();
+    let error = update(&data, &package).unwrap_err();
+
+    assert!(
+        error.contains("version differs from its install receipt"),
+        "{error}"
+    );
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(activation_history(&data), [V1]);
+}
+
+#[test]
+fn a_rejected_activation_is_reported_as_a_file_check_not_as_daemon_health() {
+    for answer in [Observation::Pending, Observation::Rejected] {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error =
+            update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| answer).unwrap_err();
+
+        assert!(error.contains("installed files check"), "{error}");
+        assert!(!error.contains("health"), "{error}");
+    }
 }

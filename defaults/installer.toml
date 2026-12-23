@@ -98,12 +98,13 @@ manifest_public_key_file = "update-signing.pub"
 # base64, numa linha. Começa com ponto e não tem separador.
 manifest_signature_suffix = ".sig"
 
-# Prazo, em milissegundos, para a versão recém-ativada ficar saudável depois de uma atualização.
-# Passou disso, a decisão é voltar à versão anterior. Aceito: 1 a 600000.
-post_update_health_timeout_ms = 15000
+# Prazo, em milissegundos, para confirmar, depois de uma atualização, que a versão recém-ativada é a atual
+# e que os arquivos dela conferem com o recibo. Não inicia nem consulta o daemon. Passou disso, a decisão
+# é voltar à versão anterior. Aceito: 1 a 600000.
+activation_check_timeout_ms = 15000
 
-# Intervalo, em milissegundos, entre duas consultas de saúde. Aceito: 1 a post_update_health_timeout_ms.
-post_update_health_poll_interval_ms = 500
+# Intervalo, em milissegundos, entre duas conferências. Aceito: 1 a activation_check_timeout_ms.
+activation_check_poll_interval_ms = 500
 
 # Passo de partida `tools/bootstrap.ps1` (ADR 0029): só baixa e prepara, nunca executa o pacote.
 

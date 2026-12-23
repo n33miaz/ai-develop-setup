@@ -16,6 +16,7 @@ use std::{
     time::Instant,
 };
 
+use ads_contracts::RecordUpdateManifestV1;
 use ads_private_dir::{ControlDir, Identity, create_dir};
 use serde::Deserialize;
 
@@ -526,6 +527,33 @@ impl ProductRoot {
         self.check_installed(version)?;
         let root = ControlDir::open_user_owned(&self.path, true)?;
         self.activate(&root, version, fs::File::sync_all)
+    }
+
+    /// Whether `version` has a finalized install receipt, current or not.
+    pub(crate) fn is_finalized(&self, version: &str) -> io::Result<bool> {
+        Ok(safe_name(version, MAX_VERSION_LEN)
+            && exists(&self.versions_dir().join(format!(".{version}.receipt")))?)
+    }
+
+    /// Makes a finalized version current again without copying the package, which must list exactly
+    /// the files and digests that the install receipt records.
+    pub(crate) fn reactivate(&self, manifest: &RecordUpdateManifestV1) -> io::Result<()> {
+        let version = manifest.build.as_str();
+        if !safe_name(version, MAX_VERSION_LEN) {
+            return Err(io::Error::other("invalid version name"));
+        }
+        {
+            let _root = ControlDir::open_user_owned(&self.path, false)?;
+            let versions = self.versions_dir();
+            let _versions = ControlDir::open_user_owned(&versions, false)?;
+            let receipt = self.read_receipt(&versions.join(format!(".{version}.receipt")))?;
+            if !receipt.records(manifest) {
+                return Err(io::Error::other(
+                    "package differs from the installed version",
+                ));
+            }
+        }
+        self.switch_current(version)
     }
 
     /// Lists what an uninstall would remove, without removing anything (dry run).

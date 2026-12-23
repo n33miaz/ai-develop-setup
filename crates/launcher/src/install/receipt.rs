@@ -1,4 +1,6 @@
 use super::{BTreeMap, BTreeSet, Instant, Path, PathBuf, ProductRoot, Read, fs, io};
+use crate::verify;
+use ads_contracts::RecordUpdateManifestV1;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -9,6 +11,20 @@ pub(super) struct Receipt {
     pub(super) version: String,
     pub(super) files: BTreeMap<PathBuf, [u8; 32]>,
     pub(super) directories: BTreeSet<PathBuf>,
+}
+
+impl Receipt {
+    /// Whether `manifest` names this version and lists exactly its files, with the same digests.
+    pub(super) fn records(&self, manifest: &RecordUpdateManifestV1) -> bool {
+        let listed = manifest.files.as_slice();
+        self.version == manifest.build.as_str()
+            && self.files.len() == listed.len()
+            && listed.iter().all(|item| {
+                self.files
+                    .get(Path::new(item.path.as_str()))
+                    .is_some_and(|digest| verify::digest_text(digest) == item.sha256.as_str())
+            })
+    }
 }
 
 /// Keep interrupted writes inside the unpublished staging folder. Publish the

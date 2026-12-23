@@ -1,5 +1,6 @@
 //! Supervises the daemon and terminal host for one installation.
 
+mod activation_check;
 mod console;
 mod doctor;
 // `apply` and the plan summaries are only used by tests until a status source is wired.
@@ -18,7 +19,6 @@ mod installer_defaults_tests;
 mod installer_e2e_tests;
 mod journal;
 mod plan;
-mod post_update_health;
 mod powershell_check;
 mod rollback;
 #[allow(dead_code)]
