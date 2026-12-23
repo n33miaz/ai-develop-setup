@@ -14,7 +14,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod gate_identifiers;
 mod mutation;
+mod recovery_plan;
 
 const SENTINEL: &str = "private-sentinel-5f2e9c1d";
 const CLEAR_MARKER: &str = "clear-actor-marker-81b3";

@@ -5,6 +5,11 @@ max_bytes = 1600
 timeout_seconds = 10
 git_bash = ""
 
+[script_check]
+powershell = "powershell.exe"
+timeout_seconds = 60
+avoid_commands = ["Read-Host"]
+
 [binaries]
 names = ["git", "gh", "python", "python3", "node", "npm", "cargo", "pwsh", "winget", "curl", "openssl", "sed", "awk", "grep"]
 
