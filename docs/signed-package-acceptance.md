@@ -4,7 +4,7 @@ Roteiro de aceite, por fixture, do caminho que vai dos ativos de uma publicaçã
 
 ## Estado e limites
 
-- A publicação é manual: o CI não assina nem publica (os workflows não mudam aqui), e a lista `trusted` de `defaults/release-keys.toml` está vazia. Por isso todo cenário abaixo usa `--public-key <arquivo>` com uma chave de teste, nunca uma chave real.
+- A publicação é manual: o CI não assina nem publica (os workflows não mudam aqui), e a lista `trusted` de `defaults/release-keys.toml` traz a chave pública das publicações, que não assina as fixtures. Por isso todo cenário abaixo usa `--public-key <arquivo>` com uma chave de teste, nunca uma chave real; o cenário 6, que exige `trusted` vazia, só é reproduzido pelo teste citado.
 - Fixture é sempre sintética: bytes fixos, chave de teste derivada de uma semente fixa, pasta nova e vazia por cenário. Nenhum ativo, chave ou assinatura real entra no repositório, em teste ou em captura de tela.
 - O lançador nunca baixa nada; a conferência lê só a pasta já preparada. O passo de partida (download, comparação do SHA-256 da chave e do `ads-launcher.exe`) ainda não existe; ele é uma fatia futura da ADR 0029.
 
@@ -22,7 +22,7 @@ A chave pública não é ativo da publicação nem entra no zip. O CI também gr
 
 ## Ordem da conferência
 
-Fixa; a primeira falha encerra com `package blocked, nothing was changed: <motivo>`, código diferente de zero e nada gravado:
+Fixa; a primeira falha bloqueia o pacote e nada é gravado. Na instalação real, o comando encerra com `package blocked, nothing was changed: <motivo>` e código diferente de zero; na simulação (`--installer-plan`), o código é zero e o passo `verify_package` sai com a ação `blocked_package` e o motivo no JSON:
 
 1. leitura da chave e da assinatura (tamanho limitado, base64);
 2. assinatura Ed25519 estrita sobre os bytes do manifesto;
@@ -40,7 +40,7 @@ Preparo comum: pasta nova e vazia; extrair o zip numa irmã `ads-<versão>`, de 
 | 3 | Manifesto assinado por outra chave | mesmos comandos | `manifest signature does not match the public key`; nada gravado | `installer_plan_package.rs::a_manifest_signed_by_another_key_blocks_the_package`; `installer_apply_tests.rs::a_package_whose_manifest_signature_does_not_match_writes_nothing_and_fails`; `update_command_tests.rs` |
 | 4 | Sem `.sig` | mesmos comandos | `manifest signature cannot be read`; nada gravado | `verify_tests.rs::refuses_a_manifest_without_a_signature`; `update_command_tests.rs` |
 | 5 | Sem arquivo de chave, ou chave que não é base64 Ed25519 | `--public-key <arquivo>` | `public key cannot be read` ou `public key is not a base64 Ed25519 public key` | `verify_tests.rs::refuses_a_missing_or_malformed_public_key` |
-| 6 | Sem `--public-key` e `trusted` vazia | `--installer-plan --package <pasta>` | `no release public key is embedded in the launcher; pass --public-key` | `verify_tests.rs::embedded_keys_ignore_a_key_file_beside_the_launcher` |
+| 6 | Sem `--public-key` e `trusted` vazia (lista montada pelo teste, não a configuração distribuída) | `--installer-plan --package <pasta>` | `no release public key is embedded in the launcher; pass --public-key` | `verify_tests.rs::embedded_keys_ignore_a_key_file_beside_the_launcher` |
 | 7 | Chave presente em `revoked` | com a chave revogada | `public key is revoked`, em qualquer fonte | `verify_tests.rs::refuses_a_revoked_key_from_any_source` |
 | 8 | Arquivo listado no manifesto ausente da pasta | mesmos comandos | `file listed in manifest is missing: <caminho>` | `verify_tests.rs::refuses_a_listed_file_that_is_missing` |
 | 9 | Arquivo extra fora do manifesto | mesmos comandos | `file not listed in manifest: <caminho>` | `verify_tests.rs::refuses_an_unlisted_file_in_a_new_folder` |
@@ -49,7 +49,7 @@ Preparo comum: pasta nova e vazia; extrair o zip numa irmã `ads-<versão>`, de 
 | 12 | Manifesto ausente ou que não é um manifesto de atualização | `--manifest <arquivo>` | `manifest cannot be read` ou `manifest is not a valid update manifest`, sem citar o conteúdo | `installer_plan_package.rs::the_manifest_can_be_named_and_a_bad_one_is_not_quoted` |
 | 13 | Subpasta que é link ou ponto de reanálise | mesmos comandos | `package blocked`; nada gravado | `installer_apply_tests.rs::a_package_with_a_folder_link_is_blocked_and_writes_nothing` |
 
-Critérios comuns a todo cenário de recusa: código de saída diferente de zero, `nothing was changed`, nenhuma pasta criada em `%LOCALAPPDATA%` e nenhuma citação do conteúdo da chave, da assinatura ou do manifesto na mensagem.
+Critérios comuns a todo cenário de recusa: em `--installer-apply`, código de saída diferente de zero e `nothing was changed`; em `--installer-plan`, código zero e ação `blocked_package` com o motivo. Em ambos, nenhuma pasta criada em `%LOCALAPPDATA%` e nenhuma citação do conteúdo da chave, da assinatura ou do manifesto na mensagem.
 
 ## Lacunas conhecidas
 
