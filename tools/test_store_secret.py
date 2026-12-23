@@ -1,0 +1,109 @@
+import contextlib
+import io
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import machine_facts as facts
+import store_secret as ss
+
+VALUE = "tok_" + "x" * 20
+
+
+def done(code=0, stdout=b"", stderr=b""):
+    return subprocess.CompletedProcess([], code, stdout, stderr)
+
+
+class Fake:
+    """Stands in for the clipboard and gh."""
+
+    def __init__(self, clipboard=VALUE, read=None, gh=done(), clear=done()):
+        self.read = read or done(stdout=clipboard.encode("utf-8"))
+        self.gh, self.clear = gh, clear
+        self.calls = []
+
+    def __call__(self, argv, settings, data=None):
+        self.calls.append((argv, data))
+        if argv[-1].endswith(ss.READ_CLIPBOARD):
+            return self.read
+        if argv[-1].endswith(ss.CLEAR_CLIPBOARD):
+            return self.clear
+        return self.gh
+
+    def cleared(self):
+        return any(argv[-1].endswith(ss.CLEAR_CLIPBOARD) for argv, _ in self.calls)
+
+    def sent(self):
+        return [(argv, data) for argv, data in self.calls if "secret" in argv]
+
+
+class StoreTests(unittest.TestCase):
+    def store(self, fake, prefix=None, **overrides):
+        settings = {**facts.load_config()["secret"], **overrides}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = ss.store("TOKEN", "owner/repo", prefix, settings, runner=fake)
+        self.assertNotIn(VALUE, out.getvalue())
+        return code, out.getvalue()
+
+    def test_value_goes_to_gh_through_stdin_only_and_clipboard_is_cleared(self):
+        fake = Fake(clipboard=VALUE + "\r\n")
+        self.assertEqual(self.store(fake, prefix="tok_")[0], 0)
+        argv, data = fake.sent()[0]
+        self.assertEqual(argv, ["gh", "secret", "set", "TOKEN", "--repo", "owner/repo"])
+        self.assertEqual(data, VALUE.encode())
+        self.assertFalse(any(VALUE in part for call, _ in fake.calls for part in call))
+        self.assertTrue(fake.cleared())
+
+    def test_trim_is_a_parameter(self):
+        fake = Fake(clipboard=VALUE + "\n")
+        self.store(fake, trim=False)
+        self.assertEqual(fake.sent()[0][1], (VALUE + "\n").encode())
+
+    def test_rejected_value_is_not_sent_and_stays_in_the_clipboard(self):
+        for clipboard, prefix in (("", None), ("v", None), (VALUE, "other_")):
+            with self.subTest(length=len(clipboard), prefix=prefix):
+                fake = Fake(clipboard=clipboard)
+                self.assertEqual(self.store(fake, prefix=prefix)[0], 1)
+                self.assertEqual(fake.sent(), [])
+                self.assertFalse(fake.cleared())
+
+    def test_clear_on_failure_is_a_parameter(self):
+        fake = Fake(clipboard="v")
+        self.store(fake, clear_on_failure=True)
+        self.assertTrue(fake.cleared())
+
+    def test_gh_error_is_reported_without_the_value(self):
+        fake = Fake(gh=done(1, stderr=f"bad {VALUE}".encode()))
+        code, out = self.store(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("bad ***", out)
+        self.assertFalse(fake.cleared())
+
+    def test_gh_that_does_not_finish_is_a_failure(self):
+        self.assertEqual(self.store(Fake(gh=None))[0], 1)
+
+    def test_unreadable_clipboard_stores_nothing(self):
+        fake = Fake(read=done(1))
+        self.assertEqual(self.store(fake)[0], 2)
+        self.assertEqual(fake.sent(), [])
+
+    def test_failed_clear_is_not_reported_as_success(self):
+        code, out = self.store(Fake(clear=done(1)))
+        self.assertEqual(code, 1)
+        self.assertIn("clear it by hand", out)
+
+    def test_missing_program_stops_before_the_clipboard_is_read(self):
+        with mock.patch.object(ss.shutil, "which", return_value=None), \
+                mock.patch.object(ss, "store") as store, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ss.main(["TOKEN"]), 2)
+        store.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

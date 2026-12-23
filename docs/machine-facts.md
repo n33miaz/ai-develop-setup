@@ -60,6 +60,27 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 | `script_check.timeout_seconds` | 60 | `--timeout` | Limite de cada execução. |
 | `script_check.avoid_commands` | `["Read-Host"]` | | Comandos que reprovam o script. |
 
+## Guarda de segredo pela área de transferência
+
+`tools/store_secret.py` é rodado pelo humano, no Windows, depois de copiar o segredo. Ele confere o tamanho e o prefixo, envia o valor ao `gh secret set` pela entrada padrão e limpa a área de transferência. O valor nunca é impresso nem passa por argumentos, ambiente ou arquivo.
+
+```
+python tools/store_secret.py <NOME> --repo <dono>/<repo> --prefix <prefixo>
+```
+
+Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). 2: falta o `gh` ou o PowerShell, ou a área de transferência não pôde ser lida. A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
+
+| Chave | Padrão | Opção | Efeito |
+|---|---|---|---|
+| `secret.gh` | `gh` | | Executável do GitHub CLI. |
+| `secret.powershell` | `powershell.exe` | | Executável que lê e limpa a área de transferência. |
+| `secret.timeout_seconds` | 60 | | Limite de cada execução. |
+| `secret.min_length` | 8 | `--min-length` | Menor segredo aceito. |
+| `secret.trim` | `true` | | Tira espaços e quebras de linha das pontas; desligue se o valor precisar da quebra final. |
+| `secret.clear_on_failure` | `false` | | Limpa a área de transferência também quando nada foi guardado. |
+
+`--prefix` é opcional e não tem padrão; `--config` troca o arquivo de parâmetros.
+
 ## Ainda não coberto
 
-A injeção da ficha pelo lançador e a guarda de segredo pela área de transferência ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).
+A injeção da ficha pelo lançador ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).
