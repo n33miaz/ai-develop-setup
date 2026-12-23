@@ -164,8 +164,8 @@ inicial é a pasta `profiles` de `apply_folders`.
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
 | `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
-| `activation_check_timeout_ms` | `15000` | Prazo para o `--update` confirmar que a versão recém-ativada é a atual e que os arquivos dela conferem com o recibo final, sem iniciar o daemon; passou disso, o lançador volta à versão anterior. No `--update` vale só o padrão embutido; a sobreposição `installer.toml` não é lida. Aceito: 1 a 600000. |
-| `activation_check_poll_interval_ms` | `500` | Intervalo entre duas conferências durante o prazo acima, também só o padrão embutido no `--update`. Aceito: 1 até o prazo. |
+| `activation_check_timeout_ms` | `15000` | Prazo para o `--update` confirmar que a versão recém-ativada é a atual e que os arquivos dela conferem com o recibo final, sem iniciar o daemon; passou disso, o lançador volta à versão anterior. A volta automática tem um prazo igual, contado à parte, para repetir enquanto outro processo segurar um arquivo. No `--update` vale só o padrão embutido; a sobreposição `installer.toml` não é lida. Aceito: 1 a 600000. |
+| `activation_check_poll_interval_ms` | `500` | Intervalo entre duas conferências, ou duas tentativas de volta, durante o prazo acima, também só o padrão embutido no `--update`. Aceito: 1 até o prazo. |
 | `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
 
 ### Sondagem de status das ferramentas
@@ -363,6 +363,8 @@ iniciar ainda termina em `update: done`, e a volta é manual, pelo rollback.
 
 Uma falha antes da troca mantém a versão anterior em uso. Ao detectar uma falha depois da troca,
 o comando tenta restaurar o ponteiro automaticamente usando a versão anterior e relata o resultado.
+Enquanto outro processo segurar um arquivo da versão anterior ou o ponteiro, ele repete a tentativa
+por até `activation_check_timeout_ms`, contados do início da volta; outro erro encerra na hora.
 A pasta da versão candidata ou sua montagem pode ficar no disco para inspeção. Se a versão já tem
 recibo final (por exemplo, depois de um `check_timeout`), repetir o `--update` com o mesmo pacote a
 ativa de novo sem copiar nada; um pacote com outro conteúdo ou uma pasta que não confere com o recibo

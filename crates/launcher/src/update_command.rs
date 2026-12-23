@@ -73,12 +73,8 @@ impl<F: FnMut(Duration) -> Observation> Probe for ActivationProbe<F> {
 fn verify_activation(
     probe: &mut impl Probe,
     clock: &mut impl Clock,
-    config: &InstallerConfig,
+    settings: CheckSettings,
 ) -> Result<(), String> {
-    let settings = CheckSettings {
-        timeout_ms: config.activation_check_timeout_ms,
-        poll_interval_ms: config.activation_check_poll_interval_ms,
-    };
     match await_activation(probe, clock, settings) {
         Decision::Accepted { .. } => Ok(()),
         Decision::RollbackRequired { reason, .. } => Err(format!(
@@ -113,19 +109,34 @@ fn current_for_update(product: &ProductRoot, target: &str) -> Result<String, Str
     Ok(current)
 }
 
-fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> Result<bool, String> {
-    match product
-        .current_version()
-        .map_err(|error| error.to_string())?
-    {
+fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> io::Result<bool> {
+    match product.current_version()? {
         Some(current) if current == previous => Ok(false),
-        Some(current) if current == target => {
-            product
-                .switch_current(previous)
-                .map_err(|error| error.to_string())?;
-            Ok(true)
+        Some(current) if current == target => product.switch_current(previous).map(|()| true),
+        _ => Err(io::Error::other(
+            "the current version changed during the update",
+        )),
+    }
+}
+
+/// Repeats `attempt` while it fails with a transient error, until the timeout counted from here.
+fn retry_transient<T>(
+    clock: &mut impl Clock,
+    settings: CheckSettings,
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let timeout = Duration::from_millis(settings.timeout_ms);
+    let interval = Duration::from_millis(settings.poll_interval_ms);
+    let start = clock.elapsed();
+    loop {
+        let result = attempt();
+        let left = timeout.saturating_sub(clock.elapsed().saturating_sub(start));
+        match result {
+            Err(error) if is_transient(&error) && !left.is_zero() => {
+                clock.sleep(interval.min(left));
+            }
+            result => return result,
         }
-        _ => Err("the current version changed during the update".into()),
     }
 }
 
@@ -164,6 +175,10 @@ fn run_with_check(
 ) -> Result<String, String> {
     require_consent(consent, dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
+    let settings = CheckSettings {
+        timeout_ms: config.activation_check_timeout_ms,
+        poll_interval_ms: config.activation_check_poll_interval_ms,
+    };
     let data = installer_apply::data_dir(local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
     let package = installer_apply::check_package(&config, &data, request, protected)?;
@@ -211,14 +226,17 @@ fn run_with_check(
             Err(error) => (journal_error_message(&error), true),
             Ok(()) => {
                 let mut probe = ActivationProbe(|remaining| observe(product, target, remaining));
-                match verify_activation(&mut probe, clock, &config) {
+                match verify_activation(&mut probe, clock, settings) {
                     Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
                     Err(error) => (error, true),
                 }
             }
         },
     };
-    let restored = restore_current(product, &previous, target).map_err(|rollback_error| {
+    let restored = retry_transient(clock, settings, || {
+        restore_current(product, &previous, target)
+    })
+    .map_err(|rollback_error| {
         format!("update failed: {error}; rollback to {previous} failed: {rollback_error}")
     })?;
     let outcome = if restored {
