@@ -8,7 +8,6 @@ live in the `[secret]` table of `defaults/machine-facts.toml`; see `docs/machine
 """
 
 import argparse
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -118,9 +117,11 @@ def main(argv=None):
         settings["min_length"] = args.min_length
     # Both are checked before the clipboard is read.
     for key in ("gh", "powershell"):
-        if shutil.which(settings[key]) is None:
+        found = facts.find_program(settings[key])
+        if found is None:
             print(f"{settings[key]} was not found; nothing was stored.", file=sys.stderr)
             return 2
+        settings[key] = found
     return store(args.name, args.repo, args.prefix, settings)
 
 

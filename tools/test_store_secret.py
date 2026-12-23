@@ -1,7 +1,10 @@
 import contextlib
 import io
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -122,11 +125,67 @@ class StoreTests(unittest.TestCase):
         self.assertIn("clear it by hand", out)
 
     def test_missing_program_stops_before_the_clipboard_is_read(self):
-        with mock.patch.object(ss.shutil, "which", return_value=None), \
+        with mock.patch.object(facts, "find_program", return_value=None), \
                 mock.patch.object(ss, "store") as store, \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ss.main(["TOKEN"]), 2)
         store.assert_not_called()
+
+
+class ProgramLookupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.trusted, self.current = root / "trusted", root / "current"
+        self.trusted.mkdir()
+        self.current.mkdir()
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(self.current)
+        env = mock.patch.dict(os.environ, {"PATH": os.pathsep.join([".", str(self.trusted)])})
+        env.start()
+        self.addCleanup(env.stop)
+        # When set, Windows itself skips the current folder and would hide the defect.
+        os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+
+    def echo_program(self, folder, name):
+        """A program that prints its stdin back."""
+        if os.name == "nt":
+            shutil.copyfile(Path(os.environ["SystemRoot"], "System32", "sort.exe"), folder / f"{name}.exe")
+        else:
+            self.script(folder / name, "#!/bin/sh\ncat\n")
+
+    def script(self, path, text):
+        path.write_text(text, encoding="ascii")
+        path.chmod(0o755)
+
+    def test_program_in_the_current_folder_never_gets_the_secret(self):
+        powershell = "powershell" if os.name == "nt" else "powershell.exe"
+        for folder in (self.current, self.trusted):
+            self.echo_program(folder, powershell)
+        self.echo_program(self.current, "gh")
+        # On Windows the trusted gh is a .cmd shim, which only starts through its full path.
+        if os.name == "nt":
+            self.script(self.trusted / "gh.cmd", "@echo trusted\n")
+        else:
+            self.script(self.trusted / "gh", "#!/bin/sh\necho trusted\n")
+        with mock.patch.object(ss, "store", return_value=0) as store:
+            self.assertEqual(ss.main(["TOKEN"]), 0)
+        settings = store.call_args.args[3]
+        ran = ss.run([settings["gh"]], settings, VALUE.encode())
+        self.assertEqual(ran.stdout.strip(), b"trusted")
+        for key in ("gh", "powershell"):
+            self.assertEqual(Path(settings[key]).parent, self.trusted)
+
+    def test_program_only_in_the_current_folder_is_not_found(self):
+        for name in ("gh", "powershell" if os.name == "nt" else "powershell.exe"):
+            self.echo_program(self.current, name)
+        err = io.StringIO()
+        with mock.patch.object(ss, "store") as store, contextlib.redirect_stderr(err):
+            self.assertEqual(ss.main(["TOKEN"]), 2)
+        store.assert_not_called()
+        self.assertIn("gh was not found", err.getvalue())
 
 
 if __name__ == "__main__":

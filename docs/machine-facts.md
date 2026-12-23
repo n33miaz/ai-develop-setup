@@ -56,7 +56,7 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 
 | Chave | Padrão | Opção | Efeito |
 |---|---|---|---|
-| `script_check.powershell` | `powershell.exe` | `--powershell` | Executável da 5.1. |
+| `script_check.powershell` | `powershell.exe` | `--powershell` | Executável da 5.1: nome ou caminho absoluto. |
 | `script_check.timeout_seconds` | 60 | `--timeout` | Limite de cada execução. |
 | `script_check.avoid_commands` | `["Read-Host"]` | | Comandos que reprovam o script. |
 
@@ -72,14 +72,18 @@ Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` o
 
 | Chave | Padrão | Opção | Efeito |
 |---|---|---|---|
-| `secret.gh` | `gh` | | Executável do GitHub CLI. |
-| `secret.powershell` | `powershell.exe` | | Executável que lê e limpa a área de transferência. |
+| `secret.gh` | `gh` | | Executável do GitHub CLI: nome ou caminho absoluto. |
+| `secret.powershell` | `powershell.exe` | | Executável que lê e limpa a área de transferência: nome ou caminho absoluto. |
 | `secret.timeout_seconds` | 60 | | Limite de cada execução. |
 | `secret.min_length` | 8 | `--min-length` | Menor segredo aceito. |
 | `secret.trim` | `true` | | Tira espaços e quebras de linha das pontas; desligue se o valor precisar dos espaços das pontas. Desligado, um valor que termina em quebra de linha é recusado, porque o `gh secret set` a descartaria. |
 | `secret.clear_on_failure` | `false` | | Limpa a área de transferência também quando nada foi guardado ou o resultado é desconhecido. |
 
 `--prefix` é opcional e não tem padrão; `--config` troca o arquivo de parâmetros.
+
+## Onde os executáveis são procurados
+
+`check_script.py` e `store_secret.py` procuram um nome só nas pastas absolutas do PATH e rodam o caminho encontrado. A pasta atual e entradas relativas do PATH ficam de fora, para um `gh.exe` ou `powershell.exe` deixado ali não rodar nem receber o segredo. Caminho relativo na configuração é recusado como não encontrado.
 
 ## Ainda não coberto
 
