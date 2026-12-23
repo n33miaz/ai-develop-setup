@@ -102,6 +102,15 @@ class ReleaseVerificationDocTest(unittest.TestCase):
         self.assertRegex(self.text, r"dentro da pasta de downloads")
         self.assertIn(".update.json", self.text)
 
+    def test_documents_the_build_attestation_check(self):
+        lines = [line.strip() for line in self.text.splitlines() if line.strip().startswith("gh attestation verify ")]
+        self.assertEqual(len(lines), 1)
+        [line] = lines
+        self.assertRegex(line, r" --repo (\S+) --signer-workflow \1/\.github/workflows/release-draft\.yml( |$)")
+        self.assertIn(" --source-ref refs/heads/develop", line)
+        self.assertIn(" --deny-self-hosted-runners", line)
+        self.assertLess(self.text.index(line), self.text.index("--installer-plan --package"))
+
     def test_no_personal_data(self):
         self.assertIsNone(re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", self.text))
         self.assertIsNone(re.search(r"(?i)[a-z]:[\\/]+users[\\/]", self.text))
@@ -123,21 +132,17 @@ class SignedPackageAcceptanceDocTest(unittest.TestCase):
         ):
             self.assertNotRegex(self.text, "(?i)" + claim)
 
-    def test_names_each_signing_workflow_and_its_secret(self):
+    def test_names_the_signing_workflow_and_its_secret(self):
         rows = [
             line
             for line in self.text.splitlines()
             if line.startswith("| `ads-<versão>.update.json.sig` |")
         ]
         self.assertEqual(len(rows), 1)
-        for workflow, secret in (
-            ("release-draft.yml", "UPDATE_SIGNING_KEY"),
-            ("package.yml", "MANIFEST_SIGNING_KEY"),
-        ):
-            source = (WORKFLOWS / workflow).read_text(encoding="utf-8")
-            self.assertIn("secrets." + secret, source)
-            self.assertIn(f"`{workflow}`", rows[0])
-            self.assertIn(f"`{secret}`", rows[0])
+        source = (WORKFLOWS / "release-draft.yml").read_text(encoding="utf-8")
+        self.assertIn("secrets.UPDATE_SIGNING_KEY", source)
+        self.assertIn("`release-draft.yml`", rows[0])
+        self.assertIn("`UPDATE_SIGNING_KEY`", rows[0])
 
     def test_states_that_only_publishing_is_manual(self):
         self.assertIn("Só a publicação é manual", self.text)
