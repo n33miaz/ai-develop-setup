@@ -21,6 +21,10 @@ other_folder = "other"
 # recusados com o motivo `hidden`.
 skip_hidden = true
 
+# Ao importar a organizacao aprovada em outra maquina, nome e categoria so casam se forem iguais ate nas
+# maiusculas (`true`). Em `false`, `Photo.JPG` casa com `photo.jpg`. Casar nunca consente o item.
+portable_match_case = true
+
 # Teto de entradas aceitas na listagem. Listagem maior e recusada inteira, sem plano parcial. O contrato
 # comporta no maximo 10000 itens de cada lista.
 max_entries = 10000

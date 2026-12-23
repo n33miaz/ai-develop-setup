@@ -97,3 +97,22 @@ manifest_public_key_file = "update-signing.pub"
 # por `ads-<versão>.update.json.sig`, com os 64 bytes da assinatura Ed25519 dos bytes exatos do manifesto em
 # base64, numa linha. Começa com ponto e não tem separador.
 manifest_signature_suffix = ".sig"
+
+# Passo de partida `tools/bootstrap.ps1` (ADR 0029): só baixa e prepara, nunca executa o pacote.
+
+# Origem dos ativos: endereço https ou pasta local, sem a barra final. O script monta
+# <origem>/<package_channel>/ads-<versão>.zip, .update.json e .update.json.sig. Vazio recusa a
+# execução, porque o endereço só é definido com a publicação; `-Source` o substitui numa execução.
+bootstrap_source = ""
+
+# "check" só confere a pasta de destino e se os três ativos existem na origem, sem gravar nada.
+# "download" baixa os ativos e extrai o zip. `-Mode` substitui este valor numa execução.
+bootstrap_mode = "check"
+
+# Tamanho máximo, em bytes, de cada ativo baixado. Aceito: 1 a 4294967296.
+bootstrap_max_asset_bytes = 536870912
+
+# Tetos do zip: número de entradas e total de bytes extraídos. Passou disso, nada é extraído.
+# Aceito: 1 a 100000 entradas e 1 a 8589934592 bytes.
+bootstrap_max_entries = 5000
+bootstrap_max_extracted_bytes = 2147483648

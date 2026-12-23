@@ -77,6 +77,55 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, String>) {
 }
 
 #[test]
+fn exported_approval_applies_on_another_folder_only_after_consent() {
+    let source = RoundtripFolder::new("export");
+    source.file("photo.jpg", "jpeg-bytes");
+    source.file("notes.txt", "text-notes");
+    source.file("gone.pdf", "pdf-bytes");
+    let first = source.service();
+    let plan = first.dry_run(&source.work).unwrap();
+    let record = first.export(&plan, &["photo.jpg", "gone.pdf"]).unwrap();
+
+    let text = serde_json::to_string(&record).unwrap();
+    assert!(
+        !text.contains("export-") && !text.contains("consent"),
+        "{text}"
+    );
+    assert!(!text.contains("notes.txt"), "{text}");
+
+    let target = RoundtripFolder::new("import");
+    target.file("photo.jpg", "other-jpeg");
+    target.file("extra.txt", "other-text");
+    let before = target.tree();
+    let second = target.service();
+    let record = serde_json::from_str(&text).unwrap();
+    let imported = second.import(&target.work, &record).unwrap();
+
+    assert!(imported.plan.dry_run);
+    assert!(imported.plan.moves.as_slice().iter().all(|m| !m.consent));
+    assert_eq!(imported.matched.approvable, ["photo.jpg"]);
+    assert_eq!(imported.matched.unmatched, ["gone.pdf"]);
+    assert!(matches!(
+        second.apply(&target.work, &imported.plan, &[]),
+        Err(OrganizeError::NoConsent)
+    ));
+    assert_eq!(target.tree(), before);
+
+    let names: Vec<&str> = imported
+        .matched
+        .approvable
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let outcome = second.apply(&target.work, &imported.plan, &names).unwrap();
+
+    assert_eq!(outcome.moved.len(), 1);
+    let tree = target.tree();
+    assert_eq!(tree["images/photo.jpg"], "other-jpeg");
+    assert_eq!(tree["extra.txt"], "other-text");
+}
+
+#[test]
 fn dry_run_does_not_create_or_move_any_file() {
     let folder = RoundtripFolder::new("dry-run");
     folder.file("photo.jpg", "jpeg-bytes");

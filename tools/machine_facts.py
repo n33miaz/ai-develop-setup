@@ -87,6 +87,19 @@ def resolve(name, entries, exts):
     return None
 
 
+def find_program(name):
+    """Absolute path of a program given by name or absolute path, or None.
+
+    Run this path, not the name: Windows looks a bare name up in the current folder first.
+    """
+    folder, base = os.path.split(name)
+    if folder and not os.path.isabs(name):
+        return None
+    known = [ext for ext in extensions(os.name == "nt") if ext]
+    exts = [""] if not known or os.path.splitext(base)[1].lower() in known else known
+    return resolve(base, [folder] if folder else split_path(os.environ.get("PATH", "")), exts)
+
+
 def same_file(first, second):
     return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
 
