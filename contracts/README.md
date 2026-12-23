@@ -414,6 +414,9 @@ Quando `config_directory` está presente, o registro contém caminho do usuário
 | `urn:ads:command:request:1` | Comando JSON-RPC 2.0 enviado ao núcleo. Comando é pedido, não fato; a chave de idempotência evita executar duas vezes, e a origem remota exige assinatura do aparelho, nonce, contador e validade. |
 | `urn:ads:command:response:1` | Resposta JSON-RPC 2.0 a um comando: ou result ou error, nunca os dois. O result é aberto. |
 | `urn:ads:command:response:2` | A mesma resposta com o result fechado: comando aceito e o sinal replayed, que marca a repetição de um comando idempotente. Convive com a `:1`. |
+| `urn:ads:command:worker.claim:1` | Um segundo computador do mesmo dono pede no máximo uma tarefa de uma fila. Só origem remota; a identidade é o aparelho que assinou ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). |
+| `urn:ads:command:worker.claim.response:1` | A concessão com prazo, sem caminho nem credencial, ou `null` se não há tarefa. `replayed` marca a mesma concessão devolvida de novo. |
+| `urn:ads:command:worker.result:1` | Encerra a concessão, com o commit entregue ou o motivo da falha numa lista fechada. A resposta é `command.response:2`. |
 
 ### API local
 

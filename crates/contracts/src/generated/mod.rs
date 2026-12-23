@@ -36,6 +36,9 @@ pub mod command_session_close_v1;
 pub mod command_session_open_v1;
 pub mod command_session_resize_v1;
 pub mod command_session_write_v1;
+pub mod command_worker_claim_response_v1;
+pub mod command_worker_claim_v1;
+pub mod command_worker_result_v1;
 pub mod common_abspath_v1;
 pub mod common_abspath_v2;
 pub mod common_action_rule_v1;
@@ -200,6 +203,9 @@ pub use command_session_close_v1::*;
 pub use command_session_open_v1::*;
 pub use command_session_resize_v1::*;
 pub use command_session_write_v1::*;
+pub use command_worker_claim_response_v1::*;
+pub use command_worker_claim_v1::*;
+pub use command_worker_result_v1::*;
 pub use common_abspath_v1::*;
 pub use common_abspath_v2::*;
 pub use common_action_rule_v1::*;
@@ -428,6 +434,15 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "command.session.write.v1",
         "urn:ads:command:session.write:1",
+    ),
+    (
+        "command.worker.claim.response.v1",
+        "urn:ads:command:worker.claim.response:1",
+    ),
+    ("command.worker.claim.v1", "urn:ads:command:worker.claim:1"),
+    (
+        "command.worker.result.v1",
+        "urn:ads:command:worker.result:1",
     ),
     ("common.abspath.v1", "urn:ads:common:abspath:1"),
     ("common.abspath.v2", "urn:ads:common:abspath:2"),
@@ -821,6 +836,7 @@ pub const PATTERNS: &[&str] = &[
     r"\{\{|\}\}",
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$",
     r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+    r"^([0-9a-f]{40}|[0-9a-f]{64})$",
     r#"^([A-Z]:\\([^\\/:"<>|]*[^\\/:"<>|. ](\\[^\\/:"<>|]*[^\\/:"<>|. ])*)?|/([^/\\]+(/[^/\\]+)*)?)$"#,
     r"^([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md$",
     r"^([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.toml$",
@@ -946,6 +962,11 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:command:session.open:1" => support::reencode::<CommandSessionOpenV1>(value),
         "urn:ads:command:session.resize:1" => support::reencode::<CommandSessionResizeV1>(value),
         "urn:ads:command:session.write:1" => support::reencode::<CommandSessionWriteV1>(value),
+        "urn:ads:command:worker.claim.response:1" => {
+            support::reencode::<CommandWorkerClaimResponseV1>(value)
+        }
+        "urn:ads:command:worker.claim:1" => support::reencode::<CommandWorkerClaimV1>(value),
+        "urn:ads:command:worker.result:1" => support::reencode::<CommandWorkerResultV1>(value),
         "urn:ads:common:abspath:1" => support::reencode::<CommonAbspathV1>(value),
         "urn:ads:common:abspath:2" => support::reencode::<CommonAbspathV2>(value),
         "urn:ads:common:action-rule:1" => support::reencode::<CommonActionRuleV1>(value),

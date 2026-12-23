@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:worker.claim.response:1",
+  "title": "Resposta de worker.claim",
+  "description": "Resposta aceita de worker.claim. lease é nulo quando não há tarefa que o trabalhador possa atender. A concessão leva só o necessário para uma tentativa: o texto da tarefa, o apelido, a ferramenta e o commit de partida, sem caminho nem credencial. lease_seconds conta do envio do primeiro pedido com aquela chave de idempotência, no relógio monotônico do trabalhador; a repetição (replayed) não renova o prazo.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jsonrpc",
+    "id",
+    "result"
+  ],
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0"
+    },
+    "id": {
+      "$ref": "urn:ads:common:ulid:1"
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "replayed",
+        "lease"
+      ],
+      "properties": {
+        "replayed": {
+          "type": "boolean"
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "lease_id",
+                "title",
+                "workspace_alias",
+                "tool",
+                "base_commit",
+                "lease_seconds"
+              ],
+              "properties": {
+                "lease_id": {
+                  "$ref": "urn:ads:common:ulid:1"
+                },
+                "title": {
+                  "$ref": "urn:ads:common:queue-task-title:1"
+                },
+                "workspace_alias": {
+                  "$ref": "urn:ads:common:workdir-alias:1"
+                },
+                "tool": {
+                  "$ref": "urn:ads:common:id:1"
+                },
+                "base_commit": {
+                  "type": "string",
+                  "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+                },
+                "lease_seconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 14400
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "result": {
+        "replayed": false,
+        "lease": {
+          "lease_id": "01ARZ3NDEKTSV4RRFFQ69G5FAG",
+          "title": "Fix the flaky parser test",
+          "workspace_alias": "docs",
+          "tool": "tool-a",
+          "base_commit": "abababababababababababababababababababab",
+          "lease_seconds": 3600
+        }
+      }
+    }
+  ]
+}
