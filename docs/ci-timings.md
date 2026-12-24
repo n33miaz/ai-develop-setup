@@ -2,6 +2,37 @@
 
 Tempos medidos na API do GitHub a partir de `startedAt` e `completedAt` de cada job. Os jobs atuais estão no [workflow de CI](../.github/workflows/ci.yml); o alvo do modo expresso é chegar ao `ci-ok` em até 5 minutos.
 
+## Por job, em 23/12/2026
+
+Base: as 15 últimas execuções verdes de push na `develop` (20 a 23/12) e as 15 últimas de PR (23/12), antes de os parâmetros de abertura das ferramentas passarem do `pty-windows` ao `vault-windows` e de os três jobs Windows pequenos dividirem um cache. Pushes: da 50678598401 à 51447583644. PRs: da 51418536517 à 51458114075. Mediana e faixa, em segundos; `n` é em quantas das 15 o job rodou.
+
+| Job | Push (n = 15) | PR |
+|---|---|---|
+| `rust` | 220 (171 a 342) | 204 (180 a 245), n = 15 |
+| `shell-check` | 191 (130 a 463) | 198 (150 a 217), n = 12 |
+| `pty-windows` | 253 (202 a 362) | 295 (194 a 319), n = 12 |
+| `fs-windows` | 163 (128 a 265) | 151 (124 a 191), n = 10 |
+| `storage-windows` | 113 (91 a 180) | 118 (86 a 141), n = 10 |
+| `vault-windows` | 100 (74 a 175) | 110 (92 a 130), n = 10 |
+| `launcher-windows` | 121 (87 a 200) | 125 (90 a 138), n = 11 |
+| início da execução ao fim do `ci-ok` | 390 (237 a 1282) | 383 (215 a 653) |
+
+- O alvo de 5 minutos não se cumpriu em 10 dos 15 pushes e em 11 dos 15 PRs. O `pty-windows` foi o último a terminar em 9 pushes e em 10 PRs.
+- Parte do tempo é espera, não trabalho: em 7 dos 15 pushes, algum job Windows começou mais de 50 s depois do fim do `changes` (até 675 s). Mudar os jobs não encurta essa espera.
+- O passo dos parâmetros de abertura levou 64 s (mediana) no push e 77 s no PR.
+
+Antes e depois da mudança:
+
+| Medida | Antes | Depois |
+|---|---|---|
+| `pty-windows`, mediana push / PR | 253 / 295 s | estimado: 192 / 217 s |
+| `vault-windows`, mediana push / PR | 100 / 110 s | estimado: 162 / 180 s |
+| `ci-ok`, mediana push / PR | 390 / 383 s | a medir, com pelo menos 5 execuções de cada evento na `develop` já com o cache novo |
+| Caches Rust no Windows | 6 (um por job) | 4 |
+| Cache do repositório | 12,2 GB (limite de 10 GB) | a medir |
+
+A estimativa só move o tempo do passo de um job para o outro, execução por execução; não conta a diferença de cache. Com ela, o último job terminaria 7 s antes no push e 71 s antes no PR (medianas): no push, o `rust`, o `shell-check` e a espera por runners passam a mandar.
+
 ## Por job, em 21/11/2026
 
 Base: as dez últimas execuções verdes de push na `develop` (de 01:40 a 06:41 UTC) e as dez últimas execuções verdes de PR (de 04:14 a 06:41 UTC), todas depois de o `shell-check` passar a abrir a janela real da casca contra o daemon. Desde então o `shell-check` roda `npm ci` e o build da interface, `cargo test -p ads-shell`, o build de três binários e a janela, e o filtro dele cobre núcleo, armazenamento, daemon, `ptyhost`, launcher, adaptadores, contratos e `ui/`, por isso roda em quase todo push. Pushes: 44851523707, 44862461568, 44862500685, 44863460609, 44869483759, 44870851856, 44872189037, 44872626453, 44876734654 e 44876740145. PRs: 44865077281, 44869221173, 44869893703, 44870504811, 44872263915, 44872414330, 44873191388, 44874211791, 44874507501 e 44876782432. Os jobs condicionais só rodam quando uma entrada deles muda; a coluna de execuções diz em quantas das dez de push cada um rodou.
@@ -91,10 +122,11 @@ Os crates estavam em fase inicial, por isso os números refletem sobretudo a ins
 ## Filtros, cache e verificações agendadas
 
 - Os filtros dos jobs Windows cobrem os crates que cada job usa, suas dependências transitivas no workspace e os arquivos de origem dos contratos. O teste Python compara os filtros com o grafo produzido por `cargo metadata --no-deps`.
+- Os cinco jobs que compilam o núcleo (`shell-check`, `pty-windows`, `fs-windows`, `storage-windows` e `vault-windows`) aceitam a pasta `defaults/` inteira: arquivo novo de parâmetros não pede mudança no workflow. O custo é rodá-los também quando muda um arquivo de `defaults/` que o núcleo não lê. O `launcher-windows` mantém a lista curta dele.
 - Os filtros valem para PRs. Todo push na `develop` roda todos os jobs condicionais, para uma quebra continuar visível depois de uma junção sem relação com ela. As amostras de push acima são de pushes filtrados: as contagens de execução e os tempos delas não descrevem os pushes de hoje.
 - Só execuções do mesmo PR se substituem. Cada push na `develop` tem seu próprio grupo de concorrência.
-- O cache Rust usa uma chave por sistema no Linux e uma por job no Windows, para cada job gravar as próprias dependências; as diferenças de ambiente ficam no hash. A casca mantém seu hash próprio por causa de `RUSTFLAGS`. Só a `develop` salva cache. PRs apenas restauram.
-- O `pty-windows` testa a biblioteca do núcleo, o ambiente do processo filho e os adaptadores. Os testes de propriedade do portão rodam no Linux.
+- O cache Rust usa uma chave por sistema no Linux. No Windows, `shell-check`, `pty-windows` e `launcher-windows` têm uma chave cada; `fs-windows`, `storage-windows` e `vault-windows` dividem a `windows-small`, que só o `vault-windows` salva. As dependências que só os outros dois usam (o SQLite e a cifra do armazenamento, os recursos do crate `windows` do executor) ficam fora dela e são compiladas a cada execução. As variáveis `CARGO_*` entram no hash da chave, por isso são iguais nos três. A casca mantém seu hash próprio por causa de `RUSTFLAGS`. Só a `develop` salva cache. PRs apenas restauram.
+- O `vault-windows` testa também a biblioteca do núcleo, o ambiente do processo filho e os adaptadores de ferramenta. O `launcher-windows` roda os testes de `tools/test_check_script.py`, que pedem o Windows PowerShell 5.1 e são pulados no Linux. Os testes de propriedade do portão rodam no Linux.
 - O workflow semanal verifica avisos do RustSec com `cargo deny` nos mesmos alvos do CI e roda `npm audit --audit-level=high` em `ui/` e `contracts/`, incluindo as dependências de desenvolvimento. Os checks completos do `cargo deny` continuam no job `rust`.
 
 Ao medir de novo, registre a data, quantas execuções entraram, o caminho até o `ci-ok` e os acertos de cache. A revisão de dependências por PR, quando existir, só entra no `ci-ok` se levar menos de um minuto.
