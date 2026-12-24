@@ -17,6 +17,7 @@ Estado da mitigação, em cada risco:
 | [Ação destrutiva fora do escopo](#ação-destrutiva-fora-do-escopo) | portão de ações e executor de arquivos | implementada e testada; ligada só na biblioteca do daemon, com itens da #26 abertos |
 | [Troca no disco durante a execução](#troca-no-disco-durante-a-execução) | executor de arquivos | implementada e testada, com limites escritos |
 | [Salvamento do editor perdido na lista do dono](#salvamento-do-editor-perdido-na-lista-do-dono) | caixa de entrada do dono (`tools/inbox.py`) | parcial: janela mínima restante, sem coordenação com o editor |
+| [Notificação da caixa de entrada perdida ou repetida](#notificação-da-caixa-de-entrada-perdida-ou-repetida) | caixa de entrada do dono (`tools/inbox.py`) | parcial: uma por dia testada; o Windows não confirma a exibição |
 | [Licença de execução usada duas vezes](#licença-de-execução-usada-duas-vezes) | portão, executor e armazenamento | implementada e testada com o `EventLog` ancorado; execução pela API local pendente |
 | [Desinstalação depende de transação do NTFS](#desinstalação-depende-de-transação-do-ntfs) | lançador e pasta privada | implementada e testada: sem suporte, nada é removido; volumes reais sem teste |
 | [Perda de sessões de terminal](#perda-de-sessões-de-terminal) | host de terminais | implementada e testada; host supervisionado pelo [lançador](../crates/launcher/README.md) |
@@ -97,6 +98,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (implementada e testada).** Troca por arquivo temporário sob trava do sistema operacional; conferência do conteúdo imediatamente antes da troca e nova renderização se ele mudou (`test_owner_save_during_a_render_is_not_overwritten`).
 - **Plano B.** O dono refaz a edição perdida a partir do editor (histórico de desfazer) e roda `inbox.py render`; antes de apontar a ferramenta para um arquivo existente, copiá-lo.
 - **O que falta.** Fechar a janela exige que todos os escritores usem o mesmo protocolo; não há como fazer a troca condicional num arquivo que um editor comum grava.
+
+### Notificação da caixa de entrada perdida ou repetida
+
+- **Descrição.** O Windows aceita a notificação sem confirmar que ela apareceu: o modo Não incomodar pode escondê-la. No sentido oposto, se o envio passa do tempo limite ou o processo morre depois de mostrar a notificação e antes de gravar o dia, a execução seguinte avisa de novo.
+- **Impacto.** Um item urgente só é visto ao abrir a lista, ou o dono vê o mesmo aviso mais de uma vez.
+- **Dono.** Caixa de entrada do dono ([`docs/inbox.md`](inbox.md#notificação-diária)).
+- **Teto.** Um envio confirmado por dia; `notify.timeout_seconds` limita cada envio. Repetição só nas falhas descritas acima, no máximo uma por execução do comando.
+- **Mitigação existente (implementada e testada).** Trava própria e registro atômico do dia, com teste de gravação antes do envio; notificações desligadas no Windows contam como falha e deixam o dia livre. Os testes usam um remetente falso; a exibição real não é testada.
+- **Plano B.** `notify.toast = "off"` desliga o aviso; a lista e o bloco de `handoff` continuam mostrando os urgentes.
+- **O que falta.** Confirmação de exibição e identidade própria do aplicativo na notificação.
 
 ### Licença de execução usada duas vezes
 
