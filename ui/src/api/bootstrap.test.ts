@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { replaySettings, selectCoreClient, selectDesktopClient } from './bootstrap'
+import { act } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { followNewLinks, replaySettings, selectCoreClient, selectDesktopClient } from './bootstrap'
 import { newCommand } from './command'
 import { desktopSocketFactory } from './desktop'
 import { createFakeCoreClient } from './fake'
@@ -436,5 +437,124 @@ describe('replay settings', () => {
     expect(replaySettings('-3', '1.5')).toEqual({})
     expect(replaySettings(undefined, '')).toEqual({})
     expect(replaySettings('abc', 'NaN')).toEqual({})
+  })
+})
+
+describe('new link in the same tab', () => {
+  const stops: (() => void)[] = []
+  const token = 'b'.repeat(43)
+  const stored = JSON.stringify({ url: 'ws://127.0.0.1:1111', token: 'a'.repeat(43) })
+
+  function follow(createReal?: Parameters<typeof followNewLinks>[2]) {
+    const onClient = vi.fn()
+    stops.push(followNewLinks(window, onClient, createReal, { replayEvents: 5 }))
+    return onClient
+  }
+
+  function open(hash: string) {
+    window.history.replaceState(null, '', `/?view=terminal${hash}`)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  }
+
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop()
+  })
+
+  it('hands over a client for the new link and clears the address', () => {
+    const client = createFakeCoreClient()
+    const real = vi.fn(() => client)
+    const onClient = follow(real)
+    open(`#core=ws://127.0.0.1:2222&token=${token}`)
+    expect(real).toHaveBeenCalledWith({ url: 'ws://127.0.0.1:2222', token, replayEvents: 5 })
+    expect(onClient).toHaveBeenCalledExactlyOnceWith({ client, live: true })
+    expect(window.location.hash).toBe('')
+    expect(window.location.search).toBe('?view=terminal')
+    expect(JSON.parse(window.sessionStorage.getItem('ads.local-api') ?? 'null')).toEqual({
+      url: 'ws://127.0.0.1:2222',
+      token,
+    })
+  })
+
+  it('leaves the skip link alone', () => {
+    const onClient = follow()
+    open('#terminal')
+    expect(onClient).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe('#terminal')
+  })
+
+  it.each([
+    ['no address', `#token=${token}`],
+    ['no token', '#core=ws://127.0.0.1:2222'],
+    ['a cut token', '#core=ws://127.0.0.1:2222&token=abc'],
+    ['an address that is not a URL', `#core=nowhere&token=${token}`],
+    ['a remote address', `#core=ws://example.com:2222&token=${token}`],
+  ])('removes a link with %s and keeps the current credentials', (_, hash) => {
+    window.sessionStorage.setItem('ads.local-api', stored)
+    const onClient = follow()
+    open(hash)
+    expect(onClient).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe('')
+    expect(window.sessionStorage.getItem('ads.local-api')).toBe(stored)
+  })
+
+  it('reconnects the running page only for a valid link', async () => {
+    const sockets: { url: string; closed: boolean }[] = []
+    class Socket extends EventTarget {
+      closed = false
+      url: string
+      constructor(url: string) {
+        super()
+        this.url = url
+        sockets.push(this)
+      }
+      send() {
+        /* No replies: the page stays connecting. */
+      }
+      close() {
+        this.closed = true
+      }
+    }
+    vi.stubGlobal('WebSocket', Socket)
+    const added = vi.spyOn(window, 'addEventListener')
+    const root = document.createElement('div')
+    root.id = 'root'
+    document.body.append(root)
+    const live = () => sockets.filter(({ closed }) => !closed).map(({ url }) => url)
+    const go = async (hash: string) => {
+      const changed = new Promise((resolve) => {
+        window.addEventListener('hashchange', resolve, { once: true })
+      })
+      await act(async () => {
+        window.location.hash = hash
+        await changed
+      })
+    }
+    try {
+      window.history.replaceState(null, '', `/#core=ws://127.0.0.1:1111&token=${'a'.repeat(43)}`)
+      await act(async () => {
+        await import('../main')
+      })
+      expect(live()).toEqual(['ws://127.0.0.1:1111/'])
+      const header = root.querySelector('header')
+
+      await go('#terminal')
+      expect(window.location.hash).toBe('#terminal')
+      await go('#core=ws://127.0.0.1:2222&token=abc')
+      expect(window.location.hash).toBe('')
+      expect(live()).toEqual(['ws://127.0.0.1:1111/'])
+      expect(root.querySelector('header')).toBe(header)
+
+      await go(`#core=ws://127.0.0.1:2222&token=${token}`)
+      expect(window.location.href).not.toContain(token)
+      expect(live()).toEqual(['ws://127.0.0.1:2222/'])
+      expect(root.querySelector('header')).not.toBeNull()
+    } finally {
+      for (const [type, listener] of added.mock.calls) {
+        if (type === 'hashchange') window.removeEventListener(type, listener)
+      }
+      added.mockRestore()
+      root.remove()
+      vi.unstubAllGlobals()
+    }
   })
 })

@@ -443,6 +443,56 @@ fn a_pointer_with_a_trailing_newline_is_current_for_no_reader() {
     assert!(root.recorded_pointer().is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_held_versions_folder_is_an_error_and_not_a_missing_version() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+        .unwrap();
+    let held = crate::supervisor::tests::hold_folder(&root.versions_dir());
+
+    let error = root.current_version().unwrap_err();
+
+    assert_eq!(error.raw_os_error(), Some(32), "{error}");
+    drop(held);
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+}
+
+#[test]
+fn only_a_missing_folder_or_another_entry_type_leaves_no_current_version() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+        .unwrap();
+    let version = root.versions_dir().join("1");
+    let moved = root.path().join("moved");
+    fs::rename(&version, &moved).unwrap();
+    assert_eq!(root.current_version().unwrap(), None);
+
+    write(&version, "a file");
+    assert_eq!(root.current_version().unwrap(), None);
+
+    fs::remove_file(&version).unwrap();
+    fs::rename(&moved, &version).unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+}
+
+#[test]
+fn only_the_recovery_switch_leaves_a_version_without_a_receipt() {
+    let root = root_in(&base());
+    for version in ["1", "2", "3"] {
+        root.install_version(version, |dir| fs::write(dir.join("bin"), version))
+            .unwrap();
+    }
+    fs::remove_file(root.versions_dir().join(".3.receipt")).unwrap();
+
+    assert!(root.switch_current("1").is_err());
+    assert!(root.switch_back("2", "1").is_err());
+    assert_eq!(root.read_pointer().unwrap(), "3");
+
+    root.switch_back("3", "1").unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+}
+
 fn grant_access_to_others(path: &Path) {
     #[cfg(windows)]
     assert!(
@@ -1135,4 +1185,34 @@ fn a_linked_ancestor_above_the_product_root_is_still_allowed() {
         root.plan_uninstall().unwrap_err().kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+/// Yields `chunks` reads of zeros, each taking `pause`.
+struct SlowReader {
+    chunks: u32,
+    pause: std::time::Duration,
+}
+
+impl io::Read for SlowReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.chunks == 0 {
+            return Ok(0);
+        }
+        self.chunks -= 1;
+        std::thread::sleep(self.pause);
+        buffer.fill(0);
+        Ok(buffer.len())
+    }
+}
+
+#[test]
+fn file_digest_gives_up_between_reads_once_the_deadline_passes() {
+    let pause = std::time::Duration::from_millis(20);
+    let reader = SlowReader { chunks: 50, pause };
+    let deadline = Instant::now() + pause * 3;
+
+    let error = receipt::digest_until(reader, Some(deadline)).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(Instant::now() < deadline + pause * 10);
 }

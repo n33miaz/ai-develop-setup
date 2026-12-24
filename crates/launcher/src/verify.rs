@@ -311,11 +311,19 @@ fn hash_file(path: &Path, relative: &str, max_bytes: u64) -> Result<FileRead, Ve
     if size > max_bytes {
         return Err(VerifyError::TooLarge(relative.into()));
     }
-    let mut digest = String::from("sha256:");
-    for byte in hasher.finalize() {
-        digest.push_str(&format!("{byte:02x}"));
+    Ok(FileRead {
+        size,
+        digest: digest_text(&hasher.finalize()),
+    })
+}
+
+/// A digest as the manifest writes it: `sha256:` and lowercase hex.
+pub(crate) fn digest_text(digest: &[u8]) -> String {
+    let mut text = String::from("sha256:");
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
     }
-    Ok(FileRead { size, digest })
+    text
 }
 
 /// Walks the folders by hand, without following links, so a stray file is found.

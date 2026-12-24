@@ -2,7 +2,7 @@ name: Package
 
 # Confere o empacotador com a fixture e monta o pacote de desenvolvimento para Windows (ADR 0029).
 # O release-draft.yml chama este workflow com o commit e a versão do rascunho; sem eles, vale o commit do disparo e
-# a versão de CI.
+# a versão de CI. O pacote de uma release não restaura cache: outra execução não pode deixar nada num arquivo assinado.
 on:
   pull_request:
     branches: [develop]
@@ -78,6 +78,7 @@ jobs:
       - name: Instalar a versão fixada em rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ inputs.ref == '' && inputs.version == '' }}
         with:
           shared-key: package-windows
           save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
@@ -85,7 +86,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ui/.node-version
-          cache: npm
+          cache: ${{ inputs.ref == '' && inputs.version == '' && 'npm' || '' }}
+          package-manager-cache: ${{ inputs.ref == '' && inputs.version == '' }}
           cache-dependency-path: ui/package-lock.json
       - name: Compilar a interface
         shell: bash
@@ -118,24 +120,6 @@ jobs:
           python -m zipfile -e $archive $extracted
           python tools/package/build_package.py verify-dir --manifest $manifest --dir $extracted
           python tools/package/build_package.py inventory --manifest $manifest @components
-      - name: Assinar o manifesto de atualização
-        shell: bash
-        env:
-          MANIFEST_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${MANIFEST_SIGNING_KEY:-}" ]; then
-            echo "Assinatura do manifesto pulada: o segredo MANIFEST_SIGNING_KEY não está definido."
-            exit 0
-          fi
-          out="$RUNNER_TEMP/package-windows"
-          key_file=$(mktemp "$RUNNER_TEMP/signing-key.XXXXXXXX")
-          trap 'rm -f "$key_file"' EXIT
-          chmod 600 "$key_file"
-          printf '%s\n' "$MANIFEST_SIGNING_KEY" > "$key_file"
-          for manifest in "$out"/*.update.json; do
-            python tools/package/build_package.py sign --manifest "$manifest" --private-key "$key_file"
-          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-windows

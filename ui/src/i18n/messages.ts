@@ -22,6 +22,22 @@ export const ptBR = {
   'queue.clock_skew_seconds': 'Tolerância de relógio adiantado: {value} s',
   'queue.clock_rewind_seconds': 'Tolerância de relógio atrasado: {value} s',
   'queue.host_confirm_seconds': 'Prazo de confirmação da sessão pelo host: {value} s',
+  'queue.runningSession': 'Sessão em execução: {value}',
+  'queue.taskTitle': 'Texto da tarefa',
+  'queue.taskFolder': 'Pasta de trabalho',
+  'queue.taskTool': 'Ferramenta',
+  'queue.choose': 'Escolha…',
+  'queue.add': 'Adicionar tarefa',
+  'queue.addUnavailable':
+    'Para adicionar tarefas, o núcleo precisa informar ao menos uma ferramenta e uma pasta de trabalho.',
+  'queue.addFoldersIncompatible':
+    'Nenhum apelido de pasta de trabalho serve para a fila. Cadastre um só com letras minúsculas, dígitos, ponto, hífen ou sublinhado.',
+  'queue.addUnconfirmed':
+    'O núcleo não confirmou a tarefa “{value}”, que pode já estar na fila. Para confirmar sem duplicar, consulte a fila e adicione de novo com o mesmo texto, pasta e ferramenta, sem recarregar a página.',
+  'queue.addLimit':
+    'A fila não aceita mais tarefas agora. Confira os limites registrados e tente mais tarde.',
+  'queue.taskTitleInvalid':
+    'O texto da tarefa precisa de uma letra ou um número, até 120 caracteres e nenhum caractere de controle.',
   'queue.create': 'Criar fila',
   'queue.start': 'Ligar fila',
   'queue.stop': 'Parar fila',
@@ -93,6 +109,14 @@ export const ptBR = {
   'usage.taskBudget': 'Orçamento restante da tarefa {task} — {amount}',
   'usage.noProfile': 'sem perfil',
   'usage.proposal': 'Sugestão de roteamento (somente observação) — {alias}, {provider}, {model}',
+  'usage.empty': 'Nenhuma ferramenta nem orçamento de gasto ligados ao núcleo.',
+  'usage.signedIn': 'Conta conectada',
+  'usage.signedOut': 'Conta desconectada',
+  'usage.plan': 'plano {plan}',
+  'usage.monthBudget': 'Gasto do mês {month} — {spent} de {cap}',
+  'usage.monthNoCap':
+    'Gasto do mês {month} — {spent}; sem teto definido, as chamadas são recusadas',
+  'usage.monthOff': 'Gasto do mês {month} — {spent}; gasto desligado',
   'usage.unavailable':
     'Uso, orçamento, sugestões e perfis de conta ainda não estão disponíveis na API local.',
   'session.open': 'Abrir {harness}',
@@ -109,6 +133,7 @@ export const ptBR = {
     'O núcleo não conseguiu fechar esta sessão sozinho. Feche-a para liberar a vaga.',
   'session.notice.ended':
     'O núcleo encerrou as atualizações desta sessão. A conexão continua ativa.',
+  'session.notice.exited': '{name}: sessão encerrada.',
   'session.notice.setupFailed': 'A sessão falhou ao iniciar. O núcleo tenta fechá-la.',
 
   'notice.live': 'Conexão ao núcleo local. As sessões exibem os eventos recebidos.',
@@ -143,6 +168,8 @@ export const ptBR = {
   'session.state.active': 'Ativa',
   'session.state.idle': 'Ociosa',
   'terminal.label': 'Terminal da sessão {name}',
+  'terminal.leaveHint': 'Pressione {key} para sair do terminal.',
+  'terminal.screenReaderMode': 'Modo leitor de tela',
   'connection.label': 'Núcleo',
   'connection.bootstrapFailed': 'A janela não recebeu a conexão do núcleo.',
   'connection.disconnected': 'desconectado',
@@ -229,6 +256,22 @@ export const en: Record<MessageKey, string> = {
   'queue.clock_skew_seconds': 'Tolerance for a clock ahead: {value} s',
   'queue.clock_rewind_seconds': 'Tolerance for a clock behind: {value} s',
   'queue.host_confirm_seconds': 'Deadline for the host to confirm the session: {value} s',
+  'queue.runningSession': 'Running session: {value}',
+  'queue.taskTitle': 'Task text',
+  'queue.taskFolder': 'Work folder',
+  'queue.taskTool': 'Tool',
+  'queue.choose': 'Choose…',
+  'queue.add': 'Add task',
+  'queue.addUnavailable':
+    'To add tasks, the core must report at least one tool and one work folder.',
+  'queue.addFoldersIncompatible':
+    'No work folder alias is valid for the queue. Register one with only lowercase letters, digits, dots, hyphens or underscores.',
+  'queue.addUnconfirmed':
+    'The core did not confirm the task “{value}”, which may already be in the queue. To confirm it without a duplicate, refresh the queue and add it again with the same text, folder and tool, without reloading the page.',
+  'queue.addLimit':
+    'The queue accepts no more tasks right now. Check the recorded limits and try again later.',
+  'queue.taskTitleInvalid':
+    'The task text needs a letter or a number, at most 120 characters and no control characters.',
   'queue.create': 'Create queue',
   'queue.start': 'Start queue',
   'queue.stop': 'Stop queue',
@@ -299,6 +342,13 @@ export const en: Record<MessageKey, string> = {
   'usage.taskBudget': 'Remaining budget for task {task} — {amount}',
   'usage.noProfile': 'no profile',
   'usage.proposal': 'Routing suggestion (observation only) — {alias}, {provider}, {model}',
+  'usage.empty': 'No tool or spend budget is connected to the core.',
+  'usage.signedIn': 'Signed in',
+  'usage.signedOut': 'Signed out',
+  'usage.plan': 'plan {plan}',
+  'usage.monthBudget': 'Spend for {month} — {spent} of {cap}',
+  'usage.monthNoCap': 'Spend for {month} — {spent}; no cap set, calls are refused',
+  'usage.monthOff': 'Spend for {month} — {spent}; spending is off',
   'usage.unavailable':
     'Usage, budgets, suggestions and account profiles are not yet available from the local API.',
   'session.open': 'Open {harness}',
@@ -315,6 +365,7 @@ export const en: Record<MessageKey, string> = {
     'The core could not close this session on its own. Close it to free its slot.',
   'session.notice.ended':
     'The core ended updates for this session. The connection is still active.',
+  'session.notice.exited': '{name}: session ended.',
   'session.notice.setupFailed': 'The session failed to start. The core is trying to close it.',
 
   'notice.live': 'Local core connection. Sessions display received events.',
@@ -347,6 +398,8 @@ export const en: Record<MessageKey, string> = {
   'session.state.active': 'Active',
   'session.state.idle': 'Idle',
   'terminal.label': 'Terminal of session {name}',
+  'terminal.leaveHint': 'Press {key} to leave the terminal.',
+  'terminal.screenReaderMode': 'Screen reader mode',
   'connection.label': 'Core',
   'connection.bootstrapFailed': 'The window did not receive the core connection.',
   'connection.disconnected': 'disconnected',

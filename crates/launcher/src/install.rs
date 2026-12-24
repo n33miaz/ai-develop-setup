@@ -13,8 +13,10 @@ use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
+use ads_contracts::RecordUpdateManifestV1;
 use ads_private_dir::{ControlDir, Identity, create_dir};
 use serde::Deserialize;
 
@@ -361,11 +363,21 @@ impl ProductRoot {
         &self,
         _root: &ControlDir,
         version: &str,
-        mut sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
+        sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
     ) -> io::Result<()> {
         if exists(&self.pointer())? {
             self.recorded_pointer()?;
         }
+        self.write_pointer(_root, version, sync_pointer)
+    }
+
+    /// Replaces the pointer atomically. The caller has already checked what it named.
+    fn write_pointer(
+        &self,
+        _root: &ControlDir,
+        version: &str,
+        mut sync_pointer: impl FnMut(&fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut temp = self.pointer_temp();
         for attempt in 0u64.. {
             #[cfg(windows)]
@@ -430,6 +442,7 @@ impl ProductRoot {
     }
 
     /// The current version, or `None` when the pointer is missing or names no installed folder.
+    /// A folder that cannot be checked, for example while another process holds it, is an error.
     /// The pointer holds exactly the version name; any other byte, a newline included, names none.
     pub(crate) fn current_version(&self) -> io::Result<Option<String>> {
         let _root = match ControlDir::open_user_owned(&self.path, false) {
@@ -448,9 +461,7 @@ impl ProductRoot {
             result => result?,
         };
         if !safe_name(version, MAX_VERSION_LEN)
-            || self
-                .check_planned_entry(&versions.join(version), EntryKind::Directory)
-                .is_err()
+            || !self.is_planned_entry(&versions.join(version), EntryKind::Directory)?
         {
             return Ok(None);
         }
@@ -485,9 +496,21 @@ impl ProductRoot {
     /// Whether `version` is a published folder with a finalized receipt that its files still match.
     /// Changes nothing.
     pub(crate) fn check_installed(&self, version: &str) -> io::Result<()> {
+        self.check_installed_until(version, None)
+    }
+
+    /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` once it has passed,
+    /// at any step. The check also could not finish when it returns a Windows sharing or lock
+    /// violation (32 or 33): another process holds a file, which says nothing about its integrity.
+    pub(crate) fn check_installed_until(
+        &self,
+        version: &str,
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
         if !safe_name(version, MAX_VERSION_LEN) {
             return Err(io::Error::other("invalid version name"));
         }
+        receipt::check_deadline(deadline)?;
         let _root = ControlDir::open_user_owned(&self.path, false)?;
         let versions = self.versions_dir();
         let _versions = ControlDir::open_user_owned(&versions, false)?;
@@ -500,11 +523,11 @@ impl ProductRoot {
         }
         self.check_planned_entry(&target, EntryKind::Directory)?;
         let _target = ControlDir::open_user_owned(&target, false)?;
-        let expected = self.read_receipt(&record)?;
+        let expected = self.read_receipt_until(&record, deadline)?;
         if expected.version != version {
             return Err(io::Error::other("install receipt names another version"));
         }
-        self.capture_receipt(&target, version, Some(&expected))
+        self.capture_receipt_until(&target, version, Some(&expected), deadline)
             .map(drop)
     }
 
@@ -514,6 +537,45 @@ impl ProductRoot {
         self.check_installed(version)?;
         let root = ControlDir::open_user_owned(&self.path, true)?;
         self.activate(&root, version, fs::File::sync_all)
+    }
+
+    /// Recovery switch: leaves `leaving`, which the caller knows was activated, for the installed
+    /// version `to`. Only `to` is verified; `leaving` may have lost its folder or its receipt, so
+    /// it is enough that the pointer names it.
+    pub(crate) fn switch_back(&self, leaving: &str, to: &str) -> io::Result<()> {
+        self.check_installed(to)?;
+        let root = ControlDir::open_user_owned(&self.path, false)?;
+        if self.read_pointer()? != leaving {
+            return Err(io::Error::other("the current version changed"));
+        }
+        self.write_pointer(&root, to, fs::File::sync_all)
+    }
+
+    /// Whether `version` has a finalized install receipt, current or not.
+    pub(crate) fn is_finalized(&self, version: &str) -> io::Result<bool> {
+        Ok(safe_name(version, MAX_VERSION_LEN)
+            && exists(&self.versions_dir().join(format!(".{version}.receipt")))?)
+    }
+
+    /// Makes a finalized version current again without copying the package, which must list exactly
+    /// the files and digests that the install receipt records.
+    pub(crate) fn reactivate(&self, manifest: &RecordUpdateManifestV1) -> io::Result<()> {
+        let version = manifest.build.as_str();
+        if !safe_name(version, MAX_VERSION_LEN) {
+            return Err(io::Error::other("invalid version name"));
+        }
+        {
+            let _root = ControlDir::open_user_owned(&self.path, false)?;
+            let versions = self.versions_dir();
+            let _versions = ControlDir::open_user_owned(&versions, false)?;
+            let receipt = self.read_receipt(&versions.join(format!(".{version}.receipt")))?;
+            if !receipt.records(manifest) {
+                return Err(io::Error::other(
+                    "package differs from the installed version",
+                ));
+            }
+        }
+        self.switch_current(version)
     }
 
     /// Lists what an uninstall would remove, without removing anything (dry run).
@@ -645,9 +707,17 @@ impl ProductRoot {
         path: &'a Path,
         kind: EntryKind,
     ) -> io::Result<CheckedEntry<'a>> {
+        CheckedEntry::open(&self.path, self.relative(path)?, kind)
+    }
+
+    /// Like `check_planned_entry`, but a missing entry or one of another kind is `false`.
+    fn is_planned_entry(&self, path: &Path, kind: EntryKind) -> io::Result<bool> {
+        CheckedEntry::is_present(&self.path, self.relative(path)?, kind)
+    }
+
+    fn relative<'a>(&self, path: &'a Path) -> io::Result<&'a Path> {
         self.ensure_inside(path)?;
-        let relative = path.strip_prefix(&self.path).map_err(io::Error::other)?;
-        CheckedEntry::open(&self.path, relative, kind)
+        path.strip_prefix(&self.path).map_err(io::Error::other)
     }
 
     /// Collects files and folders under `dir` (the folder itself included in `dirs`, parents before children).
@@ -656,6 +726,7 @@ impl ProductRoot {
         &self,
         dir: &Path,
         depth: usize,
+        deadline: Option<Instant>,
         files: &mut Vec<PathBuf>,
         dirs: &mut Vec<PathBuf>,
     ) -> io::Result<()> {
@@ -667,10 +738,11 @@ impl ProductRoot {
         let _checked = self.check_planned_entry(dir, EntryKind::Directory)?;
         dirs.push(dir.to_path_buf());
         for entry in fs::read_dir(dir)? {
+            receipt::check_deadline(deadline)?;
             let path = entry?.path();
             let meta = fs::symlink_metadata(&path)?;
             if is_plain_dir(&meta) {
-                self.list(&path, depth + 1, files, dirs)?;
+                self.list(&path, depth + 1, deadline, files, dirs)?;
             } else if is_plain_file(&meta) {
                 self.ensure_inside(&path)?;
                 files.push(path);

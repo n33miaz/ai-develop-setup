@@ -259,6 +259,35 @@ fn a_folder_below_a_tool_folder_is_refused() {
     }
 }
 
+/// Alone in the list, a target in the folder of another tool shares it with no other target,
+/// but its file and its copies would still be created among the files of that tool.
+#[test]
+fn a_target_in_the_folder_of_another_tool_is_refused() {
+    let sandbox = Sandbox::new("instructions-other-tool");
+    let homes = [
+        (Tool::Claude, ".claude"),
+        (Tool::Codex, ".codex"),
+        (Tool::Antigravity, ".gemini"),
+    ];
+    for (owner, home) in homes {
+        for folder in [home.to_owned(), home.to_uppercase()] {
+            for (tool, _) in homes {
+                let file = sandbox.path(&folder).join(tool.file_name());
+                let result = Targets::new(vec![(tool, file.clone())], Settings::defaults());
+                if tool == owner {
+                    assert!(result.is_ok(), "{file:?}");
+                } else {
+                    assert!(
+                        matches!(result, Err(Error::OtherToolFolder)),
+                        "{file:?} accepted or refused for another reason"
+                    );
+                }
+            }
+        }
+    }
+    assert!(sandbox.sentinel_is_intact());
+}
+
 /// A failure once the new text has taken the name of the file is not "nothing written": the
 /// error says the file changed and names the copy of the text before.
 #[test]

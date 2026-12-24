@@ -13,14 +13,29 @@ pub(super) struct CheckedEntry<'a> {
 
 impl<'a> CheckedEntry<'a> {
     pub(super) fn open(root: &Path, relative: &'a Path, kind: EntryKind) -> io::Result<Self> {
+        let entry = Self::locate(root, relative)?;
+        if !entry.parent.matches(entry.name, kind)? {
+            return Err(io::Error::other("entry changed since the plan"));
+        }
+        Ok(entry)
+    }
+
+    /// Whether the entry exists as `kind`. An error means the check could not be made, for
+    /// example because another process holds a parent folder.
+    pub(super) fn is_present(root: &Path, relative: &'a Path, kind: EntryKind) -> io::Result<bool> {
+        let entry = Self::locate(root, relative)?;
+        match entry.parent.matches(entry.name, kind) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            result => result,
+        }
+    }
+
+    fn locate(root: &Path, relative: &'a Path) -> io::Result<Self> {
         let mut components = relative.iter();
         let name = components
             .next_back()
             .ok_or_else(|| io::Error::other("missing planned entry name"))?;
         let parent = platform::Parent::open(root, components.as_path())?;
-        if !parent.matches(name, kind)? {
-            return Err(io::Error::other("entry changed since the plan"));
-        }
         Ok(Self { parent, name })
     }
 

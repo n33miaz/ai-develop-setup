@@ -27,6 +27,21 @@ const refusals: Partial<Record<number, MessageKey>> = {
   [APPROVAL_STALE]: 'approvals.stale',
 }
 
+function visibleName(name: string) {
+  return name.replace(
+    /\p{Bidi_Control}/gu,
+    (char) => `[U+${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`,
+  )
+}
+
+function FileName({ children }: { children: string }) {
+  return (
+    <code>
+      <bdi>{visibleName(children)}</bdi>
+    </code>
+  )
+}
+
 function RecordedEffects({ approval }: { approval: Approval }) {
   const t = useT()
   return (
@@ -36,11 +51,11 @@ function RecordedEffects({ approval }: { approval: Approval }) {
       <ul>
         {approval.plan.targets.map((target, index) => (
           <li key={index}>
-            <code>{target.path}</code>
+            <FileName>{target.path}</FileName>
             {target.pattern !== null && (
               <>
                 {' '}
-                (<code>{target.pattern}</code>)
+                (<FileName>{target.pattern}</FileName>)
               </>
             )}
           </li>
@@ -48,25 +63,26 @@ function RecordedEffects({ approval }: { approval: Approval }) {
       </ul>
       {approval.plan.destination !== null && (
         <p>
-          {t('approvals.destination')} <code>{approval.plan.destination}</code>
+          {t('approvals.destination')} <FileName>{approval.plan.destination}</FileName>
         </p>
       )}
       <p>{t(approval.plan.quarantined ? 'approvals.quarantined' : 'approvals.noQuarantine')}</p>
       {approval.effects?.steps.map((step, index) => (
         <div key={index}>
           <p>
-            {t(`approvals.${step.effect}`)} <code>{step.target}</code>
+            {t(`approvals.${step.effect}`)} <FileName>{step.target}</FileName>
           </p>
           {step.stored !== null && (
             <p>
-              {t('approvals.stored')} <code>{step.stored}</code>
+              {t('approvals.stored')} <FileName>{step.stored}</FileName>
             </p>
           )}
           {step.entries.length > 0 && (
             <ul>
               {step.entries.map((entry, entryIndex) => (
                 <li key={entryIndex}>
-                  <code>{entry.path.join('/') || step.target}</code> {t(`approvals.${entry.kind}`)}{' '}
+                  <FileName>{entry.path.join('/') || step.target}</FileName>{' '}
+                  {t(`approvals.${entry.kind}`)}{' '}
                   {t('approvals.bytes', { count: String(entry.bytes) })}
                 </li>
               ))}
@@ -76,7 +92,7 @@ function RecordedEffects({ approval }: { approval: Approval }) {
       ))}
       {approval.effects_error && (
         <p>
-          {t('approvals.effectsError')} <code>{approval.effects_error}</code>
+          {t('approvals.effectsError')} <FileName>{approval.effects_error}</FileName>
         </p>
       )}
       {approval.not_approvable.length > 0 && (
@@ -96,14 +112,20 @@ export function ApprovalsPanel({ api }: { api: Api }) {
   const [message, setMessage] = useState<MessageKey>()
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<string>()
+  const [returning, setReturning] = useState<string>()
   const lock = useRef(false)
   const opened = useRef(false)
+  const content = useRef<HTMLDivElement>(null)
+  const refresh = useRef<HTMLButtonElement>(null)
 
   async function run(answer?: Parameters<Api['answer']>[0]) {
     if (lock.current) return
     lock.current = true
+    // The reload removes the focused button; Refresh is the one that stays.
+    if (content.current?.contains(document.activeElement)) refresh.current?.focus()
     setBusy(true)
     setConfirming(undefined)
+    setReturning(undefined)
     setMessage(undefined)
     setPage(undefined)
     let answered = false
@@ -152,9 +174,20 @@ export function ApprovalsPanel({ api }: { api: Api }) {
       }}
     >
       <summary>{t('approvals.heading')}</summary>
-      <div className={styles.content}>
+      <div
+        ref={content}
+        className={styles.content}
+        onClickCapture={(event) => {
+          // Only the first click of a double click counts, whatever button is now under it.
+          if (event.detail > 1) event.stopPropagation()
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+        }}
+      >
         <button
-          disabled={busy}
+          ref={refresh}
+          aria-disabled={busy}
           onClick={() => {
             opened.current = true
             void run()
@@ -178,12 +211,28 @@ export function ApprovalsPanel({ api }: { api: Api }) {
             approval.effects_error === null
           return (
             <article className={styles.tool} key={approval.approval_id}>
-              <h2>{approval.summary}</h2>
-              {confirmingThis && <p role="status">{t('approvals.confirm')}</p>}
+              <h2>
+                <bdi>{visibleName(approval.summary)}</bdi>
+              </h2>
+              {canApprove && (
+                // Always takes its space, so the buttons below stay in place.
+                <p role="status" style={{ visibility: confirmingThis ? 'visible' : 'hidden' }}>
+                  {t('approvals.confirm')}
+                </p>
+              )}
               <RecordedEffects approval={approval} />
               {!canApprove && <p>{t('approvals.blocked')}</p>}
               {confirmingThis ? (
-                <div className={styles.picker}>
+                <div key="confirm" className={styles.picker}>
+                  <button
+                    autoFocus
+                    onClick={() => {
+                      setReturning(approval.approval_id)
+                      setConfirming(undefined)
+                    }}
+                  >
+                    {t('approvals.cancel')}
+                  </button>
                   <button
                     onClick={() => {
                       respond(approval, 'approve')
@@ -191,17 +240,11 @@ export function ApprovalsPanel({ api }: { api: Api }) {
                   >
                     {t('approvals.confirmButton')}
                   </button>
-                  <button
-                    onClick={() => {
-                      setConfirming(undefined)
-                    }}
-                  >
-                    {t('approvals.cancel')}
-                  </button>
                 </div>
               ) : (
-                <div className={styles.picker}>
+                <div key="decide" className={styles.picker}>
                   <button
+                    autoFocus={returning === approval.approval_id}
                     disabled={!canApprove || confirming !== undefined}
                     onClick={() => {
                       setConfirming(approval.approval_id)

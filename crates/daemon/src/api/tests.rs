@@ -63,29 +63,53 @@ pub(crate) async fn fake_service() -> (
     Arc<ads_ptyhost::PtyHost>,
     tokio::task::JoinHandle<()>,
 ) {
-    use crate::pty_client::ClientConfig;
-    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
-    struct FakeLauncher;
-    impl Launcher for FakeLauncher {
-        fn prepare(&self, request: &CommandSessionOpenV1Params) -> Result<OpenParams, ApiError> {
-            serde_json::from_value(json!({"session_id": request.session_id, "cols": request.cols, "rows": request.rows, "program": "fake", "args": [], "env": {}, "cwd": null})).map_err(|_| ApiError::Invalid)
-        }
-    }
+    fake_service_with("max_sessions = 1").await
+}
+async fn fake_service_with(
+    config: &str,
+) -> (
+    LocalApi,
+    Arc<ads_ptyhost::FakeBackend>,
+    Arc<ads_ptyhost::PtyHost>,
+    tokio::task::JoinHandle<()>,
+) {
+    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
     let backend = Arc::new(FakeBackend::new());
     let host = Arc::new(PtyHost::new(backend.clone(), HostConfig::defaults()).unwrap());
+    let (api, peer) = service_on(&host, config).await;
+    (api, backend, host, peer)
+}
+struct FakeLauncher;
+impl Launcher for FakeLauncher {
+    fn prepare(&self, request: &CommandSessionOpenV1Params) -> Result<OpenParams, ApiError> {
+        serde_json::from_value(json!({"session_id": request.session_id, "cols": request.cols, "rows": request.rows, "program": "fake", "args": [], "env": {}, "cwd": null})).map_err(|_| ApiError::Invalid)
+    }
+}
+/// A new daemon service on a host that may already hold sessions.
+async fn service_on(
+    host: &Arc<ads_ptyhost::PtyHost>,
+    config: &str,
+) -> (LocalApi, tokio::task::JoinHandle<()>) {
     let (near, far) = tokio::io::duplex(4096);
-    let peer = tokio::spawn(server::connection(host.clone(), far));
+    let peer = tokio::spawn(ads_ptyhost::server::connection(host.clone(), far));
+    (service_over(near, host, config).await, peer)
+}
+async fn service_over(
+    near: tokio::io::DuplexStream,
+    host: &ads_ptyhost::PtyHost,
+    config: &str,
+) -> LocalApi {
+    use crate::pty_client::ClientConfig;
     let client = PtyClient::over(near, ClientConfig::recommended(host.config()))
         .await
         .unwrap();
-    let api = LocalApi::bind(
-        ApiConfig::from_toml_str("max_sessions = 1").unwrap(),
+    LocalApi::bind(
+        ApiConfig::from_toml_str(config).unwrap(),
         client,
         Arc::new(FakeLauncher),
     )
     .await
-    .unwrap();
-    (api, backend, host, peer)
+    .unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -300,6 +324,7 @@ async fn ready_reply_wins_over_a_deadline_crossed_by_a_host_event() {
             invalidated: false,
             released: false,
             failed_open: false,
+            queue_id: None,
             self_released: false,
         },
     );
@@ -650,4 +675,879 @@ async fn invalidation_during_a_batch_suspends_the_remaining_frames() {
     assert_eq!(sent.lock().unwrap().len(), 1);
     assert_eq!(after, 1);
     assert_eq!(stream.poll(after), Poll::Wait);
+}
+
+/// A queue that hands out its tasks oldest first, one running at a time, and records outcomes.
+#[derive(Default)]
+struct StubQueue {
+    enabled: std::sync::atomic::AtomicBool,
+    queued: std::sync::Mutex<VecDeque<ads_contracts::RecordQueueTaskV3>>,
+    running: std::sync::Mutex<Option<RecordQueueTaskV3>>,
+    ended: std::sync::Mutex<Vec<RecordQueueTaskV3>>,
+    finished: std::sync::Mutex<Vec<(String, bool)>>,
+    /// Storage failures the next dispatches and outcome writes answer with, before they work.
+    dispatch_failures: std::sync::atomic::AtomicUsize,
+    finish_failures: std::sync::atomic::AtomicUsize,
+    reconcile_failures: std::sync::atomic::AtomicUsize,
+    reconciled: std::sync::atomic::AtomicUsize,
+}
+impl StubQueue {
+    fn with_tasks(enabled: bool, tools: &[Option<&str>]) -> Arc<Self> {
+        let queued = tools
+            .iter()
+            .enumerate()
+            .map(|(n, tool)| {
+                serde_json::from_value(json!({"version": 3, "id": format!("task-{n}"), "queue_id": "queue-01", "origin": {"kind": "manual", "request_id": format!("request-{n}")}, "title": "Check the docs", "workspace_alias": "docs", "tool": tool, "state": "queued", "attempts": 0, "attempt_limit": 2, "created_at": "2030-01-02T03:04:05Z", "updated_at": "2030-01-02T03:04:05Z"}))
+                    .unwrap()
+            })
+            .collect();
+        Arc::new(Self {
+            enabled: enabled.into(),
+            queued: std::sync::Mutex::new(queued),
+            ..Self::default()
+        })
+    }
+    fn queued(&self) -> usize {
+        self.queued.lock().unwrap().len()
+    }
+    fn finished(&self) -> Vec<(String, bool)> {
+        self.finished.lock().unwrap().clone()
+    }
+}
+impl QueueControl for StubQueue {
+    fn state(
+        &self,
+        _: &LocalSession,
+        _: &CommonIdV1,
+    ) -> Result<ads_contracts::RecordTaskQueueV1State, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn get(
+        &self,
+        _: &LocalSession,
+        _: &CommonIdV1,
+    ) -> Result<ads_contracts::CommandQueueGetResponseV2Result, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn start(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn stop(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<bool, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
+    fn dispatch_next(
+        &self,
+        _: &CommonIdV1,
+    ) -> Result<Option<ads_contracts::RecordQueueTaskV3>, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .dispatch_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
+        let mut running = self.running.lock().unwrap();
+        if !self.enabled.load(SeqCst) || running.is_some() {
+            return Ok(None);
+        }
+        let mut task = self.queued.lock().unwrap().pop_front();
+        if let Some(task) = &mut task {
+            task.state = ads_contracts::CommonQueueTaskStateV1::Running;
+            task.attempts = ads_contracts::RecordQueueTaskV3Attempts::new(1).unwrap();
+        }
+        *running = task.clone();
+        Ok(task)
+    }
+    fn is_enabled(&self, _: &CommonIdV1) -> Result<bool, ApiError> {
+        Ok(self.enabled.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .reconcile_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
+        self.reconciled.fetch_add(1, SeqCst);
+        let mut tasks = self.ended.lock().unwrap().clone();
+        tasks.extend(self.running.lock().unwrap().clone());
+        Ok(tasks)
+    }
+    fn restore_task(
+        &self,
+        queue: &CommonIdV1,
+        task: &CommonIdV1,
+        process: HostProcess,
+    ) -> Result<RunningAfterRestart, ApiError> {
+        let policy = toml::from_str(ads_core::queue::DEFAULT_POLICY).unwrap();
+        let running = self.running.lock().unwrap().clone().unwrap();
+        let restored = ads_core::queue::restore_running_task(&running, process, &policy);
+        if !matches!(
+            restored,
+            RunningAfterRestart::Keep | RunningAfterRestart::AwaitHost
+        ) {
+            self.finish_task(queue, task, false)?;
+        }
+        Ok(restored)
+    }
+    fn finish_task(&self, _: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .finish_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
+        let mut running = self.running.lock().unwrap();
+        if running.as_ref().map(|running| &running.id) != Some(task) {
+            return Ok(false);
+        }
+        let mut ended = running.take().unwrap();
+        ended.state = ads_contracts::CommonQueueTaskStateV1::Cancelled;
+        self.ended.lock().unwrap().push(ended);
+        self.finished
+            .lock()
+            .unwrap()
+            .push((task.as_str().to_owned(), ok));
+        Ok(true)
+    }
+}
+
+fn queue_01() -> CommonIdV1 {
+    CommonIdV1::new("queue-01").unwrap()
+}
+
+#[tokio::test]
+async fn a_stopped_queue_opens_no_session() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(false, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert!(host.sessions().is_empty());
+    assert_eq!(queue.queued(), 1);
+    assert!(queue.finished().is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn an_enabled_queue_opens_one_session_for_its_oldest_task() {
+    let (mut api, backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service
+        .dispatch_queue(&queue_01(), Some("01ARZ3NDEKTSV4RRFFQ69G5FAB"))
+        .await
+        .unwrap();
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(host.sessions().len(), 1);
+    assert_eq!(queue.queued(), 1, "a second dispatch starts nothing");
+    let spec = backend.terminals()[0].spec();
+    let config = ApiConfig::from_toml_str("").unwrap();
+    assert_eq!(
+        (spec.size.cols, spec.size.rows),
+        (config.queue_session_cols, config.queue_session_rows)
+    );
+    let (session, run) = api.service.queue_runs.iter().next().unwrap();
+    assert_eq!(run.1.as_str(), "task-0");
+    let stream = api
+        .service
+        .log
+        .lock()
+        .await
+        .subscribe(&format!("session/{session}"), 0)
+        .unwrap();
+    let Poll::Events(events) = stream.poll(0) else {
+        panic!("expected events")
+    };
+    assert_eq!(events[0]["data"]["task_id"], "task-0");
+    assert_eq!(events[0]["cause"], "01ARZ3NDEKTSV4RRFFQ69G5FAB");
+    assert!(queue.finished().is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_dispatch_that_fails_on_storage_is_tried_again() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .dispatch_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert!(host.sessions().is_empty());
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    assert!(api.service.queue_retry_due.is_some());
+    // Nothing starts while the wait lasts; once it ends, the queue gets its session.
+    api.service.settle_runs().await.unwrap();
+    assert!(host.sessions().is_empty());
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(host.sessions().len(), 1);
+    assert_eq!(queue.queued(), 0);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn an_outcome_that_fails_on_storage_is_written_again() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let run = api.service.queue_runs.values().next().unwrap().clone();
+    queue
+        .finish_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api.service.finish_run(run, true).await;
+    assert!(queue.finished().is_empty());
+    assert_eq!(api.service.unrecorded.len(), 1);
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    assert!(api.service.unrecorded.is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_task_whose_session_does_not_open_is_finished_failed() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    // The first task names no tool, so the launcher cannot open its session.
+    let queue = StubQueue::with_tasks(true, &[None, Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    assert_eq!(
+        host.sessions().len(),
+        1,
+        "the released runner starts the next task"
+    );
+    assert_eq!(queue.queued(), 0);
+    let run = api.service.queue_runs.values().next().unwrap();
+    assert_eq!(run.1.as_str(), "task-1");
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_task_session_that_exits_cleanly_is_finished_for_review() {
+    let (mut api, backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    backend.terminals()[0].exit(0);
+    timeout(Duration::from_secs(10), async {
+        while api.service.ended_runs.is_empty() {
+            let event = api.service.host.next().await.unwrap();
+            api.service.event(event).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    // The ended session keeps its slot until the host confirms the close.
+    assert_eq!(queue.queued(), 1);
+    api.service.retry_close().await.unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.queued(), 0, "the freed slot starts the next task");
+    peer.abort();
+}
+
+#[tokio::test]
+async fn an_exited_task_session_holds_its_queue_until_released() {
+    let (mut api, backend, host, peer) = fake_service_with("max_sessions = 2").await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    backend.terminals()[0].exit(0);
+    timeout(Duration::from_secs(10), async {
+        while api.service.ended_runs.is_empty() {
+            let event = api.service.host.next().await.unwrap();
+            api.service.event(event).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    assert_eq!(queue.queued(), 1, "the first session is still on the host");
+    assert_eq!(host.sessions().len(), 1);
+    api.service.retry_close().await.unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.queued(), 0);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_failed_outcome_write_in_dispatch_keeps_the_queue_waiting() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[None, Some("tool-a")]);
+    queue
+        .finish_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    assert_eq!(queue.queued(), 0);
+    assert_eq!(host.sessions().len(), 1);
+    peer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_whose_setup_fails_is_finished_once_after_the_storage_wait() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .finish_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    let gate = api.service.before_setup.clone();
+    gate.hold();
+    let budget = Duration::from_millis(api.service.config.host_timeout_ms);
+    let queue_id = queue_01();
+    let (result, ()) = timeout(Duration::from_secs(60), async {
+        tokio::join!(api.service.dispatch_queue(&queue_id, None), async {
+            gate.reached.notified().await;
+            tokio::time::advance(budget).await;
+            gate.release();
+        })
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert_eq!(api.service.unrecorded.len(), 1);
+    assert!(
+        api.service.ended_runs.is_empty(),
+        "the failed open owns the outcome"
+    );
+    api.service.settle_runs().await.unwrap();
+    assert!(
+        queue.finished().is_empty(),
+        "nothing is written while waiting"
+    );
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    assert!(api.service.unrecorded.is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn ended_runs_wait_for_the_storage_retry() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let session = api.service.queue_runs.keys().next().unwrap().clone();
+    api.service.run_ended(&session, true);
+    api.service.arm_queue_retry();
+    api.service.settle_runs().await.unwrap();
+    assert!(
+        queue.finished().is_empty(),
+        "nothing is written while waiting"
+    );
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn restart_recovery_is_tried_again_after_a_storage_error() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[]);
+    queue
+        .reconcile_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending);
+    assert!(api.service.queue_retry_due.is_some());
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert!(!api.service.reconcile_pending);
+    assert_eq!(
+        queue.reconciled.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    peer.abort();
+}
+
+#[tokio::test]
+async fn closing_a_task_session_settles_its_run() {
+    let (mut api, _backend, _host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let session = api.service.queue_runs.keys().next().unwrap().clone();
+    let params = SessionParams {
+        session_id: SessionId::new(session).unwrap(),
+    };
+    api.service
+        .close(params, Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(api.service.queue_runs.is_empty());
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn dispatch_waits_for_pending_restart_recovery() {
+    let (mut api, _backend, host, peer) = fake_service().await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .reconcile_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending);
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.queued(), 1, "nothing starts before recovery ran");
+    assert!(host.sessions().is_empty());
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert!(!api.service.reconcile_pending);
+    assert_eq!(queue.queued(), 0);
+    assert_eq!(host.sessions().len(), 1);
+    peer.abort();
+}
+
+/// Runs the first task of `queue` on a daemon that then goes away, leaving the host behind.
+async fn leave_a_running_task(
+    queue: &Arc<StubQueue>,
+) -> (Arc<ads_ptyhost::FakeBackend>, Arc<ads_ptyhost::PtyHost>) {
+    let (api, backend, host, peer) = fake_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(host.sessions().len(), 1);
+    drop(api);
+    peer.abort();
+    (backend, host)
+}
+
+#[tokio::test]
+async fn a_restart_takes_over_the_session_the_host_kept() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (backend, host) = leave_a_running_task(&queue).await;
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(!api.service.reconcile_pending);
+    assert!(queue.finished().is_empty(), "the task is still running");
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.queued(), 1, "no second tool beside the first");
+    assert_eq!(host.sessions().len(), 1);
+    api.service.active("task-0-1").unwrap();
+    let events = api.service.log.lock().await.after("session/task-0-1", 0);
+    assert_eq!(events.unwrap()[0]["data"]["task_id"], "task-0");
+    // Its real end decides the task and frees the queue.
+    backend.terminals()[0].exit(0);
+    timeout(Duration::from_secs(10), async {
+        while api.service.ended_runs.is_empty() {
+            let event = api.service.host.next().await.unwrap();
+            api.service.event(event).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), true)]);
+    api.service.retry_close().await.unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.queued(), 0);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let (backend, host) = leave_a_running_task(&queue).await;
+    backend.terminals()[0].exit(0);
+    let id = SessionId::new("task-0-1").unwrap();
+    host.wait_exit(&id).await.unwrap();
+    let (api, peer) = service_on(&host, "max_sessions = 1").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+    let closed = api.service.leftovers.join_next().await;
+    closed.unwrap().unwrap().unwrap();
+    assert!(host.sessions().is_empty(), "its slot on the host is free");
+    peer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_host_holds_the_queue_until_the_deadline() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, _far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    let started = Instant::now();
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending);
+    assert!(queue.finished().is_empty());
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(queue.queued(), 1, "nothing starts while the host is silent");
+    api.service.waiting_queues.clear();
+    while api.service.reconcile_pending {
+        tokio::time::sleep_until(api.service.queue_retry_due.unwrap()).await;
+        api.service.queue_retry_due = None;
+        api.service.settle_runs().await.unwrap();
+    }
+    assert!(started.elapsed() >= Duration::from_secs(60));
+    assert_eq!(queue.finished(), [("task-0".to_owned(), false)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_open_leaves_its_task_to_the_restart_recovery() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (api, _far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    api.service.reconcile_pending = false;
+    let result = api.service.dispatch_queue(&queue_01(), None).await;
+    assert_eq!(result, Err(ApiError::HostTimeout), "the service stops here");
+    assert!(queue.finished().is_empty(), "the session may be open");
+    assert_eq!(queue.started_tasks().unwrap()[0].id.as_str(), "task-0");
+    drop(api);
+}
+
+#[tokio::test]
+async fn a_restart_takes_over_the_session_of_an_unanswered_open() {
+    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    api.service.reconcile_pending = false;
+    let host =
+        Arc::new(PtyHost::new(Arc::new(FakeBackend::new()), HostConfig::defaults()).unwrap());
+    // The host opens the terminal and the channel drops before its answer.
+    let queue_id = queue_01();
+    let (result, ()) = tokio::join!(api.service.dispatch_queue(&queue_id, None), async {
+        use ads_ptyhost::wire::{Call, Frame, Request, read_frame};
+        let Frame::Json(payload) = read_frame(&mut far, 131072).await.unwrap().unwrap() else {
+            panic!("expected a request")
+        };
+        let Call::Open(open) = Request::parse(&payload).unwrap().call else {
+            panic!("expected an open")
+        };
+        let size = ads_ptyhost::TerminalSize {
+            rows: open.rows.get(),
+            cols: open.cols.get(),
+        };
+        let spec = ads_ptyhost::SpawnSpec {
+            program: "fake".into(),
+            args: vec![],
+            cwd: None,
+            env: Default::default(),
+            size,
+        };
+        host.open(&open.session_id, &spec).unwrap();
+        drop(far);
+    });
+    assert_eq!(result, Err(ApiError::Unavailable));
+    drop(api);
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(host.sessions().len(), 1, "no second tool beside the first");
+    assert_eq!(queue.queued(), 1);
+    assert!(queue.finished().is_empty());
+    api.service.active("task-0-1").unwrap();
+    peer.abort();
+}
+
+fn session_ids(host: &ads_ptyhost::PtyHost) -> Vec<String> {
+    let ids = host.sessions();
+    ids.iter().map(|s| s.id.as_str().to_owned()).collect()
+}
+
+async fn until(mut done: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(300), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_back_after_the_deadline_closes_the_old_session_first() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    // The requests of the daemon stop on the way to the host while `silent` is true.
+    let (near, middle) = tokio::io::duplex(4096);
+    let (relay, far) = tokio::io::duplex(4096);
+    let (silent, mut held) = tokio::sync::watch::channel(false);
+    let peer = tokio::spawn(ads_ptyhost::server::connection(host.clone(), far));
+    let (mut from_daemon, mut to_daemon) = tokio::io::split(middle);
+    let (mut from_host, mut to_host) = tokio::io::split(relay);
+    let answers =
+        tokio::spawn(async move { tokio::io::copy(&mut from_host, &mut to_daemon).await });
+    let requests = tokio::spawn(async move {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = from_daemon.read(&mut buffer).await {
+            held.wait_for(|silent| !silent).await.unwrap();
+            to_host.write_all(&buffer[..read]).await.unwrap();
+        }
+    });
+    let api = service_over(near, &host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.waiting_queues.push(queue_01());
+    silent.send(true).unwrap();
+    let service = tokio::spawn(api.run());
+    until(|| !queue.finished().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(queue.queued(), 1, "the old session may still be alive");
+    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert!(!service.is_finished());
+    silent.send(false).unwrap();
+    until(|| queue.queued() == 0 && session_ids(&host) == ["task-1-1"]).await;
+    for task in [answers.abort_handle(), requests.abort_handle()] {
+        task.abort();
+    }
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_restart_closes_the_session_an_ended_task_left_on_the_host() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    // The previous run recorded the end and stopped before the host confirmed the close.
+    let task = CommonIdV1::new("task-0").unwrap();
+    queue.finish_task(&queue_01(), &task, false).unwrap();
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.waiting_queues.push(queue_01());
+    let service = tokio::spawn(api.run());
+    until(|| queue.queued() == 0 && !session_ids(&host).is_empty()).await;
+    until(|| session_ids(&host).contains(&"task-1-1".to_owned())).await;
+    assert_eq!(session_ids(&host), ["task-1-1"]);
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_close_of_a_leftover_session_is_tried_again() {
+    use ads_ptyhost::wire::{self, Call, Closed, ResultBody};
+    use tokio::io::AsyncWriteExt;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    api.service.waiting_queues.push(queue_01());
+    let service = tokio::spawn(api.run());
+    let mut closes = 0;
+    loop {
+        let frame = timeout(Duration::from_secs(60), wire::read_frame(&mut far, 131072)).await;
+        let wire::Frame::Json(payload) = frame.unwrap().unwrap().unwrap() else {
+            panic!("expected a request")
+        };
+        let request = wire::Request::parse(&payload).unwrap();
+        let outcome = match request.call {
+            Call::List(_) => {
+                let entry = json!({"session_id": "task-0-1", "running": false, "exit_code": 0, "oldest_seq": 1, "next_seq": 1});
+                let sessions = if closes < 2 { vec![entry] } else { vec![] };
+                Ok(ResultBody::SessionList(
+                    serde_json::from_value(json!({"sessions": sessions})).unwrap(),
+                ))
+            }
+            Call::Close(_) => {
+                closes += 1;
+                if closes == 1 {
+                    Err(wire::ErrorBody {
+                        code: ErrorCode::InternalError,
+                        message: "refused".into(),
+                        data: None,
+                    })
+                } else {
+                    Ok(ResultBody::Closed(Closed { exit_code: None }))
+                }
+            }
+            Call::Open(_) => break,
+            _ => panic!("unexpected request"),
+        };
+        let id = Some(request.id);
+        let answer = wire::encode_json(&wire::Response { id, outcome }).unwrap();
+        far.write_all(&answer).await.unwrap();
+    }
+    assert_eq!(closes, 2, "nothing opens before the host confirms");
+    service.abort();
+}
+
+/// A host with one slot, taken by a session the daemon does not know.
+fn full_host() -> (Arc<ads_ptyhost::PtyHost>, SessionId) {
+    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
+    let config = HostConfig::from_toml_str("max_sessions = 1").unwrap();
+    let host = Arc::new(PtyHost::new(Arc::new(FakeBackend::new()), config).unwrap());
+    let other = SessionId::new("other").unwrap();
+    host.open(&other, &fake_program()).unwrap();
+    (host, other)
+}
+
+fn fake_program() -> ads_ptyhost::SpawnSpec {
+    ads_ptyhost::SpawnSpec {
+        program: "fake".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_full_host_keeps_the_task_until_a_slot_is_free() {
+    let (host, other) = full_host();
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"); 3]);
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    for _ in 0..3 {
+        assert!(queue.finished().is_empty(), "no tool ran");
+        assert_eq!(queue.queued(), 2, "the backlog stays in the queue");
+        assert_eq!(session_ids(&host), ["other"]);
+        assert!(api.service.queue_retry_due.take().is_some());
+        api.service.settle_runs().await.unwrap();
+    }
+    host.close(&other).await.unwrap();
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert_eq!(session_ids(&host), ["task-0-1"]);
+    api.service.active("task-0-1").unwrap();
+    assert!(queue.finished().is_empty());
+    assert_eq!(queue.queued(), 2);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_task_a_full_host_refused_does_not_open_while_the_queue_is_stopped() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (host, other) = full_host();
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    queue.enabled.store(false, SeqCst);
+    host.close(&other).await.unwrap();
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert!(host.sessions().is_empty(), "a stopped queue opens nothing");
+    assert!(queue.finished().is_empty());
+    // Enabled again, the queue goes on with the same task and the same attempt.
+    queue.enabled.store(true, SeqCst);
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert_eq!(queue.queued(), 1);
+    peer.abort();
+}
+
+/// Terminals that are created only once the test drops the sender of `gate`.
+struct HeldBackend {
+    inner: ads_ptyhost::FakeBackend,
+    entered: Arc<Notify>,
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+impl ads_ptyhost::PtyBackend for HeldBackend {
+    fn spawn(
+        &self,
+        spec: &ads_ptyhost::SpawnSpec,
+    ) -> Result<ads_ptyhost::PtyParts, ads_ptyhost::PtyError> {
+        self.entered.notify_one();
+        let _ = self.gate.lock().unwrap().recv();
+        self.inner.spawn(spec)
+    }
+}
+type Opening = tokio::task::JoinHandle<Result<(), ads_ptyhost::PtyError>>;
+
+/// Leaves the first task of `queue` running and its session still being created on the host.
+async fn leave_a_session_being_opened(
+    queue: &StubQueue,
+) -> (
+    Arc<ads_ptyhost::PtyHost>,
+    std::sync::mpsc::Sender<()>,
+    Opening,
+) {
+    use ads_ptyhost::{FakeBackend, HostConfig, PtyHost};
+    let entered = Arc::new(Notify::new());
+    let (release, gate) = std::sync::mpsc::channel();
+    let backend = HeldBackend {
+        inner: FakeBackend::new(),
+        entered: entered.clone(),
+        gate: std::sync::Mutex::new(gate),
+    };
+    let host = Arc::new(PtyHost::new(Arc::new(backend), HostConfig::defaults()).unwrap());
+    let task = queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let id = SessionId::new(task_session_id(&task).unwrap().as_str()).unwrap();
+    let opener = host.clone();
+    let opening = tokio::task::spawn_blocking(move || opener.open(&id, &fake_program()));
+    entered.notified().await;
+    (host, release, opening)
+}
+
+#[tokio::test]
+async fn a_restart_waits_for_a_session_still_being_opened() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (host, release, opening) = leave_a_session_being_opened(&queue).await;
+    let (api, peer) = service_on(&host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    for _ in 0..2 {
+        api.service.settle_runs().await.unwrap();
+        assert!(queue.finished().is_empty(), "its session is on the way");
+        api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+        assert_eq!(queue.queued(), 1, "no second tool beside the first");
+        api.service.queue_retry_due = None;
+    }
+    drop(release);
+    opening.await.unwrap().unwrap();
+    api.service.settle_runs().await.unwrap();
+    assert!(!api.service.reconcile_pending);
+    api.service.active("task-0-1").unwrap();
+    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert_eq!(queue.queued(), 1);
+    assert!(queue.finished().is_empty());
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_leftover_session_still_being_opened_is_closed_first() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    let (host, release, opening) = leave_a_session_being_opened(&queue).await;
+    let task = CommonIdV1::new("task-0").unwrap();
+    queue.finish_task(&queue_01(), &task, false).unwrap();
+    let (api, peer) = service_on(&host, "max_sessions = 2\nqueue_retry_ms = 10").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.waiting_queues.push(queue_01());
+    let service = tokio::spawn(api.run());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(queue.queued(), 1, "the old session is on the way");
+    assert!(!service.is_finished());
+    drop(release);
+    opening.await.unwrap().unwrap();
+    until(|| queue.queued() == 0 && session_ids(&host) == ["task-1-1"]).await;
+    service.abort();
+    peer.abort();
 }
