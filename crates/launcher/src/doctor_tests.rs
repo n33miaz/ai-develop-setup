@@ -234,6 +234,44 @@ fn a_pointer_to_a_version_that_is_not_installed_is_reported_as_dangling() {
     assert_eq!(invalid.install.pointer_target, None);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_held_versions_folder_is_reported_as_an_error_and_not_as_a_dangling_pointer() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    let versions = data_of(&data).join("ai-develop-setup").join("versions");
+    let held = crate::supervisor::tests::hold_folder(&versions);
+
+    let report = doctor(&data, &profile, ready());
+
+    assert_eq!(report.install.pointer, None);
+    assert_eq!(report.install.pointer_target, None);
+    let error = report.install.error.expect("a reason");
+    assert!(
+        error.starts_with("current version cannot be read"),
+        "{error}"
+    );
+    assert!(!report.healthy);
+    drop(held);
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.pointer, Some(Pointer::Valid));
+}
+
+#[test]
+fn a_missing_current_version_still_shows_the_version_a_rollback_would_restore() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    install(&data, V2, b"two");
+    let product = data_of(&data).join("ai-develop-setup");
+    fs::rename(product.join("versions").join(V2), product.join("moved")).unwrap();
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.pointer, Some(Pointer::Dangling));
+    assert_eq!(report.install.previous_version.as_deref(), Some(V1));
+    assert!(!report.healthy);
+}
+
 fn journal_path(data: &TestDir) -> PathBuf {
     let config = InstallerConfig::defaults().unwrap();
     data_of(data)

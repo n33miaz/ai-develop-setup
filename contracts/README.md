@@ -294,6 +294,7 @@ Tudo o que passa pelo canal vai dentro de um quadro. Inteiros em big-endian.
 - O primeiro pedido de toda conexão é `host.hello`; versão que o host não fala volta como erro `-32009`.
 - O processo filho enxerga só o `env` do pedido: nada é herdado do host.
 - Depois de `session.subscribe` o host manda quadros `0x02` em ordem de `seq`, primeiro o que o anel guarda e depois a saída ao vivo, sem buraco e sem duplicata. A assinatura vale até a conexão cair, a sessão ser fechada ou o aviso `subscription.closed`.
+- `session.list` inclui a sessão cujo terminal ainda está sendo criado, com `running: true`; até a criação terminar, os outros pedidos sobre ela voltam `-32001`.
 - Avisos (sem `id`): `session.exited` e `subscription.closed`, os dois com `last_seq`.
 
 ### Códigos de erro
@@ -437,7 +438,7 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:contract:local-api.server-message:2` | A `:1` mais a resposta de `harness.list`. Versão anterior à `:3`, sem alteração. |
 | `urn:ads:command:queue.get:1` | Pede, só para leitura, o estado de uma fila de tarefas (`stopped` ou `enabled`). |
 | `urn:ads:command:queue.get.response:1` | Resposta anterior de `queue.get`: o id da fila e o estado. |
-| `urn:ads:command:queue.get.response:2` | Resposta de `queue.get` com a política gravada vigente ou `null` se nunca foi gravada. |
+| `urn:ads:command:queue.get.response:2` | Resposta de `queue.get` com a política gravada vigente ou `null` se nunca foi gravada e, com uma tarefa em execução, o id da sessão dela (`running_session_id`). |
 | `urn:ads:command:queue.configured:1` | Pede, só para leitura, o id da fila que o núcleo serve, criada ou não. |
 | `urn:ads:command:queue.configured.response:1` | Resposta aceita de `queue.configured`: só o id da fila. |
 | `urn:ads:command:organize.plan:1` | Pede, só para leitura, o plano em ensaio de organização de uma pasta dentro das raízes de trabalho. |

@@ -17,6 +17,9 @@ const SCHEMA_VERSION: u64 = 1;
 std::thread_local! {
     pub(crate) static SYNC_FILE_FAILURE: std::cell::Cell<Option<io::Error>> =
         const { std::cell::Cell::new(None) };
+    /// The next append writes only half of its line and then fails with this error.
+    pub(crate) static PARTIAL_WRITE_FAILURE: std::cell::Cell<Option<io::Error>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[derive(Debug)]
@@ -129,7 +132,8 @@ fn activation_history(path: &Path, bytes: &[u8], step: &str) -> io::Result<Vec<S
 
 /// Adds the result of `step` to the end of the journal and flushes it to disk. Earlier lines are
 /// never rewritten, every attempt gets its own line, and a refused journal is left as it is. A
-/// line whose flush failed stays in the file and counts, although the call returns the error.
+/// line whose flush failed stays in the file and counts, although the call returns the error; one
+/// that was only partly written is removed.
 pub(crate) fn append(
     dir: &ControlDir,
     file: &str,
@@ -269,7 +273,23 @@ impl<'a> Locked<'a> {
             detail: detail.map(str::to_owned),
         })?;
         line.push(b'\n');
-        journal.write_all(&line)?;
+        let start = journal.stream_position()?;
+        let write_line = |file: &mut File| file.write_all(&line);
+        #[cfg(test)]
+        let write_line = |file: &mut File| match PARTIAL_WRITE_FAILURE.take() {
+            Some(error) => file.write_all(&line[..line.len() / 2]).and(Err(error)),
+            None => write_line(file),
+        };
+        if let Err(error) = write_line(journal) {
+            // Half a line would make every later read refuse the whole journal.
+            return Err(match truncate(journal, start) {
+                Ok(()) => error,
+                Err(undo) => io::Error::new(
+                    error.kind(),
+                    format!("{error}; the incomplete line could not be removed: {undo}"),
+                ),
+            });
+        }
         let sync_file = || journal.sync_all();
         #[cfg(test)]
         let sync_file = || SYNC_FILE_FAILURE.take().map_or_else(sync_file, Err);
@@ -277,6 +297,13 @@ impl<'a> Locked<'a> {
         // Every append, not only the one that created the file: an earlier flush may have failed.
         self.dir.sync_directory()
     }
+}
+
+/// Cuts the locked journal back to `end`, where the next line will be written.
+fn truncate(journal: &mut File, end: u64) -> io::Result<()> {
+    journal.set_len(end)?;
+    journal.seek(io::SeekFrom::Start(end))?;
+    journal.sync_all()
 }
 
 /// The steps of `plan` not yet completed, in plan order.

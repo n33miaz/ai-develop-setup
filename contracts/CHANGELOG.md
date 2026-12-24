@@ -5,6 +5,7 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 ## 2026-12-23
 
 - Contratos novos `command.worker.claim:1`, `command.worker.claim.response:1` e `command.worker.result:1`: um segundo computador do mesmo dono pede uma tarefa da fila, recebe uma concessão com prazo e a encerra ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). Só origem remota. Ainda sem consumidor.
+- Campo opcional acrescentado (a versão não muda): `command.queue.get.response:2`: `running_session_id`, o id da sessão da tarefa em `running`, para o dono assistir, escrever nela ou fechá-la.
 
 ## 2026-12-08
 

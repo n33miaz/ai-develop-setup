@@ -13,13 +13,18 @@ O adaptador seleciona a tabela `[tools.antigravity]`. A leitura das camadas, a
 validação e a preparação da sessão seguem a
 [política de abertura do núcleo](../../core/README.md#abertura-de-ferramentas).
 
+O modo sem interface fica desligado ([ADR 0010](../../../docs/adr/0010-api-key-for-automation-agy-headless-on-demand.md)):
+se `args` trouxer `-p`, `--print` ou `--prompt`, com ou sem valor junto, `open_params` recusa a
+abertura com `LaunchError::Disabled`. Qualquer argumento de um só hífen que comece com `-p` também
+é recusado. `--prompt-interactive` e `-i` continuam aceitos.
+
 ## Testes
 
 `cargo test -p ads-adapter-antigravity -j 2` executa a suíte compartilhada de abertura
 ([`suite.rs` do núcleo](../../core/src/tool_launch/tests/suite.rs)) com o
 identificador desta ferramenta. Ela cobre o ambiente do pai envenenado,
 nomes sensíveis em `allow` e `set`, erros sem o conteúdo da entrada e a validação
-de caminhos, apelidos, modo e ferramenta.
+de caminhos, apelidos, modo e ferramenta. `tests/interactive.rs` cobre a recusa do modo sem interface.
 
 ## Limites
 

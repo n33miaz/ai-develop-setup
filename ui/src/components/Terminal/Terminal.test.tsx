@@ -4,6 +4,7 @@ import { createRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { eventByteSource, staticByteSource, type ByteSource } from './byteSource'
 import { createFakeCoreClient, encodeBase64 } from '../../api'
+import { createTranslator, I18nContext } from '../../i18n'
 import { Terminal, type TerminalHandle } from './Terminal'
 
 function pushSource(): ByteSource & { push(text: string): void; readonly listeners: number } {
@@ -198,5 +199,124 @@ describe('terminal input and replay', () => {
       clipboardData: { getData: () => 'hello' },
     })
     expect(new TextDecoder().decode(input.mock.calls.at(-1)?.[0])).toBe('hello')
+  })
+})
+
+describe('leaving the terminal with the keyboard', () => {
+  function renderTerminal(leaveKey?: string) {
+    const input = vi.fn<(bytes: Uint8Array) => void>()
+    const onLeave = vi.fn()
+    const { container } = render(
+      <I18nContext value={createTranslator('en')}>
+        <Terminal
+          source={staticByteSource('')}
+          label="t"
+          onInput={input}
+          onLeave={onLeave}
+          {...(leaveKey === undefined ? {} : { leaveKey })}
+        />
+      </I18nContext>,
+    )
+    const textarea = container.querySelector('textarea')
+    if (!textarea) throw new Error('missing terminal input')
+    return { input, onLeave, textarea }
+  }
+
+  it.each([
+    { key: 'X', code: 'KeyX', keyCode: 88 },
+    { key: 'x', code: 'KeyX', keyCode: 88 },
+    { key: 'Ч', code: 'KeyX', keyCode: 88 },
+  ])('leaves with Ctrl+Shift+$key and sends no bytes', (event) => {
+    const { input, onLeave, textarea } = renderTerminal()
+    expect(fireEvent.keyDown(textarea, { ...event, ctrlKey: true, shiftKey: true })).toBe(false)
+    expect(onLeave).toHaveBeenCalledOnce()
+    expect(input).not.toHaveBeenCalled()
+  })
+
+  it('still sends Tab, Shift+Tab and Ctrl+X to the program', () => {
+    const { input, onLeave, textarea } = renderTerminal()
+    fireEvent.keyDown(textarea, { key: 'Tab', keyCode: 9 })
+    fireEvent.keyDown(textarea, { key: 'Tab', keyCode: 9, shiftKey: true })
+    fireEvent.keyDown(textarea, { key: 'x', keyCode: 88, ctrlKey: true })
+    expect(onLeave).not.toHaveBeenCalled()
+    expect(input.mock.calls.flatMap(([bytes]) => [...bytes])).toEqual([9, 27, 91, 90, 24])
+  })
+
+  it.each(['', 'x', 'Shift+x', 'Hyper+X', 'Ctrl+'])(
+    'keeps the default key when "%s" cannot be used',
+    (leaveKey) => {
+      const { onLeave, textarea } = renderTerminal(leaveKey)
+      expect(screen.getByText('Press Ctrl+Shift+X to leave the terminal.')).toBeInTheDocument()
+      fireEvent.keyDown(textarea, { key: 'X', keyCode: 88, ctrlKey: true, shiftKey: true })
+      expect(onLeave).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('describes the terminal input with the hint', () => {
+    const { textarea } = renderTerminal('ctrl+alt+q')
+    expect(textarea).toHaveAccessibleDescription('Press Ctrl+Alt+Q to leave the terminal.')
+  })
+})
+
+describe('terminal readability', () => {
+  function captureTerminals() {
+    const open = vi.spyOn(XTerm.prototype, 'open')
+    return {
+      options: () => (open.mock.contexts.at(-1) as XTerm).options,
+      restore: () => {
+        open.mockRestore()
+      },
+    }
+  }
+
+  it.each([
+    [undefined, 4.5],
+    [7, 7],
+  ])('sets the minimum contrast ratio (%s)', (value, expected) => {
+    const terminals = captureTerminals()
+    try {
+      render(
+        <Terminal
+          source={staticByteSource('')}
+          label="t"
+          {...(value === undefined ? {} : { minimumContrastRatio: value })}
+        />,
+      )
+      expect(terminals.options().minimumContrastRatio).toBe(expected)
+    } finally {
+      terminals.restore()
+    }
+  })
+
+  it.each([
+    ['en', 'Screen reader mode'],
+    ['pt-BR', 'Modo leitor de tela'],
+  ] as const)('remembers the screen reader switch in %s', async (locale, name) => {
+    const terminals = captureTerminals()
+    const ref = createRef<TerminalHandle>()
+    const view = (
+      <I18nContext value={createTranslator(locale)}>
+        <Terminal source={staticByteSource('kept')} label="t" ref={ref} />
+      </I18nContext>
+    )
+    try {
+      const { unmount } = render(view)
+      expect(screen.getByRole('switch', { name })).not.toBeChecked()
+      expect(terminals.options().screenReaderMode).toBe(false)
+      await waitFor(() => {
+        expect(ref.current?.readScreen()).toBe('kept')
+      })
+      fireEvent.click(screen.getByRole('switch', { name }))
+      expect(terminals.options().screenReaderMode).toBe(true)
+      expect(ref.current?.readScreen()).toBe('kept')
+      unmount()
+      render(view)
+      expect(screen.getByRole('switch', { name })).toBeChecked()
+      expect(terminals.options().screenReaderMode).toBe(true)
+      fireEvent.click(screen.getByRole('switch', { name }))
+      expect(terminals.options().screenReaderMode).toBe(false)
+    } finally {
+      terminals.restore()
+    }
   })
 })

@@ -109,6 +109,7 @@ export const ptBR = {
     'O núcleo não conseguiu fechar esta sessão sozinho. Feche-a para liberar a vaga.',
   'session.notice.ended':
     'O núcleo encerrou as atualizações desta sessão. A conexão continua ativa.',
+  'session.notice.exited': '{name}: sessão encerrada.',
   'session.notice.setupFailed': 'A sessão falhou ao iniciar. O núcleo tenta fechá-la.',
 
   'notice.live': 'Conexão ao núcleo local. As sessões exibem os eventos recebidos.',
@@ -143,6 +144,8 @@ export const ptBR = {
   'session.state.active': 'Ativa',
   'session.state.idle': 'Ociosa',
   'terminal.label': 'Terminal da sessão {name}',
+  'terminal.leaveHint': 'Pressione {key} para sair do terminal.',
+  'terminal.screenReaderMode': 'Modo leitor de tela',
   'connection.label': 'Núcleo',
   'connection.bootstrapFailed': 'A janela não recebeu a conexão do núcleo.',
   'connection.disconnected': 'desconectado',
@@ -315,6 +318,7 @@ export const en: Record<MessageKey, string> = {
     'The core could not close this session on its own. Close it to free its slot.',
   'session.notice.ended':
     'The core ended updates for this session. The connection is still active.',
+  'session.notice.exited': '{name}: session ended.',
   'session.notice.setupFailed': 'The session failed to start. The core is trying to close it.',
 
   'notice.live': 'Local core connection. Sessions display received events.',
@@ -347,6 +351,8 @@ export const en: Record<MessageKey, string> = {
   'session.state.active': 'Active',
   'session.state.idle': 'Idle',
   'terminal.label': 'Terminal of session {name}',
+  'terminal.leaveHint': 'Press {key} to leave the terminal.',
+  'terminal.screenReaderMode': 'Screen reader mode',
   'connection.label': 'Core',
   'connection.bootstrapFailed': 'The window did not receive the core connection.',
   'connection.disconnected': 'disconnected',
