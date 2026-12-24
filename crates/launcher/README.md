@@ -440,7 +440,10 @@ sem versão anterior no diário (um diário gravado antes de o passo `install_pa
 versão não tem histórico), sai com erro e código diferente de zero.
 
 O ponteiro é trocado antes da linha do diário. Se a execução parar entre os dois, a nova execução vê
-que a versão atual já é uma ativação conhecida e só grava a linha (`rollback: already_done`).
+que a versão atual já é uma ativação conhecida, confere a pasta com o recibo final dela e só grava a
+linha (`rollback: already_done`). Se a versão atual não confere, ela não é registrada: o rollback volta
+para a versão anterior. Se outro processo segura um arquivo dela, o comando sai com erro, sem alterar
+nada, e pode ser repetido.
 O passo gravado continua sendo `install_package`, que a [desinstalação](#aplicação-da-desinstalação)
 já reconhece.
 

@@ -18,7 +18,8 @@ const REPORT_ID: &str = "rollback";
 enum Plan {
     /// Point `current` at `to`, then record it.
     Switch { from: String, to: String },
-    /// An earlier run switched the pointer and stopped before recording it: only record it.
+    /// An earlier run switched the pointer and stopped before recording it: only record it, as
+    /// `current` still matches its install receipt.
     Record { current: String },
 }
 
@@ -74,12 +75,14 @@ fn plan(product: &ProductRoot, activations: &[String]) -> Result<Plan, String> {
     let Some(last) = activations.last() else {
         return Err("no previous version is recorded in the installation journal".into());
     };
-    // A version whose folder is gone is never recorded as active; it is left like any other.
-    if *last != current
-        && activations.contains(&current)
-        && product.current_version().map_err(unreadable)?.is_some()
-    {
-        return Ok(Plan::Record { current });
+    if *last != current && activations.contains(&current) {
+        match product.check_installed(&current) {
+            Ok(()) => return Ok(Plan::Record { current }),
+            // A held file says nothing about integrity, so it must not undo the switch.
+            Err(error) if install::is_transient(&error) => return Err(unreadable(error)),
+            // A missing or damaged version is never recorded as active; it is left like any other.
+            Err(_) => {}
+        }
     }
     let previous = restorable_previous(product, activations, &current)
         .map_err(|error| format!("{error}; nothing was changed"))?

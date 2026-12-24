@@ -100,7 +100,7 @@ Só entra aqui o que existe no código. Fora das pastas privadas do primeiro uso
 - O que muda: `ads-launcher --rollback-apply --consent` troca só o ponteiro atômico `current` para a versão anterior registrada no diário, grava a troca no diário e imprime `rollback: done (<atual> -> <anterior>)`. `--rollback-apply --dry-run` lista a troca sem consentimento e sem gravar nada. Detalhes em [Rollback](../crates/launcher/README.md#rollback).
 - Recusa, sem alterar nada: sem `--consent` nem `--dry-run`; sem instalação ou sem versão atual; sem versão anterior no diário (incluindo diário de uma instalação anterior a este registro); versão anterior sem pasta, sem recibo final ou com arquivo diferente do recibo; versão atual sem linha no diário e sem recibo.
 - Atualização interrompida: se o `--update` parou depois de trocar o ponteiro e antes da linha do diário, o rollback grava a ativação que faltou e volta para a última versão registrada.
-- Retomada: se a execução parou depois de trocar o ponteiro e antes da linha do diário, rodar de novo só grava a linha (`already_done`), sem trocar outra vez.
+- Retomada: se a execução parou depois de trocar o ponteiro e antes da linha do diário, rodar de novo confere a versão atual com o recibo final dela e só grava a linha (`already_done`), sem trocar outra vez. Se a versão atual não confere (pasta, arquivo ou recibo ausente ou alterado), o comando volta para a versão anterior; se outro processo segura um arquivo dela, sai com erro sem alterar nada.
 - Nunca toca: nenhuma pasta de versão é criada, alterada nem removida.
 
 ### Relatório de simulação
