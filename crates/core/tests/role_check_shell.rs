@@ -1031,3 +1031,136 @@ fn repeated_mid_word_characters_stay_fast() {
     }
     assert!(fast(&"\r".repeat(60_000), Dialect::Posix));
 }
+
+#[test]
+fn every_separator_after_esac_starts_a_command() {
+    for case in [
+        "case x in x) ;; esac",
+        "case x in esac",
+        "case x in x) : ;; esac",
+    ] {
+        for separator in ["|", "|&", "||", "&&", "&", ";", "\n", ">f |", " 2>&1 |"] {
+            for space in ["", " "] {
+                let line = format!("{case}{space}{separator} git push");
+                for input in [line.clone(), format!("echo \"$({line})\"")] {
+                    let script = parse(&input, Dialect::Posix, 3);
+                    assert!(script.commands.contains(&words(&[PUSH])[0]), "{input:?}");
+                    assert!(!script.incomplete, "{input:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reserved_words_after_esac_start_a_command() {
+    assert_eq!(
+        commands("if case x in x) ;; esac then git push; fi", Dialect::Posix),
+        words(&[
+            &["if", "case", "x", "in"],
+            &["esac"],
+            &["then", "git", "push"],
+            &["fi"]
+        ])
+    );
+    assert!(has(
+        "echo \"$(if case x in x) ;; esac then case y in y) git push ;; esac; fi)\"",
+        Dialect::Posix,
+        3,
+        PUSH
+    ));
+    assert_eq!(
+        commands("case x in (esac | x) git push ;; esac", Dialect::Posix),
+        words(&[&["case", "x", "in"], PUSH, &["esac"]])
+    );
+}
+
+#[test]
+fn continued_heredoc_lines_are_joined_before_the_delimiter() {
+    for input in [
+        "cat <<EOF\nE\\\nOF\ngit push",
+        "cat <<EOF\n\\\nEOF\ngit push",
+        "cat <<EOF\nE\\\n\\\nOF\ngit push",
+        "cat <<-EOF\n\tE\\\nOF\ngit push",
+        "cat <<-EOF\n\\\n\tEOF\ngit push",
+        "echo \"$(cat <<EOF\nE\\\nOF\ngit push)\"",
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert!(script.commands.contains(&words(&[PUSH])[0]), "{input:?}");
+        // dash does not join here, so it still reads a body.
+        assert!(script.incomplete, "{input:?}");
+    }
+    for (input, body) in [
+        ("cat <<EOF\nfoo\\\nEOF\ngit push\nEOF", "fooEOF\ngit push\n"),
+        (
+            "cat <<-EOF\n\tE\\\n\tOF\ngit push\nEOF",
+            "E\tOF\ngit push\n",
+        ),
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert_eq!(script.commands, words(&[&["cat"]]), "{input:?}");
+        assert_eq!(script.bodies, [body], "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn heredoc_backslashes_that_continue_no_line_keep_the_delimiter() {
+    for input in [
+        "cat <<EOF\nfoo\\\\\nEOF\ngit push",
+        "cat <<'EOF'\nfoo\\\nEOF\ngit push",
+        "cat <<EOF\n$(date \\\n -u)\nEOF\ngit push",
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert!(script.commands.contains(&words(&[PUSH])[0]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn heredoc_continuations_that_shells_read_differently_fail_closed() {
+    for input in [
+        "cat <<EOF\n$(# a \\\n)\ngit push\n)\nEOF",
+        "cat <<EOF\n$(# a \\\ngit push\n)\nEOF",
+        "cat <<EOF\nfoo\\\r\nEOF\ngit push",
+        "cat <<EOF\nE\\\r\nOF\ngit push",
+    ] {
+        assert!(parse(input, Dialect::Posix, 3).incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_redirection_targets_and_lone_dollars_open_no_comment() {
+    for input in [
+        "2>$null#;git push",
+        ">$null1#;git push",
+        "> $null#;git push",
+        ">1#;git push",
+        "$#;git push",
+        "$x=$#;git push",
+        "$.#;git push",
+        "$>#;git push",
+        "$@#;git push",
+        "$1>1#;git push",
+        "$x==#;git push",
+        "$x = =#;git push",
+        "$x=%#;git push",
+        "$x = *#;git push",
+        "=.'b'#;git push",
+        ">$null $x#;git push",
+        ">'b'$x#;git push",
+        ".$x#;git push",
+        "& $x#;git push",
+        ".$x<#\ngit push",
+        ">$null<#\ngit push",
+        "$<#\ngit push",
+        ">$null@'\n;git push\n'@",
+    ] {
+        assert!(reaches(input, Dialect::Powershell), "{input:?}");
+    }
+    for input in ["$x#;git push", "> $null #;git push", "2>$null;#;git push"] {
+        let script = parse(input, Dialect::Powershell, 3);
+        assert!(!script.commands.contains(&words(&[PUSH])[0]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+}

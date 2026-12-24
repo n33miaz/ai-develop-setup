@@ -106,6 +106,14 @@ fn is_name(word: &str) -> bool {
         && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Text after the `$` of a PowerShell variable, with its members and indexes.
+fn is_variable(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_:.[]".contains(c))
+}
+
 /// Subscript of a `{name[subscript]}` descriptor.
 fn descriptor_subscript(word: &str) -> Option<&str> {
     let (name, subscript) = word
@@ -142,6 +150,8 @@ struct Lexer {
     /// The command goes on after a `)` or `}`, so its first words are not known.
     after_group: bool,
     skip_word: bool,
+    /// The command follows a PowerShell `&`, `.` or redirection, so its first word is a name.
+    invoked: bool,
     pending: Vec<Heredoc>,
     nest: u32,
     stop_at_close: bool,
@@ -176,6 +186,7 @@ impl Lexer {
             quoted: false,
             after_group: false,
             skip_word: false,
+            invoked: false,
             pending: Vec::new(),
             nest,
             stop_at_close: false,
@@ -223,7 +234,8 @@ impl Lexer {
         let Some(word) = self.word.as_deref() else {
             return true;
         };
-        if self.quoted || self.after_group {
+        // Redirection targets and invoked names are read like arguments, where `#` is text.
+        if self.quoted || self.after_group || self.skip_word || self.invoked {
             return false;
         }
         if word.ends_with(',') {
@@ -237,7 +249,13 @@ impl Lexer {
         first.starts_with(|c: char| c == '$' || c.is_ascii_digit())
             && word
                 .rsplit(['=', '+', '-', '*', '/', '%', ','])
-                .all(|part| part.starts_with('$') || part.chars().all(|c| c.is_ascii_digit()))
+                .all(|part| match part.strip_prefix('$') {
+                    Some(name) => is_variable(name),
+                    None => part.chars().all(|c| c.is_ascii_digit()),
+                })
+            // An assigned value that starts with one of these is a command name.
+            && !word.starts_with(['=', '*', '/', '%'])
+            && !["==", "=*", "=/", "=%"].iter().any(|op| word.contains(op))
     }
 
     /// PowerShell ends a token that starts with a quote at its closing quote.
@@ -341,7 +359,9 @@ impl Lexer {
     fn command_position(&self) -> bool {
         let first = self.words.first().map(String::as_str);
         if let Some(word) = self.word.as_deref() {
-            return word.ends_with('=') && first.is_none_or(|w| w.starts_with('['));
+            return (word.len() > 1 || self.quoted)
+                && word.ends_with('=')
+                && first.is_none_or(|w| w.starts_with('['));
         }
         let Some(last) = self.words.last() else {
             return true;
@@ -393,8 +413,18 @@ impl Lexer {
             self.arithmetic_differs();
             opens = false;
         }
+        let ends_case = word == "esac"
+            && !quoted
+            && self.words.is_empty()
+            && !self.cases.is_empty()
+            && !self.lead_paren();
         self.words.push(word);
         self.plain.push(!quoted);
+        if ends_case {
+            // `then`, `fi` or `}` may follow without a separator.
+            self.cases.pop();
+            self.flush_words();
+        }
         if opens {
             self.cases.push(CaseArm {
                 pattern: true,
@@ -477,6 +507,7 @@ impl Lexer {
 
     fn end_command(&mut self) {
         self.after_group = false;
+        self.invoked = false;
         self.end_word();
         self.skip_word = false;
         if self.words.first().is_some_and(|w| w == "esac") && self.plain[0] {
@@ -570,7 +601,7 @@ impl Lexer {
                     }
                     self.pos += 1;
                 }
-                '|' if self.in_pattern() => {
+                '|' if self.in_pattern() && (self.lead_paren() || !self.esac_first()) => {
                     self.end_word();
                     self.pos += 1;
                 }
@@ -611,6 +642,7 @@ impl Lexer {
                 }
                 ';' | '&' | '|' => {
                     self.end_command();
+                    self.invoked = !posix && c == '&';
                     self.pos += 1;
                 }
                 '#' if self.word.is_none() && self.in_arithmetic() => {
@@ -721,6 +753,7 @@ impl Lexer {
                 '.' if !posix && self.dot_token() => {
                     if self.command_position() {
                         self.end_command();
+                        self.invoked = true;
                     } else {
                         self.push('.');
                         self.end_word();
@@ -1215,6 +1248,7 @@ impl Lexer {
             self.out.incomplete |= subscript.is_some_and(|s| self.quoted || s.is_empty());
         }
         self.end_word();
+        self.invoked |= !posix;
         if posix && next == Some('(') {
             self.pos += self.nth(1);
             let (body, _) = self.paren_body();
@@ -1317,18 +1351,17 @@ impl Lexer {
     fn read_heredocs(&mut self) {
         for doc in std::mem::take(&mut self.pending) {
             let mut body = String::new();
+            let mut unjoined = String::new();
             while self.pos < self.src.len() {
                 let start = self.pos;
-                while self.peek(0).is_some_and(|c| c != '\n') {
-                    self.pos += 1;
-                }
-                let line: String = self.src[start..self.pos].iter().collect();
+                let line = self.heredoc_line(doc.expands);
+                let raw: String = self.src[start..self.pos].iter().collect();
                 self.pos = (self.pos + 1).min(self.src.len());
-                let bare = if doc.strip_tabs {
-                    line.trim_start_matches('\t')
-                } else {
-                    &line
-                };
+                let (mut bare, mut raw) = (line.as_str(), raw.as_str());
+                if doc.strip_tabs {
+                    bare = bare.trim_start_matches('\t');
+                    raw = raw.trim_start_matches('\t');
+                }
                 // bash compares `\r` too, Git Bash drops it: when they disagree, fail closed.
                 let kept = bare == doc.delimiter;
                 let dropped = bare.replace('\r', "") == doc.delimiter.replace('\r', "");
@@ -1336,16 +1369,64 @@ impl Lexer {
                     self.out.incomplete = true;
                 }
                 if kept || dropped {
+                    // dash does not join lines to find the delimiter.
+                    self.out.incomplete |= raw != bare;
                     break;
                 }
-                body.push_str(bare);
-                body.push('\n');
+                for (text, line) in [(&mut body, bare), (&mut unjoined, raw)] {
+                    text.push_str(line);
+                    text.push('\n');
+                }
             }
             if doc.expands {
-                self.scan_substitutions(&body);
+                self.scan_heredoc(&body, &unjoined);
             }
             self.out.bodies.push(body);
         }
+    }
+
+    /// The heredoc line at the cursor, up to its newline. With `joins`, `\<newline>` pairs
+    /// are removed, as bash does before it looks for the delimiter.
+    fn heredoc_line(&mut self, joins: bool) -> String {
+        let mut line = String::new();
+        while let Some(c) = self.peek(0).filter(|&c| c != '\n') {
+            self.pos += 1;
+            if !joins || c != '\\' {
+                line.push(c);
+                continue;
+            }
+            match self.peek(0) {
+                Some('\n') => self.pos += 1,
+                Some(next) => {
+                    // Git Bash drops the `\r` and joins the lines, bash does not.
+                    let rest = &self.src[self.pos..];
+                    let end = rest.iter().find(|&&c| c != '\r');
+                    self.out.incomplete |= next == '\r' && end == Some(&'\n');
+                    line.extend([c, next]);
+                    self.pos += 1;
+                }
+                None => line.push(c),
+            }
+        }
+        line
+    }
+
+    /// bash joins the lines of a heredoc before it reads the substitutions and dash does
+    /// not: if that changes what runs, fail closed.
+    fn scan_heredoc(&mut self, joined: &str, unjoined: &str) {
+        if joined == unjoined {
+            self.scan_substitutions(joined);
+            return;
+        }
+        let before = std::mem::take(&mut self.out);
+        self.scan_substitutions(unjoined);
+        let dash = std::mem::replace(&mut self.out, before);
+        let commands = self.out.commands.len();
+        let bodies = self.out.bodies.len();
+        self.scan_substitutions(joined);
+        self.out.incomplete |= dash.incomplete
+            || self.out.commands[commands..] != dash.commands[..]
+            || self.out.bodies[bodies..] != dash.bodies[..];
     }
 
     /// Substitutions inside text that otherwise stays data (unquoted heredocs, here-strings).
