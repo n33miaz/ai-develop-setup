@@ -14,6 +14,14 @@ Estado: só a linha de status abaixo; não há coleta de registros. Os registros
 
 O uso vem, nesta ordem, de `context_window.current_usage` numérico; do objeto `current_usage` (`input_tokens` mais os dois campos de cache, sem a saída); ou de `used_percentage` × `context_window_size`. Em formato desconhecido não escreve nada. Usa só os números do JSON: não abre `transcript_path` nem outro arquivo, e não há limite em MB.
 
-Padrões e textos (en, pt-BR) em [defaults/status-line.toml](../../../defaults/status-line.toml), embutidos na compilação; `--budget-tokens <n>` (mínimo 1000) e `--language <tag>` trocam. Opção inválida sai com código 2.
+Os limites vêm da política de orçamento de passagem, em [defaults/handoff-budget.toml](../../../defaults/handoff-budget.toml): a linha mostra o `switch_tokens` do papel escolhido. Papel sem `switch_tokens` (como `short`) mostra o contexto sobre o `warn_tokens` e não fala em troca. Nos demais papéis a linha não sinaliza a passagem do `warn_tokens`. O `mode` de `handoff.toml` não muda a linha.
+
+| Opção | Padrão | Efeito |
+|---|---|---|
+| `--role <nome>` | `interactive` | Papel da política que define os limites. |
+| `--budget-tokens <n>` | o da política | Troca o ponto de troca só nesta linha (mínimo 1000). |
+| `--language <tag>` | `en` | Idioma do texto (`en` ou `pt-BR`). |
+
+Papel padrão, idioma e textos ficam em [defaults/status-line.toml](../../../defaults/status-line.toml); os dois arquivos são embutidos na compilação. Opção inválida, inclusive papel que a política não define, sai com código 2. Se a política for inválida, não tiver o papel padrão ou der um limite abaixo de 1000 tokens, a linha fica vazia e o código é 0; `--budget-tokens` continua valendo.
 
 Ainda falta: gravar a configuração em cada ferramenta (com backup e desfazer), incluir o binário no pacote e conferir o comando em cada CLI.

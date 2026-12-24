@@ -4,15 +4,17 @@
 
 use std::collections::BTreeMap;
 
+use ads_core::handoff_budget::{DEFAULT_POLICY, HandoffBudget};
 use serde::Deserialize;
 use serde_json::Value;
 
 const DEFAULTS: &str = include_str!("../../../../defaults/status-line.toml");
 const MAX_MODEL_CHARS: usize = 40;
+const MIN_BUDGET_TOKENS: u64 = 1000;
 
 #[derive(Deserialize)]
 struct Defaults {
-    budget_tokens: u64,
+    role: String,
     language: String,
     text: BTreeMap<String, Text>,
 }
@@ -24,65 +26,113 @@ struct Text {
     over: String,
 }
 
+#[derive(Clone, Copy)]
+enum Limit {
+    Switch(u64),
+    /// The role only has a warning threshold, so the line never mentions a switch.
+    Warn(u64),
+}
+
 /// Budget and language of the line.
 pub struct Settings {
-    budget_tokens: u64,
+    /// `None` when the handoff budget policy gives no usable limit: nothing is printed.
+    limit: Option<Limit>,
     text: Text,
 }
 
 impl Settings {
-    /// Reads `--budget-tokens <n>` and `--language <tag>` over the shipped defaults.
+    /// Reads `--role <name>`, `--budget-tokens <n>` and `--language <tag>` over the shipped
+    /// defaults and handoff budget policy.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        Self::with_policy(DEFAULT_POLICY, args)
+    }
+
+    /// Same as [`Settings::from_args`], with the handoff budget policy given as TOML.
+    pub fn with_policy(
+        policy: &str,
+        args: impl IntoIterator<Item = String>,
+    ) -> Result<Self, String> {
         let mut defaults: Defaults = toml::from_str(DEFAULTS).map_err(|e| e.to_string())?;
+        let mut role = None;
+        let mut budget_tokens = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
             match flag.as_str() {
+                "--role" => role = Some(value),
                 "--budget-tokens" => {
-                    defaults.budget_tokens = value
+                    let tokens: u64 = value
                         .parse()
                         .map_err(|_| format!("invalid token budget: {value}"))?;
+                    budget_tokens = Some(tokens);
                 }
                 "--language" => defaults.language = value,
                 _ => return Err(format!("unknown option: {flag}")),
             }
         }
-        if defaults.budget_tokens < 1000 {
-            return Err("the token budget must be at least 1000".to_owned());
+        if budget_tokens.is_some_and(|tokens| tokens < MIN_BUDGET_TOKENS) {
+            return Err(format!(
+                "the token budget must be at least {MIN_BUDGET_TOKENS}"
+            ));
         }
+        let policy_limit = policy_limit(policy, role.as_deref(), &defaults.role)?;
         let text = defaults
             .text
             .remove(&defaults.language)
             .ok_or_else(|| format!("unsupported language: {}", defaults.language))?;
         Ok(Self {
-            budget_tokens: defaults.budget_tokens,
+            limit: budget_tokens.map(Limit::Switch).or(policy_limit),
             text,
         })
     }
 }
 
-/// Returns the line, or `None` when the input shape is unknown.
+/// An unknown requested role is an option error; a policy that cannot be used is not.
+fn policy_limit(
+    policy: &str,
+    requested: Option<&str>,
+    default_role: &str,
+) -> Result<Option<Limit>, String> {
+    let Ok(policy) = HandoffBudget::from_toml(policy) else {
+        return Ok(None);
+    };
+    let Some(budget) = policy.role(requested.unwrap_or(default_role)) else {
+        return requested.map_or(Ok(None), |role| Err(format!("unknown role: {role}")));
+    };
+    let (tokens, limit) = match budget.switch_tokens() {
+        Some(tokens) => (tokens, Limit::Switch(tokens)),
+        None => (budget.warn_tokens(), Limit::Warn(budget.warn_tokens())),
+    };
+    Ok((tokens >= MIN_BUDGET_TOKENS).then_some(limit))
+}
+
+/// Returns the line, or `None` when the input shape or the limit is unknown.
 pub fn render(input: &[u8], settings: &Settings) -> Option<String> {
+    let limit = settings.limit?;
     // PowerShell may prefix piped text with a byte order mark.
     let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
     let status: Value = serde_json::from_slice(input).ok()?;
     let used = used_tokens(status.get("context_window")?)? / 1000;
-    let budget = settings.budget_tokens / 1000;
+    let (Limit::Switch(budget) | Limit::Warn(budget)) = limit;
+    let budget = budget / 1000;
     let text = &settings.text;
     let context = text
         .context
         .replace("{used}", &used.to_string())
         .replace("{budget}", &budget.to_string());
-    let switch = if used < budget {
-        text.remaining
-            .replace("{left}", &(budget - used).to_string())
-    } else {
-        text.over.clone()
+    let switch = match limit {
+        Limit::Warn(_) => None,
+        Limit::Switch(_) if used < budget => Some(
+            text.remaining
+                .replace("{left}", &(budget - used).to_string()),
+        ),
+        Limit::Switch(_) => Some(text.over.clone()),
     };
-    Some(match model_name(&status) {
-        Some(model) => format!("{model} | {context} | {switch}"),
-        None => format!("{context} | {switch}"),
-    })
+    let parts: Vec<String> = [model_name(&status), Some(context), switch]
+        .into_iter()
+        .flatten()
+        .collect();
+    Some(parts.join(" | "))
 }
 
 fn used_tokens(window: &Value) -> Option<u64> {
