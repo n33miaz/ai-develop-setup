@@ -10,12 +10,12 @@ Depois de trocar o ponteiro `current`, `--update` conferia só os arquivos da ve
 
 1. **Ordem.** A conferência roda depois da troca do ponteiro e da conferência dos arquivos. Assim só são iniciados arquivos iguais aos do pacote assinado, e a falha usa a volta automática e o diário que já existem.
 2. **O que conta como saudável.** O lançador inicia o host de terminal, o daemon e a casca de `versions/<nova>`, por caminho absoluto, com o mesmo supervisor de `--check-ready`. A casca roda sem janela: recebe porta e token pelo canal privado, autentica no daemon e termina com sucesso. Todos os processos são encerrados antes de o comando seguir.
-3. **Resultado.** Resposta autenticada dentro do prazo: a versão fica (`update: done`). Prazo esgotado (`check_timeout`), daemon que não para de cair, sonda recusada, programa ausente ou Ctrl+C (`check_rejected`): volta à versão anterior.
+3. **Resultado.** Resposta autenticada dentro do prazo: a versão fica (`update: done`), mesmo que o encerramento dos processos da conferência termine depois do prazo. Prazo esgotado (`check_timeout`), daemon que não para de cair, sonda recusada, programa ausente ou Ctrl+C (`check_rejected`): volta à versão anterior.
 4. **Parâmetros.** `timeout_ms` (60000) e `poll_ms` (100) de `defaults/readiness.toml`. O intervalo entre reinícios do daemon e o teto de quedas vêm de `defaults/launcher.toml`.
 5. **Dados do usuário fechados.** O daemon recebe `--without-storage`: não abre o banco nem o cofre e não atende fila nem aprovações. Abrir o banco aplicaria a migração da versão nova antes de ela ser aceita, e a versão anterior poderia não conseguir mais abri-lo.
 6. **Isolamento.** A conferência usa uma pasta de controle própria e um canal de host próprio, criados na pasta de instalação, fora de `versions/`, e apagados no fim. Nada é escrito na pasta da versão, e um host da versão anterior em uso não é tocado.
 
-O commit esperado, também pedido pela ADR 0015, fica coberto pelo recibo da versão conferido logo antes e pelos caminhos absolutos: o programa que responde é o do pacote.
+O commit esperado, também pedido pela ADR 0015, ainda não é conferido. O recibo e os caminhos absolutos provam que o programa que responde é o do pacote assinado, não que ele foi compilado do commit do manifesto: a resposta do daemon não informa o commit. A falta fica registrada em [riscos](../risks.md#atualização-ruim-instalada).
 
 ## Opções recusadas
 

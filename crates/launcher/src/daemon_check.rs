@@ -61,7 +61,7 @@ impl Drop for ControlFolder {
 }
 
 /// One attempt of at most `remaining`; every process it starts has ended when it returns.
-/// `Intact` means the daemon answered, `Pending` that the time ran out first. `root` receives the
+/// `IntactInTime` means the daemon answered, `Pending` that the time ran out first. `root` receives the
 /// temporary control folder and must be outside `version`.
 pub(crate) fn observe(
     version: &Path,
@@ -70,7 +70,7 @@ pub(crate) fn observe(
     remaining: Duration,
 ) -> Observation {
     match attempt(version, root, poll_ms, remaining) {
-        Ok(()) => Observation::Intact,
+        Ok(()) => Observation::IntactInTime,
         Err(error) if error.kind() == io::ErrorKind::TimedOut => Observation::Pending,
         Err(_) => Observation::Rejected,
     }

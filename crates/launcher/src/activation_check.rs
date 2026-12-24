@@ -10,6 +10,9 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Observation {
     Intact,
+    /// Confirmed within `remaining` by the probe itself, which may return later: what it does
+    /// after the answer, such as ending processes, does not count against the deadline.
+    IntactInTime,
     /// Not confirmed yet; worth asking again until the deadline.
     Pending,
     /// Will not recover by waiting; roll back at once.
@@ -107,7 +110,7 @@ pub(crate) fn await_activation(
         let elapsed_ms = saturate_millis(elapsed.as_millis());
         let reason = match observation {
             Observation::Intact if elapsed > timeout => RollbackReason::Timeout,
-            Observation::Intact => {
+            Observation::Intact | Observation::IntactInTime => {
                 return Decision::Accepted {
                     attempts,
                     elapsed_ms,

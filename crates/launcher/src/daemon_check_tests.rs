@@ -52,7 +52,7 @@ fn observed(mode: &str, remaining: Duration) -> (Observation, Duration) {
 
 #[test]
 fn a_daemon_that_answers_is_healthy() {
-    assert_eq!(observed("", LIMIT).0, Observation::Intact);
+    assert_eq!(observed("", LIMIT).0, Observation::IntactInTime);
 }
 
 #[test]

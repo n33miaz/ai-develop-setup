@@ -642,6 +642,47 @@ fn update_is_done_only_after_the_new_daemon_answers() {
     assert_eq!(line, format!("update: done ({V1} -> {V2})"));
 }
 
+/// A clock the observation itself can move forward.
+impl Clock for std::rc::Rc<std::cell::Cell<std::time::Duration>> {
+    fn elapsed(&self) -> std::time::Duration {
+        self.get()
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.set(self.get() + duration);
+    }
+}
+
+#[test]
+fn update_keeps_a_daemon_that_answered_in_time_when_cleanup_passes_the_deadline() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let clock = std::rc::Rc::new(std::cell::Cell::new(std::time::Duration::ZERO));
+
+    let line = run_with_check(
+        true,
+        false,
+        data_local(&data),
+        request_for(&package_of(V2, b"daemon two")),
+        &[],
+        Checks {
+            files: |_: &ProductRoot, _: &str, _| Observation::Intact,
+            // Answered during the last wait; ending the processes took one more second.
+            daemon: |_: &ProductRoot, _: &str, remaining| {
+                clock.set(clock.get() + remaining + std::time::Duration::from_secs(1));
+                Observation::IntactInTime
+            },
+        },
+        &mut clock.clone(),
+    )
+    .unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V2)
+    );
+}
+
 #[test]
 fn update_rolls_back_when_the_new_daemon_is_not_ready() {
     for (answer, reason) in [
