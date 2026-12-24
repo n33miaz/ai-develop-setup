@@ -96,13 +96,15 @@ fn observe_with(
         let Err(error) = attempt(version, root, poll_ms, left(), &mut control) else {
             return Observation::IntactInTime;
         };
-        if error.kind() == io::ErrorKind::TimedOut {
-            return Observation::Pending;
-        }
+        let timed_out = error.kind() == io::ErrorKind::TimedOut;
         let cause = error.to_string();
-        if reported.as_ref() != Some(&cause) {
+        // An attempt cut short by the deadline adds nothing to a cause already reported.
+        if reported.as_ref() != Some(&cause) && !(timed_out && reported.is_some()) {
             report(&cause);
             reported = Some(cause);
+        }
+        if timed_out {
+            return Observation::Pending;
         }
         if !worth_retrying(&error) {
             return Observation::Rejected;

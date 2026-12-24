@@ -383,13 +383,14 @@ encerrados antes de o comando terminar.
 | Situação | Resultado |
 |---|---|
 | O daemon responde dentro do prazo | `update: done (<anterior> -> <nova>)` |
-| O prazo acaba sem resposta, ou com outro processo ainda segurando um arquivo da conferência | volta à versão anterior, motivo `check_timeout` |
-| O daemon não para de cair, a casca recusa a resposta, falta um programa, o lançador não consegue preparar a conferência ou o usuário aperta Ctrl+C | volta à versão anterior, motivo `check_rejected` |
+| O prazo acaba sem resposta, com o host de terminal ainda sem responder ou com outro processo ainda segurando um arquivo ou programa da conferência | volta à versão anterior, motivo `check_timeout` |
+| O daemon ou o host não para de cair, a casca recusa a resposta, falta um programa, o lançador não consegue preparar a conferência ou o usuário aperta Ctrl+C | volta à versão anterior, motivo `check_rejected` |
 | A sessão é elevada (administrador) e criaria arquivos em nome do grupo Administradores | recusa antes de trocar a versão, também com `--dry-run`: `nothing was changed` |
 
-Um arquivo segurado por pouco tempo por outro processo (uma varredura de antivírus, por exemplo) só faz
-a conferência tentar de novo até o prazo. Fora o próprio fim do prazo, a causa sai no stderr, na linha
-`ads-launcher: daemon readiness check: <causa>`.
+Um arquivo ou programa segurado por outro processo (uma varredura de antivírus, por exemplo) e um host
+que demora a responder só fazem a conferência tentar de novo até o prazo, sem contar para
+`crash_window_limit`; o mesmo vale para o daemon e o host em `--check-ready`. A causa sai no stderr, na
+linha `ads-launcher: daemon readiness check: <causa>`.
 
 | Chave de `defaults/readiness.toml` | Padrão | Uso |
 |---|---|---|

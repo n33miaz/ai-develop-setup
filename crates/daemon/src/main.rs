@@ -2,9 +2,10 @@
 
 mod recover;
 
+use ads_contracts::daemon_exit::HOST_UNAVAILABLE;
 use ads_core::vault::Vault;
 use ads_daemon::api::{ApiError, LocalApi};
-use ads_daemon::pty_client::{ClientConfig, PtyClient};
+use ads_daemon::pty_client::{ClientConfig, ClientError, PtyClient};
 use ads_daemon::startup::{InstanceLock, attach_product_controls, load_config};
 use ads_daemon::tool_launcher::ToolLauncher;
 use std::process::ExitCode;
@@ -80,8 +81,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             PtyClient::connect(&host_config, ClientConfig::recommended(&host_config)),
         )
         .await
-        .map_err(|_| ApiError::Unavailable)?
-        .map_err(|_| ApiError::Unavailable)?;
+        .map_err(|_| ClientError::Transport)??;
         let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
         let max_list_bytes = config.approval_list_max_bytes;
         let api = LocalApi::bind(config, host, Arc::new(launcher)).await?;
@@ -118,7 +118,11 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ads-daemon: {error}");
-            ExitCode::FAILURE
+            // Only the connection to the host fails with a `ClientError`.
+            match error.downcast_ref() {
+                Some(ClientError::Transport | ClientError::Disconnected) => HOST_UNAVAILABLE.into(),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

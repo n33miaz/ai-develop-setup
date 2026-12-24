@@ -123,6 +123,69 @@ fn a_file_held_until_the_deadline_is_pending_and_its_cause_is_reported_once() {
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
 
+/// Longer than the crash limit takes with the shipped waits between attempts.
+const PAST_THE_CRASH_LIMIT: Duration = Duration::from_secs(8);
+
+/// Holds `program` past the crash limit, but not until the deadline.
+fn observed_with_held(program: &str, mode: &str) -> Observation {
+    let (root, version) = installed(mode);
+    let held = hold(&version.join(program));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(PAST_THE_CRASH_LIMIT);
+        drop(held);
+    });
+    let answer = observe(&version, &root.0, 20, LIMIT);
+    release.join().unwrap();
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    answer
+}
+
+#[test]
+fn a_daemon_program_held_past_the_crash_limit_does_not_condemn_the_version() {
+    let answer = observed_with_held("ads-daemon.exe", "");
+    assert_eq!(answer, Observation::IntactInTime);
+}
+
+#[test]
+fn a_host_program_held_past_the_crash_limit_does_not_condemn_the_version() {
+    let answer = observed_with_held("ads-ptyhost.exe", "needs-host");
+    assert_eq!(answer, Observation::IntactInTime);
+}
+
+#[test]
+fn a_shell_program_held_past_the_crash_limit_does_not_condemn_the_version() {
+    let answer = observed_with_held("ads-shell.exe", "");
+    assert_eq!(answer, Observation::IntactInTime);
+}
+
+#[test]
+fn a_host_slow_to_answer_does_not_condemn_the_version() {
+    let (answer, elapsed) = observed("slow-host", LIMIT);
+    assert_eq!(answer, Observation::IntactInTime);
+    assert!(elapsed >= PAST_THE_CRASH_LIMIT, "{elapsed:?}");
+}
+
+#[test]
+fn a_host_that_keeps_exiting_is_rejected_before_the_deadline() {
+    let (answer, elapsed) = observed("broken-host", LIMIT);
+    assert_eq!(answer, Observation::Rejected);
+    assert!(elapsed < LIMIT, "{elapsed:?}");
+}
+
+#[test]
+fn a_daemon_program_held_until_the_deadline_is_pending_with_its_cause() {
+    let (root, version) = installed("");
+    let held = hold(&version.join("ads-daemon.exe"));
+    let mut causes = Vec::new();
+    let answer = observe_with(&version, &root.0, 20, PAST_THE_CRASH_LIMIT, |cause| {
+        causes.push(cause.to_owned());
+    });
+    drop(held);
+    assert_eq!(answer, Observation::Pending);
+    let cause = io::Error::from_raw_os_error(32);
+    assert_eq!(causes, [format!("daemon readiness check failed: {cause}")]);
+}
+
 #[test]
 fn an_interrupt_is_never_retried() {
     assert!(!worth_retrying(&io::ErrorKind::Interrupted.into()));

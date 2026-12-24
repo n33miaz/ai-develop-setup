@@ -21,6 +21,10 @@ comandos de fila respondem `QUEUE_NOT_CONFIGURED`. O lançador o usa só na
 daemon precisa continuar aceitando esse argumento, porque um lançador de versão anterior pode
 conferir uma versão mais nova.
 
+Na partida, se o host de terminal ainda não responde, o daemon sai com o código 75
+(`ads_contracts::daemon_exit::HOST_UNAVAILABLE`), e não 1: na conferência, o lançador tenta de novo
+sem contar uma queda.
+
 ## Portão de ações de arquivo
 
 Na composição de auditoria, passe `ToolLauncher::workdirs()` à abertura e à recuperação.

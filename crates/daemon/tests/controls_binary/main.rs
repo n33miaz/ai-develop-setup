@@ -17,6 +17,7 @@ fn main() -> std::process::ExitCode {
         Some("--instance-lock") => return daemon::run(windows::FileVault::from_env()),
         Some(windows::STUB_TOOL) => windows::stub_tool(),
         _ => {
+            windows::a_daemon_whose_host_does_not_answer_says_so();
             windows::daemon_serves_queue_and_approvals();
             windows::an_enabled_queue_runs_a_task_and_moves_it_to_review();
         }

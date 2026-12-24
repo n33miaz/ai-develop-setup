@@ -152,20 +152,17 @@ async fn authenticate(bootstrap: &Bootstrap) -> Result<WebSocketStream<TcpStream
     Ok(socket)
 }
 
+/// Has no limit of its own: whoever starts the check ends it at the deadline.
 pub(super) async fn check_ready(bootstrap: &Bootstrap) -> Result<(), &'static str> {
-    timeout(DEADLINE, async {
-        let mut socket = authenticate(bootstrap).await?;
-        socket
-            .send(Message::Ping(Default::default()))
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        match socket.next().await {
-            Some(Ok(Message::Pong(bytes))) if bytes.is_empty() => Ok(()),
-            _ => Err(UNAVAILABLE),
-        }
-    })
-    .await
-    .map_err(|_| UNAVAILABLE)?
+    let mut socket = authenticate(bootstrap).await?;
+    socket
+        .send(Message::Ping(Default::default()))
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    match socket.next().await {
+        Some(Ok(Message::Pong(bytes))) if bytes.is_empty() => Ok(()),
+        _ => Err(UNAVAILABLE),
+    }
 }
 
 async fn connect_socket(

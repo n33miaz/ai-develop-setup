@@ -52,7 +52,7 @@ $timer.Stop()
 
 O comando inicia o lançador em modo desktop (`shell_autostart = true`). Para reproduzir uma instalação com configuração própria, acrescente `--config <arquivo.toml>` após o prazo.
 
-O argumento é o prazo total de prontidão em segundos inteiros positivos. O smoke usa 60 s, incluindo a espera pelo host, pelo daemon e pelo pipe de inicialização. A casca roda sem janela, confere a prova do daemon, autentica com `auth.hello` e espera um `Pong` em resposta ao `Ping` vazio na mesma conexão WebSocket de loopback. A troca de rede tem ainda o limite de 5 s da ponte desktop.
+O argumento é o prazo total de prontidão em segundos inteiros positivos. O smoke usa 60 s, incluindo a espera pelo host, pelo daemon e pelo pipe de inicialização. A casca roda sem janela, confere a prova do daemon, autentica com `auth.hello` e espera um `Pong` em resposta ao `Ping` vazio na mesma conexão WebSocket de loopback. A troca de rede não tem limite próprio: vale o prazo total.
 
 | Código | Resultado |
 |---|---|

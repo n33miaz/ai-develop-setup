@@ -28,6 +28,7 @@ poll_ms = 100
 restart_initial_ms = 250
 restart_max_ms = 10000
 # Duração da janela móvel e limite de falhas por filho. Saídas e falhas de spawn contam.
+# Na consulta de prontidão não contam o programa segurado por outro processo nem o host que ainda não responde.
 crash_window_ms = 600000
 crash_window_limit = 5
 
