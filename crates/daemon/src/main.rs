@@ -40,6 +40,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         };
         let recovery = recover::Request::take(&mut args)?;
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
+        let without_storage = args.next_if(|arg| arg == "--without-storage").is_some();
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
         let (config, host_config, tools, storage, api_adapter) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
@@ -88,14 +89,19 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             Some(calls) => api.with_usage(calls),
             None => api,
         };
-        let api = attach_product_controls(
-            api,
-            storage,
-            vault,
-            instance_lock.as_ref(),
-            &workdirs,
-            max_list_bytes,
-        );
+        // A readiness check must not migrate the user's database nor start queued tasks.
+        let api = if without_storage {
+            api
+        } else {
+            attach_product_controls(
+                api,
+                storage,
+                vault,
+                instance_lock.as_ref(),
+                &workdirs,
+                max_list_bytes,
+            )
+        };
         if desktop {
             let mut bootstrap = zeroize::Zeroizing::new(api.desktop_bootstrap()?);
             // A closed or unavailable window must not interrupt the daemon.

@@ -14,6 +14,7 @@ use crate::{
     activation_check::{
         CheckSettings, Clock, Decision, Observation, Probe, SystemClock, await_activation,
     },
+    daemon_check,
     install::{PointerTarget, ProductRoot},
     installer_apply::{
         self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
@@ -22,6 +23,7 @@ use crate::{
     installer_config::InstallerConfig,
     journal,
 };
+use ads_launcher::readiness_timing::ReadinessSettings;
 
 /// Whether a failed observation may still succeed by asking again: the deadline ran out, or
 /// another process (an antivirus scan, an indexer) briefly holds a file or folder it needs.
@@ -46,8 +48,7 @@ fn observed(error: &io::Error) -> Observation {
     }
 }
 
-/// Intact means the new version is current and its install receipt still matches its files. The
-/// daemon is not started: its control folder would land in the version folder and break the receipt.
+/// Intact means the new version is current and its install receipt still matches its files.
 /// An integrity or access error is a rejection; only a transient one (see `is_transient`) is pending.
 /// It gives up with `Pending` once `remaining` is spent.
 fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) -> Observation {
@@ -62,6 +63,28 @@ fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) 
     }
 }
 
+/// Runs after `observe_activation`, so only files that match the signed package are started.
+fn observe_daemon(product: &ProductRoot, target: &str, remaining: Duration) -> Observation {
+    if !DAEMON_CHECKED {
+        return Observation::Intact;
+    }
+    daemon_check::observe(
+        &product.version_dir(target),
+        product.path(),
+        ReadinessSettings::defaults().poll_ms,
+        remaining,
+    )
+}
+
+/// The probe is the desktop shell, which only the Windows package has.
+const DAEMON_CHECKED: bool = cfg!(windows);
+
+/// The two questions a new version must answer to stay current, asked in this order.
+struct Checks<F, D> {
+    files: F,
+    daemon: D,
+}
+
 struct ActivationProbe<F>(F);
 
 impl<F: FnMut(Duration) -> Observation> Probe for ActivationProbe<F> {
@@ -71,14 +94,15 @@ impl<F: FnMut(Duration) -> Observation> Probe for ActivationProbe<F> {
 }
 
 fn verify_activation(
-    probe: &mut impl Probe,
+    name: &str,
+    observe: impl FnMut(Duration) -> Observation,
     clock: &mut impl Clock,
     settings: CheckSettings,
 ) -> Result<(), String> {
-    match await_activation(probe, clock, settings) {
+    match await_activation(&mut ActivationProbe(observe), clock, settings) {
         Decision::Accepted { .. } => Ok(()),
         Decision::RollbackRequired { reason, .. } => Err(format!(
-            "the new version failed the installed files check ({})",
+            "the new version failed the {name} ({})",
             reason.label()
         )),
     }
@@ -166,7 +190,10 @@ pub(crate) fn run_command(
         local_app_data,
         request,
         protected,
-        observe_activation,
+        Checks {
+            files: observe_activation,
+            daemon: observe_daemon,
+        },
         &mut SystemClock::start(),
     )
 }
@@ -177,7 +204,10 @@ fn run_with_check(
     local_app_data: Option<OsString>,
     request: PackageRequest,
     protected: &[PathBuf],
-    observe: impl Fn(&ProductRoot, &str, Duration) -> Observation,
+    checks: Checks<
+        impl Fn(&ProductRoot, &str, Duration) -> Observation,
+        impl Fn(&ProductRoot, &str, Duration) -> Observation,
+    >,
     clock: &mut impl Clock,
 ) -> Result<String, String> {
     require_consent(consent, dry_run)?;
@@ -185,6 +215,11 @@ fn run_with_check(
     let settings = CheckSettings {
         timeout_ms: config.activation_check_timeout_ms,
         poll_interval_ms: config.activation_check_poll_interval_ms,
+    };
+    let readiness = ReadinessSettings::defaults();
+    let daemon_settings = CheckSettings {
+        timeout_ms: readiness.timeout_ms,
+        poll_interval_ms: readiness.poll_ms,
     };
     let data = installer_apply::data_dir(local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
@@ -232,8 +267,14 @@ fn run_with_check(
         Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
             Err(error) => (journal_error_message(&error), true),
             Ok(()) => {
-                let mut probe = ActivationProbe(|remaining| observe(product, target, remaining));
-                match verify_activation(&mut probe, clock, settings) {
+                let files = |remaining| (checks.files)(product, target, remaining);
+                let daemon = |remaining| (checks.daemon)(product, target, remaining);
+                let verified = verify_activation("installed files check", files, clock, settings)
+                    .and_then(|()| {
+                        let name = "daemon readiness check";
+                        verify_activation(name, daemon, clock, daemon_settings)
+                    });
+                match verified {
                     Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
                     Err(error) => (error, true),
                 }

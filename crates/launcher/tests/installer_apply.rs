@@ -12,6 +12,10 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+#[path = "common/stub.rs"]
+mod stub;
+
 const BUILD: &str = "dev-20300102-0123456";
 const CONTENT: &[u8] = b"daemon bytes";
 const PREFIX: &str = "installer-apply-";
@@ -330,16 +334,28 @@ const NEXT_CONTENT: &[u8] = b"daemon v2 bytes";
 fn write_next_package(scratch: &Scratch) {
     fs::create_dir_all(scratch.0.join("pkg2/bin")).unwrap();
     fs::write(scratch.0.join("pkg2/bin/daemon"), NEXT_CONTENT).unwrap();
-    let digest: String = Sha256::digest(NEXT_CONTENT)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let entry = |path: &str, content: &[u8]| {
+        let digest: String = Sha256::digest(content)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        json!({ "path": path, "sha256": format!("sha256:{digest}") })
+    };
+    #[allow(unused_mut)]
+    let mut files = vec![entry("bin/daemon", NEXT_CONTENT)];
+    // On Windows the update starts these before it keeps the new version.
+    #[cfg(windows)]
+    for name in stub::PROGRAMS {
+        let program = stub::program(&scratch.0);
+        fs::write(scratch.0.join("pkg2").join(name), program).unwrap();
+        files.push(entry(name, program));
+    }
     let manifest = json!({
         "version": 1,
         "build": NEXT_BUILD,
         "commit": "abcdef0123456789abcdef0123456789abcdef01",
         "created_at": "2030-01-03T03:04:05Z",
-        "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
+        "files": files,
     })
     .to_string();
     fs::write(scratch.0.join("pkg2.update.json"), &manifest).unwrap();

@@ -221,6 +221,11 @@ impl ProductRoot {
         &self.path
     }
 
+    /// The folder of an installed `version`, which the caller has already checked.
+    pub(crate) fn version_dir(&self, version: &str) -> PathBuf {
+        self.versions_dir().join(version)
+    }
+
     fn versions_dir(&self) -> PathBuf {
         self.path.join(&self.layout.versions_dir_name)
     }

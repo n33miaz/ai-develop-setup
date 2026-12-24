@@ -6,8 +6,12 @@ use ads_core::{
 use ads_daemon::events::new_id;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
+
+/// `QUEUE_NOT_CONFIGURED` of the local API.
+const QUEUE_NOT_CONFIGURED: i64 = -32015;
 
 #[derive(Default)]
 pub(crate) struct MemoryVault(Mutex<BTreeMap<String, Secret>>);
@@ -96,20 +100,45 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
     std::fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
 
     let _host = Process::host(&host_config);
-    let mut daemon = Process::start(
-        Command::new(std::env::current_exe().unwrap())
-            .arg("--instance-lock")
-            .arg(control.join("daemon.lock"))
-            .arg("--config")
-            .arg(config)
-            .arg("--host-config")
-            .arg(host_config)
-            .env_clear()
-            .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-            .env("TEMP", &root)
-            .env("TMP", &root)
-            .env("LOCALAPPDATA", profile),
-    );
+    let start = |storage_flag: &[&str]| {
+        Process::start(
+            Command::new(std::env::current_exe().unwrap())
+                .arg("--instance-lock")
+                .arg(control.join("daemon.lock"))
+                .args(storage_flag)
+                .arg("--config")
+                .arg(&config)
+                .arg("--host-config")
+                .arg(&host_config)
+                .env_clear()
+                .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+                .env("TEMP", &root)
+                .env("TMP", &root)
+                .env("LOCALAPPDATA", &profile),
+        )
+    };
+
+    // The same files with and without the flag, so only the flag can keep the storage closed.
+    let mut daemon = start(&["--without-storage"]);
+    let launch_url = daemon.read_ready();
+    tokio::time::timeout(TIMEOUT, async {
+        let mut ws = authenticate(&launch_url).await;
+        for method in ["queue.get", "queue.create"] {
+            let reply = exchange(&mut ws, method, json!({"queue_id": "queue-01"})).await;
+            assert_eq!(
+                reply["error"]["code"], QUEUE_NOT_CONFIGURED,
+                "{method}: {reply}"
+            );
+        }
+    })
+    .await
+    .expect("the daemon without storage did not answer");
+    drop(daemon);
+    assert_eq!(entries(&profile), ["ads"]);
+    assert_eq!(entries(&profile.join("ads")), ["local-identities.toml"]);
+    assert!(!root.join("audit").exists());
+
+    let mut daemon = start(&[]);
     let launch_url = daemon.read_ready();
     tokio::time::timeout(TIMEOUT, async {
         let mut ws = authenticate(&launch_url).await;
@@ -133,5 +162,15 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
     })
     .await
     .expect("queue and approval commands did not finish");
+    assert!(root.join("audit/audit.db").is_file());
     println!("daemon_serves_queue_and_approvals passed");
+}
+
+fn entries(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }

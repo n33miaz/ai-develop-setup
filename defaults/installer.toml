@@ -99,9 +99,9 @@ manifest_public_key_file = "update-signing.pub"
 manifest_signature_suffix = ".sig"
 
 # Prazo, em milissegundos, para confirmar, depois de uma atualização, que a versão recém-ativada é a atual
-# e que os arquivos dela conferem com o recibo. Não inicia nem consulta o daemon. Passou disso, a decisão
-# é voltar à versão anterior. A volta tem um prazo igual, contado à parte, para repetir enquanto outro
-# processo segurar um arquivo. Aceito: 1 a 600000.
+# e que os arquivos dela conferem com o recibo. Não inicia o daemon: a conferência do daemon vem em seguida,
+# com o prazo de readiness.toml. Passou disso, a decisão é voltar à versão anterior. A volta tem um prazo
+# igual, contado à parte, para repetir enquanto outro processo segurar um arquivo. Aceito: 1 a 600000.
 activation_check_timeout_ms = 15000
 
 # Intervalo, em milissegundos, entre duas conferências ou duas tentativas de volta. Aceito: 1 a activation_check_timeout_ms.

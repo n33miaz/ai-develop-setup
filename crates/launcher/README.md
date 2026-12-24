@@ -164,7 +164,7 @@ inicial é a pasta `profiles` de `apply_folders`.
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
 | `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
-| `activation_check_timeout_ms` | `15000` | Prazo para o `--update` confirmar que a versão recém-ativada é a atual e que os arquivos dela conferem com o recibo final, sem iniciar o daemon; passou disso, o lançador volta à versão anterior. A volta automática tem um prazo igual, contado à parte, para repetir enquanto outro processo segurar um arquivo. No `--update` vale só o padrão embutido; a sobreposição `installer.toml` não é lida. Aceito: 1 a 600000. |
+| `activation_check_timeout_ms` | `15000` | Prazo para o `--update` confirmar que a versão recém-ativada é a atual e que os arquivos dela conferem com o recibo final, antes da [conferência do daemon](#conferência-do-daemon); passou disso, o lançador volta à versão anterior. A volta automática tem um prazo igual, contado à parte, para repetir enquanto outro processo segurar um arquivo. No `--update` vale só o padrão embutido; a sobreposição `installer.toml` não é lida. Aceito: 1 a 600000. |
 | `activation_check_poll_interval_ms` | `500` | Intervalo entre duas conferências, ou duas tentativas de volta, durante o prazo acima, também só o padrão embutido no `--update`. Aceito: 1 até o prazo. |
 | `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
 
@@ -359,9 +359,8 @@ Depois da troca, o comando confere que `current` nomeia a nova versão e que os 
 com o recibo final, e repete a conferência até `activation_check_timeout_ms` enquanto outro processo
 segurar um arquivo. Se não confirmar (`check_timeout`) ou se algo divergir (`check_rejected`), volta à
 versão anterior, mesmo que a pasta ou o recibo da versão nova tenha sumido ou esteja danificado; só a
-versão anterior precisa conferir com o recibo final dela. Essa conferência não inicia nem consulta o
-daemon: um daemon assinado que falha ao iniciar ainda termina em `update: done`, e a volta é manual,
-pelo rollback.
+versão anterior precisa conferir com o recibo final dela. Essa conferência não inicia o
+daemon; a [conferência do daemon](#conferência-do-daemon) vem em seguida.
 
 Uma falha antes da troca mantém a versão anterior em uso. Ao detectar uma falha depois da troca,
 o comando tenta restaurar o ponteiro automaticamente usando a versão anterior e relata o resultado.
@@ -372,6 +371,31 @@ recibo final (por exemplo, depois de um `check_timeout`), repetir o `--update` c
 ativa de novo sem copiar nada; um pacote com outro conteúdo ou uma pasta que não confere com o recibo
 é recusado, e a versão atual continua em uso. Uma falha ao gravar no diário pode exigir a
 inspeção do diário antes de outra atualização.
+
+### Conferência do daemon
+
+No Windows, com os arquivos conferidos, o `--update` inicia o host de terminal, o daemon e a casca de
+`versions/<nova>`, a casca sem janela, e espera uma resposta autenticada do daemon
+([ADR 0039](../../docs/adr/0039-daemon-readiness-check-after-update.md)). Todos os processos são
+encerrados antes de o comando terminar.
+
+| Situação | Resultado |
+|---|---|
+| O daemon responde dentro do prazo | `update: done (<anterior> -> <nova>)` |
+| O prazo acaba sem resposta | volta à versão anterior, motivo `check_timeout` |
+| O daemon não para de cair, a casca recusa a resposta, falta um programa ou o usuário aperta Ctrl+C | volta à versão anterior, motivo `check_rejected` |
+
+| Chave de `defaults/readiness.toml` | Padrão | Uso |
+|---|---|---|
+| `timeout_ms` | `60000` | Prazo total para a resposta. Aceito: 1 a 600000. |
+| `poll_ms` | `100` | Intervalo entre duas consultas. Aceito: 1 até o prazo. |
+
+Valem só os padrões embutidos no lançador. O daemon roda com
+[`--without-storage`](../daemon/README.md#modo-desktop), então o banco, o cofre e a fila do usuário
+ficam fechados. A conferência usa uma pasta `daemon-check-*` própria na pasta de instalação, apagada
+no fim, e um canal de host próprio: um host em uso não é tocado. Se o lançador for encerrado à
+força durante a conferência, essa pasta e o host dela podem sobrar, e a pasta que sobra faz
+`install_folder` sair `blocked` na desinstalação. Fora do Windows o daemon não é conferido.
 
 ## Plano de desinstalação
 
@@ -496,9 +520,7 @@ Uma lista inválida, repetida ou contraditória reprova a leitura das chaves e e
 e só relata o resultado ([relatório de simulação](../../docs/installer.md#relatório-de-simulação)). Sem `--manifest`, lê o arquivo vizinho `<dir>.update.json`.
 `--installer-apply --consent --package <dir>` e `--update --consent --package <dir>` rodam a mesma
 conferência antes de [instalar](#instalação-do-pacote) ou [atualizar](#atualização-de-versão) o
-pacote e conferem de novo a cópia. A conferência ainda não está ligada à inicialização. A consulta
-de saúde e a confirmação da ativação pelo daemon ficam para as entregas seguintes da
-[ADR 0015](../../docs/adr/0015-ci-built-artifact-with-verified-self-update.md).
+pacote e conferem de novo a cópia. A conferência ainda não está ligada à inicialização.
 
 ## Layout de instalação por usuário e desinstalação
 

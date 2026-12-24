@@ -1,0 +1,39 @@
+# 0039. Daemon readiness check after an update
+
+Status: proposta. Detalha a consulta de saúde depois da troca da [ADR 0015](0015-ci-built-artifact-with-verified-self-update.md).
+
+## Contexto
+
+Depois de trocar o ponteiro `current`, `--update` conferia só os arquivos da versão nova contra o recibo. Um daemon assinado que não inicia terminava em `update: done`, e a volta era manual. A ADR 0015 pede que o lançador espere a resposta de saúde da versão nova por 60 segundos e volte sozinho se ela não vier.
+
+## Decisão
+
+1. **Ordem.** A conferência roda depois da troca do ponteiro e da conferência dos arquivos. Assim só são iniciados arquivos iguais aos do pacote assinado, e a falha usa a volta automática e o diário que já existem.
+2. **O que conta como saudável.** O lançador inicia o host de terminal, o daemon e a casca de `versions/<nova>`, por caminho absoluto, com o mesmo supervisor de `--check-ready`. A casca roda sem janela: recebe porta e token pelo canal privado, autentica no daemon e termina com sucesso. Todos os processos são encerrados antes de o comando seguir.
+3. **Resultado.** Resposta autenticada dentro do prazo: a versão fica (`update: done`). Prazo esgotado (`check_timeout`), daemon que não para de cair, sonda recusada, programa ausente ou Ctrl+C (`check_rejected`): volta à versão anterior.
+4. **Parâmetros.** `timeout_ms` (60000) e `poll_ms` (100) de `defaults/readiness.toml`. O intervalo entre reinícios do daemon e o teto de quedas vêm de `defaults/launcher.toml`.
+5. **Dados do usuário fechados.** O daemon recebe `--without-storage`: não abre o banco nem o cofre e não atende fila nem aprovações. Abrir o banco aplicaria a migração da versão nova antes de ela ser aceita, e a versão anterior poderia não conseguir mais abri-lo.
+6. **Isolamento.** A conferência usa uma pasta de controle própria e um canal de host próprio, criados na pasta de instalação, fora de `versions/`, e apagados no fim. Nada é escrito na pasta da versão, e um host da versão anterior em uso não é tocado.
+
+O commit esperado, também pedido pela ADR 0015, fica coberto pelo recibo da versão conferido logo antes e pelos caminhos absolutos: o programa que responde é o do pacote.
+
+## Opções recusadas
+
+- **Pasta de controle padrão.** Fica dentro da pasta da versão e quebraria o recibo.
+- **Pasta temporária do sistema.** `%TEMP%` pode ser um caminho curto 8.3, que o daemon recusa.
+- **Banco real do usuário.** Provaria mais, mas uma versão recusada já teria mudado o banco e iniciado tarefas da fila.
+- **Conferir antes da troca.** Exigiria outro caminho de falha e de diário, sem ganho: a volta do ponteiro já é atômica.
+- **`--check-ready` do lançador novo, como processo filho.** Se o prazo acabar, os netos podem ficar rodando.
+
+## Consequências
+
+- **Contrato entre versões.** A atualização preserva o lançador, então um lançador antigo confere um daemon e uma casca mais novos. As versões seguintes precisam continuar aceitando `--without-storage` no daemon e `--check-ready` na casca; sem isso, toda atualização volta. Atualizar para um pacote anterior a esta decisão também termina em volta.
+- Migração do banco, cofre e fila da versão nova não são exercitados pela conferência.
+- Um computador lento ou uma varredura de antivírus acima do prazo causa uma volta desnecessária; repetir o `--update` ativa a mesma versão sem copiar de novo.
+- Encerrar o lançador à força durante a conferência pode deixar o host de terminal da conferência rodando e a pasta `daemon-check-*` no disco. Enquanto essa pasta existir, a desinstalação preserva a pasta de instalação (`blocked`).
+- Fora do Windows o daemon não é conferido, porque a sonda é a casca.
+- `--installer-apply` e `--rollback-apply` continuam conferindo só os arquivos.
+
+## Reversão
+
+Retirar a chamada em `update_command.rs` volta à conferência só dos arquivos. Nenhum formato gravado muda.

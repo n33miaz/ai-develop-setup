@@ -79,7 +79,7 @@ fn seed_install(data: &TestDir, build: &str, content: &[u8]) {
 }
 
 fn update(data: &TestDir, package: &TestDir) -> Result<String, String> {
-    run_command(true, false, data_local(data), request_for(package), &[])
+    update_on(data, package, observe_activation, &mut SystemClock::start())
 }
 
 fn product(data: &TestDir) -> ProductRoot {
@@ -197,7 +197,19 @@ fn accepts_an_explicit_manifest_path() {
     let mut request = request_for(&package);
     request.manifest = Some(custom);
 
-    let line = run_command(true, false, data_local(&data), request, &[]).unwrap();
+    let line = run_with_check(
+        true,
+        false,
+        data_local(&data),
+        request,
+        &[],
+        Checks {
+            files: observe_activation,
+            daemon: |_: &ProductRoot, _: &str, _| Observation::Intact,
+        },
+        &mut SystemClock::start(),
+    )
+    .unwrap();
 
     assert_eq!(line, format!("update: done ({V1} -> {V2})"));
     assert_eq!(
@@ -578,9 +590,105 @@ fn update_on(
         data_local(data),
         request_for(package),
         &[],
-        observe,
+        Checks {
+            files: observe,
+            daemon: |_: &ProductRoot, _: &str, _| Observation::Intact,
+        },
         clock,
     )
+}
+
+/// An update whose files are intact and whose daemon gives `answer`.
+fn update_with_daemon(
+    data: &TestDir,
+    package: &TestDir,
+    answer: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
+) -> Result<String, String> {
+    run_with_check(
+        true,
+        false,
+        data_local(data),
+        request_for(package),
+        &[],
+        Checks {
+            files: |_: &ProductRoot, _: &str, _| Observation::Intact,
+            daemon: answer,
+        },
+        &mut JumpClock(std::time::Duration::ZERO),
+    )
+}
+
+#[test]
+fn update_is_done_only_after_the_new_daemon_answers() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let asked = std::cell::Cell::new(false);
+
+    let line = update_with_daemon(
+        &data,
+        &package_of(V2, b"daemon two"),
+        |product, target, remaining| {
+            assert_eq!(target, V2);
+            assert_eq!(product.current_version().unwrap().as_deref(), Some(V2));
+            let timeout = ReadinessSettings::defaults().timeout_ms;
+            assert_eq!(remaining, std::time::Duration::from_millis(timeout));
+            asked.set(true);
+            Observation::Intact
+        },
+    )
+    .unwrap();
+
+    assert!(asked.get());
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn update_rolls_back_when_the_new_daemon_is_not_ready() {
+    for (answer, reason) in [
+        (Observation::Pending, "check_timeout"),
+        (Observation::Rejected, "check_rejected"),
+    ] {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error = update_with_daemon(&data, &package_of(V2, b"daemon two"), |_, _, _| answer)
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            format!(
+                "update failed: the new version failed the daemon readiness check ({reason}); \
+                 rolled back to {V1}"
+            )
+        );
+        assert_eq!(
+            product(&data).current_version().unwrap().as_deref(),
+            Some(V1)
+        );
+        assert_eq!(activation_history(&data).last().unwrap(), V1);
+    }
+}
+
+#[test]
+fn the_daemon_of_a_version_with_altered_files_is_never_started() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error = run_with_check(
+        true,
+        false,
+        data_local(&data),
+        request_for(&package_of(V2, b"daemon two")),
+        &[],
+        Checks {
+            files: |_: &ProductRoot, _: &str, _| Observation::Rejected,
+            daemon: |_: &ProductRoot, _: &str, _| panic!("started an altered version"),
+        },
+        &mut JumpClock(std::time::Duration::ZERO),
+    )
+    .unwrap_err();
+
+    assert!(error.contains("installed files check"), "{error}");
 }
 
 #[test]
@@ -649,7 +757,7 @@ fn update_rolls_back_on_a_rejected_observation() {
 }
 
 #[test]
-fn update_accepts_intact_files_without_starting_the_daemon() {
+fn update_accepts_intact_files() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
 

@@ -1,0 +1,86 @@
+use std::{collections::BTreeMap, fs, time::Duration};
+
+use super::*;
+use crate::supervisor::tests::TestDir;
+
+#[path = "../tests/common/stub.rs"]
+mod stub;
+
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// A product folder whose `versions/new` holds the three stand-in programs.
+fn installed(mode: &str) -> (TestDir, PathBuf) {
+    let build = TestDir::new();
+    let program = stub::program(&build.0);
+    let root = TestDir::new();
+    let version = root.0.join("versions/new");
+    fs::create_dir_all(&version).unwrap();
+    for name in stub::PROGRAMS {
+        fs::write(version.join(name), program).unwrap();
+    }
+    fs::write(version.join("mode"), mode).unwrap();
+    (root, version)
+}
+
+fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect()
+}
+
+/// Observes once and checks what every outcome must leave behind: the same version folder, no
+/// temporary folder and no running program, which Windows would refuse to remove.
+fn observed(mode: &str, remaining: Duration) -> (Observation, Duration) {
+    let (root, version) = installed(mode);
+    let before = files(&version);
+    let start = Instant::now();
+    let answer = observe(&version, &root.0, 20, remaining);
+    let elapsed = start.elapsed();
+    assert!(files(&version) == before, "the version folder changed");
+    let left: Vec<_> = fs::read_dir(&root.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["versions"]);
+    for name in stub::PROGRAMS {
+        fs::remove_file(version.join(name)).unwrap();
+    }
+    (answer, elapsed)
+}
+
+#[test]
+fn a_daemon_that_answers_is_healthy() {
+    assert_eq!(observed("", LIMIT).0, Observation::Intact);
+}
+
+#[test]
+fn a_daemon_that_never_answers_is_pending_at_the_deadline() {
+    let limit = Duration::from_secs(2);
+    let (answer, elapsed) = observed("silent", limit);
+    assert_eq!(answer, Observation::Pending);
+    assert!(elapsed >= limit && elapsed < LIMIT, "{elapsed:?}");
+}
+
+#[test]
+fn a_refused_answer_is_rejected_without_waiting_for_the_deadline() {
+    let (answer, elapsed) = observed("refuse", LIMIT);
+    assert_eq!(answer, Observation::Rejected);
+    assert!(elapsed < LIMIT, "{elapsed:?}");
+}
+
+#[test]
+fn a_daemon_that_keeps_exiting_is_rejected_at_the_crash_limit() {
+    let (answer, elapsed) = observed("crash", LIMIT);
+    assert_eq!(answer, Observation::Rejected);
+    assert!(elapsed < LIMIT, "{elapsed:?}");
+}
+
+#[test]
+fn a_version_without_a_program_is_rejected_before_anything_starts() {
+    let (root, version) = installed("");
+    fs::remove_file(version.join("ads-shell.exe")).unwrap();
+    assert_eq!(observe(&version, &root.0, 20, LIMIT), Observation::Rejected);
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+}

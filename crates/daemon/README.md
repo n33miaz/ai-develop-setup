@@ -15,6 +15,12 @@ porta e token somente nesse canal. A API exige um upgrade sem cabeçalho
 `Origin` e mantém a conferência de `Host` e do token. O processo Rust da casca
 envia `auth.hello` antes de encaminhar mensagens da janela.
 
+Depois de `--desktop`, `--without-storage` deixa o daemon sem banco, cofre, fila e aprovações: os
+comandos de fila respondem `QUEUE_NOT_CONFIGURED`. O lançador o usa só na
+[conferência do daemon](../launcher/README.md#conferência-do-daemon) depois de uma atualização. O
+daemon precisa continuar aceitando esse argumento, porque um lançador de versão anterior pode
+conferir uma versão mais nova.
+
 ## Portão de ações de arquivo
 
 Na composição de auditoria, passe `ToolLauncher::workdirs()` à abertura e à recuperação.
