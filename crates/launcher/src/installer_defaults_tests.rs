@@ -202,6 +202,7 @@ fn rejects_missing_or_mistyped_settings() {
         assert!(error.to_string().contains(key), "{error}");
 
         let mistyped = if key.starts_with("tool_status_")
+            || key.starts_with("activation_check_")
             || key.starts_with("bootstrap_max_")
             || key == "uninstall_max_depth"
         {

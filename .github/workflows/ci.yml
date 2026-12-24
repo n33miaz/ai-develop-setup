@@ -208,22 +208,23 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.sha }}
+          # O núcleo embute arquivos de `defaults/`: os cinco jobs que o compilam aceitam a pasta inteira, sem lista de nomes.
           # Casca: janela, interface, processos do teste, dependências e entradas da compilação.
-          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/(action-gate|api-adapter|budget|handoff|handoff-budget|harnesses|instructions-drift|integrations|limit-resume|memory-layers|organize|queue|refusal|routing|daemon|fs-executor|installer|launcher|ptyhost|storage|instructions|devflow|fs-instructions|e2e)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
-          # Interface: ela mesma e o que ela lê dos contratos (tipos gerados e os Schemas do teste de contrato).
+          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           UI_PATHS: '^(ui/|contracts/generated/|contracts/schemas/)'
           # Contratos: os Schemas e as ferramentas, os tipos Rust gerados deles e o que muda a forma como o rustfmt os escreve.
           CONTRACTS_PATHS: '^(contracts/|crates/contracts/|rust-toolchain\.toml$|rustfmt\.toml$)'
           # PTY: host, daemon, adaptadores ligados a ele, núcleo, contratos, parâmetros, workflow e entradas da compilação.
-          PTY_PATHS: '^(crates/ptyhost/|crates/daemon/|crates/testkit/|crates/contracts/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|crates/storage/|crates/(child-env|core)/|crates/private-dir/|contracts/|defaults/(action-gate|api-adapter|budget|handoff|handoff-budget|harnesses|instructions-drift|integrations|limit-resume|memory-layers|organize|queue|refusal|routing|daemon|fs-executor|installer|ptyhost|storage|instructions|devflow|fs-instructions)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          PTY_PATHS: '^(crates/ptyhost/|crates/daemon/|crates/testkit/|crates/contracts/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|crates/storage/|crates/(child-env|core)/|crates/private-dir/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Executor de arquivos: o crate, o portão que ele julga de novo, os parâmetros dos dois, este workflow e
           # tudo que muda o resultado da compilação.
-          FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|handoff-budget|harnesses|instructions-drift|integrations|limit-resume|memory-layers|organize|queue|refusal|routing|fs-executor|instructions|devflow|fs-instructions)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
-          STORAGE_PATHS: '^(crates/storage/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|handoff-budget|harnesses|instructions-drift|integrations|limit-resume|memory-layers|organize|queue|refusal|routing|storage|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
-          # Cofre: o crate, as dependências dele no workspace, este workflow e as entradas da compilação.
-          VAULT_PATHS: '^(crates/adapters/vault/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/(action-gate|budget|handoff|handoff-budget|harnesses|instructions-drift|integrations|limit-resume|memory-layers|organize|queue|refusal|routing|instructions|devflow)\.toml$|defaults/instructions/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
-          # Lançador: o crate, as dependências dele no workspace, os parâmetros dele, este workflow e as entradas da compilação.
-          LAUNCHER_PATHS: '^(crates/(launcher|contracts|child-env|private-dir|testkit)/|contracts/|defaults/(harnesses|host-tuning|installer|launcher|readiness|release-keys)\.toml$|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          STORAGE_PATHS: '^(crates/storage/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          # Cofre: o crate, os adaptadores de ferramenta testados no mesmo job, as dependências deles no workspace, este workflow e as entradas da compilação.
+          VAULT_PATHS: '^(crates/adapters/(antigravity|claude|codex|vault)/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          # Lançador: o crate, as dependências dele no workspace, os parâmetros dele, as ferramentas testadas no mesmo job, este
+          # workflow e as entradas da compilação.
+          LAUNCHER_PATHS: '^(crates/(launcher|contracts|child-env|private-dir|testkit)/|contracts/|defaults/(harnesses|host-tuning|installer|launcher|machine-facts|readiness|release-keys)\.toml$|tools/(check_script|machine_facts|test_check_script)\.py$|tools/check_script\.ps1$|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
         run: |
           set -euo pipefail
           # Roda tudo no push na develop e na dúvida (disparo manual, push sem base conhecida, diff impossível).
@@ -475,8 +476,7 @@ jobs:
           grep -Fx 'Browser without a launch link shows sample guidance' "$RUNNER_TEMP/browser-terminal.log"
 
   # ConPTY real e Job Object só existem no Windows: os testes do ptyhost (com os 20 ciclos de abrir e fechar
-  # sessão), o cliente do daemon, os parâmetros de abertura das ferramentas e o lint do código exclusivo do
-  # Windows rodam aqui (ADR 0013).
+  # sessão), o cliente do daemon e o lint do código exclusivo do Windows rodam aqui (ADR 0013).
   pty-windows:
     name: pty-windows
     needs: changes
@@ -509,11 +509,6 @@ jobs:
         run: cargo build --locked -p ads-ptyhost -j 2
       - name: Testes do cliente do daemon (inclui o binário real)
         run: cargo test --locked -p ads-daemon -j 2 -- --nocapture
-      - name: Parâmetros de abertura das ferramentas (caminhos e ambiente do Windows)
-        run: |
-          cargo test --locked -p ads-core --lib -j 2
-          cargo test --locked -p ads-child-env -j 2
-          cargo test --locked -p ads-adapter-claude -p ads-adapter-codex -p ads-adapter-antigravity -j 2
 
   # Junção, ponto de reanálise e a remoção de link de pasta só existem no Windows: os testes do executor de
   # arquivos rodam aqui também (no Linux eles já rodam no job `rust`); no PR, só se uma entrada do job muda (ADR 0013).
@@ -537,10 +532,11 @@ jobs:
         run: |
           rustup toolchain install
           rustc --version
+      # Só restaura: quem salva este cache é o job `vault-windows`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: fs-windows
-          save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
+          shared-key: windows-small
+          save-if: false
       - name: Lint do executor no Windows (avisos como erro)
         run: cargo clippy --locked -p ads-adapter-fs --all-targets -- -D warnings
       - name: Testes do executor (inclui a junção)
@@ -558,6 +554,7 @@ jobs:
       run:
         shell: bash
     env:
+      CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -565,10 +562,11 @@ jobs:
           persist-credentials: false
       - name: Instalar a versão fixada em rust-toolchain.toml
         run: rustup toolchain install
+      # Só restaura: quem salva este cache é o job `vault-windows`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: storage-windows
-          save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
+          shared-key: windows-small
+          save-if: false
       - name: Lint e testes do armazenamento no Windows
         run: |
           cargo clippy --locked -p ads-storage --all-targets -j 2 -- -D warnings
@@ -576,6 +574,7 @@ jobs:
 
   # O Gerenciador de Credenciais só existe no Windows: no Linux o cofre compila com o stub, então o código real
   # (e o unsafe dele) só é compilado e testado aqui. O teste que grava no cofre de verdade fica ignorado.
+  # Os parâmetros de abertura das ferramentas também rodam aqui, para aliviar o `pty-windows`.
   vault-windows:
     name: vault-windows
     needs: changes
@@ -596,14 +595,21 @@ jobs:
         run: |
           rustup toolchain install
           rustc --version
+      # Cache dividido por fs, storage e vault-windows; só o vault-windows salva. As variáveis CARGO_* entram na chave: mantenha
+      # as mesmas nos três jobs.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: vault-windows
+          shared-key: windows-small
           save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
       - name: Lint do cofre no Windows (avisos como erro)
         run: cargo clippy --locked -p ads-adapter-vault --all-targets -j 2 -- -D warnings
       - name: Testes do cofre (sem o teste ignorado)
         run: cargo test --locked -p ads-adapter-vault -j 2
+      - name: Parâmetros de abertura das ferramentas (caminhos e ambiente do Windows)
+        run: |
+          cargo test --locked -p ads-core --lib -j 2
+          cargo test --locked -p ads-child-env -j 2
+          cargo test --locked -p ads-adapter-claude -p ads-adapter-codex -p ads-adapter-antigravity -j 2
 
   # O lançador supervisiona processos e aplica atualizações no Windows: o lint e os testes rodam aqui também
   # (no Linux eles já rodam no job `rust`); no PR, só quando uma entrada do job muda. As pastas privadas, que ele
@@ -636,6 +642,9 @@ jobs:
         run: cargo clippy --locked -p ads-launcher -p ads-private-dir --all-targets -j 2 -- -D warnings
       - name: Testes do lançador e das pastas privadas
         run: cargo test --locked -p ads-launcher -p ads-private-dir -j 2
+      # O Windows PowerShell 5.1 só existe aqui: no job `rust` estes testes são pulados.
+      - name: Testes das ferramentas exclusivos do Windows
+        run: python -B -m unittest discover -s tools -p 'test_check_script.py' -v
 
   ci-ok:
     name: ci-ok

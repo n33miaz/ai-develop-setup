@@ -1093,6 +1093,79 @@ fn policy_refuses_repository_and_cli_config_folder_names() {
 }
 
 #[test]
+fn policy_refuses_folder_names_that_would_refuse_the_folder_afterwards() {
+    let base = ads_core::organize::DEFAULT_POLICY;
+    for name in ["auth.json", "OAuth_Creds.JSON", ".credentials.json"] {
+        // Once such a folder exists, its parent is refused as one that holds a CLI login.
+        let organized = [entry(name, EntryKind::Directory), file("photo.jpg")];
+        assert!(matches!(
+            plan(&OrganizePolicy::recommended(), ROOT, id(), ts(), &organized),
+            Err(PlanError::RootIsCliConfig)
+        ));
+        for text in [
+            base.replace("\"other\"", &format!("\"{name}\"")),
+            base.replace("\".ads-backup\"", &format!("\"{name}\"")),
+            format!("{base}\"{name}\" = [\"cfg\"]\n"),
+        ] {
+            assert_eq!(
+                OrganizePolicy::parse(&text),
+                Err(PolicyError::FolderName(name.to_owned()))
+            );
+        }
+    }
+    let near = base.replace("\"other\"", "\"auth.json.old\"");
+    assert!(OrganizePolicy::parse(&near).is_ok());
+}
+
+#[test]
+fn no_target_folder_overlaps_a_quarantine() {
+    let base = ads_core::organize::DEFAULT_POLICY;
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let judge = |root: &str, text: &str| {
+        let policy = OrganizePolicy::parse(text).unwrap();
+        let planned =
+            ads_core::organize::plan(&policy, &fence, root, id(), ts(), &[file("photo.jpg")]);
+        // A record made for another folder is judged by the same rule.
+        let mut record = serde_json::to_value(make(&[])).unwrap();
+        record["root"] = root.into();
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        (planned, verify(&record, &policy, &fence))
+    };
+    for (root, name) in [
+        (r"D:\proj", ".ads"),
+        (r"D:\proj", ".ADS"),
+        (r"D:\proj\.ads", "quarantine"),
+    ] {
+        for text in [
+            base.replace("\"other\"", &format!("\"{name}\"")),
+            base.replace("\".ads-backup\"", &format!("\"{name}\"")),
+            format!("{base}\"{name}\" = [\"cfg\"]\n"),
+        ] {
+            let (planned, verified) = judge(root, &text);
+            assert!(
+                matches!(planned, Err(PlanError::RootIsQuarantine)),
+                "{root} {name}"
+            );
+            assert!(
+                matches!(
+                    verified,
+                    Err(VerifyError::Root(PlanError::RootIsQuarantine))
+                ),
+                "{root} {name}"
+            );
+        }
+    }
+    for (root, name) in [(r"D:\proj", "quarantine"), (r"D:\proj", ".ads2")] {
+        let (planned, verified) = judge(root, &base.replace("\"other\"", &format!("\"{name}\"")));
+        assert!(planned.is_ok() && verified.is_ok(), "{root} {name}");
+    }
+}
+
+#[test]
 fn verify_refuses_a_move_into_a_folder_listed_as_not_a_directory() {
     let policy = OrganizePolicy::recommended();
     let gate = gate(r"C:\Users\me");

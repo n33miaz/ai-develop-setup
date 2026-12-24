@@ -326,3 +326,28 @@ fn an_append_after_a_failed_directory_sync_syncs_the_directory_again() {
         ["layout", "shortcuts", "first-run"]
     );
 }
+
+#[test]
+fn a_partially_written_line_is_removed_and_the_journal_stays_usable() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+    done(&folder, "layout");
+    let mut locked = Locked::open(&folder, FILE).unwrap();
+    PARTIAL_WRITE_FAILURE.set(Some(io::Error::from(io::ErrorKind::StorageFull)));
+
+    let error = locked
+        .append_entry("shortcuts", Outcome::Done, None)
+        .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+    // The same lock keeps working: the next line starts where the removed one did.
+    locked
+        .append_entry("first-run", Outcome::Done, None)
+        .unwrap();
+    drop(locked);
+    assert_eq!(completed(&folder, FILE).unwrap(), ["layout", "first-run"]);
+    assert_eq!(
+        fs::read_to_string(dir.0.join(FILE)).unwrap(),
+        line("layout") + &line("first-run")
+    );
+}

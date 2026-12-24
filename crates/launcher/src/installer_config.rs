@@ -109,6 +109,8 @@ pub(crate) struct InstallerConfig {
     pub(crate) uninstall_max_depth: usize,
     pub(crate) manifest_public_key_file: String,
     pub(crate) manifest_signature_suffix: String,
+    pub(crate) activation_check_timeout_ms: u64,
+    pub(crate) activation_check_poll_interval_ms: u64,
     pub(crate) bootstrap_source: String,
     pub(crate) bootstrap_mode: String,
     pub(crate) bootstrap_max_asset_bytes: u64,
@@ -183,6 +185,16 @@ impl InstallerConfig {
         }
         if !(1..=1_048_576).contains(&config.tool_status_max_output_bytes) {
             return Err("tool_status_max_output_bytes must be between 1 and 1048576".into());
+        }
+        if !(1..=600_000).contains(&config.activation_check_timeout_ms) {
+            return Err("activation_check_timeout_ms must be between 1 and 600000".into());
+        }
+        if !(1..=config.activation_check_timeout_ms)
+            .contains(&config.activation_check_poll_interval_ms)
+        {
+            return Err(
+                "activation_check_poll_interval_ms must be between 1 and the timeout".into(),
+            );
         }
         let key = &config.manifest_public_key_file;
         if !Path::new(key).is_absolute() && unsafe_component(key) {

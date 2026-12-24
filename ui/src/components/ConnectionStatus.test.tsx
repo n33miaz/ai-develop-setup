@@ -44,6 +44,25 @@ describe('ConnectionStatus', () => {
         <ConnectionStatus state={state} />
       </I18nContext.Provider>,
     )
-    expect(screen.getByRole('status', { name: label })).toBeInTheDocument()
+    const region = screen.getByRole('status', { name: label })
+    // A live region announces its content, not its name.
+    const text = screen.getByText(label)
+    expect(region).toContainElement(text)
+    expect(text.closest('[aria-hidden]')).toBeNull()
+  })
+
+  it('changes the text of the same region when the connection drops', () => {
+    const view = (state: ConnectionState) => (
+      <I18nContext.Provider value={createTranslator('en')}>
+        <ConnectionStatus state={state} />
+      </I18nContext.Provider>
+    )
+    const { rerender } = render(view('connected'))
+    const region = screen.getByRole('status')
+    rerender(view('link_unavailable'))
+    expect(screen.getByRole('status')).toBe(region)
+    const text = screen.getByText(/^Core: connection unavailable/)
+    expect(region).toContainElement(text)
+    expect(text.closest('[aria-hidden]')).toBeNull()
   })
 })

@@ -13,11 +13,16 @@
     "instancePath": "/result/policy/window_seconds"
   },
   "03-extra-field.json": {
-    "rule": "O resultado contém apenas a fila, o estado e a política.",
+    "rule": "O resultado contém apenas a fila, o estado, a política e a sessão em execução.",
     "keyword": "additionalProperties",
     "instancePath": "/result",
     "params": {
       "additionalProperty": "owner_id"
     }
+  },
+  "04-null-session.json": {
+    "rule": "Sem tarefa em execução, running_session_id fica ausente, nunca null.",
+    "keyword": "type",
+    "instancePath": "/result/running_session_id"
   }
 }

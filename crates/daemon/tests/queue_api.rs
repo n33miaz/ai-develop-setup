@@ -6,7 +6,7 @@ mod temp;
 
 use ads_contracts::{
     CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommandQueueGetResponseV2ResultState,
-    CommonIdV1, RecordTaskQueueV1State,
+    CommonIdV1, RecordQueueTaskV3, RecordTaskQueueV1State,
 };
 use ads_core::queue::{DEFAULT_POLICY, QueuePolicy, new_local_stopped};
 use ads_daemon::api::{ApiConfig, ApiError, DisabledLauncher, LocalApi};
@@ -136,8 +136,13 @@ impl Bench {
         .await;
     }
     async fn fixture(&self, queue: impl QueueControl) -> Fixture {
+        self.fixture_running(queue, false).await
+    }
+    /// With `runs`, the API also starts and finishes the queue's tasks.
+    async fn fixture_running(&self, queue: impl QueueControl, runs: bool) -> Fixture {
         fixture(Some(Arc::new(QueueWithScratch {
             queue,
+            runs,
             _scratch: self.scratch.clone(),
         })))
         .await
@@ -227,6 +232,7 @@ impl Bench {
 struct QueueWithScratch<Q> {
     // Connections and blocking jobs share this wrapper, which drops the queue first.
     queue: Q,
+    runs: bool,
     _scratch: Arc<Scratch>,
 }
 
@@ -270,6 +276,17 @@ impl<Q: QueueControl> QueueControl for QueueWithScratch<Q> {
 
     fn stop(&self, session: &LocalSession, id: &CommonIdV1, cause: &str) -> Result<bool, ApiError> {
         self.queue.stop(session, id, cause)
+    }
+
+    fn dispatch_next(&self, id: &CommonIdV1) -> Result<Option<RecordQueueTaskV3>, ApiError> {
+        if !self.runs {
+            return Err(ApiError::QueueNotConfigured);
+        }
+        self.queue.dispatch_next(id)
+    }
+
+    fn finish_task(&self, id: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
+        self.queue.finish_task(id, task, ok)
     }
 }
 
@@ -708,9 +725,10 @@ async fn a_locked_queue_stop_does_not_stall_other_connections() {
     bench.finish(f).await;
 }
 
-/// Counts every call, to prove refused commands never reach the queue.
+/// Counts every call, and apart the task dispatches, to prove refused commands never reach the
+/// queue.
 #[derive(Default)]
-struct Counting(AtomicUsize);
+struct Counting(AtomicUsize, AtomicUsize);
 impl QueueControl for Counting {
     fn get(
         &self,
@@ -722,6 +740,7 @@ impl QueueControl for Counting {
             queue_id: id.clone(),
             state: CommandQueueGetResponseV2ResultState::Stopped,
             policy: None,
+            running_session_id: None,
         })
     }
 
@@ -750,6 +769,10 @@ impl QueueControl for Counting {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(false)
     }
+    fn dispatch_next(&self, _: &CommonIdV1) -> Result<Option<RecordQueueTaskV3>, ApiError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }
 }
 
 #[tokio::test]
@@ -777,6 +800,7 @@ async fn refused_queue_commands_never_reach_the_queue() {
         assert_eq!(reply["error"]["code"], -32602, "{method}");
     }
     assert_eq!(counting.0.load(Ordering::SeqCst), 0);
+    assert_eq!(counting.1.load(Ordering::SeqCst), 0);
     exchange(&mut ws, &command("queue.get", params)).await;
     assert_eq!(counting.0.load(Ordering::SeqCst), 1);
 }
@@ -1348,12 +1372,20 @@ async fn refused_queue_add_never_reaches_the_queue() {
     let reply = exchange(&mut ws, &command("queue.add", forged)).await;
     assert_eq!(reply["error"]["code"], -32602);
     assert_eq!(counting.0.load(Ordering::SeqCst), 0);
+    assert_eq!(counting.1.load(Ordering::SeqCst), 0);
     let reply = exchange(&mut ws, &command("queue.add", params)).await;
     assert_eq!(
         reply["result"],
         json!({"accepted": true, "replayed": false})
     );
     assert_eq!(counting.0.load(Ordering::SeqCst), 1);
+    // A local add lets the queue start its next task.
+    bounded(async {
+        while counting.1.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1457,4 +1489,67 @@ async fn add_needs_a_created_and_configured_queue() {
     let mut ws = authenticated(&f).await;
     let add = command("queue.add", add_params("queue-none", "Fix the parser"));
     assert_eq!(exchange(&mut ws, &add).await["error"]["code"], -32015);
+}
+
+/// Waits until the queue stream holds `count` events.
+async fn wait_for_events(bench: &Bench, count: usize) {
+    bounded(async {
+        while bench.audit().len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stopped_queue_starts_no_task() {
+    let bench = Bench::new("queue-run-stopped");
+    let f = bench.fixture_running(bench.open(), true).await;
+    let mut ws = authenticated(&f).await;
+    let add = command("queue.add", add_params(&bench.queue, "Fix the parser"));
+    assert_eq!(exchange(&mut ws, &add).await["result"]["accepted"], true);
+    // The service loop runs the stop only after the dispatch that follows the add.
+    let stop = exchange(&mut ws, &command("queue.stop", bench.params())).await;
+    assert_eq!(stop["result"]["replayed"], true);
+    assert_eq!(bench.kinds(), ["created:2", "task_created:4"]);
+    bench.finish(f).await;
+}
+
+#[tokio::test]
+async fn a_task_the_launcher_refuses_is_finished_failed_and_frees_the_queue() {
+    let bench = Bench::new("queue-run-refused");
+    let f = bench.fixture_running(bench.open(), true).await;
+    let mut ws = authenticated(&f).await;
+    let add = command("queue.add", add_params(&bench.queue, "Fix the parser"));
+    exchange(&mut ws, &add).await;
+    let start = command("queue.start", bench.params());
+    assert_eq!(exchange(&mut ws, &start).await["result"]["accepted"], true);
+    wait_for_events(&bench, 5).await;
+    assert_eq!(
+        bench.kinds(),
+        [
+            "created:2",
+            "task_created:4",
+            "enabled:1",
+            "task_state_changed:2",
+            "task_state_changed:2"
+        ]
+    );
+    let events = bench.audit();
+    let task = &events[1]["data"]["task_id"];
+    assert_eq!(events[3]["data"]["task_id"], *task);
+    assert_eq!(events[3]["data"]["to"], "running");
+    assert_eq!(events[3]["data"]["attempts"], 1);
+    assert_eq!(events[4]["data"]["from"], "running");
+    assert_eq!(events[4]["data"]["to"], "failed");
+    // The failed task no longer holds the runner: the next one is started as well.
+    let second = command("queue.add", add_params(&bench.queue, "Review the docs"));
+    exchange(&mut ws, &second).await;
+    wait_for_events(&bench, 8).await;
+    let events = bench.audit();
+    assert_eq!(events[6]["data"]["task_id"], events[5]["data"]["task_id"]);
+    assert_eq!(events[6]["data"]["to"], "running");
+    assert_eq!(events[7]["data"]["to"], "failed");
+    assert_eq!(state(&mut ws, &bench.params()).await, "enabled");
+    bench.finish(f).await;
 }
