@@ -1,11 +1,20 @@
 //! `--update`: checks the signed manifest and package digests, installs the new version alongside
 //! the current one to keep the previous version for rollback, switches `current` atomically and
-//! records the activation in the installation journal. Needs `--consent`; `--dry-run` only checks.
+//! records the activation in the installation journal. A version already installed by an earlier run
+//! is only made current again. Needs `--consent`; `--dry-run` only checks.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crate::{
-    install::ProductRoot,
+    activation_check::{
+        CheckSettings, Clock, Decision, Observation, Probe, SystemClock, await_activation,
+    },
+    install::{PointerTarget, ProductRoot},
     installer_apply::{
         self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
         journal_error_message,
@@ -13,6 +22,67 @@ use crate::{
     installer_config::InstallerConfig,
     journal,
 };
+
+/// Whether a failed observation may still succeed by asking again: the deadline ran out, or
+/// another process (an antivirus scan, an indexer) briefly holds a file or folder it needs.
+fn is_transient(error: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    ) || (cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(SHARING_VIOLATION | LOCK_VIOLATION)
+        ))
+}
+
+fn observed(error: &io::Error) -> Observation {
+    if is_transient(error) {
+        Observation::Pending
+    } else {
+        Observation::Rejected
+    }
+}
+
+/// Intact means the new version is current and its install receipt still matches its files. The
+/// daemon is not started: its control folder would land in the version folder and break the receipt.
+/// An integrity or access error is a rejection; only a transient one (see `is_transient`) is pending.
+/// It gives up with `Pending` once `remaining` is spent.
+fn observe_activation(product: &ProductRoot, target: &str, remaining: Duration) -> Observation {
+    match product.current_version() {
+        Ok(Some(current)) if current == target => {}
+        Ok(Some(_) | None) => return Observation::Rejected,
+        Err(error) => return observed(&error),
+    }
+    match product.check_installed_until(target, Instant::now().checked_add(remaining)) {
+        Ok(()) => Observation::Intact,
+        Err(error) => observed(&error),
+    }
+}
+
+struct ActivationProbe<F>(F);
+
+impl<F: FnMut(Duration) -> Observation> Probe for ActivationProbe<F> {
+    fn check(&mut self, remaining: Duration) -> Observation {
+        (self.0)(remaining)
+    }
+}
+
+fn verify_activation(
+    probe: &mut impl Probe,
+    clock: &mut impl Clock,
+    settings: CheckSettings,
+) -> Result<(), String> {
+    match await_activation(probe, clock, settings) {
+        Decision::Accepted { .. } => Ok(()),
+        Decision::RollbackRequired { reason, .. } => Err(format!(
+            "the new version failed the installed files check ({})",
+            reason.label()
+        )),
+    }
+}
 
 /// Consent must be given explicitly unless the run is a dry run; nothing is read without it.
 pub(crate) fn require_consent(consent: bool, dry_run: bool) -> Result<(), String> {
@@ -39,25 +109,48 @@ fn current_for_update(product: &ProductRoot, target: &str) -> Result<String, Str
     Ok(current)
 }
 
-fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> Result<bool, String> {
-    match product
-        .current_version()
-        .map_err(|error| error.to_string())?
-    {
-        Some(current) if current == previous => Ok(false),
-        Some(current) if current == target => {
-            product
-                .switch_current(previous)
-                .map_err(|error| error.to_string())?;
-            Ok(true)
+/// Returns `current` to `previous`, even when `target` lost its folder or its receipt.
+fn restore_current(product: &ProductRoot, previous: &str, target: &str) -> io::Result<bool> {
+    match product.pointer_target()? {
+        PointerTarget::Named(current) if current == target => {
+            product.switch_back(target, previous).map(|()| true)
         }
-        _ => Err("the current version changed during the update".into()),
+        PointerTarget::Named(current)
+            if current == previous && product.current_version()?.is_some() =>
+        {
+            Ok(false)
+        }
+        _ => Err(io::Error::other(
+            "the current version changed during the update",
+        )),
+    }
+}
+
+/// Repeats `attempt` while it fails with a transient error, until the timeout counted from here.
+fn retry_transient<T>(
+    clock: &mut impl Clock,
+    settings: CheckSettings,
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let timeout = Duration::from_millis(settings.timeout_ms);
+    let interval = Duration::from_millis(settings.poll_interval_ms);
+    let start = clock.elapsed();
+    loop {
+        let result = attempt();
+        let left = timeout.saturating_sub(clock.elapsed().saturating_sub(start));
+        match result {
+            Err(error) if is_transient(&error) && !left.is_zero() => {
+                clock.sleep(interval.min(left));
+            }
+            result => return result,
+        }
     }
 }
 
 /// Checks the manifest signature and every listed file before inspecting or modifying the
 /// installation, refuses when no version is current or when the package names the current version,
-/// installs the new version next to the previous one, switches `current` atomically and appends
+/// installs the new version next to the previous one (or reuses it when it is already installed from
+/// the same package), switches `current` atomically and appends
 /// the step to the installation journal. With `dry_run` the same checks run, the journal is only
 /// read and nothing is written.
 pub(crate) fn run_command(
@@ -67,8 +160,32 @@ pub(crate) fn run_command(
     request: PackageRequest,
     protected: &[PathBuf],
 ) -> Result<String, String> {
+    run_with_check(
+        consent,
+        dry_run,
+        local_app_data,
+        request,
+        protected,
+        observe_activation,
+        &mut SystemClock::start(),
+    )
+}
+
+fn run_with_check(
+    consent: bool,
+    dry_run: bool,
+    local_app_data: Option<OsString>,
+    request: PackageRequest,
+    protected: &[PathBuf],
+    observe: impl Fn(&ProductRoot, &str, Duration) -> Observation,
+    clock: &mut impl Clock,
+) -> Result<String, String> {
     require_consent(consent, dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
+    let settings = CheckSettings {
+        timeout_ms: config.activation_check_timeout_ms,
+        poll_interval_ms: config.activation_check_poll_interval_ms,
+    };
     let data = installer_apply::data_dir(local_app_data)
         .ok_or("LOCALAPPDATA must be set to an absolute path")?;
     let package = installer_apply::check_package(&config, &data, request, protected)?;
@@ -101,27 +218,42 @@ pub(crate) fn run_command(
             .map_err(|error| journal_error_message(&error))?;
     }
 
-    let (error, recording) = match package.install() {
+    // The activation is journaled before the check, so an interrupted run leaves a journal
+    // that matches `current` and stays recoverable with `--rollback-apply`.
+    let activated = product.is_finalized(target).and_then(|finalized| {
+        if finalized {
+            product.reactivate(&package.manifest)
+        } else {
+            package.install()
+        }
+    });
+    let (error, recording) = match activated {
         Err(error) => (error.to_string(), false),
         Ok(()) => match locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(target)) {
-            Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
             Err(error) => (journal_error_message(&error), true),
+            Ok(()) => {
+                let mut probe = ActivationProbe(|remaining| observe(product, target, remaining));
+                match verify_activation(&mut probe, clock, settings) {
+                    Ok(()) => return Ok(format!("update: done ({previous} -> {target})")),
+                    Err(error) => (error, true),
+                }
+            }
         },
     };
-    let restored = restore_current(product, &previous, target).map_err(|rollback_error| {
+    let restored = retry_transient(clock, settings, || {
+        restore_current(product, &previous, target)
+    })
+    .map_err(|rollback_error| {
         format!("update failed: {error}; rollback to {previous} failed: {rollback_error}")
     })?;
-    if !restored {
-        return Err(format!(
-            "update failed: {error}; current version kept at {previous}"
-        ));
-    }
+    let outcome = if restored {
+        format!("update failed: {error}; rolled back to {previous}")
+    } else {
+        format!("update failed: {error}; current version kept at {previous}")
+    };
     if recording {
-        let recovery_error = |journal_error| {
-            format!(
-                "update failed: {error}; rolled back to {previous}; journal recovery failed: {journal_error}"
-            )
-        };
+        let recovery_error =
+            |journal_error| format!("{outcome}; journal recovery failed: {journal_error}");
         // A failed flush can leave the new activation line readable. Cancel it in the journal.
         let activations = locked
             .completion_details(PACKAGE_STEP)
@@ -135,7 +267,7 @@ pub(crate) fn run_command(
                 .map_err(recovery_error)?;
         }
     }
-    Err(format!("update failed: {error}; rolled back to {previous}"))
+    Err(outcome)
 }
 
 #[cfg(test)]

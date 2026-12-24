@@ -208,7 +208,7 @@ pub fn exit_code(breaches: &[Breach]) -> i32 {
 
 /// Splits an absolute path (drive or leading slash) into its components,
 /// resolving `.` and `..`. `None` when relative or when `..` leaves the root.
-fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>> {
+pub(crate) fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>> {
     let text = text.trim().replace('\\', "/");
     let mut parts = Vec::new();
     let bytes = text.as_bytes();

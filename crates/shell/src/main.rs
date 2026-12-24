@@ -15,6 +15,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod bridge;
 #[cfg(windows)]
+mod close_signal;
+#[cfg(windows)]
 mod stdin;
 
 const WINDOW_ORIGIN: &str = "http://tauri.localhost";
@@ -102,6 +104,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let height = dimension(height).ok_or("invalid shell height")?;
     let minimized = flags.iter().any(|arg| arg == "--minimized");
     let smoke = cfg!(feature = "desktop-smoke") && flags.iter().any(|arg| arg == "--smoke-test");
+    #[cfg(windows)]
+    let gone_wait = close_signal::gone_wait(flags).ok_or("invalid launcher wait")?;
     let bootstrap = pipe_bootstrap()?;
     #[cfg(windows)]
     let close_pipe = if std::env::var_os("ADS_SHELL_CLOSE_PIPE").is_some() {
@@ -159,16 +163,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             tray.build(app)?;
             #[cfg(windows)]
-            if let Some(mut pipe) = close_pipe {
+            if let Some(pipe) = close_pipe {
                 let app = app.handle().clone();
                 std::thread::Builder::new()
                     .name("launcher-close".into())
-                    .spawn(move || {
-                        let mut command = [0];
-                        if pipe.read_exact(&mut command).is_ok() && command == *b"Q" {
-                            app.exit(0);
-                        }
-                    })?;
+                    .spawn(move || close_signal::watch(pipe, gone_wait, || app.exit(0)))?;
             }
             Ok(())
         })

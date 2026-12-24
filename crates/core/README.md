@@ -58,14 +58,12 @@ A [política da fila](src/queue.rs) restaura a fila parada e calcula transiçõe
 
 `change_queue_state` devolve o novo estado junto com os dados do evento (`queue.enabled` ou `queue.stopped` com `reason: owner`), montados do aparelho conferido. Uma mudança para o estado atual é recusada com `Unchanged`, então nunca sai parada para uma fila já parada. O produtor monta o envelope com `actor.id` igual ao `device_id` do aparelho devolvido.
 
-Na partida, `restore_running_task` decide o destino da tarefa cujo último estado é `running`. O chamador passa o estado e a contagem reconstituídos pelo replay, para uma queda entre o log e o retrato não escapar da regra, e diz o que o host de terminal informou sobre a sessão da tarefa (`HostProcess`). A restauração e o cálculo de transições aceitam retratos `record.queue-task:1`, `:2` e `:3`. O daemon ainda precisa associar a tarefa à sessão, consultar o host, aplicar o prazo e solicitar o encerramento quando a sessão reaparecer. Os casos:
+Na partida, `restore_running_task` decide o destino da tarefa cujo último estado é `running`. O chamador passa o estado e a contagem reconstituídos pelo replay, para uma queda entre o log e o retrato não escapar da regra, e diz o que o host de terminal informou sobre a sessão da tarefa (`HostProcess`). A restauração e o cálculo de transições aceitam retratos `record.queue-task:1`, `:2` e `:3`. O [daemon](../daemon/README.md) associa a tarefa à sessão, consulta o host, aplica o prazo e fecha a sessão que reaparecer. Os casos:
 - `Keep`: o host lista a sessão com o processo rodando (`Kept`), e a tarefa continua em `running`. O núcleo volta a acompanhar a sessão, e a tentativa termina normalmente, mesmo com a fila parada.
 - `AwaitHost`: o host ainda não respondeu (`Unconfirmed`) e não passaram `host_confirm_seconds` (60) desde que o núcleo começou a perguntar. A tarefa fica em `running` no log, sem evento novo, e nada a move até o host responder ou o prazo vencer. Esse estado é só do núcleo: a cada partida ele é calculado de novo.
 - `Fail`: o host respondeu que a sessão terminou ou não existe (`Lost`), e a tarefa passa para `failed` com a mesma contagem, porque a tentativa interrompida já foi contada. Uma sessão que terminou enquanto o núcleo estava fora também cai aqui: o resultado dela não é julgado.
-- `Abandon`: o prazo venceu sem resposta do host. A tarefa passa para `cancelled` com a mesma contagem e o motivo `host_unconfirmed`. O cancelamento é terminal, inclusive após replay e nova ativação da fila. A sessão anterior pode continuar viva.
+- `Abandon`: o prazo venceu sem resposta do host. A tarefa passa para `cancelled` com a mesma contagem e o motivo `host_unconfirmed`. O cancelamento é terminal, inclusive após replay e nova ativação da fila. A sessão anterior pode continuar viva; o daemon não inicia outra tarefa até o host confirmar que ela não existe mais.
 - `Cancel`: a contagem é inconsistente (zero ou acima do teto). A tarefa passa para `cancelled` com a contagem gravada, e o chamador encerra o processo se o host o manteve ou o listar depois.
-
-Hoje o daemon não adota sessões antigas ao reiniciar, então `Kept` ainda não acontece na prática.
 
 O armazenamento devolve o stream como envelopes (`EventLog::read_queue`). `QueueStreamEvent::from_envelope` lê cada um no contrato do seu tipo, entre as versões que o replay aceita, e recusa tipo desconhecido (`UnknownType`) ou envelope fora do contrato (`Invalid`); `as_log` entrega a forma emprestada que o replay lê.
 
@@ -422,6 +420,23 @@ O daemon registra os caminhos de repositório observados como alvos com `repo_ro
 `replay` recebe os eventos de uma ação, na ordem em que foram gravados (os `action.*` do stream da ação e os `approval.*` da aprovação que o `approval.requested` amarra a ela), e devolve o estado: o mesmo que a máquina tem em memória, em todo passo de todo caminho. A máquina e o `replay` usam a mesma função `estado + evento -> estado`; não há segunda cópia das transições.
 
 O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento que não seja `action.planned` nem `action.denied`; salto ou evento repetido; qualquer evento depois de um estado final; evento de outra ação, de outro `plan_hash` ou de outra aprovação, inclusive a decisão de aprovação tomada para outra ação de mesmo plano e mesmo `approval_id`; `action.started` sem a aprovação que o plano exige; evento fora da validade da aprovação; decisão com instante anterior ao do pedido e início com instante anterior ao da concessão; `action.planned` de risco `high` ou com elevação; e a versão `:1` dos quatro eventos de aprovação, que não diz de qual ação é. O resultado é só leitura: mostra o estado e não entrega licença.
+
+## Compactação de saída de comandos
+
+[`output_compaction`](src/output_compaction.rs) só decide se a saída de um comando pode ser compactada (`decide`). Nada instala, executa ou liga um compactador, nem altera as configurações de um agente. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
+
+| Chave | Padrão | Efeito |
+|---|---|---|
+| `enabled_roles` | `[]` | Papéis que optaram (`executor`, `reviewer`, `router`, `advisor`, `orchestrator`). Vazia: desligado para todos. |
+| `commands` | `["git status", "git log", "ls"]` | Comandos compactáveis; só esses três valores são aceitos. |
+| `include_diffs` | `false` | Com `false`, recusa `git diff`, `git log` com opções que mostram trechos e `git status -v`. Com `true`, libera os três casos. |
+| `case_sensitive_paths` | `false` | Diferencia maiúsculas na comparação de caminhos. |
+
+As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Um caminho que começa com `/` e não informa a unidade é comparado com as pastas restritas de qualquer unidade. Um caminho de dispositivo do Windows (`//./` ou `//?/`) conta como não resolvido. Nenhuma chave desliga essa exclusão.
+
+Só passa um comando simples: aspas, escape, encadeamento, redirecionamento, variável, curinga, opção global do `git` além de `-C` e `--no-pager` e qualquer outro programa são recusados.
+
+Limites: a comparação é textual e não resolve links, junções, montagens nem nomes curtos do Windows; o repositório que envolve a pasta atual só é conhecido se vier em `work_folders`; apelidos de shell e a configuração do `git` não são lidos.
 
 ## Renderização das instruções
 

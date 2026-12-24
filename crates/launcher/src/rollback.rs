@@ -4,7 +4,7 @@
 use std::{ffi::OsString, io, path::PathBuf};
 
 use crate::{
-    install::{self, ProductRoot},
+    install::{self, PointerTarget, ProductRoot},
     installer_apply::{self, Outcome, PACKAGE_STEP},
     installer_config::InstallerConfig,
     journal,
@@ -56,23 +56,27 @@ pub(crate) fn restorable_previous<'a>(
 
 /// `activations` are the versions the journal recorded as made current, oldest first. The
 /// previous version is the latest earlier activation that differs from the current one, so a
-/// second rollback returns to the version the first one left.
+/// second rollback returns to the version the first one left. The current version may have lost its
+/// folder or its receipt: it is enough that the pointer names it and the journal knows it.
 fn plan(product: &ProductRoot, activations: &[String]) -> Result<Plan, String> {
-    let current = product
-        .current_version()
-        .map_err(|error| format!("current version cannot be read: {error}"))?
-        .ok_or("no version is current, so there is nothing to roll back from")?;
+    let unreadable = |error| format!("current version cannot be read: {error}");
+    let current = match product.pointer_target().map_err(unreadable)? {
+        PointerTarget::Named(current) => current,
+        PointerTarget::Missing | PointerTarget::Invalid => {
+            return Err("no version is current, so there is nothing to roll back from".into());
+        }
+    };
     let Some(last) = activations.last() else {
         return Err("no previous version is recorded in the installation journal".into());
     };
-    if *last != current {
-        return if activations.contains(&current) {
-            Ok(Plan::Record { current })
-        } else {
-            Err(format!(
-                "current version {current} is not in the installation journal; nothing was changed"
-            ))
-        };
+    if !activations.contains(&current) {
+        return Err(format!(
+            "current version {current} is not in the installation journal; nothing was changed"
+        ));
+    }
+    // A version whose folder is gone is never recorded as active; it is left like any other.
+    if *last != current && product.current_version().map_err(unreadable)?.is_some() {
+        return Ok(Plan::Record { current });
     }
     let previous = restorable_previous(product, activations, &current)
         .map_err(|error| format!("{error}; nothing was changed"))?
@@ -141,8 +145,8 @@ pub(crate) fn run_command(
         .map_err(untrusted_journal)?;
     let plan = plan(&product, &activations)?;
     let (to, label) = match &plan {
-        Plan::Switch { to, .. } => {
-            product.switch_current(to).map_err(|error| {
+        Plan::Switch { from, to } => {
+            product.switch_back(from, to).map_err(|error| {
                 format!("rollback failed, the pointer was not changed: {error}")
             })?;
             (to, "done")

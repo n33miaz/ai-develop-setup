@@ -1,5 +1,7 @@
 //! Inicialização do daemon local.
 
+mod recover;
+
 use ads_core::vault::Vault;
 use ads_daemon::api::{ApiError, LocalApi};
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
@@ -36,18 +38,20 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         } else {
             None
         };
+        let recovery = recover::Request::take(&mut args)?;
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
         let (config, host_config, tools, storage, api_adapter) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
         let vault = Arc::new(vault);
-        // Held for the whole run; no local API command uses it yet.
-        let _api_calls = ads_daemon::api_calls::ApiCalls::over_network(
+        // Held for the whole run; `usage.get` reads its spend guard.
+        let api_calls = ads_daemon::api_calls::ApiCalls::over_network(
             api_adapter,
             vault.clone(),
             time::OffsetDateTime::now_utc(),
         )
-        .map_err(|_| "the clock gives a date the api adapter cannot record")?;
+        .map_err(|_| "the clock gives a date the api adapter cannot record")?
+        .map(Arc::new);
         let config = if desktop {
             config.for_desktop()
         } else {
@@ -59,6 +63,17 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             ads_adapter_claude::DiskProbe,
             ads_adapter_codex::DiskProbe,
         )?;
+        if let Some(request) = recovery {
+            let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
+            return Ok(recover::run(
+                &request,
+                &ads_daemon::audit::vault_directory()?,
+                &storage?,
+                vault,
+                &workdirs,
+                &mut std::io::stdout(),
+            )?);
+        }
         let host = tokio::time::timeout(
             std::time::Duration::from_millis(config.host_timeout_ms),
             PtyClient::connect(&host_config, ClientConfig::recommended(&host_config)),
@@ -69,6 +84,10 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
         let max_list_bytes = config.approval_list_max_bytes;
         let api = LocalApi::bind(config, host, Arc::new(launcher)).await?;
+        let api = match api_calls {
+            Some(calls) => api.with_usage(calls),
+            None => api,
+        };
         let api = attach_product_controls(
             api,
             storage,

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createTranslator, I18nContext } from '../../i18n'
 import { sampleUsage } from '../../sample/usage'
 import { UsagePanel } from './UsagePanel'
+import { servedUsage } from './served'
 
 describe('UsagePanel', () => {
   it.each(['{Enter}', ' '])('opens with %j and tabs past the disabled picker', async (key) => {
@@ -53,5 +54,73 @@ describe('UsagePanel', () => {
     expect(screen.getByText(/not yet available from the local API/)).toBeVisible()
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.queryByText('harness-a')).toBeNull()
+  })
+})
+
+describe('UsagePanel with served data', () => {
+  const served = servedUsage({
+    tools: [
+      {
+        harness: 'claude',
+        profiles: [
+          {
+            account_alias: 'acct-01',
+            logged_in: true,
+            plan_type: 'max',
+            quota: { five_hour_pct: 42.5, weekly_pct: null },
+          },
+          { account_alias: 'acct-02', logged_in: false, quota: null },
+        ],
+      },
+    ],
+    budget: {
+      month: '2026-12',
+      enabled: true,
+      monthly_cap_micro_usd: 50_000_000,
+      spent_micro_usd: 1_250_000,
+    },
+  })
+
+  async function open(translator: ReturnType<typeof createTranslator>, node: React.ReactNode) {
+    const user = userEvent.setup()
+    render(<I18nContext value={translator}>{node}</I18nContext>)
+    await user.tab()
+    await user.keyboard('{Enter}')
+  }
+
+  it('shows profiles, quota and the monthly budget without example-only controls', async () => {
+    await open(createTranslator('en'), <UsagePanel tools={served.tools} budget={served.budget} />)
+    const tool = screen.getByRole('region', { name: 'claude' })
+    expect(within(tool).getByText('Signed in · plan max')).toBeVisible()
+    expect(within(tool).getByText('Signed out')).toBeVisible()
+    expect(within(tool).getByText('42.5% observed usage · 57.5% quota remaining')).toBeVisible()
+    expect(within(tool).getAllByText('No observation in this window.')).toHaveLength(3)
+    expect(screen.getByText('Spend for 2026-12 — $1.25 of $50.00')).toBeVisible()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.queryByText(/not yet available/)).toBeNull()
+  })
+
+  it.each([
+    [{ enabled: false, monthly_cap_micro_usd: null }, 'Spend for 2026-12 — $1.25; spending is off'],
+    [
+      { enabled: true, monthly_cap_micro_usd: null },
+      'Spend for 2026-12 — $1.25; no cap set, calls are refused',
+    ],
+  ])('states why the guard refuses (%j)', async (guard, text) => {
+    await open(
+      createTranslator('en'),
+      <UsagePanel tools={[]} budget={{ month: '2026-12', spent_micro_usd: 1_250_000, ...guard }} />,
+    )
+    expect(screen.getByText(text)).toBeVisible()
+  })
+
+  it('renders the budget in Portuguese', async () => {
+    await open(createTranslator('pt-BR'), <UsagePanel tools={[]} budget={served.budget} />)
+    expect(screen.getByText(/Gasto do mês 2026-12 — US\$\s?1,25 de US\$\s?50,00/)).toBeVisible()
+  })
+
+  it('says nothing is connected when the core serves no tool and no budget', async () => {
+    await open(createTranslator('en'), <UsagePanel tools={[]} budget={null} />)
+    expect(screen.getByText('No tool or spend budget is connected to the core.')).toBeVisible()
   })
 })
