@@ -93,5 +93,7 @@ fn shipped_defaults_parse_and_reject_invalid_values() {
     assert!(defaults.timeout_ms > 0 && defaults.poll_ms > 0);
     assert!(ReadinessSettings::parse("timeout_ms = 0\npoll_ms = 100").is_err());
     assert!(ReadinessSettings::parse("timeout_ms = 10\npoll_ms = 0").is_err());
+    assert!(ReadinessSettings::parse("timeout_ms = 10\npoll_ms = 11").is_err());
+    assert!(ReadinessSettings::parse("timeout_ms = 600001\npoll_ms = 1").is_err());
     assert!(ReadinessSettings::parse("timeout_ms = 10\npoll_ms = 1\nextra = 1").is_err());
 }

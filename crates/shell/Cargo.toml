@@ -33,5 +33,8 @@ tauri = { workspace = true, features = ["custom-protocol"] }
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [build-dependencies]
 tauri-build.workspace = true

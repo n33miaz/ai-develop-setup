@@ -14,6 +14,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// `QUEUE_NOT_CONFIGURED` of the local API.
+const QUEUE_NOT_CONFIGURED: i64 = -32015;
+
 /// First argument that makes this executable act as the tool of a queue task.
 pub(crate) const STUB_TOOL: &str = "--stub-tool";
 const STUB_READY: &str = "stub-ready";
@@ -141,9 +144,29 @@ impl Installation {
 
     /// Starts the host and the daemon with `tools` configured; gives the launch URL as well.
     fn start(&self, tools: Value) -> (Process, Process, String) {
+        let host = self.host();
+        let (daemon, launch_url) = self.daemon(&[], tools);
+        (host, daemon, launch_url)
+    }
+
+    fn host(&self) -> Process {
+        Process::host(&self.host_config())
+    }
+
+    fn host_config(&self) -> PathBuf {
         let host_config = self.path("host.toml");
         let endpoint = format!(r"\\.\pipe\ads-daemon-controls-{}", self.run);
         std::fs::write(&host_config, format!("channel_path = '{endpoint}'\n")).unwrap();
+        host_config
+    }
+
+    fn daemon(&self, flags: &[&str], tools: Value) -> (Process, String) {
+        let mut daemon = Process::start(&mut self.daemon_command(flags, tools));
+        let launch_url = daemon.read_ready();
+        (daemon, launch_url)
+    }
+
+    fn daemon_command(&self, flags: &[&str], tools: Value) -> Command {
         let config = self.path("daemon.toml");
         // The stub tool reads a whole line, so the task text needs the Enter after it.
         let settings = json!({
@@ -154,24 +177,22 @@ impl Installation {
         });
         std::fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
 
-        let host = Process::host(&host_config);
-        let mut daemon = Process::start(
-            Command::new(std::env::current_exe().unwrap())
-                .arg("--instance-lock")
-                .arg(self.path("control/daemon.lock"))
-                .arg("--config")
-                .arg(config)
-                .arg("--host-config")
-                .arg(host_config)
-                .env_clear()
-                .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-                .env("TEMP", self.scratch.path())
-                .env("TMP", self.scratch.path())
-                .env("LOCALAPPDATA", self.path("profile"))
-                .env(VAULT_VARIABLE, self.path("vault.json")),
-        );
-        let launch_url = daemon.read_ready();
-        (host, daemon, launch_url)
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--instance-lock")
+            .arg(self.path("control/daemon.lock"))
+            .args(flags)
+            .arg("--config")
+            .arg(config)
+            .arg("--host-config")
+            .arg(self.path("host.toml"))
+            .env_clear()
+            .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+            .env("TEMP", self.scratch.path())
+            .env("TMP", self.scratch.path())
+            .env("LOCALAPPDATA", self.path("profile"))
+            .env(VAULT_VARIABLE, self.path("vault.json"));
+        command
     }
 
     /// Every event of the queue stream, read from the anchored log of a stopped daemon.
@@ -204,10 +225,46 @@ pub(crate) fn stub_tool() {
     }
 }
 
+/// The launcher tells this exit apart from a crash; 75 is part of the contract between versions.
+pub(crate) fn a_daemon_whose_host_does_not_answer_says_so() {
+    let installation = Installation::new();
+    installation.host_config();
+    let output = installation
+        .daemon_command(&["--without-storage"], json!({}))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(75), "{error}");
+    println!("a_daemon_whose_host_does_not_answer_says_so passed");
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub(crate) async fn daemon_serves_queue_and_approvals() {
     let installation = Installation::new();
-    let (_host, _daemon, launch_url) = installation.start(json!({}));
+    let _host = installation.host();
+    let start = |flags: &[&str]| installation.daemon(flags, json!({}));
+    let profile = installation.path("profile");
+
+    // The same files with and without the flag, so only the flag can keep the storage closed.
+    let (daemon, launch_url) = start(&["--without-storage"]);
+    tokio::time::timeout(TIMEOUT, async {
+        let mut ws = authenticate(&launch_url).await;
+        for method in ["queue.get", "queue.create"] {
+            let reply = exchange(&mut ws, method, json!({"queue_id": "queue-01"})).await;
+            assert_eq!(
+                reply["error"]["code"], QUEUE_NOT_CONFIGURED,
+                "{method}: {reply}"
+            );
+        }
+    })
+    .await
+    .expect("the daemon without storage did not answer");
+    drop(daemon);
+    assert_eq!(entries(&profile), ["ads"]);
+    assert_eq!(entries(&profile.join("ads")), ["local-identities.toml"]);
+    assert!(!installation.path("audit").exists());
+
+    let (_daemon, launch_url) = start(&[]);
     tokio::time::timeout(TIMEOUT, async {
         let mut ws = authenticate(&launch_url).await;
         let queue = json!({"queue_id": "queue-01"});
@@ -233,7 +290,17 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
     })
     .await
     .expect("queue and approval commands did not finish");
+    assert!(installation.path("audit/audit.db").is_file());
     println!("daemon_serves_queue_and_approvals passed");
+}
+
+fn entries(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 #[tokio::main(flavor = "current_thread")]

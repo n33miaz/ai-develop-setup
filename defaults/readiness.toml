@@ -1,2 +1,7 @@
-timeout_ms = 120000
+# Prazo total, em milissegundos, para o daemon ligado responder a uma consulta autenticada. Vale também para a
+# conferência do daemon depois de uma atualização: passou disso, o lançador volta à versão anterior. Num computador
+# lento, aumente. Aceito: 1 a 600000.
+timeout_ms = 60000
+
+# Intervalo, em milissegundos, entre duas consultas. Aceito: 1 a timeout_ms.
 poll_ms = 100

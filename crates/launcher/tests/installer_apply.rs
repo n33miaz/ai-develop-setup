@@ -12,6 +12,10 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+#[path = "common/stub.rs"]
+mod stub;
+
 const BUILD: &str = "dev-20300102-0123456";
 const CONTENT: &[u8] = b"daemon bytes";
 const PREFIX: &str = "installer-apply-";
@@ -328,24 +332,64 @@ const NEXT_CONTENT: &[u8] = b"daemon v2 bytes";
 
 /// Writes the package `pkg2` of `NEXT_BUILD` with its signed sibling manifest.
 fn write_next_package(scratch: &Scratch) {
-    fs::create_dir_all(scratch.0.join("pkg2/bin")).unwrap();
-    fs::write(scratch.0.join("pkg2/bin/daemon"), NEXT_CONTENT).unwrap();
-    let digest: String = Sha256::digest(NEXT_CONTENT)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    write_package(
+        scratch,
+        "pkg2",
+        NEXT_BUILD,
+        "2030-01-03T03:04:05Z",
+        NEXT_CONTENT,
+    );
+}
+
+fn write_package(scratch: &Scratch, dir: &str, build: &str, created_at: &str, content: &[u8]) {
+    // On Windows the update starts these before it keeps the new version.
+    #[cfg(windows)]
+    let programs = &stub::PROGRAMS[..];
+    #[cfg(not(windows))]
+    let programs = &[];
+    write_package_with(scratch, dir, build, created_at, content, programs);
+}
+
+fn write_package_with(
+    scratch: &Scratch,
+    dir: &str,
+    build: &str,
+    created_at: &str,
+    content: &[u8],
+    programs: &[&str],
+) {
+    let package = scratch.0.join(dir);
+    fs::create_dir_all(package.join("bin")).unwrap();
+    fs::write(package.join("bin/daemon"), content).unwrap();
+    let entry = |path: &str, content: &[u8]| {
+        let digest: String = Sha256::digest(content)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        json!({ "path": path, "sha256": format!("sha256:{digest}") })
+    };
+    let mut files = vec![entry("bin/daemon", content)];
+    for name in programs {
+        #[cfg(windows)]
+        let program = stub::program(&scratch.0);
+        #[cfg(not(windows))]
+        let program = b"";
+        fs::write(package.join(name), program).unwrap();
+        files.push(entry(name, program));
+    }
     let manifest = json!({
         "version": 1,
-        "build": NEXT_BUILD,
+        "build": build,
         "commit": "abcdef0123456789abcdef0123456789abcdef01",
-        "created_at": "2030-01-03T03:04:05Z",
-        "files": [{ "path": "bin/daemon", "sha256": format!("sha256:{digest}") }],
+        "created_at": created_at,
+        "files": files,
     })
     .to_string();
-    fs::write(scratch.0.join("pkg2.update.json"), &manifest).unwrap();
+    fs::write(scratch.0.join(format!("{dir}.update.json")), &manifest).unwrap();
     let key = SigningKey::from_bytes(&[7; 32]);
     let sig = key.sign(manifest.as_bytes()).to_bytes();
-    fs::write(scratch.0.join("pkg2.update.json.sig"), STANDARD.encode(sig)).unwrap();
+    let signature = scratch.0.join(format!("{dir}.update.json.sig"));
+    fs::write(signature, STANDARD.encode(sig)).unwrap();
 }
 
 #[test]
@@ -373,11 +417,36 @@ fn update_without_consent_changes_nothing() {
     assert!(!product.join("versions").join(NEXT_BUILD).exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_daemon_check_that_cannot_run_says_why() {
+    let scratch = Scratch::new("update-check-cause");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    let created_at = "2030-01-03T03:04:05Z";
+    write_package_with(&scratch, "pkg2", NEXT_BUILD, created_at, NEXT_CONTENT, &[]);
+
+    let failed = scratch.run(&[
+        "--update",
+        "--consent",
+        "--package",
+        "pkg2",
+        "--public-key",
+        "test.pub",
+    ]);
+
+    assert!(!failed.status.success(), "{failed:?}");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("check_rejected"), "{stderr}");
+    assert!(stderr.contains("the version lacks a program"), "{stderr}");
+}
+
 #[test]
 fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
     let scratch = Scratch::new("update-downgrade");
     assert!(scratch.apply(&["--consent"]).status.success());
     write_next_package(&scratch);
+    let older = "dev-20300101-0000000";
+    write_package(&scratch, "pkg0", older, "2030-01-01T03:04:05Z", CONTENT);
     let run = |flags: &[&str], package: &str| {
         let tail = ["--package", package, "--public-key", "test.pub"];
         scratch.run(&[flags, &tail[..]].concat())
@@ -386,7 +455,7 @@ fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
     let product = scratch.0.join("local/ai-develop-setup");
     let current = || fs::read_to_string(product.join("current")).unwrap();
 
-    let refused = run(&["--update", "--consent"], "pkg");
+    let refused = run(&["--update", "--consent"], "pkg0");
     assert!(!refused.status.success(), "{refused:?}");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("is older than the current"), "{stderr}");
@@ -395,16 +464,16 @@ fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
     // The flag belongs to `--update` only.
     let misplaced = run(
         &["--installer-apply", "--consent", "--allow-downgrade"],
-        "pkg",
+        "pkg0",
     );
     assert!(!misplaced.status.success(), "{misplaced:?}");
     let stderr = String::from_utf8_lossy(&misplaced.stderr);
     assert!(stderr.contains("[--allow-downgrade]"), "{stderr}");
     assert_eq!(current(), NEXT_BUILD);
 
-    let allowed = run(&["--update", "--allow-downgrade", "--consent"], "pkg");
+    let allowed = run(&["--update", "--allow-downgrade", "--consent"], "pkg0");
     assert!(allowed.status.success(), "{allowed:?}");
-    assert_eq!(current(), BUILD);
+    assert_eq!(current(), older);
 }
 
 #[test]

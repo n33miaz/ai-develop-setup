@@ -3,6 +3,7 @@
 mod activation_check;
 mod build_order;
 mod console;
+mod daemon_check;
 mod doctor;
 // `apply` and the plan summaries are only used by tests until a status source is wired.
 #[allow(dead_code)]
@@ -53,6 +54,9 @@ const DAEMON_LOCK_FILE: &str = "daemon.lock";
 struct Config {
     #[serde(skip)]
     readiness_deadline: Option<Instant>,
+    /// The daemon leaves the user's storage closed; only the check after an update sets it.
+    #[serde(skip)]
+    without_storage: bool,
     daemon_program: PathBuf,
     shell_program: PathBuf,
     shell_autostart: bool,
@@ -230,6 +234,9 @@ fn installation_commands(
     if config.desktop_enabled() {
         daemon.arg("--desktop");
     }
+    if config.without_storage {
+        daemon.arg("--without-storage");
+    }
     add_config(
         &mut daemon,
         "--config",
@@ -253,6 +260,31 @@ fn installation_commands(
         config.ptyhost_config.as_deref(),
     );
     (control, daemon, host)
+}
+
+/// The desktop window, or its windowless probe when the run only checks readiness.
+fn shell_command(config: &Config, install: &Path) -> Command {
+    let mut shell = child_command(
+        &install.join(&config.shell_program),
+        &config.child_env_allow,
+    );
+    for name in &config.child_env_allow {
+        if name.to_ascii_uppercase().starts_with("WEBVIEW2_") {
+            shell.env_remove(name);
+        }
+    }
+    if config.readiness_deadline.is_some() {
+        shell.arg("--check-ready");
+    } else {
+        shell.args([
+            config.shell_width.to_string(),
+            config.shell_height.to_string(),
+        ]);
+        if config.shell_start_minimized {
+            shell.arg("--minimized");
+        }
+    }
+    shell
 }
 
 // A control path that is not a folder is left to the first-run plan, which reports it as blocked.
@@ -604,29 +636,9 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         return Err("readiness requires desktop mode".into());
     }
     let (control, daemon, host) = installation_commands(&config, install, config_base);
-    let shell = config.desktop_enabled().then(|| {
-        let mut shell = child_command(
-            &install.join(&config.shell_program),
-            &config.child_env_allow,
-        );
-        for name in &config.child_env_allow {
-            if name.to_ascii_uppercase().starts_with("WEBVIEW2_") {
-                shell.env_remove(name);
-            }
-        }
-        if deadline.is_some() {
-            shell.arg("--check-ready");
-        } else {
-            shell.args([
-                config.shell_width.to_string(),
-                config.shell_height.to_string(),
-            ]);
-            if config.shell_start_minimized {
-                shell.arg("--minimized");
-            }
-        }
-        shell
-    });
+    let shell = config
+        .desktop_enabled()
+        .then(|| shell_command(&config, install));
     console::install_console_handler()?;
     supervisor::run(&config, &control, daemon, host, shell, started)?;
     Ok(ExitCode::SUCCESS)
