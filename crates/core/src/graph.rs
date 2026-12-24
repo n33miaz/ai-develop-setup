@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, de};
 
-use crate::gate::is_short_name;
+use crate::gate::{is_short_name, same_name_loosely};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/graph.toml");
 
@@ -55,7 +55,7 @@ impl GraphPolicy {
             let path = relative_path(folder, policy.limits.max_id_bytes).ok_or_else(|| {
                 de::Error::custom("scope.opaque_folders entries must be relative folder paths")
             })?;
-            *folder = path.to_lowercase();
+            *folder = path;
         }
         Ok(policy)
     }
@@ -64,17 +64,29 @@ impl GraphPolicy {
     /// it. `None` when the path is invalid.
     fn scoped_path(&self, text: &str) -> Option<ScopedPath> {
         let path = relative_path(text, self.limits.max_id_bytes)?;
-        let folder = prefixes(&path)
-            .find(|prefix| self.scope.opaque_folders.contains(&prefix.to_lowercase()))
-            .map(str::to_owned);
-        Some(folder.map_or(ScopedPath::Visible(path), ScopedPath::Opaque))
+        let outermost = self
+            .scope
+            .opaque_folders
+            .iter()
+            .enumerate()
+            .filter_map(|(rule, folder)| Some((leading_folder(&path, folder)?, rule)))
+            .min_by_key(|(folder, _)| folder.len())
+            .map(|(folder, rule)| (folder.to_owned(), rule));
+        Some(match outermost {
+            Some((folder, rule)) => ScopedPath::Opaque { folder, rule },
+            None => ScopedPath::Visible(path),
+        })
     }
 }
 
 enum ScopedPath {
     Visible(String),
-    /// Only the opaque folder; the path below it is dropped.
-    Opaque(String),
+    /// Only the opaque folder, as spelled in the path, and the position of the
+    /// `scope.opaque_folders` entry it matched; the path below it is dropped.
+    Opaque {
+        folder: String,
+        rule: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,8 +219,9 @@ struct Builder<'p> {
     policy: &'p GraphPolicy,
     graph: Graph,
     index: HashMap<(Space, String), usize>,
-    /// Opaque nodes by lowercased path.
-    opaque: HashMap<String, usize>,
+    /// Opaque nodes by the `scope.opaque_folders` entry they matched, so every
+    /// spelling of a folder leads to the same node.
+    opaque: HashMap<usize, usize>,
     /// File name to its node, or `None` when more than one file has it.
     names: HashMap<String, Option<usize>>,
     edges: HashSet<Edge>,
@@ -253,8 +266,10 @@ impl Builder<'_> {
         let (space, id, kind, source_path) = match entry.source {
             Source::File { path, kind } => {
                 return match self.policy.scoped_path(path).ok_or(Skip::Invalid)? {
-                    ScopedPath::Visible(path) => self.add_file(&path, false, kind, entry),
-                    ScopedPath::Opaque(folder) => self.add_file(&folder, true, kind, entry),
+                    ScopedPath::Visible(path) => self.add_file(&path, None, kind, entry),
+                    ScopedPath::Opaque { folder, rule } => {
+                        self.add_file(&folder, Some(rule), kind, entry)
+                    }
                 };
             }
             Source::Memory { path } => {
@@ -267,7 +282,7 @@ impl Builder<'_> {
                     None => None,
                     Some(path) => match self.policy.scoped_path(path).ok_or(Skip::Invalid)? {
                         ScopedPath::Visible(path) => Some(path),
-                        ScopedPath::Opaque(_) => return Err(Skip::Hidden),
+                        ScopedPath::Opaque { .. } => return Err(Skip::Hidden),
                     },
                 };
                 (Space::Task, id.to_owned(), NodeKind::Task, path)
@@ -291,16 +306,16 @@ impl Builder<'_> {
         ))
     }
 
-    /// Adds a file, or the opaque folder that hides it, with the missing
-    /// folders above, all of them or none.
+    /// Adds a file, or the opaque folder that hides it (`hidden_by` is its rule),
+    /// with the missing folders above, all of them or none.
     fn add_file(
         &mut self,
         leaf: &str,
-        hidden: bool,
+        hidden_by: Option<usize>,
         kind: FileKind,
         entry: &Entry<'_>,
     ) -> Result<usize, Skip> {
-        if hidden && self.opaque.contains_key(&leaf.to_lowercase()) {
+        if hidden_by.is_some_and(|rule| self.opaque.contains_key(&rule)) {
             return Err(Skip::Hidden);
         }
         let mut missing = Vec::new();
@@ -319,7 +334,7 @@ impl Builder<'_> {
         }
         for prefix in missing {
             let is_leaf = prefix == leaf;
-            let kind = match (is_leaf, hidden) {
+            let kind = match (is_leaf, hidden_by.is_some()) {
                 (false, _) => NodeKind::Folder,
                 (true, true) => NodeKind::Opaque,
                 (true, false) => match kind {
@@ -328,7 +343,7 @@ impl Builder<'_> {
                     FileKind::Decision => NodeKind::Decision,
                 },
             };
-            let visible_file = is_leaf && !hidden;
+            let visible_file = is_leaf && hidden_by.is_none();
             let node = self.push(
                 Space::Workspace,
                 Node {
@@ -344,12 +359,11 @@ impl Builder<'_> {
                 self.add_edge(from, node, EdgeKind::Contains);
             }
         }
-        if hidden {
-            let node = self.index[&(Space::Workspace, leaf.to_owned())];
-            self.opaque.insert(leaf.to_lowercase(), node);
+        let node = self.index[&(Space::Workspace, leaf.to_owned())];
+        if let Some(rule) = hidden_by {
+            self.opaque.insert(rule, node);
             return Err(Skip::Hidden);
         }
-        let node = self.index[&(Space::Workspace, leaf.to_owned())];
         let name = leaf.rsplit('/').next().unwrap_or(leaf);
         self.names
             .entry(name.to_owned())
@@ -363,7 +377,7 @@ impl Builder<'_> {
         let to = match reference.target {
             Target::File(path) => self.policy.scoped_path(path).and_then(|path| match path {
                 ScopedPath::Visible(path) => self.index.get(&(Space::Workspace, path)).copied(),
-                ScopedPath::Opaque(folder) => self.opaque.get(&folder.to_lowercase()).copied(),
+                ScopedPath::Opaque { rule, .. } => self.opaque.get(&rule).copied(),
             }),
             Target::FileName(name) => self.names.get(name).copied().flatten(),
             Target::Memory(path) => relative_path(path, max)
@@ -436,7 +450,8 @@ fn identifier(text: &str, max: usize) -> Option<&str> {
 
 /// Normalizes to `/` separators. Refuses anything that could name the same
 /// folder in a second way and slip past the scope: absolute paths, `.`, `..`,
-/// colons, trailing dots or spaces and Windows short names (`NAME~1`).
+/// colons, trailing dots or spaces and Windows short names (`NAME~1`). Unicode
+/// is not normalized: see [`leading_folder`].
 fn relative_path(text: &str, max: usize) -> Option<String> {
     let path = identifier(text, max)?.replace('\\', "/");
     let safe = path.split('/').all(|part| {
@@ -446,6 +461,18 @@ fn relative_path(text: &str, max: usize) -> Option<String> {
             && !is_short_name(part)
     });
     safe.then_some(path)
+}
+
+/// The start of `path` that names `folder`, part by part under the rule of
+/// [`same_name_loosely`]. Text only: a composed and a decomposed accent are two
+/// names here, even where the file system treats them as one folder.
+fn leading_folder<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
+    let start = prefixes(path).nth(folder.matches('/').count())?;
+    start
+        .split('/')
+        .zip(folder.split('/'))
+        .all(|(mine, theirs)| same_name_loosely(mine, theirs))
+        .then_some(start)
 }
 
 /// `a`, `a/b`, `a/b/c` for `a/b/c`.

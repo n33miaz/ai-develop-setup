@@ -276,6 +276,92 @@ fn collapses_folders_outside_the_scope() {
     assert!(!graph.edges.iter().any(|edge| edge.from == from_opaque));
 }
 
+/// `ΑΣ` and `ασ` are equal in upper case only: `ΑΣ` ends in a final sigma in lower case.
+#[test]
+fn hides_folders_equal_only_in_upper_case() {
+    for (configured, supplied) in [("ΑΣ", "ασ"), ("ασ", "ΑΣ")] {
+        let path = format!("{supplied}/secret.md");
+        let hidden_links = [to(LinkKind::Github, Target::Github("owner/repo#1"))];
+        let graph = build(
+            &policy(100, 100, 20, &format!("\"{configured}\"")),
+            &[
+                file(&path, &hidden_links),
+                entry(
+                    Source::Task {
+                        id: "t1",
+                        path: Some(&path),
+                    },
+                    &hidden_links,
+                ),
+            ],
+        );
+
+        let nodes: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.kind, node.date, node.size))
+            .collect();
+        assert_eq!(nodes, [(supplied, NodeKind::Opaque, None, None)]);
+        assert!(graph.edges.is_empty());
+        assert_eq!(graph.omitted.hidden_entries, 2);
+    }
+}
+
+/// The Kelvin sign equals `K` in lower case only, and `ασ` equals `ΑΣ` in upper case only.
+#[test]
+fn hides_folders_whose_parts_match_in_different_cases() {
+    let graph = build(
+        &policy(100, 100, 20, "\"K/ΑΣ\""),
+        &[file("\u{212A}/ασ/secret.md", &[])],
+    );
+
+    let kinds: Vec<_> = graph.nodes.iter().map(|node| node.kind).collect();
+    assert_eq!(kinds, [NodeKind::Folder, NodeKind::Opaque]);
+    assert_eq!(graph.omitted.hidden_entries, 1);
+}
+
+#[test]
+fn spellings_of_an_opaque_folder_share_one_node() {
+    let links = [
+        to(LinkKind::Path, Target::File("ασ/one.md")),
+        to(LinkKind::Link, Target::File("ΑΣ/two.md")),
+    ];
+    let graph = build(
+        &policy(100, 100, 20, "\"ΑΣ\""),
+        &[
+            file("ΑΣ/one.md", &[]),
+            file("ασ/two.md", &[]),
+            file("open.md", &links),
+        ],
+    );
+
+    let ids: Vec<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert_eq!(ids, ["ΑΣ", "open.md"]);
+    for kind in [LinkKind::Path, LinkKind::Link] {
+        assert!(has_edge(&graph, "open.md", "ΑΣ", EdgeKind::Reference(kind)));
+    }
+    assert_eq!(
+        graph.omitted,
+        Omitted {
+            hidden_entries: 2,
+            ..Omitted::default()
+        }
+    );
+}
+
+/// Known limit, the same as in the gate: names are compared without Unicode normalization.
+#[test]
+fn composed_and_decomposed_accents_are_different_folders() {
+    let graph = build(
+        &policy(100, 100, 20, "\"caf\u{e9}\""),
+        &[file("caf\u{e9}/a.md", &[]), file("cafe\u{301}/b.md", &[])],
+    );
+
+    assert_eq!(graph.omitted.hidden_entries, 1);
+    let ids: Vec<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert_eq!(ids, ["caf\u{e9}", "cafe\u{301}", "cafe\u{301}/b.md"]);
+}
+
 #[test]
 fn hides_tasks_recorded_in_opaque_folders() {
     let from_task = [to(LinkKind::Github, Target::Github("owner/repo#1"))];

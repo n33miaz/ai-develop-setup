@@ -16,5 +16,7 @@ max_id_bytes = 1024
 
 [scope]
 # Pastas relativas ao espaço de trabalho que viram um nó opaco, sem filhos.
-# Comparadas sem diferença de maiúsculas. Vazia: nenhuma pasta escondida.
+# Comparadas sem diferença de maiúsculas, mas sem normalização Unicode: um nome
+# com acento só casa na mesma forma (composta ou decomposta). Vazia: nenhuma
+# pasta escondida.
 opaque_folders = []
