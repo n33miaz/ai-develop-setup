@@ -1,6 +1,7 @@
 """Verdict of the external pull request reviewers declared in `defaults/reviewers.toml`.
 
 Reads one JSON file and never calls the network or writes to the pull request.
+`tools/check_pr_reviewers.py` fetches the same data through `gh` instead.
 Field reference: `docs/pr-reviewers.md`. Exit code: 0 pass, 1 hold, 2 invalid input.
 
   python tools/pr_reviewers.py PR.json [--config FILE]
@@ -22,6 +23,7 @@ LIST_KEYS = ("blocking_severity", "minor_severity")
 REVIEWER_KEYS = {"name", "done", "request_comment", *PATTERN_KEYS, *LIST_KEYS}
 PR_KEYS = ("createdAt", "lastCommitAt", "statusCheckRollup", "reviews", "comments", "reviewThreads", "reviewDecision")
 NOT_STARTED = ("", "0001-01-01T00:00:00Z")
+INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError)
 
 
 def compile_pattern(value, where):
@@ -202,6 +204,13 @@ def evaluate(pr, config, now=None):
     return {"verdict": verdict, "reviewers": states, "held_by": held, "minor": minor, "request": request}
 
 
+def report(pr, config):
+    """Print the result and return the exit code."""
+    result = evaluate(pr, config)
+    print(json.dumps(result))
+    return 0 if result["verdict"] == "pass" else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("pull_request", type=Path)
@@ -209,12 +218,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         pr = json.loads(args.pull_request.read_text(encoding="utf-8-sig"))
-        result = evaluate(pr, load_config(args.config))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        return report(pr, load_config(args.config))
+    except INPUT_ERRORS as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    print(json.dumps(result))
-    return 0 if result["verdict"] == "pass" else 1
 
 
 if __name__ == "__main__":
