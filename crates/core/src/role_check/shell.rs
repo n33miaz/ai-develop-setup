@@ -164,6 +164,12 @@ struct Lexer {
     /// The command goes on after a `)` or `}`, so its first words are not known.
     after_group: bool,
     skip_word: bool,
+    /// The skipped word is a here-string, so it is a body.
+    here_word: bool,
+    /// Words before a `&>`, where dash ends the command and bash does not.
+    split_at: Option<usize>,
+    /// Open `{` of the word, where bash expands a list or a range.
+    braces: usize,
     /// The command follows a PowerShell `&`, `.` or redirection, so its first word is a name.
     invoked: bool,
     pending: Vec<Heredoc>,
@@ -200,6 +206,9 @@ impl Lexer {
             quoted: false,
             after_group: false,
             skip_word: false,
+            here_word: false,
+            split_at: None,
+            braces: 0,
             invoked: false,
             pending: Vec::new(),
             nest,
@@ -219,6 +228,12 @@ impl Lexer {
 
     fn peek(&self, ahead: usize) -> Option<char> {
         self.src.get(self.pos + ahead).copied()
+    }
+
+    /// The one gate for text that reaches no word, command or body, and for a missing closer:
+    /// it is reported unless `known` to be data, as a comment or the target of a redirection is.
+    fn skipped(&mut self, known: bool) {
+        self.out.incomplete |= !known;
     }
 
     fn push(&mut self, c: char) {
@@ -420,11 +435,15 @@ impl Lexer {
 
     fn end_word(&mut self) {
         let quoted = std::mem::take(&mut self.quoted);
+        self.braces = 0;
         let Some(word) = self.word.take() else {
             return;
         };
         if self.skip_word {
             self.skip_word = false;
+            if std::mem::take(&mut self.here_word) {
+                self.out.bodies.push(word);
+            }
             return;
         }
         let mut opens = word == "in" && !quoted && self.opens_case();
@@ -457,6 +476,8 @@ impl Lexer {
 
     fn flush_words(&mut self) {
         self.plain.clear();
+        let split_at = self.split_at.take();
+        self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
         if !self.words.is_empty() {
             self.out.commands.push(std::mem::take(&mut self.words));
         }
@@ -529,6 +550,7 @@ impl Lexer {
         self.invoked = false;
         self.end_word();
         self.skip_word = false;
+        self.here_word = false;
         if self.words.first().is_some_and(|w| w == "esac") && self.plain[0] {
             self.cases.pop();
         }
@@ -587,6 +609,8 @@ impl Lexer {
                     self.read_heredocs();
                 }
                 '&' if posix && self.peek(self.nth(1)) == Some('>') => {
+                    self.end_word();
+                    self.split_at.get_or_insert(self.words.len());
                     self.pos += self.nth(1);
                     self.redirection('>');
                 }
@@ -637,6 +661,7 @@ impl Lexer {
                 }
                 ')' if self.stop_at_close && self.level == 0 => {
                     self.out.incomplete |= self.subscript > 0;
+                    self.skipped(self.pending.is_empty());
                     self.end_command();
                     self.closed = true;
                     return;
@@ -794,12 +819,28 @@ impl Lexer {
                     self.pos += 1;
                 }
                 _ => {
+                    self.brace_expansion(c);
                     self.push(c);
                     self.pos += 1;
                 }
             }
         }
+        self.skipped(self.pending.is_empty());
         self.end_command();
+    }
+
+    /// bash makes several words of `{a,b}` and `{a..b}`, dash makes one; numbers are data.
+    fn brace_expansion(&mut self, c: char) {
+        match c {
+            '{' => self.braces += 1,
+            '}' => self.braces = self.braces.saturating_sub(1),
+            ',' if self.braces > 0 => self.skipped(false),
+            '.' if self.braces > 0 => {
+                let from = self.word.as_deref().and_then(|w| w.strip_suffix('.'));
+                self.skipped(from.is_none_or(|w| w.ends_with(|c: char| c.is_ascii_digit())));
+            }
+            _ => {}
+        }
     }
 
     /// Enter the `(` at the cursor, or both of a POSIX `((`.
@@ -848,6 +889,7 @@ impl Lexer {
         {
             self.pos += 1;
         }
+        self.skipped(self.pos < self.src.len());
         self.pos = (self.pos + 2).min(self.src.len());
     }
 
@@ -856,10 +898,11 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.pos += 1;
             if c == quote {
-                break;
+                return text;
             }
             text.push(c);
         }
+        self.skipped(false);
         text
     }
 
@@ -870,7 +913,7 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.pos += 1;
             match c {
-                '`' => break,
+                '`' => return text,
                 '\\' => match self.peek(0) {
                     Some('\n') => self.pos += 1,
                     Some(next @ ('$' | '`' | '\\')) => {
@@ -886,6 +929,7 @@ impl Lexer {
                 _ => text.push(c),
             }
         }
+        self.skipped(false);
         text
     }
 
@@ -902,6 +946,8 @@ impl Lexer {
         let end = self.pos.min(self.src.len());
         self.pos = (end + 1).min(self.src.len());
         let raw: Rc<[char]> = self.src[start..end].into();
+        // dash has no `$'...'`, so an escaped quote ends the text there.
+        self.skipped(end < self.src.len() && !raw.contains(&'\''));
         let mut decoder = Lexer::new(raw, 0, Dialect::Posix, 0, self.nest);
         let mut text = String::new();
         while let Some(c) = decoder.peek(0) {
@@ -1020,13 +1066,14 @@ impl Lexer {
                     let body = self.backtick_body(true);
                     self.substitute(&body);
                 }
-                '$' if matches!(self.peek(self.skip_cont(0)), Some('(' | '{' | '[')) => {
+                '$' if matches!(self.peek(self.skip_cont(0)), Some('(' | '{' | '[' | '$')) => {
                     self.pos -= 1;
                     self.dollar_in(true);
                 }
                 _ => self.push(c),
             }
         }
+        self.skipped(false);
     }
 
     /// Offset past the `\<newline>` pairs a POSIX shell removes before the char at `ahead`.
@@ -1080,6 +1127,11 @@ impl Lexer {
                 self.push('$');
                 self.pos += 1;
             }
+            // The process id; the next char starts nothing with it.
+            Some('$') if self.dialect == Dialect::Posix => {
+                self.push_text("$$");
+                self.pos += 2;
+            }
             _ => {
                 self.push('$');
                 self.pos += 1;
@@ -1094,7 +1146,7 @@ impl Lexer {
         self.pos += 1;
         let start = self.pos.min(self.src.len());
         if self.nest >= NEST_LIMIT {
-            self.out.incomplete = true;
+            self.skipped(false);
             self.pos = self.src.len();
             return (String::new(), false);
         }
@@ -1105,6 +1157,7 @@ impl Lexer {
             sub.arithmetic = Some(Arithmetic::new(1, true, Vec::new()));
         }
         sub.run();
+        self.skipped(sub.closed);
         self.out.incomplete |= sub.out.incomplete || sub.arithmetic.is_some_and(|a| a.differs);
         let end = sub.pos.min(self.src.len());
         self.pos = (end + usize::from(sub.closed)).min(self.src.len());
@@ -1115,17 +1168,25 @@ impl Lexer {
     /// Text after the `{` of a `${...}` at the cursor.
     fn braced(&mut self, in_double_quotes: bool) {
         if self.nest >= NEST_LIMIT {
-            self.out.incomplete = true;
+            self.skipped(false);
             self.pos = self.src.len();
             return;
         }
         self.nest += 1;
+        let word = self.word.take();
         if self.dialect == Dialect::Posix {
             self.braced_posix(in_double_quotes);
         } else {
             self.braced_powershell();
         }
+        self.word = word;
         self.nest -= 1;
+    }
+
+    /// A parameter follows the `${` whose brace is at `ahead`; bash runs `${ command; }`.
+    fn opens_parameter(&self, ahead: usize) -> bool {
+        self.peek(self.skip_cont(ahead + 1))
+            .is_some_and(|c| c.is_alphanumeric() || "_#!?@*$-".contains(c))
     }
 
     /// PowerShell takes everything up to `}` as the variable name; a backtick escapes.
@@ -1134,16 +1195,18 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.pos += if c == '`' { 2 } else { 1 };
             if c == '}' {
-                break;
+                return;
             }
         }
+        self.skipped(false);
         self.pos = self.pos.min(self.src.len());
     }
 
-    /// POSIX parameter expansion: only `${` nests, quotes and substitutions inside are respected.
+    /// POSIX parameter expansion. Substitutions inside are split; the rest is data unless the
+    /// shell could make several words or a command of it.
     fn braced_posix(&mut self, in_double_quotes: bool) {
+        self.skipped(self.opens_parameter(0));
         self.pos += 1;
-        let mut level = 1usize;
         while let Some(c) = self.peek(0) {
             match c {
                 '\\' => self.pos += 2,
@@ -1152,41 +1215,28 @@ impl Lexer {
                     self.pos += 1;
                     self.until_quote('\'');
                 }
-                '$' if !in_double_quotes && self.peek(self.skip_cont(1)) == Some('\'') => {
-                    self.pos += self.skip_cont(1) + 1;
-                    self.ansi_c_text();
-                }
                 '`' => {
                     self.pos += 1;
                     let body = self.backtick_body(in_double_quotes);
                     self.substitute(&body);
                 }
-                '"' => {
-                    self.pos += 1;
-                    self.skip_double_quoted();
-                }
-                '$' if self.peek(self.skip_cont(1)) == Some('(') => {
-                    self.pos += self.skip_cont(1);
-                    self.paren_body();
-                }
-                '$' if self.peek(self.skip_cont(1)) == Some('{') => {
-                    level += 1;
-                    self.pos += self.skip_cont(1) + 1;
-                }
-                '$' if self.peek(self.skip_cont(1)) == Some('[') => {
-                    self.out.incomplete = true;
+                '"' => self.double_quoted(),
+                '$' if in_double_quotes && self.peek(self.skip_cont(1)) == Some('\'') => {
                     self.pos += 1;
                 }
+                '$' => self.dollar_in(in_double_quotes),
                 '}' => {
-                    level -= 1;
                     self.pos += 1;
-                    if level == 0 {
-                        return;
-                    }
+                    return;
                 }
-                _ => self.pos += 1,
+                _ => {
+                    let splits = c.is_whitespace() || ";&|<>()".contains(c);
+                    self.skipped(in_double_quotes || !splits);
+                    self.pos += 1;
+                }
             }
         }
+        self.skipped(false);
         self.pos = self.pos.min(self.src.len());
     }
 
@@ -1201,43 +1251,12 @@ impl Lexer {
         }
     }
 
-    /// Skip to the closing `"`; substitutions inside open their own quote contexts.
-    fn skip_double_quoted(&mut self) {
-        while let Some(c) = self.peek(0) {
-            match c {
-                '"' => {
-                    self.pos += 1;
-                    return;
-                }
-                '\\' => self.pos += 2,
-                '`' => {
-                    self.pos += 1;
-                    self.backtick_body(true);
-                }
-                '$' if self.peek(self.skip_cont(1)) == Some('(') => {
-                    self.pos += self.skip_cont(1);
-                    self.paren_body();
-                }
-                '$' if self.peek(self.skip_cont(1)) == Some('{') => {
-                    self.pos += self.skip_cont(1);
-                    self.braced(true);
-                }
-                '$' if self.peek(self.skip_cont(1)) == Some('[') => {
-                    self.out.incomplete = true;
-                    self.pos += 1;
-                }
-                _ => self.pos += 1,
-            }
-        }
-        self.pos = self.pos.min(self.src.len());
-    }
-
     fn substitute(&mut self, body: &str) {
         if self.scan {
             return;
         }
         if self.depth == 0 {
-            self.out.incomplete |= !body.trim().is_empty();
+            self.skipped(body.trim().is_empty());
             return;
         }
         let inner = parse(body, self.dialect, self.depth - 1);
@@ -1283,6 +1302,7 @@ impl Lexer {
             if self.peek(self.nth(2)) == Some('<') {
                 self.pos += self.nth(2) + 1;
                 self.skip_word = true;
+                self.here_word = true;
             } else {
                 self.pos += self.nth(1) + 1;
                 self.heredoc_operator();
@@ -1290,10 +1310,16 @@ impl Lexer {
             return;
         }
         self.pos += 1;
-        while matches!(self.peek(self.skip_cont(0)), Some('>' | '&' | '|')) {
+        // PowerShell only joins `&` to a stream number; any other one invokes what follows.
+        let stream = self.peek(self.nth(1)).is_some_and(|c| c.is_ascii_digit());
+        let joins = |c| c == '>' || c == '|' || (c == '&' && (posix || stream));
+        while self.peek(self.skip_cont(0)).is_some_and(joins) {
             self.pos += self.skip_cont(0) + 1;
         }
-        self.skip_word = true;
+        // bash closes the descriptor with `&-` and reads a new word after it.
+        let closes = posix && self.src[self.pos - 1] == '&' && self.peek(0) == Some('-');
+        self.pos += usize::from(closes);
+        self.skip_word = !closes;
     }
 
     /// A descriptor before a redirection operator: `2>`, `*>` (PowerShell), `{fd}>` or
@@ -1363,6 +1389,13 @@ impl Lexer {
                 }
             }
         }
+        // bash keeps a whole expansion as the delimiter, dash refuses it.
+        let expansion = ["`", "$(", "${", "$["]
+            .iter()
+            .any(|e| delimiter.contains(e));
+        let paren = self.peek(0) == Some('(')
+            || (matches!(self.peek(0), Some('<' | '>')) && self.peek(self.nth(1)) == Some('('));
+        self.skipped(!expansion && !paren);
         self.pending.push(Heredoc {
             delimiter,
             strip_tabs,
@@ -1374,6 +1407,7 @@ impl Lexer {
         for doc in std::mem::take(&mut self.pending) {
             let mut body = String::new();
             let mut unjoined = String::new();
+            let mut ended = false;
             while self.pos < self.src.len() {
                 let start = self.pos;
                 let line = self.heredoc_line(doc.expands);
@@ -1393,13 +1427,19 @@ impl Lexer {
                 if kept || dropped {
                     // dash does not join lines to find the delimiter.
                     self.out.incomplete |= raw != bare;
+                    ended = true;
                     break;
                 }
+                // bash also ends the body of a substitution where its `)` follows the delimiter.
+                let closes = |rest: &str| self.stop_at_close && rest.starts_with(')');
+                let known = !bare.strip_prefix(&doc.delimiter).is_some_and(closes);
+                self.skipped(known);
                 for (text, line) in [(&mut body, bare), (&mut unjoined, raw)] {
                     text.push_str(line);
                     text.push('\n');
                 }
             }
+            self.skipped(ended);
             if doc.expands {
                 self.scan_heredoc(&body, &unjoined);
             }
@@ -1454,7 +1494,7 @@ impl Lexer {
     /// Substitutions inside text that otherwise stays data (unquoted heredocs, here-strings).
     fn scan_substitutions(&mut self, text: &str) {
         if self.nest >= NEST_LIMIT {
-            self.out.incomplete = true;
+            self.skipped(false);
             return;
         }
         let mut inner = Lexer::new(
@@ -1485,6 +1525,10 @@ impl Lexer {
                     }
                 }
                 '$' if inner.peek(inner.skip_cont(1)) == Some('(') => inner.dollar(),
+                '$' if backtick_runs && inner.peek(inner.skip_cont(1)) == Some('{') => {
+                    inner.skipped(inner.opens_parameter(inner.skip_cont(1)));
+                    inner.pos += 1;
+                }
                 _ => inner.pos += 1,
             }
         }
@@ -1568,11 +1612,13 @@ impl Lexer {
             }
             self.pos += 1;
         }
+        self.skipped(self.pos < self.src.len());
         let body: String = self.src[start..self.pos].iter().collect();
         self.pos = (self.pos + 3).min(self.src.len());
         if quote == '"' {
             self.scan_substitutions(&body);
         }
+        self.out.bodies.push(body);
         self.touch();
     }
 }

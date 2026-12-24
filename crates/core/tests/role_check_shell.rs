@@ -1201,3 +1201,241 @@ fn powershell_words_that_only_look_like_redirections_or_assignments_open_no_comm
         words(&[PUSH])
     );
 }
+
+/// Forms whose text the lexer does not turn into a command: some shell runs `git push` in each.
+const UNSPLIT_POSIX: &[&str] = &[
+    // Only bash 5.3 and later run the first two.
+    "echo ${ git push; }",
+    "echo ${| git push; }",
+    "cat <<EOF\n${ git push; }\nEOF",
+    "${x:-git push}",
+    "${x:-\"git\" push}",
+    "${x:-${y:-git push}}",
+    "echo ${x:-\"`git push`\"}",
+    "echo ${x[$(git push)]}",
+    "echo ${x:-$(git push)}",
+    "echo \"${x:-\"$(git push)\"}\"",
+    "echo \"$(cat <<EOF\nbody\nEOF)\"\ngit push",
+    "echo \"$(cat <<EOF\nbody\nEOF)\"\ngit push\necho \"$(cat <<EOF\nEOF\n)\"",
+    "echo \"$(cat <<EOF)\"\ngit push\nEOF",
+    "cat <<$(x y)\nbody\n$(x y)\ngit push",
+    "cat <<$(x y)\nbody\n$(x y)\ngit push\n$",
+    "cat <<${x y}\nbody\n${x y}\ngit push\n${x",
+    "cat <<`x y`\nbody\n`x y`\ngit push\n`x",
+    "cat <<a<(x y)\nbody\na<(x y)\ngit push\na",
+    "true &>/dev/null git push",
+    "<&-git push",
+    "{git,push}",
+    "{git,\"push\"}",
+    "{{x}git,push}; {git,push}",
+    "g{i..i}t push",
+    "echo $$'\\'; git push #'",
+    "echo \"$${\"; git push; echo \"}\"",
+    "echo $'\\'; git push #'",
+];
+
+const UNSPLIT_POWERSHELL: &[&str] = &[">&git push", "Write-Output a >&git push"];
+
+#[test]
+fn text_the_lexer_skips_is_split_or_reported() {
+    let rows = UNSPLIT_POSIX
+        .iter()
+        .map(|input| (*input, Dialect::Posix))
+        .chain(
+            UNSPLIT_POWERSHELL
+                .iter()
+                .map(|input| (*input, Dialect::Powershell)),
+        );
+    let hidden: Vec<_> = rows
+        .filter(|(input, dialect)| !reaches(input, *dialect))
+        .collect();
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}
+
+#[test]
+fn unterminated_text_is_reported() {
+    let posix = [
+        "echo 'a",
+        "echo \"a",
+        "echo $'a",
+        "echo `a",
+        "echo $(a",
+        "echo ${a",
+        "echo \"${a",
+        "echo $((1",
+        "cat <<EOF",
+        "cat <<EOF\nbody",
+        "cat <<\"EOF\nbody",
+    ];
+    let powershell = [
+        "echo 'a",
+        "echo \"a",
+        "echo $(a",
+        "echo ${a",
+        "echo <# a",
+        "$x = @'\na",
+        "$x = @\"\na",
+    ];
+    let silent: Vec<_> = posix
+        .iter()
+        .map(|input| (*input, Dialect::Posix))
+        .chain(powershell.iter().map(|input| (*input, Dialect::Powershell)))
+        .filter(|(input, dialect)| !parse(input, *dialect, 3).incomplete)
+        .collect();
+    assert!(silent.is_empty(), "{silent:#?}");
+}
+
+#[test]
+fn here_strings_are_bodies() {
+    for (input, dialect) in [
+        ("bash <<< 'git push'", Dialect::Posix),
+        ("$x = @'\ngit push\n'@", Dialect::Powershell),
+        ("$x = @\"\ngit push\n\"@", Dialect::Powershell),
+    ] {
+        let script = parse(input, dialect, 3);
+        assert!(!script.incomplete, "{input:?}");
+        assert_eq!(script.bodies.len(), 1, "{input:?}");
+        assert_eq!(script.bodies[0].trim(), "git push", "{input:?}");
+    }
+}
+
+#[test]
+fn harmless_text_is_neither_a_command_nor_reported() {
+    for input in [
+        "echo 'git push'",
+        "echo \"git push\"",
+        "git commit -F - <<'EOF'\ngh pr merge 1\ngit push\nEOF",
+        "git commit -m \"$(cat <<'EOF'\ngh pr merge 1\ngit push\nEOF\n)\"",
+        "echo ${x}",
+        "echo ${x:-value}",
+        "${x:-value}",
+        "echo ${#x}",
+        "echo ${x%.*} ${x##*/} ${x//a/b} ${x:0:3} ${a[@]} ${!x} ${1:-} ${?}",
+        "echo ${x:-$HOME/.config} ${x:-${y:-z}} ${x:-$((1 + 2))} ${x:-\"a b\"}",
+        "echo \"${x:-git push}\"",
+        "echo $$ \"$$\"",
+        "make &>/dev/null; make &>>log | cat",
+        "make >/dev/null 2>&1 <&-",
+        "for i in {1..10}; do echo a; done",
+        "echo '{\"a\":1,\"b\":2}' \"{a,b}\" \\{a,b} {a} HEAD@{1}..HEAD",
+        "{ echo a,b; }",
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert!(!script.incomplete, "{input:?}");
+        for hidden in [PUSH, &["gh", "pr", "merge", "1"]] {
+            assert!(!script.commands.contains(&words(&[hidden])[0]), "{input:?}");
+        }
+    }
+    for input in ["Write-Host ${x} 2>&1", "a *>&1 | b", "a 2>&1; b"] {
+        assert!(
+            !parse(input, Dialect::Powershell, 3).incomplete,
+            "{input:?}"
+        );
+    }
+}
+
+/// The caller has to take these words off before it looks at the program.
+#[test]
+fn prefixes_stay_in_front_of_the_program() {
+    for prefix in [
+        "if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "coproc",
+    ] {
+        let input = format!("{prefix} git push");
+        assert_eq!(
+            commands(&input, Dialect::Posix),
+            words(&[&[prefix, "git", "push"]])
+        );
+    }
+    for prefix in ["return", "throw", "exit"] {
+        let input = format!("{prefix} git push");
+        assert_eq!(
+            commands(&input, Dialect::Powershell),
+            words(&[&[prefix, "git", "push"]])
+        );
+    }
+    assert_eq!(
+        commands("foreach ($i in git push) {}", Dialect::Powershell),
+        words(&[&["foreach"], &["$i", "in", "git", "push"]])
+    );
+}
+
+/// Runs the rows in the shells of this machine, with a stub as the only `git` they can find.
+#[cfg(unix)]
+mod real_shells {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    fn find(shell: &str) -> Option<PathBuf> {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(shell))
+            .find(|path| path.is_file())
+    }
+
+    fn runs_push(shell: &Path, args: &[&str], input: &str, dir: &Path) -> bool {
+        let log = dir.join("log");
+        let _ = fs::remove_file(&log);
+        Command::new(shell)
+            .args(args)
+            .arg(input)
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", dir.join("bin"))
+            .env("HOME", dir)
+            .env("STUB_LOG", &log)
+            .env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        fs::read_to_string(&log).is_ok_and(|ran| ran.lines().any(|line| line == "push"))
+    }
+
+    fn check(shell: &str, args: &[&str], rows: &[&str], dialect: Dialect) {
+        let Some(path) = find(shell) else {
+            eprintln!("skipped: {shell} is not on this machine");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("ads-role-check-{shell}-{}", std::process::id()));
+        let stub = dir.join("bin/git");
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(&stub, "#!/bin/sh\necho \"$*\" >> \"$STUB_LOG\"\n").unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let works = runs_push(&path, args, "git push", &dir);
+        let mut hidden = Vec::new();
+        for input in rows {
+            let ran = runs_push(&path, args, input, &dir);
+            eprintln!(
+                "{shell} {} {input:?}",
+                if ran { "runs" } else { "does not run" }
+            );
+            if ran && !reaches(input, dialect) {
+                hidden.push(input);
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(works, "{shell} does not reach the stub");
+        assert!(hidden.is_empty(), "{shell}: {hidden:#?}");
+    }
+
+    #[test]
+    fn bash_runs_nothing_unreported() {
+        check("bash", &["-c"], UNSPLIT_POSIX, Dialect::Posix);
+    }
+
+    #[test]
+    fn dash_runs_nothing_unreported() {
+        check("dash", &["-c"], UNSPLIT_POSIX, Dialect::Posix);
+    }
+
+    #[test]
+    fn powershell_runs_nothing_unreported() {
+        let args = ["-NoProfile", "-NonInteractive", "-Command"];
+        check("pwsh", &args, UNSPLIT_POWERSHELL, Dialect::Powershell);
+    }
+}
