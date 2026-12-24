@@ -120,6 +120,30 @@ async fn readiness_requires_a_pong_on_the_authenticated_connection() {
     assert!(not_ready_while_port_is_held(&listener, &bootstrap).await);
 }
 
+/// The launcher owns the deadline of the check: a limit here would report a slow daemon as one
+/// that refused the answer.
+#[tokio::test]
+async fn readiness_waits_for_a_daemon_slower_than_the_window_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bootstrap = bootstrap(&listener);
+    let daemon = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(DEADLINE * 2).await;
+        tokio::time::resume();
+        let mut socket = accept(stream, Some(&bootstrap.token), false).await;
+        assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+        socket.send(accepted()).await.unwrap();
+        assert!(matches!(socket.next().await, Some(Ok(Message::Ping(_)))));
+        socket.flush().await.unwrap();
+    };
+    tokio::select! {
+        biased;
+        result = check_ready(&bootstrap) => assert_eq!(result, Ok(())),
+        () = async { daemon.await; std::future::pending().await } => {}
+    }
+}
+
 /// Readiness against a peer that drops every connection. The listener stays bound, so no
 /// other test can take the port in between.
 async fn not_ready_while_port_is_held(listener: &TcpListener, bootstrap: &Bootstrap) -> bool {

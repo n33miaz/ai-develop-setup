@@ -10,9 +10,10 @@ use std::{
 
 use serde::Serialize;
 
+use ads_contracts::daemon_exit::HOST_UNAVAILABLE;
 use ads_private_dir::{ControlDir, Identity, Signal};
 
-use crate::{Config, console};
+use crate::{Config, console, install::is_transient};
 
 /// File times can come from a coarser clock than the start time, or be rounded to the second,
 /// so only a stop request older than this margin is taken as left over from an earlier run.
@@ -61,6 +62,8 @@ struct Process {
     state: ProcessState,
     attempted: bool,
     retry: Option<(Instant, Duration)>,
+    /// Exit code that blames something outside the program, so it is not a crash.
+    excused_exit: Option<i32>,
     terminate_on_drop: bool,
 }
 
@@ -73,6 +76,7 @@ impl Process {
             state: ProcessState::default(),
             attempted: false,
             retry: None,
+            excused_exit: None,
             terminate_on_drop,
         }
     }
@@ -82,7 +86,11 @@ impl Process {
         if let Some(child) = &mut self.child {
             if let Some(status) = child.try_wait()? {
                 self.record_exit(status);
-                self.schedule_retry(config, Instant::now());
+                if self.excused_exit.is_some() && status.code() == self.excused_exit {
+                    self.postpone(config, "the terminal host does not answer".into());
+                } else {
+                    self.schedule_retry(config, Instant::now());
+                }
                 return Ok(true);
             }
             return Ok(expired);
@@ -101,12 +109,22 @@ impl Process {
                 self.state.pid = Some(child.id());
                 self.child = Some(child);
             }
+            Err(error) if config.readiness_deadline.is_some() && is_transient(&error) => {
+                self.postpone(config, error.to_string());
+            }
             Err(error) => {
                 self.state.last_error = Some(error.to_string());
                 self.schedule_retry(config, Instant::now());
             }
         }
         Ok(true)
+    }
+
+    /// Tries again without counting a crash. The readiness deadline ends these attempts.
+    fn postpone(&mut self, config: &Config, cause: String) {
+        self.state.last_error = Some(cause);
+        let delay = Duration::from_millis(config.restart_initial_ms);
+        self.retry = Some((Instant::now(), delay));
     }
 
     fn schedule_retry(&mut self, config: &Config, now: Instant) {
@@ -471,6 +489,18 @@ fn session_identity() -> io::Result<Identity> {
     Identity::current()
 }
 
+/// The identity of this session, refused when what it creates would not belong to the user.
+pub(crate) fn user_session() -> io::Result<Identity> {
+    let local = session_identity()?;
+    if !local.creates_as_user() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            ads_private_dir::ELEVATED_SESSION,
+        ));
+    }
+    Ok(local)
+}
+
 fn run_with_interrupt(
     config: &Config,
     control: &Path,
@@ -480,15 +510,9 @@ fn run_with_interrupt(
     started: SystemTime,
     mut interrupted: impl FnMut() -> bool,
 ) -> io::Result<()> {
-    let local = session_identity()?;
     // The daemon and the host would create files the next run refuses; stop before any of
     // them, or the control folder, exists.
-    if !local.creates_as_user() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            ads_private_dir::ELEVATED_SESSION,
-        ));
-    }
+    let local = user_session()?;
     let control = ControlDir::open(control, &local)?;
     let _lock = open_lock(&control, &config.lock_file)?;
     // The daemon opens its lock by path; checking it here refuses one left open to other
@@ -649,6 +673,8 @@ fn start_shell(command: &mut Command, bootstrap: impl Into<Stdio>) -> io::Result
     child
 }
 
+/// Fails with `TimedOut` when the deadline passed without an answer and with another kind when
+/// the daemon kept exiting, the probe refused its answer or the user interrupted the check.
 fn check_readiness(
     config: &Config,
     deadline: Instant,
@@ -661,15 +687,17 @@ fn check_readiness(
     // A probe waiting on bootstrap has no window to close.
     probe.timeout = Duration::ZERO;
     let poll = Duration::from_millis(config.poll_ms);
-    let failed = || io::Error::other("daemon readiness check failed");
+    let failed = |kind| io::Error::new(kind, "daemon readiness check failed");
     while Instant::now() < deadline {
         if interrupted() {
-            return Err(failed());
+            return Err(failed(io::ErrorKind::Interrupted));
         }
         host.tick(config)?;
+        // A host that keeps exiting is a fault of the version, and then so is its absence.
+        daemon.excused_exit = (!host.state.gave_up).then_some(HOST_UNAVAILABLE.into());
         daemon.tick(config)?;
         if daemon.state.gave_up {
-            return Err(failed());
+            return Err(failed(io::ErrorKind::Other));
         }
         if let Some(child) = &mut daemon.child {
             if let Some(output) = child.stdout.take() {
@@ -677,10 +705,13 @@ fn check_readiness(
                 probe.start(shell, output)?;
             }
             if let Some(status) = finished_probe(&mut probe, child)? {
-                if status.success() && Instant::now() < deadline {
+                if !status.success() {
+                    return Err(failed(io::ErrorKind::Other));
+                }
+                if Instant::now() < deadline {
                     return Ok(());
                 }
-                return Err(failed());
+                return Err(failed(io::ErrorKind::TimedOut));
             }
         }
         thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now())));
@@ -693,7 +724,12 @@ fn check_readiness(
     {
         return Ok(());
     }
-    Err(failed())
+    let error = failed(io::ErrorKind::TimedOut);
+    let mut waiting = [host, daemon].into_iter().filter(|it| it.child.is_none());
+    Err(match waiting.find_map(|it| it.state.last_error.take()) {
+        Some(cause) => io::Error::new(error.kind(), format!("{error}: {cause}")),
+        None => error,
+    })
 }
 
 /// The exit of a probe, only while the daemon that fed it still runs.

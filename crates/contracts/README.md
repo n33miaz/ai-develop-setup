@@ -8,6 +8,7 @@ Tipos Rust de toda mensagem e todo registro, gerados dos JSON Schemas de [`contr
 |---|---|
 | `src/generated/` | Um módulo por Schema mais o índice `mod.rs`. **Gerado, não edite**: `npm run gen:rust` em `contracts/` regrava, e o CI reprova se estiver defasado |
 | `src/support.rs` | Validação compartilhada pelos tipos gerados: o erro `ContractError`, os padrões de texto, o `date-time` e o avaliador das regras entre campos |
+| `src/daemon_exit.rs` | Código de saída do daemon que o lançador interpreta. Escrito à mão |
 | `tests/golden.rs` | Para todo Schema: cada dourado válido é lido no tipo gerado e reescrito no mesmo JSON; cada dourado inválido é recusado |
 | `tests/shapes.rs` | O que os dourados não fixam sozinhos: ausente contra `null`, uniões, objeto aberto e validação na construção |
 | [`swap-map.md`](swap-map.md) | Qual tipo gerado substitui cada tipo escrito à mão nos crates consumidores, e a diferença de forma |

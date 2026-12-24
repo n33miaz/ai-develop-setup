@@ -2,9 +2,10 @@
 
 mod recover;
 
+use ads_contracts::daemon_exit::HOST_UNAVAILABLE;
 use ads_core::vault::Vault;
 use ads_daemon::api::{ApiError, LocalApi};
-use ads_daemon::pty_client::{ClientConfig, PtyClient};
+use ads_daemon::pty_client::{ClientConfig, ClientError, PtyClient};
 use ads_daemon::startup::{InstanceLock, attach_product_controls, load_config};
 use ads_daemon::tool_launcher::ToolLauncher;
 use std::process::ExitCode;
@@ -40,6 +41,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         };
         let recovery = recover::Request::take(&mut args)?;
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
+        let without_storage = args.next_if(|arg| arg == "--without-storage").is_some();
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
         let (config, host_config, tools, storage, api_adapter) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
@@ -79,8 +81,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             PtyClient::connect(&host_config, ClientConfig::recommended(&host_config)),
         )
         .await
-        .map_err(|_| ApiError::Unavailable)?
-        .map_err(|_| ApiError::Unavailable)?;
+        .map_err(|_| ClientError::Transport)??;
         let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
         let max_list_bytes = config.approval_list_max_bytes;
         let api = LocalApi::bind(config, host, Arc::new(launcher)).await?;
@@ -88,14 +89,19 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             Some(calls) => api.with_usage(calls),
             None => api,
         };
-        let api = attach_product_controls(
-            api,
-            storage,
-            vault,
-            instance_lock.as_ref(),
-            &workdirs,
-            max_list_bytes,
-        );
+        // A readiness check must not migrate the user's database nor start queued tasks.
+        let api = if without_storage {
+            api
+        } else {
+            attach_product_controls(
+                api,
+                storage,
+                vault,
+                instance_lock.as_ref(),
+                &workdirs,
+                max_list_bytes,
+            )
+        };
         if desktop {
             let mut bootstrap = zeroize::Zeroizing::new(api.desktop_bootstrap()?);
             // A closed or unavailable window must not interrupt the daemon.
@@ -112,7 +118,11 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ads-daemon: {error}");
-            ExitCode::FAILURE
+            // Only the connection to the host fails with a `ClientError`.
+            match error.downcast_ref() {
+                Some(ClientError::Transport | ClientError::Disconnected) => HOST_UNAVAILABLE.into(),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }
