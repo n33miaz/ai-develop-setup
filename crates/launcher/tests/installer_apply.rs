@@ -332,8 +332,19 @@ const NEXT_CONTENT: &[u8] = b"daemon v2 bytes";
 
 /// Writes the package `pkg2` of `NEXT_BUILD` with its signed sibling manifest.
 fn write_next_package(scratch: &Scratch) {
-    fs::create_dir_all(scratch.0.join("pkg2/bin")).unwrap();
-    fs::write(scratch.0.join("pkg2/bin/daemon"), NEXT_CONTENT).unwrap();
+    write_package(
+        scratch,
+        "pkg2",
+        NEXT_BUILD,
+        "2030-01-03T03:04:05Z",
+        NEXT_CONTENT,
+    );
+}
+
+fn write_package(scratch: &Scratch, dir: &str, build: &str, created_at: &str, content: &[u8]) {
+    let package = scratch.0.join(dir);
+    fs::create_dir_all(package.join("bin")).unwrap();
+    fs::write(package.join("bin/daemon"), content).unwrap();
     let entry = |path: &str, content: &[u8]| {
         let digest: String = Sha256::digest(content)
             .iter()
@@ -342,26 +353,27 @@ fn write_next_package(scratch: &Scratch) {
         json!({ "path": path, "sha256": format!("sha256:{digest}") })
     };
     #[allow(unused_mut)]
-    let mut files = vec![entry("bin/daemon", NEXT_CONTENT)];
+    let mut files = vec![entry("bin/daemon", content)];
     // On Windows the update starts these before it keeps the new version.
     #[cfg(windows)]
     for name in stub::PROGRAMS {
         let program = stub::program(&scratch.0);
-        fs::write(scratch.0.join("pkg2").join(name), program).unwrap();
+        fs::write(package.join(name), program).unwrap();
         files.push(entry(name, program));
     }
     let manifest = json!({
         "version": 1,
-        "build": NEXT_BUILD,
+        "build": build,
         "commit": "abcdef0123456789abcdef0123456789abcdef01",
-        "created_at": "2030-01-03T03:04:05Z",
+        "created_at": created_at,
         "files": files,
     })
     .to_string();
-    fs::write(scratch.0.join("pkg2.update.json"), &manifest).unwrap();
+    fs::write(scratch.0.join(format!("{dir}.update.json")), &manifest).unwrap();
     let key = SigningKey::from_bytes(&[7; 32]);
     let sig = key.sign(manifest.as_bytes()).to_bytes();
-    fs::write(scratch.0.join("pkg2.update.json.sig"), STANDARD.encode(sig)).unwrap();
+    let signature = scratch.0.join(format!("{dir}.update.json.sig"));
+    fs::write(signature, STANDARD.encode(sig)).unwrap();
 }
 
 #[test]
@@ -394,6 +406,8 @@ fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
     let scratch = Scratch::new("update-downgrade");
     assert!(scratch.apply(&["--consent"]).status.success());
     write_next_package(&scratch);
+    let older = "dev-20300101-0000000";
+    write_package(&scratch, "pkg0", older, "2030-01-01T03:04:05Z", CONTENT);
     let run = |flags: &[&str], package: &str| {
         let tail = ["--package", package, "--public-key", "test.pub"];
         scratch.run(&[flags, &tail[..]].concat())
@@ -402,7 +416,7 @@ fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
     let product = scratch.0.join("local/ai-develop-setup");
     let current = || fs::read_to_string(product.join("current")).unwrap();
 
-    let refused = run(&["--update", "--consent"], "pkg");
+    let refused = run(&["--update", "--consent"], "pkg0");
     assert!(!refused.status.success(), "{refused:?}");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("is older than the current"), "{stderr}");
@@ -411,16 +425,16 @@ fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
     // The flag belongs to `--update` only.
     let misplaced = run(
         &["--installer-apply", "--consent", "--allow-downgrade"],
-        "pkg",
+        "pkg0",
     );
     assert!(!misplaced.status.success(), "{misplaced:?}");
     let stderr = String::from_utf8_lossy(&misplaced.stderr);
     assert!(stderr.contains("[--allow-downgrade]"), "{stderr}");
     assert_eq!(current(), NEXT_BUILD);
 
-    let allowed = run(&["--update", "--allow-downgrade", "--consent"], "pkg");
+    let allowed = run(&["--update", "--allow-downgrade", "--consent"], "pkg0");
     assert!(allowed.status.success(), "{allowed:?}");
-    assert_eq!(current(), BUILD);
+    assert_eq!(current(), older);
 }
 
 #[test]
