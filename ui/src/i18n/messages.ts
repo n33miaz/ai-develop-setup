@@ -30,6 +30,10 @@ export const ptBR = {
   'queue.add': 'Adicionar tarefa',
   'queue.addUnavailable':
     'Para adicionar tarefas, o núcleo precisa informar ao menos uma ferramenta e uma pasta de trabalho.',
+  'queue.addFoldersIncompatible':
+    'Nenhum apelido de pasta de trabalho serve para a fila. Cadastre um só com letras minúsculas, dígitos, ponto, hífen ou sublinhado.',
+  'queue.addUnconfirmed':
+    'O núcleo não confirmou a tarefa “{value}”, que pode já estar na fila. Para confirmar sem duplicar, consulte a fila e adicione de novo com o mesmo texto, pasta e ferramenta, sem recarregar a página.',
   'queue.addLimit':
     'A fila não aceita mais tarefas agora. Confira os limites registrados e tente mais tarde.',
   'queue.taskTitleInvalid':
@@ -260,6 +264,10 @@ export const en: Record<MessageKey, string> = {
   'queue.add': 'Add task',
   'queue.addUnavailable':
     'To add tasks, the core must report at least one tool and one work folder.',
+  'queue.addFoldersIncompatible':
+    'No work folder alias is valid for the queue. Register one with only lowercase letters, digits, dots, hyphens or underscores.',
+  'queue.addUnconfirmed':
+    'The core did not confirm the task “{value}”, which may already be in the queue. To confirm it without a duplicate, refresh the queue and add it again with the same text, folder and tool, without reloading the page.',
   'queue.addLimit':
     'The queue accepts no more tasks right now. Check the recorded limits and try again later.',
   'queue.taskTitleInvalid':

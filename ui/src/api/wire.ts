@@ -44,6 +44,10 @@ export function isQueueTaskTitle(value: string): boolean {
   return validate('urn:ads:common:queue-task-title:1', value)
 }
 
+export function isWorkdirAlias(value: string): boolean {
+  return validate('urn:ads:common:workdir-alias:1', value)
+}
+
 export function isUsageGet(value: unknown): value is CommandUsageGetResponseV1 {
   return validate('urn:ads:command:usage.get.response:1', value)
 }

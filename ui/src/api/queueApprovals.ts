@@ -6,9 +6,11 @@ import type { CommandQueueCreateV1 } from '../../../contracts/generated/ts/comma
 import type { CommandQueueGetV1 } from '../../../contracts/generated/ts/command.queue.get.v1'
 import type { CommandQueueStartV1 } from '../../../contracts/generated/ts/command.queue.start.v1'
 import type { CommandQueueStopV1 } from '../../../contracts/generated/ts/command.queue.stop.v1'
+import { INTERNAL_ERROR } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import type { CoreClient } from './client'
 import { newCommand } from './command'
-import { isApprovalList, isQueueConfigured, isQueueGet } from './wire'
+import type { CommandRequestV1 } from './contracts'
+import { isApprovalList, isLocalCommand, isQueueConfigured, isQueueGet } from './wire'
 
 export class CommandRefusal extends Error {
   readonly code: number
@@ -34,9 +36,17 @@ type Params<Method extends Request['method']> = Omit<
   '_meta'
 >
 
+type Task = Pick<CommandQueueAddV1['params'], 'queue_id' | 'title' | 'workspace_alias' | 'tool'>
+
 export function queueApprovals(client: Pick<CoreClient, 'send'>) {
-  async function request<Method extends Request['method']>(method: Method, params: Params<Method>) {
-    const command = newCommand(method, params)
+  const unconfirmed = new Map<string, { command: CommandRequestV1; task: Task }>()
+
+  function request<Method extends Request['method']>(method: Method, params: Params<Method>) {
+    return transmit(newCommand(method, params))
+  }
+
+  async function transmit(command: CommandRequestV1) {
+    const { method } = command
     const response = await client.send(command)
     if (response.id !== command.id) throw new Error('unexpected response id')
     if (response.error) throw new CommandRefusal(response.error.code)
@@ -49,6 +59,24 @@ export function queueApprovals(client: Pick<CoreClient, 'send'>) {
       throw new Error('invalid command acknowledgement')
     }
     return response
+  }
+
+  /** Repetir uma tarefa sem confirmação reenvia o mesmo comando, para o núcleo não criar outra. */
+  async function add(task: Task) {
+    const key = JSON.stringify([task.queue_id, task.title, task.workspace_alias, task.tool])
+    const command = unconfirmed.get(key)?.command ?? newCommand('queue.add', task)
+    if (!isLocalCommand(command)) throw new Error('invalid local command')
+    try {
+      const response = await transmit(command)
+      unconfirmed.delete(key)
+      return response
+    } catch (error) {
+      // An internal error may come after the core recorded the task.
+      if (!(error instanceof CommandRefusal) || error.code === INTERNAL_ERROR) {
+        unconfirmed.set(key, { command, task })
+      }
+      throw error
+    }
   }
 
   return {
@@ -65,7 +93,9 @@ export function queueApprovals(client: Pick<CoreClient, 'send'>) {
       if (!isQueueConfigured(response)) throw new Error('invalid queue response')
       return response.result.queue_id
     },
-    add: (params: Params<'queue.add'>) => request('queue.add', params),
+    add,
+    /** A última tarefa enviada que o núcleo ainda não confirmou. */
+    unconfirmedAdd: (): Task | undefined => [...unconfirmed.values()].at(-1)?.task,
     create: (queue_id: Params<'queue.create'>['queue_id']) => request('queue.create', { queue_id }),
     start: (queue_id: Params<'queue.start'>['queue_id']) => request('queue.start', { queue_id }),
     stop: (queue_id: Params<'queue.stop'>['queue_id']) => request('queue.stop', { queue_id }),

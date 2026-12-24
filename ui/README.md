@@ -204,10 +204,16 @@ também o ID da sessão dela.
 
 Depois de consultar uma fila já criada, parada ou ligada, preencha **Texto da
 tarefa** (até 120 caracteres), escolha **Pasta de trabalho** e **Ferramenta** e
-clique em **Adicionar tarefa**. As opções vêm da lista que o núcleo informa. Com
-a fila ligada, a tarefa pode começar em seguida. Se o pedido for recusado, o
-texto continua preenchido para a próxima consulta. O painel não lista as tarefas,
-porque a API local não oferece essa lista.
+clique em **Adicionar tarefa**. As opções vêm da lista que o núcleo informa, sem
+os apelidos de pasta que a fila não aceita (com maiúsculas ou `:`, por exemplo).
+Com a fila ligada, a tarefa pode começar em seguida. Se o pedido for recusado, o
+texto continua preenchido. O painel não lista as tarefas, porque a API local não
+oferece essa lista.
+
+Se a conexão cair antes da resposta, a tarefa pode já estar na fila. O painel
+avisa e, depois de reconectar, traz os campos preenchidos: consulte a fila e
+adicione de novo sem mudar nada. O pedido repete a mesma chave de idempotência, e
+o núcleo não cria outra tarefa. Recarregar a página descarta essa chave.
 
 Se a descoberta falhar, digite o `queue_id` de `local-identities.toml` em **ID da
 fila** e clique em **Consultar**, ou feche e reabra o painel para tentar a

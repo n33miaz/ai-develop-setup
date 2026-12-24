@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import recorded from '../../../contracts/golden/command.approval.list.response.v4/valid/02-with-effects.json'
@@ -17,7 +17,8 @@ import {
   QUEUE_NOT_FOUND,
   REMOTE_ORIGIN_REFUSED,
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
-import { CommandRefusal, type queueApprovals } from '../api/queueApprovals'
+import type { CommandRequestV1 } from '../api'
+import { CommandRefusal, queueApprovals } from '../api/queueApprovals'
 import { isApprovalList, isQueueGet } from '../api/wire'
 import { createTranslator, I18nContext } from '../i18n'
 import { ApprovalsPanel } from './ApprovalsPanel'
@@ -30,6 +31,7 @@ function mockApi() {
     get: vi.fn<Api['get']>(),
     configured: vi.fn<Api['configured']>().mockResolvedValue('queue-01'),
     add: vi.fn<Api['add']>(),
+    unconfirmedAdd: vi.fn<Api['unconfirmedAdd']>(),
     create: vi.fn<Api['create']>(),
     start: vi.fn<Api['start']>(),
     stop: vi.fn<Api['stop']>(),
@@ -469,9 +471,8 @@ it('shows the limits recorded for the queue', async () => {
 const catalog = { harnesses: ['claude', 'codex'], workdir_aliases: ['docs', 'repo'] }
 const stopped = { queue_id: 'queue-01', state: 'stopped', policy: null } as const
 
-async function openTaskForm(locale: 'pt-BR' | 'en' = 'pt-BR') {
+async function openTaskForm(locale: 'pt-BR' | 'en' = 'pt-BR', api = mockApi()) {
   const t = createTranslator(locale)
-  const api = mockApi()
   api.get.mockResolvedValue(stopped)
   render(
     <I18nContext.Provider value={t}>
@@ -537,17 +538,112 @@ it('explains a task text the contract refuses without sending it', async () => {
 
 it.each([
   ['a full queue', new CommandRefusal(CAPACITY_EXCEEDED), 'queue.addLimit'],
-  ['a queue not created yet', new CommandRefusal(QUEUE_NOT_CREATED), 'queue.missing'],
   ['a remote origin', new CommandRefusal(REMOTE_ORIGIN_REFUSED), 'controls.refused'],
+  ['an internal failure', new CommandRefusal(INTERNAL_ERROR), 'controls.failed'],
   ['a lost connection', new Error('offline'), 'controls.failed'],
-] as const)('shows an error and keeps the task text after %s', async (_, error, message) => {
+] as const)('keeps the queue state and the task form after %s', async (_, error, message) => {
   const { api, panel, t, fill, add } = await openTaskForm()
   api.add.mockRejectedValueOnce(error)
   fill('Fix the parser')
   add()
   expect(await panel.findByRole('alert')).toHaveTextContent(t(message))
   expect(api.get).toHaveBeenCalledTimes(1)
-  // As with the other actions, a failure drops the old state until the next lookup.
+  expect(panel.getByText(t('queue.stopped'))).toBeVisible()
+  expect(panel.getByLabelText(t('queue.taskTitle'))).toHaveValue('Fix the parser')
+  add()
+  expect(await panel.findByText(t('controls.saved'))).toBeVisible()
+  expect(api.add).toHaveBeenCalledTimes(2)
+})
+
+it('keeps the focus and text typed while an add is pending', async () => {
+  const { api, panel, t, fill } = await openTaskForm()
+  let accept: (() => void) | undefined
+  api.add.mockReturnValueOnce(
+    new Promise((resolve) => {
+      accept = () => {
+        resolve({ jsonrpc: '2.0', id: 'x', result: { accepted: true, replayed: false } })
+      }
+    }),
+  )
+  fill('Fix the parser')
+  const button = panel.getByRole('button', { name: t('queue.add') })
+  await userEvent.click(button)
+  expect(panel.getByText(t('controls.loading'))).toBeVisible()
+  expect(button).toHaveFocus()
+  fireEvent.change(panel.getByLabelText(t('queue.taskTitle')), { target: { value: 'Next task' } })
+  accept?.()
+  expect(await panel.findByText(t('controls.saved'))).toBeVisible()
+  expect(button).toHaveFocus()
+  expect(panel.getByLabelText(t('queue.taskTitle'))).toHaveValue('Next task')
+})
+
+it('resends a lost task with the same key after the panel is mounted again', async () => {
+  const sent: CommandRequestV1[] = []
+  let drop = true
+  const real = queueApprovals({
+    send: (command) => {
+      sent.push(command)
+      return drop
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve({
+            jsonrpc: '2.0',
+            id: command.id,
+            result: { accepted: true, replayed: true },
+          })
+    },
+  })
+  const withRealAdd = () => {
+    const api = mockApi()
+    api.add.mockImplementation(real.add)
+    api.unconfirmedAdd.mockImplementation(real.unconfirmedAdd)
+    return api
+  }
+  const first = await openTaskForm('en', withRealAdd())
+  const warning = first.t('queue.addUnconfirmed', { value: 'Fix the parser' })
+  first.fill('Fix the parser')
+  first.add()
+  expect(await first.panel.findByText(warning)).toBeVisible()
+  cleanup()
+  drop = false
+  const { panel, t, add } = await openTaskForm('en', withRealAdd())
+  expect(panel.getByText(warning)).toBeVisible()
+  expect(panel.getByLabelText(t('queue.taskTitle'))).toHaveValue('Fix the parser')
+  add()
+  expect(await panel.findByText(t('controls.saved'))).toBeVisible()
+  expect(panel.queryByText(warning)).toBeNull()
+  expect(sent).toHaveLength(2)
+  expect(sent[1]?.params._meta.idempotency_key).toBe(sent[0]?.params._meta.idempotency_key)
+})
+
+it('limits the normalized task text by characters instead of UTF-16 units', async () => {
+  const { api, panel, t, fill, add } = await openTaskForm()
+  fill('')
+  const input = panel.getByLabelText(t('queue.taskTitle'))
+  const text = 'a' + '\u{1F600}'.repeat(60)
+  await userEvent.type(input, text)
+  expect(input).toHaveValue(text)
+  add()
+  expect(await panel.findByText(t('controls.saved'))).toBeVisible()
+  expect(api.add).toHaveBeenCalledWith(expect.objectContaining({ title: text }))
+  fill('a'.repeat(121))
+  add()
+  expect(await panel.findByRole('alert')).toHaveTextContent(t('queue.taskTitleInvalid'))
+  expect(api.add).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['a queue not created yet', QUEUE_NOT_CREATED, 'queue.missing'],
+  ['an unknown queue', QUEUE_NOT_FOUND, 'queue.notFoundConfigured'],
+  ['queue controls that did not start', QUEUE_NOT_CONFIGURED, 'queue.unconfigured'],
+] as const)('drops the outdated state and keeps the task text after %s', async (_, code, key) => {
+  const error = new CommandRefusal(code)
+  const message = createTranslator('pt-BR')(key, { value: 'queue-01' })
+  const { api, panel, t, fill, add } = await openTaskForm()
+  api.add.mockRejectedValueOnce(error)
+  fill('Fix the parser')
+  add()
+  expect(await panel.findByRole('alert')).toHaveTextContent(message)
+  expect(api.get).toHaveBeenCalledTimes(1)
   expect(panel.queryByRole('button', { name: t('queue.add') })).toBeNull()
   expect(panel.queryByRole('button', { name: t('queue.start') })).toBeNull()
   fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
@@ -584,6 +680,24 @@ it.each([
   expect(await panel.findByText(/precisa informar ao menos uma ferramenta/)).toBeVisible()
   expect(panel.queryByRole('button', { name: 'Adicionar tarefa' })).toBeNull()
   expect(panel.getByRole('button', { name: 'Ligar fila' })).toBeVisible()
+})
+
+it('offers only the folders a queue task accepts', async () => {
+  const api = mockApi()
+  api.get.mockResolvedValue(stopped)
+  const mixed = { harnesses: ['claude'], workdir_aliases: ['Docs', 'team:docs', 'repo'] }
+  const { rerender } = render(<QueuePanel api={api} catalog={mixed} />)
+  const panel = open('Fila de tarefas')
+  await panel.findByText('Fila configurada no daemon: queue-01')
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  const folder = within(await panel.findByLabelText('Pasta de trabalho'))
+  expect(folder.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    'Escolha…',
+    'repo',
+  ])
+  rerender(<QueuePanel api={api} catalog={{ ...mixed, workdir_aliases: ['Docs', 'team:docs'] }} />)
+  expect(panel.getByText(/Nenhum apelido de pasta de trabalho serve para a fila/)).toBeVisible()
+  expect(panel.queryByRole('button', { name: 'Adicionar tarefa' })).toBeNull()
 })
 
 it('shows the running session only while the queue reports one', async () => {
