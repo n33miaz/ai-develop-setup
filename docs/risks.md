@@ -393,10 +393,10 @@ Estado da mitigação, em cada risco:
 - **Descrição.** Um gravador de sessões injeta contexto que ninguém lê, gera perfil sem modelo de linguagem, mistura sessões de pastas de trabalho com as pessoais e deixa o armazenamento crescer sem limite.
 - **Impacto.** Custo de contexto, preferências falsas promovidas a regra, dado de trabalho no armazenamento pessoal e disco cheio. Medido numa estação de trabalho do mantenedor em 15 dias: injeção em 98,5% de 1.253 sessões, 2 leituras de volta, 11 GiB.
 - **Dono.** Núcleo ([`memory_layers`](../crates/core/src/memory_layers.rs)).
-- **Teto.** `max_store_gib`, `observation_days`, `log_days` e `backups_kept` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
-- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. Testes em `crates/core/tests/memory_layers.rs`.
+- **Teto.** `max_store_gib`, `observation_days`, `log_days`, `backups_kept`, `max_body_bytes` e `spool_max_mib` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
+- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. [ADR 0040](adr/0040-native-session-recorder.md): só pastas listadas são gravadas, a pasta de trabalho vence a lista e o texto que a cita é descartado (`capture_decision`). Testes em `crates/core/tests/memory_layers.rs`.
 - **Plano B.** Manter `recorder.enabled = false`.
-- **O que falta.** Nenhum código liga um gravador à política; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
+- **O que falta.** A política decide, mas o gravador ainda não existe; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 
 ## Contas por pasta de perfil
 
