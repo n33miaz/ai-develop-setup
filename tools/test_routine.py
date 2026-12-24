@@ -751,5 +751,98 @@ class AuditRegressions(unittest.TestCase):
         self.assertIn("no auth", err)
 
 
+class ThreadTitles(unittest.TestCase):
+    def _threads(self, body):
+        node = {"path": "a.py", "line": 1, "author": "bot", "title": body}
+        _, out, _, _ = run_cli(routine.cmd_threads, ["1"], lambda a: cp(json.dumps(node)))
+        return out.strip()
+
+    def test_leading_html_comments_are_skipped(self):
+        for body in (
+            "<!-- cubic:v=1 -->\n<!-- metadata:{\"confidence\":9} -->\nP1: real title\nmore",
+            "<!-- spans\ntwo lines -->\n\nP1: real title",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self._threads(body), "a.py:1 [bot] P1: P1: real title")
+
+    def test_priority_labels_are_severities(self):
+        for label in ("P0", "P1", "P2", "P3"):
+            with self.subTest(label=label):
+                self.assertEqual(self._threads(f"{label}: x"), f"a.py:1 [bot] {label}: {label}: x")
+
+    def test_comment_only_body_has_empty_title(self):
+        self.assertEqual(self._threads("<!-- only -->"), "a.py:1 [bot] NONE:")
+
+    def test_comment_inside_title_is_kept(self):
+        self.assertEqual(self._threads("Low: drop `<!-- x -->`"), "a.py:1 [bot] LOW: Low: drop `<!-- x -->`")
+
+
+class ThreadsOfSeveralPrs(unittest.TestCase):
+    def test_each_line_names_its_pr(self):
+        node = {"path": "a.py", "line": 1, "author": "bot", "title": "High: x"}
+        _, out, _, _ = run_cli(routine.cmd_threads, ["1", "o/r#2"], lambda a: cp(json.dumps(node)))
+        self.assertEqual(out.splitlines(), [
+            f"{routine.GITHUB_REPO}#1 a.py:1 [bot] HIGH: High: x",
+            "o/r#2 a.py:1 [bot] HIGH: High: x",
+        ])
+
+
+class JsonLineRecords(unittest.TestCase):
+    """gh --jq leaves U+0085 and U+2028 unescaped, so only a line feed separates records."""
+
+    @staticmethod
+    def _raw(record):
+        return cp(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def _ci(self, checks):
+        def responder(args):
+            if args[:2] == ["run", "view"]:
+                return cp("")
+            return cp(SHA) if args[1].endswith("/pulls/1") else checks
+        return run_cli(routine.main, ["ci", "1"], responder)
+
+    def _issues(self, issues, prs):
+        return run_cli(routine.main, ["issues"], lambda a: issues if "/issues" in a[1] else prs)
+
+    def test_thread_with_unicode_line_break_is_listed(self):
+        for char in ("\u0085", "\u2028"):
+            with self.subTest(char=ascii(char)):
+                node = {"path": "a.py", "line": 1, "author": "bot", "title": f"High: bug{char}more"}
+                _, out, _, _ = run_cli(routine.main, ["threads", "1"], lambda a: self._raw(node))
+                self.assertEqual(out.strip(), "a.py:1 [bot] HIGH: High: bug")
+
+    def test_check_with_unicode_line_break_is_listed(self):
+        _, out, _, _ = self._ci(self._raw({"name": "unit\u0085x", "id": 7, "url": "", "conclusion": "failure"}))
+        self.assertIn("(id: 7)", out)
+
+    def test_issue_and_branch_with_unicode_line_break_are_listed(self):
+        issue = self._raw({"number": 5, "title": "one\u0085two", "labels": []})
+        _, out, _, _ = self._issues(issue, self._raw({"number": 1, "ref": "fix/5-a\u0085b"}))
+        self.assertIn("#5 one two ()", out)
+        self.assertIn("PR branch: fix/5-a", out)
+
+    def test_unreadable_record_is_an_error(self):
+        good_issue = cp('{"number": 5, "title": "a", "labels": []}')
+        runs = {
+            "threads": lambda bad: run_cli(routine.main, ["threads", "1"], lambda a: bad),
+            "checks": self._ci,
+            "issues": lambda bad: self._issues(bad, cp("")),
+            "open prs": lambda bad: self._issues(good_issue, bad),
+        }
+        for name, run in runs.items():
+            for bad in ('{"path": "a', "[]"):
+                with self.subTest(source=name, bad=bad):
+                    rc, out, err, _ = run(cp(bad))
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(out, "")
+                    self.assertIn("unreadable record", err)
+
+    def test_open_pr_without_branch_is_an_error(self):
+        with mock.patch.object(routine, "run_gh", return_value=cp('{"number": 1}')):
+            prs, error = routine.fetch_open_prs("t")
+        self.assertEqual(prs, [])
+        self.assertIn("unreadable record", error)
+
+
 if __name__ == "__main__":
     unittest.main()

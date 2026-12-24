@@ -1,7 +1,8 @@
 """Read-only routine check commands for headless agents (issue #895).
 
 Each command answers one check in one call with capped output:
-- threads <pr...>  : unresolved review threads as path:line [author] severity: title
+- threads <pr...>  : unresolved review threads as path:line [author] severity: title,
+                     prefixed with repo#number when several PRs are given
 - ci <pr|run>      : failed checks, failed run ids, error lines and context before ##[error]
 - lanes            : worktrees with branch, dirty files, ahead/behind, last commit age, open PR
 - issues           : open issues, marked when an open PR branch or queued item already covers them
@@ -35,7 +36,8 @@ FAILED_CONCLUSIONS = frozenset({
     "failure", "timed_out", "startup_failure", "action_required", "cancelled",
 })
 OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref}"
-SEVERITY_RE = re.compile(r"\b(critical|high|medium|low|nit|info)\b", re.IGNORECASE)
+SEVERITY_RE = re.compile(r"\b(critical|high|medium|low|nit|info|p[0-3])\b", re.IGNORECASE)
+LEADING_COMMENTS_RE = re.compile(r"\A(?:\s*<!--.*?-->)+", re.DOTALL)
 GRAPHQL_THREADS = (
     "query($owner:String!,$name:String!,$number:Int!,$endCursor:String){"
     "repository(owner:$owner,name:$name){pullRequest(number:$number){"
@@ -112,20 +114,41 @@ def parse_pr_arg(arg: str) -> tuple[str, int]:
     return repo, int(num)
 
 
+def parse_json_lines(text: str) -> list[dict]:
+    """Parse one JSON object per line; raise RuntimeError instead of dropping a bad record."""
+    records = []
+    # Not splitlines(): gh leaves U+0085 and U+2028 unescaped inside JSON strings.
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            record = None
+        if not isinstance(record, dict):
+            raise RuntimeError(f"unreadable record in gh output (line {number})")
+        records.append(record)
+    return records
+
+
+def comment_title(body: str) -> str:
+    """First line of a review comment, after any leading HTML comments."""
+    text = LEADING_COMMENTS_RE.sub("", body).strip()
+    return text.splitlines()[0] if text else ""
+
+
 def fetch_open_prs(token: str) -> tuple[list[tuple[int, str]], str | None]:
     """Return ([(number, head branch)], error) for all open PRs, paginated."""
     result = run_gh(["api", f"repos/{GITHUB_REPO}/pulls?state=open&per_page=100", "--paginate",
                      "--jq", OPEN_PRS_JQ], token=token)
     if result.returncode != 0:
         return [], result.stderr.strip() or "gh failed"
-    prs = []
-    for line in result.stdout.splitlines():
-        try:
-            item = json.loads(line)
-            prs.append((int(item["number"]), str(item["ref"])))
-        except (json.JSONDecodeError, KeyError, ValueError):
-            continue
-    return prs, None
+    try:
+        return [(int(item["number"]), str(item["ref"])) for item in parse_json_lines(result.stdout)], None
+    except RuntimeError as exc:
+        return [], str(exc)
+    except (KeyError, TypeError, ValueError):
+        return [], "unreadable record in gh output (missing number or branch)"
 
 
 def branch_issue_number(branch: str) -> int | None:
@@ -160,17 +183,13 @@ def cmd_threads(argv: list[str]) -> int:
         if result.returncode != 0:
             print(f"Error fetching threads for {repo}#{pr_num}: {result.stderr.strip()}", file=sys.stderr)
             return 1
-        for line in result.stdout.splitlines():
-            try:
-                thread = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            body = (thread.get("title") or "").strip()
-            title = body.splitlines()[0] if body else ""
+        prefix = f"{repo}#{pr_num} " if len(args.prs) > 1 else ""
+        for thread in parse_json_lines(result.stdout):
+            title = comment_title(thread.get("title") or "")
             sev = SEVERITY_RE.search(title)
             severity = sev.group(1).upper() if sev else "NONE"
             all_threads.append(
-                f"{thread.get('path') or '?'}:{thread.get('line') or '?'} "
+                f"{prefix}{thread.get('path') or '?'}:{thread.get('line') or '?'} "
                 f"[{thread.get('author') or '?'}] {severity}: {title}"
             )
 
@@ -281,11 +300,7 @@ def cmd_ci(argv: list[str]) -> int:
             return 1
 
         latest: dict[str, dict] = {}
-        for line in result.stdout.splitlines():
-            try:
-                check = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for check in parse_json_lines(result.stdout):
             # Check-run ids grow monotonically; started_at is null for runs that never started.
             prev = latest.get(check["name"])
             if prev is None or (check.get("id") or 0) > (prev.get("id") or 0):
@@ -455,12 +470,7 @@ def cmd_issues(argv: list[str]) -> int:
         print(f"Error fetching issues: {issues_result.stderr.strip()}", file=sys.stderr)
         return 1
 
-    issues = []
-    for line in issues_result.stdout.splitlines():
-        try:
-            issues.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
+    issues = parse_json_lines(issues_result.stdout)
 
     prs, pr_error = fetch_open_prs(token)
     if pr_error:
@@ -477,7 +487,8 @@ def cmd_issues(argv: list[str]) -> int:
         num = issue["number"]
         labels = ", ".join(issue.get("labels", []))
         marker = f" [PR branch: {covering[num]}]" if num in covering else ""
-        output_lines.append(f"#{num} {issue['title']} ({labels}){marker}")
+        title = " ".join(issue["title"].split())
+        output_lines.append(f"#{num} {title} ({labels}){marker}")
 
     output = "\n".join(output_lines) if output_lines else "(no open issues)"
     print(cap_lines(output, args.lines, args.width))
