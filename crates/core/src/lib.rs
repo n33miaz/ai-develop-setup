@@ -17,6 +17,7 @@ pub mod integrations;
 pub mod limit_resume;
 pub mod memory_layers;
 pub mod organize;
+pub mod output_compaction;
 pub mod queue;
 pub mod refusal;
 pub mod routing;
