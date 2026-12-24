@@ -23,7 +23,7 @@ LIST_KEYS = ("blocking_severity", "minor_severity")
 REVIEWER_KEYS = {"name", "done", "request_comment", *PATTERN_KEYS, *LIST_KEYS}
 PR_KEYS = ("createdAt", "lastCommitAt", "statusCheckRollup", "reviews", "comments", "reviewThreads", "reviewDecision")
 NOT_STARTED = ("", "0001-01-01T00:00:00Z")
-INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
+INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError)
 
 
 def compile_pattern(value, where):

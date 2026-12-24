@@ -20,6 +20,7 @@ from machine_facts import find_program
 HEADER = ("createdAt", "headRefOid", "reviewDecision")
 COMMIT = ("oid", "committedDate", "statusCheckRollup")
 PAGE = "totalCount pageInfo { hasNextPage endCursor }"
+CHANGED = "the pull request changed while it was read; run again"
 # Field of the pull request -> selection of each node.
 CONNECTIONS = {
     "reviews": "author { login } state",
@@ -46,6 +47,14 @@ def query(selection):
 
 def connection(field, nodes):
     return f"{field}(first: $size, after: $cursor) {{ {PAGE} nodes {{ {nodes} }} }}"
+
+
+def total_only(field):
+    return f"{field}(first: $size, after: $cursor) {{ totalCount }}"
+
+
+def head_commit_with(contexts):
+    return "commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { " + contexts + " } } } }"
 
 
 def require(item, keys, where):
@@ -103,7 +112,7 @@ class Client:
 
 def read_all(client, text, pick):
     """Header of the pull request and every node of the connection `pick` finds in it."""
-    header, total, nodes, cursor = None, None, [], None
+    header, total, nodes, cursor, seen = None, None, [], None, set()
     while True:
         pull = client.pull_request(text, cursor)
         current = {key: pull[key] for key in HEADER}
@@ -115,35 +124,39 @@ def read_all(client, text, pick):
         if not isinstance(page["nodes"], list) or not isinstance(info["hasNextPage"], bool):
             raise ValueError("incomplete response: page is malformed")
         if header is not None and (current, page["totalCount"]) != (header, total):
-            raise ValueError("the pull request changed while it was read; run again")
+            raise ValueError(CHANGED)
         header, total = current, page["totalCount"]
         nodes += page["nodes"]
         if not info["hasNextPage"]:
             break
-        if not page["nodes"] or not info["endCursor"] or info["endCursor"] == cursor:
-            raise ValueError("truncated response: the next page cannot be reached")
         cursor = info["endCursor"]
+        if not page["nodes"] or not cursor or cursor in seen:
+            raise ValueError("truncated response: the next page cannot be reached")
+        if len(nodes) >= total:
+            raise ValueError("inconsistent response: more pages than the declared total")
+        seen.add(cursor)
     if len(nodes) != total:
         raise ValueError(f"truncated response: read {len(nodes)} of {total} items")
     return header, nodes
 
 
+def head_commit(pull):
+    found = require(pull.get("commits"), ("nodes",), "commits")["nodes"]
+    if not isinstance(found, list) or len(found) != 1:
+        raise ValueError("incomplete response: head commit is missing")
+    commit = require(require(found[0], ("commit",), "commit")["commit"], COMMIT, "commit")
+    if commit["oid"] != pull["headRefOid"]:
+        raise ValueError(CHANGED)
+    return commit
+
+
 def read_checks(client):
     """Header, date of the head commit and its checks in the shape of `gh pr view`."""
-    selection = (
-        "commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { "
-        + connection("contexts", CHECKS)
-        + " } } } }"
-    )
+    selection = head_commit_with(connection("contexts", CHECKS))
     commits = {}
 
     def pick(pull):
-        found = require(pull.get("commits"), ("nodes",), "commits")["nodes"]
-        if not isinstance(found, list) or len(found) != 1:
-            raise ValueError("incomplete response: head commit is missing")
-        commit = require(require(found[0], ("commit",), "commit")["commit"], COMMIT, "commit")
-        if commit["oid"] != pull["headRefOid"]:
-            raise ValueError("the pull request changed while it was read; run again")
+        commit = head_commit(pull)
         commits["date"] = commit["committedDate"]
         rollup = commit["statusCheckRollup"]
         # A null rollup means the commit has no check at all.
@@ -161,6 +174,24 @@ def read_checks(client):
     return header, commits["date"], checks
 
 
+def read_totals(client):
+    """Header of the pull request and the total of every connection, in one call."""
+    selection = " ".join([head_commit_with(total_only("contexts")), *map(total_only, CONNECTIONS)])
+    pull = client.pull_request(query(selection))
+    rollup = head_commit(pull)["statusCheckRollup"]
+    parts = {"contexts": {"totalCount": 0} if rollup is None else rollup.get("contexts")}
+    parts.update((field, pull.get(field)) for field in CONNECTIONS)
+    totals = {field: require(part, ("totalCount",), field)["totalCount"] for field, part in parts.items()}
+    return {key: pull[key] for key in HEADER}, totals
+
+
+def check_author(item, where):
+    author = require(item, ("author",), where)["author"]
+    # A null author is a deleted account.
+    if author is not None and not require_text(author, ("login",), f"{where} author")["login"]:
+        raise ValueError(f"incomplete response: {where} author has no login")
+
+
 def check_nodes(field, nodes):
     for node in nodes:
         if field == "reviewThreads":
@@ -169,11 +200,10 @@ def check_nodes(field, nodes):
                 raise ValueError("incomplete response: a review thread has no comment")
             # Only the first comment carries the severity.
             require_text(comments[0], ("body", "createdAt"), field)
-            require(comments[0], ("author",), field)
+            check_author(comments[0], field)
         else:
             require_text(node, ("state",) if field == "reviews" else ("body",), field)
-            # A null author is a deleted account.
-            require(node, ("author",), field)
+            check_author(node, field)
 
 
 def fetch(client):
@@ -186,12 +216,17 @@ def fetch(client):
         # Null means that no review decision applies; `gh pr view` prints it as an empty string.
         "reviewDecision": header["reviewDecision"] or "",
     }
+    totals = {"contexts": len(checks)}
     for field, selection in CONNECTIONS.items():
         current, nodes = read_all(client, query(connection(field, selection)), lambda found: found.get(field) or {})
         if current != header:
-            raise ValueError("the pull request changed while it was read; run again")
+            raise ValueError(CHANGED)
         check_nodes(field, nodes)
         pull[field] = nodes
+        totals[field] = len(nodes)
+    # A connection can grow after its last page was read.
+    if read_totals(client) != (header, totals):
+        raise ValueError(CHANGED)
     return pull
 
 

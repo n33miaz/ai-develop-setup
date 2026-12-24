@@ -59,7 +59,10 @@ class FakeGh:
     def __call__(self, argv, **options):
         self.calls.append(argv)
         values = dict(part.split("=", 1) for part in argv if "=" in part and not part.startswith("-"))
-        field = re.search(r"(\w+)\(first: \$size", values["query"]).group(1)
+        fields = re.findall(r"(\w+)\(first: \$size", values["query"])
+        if len(fields) > 1:
+            return self.answer(argv, "totals", 1, {name: {"totalCount": len(self.items[name])} for name in fields})
+        field = fields[0]
         items, start, size = self.items[field], int(values.get("cursor", 0)), int(values["size"])
         end = min(start + size, len(items))
         page = {
@@ -67,16 +70,18 @@ class FakeGh:
             "pageInfo": {"hasNextPage": end < len(items), "endCursor": str(end) if items else None},
             "nodes": items[start:end],
         }
-        pull = dict(self.header)
-        if field == "contexts":
-            rollup = {"contexts": page} if items else None
+        return self.answer(argv, field, start // size + 1, {field: page})
+
+    def answer(self, argv, field, number, parts):
+        pull = {**self.header, **parts}
+        if "contexts" in parts:
+            contexts = pull.pop("contexts")
+            rollup = {"contexts": contexts} if contexts["totalCount"] else None
             commit = {"oid": HEAD, "committedDate": self.committed, "statusCheckRollup": rollup}
             pull["commits"] = {"nodes": [{"commit": commit}]}
-        else:
-            pull[field] = page
         data = {"data": {"repository": {"pullRequest": pull}}}
         if self.edit:
-            self.edit(field, start // size + 1, data)
+            self.edit(field, number, data)
         return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
 
@@ -135,7 +140,8 @@ class Verdicts(CommandTest):
         gh = FakeGh(checks=[check()], threads=[thread("minor")] * 4 + [thread()])
         code, result, _ = self.run_gate(gh, "--page-size", "2")
         self.assertEqual((code, result["held_by"]), (1, ["bot"]))
-        self.assertEqual(sum("reviewThreads" in str(argv) for argv in gh.calls), 3)
+        # Three pages and the final check of the totals.
+        self.assertEqual(sum("reviewThreads" in str(argv) for argv in gh.calls), 4)
 
     def test_deleted_account_does_not_break_the_read(self):
         ghost = {"author": None, "body": "bye"}
@@ -161,6 +167,33 @@ class Refusals(CommandTest):
             with self.subTest(cursor=cursor):
                 gh = FakeGh(comments=[comment()] * 4, edit=stop)
                 self.assert_refused(gh, "truncated response", "--page-size", "2")
+
+    def test_endless_pagination_is_refused(self):
+        cases = ((4, "more pages than the declared total"), (100, "truncated response"))
+        for total, message in cases:
+
+            def cycle(field, number, data):
+                self.assertLess(len(gh.calls), 10, "the read does not stop")
+                if field == "comments":
+                    page = data["data"]["repository"]["pullRequest"][field]
+                    page["totalCount"] = total
+                    page["pageInfo"] = {"hasNextPage": True, "endCursor": "2" if number == 1 else "0"}
+
+            with self.subTest(total=total):
+                gh = FakeGh(comments=[comment()] * 4, edit=cycle)
+                self.assert_refused(gh, message, "--page-size", "2")
+
+    def test_author_without_login_is_refused(self):
+        for author in ({}, {"login": None}, {"login": ""}, "review-bot"):
+            damaged = {
+                "reviews": {"author": author, "state": "COMMENTED"},
+                "comments": {**comment(), "author": author},
+                "threads": thread(),
+            }
+            damaged["threads"]["comments"]["nodes"][0]["author"] = author
+            for field, node in damaged.items():
+                with self.subTest(field=field, author=author):
+                    self.assert_refused(FakeGh(checks=[check()], **{field: [node]}), "incomplete response")
 
     def test_truncated_checks_are_refused(self):
         def drop(field, number, data):
@@ -228,6 +261,38 @@ class Refusals(CommandTest):
         gh = FakeGh(comments=[comment()] * 4, edit=grow)
         self.assert_refused(gh, "changed while it was read", "--page-size", "2")
 
+    def test_change_after_a_connection_was_read_is_refused(self):
+        added = {
+            "contexts": check(),
+            "reviews": {"author": {"login": "review-bot"}, "state": "COMMENTED"},
+            "comments": comment("review in progress", "review-bot"),
+            "reviewThreads": thread(),
+        }
+        for changed, node in added.items():
+
+            def grow(field, number, data):
+                if field == "reviewThreads":
+                    gh.items[changed].append(node)
+
+            with self.subTest(changed=changed):
+                gh = FakeGh(edit=grow)
+                self.assert_refused(gh, "changed while it was read")
+
+    def test_push_after_the_last_page_is_refused(self):
+        def push(field, number, data):
+            if field == "reviewThreads":
+                gh.header["headRefOid"] = "b" * 40
+
+        gh = FakeGh(checks=[check()], edit=push)
+        self.assert_refused(gh, "changed while it was read")
+
+    def test_missing_total_is_refused(self):
+        def damage(field, number, data):
+            if field == "totals":
+                data["data"]["repository"]["pullRequest"]["comments"] = None
+
+        self.assert_refused(FakeGh(edit=damage), "incomplete response")
+
     def test_failing_gh_is_refused(self):
         done = subprocess.CompletedProcess
         answers = {
@@ -250,6 +315,12 @@ class Refusals(CommandTest):
         self.assertEqual(self.run_gate(gh, config="reviewers = []")[0], 2)
         self.assertEqual(gh.calls, [])
 
+    def test_oversized_wait_is_refused(self):
+        config = (CONFIG % "false").replace("wait_minutes = 15", "wait_minutes = 1" + "0" * 400)
+        code, result, error = self.run_gate(FakeGh(), config=config)
+        self.assertEqual((code, result), (2, None))
+        self.assertIn("error:", error)
+
     def test_invalid_arguments_exit_with_2(self):
         for argv in (["0"], ["x"], ["7", "--repo", "name"], ["7", "--repo", "a/b/c"], ["7", "--page-size", "101"]):
             with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
@@ -261,7 +332,7 @@ class Calls(CommandTest):
     def test_every_call_is_a_query(self):
         gh = FakeGh(checks=[check()])
         self.run_gate(gh)
-        self.assertEqual(len(gh.calls), 4)
+        self.assertEqual(len(gh.calls), 5)
         for argv in gh.calls:
             self.assertEqual(argv[:4], ["gh", "api", "graphql", "-f"])
             self.assertTrue(argv[4].startswith("query=query("))

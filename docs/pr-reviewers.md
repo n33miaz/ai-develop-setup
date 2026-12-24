@@ -60,7 +60,7 @@ minor_severity = ['^\s*\**P[23]\b']
 | `--timeout SEGUNDOS` | `60` | Prazo de cada chamada. |
 | `--page-size N` | `100` | Itens por chamada, até 100. |
 
-Checks, revisões, comentários e conversas são lidos até a última página. A saída é o código 2, sem veredito, quando o `gh` falha ou passa do prazo, a resposta traz erro ou vem sem um campo, a quantidade lida difere do total informado, ou o commit do topo, a decisão de revisão ou um total muda durante a leitura. Nesse último caso, rode de novo.
+Checks, revisões, comentários e conversas são lidos até a última página, e uma chamada final confere de novo o PR e todos os totais. A saída é o código 2, sem veredito, quando o `gh` falha ou passa do prazo, a resposta traz erro ou vem sem um campo (inclusive o login de um autor existente), a paginação não termina, a quantidade lida difere do total informado, ou o commit do topo, a decisão de revisão ou um total muda durante a leitura. Nesse último caso, rode de novo.
 
 ## Entrada e resultado
 
