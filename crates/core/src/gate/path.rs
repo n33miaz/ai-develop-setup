@@ -412,7 +412,7 @@ fn check_windows_name(name: &str) -> Result<(), PathError> {
 }
 
 /// `~` followed by digits up to the end of the name or up to a dot.
-fn is_short_name(name: &str) -> bool {
+pub(crate) fn is_short_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.iter().enumerate().any(|(at, byte)| {
         if *byte != b'~' {

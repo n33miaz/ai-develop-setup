@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, de};
 
+use crate::gate::is_short_name;
+
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/graph.toml");
 
 #[derive(Debug, Deserialize)]
@@ -434,12 +436,15 @@ fn identifier(text: &str, max: usize) -> Option<&str> {
 
 /// Normalizes to `/` separators. Refuses anything that could name the same
 /// folder in a second way and slip past the scope: absolute paths, `.`, `..`,
-/// colons and trailing dots or spaces.
+/// colons, trailing dots or spaces and Windows short names (`NAME~1`).
 fn relative_path(text: &str, max: usize) -> Option<String> {
     let path = identifier(text, max)?.replace('\\', "/");
-    let safe = path
-        .split('/')
-        .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']) && !part.contains(':'));
+    let safe = path.split('/').all(|part| {
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !part.contains(':')
+            && !is_short_name(part)
+    });
     safe.then_some(path)
 }
 

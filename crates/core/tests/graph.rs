@@ -69,6 +69,7 @@ fn policy_refuses_bad_values() {
         ("max_id_bytes = 1024", "max_id_bytes = 15"),
         ("opaque_folders = []", "opaque_folders = [\"../other\"]"),
         ("opaque_folders = []", "opaque_folders = [\"/abs\"]"),
+        ("opaque_folders = []", "opaque_folders = [\"PRIVAT~1\"]"),
         ("[scope]", "[scope]\nextra = 1"),
     ] {
         let text = DEFAULT_POLICY.replace(from, to);
@@ -331,6 +332,51 @@ fn refuses_tasks_whose_path_cannot_be_checked_against_the_scope() {
 
     assert!(graph.nodes.is_empty(), "{:?}", graph.nodes);
     assert_eq!(graph.omitted.invalid_entries, paths.len());
+}
+
+#[test]
+fn refuses_short_names_that_could_alias_an_opaque_folder() {
+    let aliases = [
+        "PRIVAT~1",
+        "PRIVAT~1/secret.md",
+        "privat~12\\secret.md",
+        "work/PRIVAT~1.OLD/secret.md",
+    ];
+    let links = aliases.map(|path| to(LinkKind::Path, Target::File(path)));
+    let mut entries = vec![file("open.md", &links)];
+    for path in aliases {
+        entries.push(file(path, &[]));
+        entries.push(entry(
+            Source::Task {
+                id: "t1",
+                path: Some(path),
+            },
+            &[],
+        ));
+    }
+    let graph = build(&policy(100, 100, 20, "\"private-notes\""), &entries);
+
+    let ids: Vec<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert_eq!(ids, ["open.md"]);
+    assert_eq!(
+        graph.omitted,
+        Omitted {
+            invalid_entries: 2 * aliases.len(),
+            unresolved_references: aliases.len(),
+            ..Omitted::default()
+        }
+    );
+}
+
+#[test]
+fn keeps_names_with_a_tilde_that_are_not_short_names() {
+    let paths = ["draft~.md", "a~b/one.md", "v~1x.md"];
+    let graph = build(&open(), &paths.map(|path| file(path, &[])));
+
+    assert_eq!(graph.omitted, Omitted::default());
+    for path in paths {
+        position(&graph, path);
+    }
 }
 
 #[test]
