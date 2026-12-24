@@ -2,8 +2,12 @@
 //! Every integration is off by default. Nothing is downloaded, installed or run here.
 
 use serde::Deserialize;
+use std::collections::BTreeSet;
 
 pub const DEFAULT_REGISTRY: &str = include_str!("../../../defaults/integrations.toml");
+
+/// Explicit `remote_data` value for an integration reviewed as sending nothing.
+pub const NO_REMOTE_DATA: &str = "none";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +36,12 @@ impl Registry {
             if item.id.is_empty() || !seen.insert(item.id.as_str()) {
                 return Err(format!("empty or duplicate integration id: {:?}", item.id));
             }
+            if item.remote_data.trim().is_empty() {
+                return Err(format!(
+                    "remote_data of {:?} is empty: describe it or use {NO_REMOTE_DATA:?}",
+                    item.id
+                ));
+            }
         }
         Ok(registry)
     }
@@ -54,12 +64,15 @@ impl Registry {
 pub enum ScanOutcome {
     NotRun,
     Safe {
+        integration: String,
         version: String,
     },
+    /// `reported` and `accepted` hold finding ids; every reported id must be accepted.
     Findings {
+        integration: String,
         version: String,
-        reported: u32,
-        accepted: u32,
+        reported: BTreeSet<String>,
+        accepted: BTreeSet<String>,
     },
 }
 
@@ -81,6 +94,7 @@ pub enum Blocker {
     UnknownIntegration,
     NotPinned,
     ScanNotRun,
+    ScanIntegrationMismatch,
     ScanVersionMismatch,
     ScanFindingsUnaccepted,
     RestrictedProfile,
@@ -113,23 +127,29 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     }
     match &req.scan {
         ScanOutcome::NotRun => blockers.push(Blocker::ScanNotRun),
-        ScanOutcome::Safe { version } => {
-            if *version != item.pinned_version {
-                blockers.push(Blocker::ScanVersionMismatch);
-            }
-        }
-        ScanOutcome::Findings {
+        ScanOutcome::Safe {
+            integration,
             version,
-            reported,
-            accepted,
+        }
+        | ScanOutcome::Findings {
+            integration,
+            version,
+            ..
         } => {
+            if *integration != item.id {
+                blockers.push(Blocker::ScanIntegrationMismatch);
+            }
             if *version != item.pinned_version {
                 blockers.push(Blocker::ScanVersionMismatch);
             }
-            if accepted < reported {
-                blockers.push(Blocker::ScanFindingsUnaccepted);
-            }
         }
+    }
+    if let ScanOutcome::Findings {
+        reported, accepted, ..
+    } = &req.scan
+        && !reported.is_subset(accepted)
+    {
+        blockers.push(Blocker::ScanFindingsUnaccepted);
     }
     if req.restricted_profile {
         blockers.push(Blocker::RestrictedProfile);
@@ -151,11 +171,13 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if !blockers.is_empty() {
         return Decision::Blocked(blockers);
     }
-    let disclosures = [&item.remote_data, &item.maintenance_notice]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .cloned()
-        .collect();
+    let mut disclosures = Vec::new();
+    if item.remote_data != NO_REMOTE_DATA {
+        disclosures.push(item.remote_data.clone());
+    }
+    if !item.maintenance_notice.is_empty() {
+        disclosures.push(item.maintenance_notice.clone());
+    }
     Decision::Enable { disclosures }
 }
 
@@ -181,7 +203,7 @@ license = "MIT"
 pinned_version = "2.0.0"
 claude_only = true
 status_line_group = true
-remote_data = ""
+remote_data = "none"
 maintenance_notice = ""
 
 [[integration]]
@@ -191,7 +213,7 @@ license = "MIT"
 pinned_version = "3.0.0"
 claude_only = true
 status_line_group = true
-remote_data = ""
+remote_data = "none"
 maintenance_notice = ""
 "#;
 
@@ -206,10 +228,21 @@ maintenance_notice = ""
             tool_is_claude: true,
             restricted_profile: false,
             scan: ScanOutcome::Safe {
+                integration: id.into(),
                 version: version.into(),
             },
             existing_status_line: false,
             enabled: &[],
+        }
+    }
+
+    fn findings(reported: &[&str], accepted: &[&str]) -> ScanOutcome {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect();
+        ScanOutcome::Findings {
+            integration: "a".into(),
+            version: "1.0.0".into(),
+            reported: ids(reported),
+            accepted: ids(accepted),
         }
     }
 
@@ -251,11 +284,7 @@ maintenance_notice = ""
             decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanNotRun])
         );
-        r.scan = ScanOutcome::Findings {
-            version: "1.0.0".into(),
-            reported: 2,
-            accepted: 1,
-        };
+        r.scan = findings(&["f1", "f2"], &["f1"]);
         assert_eq!(
             decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanFindingsUnaccepted])
@@ -265,12 +294,63 @@ maintenance_notice = ""
     #[test]
     fn fully_accepted_findings_pass() {
         let mut r = req("a", "1.0.0");
-        r.scan = ScanOutcome::Findings {
-            version: "1.0.0".into(),
-            reported: 2,
-            accepted: 2,
-        };
+        r.scan = findings(&["f1", "f2"], &["f1", "f2"]);
         assert!(matches!(decide(&reg(), &r), Decision::Enable { .. }));
+    }
+
+    #[test]
+    fn accepting_other_findings_does_not_count() {
+        let mut r = req("a", "1.0.0");
+        r.scan = findings(&["f3", "f4"], &["f1", "f2", "f5"]);
+        assert_eq!(
+            decide(&reg(), &r),
+            Decision::Blocked(vec![Blocker::ScanFindingsUnaccepted])
+        );
+    }
+
+    #[test]
+    fn scan_of_another_integration_blocks() {
+        let registry = Registry::parse(&PINNED.replace("2.0.0", "1.0.0")).unwrap();
+        let mut r = req("s1", "1.0.0");
+        for scan in [req("a", "1.0.0").scan, findings(&["f1"], &["f1"])] {
+            r.scan = scan;
+            assert_eq!(
+                decide(&registry, &r),
+                Decision::Blocked(vec![Blocker::ScanIntegrationMismatch])
+            );
+        }
+    }
+
+    #[test]
+    fn remote_data_must_be_stated() {
+        for blank in ["", "  "] {
+            let text = PINNED.replace("sends queries", blank);
+            assert!(Registry::parse(&text).unwrap_err().contains("remote_data"));
+        }
+        assert_eq!(
+            decide(&reg(), &req("s1", "2.0.0")),
+            Decision::Enable {
+                disclosures: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn default_registry_discloses_known_remote_data() {
+        let pinned =
+            DEFAULT_REGISTRY.replace("pinned_version = \"\"", "pinned_version = \"1.0.0\"");
+        let registry = Registry::parse(&pinned).unwrap();
+        for (id, expected) in [
+            ("context7", "Library names"),
+            ("beads", "usage metrics"),
+            ("ccstatusline", "login token"),
+            ("vibe-kanban", "npm and GitHub"),
+        ] {
+            let Decision::Enable { disclosures } = decide(&registry, &req(id, "1.0.0")) else {
+                panic!("{id} should be enabled once pinned and scanned");
+            };
+            assert!(disclosures.iter().any(|d| d.contains(expected)), "{id}");
+        }
     }
 
     #[test]

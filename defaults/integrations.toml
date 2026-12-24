@@ -9,7 +9,8 @@ license = "MIT"
 pinned_version = ""
 claude_only = false
 status_line_group = false
-# Dados que saem da máquina; mostrado ao usuário antes de ligar. Vazio = nenhum.
+# Dados que saem da máquina; mostrado ao usuário antes de ligar. Obrigatório:
+# "none" = revisado e nenhum; vazio é recusado na leitura.
 remote_data = "Library names and queries are sent to a remote service. The free tier is limited."
 # Aviso de manutenção mostrado antes de ligar. Vazio = nenhum.
 maintenance_notice = ""
@@ -21,7 +22,7 @@ license = "MIT"
 pinned_version = ""
 claude_only = false
 status_line_group = false
-remote_data = ""
+remote_data = "Anonymous usage metrics (commands run, version, OS and a machine id) are sent by default; turn them off with `bd metrics off`. Sync sends task data to the git remote or issue tracker the user configures."
 maintenance_notice = "Adds a second task tracker beside issues."
 
 [[integration]]
@@ -31,7 +32,7 @@ license = "MIT"
 pinned_version = ""
 claude_only = true
 status_line_group = true
-remote_data = ""
+remote_data = "Usage widgets read the Claude Code login token and send it to api.anthropic.com. Other widgets and the update check contact status.claude.com, the git host and the npm registry."
 maintenance_notice = ""
 
 [[integration]]
@@ -41,7 +42,7 @@ license = "MIT"
 pinned_version = ""
 claude_only = true
 status_line_group = true
-remote_data = ""
+remote_data = "none"
 maintenance_notice = ""
 
 [[integration]]
@@ -51,5 +52,5 @@ license = "Apache-2.0"
 pinned_version = ""
 claude_only = false
 status_line_group = false
-remote_data = ""
+remote_data = "The launcher contacts npm and GitHub to find and download releases. Optional remote features send data to the server the user configures."
 maintenance_notice = "The original company shut down; the project is community maintained."
