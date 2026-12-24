@@ -17,7 +17,7 @@ use crate::{
         CheckSettings, Clock, Decision, Observation, Probe, SystemClock, await_activation,
     },
     build_order,
-    install::{PointerTarget, ProductRoot},
+    install::{PointerTarget, ProductRoot, is_transient},
     installer_apply::{
         self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
         journal_error_message,
@@ -35,21 +35,6 @@ pub(crate) struct Mode {
     pub(crate) consent: bool,
     pub(crate) dry_run: bool,
     pub(crate) allow_downgrade: bool,
-}
-
-/// Whether a failed observation may still succeed by asking again: the deadline ran out, or
-/// another process (an antivirus scan, an indexer) briefly holds a file or folder it needs.
-fn is_transient(error: &io::Error) -> bool {
-    const SHARING_VIOLATION: i32 = 32;
-    const LOCK_VIOLATION: i32 = 33;
-    matches!(
-        error.kind(),
-        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-    ) || (cfg!(windows)
-        && matches!(
-            error.raw_os_error(),
-            Some(SHARING_VIOLATION | LOCK_VIOLATION)
-        ))
 }
 
 fn observed(error: &io::Error) -> Observation {
