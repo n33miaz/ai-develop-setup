@@ -12,10 +12,15 @@ mod windows;
 
 #[cfg(all(test, windows))]
 fn main() -> std::process::ExitCode {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--instance-lock")) {
-        return daemon::run(windows::MemoryVault::default());
+    let mode = std::env::args_os().nth(1);
+    match mode.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--instance-lock") => return daemon::run(windows::FileVault::from_env()),
+        Some(windows::STUB_TOOL) => windows::stub_tool(),
+        _ => {
+            windows::daemon_serves_queue_and_approvals();
+            windows::an_enabled_queue_runs_a_task_and_moves_it_to_review();
+        }
     }
-    windows::daemon_serves_queue_and_approvals();
     std::process::ExitCode::SUCCESS
 }
 
