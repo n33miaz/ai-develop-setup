@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest'
+import usageGet from '../../../contracts/golden/contract.local-api.server-message.v12/valid/12-usage-get.json'
+import usageWithPath from '../../../contracts/golden/contract.local-api.server-message.v12/invalid/16-usage-with-config-directory.json'
 import queueGet from '../../../contracts/golden/contract.local-api.server-message.v10/valid/05-queue-get.json'
 import approvalList from '../../../contracts/golden/contract.local-api.server-message.v10/valid/06-approval-list.json'
 import legacyQueue from '../../../contracts/golden/contract.local-api.server-message.v10/valid/07-legacy-queue.json'
@@ -14,6 +16,7 @@ import {
   isQueueGet,
   isQueueTaskTitle,
   isServerMessage,
+  isUsageGet,
 } from './wire'
 
 it('accepts the queue and approval replies the daemon writes', () => {
@@ -51,4 +54,12 @@ it.each([
   ['', false],
 ])('checks the task text %j against the contract', (title, valid) => {
   expect(isQueueTaskTitle(title)).toBe(valid)
+})
+
+it('accepts the usage reply and refuses a profile that carries the configuration folder', () => {
+  expect(isServerMessage(usageGet)).toBe(true)
+  expect(isUsageGet(usageGet)).toBe(true)
+  expect(isHarnessList(usageGet)).toBe(false)
+  expect(isServerMessage(usageWithPath)).toBe(false)
+  expect(isUsageGet(usageWithPath)).toBe(false)
 })
