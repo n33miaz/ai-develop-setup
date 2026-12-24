@@ -340,13 +340,14 @@ código de saída diferente de zero, sem tocar na instalação.
 
 Sem `--consent` nem `--dry-run`, o comando recusa antes de ler o ambiente ou o pacote
 (`--update changes the current version and needs explicit consent`). Com `--dry-run`, roda as
-mesmas conferências (pacote, versão atual e seu recibo final, `build` diferente, diário íntegro e
+mesmas conferências (pacote, versão atual e seu recibo final, `build` mais novo, diário íntegro e
 privado), só lê o diário, sem travá-lo, não grava nada e imprime
 `update: would_run (<anterior> -> <nova>)`; com os dois, vale a simulação. A simulação não confere se
 a nova versão já tem pasta ou recibo em `versions/`; isso só é conferido ao aplicar.
 
 Depois da conferência do pacote e antes de gravar qualquer coisa, o comando exige que exista uma
-versão atual que confira com seu recibo final, que `build` difira da versão atual e que o diário
+versão atual que confira com seu recibo final, que `build` seja mais novo que a versão atual
+([regra de ordem e `--allow-downgrade`](../../docs/installer.md#atualização-de-versão)) e que o diário
 `installer-apply.jsonl` (quando já existe) seja íntegro e privado da conta; qualquer recusa mantém a
 instalação inalterada. A nova versão é copiada e conferida em `versions/<nova-versão>` ao lado da
 atual, preservando a pasta da versão anterior e seu recibo final para permitir rollback, e o
