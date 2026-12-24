@@ -1,0 +1,73 @@
+{
+  "01-local-origin.json": {
+    "rule": "O trabalhador só fala pelo canal remoto autenticado.",
+    "keyword": "const",
+    "instancePath": "/params/_meta/origin"
+  },
+  "02-missing-signature.json": {
+    "rule": "Todo pedido do trabalhador é assinado pelo aparelho.",
+    "keyword": "required",
+    "instancePath": "/params/_meta/remote",
+    "params": {
+      "missingProperty": "signature"
+    }
+  },
+  "03-missing-counter.json": {
+    "rule": "O contador do aparelho barra o reenvio do pedido.",
+    "keyword": "required",
+    "instancePath": "/params/_meta/remote",
+    "params": {
+      "missingProperty": "counter"
+    }
+  },
+  "04-missing-idempotency-key.json": {
+    "rule": "Sem chave de idempotência a repetição não é reconhecida.",
+    "keyword": "required",
+    "instancePath": "/params/_meta",
+    "params": {
+      "missingProperty": "idempotency_key"
+    }
+  },
+  "05-missing-lease.json": {
+    "rule": "O resultado pertence a uma concessão.",
+    "keyword": "required",
+    "instancePath": "/params",
+    "params": {
+      "missingProperty": "lease_id"
+    }
+  },
+  "06-claimed-identity.json": {
+    "rule": "A identidade vem da assinatura, nunca de um campo do pedido.",
+    "keyword": "additionalProperties",
+    "instancePath": "/params",
+    "params": {
+      "additionalProperty": "worker_id"
+    }
+  },
+  "07-chosen-branch.json": {
+    "rule": "O trabalhador não escolhe o ramo; ele deriva da concessão.",
+    "keyword": "additionalProperties",
+    "instancePath": "/params/outcome",
+    "params": {
+      "additionalProperty": "branch"
+    }
+  },
+  "08-accepted-by-worker.json": {
+    "rule": "O trabalhador nunca aceita a própria tarefa.",
+    "keyword": "const",
+    "instancePath": "/params/outcome/status"
+  },
+  "09-missing-commit.json": {
+    "rule": "O sucesso diz o commit entregue ou null.",
+    "keyword": "required",
+    "instancePath": "/params/outcome",
+    "params": {
+      "missingProperty": "head_commit"
+    }
+  },
+  "10-free-text-reason.json": {
+    "rule": "O motivo da falha é de uma lista fechada, sem texto livre.",
+    "keyword": "enum",
+    "instancePath": "/params/outcome/reason"
+  }
+}

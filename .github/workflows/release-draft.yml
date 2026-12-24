@@ -5,7 +5,8 @@ name: Release draft
 # interface do GitHub. Parâmetros em defaults/release.toml; nomes e conferência da tag em tools/release.py.
 # A chave privada (segredo UPDATE_SIGNING_KEY, Ed25519 em PEM) fica no ambiente update-signing, liberado só para a
 # develop. Só os jobs preflight e sign entram nele, e nenhum dos dois executa código do repositório; o job que escreve
-# no repositório também não. Sem a chave, o workflow para antes de montar o pacote e de novo antes de assinar.
+# no repositório também não. Sem a chave, o workflow para antes de montar o pacote e de novo antes de assinar; com uma
+# chave fora da lista trusted do commit da tag, para sem assinar. O job sign também atesta a origem de cada arquivo.
 on:
   workflow_dispatch:
     inputs:
@@ -38,6 +39,7 @@ jobs:
       wait_attempts: ${{ steps.plan.outputs.wait_attempts }}
       wait_interval_seconds: ${{ steps.plan.outputs.wait_interval_seconds }}
       sha: ${{ steps.plan.outputs.sha }}
+      trusted_keys: ${{ steps.plan.outputs.trusted_keys }}
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -69,6 +71,19 @@ jobs:
           git show "$sha:defaults/installer.toml" > "$installer"
           echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
           python3 tools/release.py draft --tag "$TAG" --installer-config "$installer" | tee -a "$GITHUB_OUTPUT"
+          # Esse lançador só aceita as chaves embutidas nele; o job sign compara a sua com esta lista, em hexadecimal.
+          keys=$(mktemp "$RUNNER_TEMP/release-keys.XXXXXXXX")
+          git show "$sha:defaults/release-keys.toml" > "$keys"
+          trusted=$(python3 -c '
+          import base64, sys, tomllib
+          with open(sys.argv[1], "rb") as handle:
+              lists = tomllib.load(handle)
+          trusted, revoked = ([base64.b64decode(key, validate=True) for key in lists[name]] for name in ("trusted", "revoked"))
+          if not trusted or any(len(key) != 32 for key in trusted + revoked) or set(trusted) & set(revoked):
+              sys.exit("no usable trusted key")
+          print(*(key.hex() for key in trusted))
+          ' "$keys") || { echo "::error::defaults/release-keys.toml at $sha has no usable trusted key list."; exit 1; }
+          echo "trusted_keys=$trusted" | tee -a "$GITHUB_OUTPUT"
 
   preflight:
     name: preflight
@@ -103,7 +118,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: update-signing
-    permissions: {}
+    permissions:
+      id-token: write
+      attestations: write
     env:
       MODE: ${{ needs.plan.outputs.mode }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -111,6 +128,7 @@ jobs:
       ARCHIVE: ${{ needs.plan.outputs.archive }}
       MANIFEST: ${{ needs.plan.outputs.manifest }}
       SIGNATURE: ${{ needs.plan.outputs.signature }}
+      TRUSTED_KEYS: ${{ needs.plan.outputs.trusted_keys }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -177,6 +195,10 @@ jobs:
             echo "::error::UPDATE_SIGNING_KEY is not an Ed25519 private key in PEM; nothing was signed."
             exit 1
           fi
+          if [[ " $TRUSTED_KEYS " != *" ${public: -64} "* ]]; then
+            echo "::error::the public key of UPDATE_SIGNING_KEY is not in the trusted list of defaults/release-keys.toml at $SHA; nothing was signed."
+            exit 1
+          fi
           openssl pkeyutl -sign -rawin -inkey "$key" -in "assets/$MANIFEST" -out "$keydir/signature.bin"
           openssl pkey -in "$key" -pubout -out "$keydir/public.pem" 2> /dev/null
           rm -f "$key"
@@ -202,6 +224,10 @@ jobs:
               echo "Dry run: no release was created; the assets are in the release-assets artifact."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+      # Liga o SHA-256 de cada arquivo a esta execução; conferência em docs/release-verification.md.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets

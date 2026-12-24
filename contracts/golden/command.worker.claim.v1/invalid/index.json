@@ -1,0 +1,62 @@
+{
+  "01-local-origin.json": {
+    "rule": "O trabalhador só fala pelo canal remoto autenticado.",
+    "keyword": "const",
+    "instancePath": "/params/_meta/origin"
+  },
+  "02-missing-signature.json": {
+    "rule": "Todo pedido do trabalhador é assinado pelo aparelho.",
+    "keyword": "required",
+    "instancePath": "/params/_meta/remote",
+    "params": {
+      "missingProperty": "signature"
+    }
+  },
+  "03-missing-counter.json": {
+    "rule": "O contador do aparelho barra o reenvio do pedido.",
+    "keyword": "required",
+    "instancePath": "/params/_meta/remote",
+    "params": {
+      "missingProperty": "counter"
+    }
+  },
+  "04-missing-idempotency-key.json": {
+    "rule": "Sem chave de idempotência a repetição não é reconhecida.",
+    "keyword": "required",
+    "instancePath": "/params/_meta",
+    "params": {
+      "missingProperty": "idempotency_key"
+    }
+  },
+  "05-claimed-identity.json": {
+    "rule": "A identidade vem da assinatura, nunca de um campo do pedido.",
+    "keyword": "additionalProperties",
+    "instancePath": "/params",
+    "params": {
+      "additionalProperty": "worker_id"
+    }
+  },
+  "06-chosen-task.json": {
+    "rule": "O trabalhador não escolhe a tarefa; o núcleo escolhe.",
+    "keyword": "additionalProperties",
+    "instancePath": "/params",
+    "params": {
+      "additionalProperty": "task_id"
+    }
+  },
+  "07-alias-is-a-path.json": {
+    "rule": "O repositório é nomeado por apelido, nunca por caminho.",
+    "keyword": "pattern",
+    "instancePath": "/params/workspace_aliases/0"
+  },
+  "08-no-tools.json": {
+    "rule": "O trabalhador declara ao menos uma ferramenta.",
+    "keyword": "minItems",
+    "instancePath": "/params/tools"
+  },
+  "09-repeated-alias.json": {
+    "rule": "Os apelidos não se repetem.",
+    "keyword": "uniqueItems",
+    "instancePath": "/params/workspace_aliases"
+  }
+}

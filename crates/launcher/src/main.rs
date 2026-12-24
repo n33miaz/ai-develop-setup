@@ -1,5 +1,6 @@
 //! Supervises the daemon and terminal host for one installation.
 
+mod activation_check;
 mod console;
 mod doctor;
 // `apply` and the plan summaries are only used by tests until a status source is wired.

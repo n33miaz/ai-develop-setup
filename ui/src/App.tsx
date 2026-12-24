@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -31,10 +32,13 @@ import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { queueApprovals } from './api/queueApprovals'
+import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
 import { UsagePanel } from './components/UsagePanel/UsagePanel'
+import { servedUsage } from './components/UsagePanel/served'
 import { eventByteSource, staticByteSource } from './components/Terminal/byteSource'
+import { DEFAULT_LEAVE_KEY } from './components/Terminal/leaveKey'
 import { Terminal } from './components/Terminal/Terminal'
 import { useT, type MessageKey, type Translate } from './i18n'
 import { SESSION_STREAM_PREFIX, SessionReplay } from './model/sessionReplay'
@@ -52,10 +56,16 @@ import { useTheme } from './theme/useTheme'
 import type { SessionEvent } from './api'
 import { UpdateNotice } from './pwa/UpdateNotice'
 
-function QueueAndApprovals({ api }: { api: ReturnType<typeof queueApprovals> }) {
+function QueueAndApprovals({
+  api,
+  catalog,
+}: {
+  api: ReturnType<typeof queueApprovals>
+  catalog: HarnessCatalog | null
+}) {
   return (
     <>
-      <QueuePanel api={api} />
+      <QueuePanel api={api} catalog={catalog} />
       <ApprovalsPanel api={api} />
     </>
   )
@@ -137,6 +147,12 @@ interface AppProps {
   /** Quanto esperar a resposta de `session.close`; depois disso o botão volta e a repetição usa a mesma chave. */
   closeTimeoutMs?: number
 
+  /** Combinação que tira o teclado do terminal, como `Ctrl+Shift+X`. Inválida, vale a padrão. */
+  leaveKey?: string
+
+  /** Contraste mínimo do texto do terminal, de 1 (não ajusta as cores) a 21. */
+  minimumContrastRatio?: number
+
   sessionStreams?: readonly string[]
   /** Os eventos que a tela reproduz; enquanto o núcleo não a alimenta, os de exemplo. */
   events?: (t: Translate) => SampleEvents
@@ -156,12 +172,17 @@ export function App({
   resizeDebounceMs = 150,
 
   closeTimeoutMs = 10000,
+
+  leaveKey = DEFAULT_LEAVE_KEY,
+
+  minimumContrastRatio = 4.5,
 }: AppProps) {
   const t = useT()
   const sidebarId = useId()
   const connection = useConnectionState(client)
   const generation = useConnectionGeneration(client)
   const controls = useMemo(() => queueApprovals(client), [client])
+  const usage = useMemo(() => usageApi(client), [client])
   const { preference, cycle } = useTheme()
   const compact = useSyncExternalStore(subscribeCompact, isCompact)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -239,8 +260,29 @@ export function App({
     })
   }, [])
 
+  const [chosenSessionId, setChosenSessionId] = useState<string | null>(null)
+  // A sessão que o usuário mandou abrir; só vira a escolhida quando aparece.
+  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null)
+  const [endedSession, setEndedSession] = useState<{ displayName?: string | undefined } | null>(
+    null,
+  )
+
+  const chooseSession = useCallback((id: string) => {
+    setChosenSessionId(id)
+    setOpeningSessionId(null)
+    setEndedSession(null)
+  }, [])
+
+  // A sessão na tela, legível fora da renderização; vazia assim que ela acaba.
+  const shownSession = useRef<SessionView | undefined>(undefined)
+
   const finishSession = useCallback(
     (id: string, exited = false) => {
+      // Antes de mover o foco: o terminal pode informar a perda de foco como entrada.
+      if (shownSession.current?.id === id) {
+        if (exited) setEndedSession({ displayName: shownSession.current.displayName })
+        shownSession.current = undefined
+      }
       const button = closeButtonRef.current
       const active = document.activeElement
       if (
@@ -338,6 +380,31 @@ export function App({
     }
   }, [client, live, connection, generation])
 
+  const [usageOpened, setUsageOpened] = useState(0)
+  const [usageServed, setUsageServed] = useState<{
+    generation: number
+    value: ReturnType<typeof servedUsage>
+  } | null>(null)
+  useEffect(() => {
+    if (!live || connection !== 'connected' || usageOpened === 0) return
+    let current = true
+    usage.get().then(
+      (result) => {
+        if (current) setUsageServed({ generation, value: servedUsage(result) })
+      },
+      () => {
+        if (current) setUsageServed(null)
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [usage, live, connection, generation, usageOpened])
+  const liveUsage =
+    live && connection === 'connected' && usageServed?.generation === generation
+      ? usageServed.value
+      : null
+
   const liveCatalog =
     live && connection === 'connected' && catalog?.generation === generation ? catalog.value : null
   const listed = typeof liveCatalog === 'object' ? liveCatalog : null
@@ -401,11 +468,18 @@ export function App({
     const replayed = events(t)
     return { tasks: tasksFrom(replayed.tasks), sessions: sessionsFrom(replayed.sessions) }
   }, [events, t, live, liveSessions, statuses])
-  const [chosenSessionId, setChosenSessionId] = useState<string | null>(null)
+
+  if (openingSessionId !== null && sessions.some((item) => item.id === openingSessionId))
+    chooseSession(openingSessionId)
 
   // Seleção sempre válida: a escolhida enquanto existir, senão a primeira, senão nenhuma.
   const session = sessions.find((item) => item.id === chosenSessionId) ?? sessions[0]
   const sessionId = session?.id
+  // Uma sessão que só entrou no lugar de outra não recebe o teclado sem o usuário escolher.
+  const mayTakeFocus = sessionId === chosenSessionId && endedSession === null
+  useLayoutEffect(() => {
+    shownSession.current = session
+  })
   const sessionName = session ? (session.displayName ?? t('session.unnamed')) : ''
   // Fonte e entrada são da conexão autenticada atual (0: nenhuma); uma reconexão as refaz.
   const liveGeneration = live && connection === 'connected' ? generation : 0
@@ -423,14 +497,17 @@ export function App({
     [t, sessionId, sessionName, live, client, liveGeneration],
   )
 
-  const input = useMemo(
-    () =>
-      liveGeneration > 0 && sessionId
-        ? sessionInput(client, sessionId, reportError, reportSuccess)
-        : undefined,
+  const input = useMemo(() => {
+    if (liveGeneration === 0 || !sessionId) return undefined
+    const write = sessionInput(client, sessionId, reportError, reportSuccess)
+    return (bytes: Uint8Array) => {
+      if (shownSession.current?.id === sessionId) write(bytes)
+    }
+  }, [liveGeneration, sessionId, client, reportError, reportSuccess])
 
-    [liveGeneration, sessionId, client, reportError, reportSuccess],
-  )
+  const leaveTerminal = useCallback(() => {
+    mainRef.current?.focus()
+  }, [])
 
   const resize = useCallback(
     (cols: number, rows: number) => {
@@ -461,7 +538,10 @@ export function App({
     // Assina antes da abertura para receber o resultado final de uma preparação que falhe. Nesta
     // conexão os eventos da sessão só chegam depois da resposta; numa falha, nenhum chega.
 
-    setChosenSessionId(id)
+    setOpeningSessionId(id)
+    const cancelOpening = () => {
+      setOpeningSessionId((current) => (current === id ? null : current))
+    }
 
     try {
       const entry: OpenSubscription = { stop: () => undefined, preparing: true }
@@ -495,6 +575,7 @@ export function App({
           markSession(id, 'setupFailed')
         } else {
           releaseOpened(id)
+          cancelOpening()
           reportError()
         }
       } else {
@@ -503,6 +584,7 @@ export function App({
       }
     } catch {
       releaseOpened(id)
+      cancelOpening()
       reportError()
     } finally {
       setOpening(false)
@@ -564,6 +646,11 @@ export function App({
     .map(({ displayName }) =>
       t('session.closeFailed', { name: displayName ?? t('session.unnamed') }),
     )
+  const sessionNotices = [
+    endedSession &&
+      t('session.notice.exited', { name: endedSession.displayName ?? t('session.unnamed') }),
+    session?.status && t(SESSION_NOTICE[session.status]),
+  ].filter(Boolean)
   if (warnings.has('command')) warningMessages.unshift(t('session.commandFailed'))
 
   return (
@@ -620,9 +707,9 @@ export function App({
       {warningMessages.length > 0 && <p role="alert">{warningMessages.join(' ')}</p>}
 
       {live && (
-        <div className={styles.status} data-active={Boolean(session?.status)}>
+        <div className={styles.status} data-active={sessionNotices.length > 0}>
           <p role="status" aria-label={t('session.statusLabel')}>
-            {session?.status ? t(SESSION_NOTICE[session.status]) : ''}
+            {sessionNotices.join(' ')}
           </p>
           {(session?.status === 'closing' ||
             (session?.status === 'setupFailed' &&
@@ -650,8 +737,16 @@ export function App({
       )}
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
       <UpdateNotice className={styles.notice} />
-      <UsagePanel tools={live ? null : sampleUsage} />
-      {live && connection === 'connected' && <QueueAndApprovals key={generation} api={controls} />}
+      <UsagePanel
+        tools={live ? (liveUsage?.tools ?? null) : sampleUsage}
+        budget={live ? (liveUsage?.budget ?? null) : null}
+        onOpen={() => {
+          setUsageOpened((count) => count + 1)
+        }}
+      />
+      {live && connection === 'connected' && (
+        <QueueAndApprovals key={generation} api={controls} catalog={listed} />
+      )}
       <div className={styles.body}>
         <Sidebar
           id={sidebarId}
@@ -661,7 +756,7 @@ export function App({
           sessions={sessions}
           selectedSessionId={sessionId ?? null}
           onSelectSession={(id) => {
-            setChosenSessionId(id)
+            chooseSession(id)
             setMenuOpen(false)
             if (compact) document.getElementById(TERMINAL_ID)?.focus()
           }}
@@ -674,6 +769,14 @@ export function App({
             onResize={resize}
             resizeDebounceMs={resizeDebounceMs}
             browserClipboard={!desktop}
+            sessionId={sessionId}
+            autoFocus={mayTakeFocus}
+            onFocus={() => {
+              if (sessionId !== undefined) chooseSession(sessionId)
+            }}
+            leaveKey={leaveKey}
+            onLeave={leaveTerminal}
+            minimumContrastRatio={minimumContrastRatio}
           />
         </main>
       </div>
