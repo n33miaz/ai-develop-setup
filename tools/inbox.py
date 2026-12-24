@@ -63,6 +63,10 @@ class InboxError(Exception):
     pass
 
 
+class SentNotRecorded(InboxError):
+    """The notification went out but its day could not be recorded."""
+
+
 def load_config(path=CONFIG, overrides=None):
     try:
         with open(path, "rb") as fh:
@@ -550,9 +554,16 @@ def notify(config, clock):
         if record.exists() and record.read_bytes().strip() in days:
             return "nothing sent: already notified today", warnings
         # Proves the record can be written; otherwise every run of the day would notify again.
-        write_atomic(record, "", config["sync"]["write_attempts"])
+        try:
+            write_atomic(record, "", config["sync"]["write_attempts"])
+        except OSError as error:
+            raise InboxError("cannot write the record %s: %s" % (record, error)) from None
         send_toast(*content, settings["timeout_seconds"])
-        write_atomic(record, clock().date().isoformat() + "\n", config["sync"]["write_attempts"])
+        try:
+            write_atomic(record, clock().date().isoformat() + "\n", config["sync"]["write_attempts"])
+        except OSError as error:
+            message = "notification sent, but the day was not recorded and a later run may repeat it: %s: %s"
+            raise SentNotRecorded(message % (record, error)) from None
     return "sent", warnings
 
 
@@ -562,6 +573,9 @@ def print_notify(config_path, overrides):
         return 0
     try:
         outcome, warnings = notify(load_config(config_path, overrides), datetime.datetime.now)
+    except SentNotRecorded as error:
+        print("inbox: %s" % one_line(str(error)), file=sys.stderr)
+        return 1
     except Exception as error:  # a scheduled run reports any inbox problem in one line
         reason = one_line(str(error)) or type(error).__name__
         print("inbox: notification not sent: %s" % reason, file=sys.stderr)

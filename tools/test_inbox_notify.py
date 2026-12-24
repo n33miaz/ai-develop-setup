@@ -158,6 +158,27 @@ class OncePerDay(NotifyCase):
         with mock.patch.object(inbox, "write_atomic", side_effect=PermissionError("read-only")):
             self.assert_failed(self.command())
 
+    def test_record_failure_after_the_send_is_not_reported_as_unsent(self):
+        real_write, calls = inbox.write_atomic, []
+
+        def write(*args):
+            calls.append(args)
+            if len(calls) > 1:
+                raise PermissionError("held by a scanner")
+            return real_write(*args)
+
+        with mock.patch.object(inbox, "write_atomic", write):
+            code, out, err = self.command()
+        self.assertEqual((code, out, len(self.sent), len(err.splitlines())), (1, "", 1, 1), err)
+        self.assertTrue(err.startswith("inbox: notification sent, but the day was not recorded"), err)
+        self.assertIn("held by a scanner", err)
+
+    def test_record_failure_before_the_send_names_the_record(self):
+        with mock.patch.object(inbox, "write_atomic", side_effect=PermissionError("read-only")):
+            result = self.command()
+        self.assert_failed(result)
+        self.assertIn("cannot write the record", result[2])
+
     def test_concurrent_run_does_not_send_and_writers_are_not_blocked(self):
         outcomes = []
 
