@@ -1,0 +1,52 @@
+{
+  "01-missing-lease.json": {
+    "rule": "A ausência de tarefa é dita com null, nunca pela falta do campo.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "lease"
+    }
+  },
+  "02-credential-in-lease.json": {
+    "rule": "A concessão nunca leva credencial.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result/lease",
+    "params": {
+      "additionalProperty": "credential"
+    }
+  },
+  "03-path-in-lease.json": {
+    "rule": "A concessão nunca leva caminho da máquina principal.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result/lease",
+    "params": {
+      "additionalProperty": "path"
+    }
+  },
+  "04-no-deadline.json": {
+    "rule": "Toda concessão tem prazo.",
+    "keyword": "required",
+    "instancePath": "/result/lease",
+    "params": {
+      "missingProperty": "lease_seconds"
+    }
+  },
+  "05-deadline-too-long.json": {
+    "rule": "O prazo tem teto de quatro horas.",
+    "keyword": "maximum",
+    "instancePath": "/result/lease/lease_seconds"
+  },
+  "06-base-is-a-ref.json": {
+    "rule": "O ponto de partida é um commit exato, não um nome que se move.",
+    "keyword": "pattern",
+    "instancePath": "/result/lease/base_commit"
+  },
+  "07-missing-replayed.json": {
+    "rule": "A resposta diz se é repetição.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "replayed"
+    }
+  }
+}
