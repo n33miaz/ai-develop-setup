@@ -183,6 +183,7 @@ impl AgentSettings {
             return Ok(plan(Change::Unchanged, String::new(), false, same));
         }
         let after = pretty(&merged).into_bytes();
+        self.files.check_size(&after)?;
         Ok(plan(Change::Enable, pretty(&added), reformats, after))
     }
 
@@ -216,9 +217,10 @@ impl AgentSettings {
         })
     }
 
-    /// Writes the plan if the file is still the one it read. `gate` answers for the write and
-    /// then for the copy, and only [`Decision::Allowed`] lets each one run. `day`
-    /// (`AAAA-MM-DD`) names the copy. `None` when there was nothing to change.
+    /// Writes the plan if the file is still the one it read and the new text fits in
+    /// `max_file_bytes`. `gate` answers for the write and then for the copy, and only
+    /// [`Decision::Allowed`] lets each one run. `day` (`AAAA-MM-DD`) names the copy. `None`
+    /// when there was nothing to change.
     pub fn apply(
         &self,
         plan: &Plan,
@@ -228,6 +230,7 @@ impl AgentSettings {
         if plan.change == Change::Unchanged {
             return Ok(None);
         }
+        self.files.check_size(&plan.after)?;
         instructions::check_day(day)?;
         let folder = instructions::open_folder(&self.check(&plan.file)?)?;
         let (file, backup) = self.files.open_to_rewrite(

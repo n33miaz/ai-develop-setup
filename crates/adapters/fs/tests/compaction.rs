@@ -273,6 +273,70 @@ fn a_file_changed_after_the_dry_run_is_not_written() {
     assert_untouched(&file, "{}");
 }
 
+fn limited(bytes: usize) -> AgentSettings {
+    let limits = Settings::from_toml_str(&format!("max_file_bytes = {bytes}")).unwrap();
+    AgentSettings::new(limits, Vec::new()).unwrap()
+}
+
+#[test]
+fn a_file_that_would_grow_over_the_limit_is_refused_in_the_dry_run() {
+    let sandbox = Sandbox::new("compaction-grows");
+    // Within the limit as read, over it once each item is on a line of its own.
+    let text = format!("{{\"list\":[{}1]}}", "1,".repeat(300_000));
+    assert!((text.len() as u64) < Settings::defaults().max_file_bytes);
+    let file = settings(&sandbox, &text);
+
+    let result = plan(&file);
+
+    assert!(
+        matches!(result, Err(Error::File(FileError::TooLarge))),
+        "{result:?}"
+    );
+    assert_untouched(&file, &text);
+}
+
+#[test]
+fn a_plan_larger_than_the_limit_of_apply_writes_nothing() {
+    let sandbox = Sandbox::new("compaction-apply-limit");
+    let file = settings(&sandbox, MINE);
+    let plan = plan(&file).unwrap();
+
+    let result = limited(MINE.len()).apply(&plan, DAY, |step| panic!("nothing to ask: {step:?}"));
+
+    assert!(
+        matches!(result, Err(Error::File(FileError::TooLarge))),
+        "{result:?}"
+    );
+    assert_untouched(&file, MINE);
+}
+
+#[test]
+fn a_file_enabled_right_at_the_limit_can_be_undone() {
+    let sandbox = Sandbox::new("compaction-at-limit");
+    let file = settings(&sandbox, MINE);
+    enable(&file);
+    let written = fs::read(&file).unwrap().len();
+    fs::write(&file, MINE).unwrap();
+    let request = SettingRequest {
+        role: Role::Executor,
+        settings_file: file.to_str().unwrap(),
+        work_folders: &["/srv/open"],
+        restricted_folders: &[],
+    };
+    let plan_at = |bytes| limited(bytes).plan_enable(&enabled(), &request, &hook());
+
+    assert!(matches!(
+        plan_at(written - 1),
+        Err(Error::File(FileError::TooLarge))
+    ));
+    let exact = limited(written);
+    let plan = plan_at(written).unwrap();
+    let receipt = exact.apply(&plan, DAY, |_| Decision::Allowed);
+    let undo = exact.plan_undo(&receipt.unwrap().unwrap()).unwrap();
+    exact.apply(&undo, DAY, |_| Decision::Allowed).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), MINE);
+}
+
 #[test]
 fn it_is_off_by_default() {
     let sandbox = Sandbox::new("compaction-default");

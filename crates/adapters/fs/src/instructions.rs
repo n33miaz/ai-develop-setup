@@ -465,9 +465,7 @@ impl Targets {
                 }
             },
         };
-        if after.len() as u64 > self.settings.max_file_bytes {
-            return Err(Error::TooLarge);
-        }
+        self.check_size(after.as_bytes())?;
         Ok(Plan {
             file: file.to_owned(),
             tool: target.tool,
@@ -493,9 +491,7 @@ impl Targets {
         mut gate: impl FnMut(Step<'_>) -> Decision,
     ) -> Result<Applied, Error> {
         let target = self.target_of(&plan.file)?;
-        if plan.after.len() as u64 > self.settings.max_file_bytes {
-            return Err(Error::TooLarge);
-        }
+        self.check_size(&plan.after)?;
         self.check_block(plan.block_bytes)?;
         check_day(day)?;
         let folder = self.folder_of(target)?;
@@ -542,6 +538,14 @@ impl Targets {
             change: plan.change,
             backup,
         })
+    }
+
+    /// Refuses a text to be written that `read` would refuse afterwards.
+    pub(crate) fn check_size(&self, after: &[u8]) -> Result<(), Error> {
+        if after.len() as u64 > self.settings.max_file_bytes {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
     }
 
     /// Opens the entry `name` again: it has to be the object `read` with the text of `hash`.
