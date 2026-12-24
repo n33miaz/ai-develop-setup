@@ -13,7 +13,7 @@ use ads_ptyhost::wire::{
     SessionParams, WriteParams,
 };
 use ads_ptyhost::{
-    FakeBackend, HostConfig, PtyError, PtyHost, ReplayFrom, SpawnSpec, TerminalSize,
+    FakeBackend, HostConfig, PtyError, PtyHost, ReplayFrom, Seq, SpawnSpec, TerminalSize,
 };
 use common::STEP_TIMEOUT;
 use common::client::{Client, Incoming};
@@ -148,8 +148,8 @@ async fn a_slow_spawn_holds_back_only_the_client_that_asked() {
     let asked = opener.request(open("slow")).await;
     fixture.arrival(Op::Spawn).await;
 
-    let served_in = others_are_served(&fixture, &mut watcher, &["live"]).await;
-    // The name is taken from the start, but the session is not there to be used yet.
+    let served_in = others_are_served(&fixture, &mut watcher, &["live", "slow"]).await;
+    // The name is taken and listed from the start, but the session is not there to be used yet.
     let mut other = fixture.greeted().await;
     assert_eq!(
         code(other.call(open("slow")).await),
@@ -253,9 +253,13 @@ async fn a_session_being_opened_keeps_its_name_and_its_slot() {
 
     let host = &fixture.host;
     let started = Instant::now();
-    assert!(host.sessions().is_empty());
-    assert!(host.session_ids().is_empty());
+    // Listed as running: whoever asks learns that the session is on the way.
+    let listed = host.sessions();
+    assert_eq!(host.session_ids(), [id("first")]);
     let listed_in = started.elapsed();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((&listed[0].id, listed[0].exit), (&id("first"), None));
+    assert_eq!((listed[0].oldest_seq, listed[0].next_seq), (Seq(1), Seq(1)));
     // A second open of the same name loses, and the reserved slot counts against the limit.
     assert_eq!(
         host.open(&id("first"), &spec()).err(),

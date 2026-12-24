@@ -294,6 +294,7 @@ Tudo o que passa pelo canal vai dentro de um quadro. Inteiros em big-endian.
 - O primeiro pedido de toda conexão é `host.hello`; versão que o host não fala volta como erro `-32009`.
 - O processo filho enxerga só o `env` do pedido: nada é herdado do host.
 - Depois de `session.subscribe` o host manda quadros `0x02` em ordem de `seq`, primeiro o que o anel guarda e depois a saída ao vivo, sem buraco e sem duplicata. A assinatura vale até a conexão cair, a sessão ser fechada ou o aviso `subscription.closed`.
+- `session.list` inclui a sessão cujo terminal ainda está sendo criado, com `running: true`; até a criação terminar, os outros pedidos sobre ela voltam `-32001`.
 - Avisos (sem `id`): `session.exited` e `subscription.closed`, os dois com `last_seq`.
 
 ### Códigos de erro

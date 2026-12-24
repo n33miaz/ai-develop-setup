@@ -77,6 +77,11 @@ pub trait QueueControl: Send + Sync + 'static {
     fn dispatch_next(&self, _: &CommonIdV1) -> Result<Option<RecordQueueTaskV3>, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
+    /// Whether the queue is enabled: a task already handed out whose session the host had no room
+    /// for opens later only while it is.
+    fn is_enabled(&self, _: &CommonIdV1) -> Result<bool, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
     /// Task runner end: moves the running `task_id` to `review` when `succeeded`, else to
     /// `failed`. Returns whether this call wrote the change; a task that is not running gets none.
     fn finish_task(&self, _: &CommonIdV1, _: &CommonIdV1, _: bool) -> Result<bool, ApiError> {
@@ -709,6 +714,13 @@ impl QueueControl for LocalQueue {
             .dispatch_next(id)
     }
 
+    fn is_enabled(&self, id: &CommonIdV1) -> Result<bool, ApiError> {
+        self.lock(id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .is_enabled(id)
+    }
+
     fn finish_task(
         &self,
         id: &CommonIdV1,
@@ -847,6 +859,10 @@ impl QueueControl for LoggedQueue {
             RecordQueueTaskV3Attempts::new(change.attempts.get()).map_err(|_| ApiError::Storage)?;
         inner.append_task_change(change)?;
         Ok(Some(started))
+    }
+
+    fn is_enabled(&self, queue_id: &CommonIdV1) -> Result<bool, ApiError> {
+        Ok(self.lock(queue_id)?.record.state == Enabled)
     }
 
     fn finish_task(
@@ -1219,7 +1235,9 @@ mod tests {
         assert!(logged.dispatch_next(&queue).unwrap().is_none());
         logged.start(&session, &queue, &new_id().unwrap()).unwrap();
         add_task(&logged, &session, &queue, "First");
+        assert!(logged.is_enabled(&queue).unwrap());
         logged.stop(&session, &queue, &new_id().unwrap()).unwrap();
+        assert!(!logged.is_enabled(&queue).unwrap());
         assert!(logged.dispatch_next(&queue).unwrap().is_none());
         assert_eq!(
             task_states(&logged, &queue)[0].1,

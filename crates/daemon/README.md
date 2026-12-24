@@ -266,32 +266,37 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   leitura e fica fora da cache de idempotência, como `queue.get`.
 
 Depois de um `queue.start` ou `queue.add` local aceito, o daemon pede à fila a próxima tarefa
-(`QueueControl::dispatch_next`, que só entrega com a fila ligada e nenhuma tarefa em `running`) e
-a abre pelo mesmo caminho de `session.open`: lançador de ferramentas, host de terminal e limite
+(`QueueControl::dispatch_next`, que só entrega com a fila ligada e nenhuma tarefa em `running`) e a
+abre pelo mesmo caminho de `session.open`: lançador de ferramentas, host de terminal e limite
 `max_sessions`, com a ferramenta e o apelido da tarefa e o id dela no `session.created`. Sem vaga
-de sessão, nada é retirado da fila; a tentativa se repete quando uma vaga é devolvida. Comando de
-origem remota é recusado antes e não inicia tarefa. A sessão que não abre (ferramenta ou apelido
-desconhecido, recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
+de sessão, nada é retirado da fila; a tentativa se repete quando uma vaga é devolvida. O host pode
+estar cheio de sessões que este daemon não conhece, e isso só aparece na abertura: a tarefa já
+retirada fica em `running`, sem sessão, e a mesma tentativa abre depois, com novo pedido a cada
+`queue_retry_ms` e só com a fila ligada; as outras seguem em `queued`. Se o daemon reiniciar nessa
+espera, essa tarefa vai a `failed`, porque o host não tem a sessão dela. Comando de origem remota é
+recusado antes e não inicia tarefa. A sessão que não abre por outro motivo (ferramenta ou apelido
+desconhecido, outra recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
 tentada. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
-`running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída
-com código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada
-a leva a `failed`, e a fila segue com a próxima.
+`running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída com
+código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada a
+leva a `failed`, e a fila segue com a próxima.
 
 O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
 devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
 `session/<id>`, escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
 das tarefas que o log mostra em `running`, antes de despachar qualquer outra. Sessão viva é
 retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` por
-`queue_session_rows`, e o fim dela decide a tarefa. Sessão encerrada ou ausente leva a tarefa a
-`failed` e é fechada no host. Host sem resposta segura a fila, com nova pergunta a cada
-`queue_retry_ms`, até `host_confirm_seconds` da política; depois a tarefa vai a `cancelled` com
-`host_unconfirmed`.
+`queue_session_rows`, e o fim dela decide a tarefa. Sessão cujo terminal o host ainda está criando
+segura a fila, com nova pergunta a cada `queue_retry_ms`, até abrir ou falhar. Sessão encerrada ou
+ausente leva a tarefa a `failed` e é fechada no host. Host sem resposta segura a fila, com nova
+pergunta a cada `queue_retry_ms`, até `host_confirm_seconds` da política; depois a tarefa vai a
+`cancelled` com `host_unconfirmed`.
 
 A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
 em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
-última tentativa de cada tarefa encerrada, fecha as que o host ainda lista e repete a cada
-`queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o host confirmar que não resta
-nenhuma; com o host em silêncio, a fila espera sem prazo.
+última tentativa de cada tarefa encerrada, fecha as que o host ainda lista, inclusive a que ainda
+está abrindo, e repete a cada `queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o
+host confirmar que não resta nenhuma; com o host em silêncio, a fila espera sem prazo.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
@@ -544,7 +549,7 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retries` | 3 | Tentativas do fechamento automático de sessão invalidada, de `open` que falhou ou de sessão que terminou sozinha; esgotadas numa sessão invalidada, a assinatura do stream recebe `SESSION_CLOSE_PENDING`. |
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
-| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, de 1 a 300000. |
+| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, sem resposta ou ainda abrindo a sessão, de 1 a 300000. |
 
 Os inteiros de capacidade aceitam de 1 a 1048576 (`max_message_bytes`: mínimo
 1024); prazos aceitam de 1 a 300000 ms. Valores altos elevam o teto de memória.

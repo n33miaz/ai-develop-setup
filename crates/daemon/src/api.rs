@@ -342,8 +342,9 @@ async fn close_leftovers(
                         session_id: entry.session_id,
                     };
                     match host.close(close).await.map_err(host_error) {
-                        Ok(_) | Err(ApiError::Host(ErrorCode::UnknownSession)) => (),
+                        Ok(_) => (),
                         Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+                        // Unknown though listed: its terminal is still being created.
                         Err(_) => refused = true,
                     }
                 }
@@ -485,16 +486,21 @@ struct Service {
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
+    /// Tasks already `running` in the log whose session the host had no room for, at most one per
+    /// queue: the same attempt opens later.
+    refused_opens: Vec<RecordQueueTaskV3>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
     unrecorded: Vec<((CommonIdV1, CommonIdV1), bool)>,
-    /// Earliest moment the queue work above is tried again; `None` when nothing waits for storage.
+    /// Earliest moment the queue work above is tried again; `None` when nothing waits for storage
+    /// or for the host.
     queue_retry_due: Option<Instant>,
 }
 impl Service {
     /// Starts the oldest queued task of `queue_id` in a tool session, through the same launcher
     /// and host as `session.open`. The queue decides eligibility under its lock; nothing is
-    /// claimed without a free session slot. A task whose session does not open finishes as
-    /// failed and the next one is tried.
+    /// claimed without a free session slot. A task the host has no room for keeps its claim and
+    /// opens later; one whose session does not open for another reason finishes as failed and the
+    /// next one is tried.
     async fn dispatch_queue(
         &mut self,
         queue_id: &CommonIdV1,
@@ -513,7 +519,13 @@ impl Service {
                 return Ok(());
             }
             let (queue, id) = (self.queue.clone(), queue_id.clone());
-            let task = match tokio::task::spawn_blocking(move || queue.dispatch_next(&id)).await {
+            let refused = self.refused_opens.iter().find(|task| task.queue_id == id);
+            let (refused, again) = (refused.cloned(), refused.is_some());
+            let claim = move || match refused {
+                Some(task) => Ok(queue.is_enabled(&id)?.then_some(task)),
+                None => queue.dispatch_next(&id),
+            };
+            let task = match tokio::task::spawn_blocking(claim).await {
                 Ok(Ok(Some(task))) => task,
                 Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
                 Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
@@ -530,6 +542,7 @@ impl Service {
                     return Ok(());
                 }
             };
+            self.refused_opens.retain(|refused| refused.id != task.id);
             let run = (queue_id.clone(), task.id.clone());
             let opened = match (task_session_id(&task), new_id()) {
                 (Ok(session_id), Ok(key)) => {
@@ -559,6 +572,21 @@ impl Service {
             if matches!(error, ApiError::Unavailable | ApiError::HostTimeout) {
                 // The host may have opened it: the task stays `running` for the restart recovery.
                 return Err(error);
+            }
+            if matches!(
+                error,
+                ApiError::Capacity | ApiError::Host(ErrorCode::TooManySessions)
+            ) {
+                // Nothing was opened: failing the task here would drain the whole backlog.
+                if !again {
+                    eprintln!("ads-daemon: no room on the terminal host; queue task waits");
+                }
+                self.refused_opens.push(task);
+                if !self.waiting_queues.contains(queue_id) {
+                    self.waiting_queues.push(queue_id.clone());
+                }
+                self.arm_queue_retry();
+                return Ok(());
             }
             if self.finish_run(run, false).await {
                 // The failed task is still `running` in the log: the queue goes on once it is recorded.
@@ -671,7 +699,7 @@ impl Service {
             match (restored, entry) {
                 (RunningAfterRestart::AwaitHost, _) => settled = false,
                 (RunningAfterRestart::Keep, Some(entry)) => {
-                    self.adopt(&task, entry.session_id.clone()).await?;
+                    settled &= self.adopt(&task, entry.session_id.clone()).await?;
                 }
                 (RunningAfterRestart::Keep, None) => (),
                 // The task is over, but the host holds its session or did not say.
@@ -691,7 +719,23 @@ impl Service {
         }
     }
     /// Takes over the live session of a task the previous run started: its end settles the task.
-    async fn adopt(&mut self, task: &RecordQueueTaskV3, id: SessionId) -> Result<(), ApiError> {
+    /// False while the host is still creating its terminal: the next list tells whether it opened.
+    async fn adopt(&mut self, task: &RecordQueueTaskV3, id: SessionId) -> Result<bool, ApiError> {
+        let host = self.host.commands();
+        let deadline = Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
+        let (cols, rows) = (
+            self.config.queue_session_cols,
+            self.config.queue_session_rows,
+        );
+        // The host does not tell the current size: set the one the stream announces.
+        let resized =
+            match serde_json::from_value(json!({"session_id": id, "cols": cols, "rows": rows})) {
+                Ok(resize) => self.wait_host(host.resize(resize), deadline).await,
+                Err(_) => Err(ApiError::Invalid),
+            };
+        if resized == Err(ApiError::Host(ErrorCode::UnknownSession)) {
+            return Ok(false);
+        }
         self.generations += 1;
         self.sessions.insert(
             id.as_str().to_owned(),
@@ -712,17 +756,8 @@ impl Service {
             id.as_str().to_owned(),
             (task.queue_id.clone(), task.id.clone()),
         );
-        let host = self.host.commands();
-        let deadline = Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
-        let (cols, rows) = (
-            self.config.queue_session_cols,
-            self.config.queue_session_rows,
-        );
         let setup = async {
-            // The host does not tell the current size: set the one the stream announces.
-            let resize = serde_json::from_value(json!({"session_id": id, "cols": cols, "rows": rows}))
-                .map_err(|_| ApiError::Invalid)?;
-            self.wait_host(host.resize(resize), deadline).await?;
+            resized?;
             self.log.lock().await.append(id.as_str(), "created", json!({"session_id": id, "task_id": task.id, "harness": task.tool, "mode": "interactive", "cols": cols, "rows": rows, "workdir_alias": task.workspace_alias}), None)?;
             // The stream restarts at the oldest output the host still holds.
             let bounds = self.wait_host(host.subscribe(id.clone(), None), deadline).await?;
@@ -738,9 +773,9 @@ impl Service {
                 // Without its output the end cannot be told: close it and record the task as failed.
                 eprintln!("ads-daemon: leftover queue session not taken over");
                 self.invalidate(id).await;
-                Ok(())
+                Ok(true)
             }
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(true),
         }
     }
     fn arm_queue_retry(&mut self) {
@@ -1588,6 +1623,7 @@ impl LocalApi {
             recovery_asked: None,
             leftovers: tokio::task::JoinSet::new(),
             waiting_queues: Vec::new(),
+            refused_opens: Vec::new(),
             unrecorded: Vec::new(),
             queue_retry_due: None,
         };

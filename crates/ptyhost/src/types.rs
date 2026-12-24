@@ -51,7 +51,7 @@ pub struct ExitStatus {
     pub code: u32,
 }
 
-/// One open session as `session.list` shows it.
+/// One session, open or still being opened, as `session.list` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     pub id: SessionId,
