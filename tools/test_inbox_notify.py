@@ -82,6 +82,14 @@ class Selection(NotifyCase):
         self.assertEqual(self.notify(toast="all", max_items=2), "sent")
         self.assertEqual(self.sent, [("Owner tasks: 0 urgent, 3 open", "#1 one\n#2 two")])
 
+    def test_urgent_items_are_picked_wherever_they_sort(self):
+        # A repeated name takes the last rank, so urgent items no longer sort first.
+        self.config["items"] = dict(self.config["items"], priorities=["urgent", "high", "urgent"])
+        self.add("later", priority="high")
+        self.add("approve", priority="urgent")
+        self.assertEqual(self.notify(), "sent")
+        self.assertEqual(self.sent, [("Owner tasks: 1 urgent, 2 open", "#2 approve")])
+
     def test_owner_edits_not_yet_imported_count(self):
         self.add("ticked", priority="urgent")
         self.edit("- [ ]", "- [x]")

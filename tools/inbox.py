@@ -499,11 +499,11 @@ def toast_content(store, config):
     """Title and body for the items the `toast` mode covers, or None when there are none."""
     settings, urgent = config["notify"], config["items"]["priorities"][0]
     items = open_items(store, config)
-    count = sum(item["priority"] == urgent for item in items)
-    selected = items if settings["toast"] == "all" else items[:count]
+    pressing = [item for item in items if item["priority"] == urgent]
+    selected = items if settings["toast"] == "all" else pressing
     if not selected:
         return None
-    title = "%s: %d %s, %d open" % (config["markdown"]["title"], count, urgent, len(items))
+    title = "%s: %d %s, %d open" % (config["markdown"]["title"], len(pressing), urgent, len(items))
     lines = [title] + ["#%d %s" % (item["id"], item["text"]) for item in selected[: settings["max_items"]]]
     # U+FFFE and U+FFFF are not valid XML characters.
     lines = [capped(one_line(re.sub("[\ufffe\uffff]", "", line)), settings["max_text_chars"]) for line in lines]
