@@ -13,5 +13,20 @@
     "rule": "Abandono termina em cancelamento",
     "keyword": "const",
     "instancePath": "/data/to"
+  },
+  "reviewed-failure.json": {
+    "rule": "Falha registrada termina em falha",
+    "keyword": "const",
+    "instancePath": "/data/to"
+  },
+  "unknown-failure.json": {
+    "rule": "Motivo da falha fora do conjunto",
+    "keyword": "enum",
+    "instancePath": "/data/failure"
+  },
+  "agent-failure.json": {
+    "rule": "Só o daemon registra o motivo da falha",
+    "keyword": "const",
+    "instancePath": "/actor/kind"
   }
 }

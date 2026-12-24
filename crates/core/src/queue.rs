@@ -17,9 +17,9 @@ use ads_contracts::{
     EventQueueTaskCreatedV2, EventQueueTaskCreatedV2DataOrigin, EventQueueTaskCreatedV3,
     EventQueueTaskCreatedV4, EventQueueTaskStateChangedV1, EventQueueTaskStateChangedV2,
     EventQueueTaskStateChangedV2Data, EventQueueTaskStateChangedV2DataAttempts,
-    EventQueueTaskStateChangedV2DataFields, EventQueueTaskStateChangedV2DataReason,
-    EventQueueTaskStateChangedV2DataVia, RecordQueueTaskV1, RecordQueueTaskV2,
-    RecordQueueTaskV2Attempts, RecordQueueTaskV3, RecordQueueTaskV3AttemptLimit,
+    EventQueueTaskStateChangedV2DataFailure, EventQueueTaskStateChangedV2DataFields,
+    EventQueueTaskStateChangedV2DataReason, EventQueueTaskStateChangedV2DataVia, RecordQueueTaskV1,
+    RecordQueueTaskV2, RecordQueueTaskV2Attempts, RecordQueueTaskV3, RecordQueueTaskV3AttemptLimit,
     RecordQueueTaskV3Attempts, RecordQueueTaskV3Version, RecordTaskQueueV1, RecordTaskQueueV1State,
     RecordTaskQueueV1Version,
 };
@@ -422,6 +422,7 @@ pub fn restore_running_task<'a>(
         via: None,
         reason: (abandoned == Some(true))
             .then_some(EventQueueTaskStateChangedV2DataReason::HostUnconfirmed),
+        failure: None,
     })
     .expect("running to failed or cancelled is an allowed change");
     match abandoned {
@@ -1414,11 +1415,13 @@ pub fn next_dispatchable_task(queue: &ReplayedQueue) -> Option<&RecordQueueTaskV
 
 /// Data of the `queue.task_state_changed` event the runner appends for `task` moving to `next`
 /// (`running` at the start, `review` or `failed` at the end), or `None` when the queue refuses
-/// the change. The daemon makes the change itself, so no device channel is named.
+/// the change. The daemon makes the change itself, so no device channel is named. `failure` says
+/// why a task moves to `failed`; any other change refuses it.
 pub fn runner_task_change<'a>(
     queue: &RecordTaskQueueV1,
     task: impl Into<TaskSnapshot<'a>>,
     next: CommonQueueTaskStateV1,
+    failure: Option<EventQueueTaskStateChangedV2DataFailure>,
 ) -> Option<EventQueueTaskStateChangedV2Data> {
     let task = task.into();
     let attempts = next_attempt_count(queue, task, next, None)?;
@@ -1430,6 +1433,7 @@ pub fn runner_task_change<'a>(
         attempts: EventQueueTaskStateChangedV2DataAttempts::new(attempts.get()).ok()?,
         via: None,
         reason: None,
+        failure,
     })
     .ok()
 }

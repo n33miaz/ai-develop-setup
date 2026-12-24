@@ -13,7 +13,9 @@ use ads_daemon::api::{ApiConfig, ApiError, DisabledLauncher, LocalApi};
 use ads_daemon::auth::LocalSession;
 use ads_daemon::events::new_id;
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
-use ads_daemon::queue::{LocalQueue, LoggedQueue, QueueControl, QueueOpenError, QueueOwner};
+use ads_daemon::queue::{
+    LocalQueue, LoggedQueue, QueueControl, QueueOpenError, QueueOwner, TaskOutcome,
+};
 use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
 use ads_storage::{
     EventLog, StorageConfig, StorageError,
@@ -285,8 +287,13 @@ impl<Q: QueueControl> QueueControl for QueueWithScratch<Q> {
         self.queue.dispatch_next(id)
     }
 
-    fn finish_task(&self, id: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
-        self.queue.finish_task(id, task, ok)
+    fn finish_task(
+        &self,
+        id: &CommonIdV1,
+        task: &CommonIdV1,
+        outcome: TaskOutcome,
+    ) -> Result<bool, ApiError> {
+        self.queue.finish_task(id, task, outcome)
     }
 }
 
