@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-23
+
+- Campo opcional acrescentado (a versão não muda): `command.queue.get.response:2`: `running_session_id`, o id da sessão da tarefa em `running`, para o dono assistir, escrever nela ou fechá-la.
+
 ## 2026-12-08
 
 - Contrato novo `record.organize-portable:1`: os movimentos aprovados de um plano de organização, só por nome e categoria, sem caminho da máquina e sem consentimento.
