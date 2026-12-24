@@ -63,6 +63,10 @@ class InboxError(Exception):
     pass
 
 
+class SentNotRecorded(InboxError):
+    """The notification went out but its day could not be recorded."""
+
+
 def load_config(path=CONFIG, overrides=None):
     try:
         with open(path, "rb") as fh:
@@ -499,11 +503,11 @@ def toast_content(store, config):
     """Title and body for the items the `toast` mode covers, or None when there are none."""
     settings, urgent = config["notify"], config["items"]["priorities"][0]
     items = open_items(store, config)
-    count = sum(item["priority"] == urgent for item in items)
-    selected = items if settings["toast"] == "all" else items[:count]
+    pressing = [item for item in items if item["priority"] == urgent]
+    selected = items if settings["toast"] == "all" else pressing
     if not selected:
         return None
-    title = "%s: %d %s, %d open" % (config["markdown"]["title"], count, urgent, len(items))
+    title = "%s: %d %s, %d open" % (config["markdown"]["title"], len(pressing), urgent, len(items))
     lines = [title] + ["#%d %s" % (item["id"], item["text"]) for item in selected[: settings["max_items"]]]
     # U+FFFE and U+FFFF are not valid XML characters.
     lines = [capped(one_line(re.sub("[\ufffe\uffff]", "", line)), settings["max_text_chars"]) for line in lines]
@@ -532,9 +536,9 @@ def send_toast(title, body, timeout):
         raise InboxError("the notification sender failed with code %d: %s" % (result.returncode, detail))
 
 
-def notify(config, now):
+def notify(config, clock):
     """Send at most one notification a day. Returns what happened and the import warnings."""
-    settings, record, today = config["notify"], config["paths"]["notified"], now.date().isoformat()
+    settings, record, now = config["notify"], config["paths"]["notified"], clock()
     if settings["toast"] == "off":
         return "nothing sent: notify.toast is off", []
     if now.hour < settings["earliest_hour"]:
@@ -545,12 +549,21 @@ def notify(config, now):
         return "nothing sent: no open item to notify", warnings
     # A lock of its own: a slow sender must not hold up the inbox writers.
     with locked(dict(config, paths=dict(config["paths"], lock=config["paths"]["notify_lock"]))):
-        if record.exists() and record.read_bytes().strip() == today.encode("ascii"):
+        # The wait for the lock can cross midnight: a record of either day counts.
+        days = {moment.date().isoformat().encode("ascii") for moment in (now, clock())}
+        if record.exists() and record.read_bytes().strip() in days:
             return "nothing sent: already notified today", warnings
         # Proves the record can be written; otherwise every run of the day would notify again.
-        write_atomic(record, "", config["sync"]["write_attempts"])
+        try:
+            write_atomic(record, "", config["sync"]["write_attempts"])
+        except OSError as error:
+            raise InboxError("cannot write the record %s: %s" % (record, error)) from None
         send_toast(*content, settings["timeout_seconds"])
-        write_atomic(record, today + "\n", config["sync"]["write_attempts"])
+        try:
+            write_atomic(record, clock().date().isoformat() + "\n", config["sync"]["write_attempts"])
+        except OSError as error:
+            message = "notification sent, but the day was not recorded and a later run may repeat it: %s: %s"
+            raise SentNotRecorded(message % (record, error)) from None
     return "sent", warnings
 
 
@@ -559,7 +572,10 @@ def print_notify(config_path, overrides):
         print("notify: nothing sent: notifications are only available on Windows")
         return 0
     try:
-        outcome, warnings = notify(load_config(config_path, overrides), datetime.datetime.now())
+        outcome, warnings = notify(load_config(config_path, overrides), datetime.datetime.now)
+    except SentNotRecorded as error:
+        print("inbox: %s" % one_line(str(error)), file=sys.stderr)
+        return 1
     except Exception as error:  # a scheduled run reports any inbox problem in one line
         reason = one_line(str(error)) or type(error).__name__
         print("inbox: notification not sent: %s" % reason, file=sys.stderr)

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -36,7 +37,7 @@ class NotifyCase(InboxCase):
         self.sent.append((title, body))
 
     def notify(self, now=MORNING, **settings):
-        return inbox.notify(dict(self.config, notify=dict(self.config["notify"], **settings)), now)[0]
+        return inbox.notify(dict(self.config, notify=dict(self.config["notify"], **settings)), lambda: now)[0]
 
     def command(self, *extra, **settings):
         text = inbox.CONFIG.read_text(encoding="utf-8")
@@ -82,6 +83,14 @@ class Selection(NotifyCase):
         self.assertEqual(self.notify(toast="all", max_items=2), "sent")
         self.assertEqual(self.sent, [("Owner tasks: 0 urgent, 3 open", "#1 one\n#2 two")])
 
+    def test_urgent_items_are_picked_wherever_they_sort(self):
+        # A repeated name takes the last rank, so urgent items no longer sort first.
+        self.config["items"] = dict(self.config["items"], priorities=["urgent", "high", "urgent"])
+        self.add("later", priority="high")
+        self.add("approve", priority="urgent")
+        self.assertEqual(self.notify(), "sent")
+        self.assertEqual(self.sent, [("Owner tasks: 1 urgent, 2 open", "#2 approve")])
+
     def test_owner_edits_not_yet_imported_count(self):
         self.add("ticked", priority="urgent")
         self.edit("- [ ]", "- [x]")
@@ -105,6 +114,30 @@ class OncePerDay(NotifyCase):
         self.assertEqual(self.notify(MORNING + datetime.timedelta(days=1)), "sent")
         self.assertEqual(len(self.sent), 2)
 
+    def clock_reading(self, *moments):
+        """Make the command read `moments` in order, then keep reading the last one."""
+        pending = list(moments)
+
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return pending.pop(0) if len(pending) > 1 else pending[0]
+
+        fake = types.SimpleNamespace(datetime=Clock, date=datetime.date)
+        return mock.patch.object(inbox, "datetime", fake)
+
+    def test_records_the_day_of_the_send_not_of_the_start(self):
+        late, after = datetime.datetime(2030, 1, 31, 23, 59), datetime.datetime(2030, 2, 1, 0, 1)
+        with self.clock_reading(late, late, after):
+            self.assertEqual(self.command()[1], "notify: sent\n")
+        self.assertEqual(self.record.read_text(encoding="utf-8"), "2030-02-01\n")
+
+    def test_run_that_crossed_midnight_sees_the_new_record(self):
+        self.record.write_text("2030-02-01\n", encoding="utf-8")
+        with self.clock_reading(datetime.datetime(2030, 1, 31, 23, 59), datetime.datetime(2030, 2, 1, 0, 1)):
+            self.assertIn("already notified", self.command()[1])
+        self.assertEqual(self.sent, [])
+
     def test_store_and_rendered_file_are_not_changed(self):
         self.write(self.markdown() + "!urgent typed by hand\n")
         before = [self.paths[key].read_bytes() for key in ("store", "markdown")]
@@ -125,6 +158,27 @@ class OncePerDay(NotifyCase):
         with mock.patch.object(inbox, "write_atomic", side_effect=PermissionError("read-only")):
             self.assert_failed(self.command())
 
+    def test_record_failure_after_the_send_is_not_reported_as_unsent(self):
+        real_write, calls = inbox.write_atomic, []
+
+        def write(*args):
+            calls.append(args)
+            if len(calls) > 1:
+                raise PermissionError("held by a scanner")
+            return real_write(*args)
+
+        with mock.patch.object(inbox, "write_atomic", write):
+            code, out, err = self.command()
+        self.assertEqual((code, out, len(self.sent), len(err.splitlines())), (1, "", 1, 1), err)
+        self.assertTrue(err.startswith("inbox: notification sent, but the day was not recorded"), err)
+        self.assertIn("held by a scanner", err)
+
+    def test_record_failure_before_the_send_names_the_record(self):
+        with mock.patch.object(inbox, "write_atomic", side_effect=PermissionError("read-only")):
+            result = self.command()
+        self.assert_failed(result)
+        self.assertIn("cannot write the record", result[2])
+
     def test_concurrent_run_does_not_send_and_writers_are_not_blocked(self):
         outcomes = []
 
@@ -132,7 +186,7 @@ class OncePerDay(NotifyCase):
             self.sent.append(args)
             no_wait = dict(self.config, sync=dict(self.config["sync"], lock_timeout_seconds=0))
             with self.assertRaises(inbox.InboxError):
-                inbox.notify(no_wait, MORNING)
+                inbox.notify(no_wait, lambda: MORNING)
             outcomes.append(inbox.add(no_wait, "added meanwhile")[0])
 
         with mock.patch.object(inbox, "send_toast", send):
