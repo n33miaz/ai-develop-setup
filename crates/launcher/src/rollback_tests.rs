@@ -220,6 +220,114 @@ fn a_switch_waiting_for_its_journal_line_is_not_undone_while_the_versions_folder
     assert_eq!(lines, [format!("rollback: already_done ({V1})")]);
 }
 
+fn receipt_file(data: &TestDir, version: &str) -> PathBuf {
+    let daemon = daemon_file(data, version);
+    daemon
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join(format!(".{version}.receipt"))
+}
+
+/// A switch back to V1 stopped before its journal line, then `damage` changed V1 on disk.
+fn assert_damaged_version_is_left(damage: impl FnOnce(&TestDir)) {
+    let data = two_versions();
+    product(&data).switch_current(V1).unwrap();
+    damage(&data);
+    let journal = journal_text(&data);
+
+    let lines = rollback(&data, false, true).unwrap();
+    assert_eq!(lines, [format!("rollback: would_run ({V1} -> {V2})")]);
+    assert_eq!(journal_text(&data), journal);
+
+    let lines = rollback(&data, true, false).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V1} -> {V2})")]);
+    assert_eq!(current(&data).as_deref(), Some(V2));
+    product(&data).check_installed(V2).unwrap();
+    assert!(journal_text(&data).ends_with(&format!(
+        "\"step\":\"install_package\",\"outcome\":\"done\",\"detail\":\"{V2}\"}}\n"
+    )));
+}
+
+#[test]
+fn an_unrecorded_current_version_with_a_changed_file_is_left() {
+    assert_damaged_version_is_left(|data| {
+        fs::write(daemon_file(data, V1), b"tampered!!").unwrap();
+    });
+}
+
+#[test]
+fn an_unrecorded_current_version_with_a_missing_file_is_left() {
+    assert_damaged_version_is_left(|data| fs::remove_file(daemon_file(data, V1)).unwrap());
+}
+
+#[test]
+fn an_unrecorded_current_version_with_an_extra_file_is_left() {
+    assert_damaged_version_is_left(|data| {
+        fs::write(daemon_file(data, V1).with_file_name("extra"), b"extra").unwrap();
+    });
+}
+
+#[test]
+fn an_unrecorded_current_version_without_a_receipt_is_left() {
+    assert_damaged_version_is_left(|data| fs::remove_file(receipt_file(data, V1)).unwrap());
+}
+
+#[test]
+fn an_unrecorded_current_version_with_a_corrupt_receipt_is_left() {
+    assert_damaged_version_is_left(|data| fs::write(receipt_file(data, V1), b"{").unwrap());
+}
+
+#[test]
+fn an_unrecorded_current_version_with_the_receipt_of_another_is_left() {
+    assert_damaged_version_is_left(|data| {
+        let other = fs::read(receipt_file(data, V2)).unwrap();
+        fs::write(receipt_file(data, V1), other).unwrap();
+    });
+}
+
+#[test]
+fn a_damaged_current_version_stays_unrecorded_when_the_previous_one_is_damaged_too() {
+    let data = two_versions();
+    product(&data).switch_current(V1).unwrap();
+    for version in [V1, V2] {
+        fs::write(daemon_file(&data, version), b"tampered!!").unwrap();
+    }
+    let journal = journal_text(&data);
+
+    let error = rollback(&data, true, false).unwrap_err();
+
+    assert!(error.contains("nothing was changed"), "{error}");
+    assert_eq!(current(&data).as_deref(), Some(V1));
+    assert_eq!(journal_text(&data), journal);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_unrecorded_current_version_is_not_judged_while_one_of_its_files_is_held() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let data = two_versions();
+    product(&data).switch_current(V1).unwrap();
+    let journal = journal_text(&data);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(daemon_file(&data, V1))
+        .unwrap();
+
+    let error = rollback(&data, true, false).unwrap_err();
+
+    assert!(
+        error.starts_with("current version cannot be read"),
+        "{error}"
+    );
+    assert_eq!(journal_text(&data), journal);
+    drop(held);
+    assert_eq!(current(&data).as_deref(), Some(V1));
+    let lines = rollback(&data, true, false).unwrap();
+    assert_eq!(lines, [format!("rollback: already_done ({V1})")]);
+}
+
 #[test]
 fn a_previous_version_changed_on_disk_is_refused_and_current_stays() {
     let data = two_versions();
