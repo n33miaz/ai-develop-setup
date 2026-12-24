@@ -8,22 +8,25 @@ Regra (P2): cada crate só importa os crates internos da coluna "Pode depender d
 |---|---|---|---|---|
 | `ads-adapter-antigravity` | `crates/adapters/antigravity` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
 | `ads-adapter-api` | `crates/adapters/api` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
-| `ads-adapter-claude` | `crates/adapters/claude` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
-| `ads-adapter-codex` | `crates/adapters/codex` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
+| `ads-adapter-claude` | `crates/adapters/claude` | `ads-contracts`, `ads-core` | `ads-daemon`, `ads-memory-cli` | nenhuma listada |
+| `ads-adapter-codex` | `crates/adapters/codex` | `ads-contracts`, `ads-core` | `ads-daemon`, `ads-memory-cli` | nenhuma listada |
 | `ads-adapter-collectors` | `crates/adapters/collectors` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
 | `ads-adapter-fs` | `crates/adapters/fs` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
+| `ads-adapter-memory-import` | `crates/adapters/memory-import` | `ads-core`, `ads-memory` | `ads-memory-cli` | `axum`, `hyper`, `native-tls`, `reqwest`, `rustls`, `socket2`, `tokio`, `tokio-tungstenite`, `tungstenite`, `ureq` |
 | `ads-adapter-relay` | `crates/adapters/relay` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
-| `ads-adapter-vault` | `crates/adapters/vault` | `ads-core` | `ads-daemon` | nenhuma listada |
+| `ads-adapter-vault` | `crates/adapters/vault` | `ads-core` | `ads-daemon`, `ads-memory-cli` | nenhuma listada |
 | `ads-child-env` | `crates/child-env` | nada interno | `ads-core`, `ads-launcher` | nenhuma listada |
 | `ads-contracts` | `crates/contracts` | nada interno | `ads-adapter-antigravity`, `ads-adapter-api`, `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-collectors`, `ads-adapter-fs`, `ads-adapter-relay`, `ads-core`, `ads-daemon`, `ads-e2e`, `ads-launcher`, `ads-ptyhost`, `ads-shell`, `ads-storage` | nenhuma listada |
-| `ads-core` | `crates/core` | `ads-child-env`, `ads-contracts` | `ads-adapter-antigravity`, `ads-adapter-api`, `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-collectors`, `ads-adapter-fs`, `ads-adapter-relay`, `ads-adapter-vault`, `ads-daemon`, `ads-storage` | `axum`, `hyper`, `portable-pty`, `reqwest`, `rusqlite`, `sqlx`, `tokio-tungstenite`, `tungstenite` |
+| `ads-core` | `crates/core` | `ads-child-env`, `ads-contracts` | `ads-adapter-antigravity`, `ads-adapter-api`, `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-collectors`, `ads-adapter-fs`, `ads-adapter-memory-import`, `ads-adapter-relay`, `ads-adapter-vault`, `ads-daemon`, `ads-memory`, `ads-memory-cli`, `ads-storage` | `axum`, `hyper`, `portable-pty`, `reqwest`, `rusqlite`, `sqlx`, `tokio-tungstenite`, `tungstenite` |
 | `ads-daemon` | `crates/daemon` | `ads-adapter-antigravity`, `ads-adapter-api`, `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-collectors`, `ads-adapter-fs`, `ads-adapter-relay`, `ads-adapter-vault`, `ads-contracts`, `ads-core`, `ads-e2e`, `ads-private-dir`, `ads-ptyhost`, `ads-storage`, `ads-testkit` (só dev) | ninguém | nenhuma listada |
 | `ads-e2e` | `crates/e2e` | `ads-contracts` | `ads-daemon`, `ads-shell` | nenhuma listada |
 | `ads-launcher` | `crates/launcher` | `ads-child-env`, `ads-contracts`, `ads-private-dir`, `ads-testkit` (só dev) | ninguém | nenhuma listada |
-| `ads-private-dir` | `crates/private-dir` | nada interno | `ads-daemon`, `ads-launcher` | nenhuma listada |
+| `ads-memory` | `crates/memory` | `ads-core`, `ads-private-dir`, `ads-storage` | `ads-adapter-memory-import`, `ads-memory-cli` | `axum`, `hyper`, `native-tls`, `reqwest`, `rustls`, `socket2`, `tokio`, `tokio-tungstenite`, `tungstenite`, `ureq` |
+| `ads-memory-cli` | `crates/memory-cli` | `ads-adapter-claude`, `ads-adapter-codex`, `ads-adapter-memory-import`, `ads-adapter-vault`, `ads-core`, `ads-memory`, `ads-private-dir`, `ads-storage` | ninguém | `axum`, `hyper`, `native-tls`, `reqwest`, `rustls`, `socket2`, `tokio`, `tokio-tungstenite`, `tungstenite`, `ureq` |
+| `ads-private-dir` | `crates/private-dir` | nada interno | `ads-daemon`, `ads-launcher`, `ads-memory`, `ads-memory-cli` | nenhuma listada |
 | `ads-ptyhost` | `crates/ptyhost` | `ads-contracts`, `ads-testkit` (só dev) | `ads-daemon` | nenhuma listada |
 | `ads-shell` | `crates/shell` | `ads-contracts`, `ads-e2e` | ninguém | nenhuma listada |
-| `ads-storage` | `crates/storage` | `ads-contracts`, `ads-core` | `ads-daemon` | nenhuma listada |
+| `ads-storage` | `crates/storage` | `ads-contracts`, `ads-core` | `ads-daemon`, `ads-memory`, `ads-memory-cli` | nenhuma listada |
 | `ads-testkit` | `crates/testkit` | nada interno | `ads-daemon`, `ads-launcher`, `ads-ptyhost` | nenhuma listada |
 
 Para permitir uma dependência nova, edite a matriz no mesmo PR que a introduz e justifique no corpo do PR.

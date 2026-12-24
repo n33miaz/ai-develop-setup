@@ -220,7 +220,7 @@ jobs:
           # Executor de arquivos: o crate, o portão que ele julga de novo, os parâmetros dos dois, este workflow e
           # tudo que muda o resultado da compilação.
           FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
-          STORAGE_PATHS: '^(crates/storage/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          STORAGE_PATHS: '^(crates/(storage|memory|memory-cli|private-dir)/|crates/adapters/(claude|codex|memory-import|vault)/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Cofre: o crate, os adaptadores de ferramenta testados no mesmo job, as dependências deles no workspace, este workflow e as entradas da compilação.
           VAULT_PATHS: '^(crates/adapters/(antigravity|claude|codex|vault)/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Lançador: o crate, as dependências dele no workspace, os parâmetros dele, as ferramentas testadas no mesmo job, este
@@ -568,10 +568,10 @@ jobs:
         with:
           shared-key: windows-small
           save-if: false
-      - name: Lint e testes do armazenamento no Windows
+      - name: Lint e testes do armazenamento e da memória no Windows
         run: |
-          cargo clippy --locked -p ads-storage --all-targets -j 2 -- -D warnings
-          cargo test --locked -p ads-storage -j 2
+          cargo clippy --locked -p ads-storage -p ads-memory -p ads-memory-cli -p ads-adapter-memory-import --all-targets -j 2 -- -D warnings
+          cargo test --locked -p ads-storage -p ads-memory -p ads-memory-cli -p ads-adapter-memory-import -j 2
 
   # O Gerenciador de Credenciais só existe no Windows: no Linux o cofre compila com o stub, então o código real
   # (e o unsafe dele) só é compilado e testado aqui. O teste que grava no cofre de verdade fica ignorado.

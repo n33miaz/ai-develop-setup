@@ -47,6 +47,42 @@ forbid_external = [
 path = "crates/storage"
 allow = ["ads-contracts", "ads-core"]
 
+# Memória das sessões: armazenamento próprio, sem rede.
+
+[crates.ads-memory]
+path = "crates/memory"
+allow = ["ads-core", "ads-private-dir", "ads-storage"]
+forbid_external = [
+  "axum",
+  "hyper",
+  "native-tls",
+  "reqwest",
+  "rustls",
+  "socket2",
+  "tokio",
+  "tokio-tungstenite",
+  "tungstenite",
+  "ureq",
+]
+
+# Linha de comando da memória: compõe a biblioteca, os adaptadores de ferramenta, o cofre e a importação, sem rede.
+
+[crates.ads-memory-cli]
+path = "crates/memory-cli"
+allow = ["ads-core", "ads-storage", "ads-private-dir", "ads-memory", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-vault", "ads-adapter-memory-import"]
+forbid_external = [
+  "axum",
+  "hyper",
+  "native-tls",
+  "reqwest",
+  "rustls",
+  "socket2",
+  "tokio",
+  "tokio-tungstenite",
+  "tungstenite",
+  "ureq",
+]
+
 # Processo estavel das sessoes: so contratos.
 
 [crates.ads-ptyhost]
@@ -125,6 +161,24 @@ allow = ["ads-contracts", "ads-core"]
 [crates.ads-adapter-fs]
 path = "crates/adapters/fs"
 allow = ["ads-contracts", "ads-core"]
+
+# Importação de registros para a memória: o único adaptador que enxerga ads-memory, sem rede.
+
+[crates.ads-adapter-memory-import]
+path = "crates/adapters/memory-import"
+allow = ["ads-core", "ads-memory"]
+forbid_external = [
+  "axum",
+  "hyper",
+  "native-tls",
+  "reqwest",
+  "rustls",
+  "socket2",
+  "tokio",
+  "tokio-tungstenite",
+  "tungstenite",
+  "ureq",
+]
 
 # Composicao: enxerga tudo, menos a casca e o supervisor.
 
