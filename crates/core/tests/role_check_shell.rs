@@ -1164,3 +1164,40 @@ fn powershell_redirection_targets_and_lone_dollars_open_no_comment() {
         assert!(!script.incomplete, "{input:?}");
     }
 }
+
+#[test]
+fn powershell_words_that_only_look_like_redirections_or_assignments_open_no_comment() {
+    for input in [
+        "echo 7>#;git push",
+        "echo 0>#;git push",
+        "echo 12>#;git push",
+        "echo 1`2>#;git push",
+        "`2>#;git push",
+        "&12>#;git push",
+        "&12><#\ngit push",
+        "&${x}*>#;git push",
+        "$x=+=#;git push",
+        "$x=-=#;git push",
+        "$x = -=#;git push",
+        "=[0]=.'b'\"b\"<#\ngit push",
+        "1`$x = 0#;git push",
+        "$x`a = 0#;git push",
+        "7@$x = $y<#\ngit push",
+    ] {
+        assert!(reaches(input, Dialect::Powershell), "{input:?}");
+    }
+    for input in [
+        "echo 2>f #;git push",
+        "$x=$y=1#;git push",
+        "$x.a[0] = 1#;git push",
+        "$x+=$y-=1#;git push",
+    ] {
+        let script = parse(input, Dialect::Powershell, 3);
+        assert!(!script.commands.contains(&words(&[PUSH])[0]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+    assert_eq!(
+        commands("git 1>a push 6>$null *>b", Dialect::Powershell),
+        words(&[PUSH])
+    );
+}

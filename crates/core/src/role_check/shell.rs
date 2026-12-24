@@ -114,6 +114,20 @@ fn is_variable(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "_:.[]".contains(c))
 }
 
+/// Every `=` of a PowerShell expression follows what it assigns. After another operator, or
+/// before `*`, `/` or `%`, the text is a command name.
+fn is_assignment_chain(word: &str) -> bool {
+    let assigned = |target: &str| {
+        target
+            .strip_suffix(['+', '-', '*', '/', '%'])
+            .unwrap_or(target)
+            .ends_with(|c| !"+-*/%,".contains(c))
+    };
+    word.split('=')
+        .all(|part| !part.starts_with(['*', '/', '%']))
+        && word.rsplit('=').skip(1).all(assigned)
+}
+
 /// Subscript of a `{name[subscript]}` descriptor.
 fn descriptor_subscript(word: &str) -> Option<&str> {
     let (name, subscript) = word
@@ -243,7 +257,14 @@ impl Lexer {
         }
         let first = match self.words.as_slice() {
             [] => word,
-            [target, op] if self.plain[1] && ASSIGN.contains(&op.as_str()) => target,
+            [target, op]
+                if self.plain[0]
+                    && self.plain[1]
+                    && target.strip_prefix('$').is_some_and(is_variable)
+                    && ASSIGN.contains(&op.as_str()) =>
+            {
+                target
+            }
             _ => return false,
         };
         first.starts_with(|c: char| c == '$' || c.is_ascii_digit())
@@ -253,9 +274,7 @@ impl Lexer {
                     Some(name) => is_variable(name),
                     None => part.chars().all(|c| c.is_ascii_digit()),
                 })
-            // An assigned value that starts with one of these is a command name.
-            && !word.starts_with(['=', '*', '/', '%'])
-            && !["==", "=*", "=/", "=%"].iter().any(|op| word.contains(op))
+            && is_assignment_chain(word)
     }
 
     /// PowerShell ends a token that starts with a quote at its closing quote.
@@ -359,8 +378,8 @@ impl Lexer {
     fn command_position(&self) -> bool {
         let first = self.words.first().map(String::as_str);
         if let Some(word) = self.word.as_deref() {
-            return (word.len() > 1 || self.quoted)
-                && word.ends_with('=')
+            return word.ends_with('=')
+                && (self.quoted || !word.starts_with('='))
                 && first.is_none_or(|w| w.starts_with('['));
         }
         let Some(last) = self.words.last() else {
@@ -733,7 +752,11 @@ impl Lexer {
                     self.pos += 1;
                 }
                 '<' | '>'
-                    if !posix && self.word.as_deref().is_some_and(|w| !self.is_fd_prefix(w)) =>
+                    if !posix
+                        && self
+                            .word
+                            .as_deref()
+                            .is_some_and(|w| self.quoted || !self.is_fd_prefix(w)) =>
                 {
                     self.push(c);
                     self.pos += 1;
@@ -1279,11 +1302,10 @@ impl Lexer {
         if word.is_empty() {
             return false;
         }
-        if word.chars().all(|d| d.is_ascii_digit()) {
-            return true;
-        }
         match self.dialect {
-            Dialect::Powershell => word == "*",
+            // PowerShell has six streams; before any other number `>` is text.
+            Dialect::Powershell => matches!(word, "*" | "1" | "2" | "3" | "4" | "5" | "6"),
+            Dialect::Posix if word.chars().all(|d| d.is_ascii_digit()) => true,
             Dialect::Posix => match descriptor_subscript(word) {
                 Some(subscript) => !subscript.is_empty() && brackets_balance(subscript),
                 None => word
