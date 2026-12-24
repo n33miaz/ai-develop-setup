@@ -1,6 +1,6 @@
 # Revisores externos de pull request
 
-`python tools/pr_reviewers.py PR.json` diz se os revisores externos declarados em [`defaults/reviewers.toml`](../defaults/reviewers.toml) liberam um PR. Incluir ou tirar um revisor é só mudar a configuração. A ferramenta só lê o arquivo de entrada: não chama a rede, não comenta no PR e não substitui o `ci-ok`, a resolução de conversas nem a revisão exigida em [CONTRIBUTING.md](../CONTRIBUTING.md). Nenhum job do CI a chama ainda.
+`python tools/check_pr_reviewers.py <número>` busca os dados de um PR pelo `gh` e diz se os revisores externos declarados em [`defaults/reviewers.toml`](../defaults/reviewers.toml) liberam esse PR. `python tools/pr_reviewers.py PR.json` faz a mesma avaliação a partir de um arquivo, sem rede. Incluir ou tirar um revisor é só mudar a configuração. Os dois comandos só leem: não comentam no PR e não substituem o `ci-ok`, a resolução de conversas nem a revisão exigida em [CONTRIBUTING.md](../CONTRIBUTING.md). Nenhum job do CI os chama ainda.
 
 ## Configuração
 
@@ -48,9 +48,23 @@ blocking_severity = ['^\s*\**P[01]\b']
 minor_severity = ['^\s*\**P[23]\b']
 ```
 
+## Busca pelo `gh`
+
+`check_pr_reviewers.py` usa o login que o `gh` já tem e só faz consultas GraphQL, sem mutação.
+
+| Opção | Padrão | Efeito |
+|---|---|---|
+| `--repo DONO/NOME` | repositório da pasta atual | Repositório do PR. |
+| `--config ARQUIVO` | `defaults/reviewers.toml` | Configuração dos revisores. |
+| `--gh PROGRAMA` | `gh` | Nome ou caminho absoluto. Um nome é procurado só nas pastas absolutas do `PATH`, nunca na pasta atual. |
+| `--timeout SEGUNDOS` | `60` | Prazo de cada chamada. |
+| `--page-size N` | `100` | Itens por chamada, até 100. |
+
+Checks, revisões, comentários e conversas são lidos até a última página. A saída é o código 2, sem veredito, quando o `gh` falha ou passa do prazo, a resposta traz erro ou vem sem um campo, a quantidade lida difere do total informado, ou o commit do topo, a decisão de revisão ou um total muda durante a leitura. Nesse último caso, rode de novo.
+
 ## Entrada e resultado
 
-A entrada é o JSON de `gh pr view <n> --json createdAt,statusCheckRollup,reviews,comments,reviewDecision` acrescido de `lastCommitAt` (data do último commit) e `reviewThreads` (os nós de `pullRequest.reviewThreads` da API GraphQL, de todas as páginas, com `path` e o primeiro comentário: `author.login`, `body`, `createdAt`). Campo ausente é erro, nunca liberação.
+A entrada de `pr_reviewers.py` é o JSON de `gh pr view <n> --json createdAt,statusCheckRollup,reviews,comments,reviewDecision` acrescido de `lastCommitAt` (data do último commit) e `reviewThreads` (os nós de `pullRequest.reviewThreads` da API GraphQL, de todas as páginas, com `path` e o primeiro comentário: `author.login`, `body`, `createdAt`). Campo ausente é erro, nunca liberação.
 
 A saída é um JSON com `verdict`, o estado de cada revisor, `held_by`, `minor` e `request`.
 
