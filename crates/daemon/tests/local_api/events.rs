@@ -134,7 +134,7 @@ async fn subscriptions_have_a_per_connection_limit() {
 #[tokio::test]
 async fn output_is_consumed_during_host_wait_and_overflow_notifies_slow_subscriber() {
     let (f, _) = scripted_fixture(
-        "events_per_stream = 2\nhost_timeout_ms = 500",
+        "events_per_stream = 2",
         PeerScenario::Plain,
         ads_ptyhost::wire::ErrorCode::InternalError,
         40,

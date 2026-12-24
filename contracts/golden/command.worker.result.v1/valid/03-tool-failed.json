@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "method": "worker.result",
+  "params": {
+    "lease_id": "01ARZ3NDEKTSV4RRFFQ69G5FAG",
+    "outcome": {
+      "status": "failed",
+      "reason": "tool_failed"
+    },
+    "_meta": {
+      "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+      "origin": "remote",
+      "remote": {
+        "device_id": "device-worker",
+        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAA==",
+        "counter": 1,
+        "expires_at": "2030-01-02T03:05:05Z"
+      }
+    }
+  }
+}

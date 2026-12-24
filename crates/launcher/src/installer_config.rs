@@ -109,6 +109,13 @@ pub(crate) struct InstallerConfig {
     pub(crate) uninstall_max_depth: usize,
     pub(crate) manifest_public_key_file: String,
     pub(crate) manifest_signature_suffix: String,
+    pub(crate) activation_check_timeout_ms: u64,
+    pub(crate) activation_check_poll_interval_ms: u64,
+    pub(crate) bootstrap_source: String,
+    pub(crate) bootstrap_mode: String,
+    pub(crate) bootstrap_max_asset_bytes: u64,
+    pub(crate) bootstrap_max_entries: u64,
+    pub(crate) bootstrap_max_extracted_bytes: u64,
 }
 
 pub(crate) fn valid_tool_names(names: &[String]) -> bool {
@@ -161,11 +168,33 @@ impl InstallerConfig {
         if !valid_tool_names(&config.first_run_tools) {
             return Err("first_run_tools must be unique plain tool names".into());
         }
+        if !["check", "download"].contains(&config.bootstrap_mode.as_str()) {
+            return Err("bootstrap_mode must be check or download".into());
+        }
+        if !(1..=4_294_967_296).contains(&config.bootstrap_max_asset_bytes) {
+            return Err("bootstrap_max_asset_bytes must be between 1 and 4294967296".into());
+        }
+        if !(1..=100_000).contains(&config.bootstrap_max_entries) {
+            return Err("bootstrap_max_entries must be between 1 and 100000".into());
+        }
+        if !(1..=8_589_934_592).contains(&config.bootstrap_max_extracted_bytes) {
+            return Err("bootstrap_max_extracted_bytes must be between 1 and 8589934592".into());
+        }
         if !(1..=60_000).contains(&config.tool_status_timeout_ms) {
             return Err("tool_status_timeout_ms must be between 1 and 60000".into());
         }
         if !(1..=1_048_576).contains(&config.tool_status_max_output_bytes) {
             return Err("tool_status_max_output_bytes must be between 1 and 1048576".into());
+        }
+        if !(1..=600_000).contains(&config.activation_check_timeout_ms) {
+            return Err("activation_check_timeout_ms must be between 1 and 600000".into());
+        }
+        if !(1..=config.activation_check_timeout_ms)
+            .contains(&config.activation_check_poll_interval_ms)
+        {
+            return Err(
+                "activation_check_poll_interval_ms must be between 1 and the timeout".into(),
+            );
         }
         let key = &config.manifest_public_key_file;
         if !Path::new(key).is_absolute() && unsafe_component(key) {

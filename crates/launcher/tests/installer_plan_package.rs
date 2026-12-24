@@ -181,6 +181,58 @@ fn a_manifest_signed_by_another_key_blocks_the_package() {
     );
 }
 
+/// The files in `tests/fixtures/signed-manifest` were signed by `tools/package/build_package.py`.
+fn install_builder_signed_fixture(scratch: &Scratch, manifest: &[u8]) {
+    let fixture = |name: &str| {
+        fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/signed-manifest")
+                .join(name),
+        )
+        .unwrap()
+    };
+    fs::write(scratch.0.join("pkg.update.json"), manifest).unwrap();
+    fs::write(
+        scratch.0.join("pkg.update.json.sig"),
+        fixture("pkg.update.json.sig"),
+    )
+    .unwrap();
+    fs::write(scratch.0.join("test.pub"), fixture("test.pub")).unwrap();
+}
+
+#[test]
+fn a_manifest_signed_by_the_package_builder_is_accepted() {
+    let scratch = Scratch::new("builder-signed");
+    let manifest = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/signed-manifest/pkg.update.json"),
+    )
+    .unwrap();
+    install_builder_signed_fixture(&scratch, &manifest);
+    let steps = scratch.steps(&["--package", "pkg"]);
+    assert_eq!(steps[0]["action"], "verify_package");
+}
+
+#[test]
+fn a_manifest_signed_by_the_package_builder_and_then_altered_is_refused() {
+    let scratch = Scratch::new("builder-tampered");
+    let mut manifest = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/signed-manifest/pkg.update.json"),
+    )
+    .unwrap();
+    manifest.extend_from_slice(
+        b"
+",
+    );
+    install_builder_signed_fixture(&scratch, &manifest);
+    let steps = scratch.steps(&["--package", "pkg"]);
+    assert_blocked(
+        &steps[0],
+        "manifest signature does not match the public key",
+    );
+}
+
 #[test]
 fn a_missing_folder_blocks_the_package() {
     let scratch = Scratch::new("missing");

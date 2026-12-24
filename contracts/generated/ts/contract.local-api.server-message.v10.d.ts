@@ -37,6 +37,10 @@ export type CommonUlidV1 = string;
  */
 export type CommonIdV1 = string;
 /**
+ * Identificador opaco. Identificador opaco de entidade (tarefa, sessão, aparelho, alias): 1 a 64 caracteres de letras, dígitos e . _ : -, sem espaço nem arroba.
+ */
+export type CommonIdV11 = string;
+/**
  * Digest SHA-256. Digest SHA-256 no formato sha256: seguido de 64 hexadecimais minúsculos.
  */
 export type CommonSha256V1 = string;
@@ -125,7 +129,7 @@ export interface CommandHarnessListResponseV2 {
   };
 }
 /**
- * Resposta de queue.get. Resposta aceita de queue.get: estado da fila e política vigente registrada no histórico. A política é null se nunca foi registrada.
+ * Resposta de queue.get. Resposta aceita de queue.get: estado da fila e política vigente registrada no histórico. A política é null se nunca foi registrada. Com uma tarefa em execução, traz também o id da sessão dela.
  */
 export interface CommandQueueGetResponseV2 {
   jsonrpc: "2.0";
@@ -134,6 +138,7 @@ export interface CommandQueueGetResponseV2 {
     queue_id: CommonIdV1;
     state: "stopped" | "enabled";
     policy: CommonQueuePolicyV1 | null;
+    running_session_id?: CommonIdV11;
   };
 }
 /**

@@ -29,6 +29,11 @@ fn reads_the_shipped_defaults() {
     assert_eq!(config.uninstall_max_depth, 32);
     assert_eq!(config.manifest_public_key_file, "update-signing.pub");
     assert_eq!(config.manifest_signature_suffix, ".sig");
+    assert_eq!(config.bootstrap_source, "");
+    assert_eq!(config.bootstrap_mode, "check");
+    assert_eq!(config.bootstrap_max_asset_bytes, 536_870_912);
+    assert_eq!(config.bootstrap_max_entries, 5000);
+    assert_eq!(config.bootstrap_max_extracted_bytes, 2_147_483_648);
 }
 
 #[test]
@@ -127,6 +132,33 @@ fn rejects_malformed_repeated_or_contradictory_release_keys() {
     }
 }
 
+/// Suffix cases shared with the release planner's tests (`tools/test_release_draft.py`).
+fn suffix_cases(group: &str) -> Vec<String> {
+    let cases: toml::Table =
+        toml::from_str(include_str!("../tests/fixtures/signature-suffixes.toml")).unwrap();
+    cases[group]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn accepts_the_signature_suffixes_shared_with_the_release_planner() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for value in suffix_cases("release")
+        .into_iter()
+        .chain(suffix_cases("launcher_only"))
+    {
+        let mut config = defaults.clone();
+        config.insert("manifest_signature_suffix".into(), value.clone().into());
+        let config = InstallerConfig::parse(&config.to_string())
+            .unwrap_or_else(|error| panic!("{value:?}: {error}"));
+        assert_eq!(config.manifest_signature_suffix, value);
+    }
+}
+
 #[test]
 fn rejects_unsafe_public_key_paths_and_signature_suffixes() {
     let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
@@ -134,15 +166,16 @@ fn rejects_unsafe_public_key_paths_and_signature_suffixes() {
         ("manifest_public_key_file", ""),
         ("manifest_public_key_file", "../outside.pub"),
         ("manifest_public_key_file", "keys/NUL.pub"),
-        ("manifest_signature_suffix", ""),
-        ("manifest_signature_suffix", "."),
-        ("manifest_signature_suffix", "sig"),
-        ("manifest_signature_suffix", ".sig/x"),
-        ("manifest_signature_suffix", r".sig\x"),
-        ("manifest_signature_suffix", ".sig."),
-    ] {
+    ]
+    .map(|(key, value)| (key, value.to_owned()))
+    .into_iter()
+    .chain(
+        suffix_cases("invalid")
+            .into_iter()
+            .map(|value| ("manifest_signature_suffix", value)),
+    ) {
         let mut config = defaults.clone();
-        config.insert(key.into(), value.into());
+        config.insert(key.into(), value.clone().into());
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(
             error.to_string().contains(key),
@@ -168,7 +201,11 @@ fn rejects_missing_or_mistyped_settings() {
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
 
-        let mistyped = if key.starts_with("tool_status_") || key == "uninstall_max_depth" {
+        let mistyped = if key.starts_with("tool_status_")
+            || key.starts_with("activation_check_")
+            || key.starts_with("bootstrap_max_")
+            || key == "uninstall_max_depth"
+        {
             "32".into()
         } else {
             42.into()
@@ -176,6 +213,22 @@ fn rejects_missing_or_mistyped_settings() {
         config.insert(key.clone(), mistyped);
         let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
         assert!(error.to_string().contains(key), "{error}");
+    }
+}
+
+#[test]
+fn rejects_bootstrap_values_out_of_range() {
+    let defaults: toml::Table = toml::from_str(INSTALLER_DEFAULTS).unwrap();
+    for (key, value) in [
+        ("bootstrap_mode", toml::Value::from("install")),
+        ("bootstrap_max_asset_bytes", 0.into()),
+        ("bootstrap_max_entries", 100_001.into()),
+        ("bootstrap_max_extracted_bytes", 0.into()),
+    ] {
+        let mut config = defaults.clone();
+        config.insert(key.into(), value);
+        let error = InstallerConfig::parse(&config.to_string()).unwrap_err();
+        assert!(error.to_string().contains(key), "{key}: {error}");
     }
 }
 

@@ -30,6 +30,7 @@ A configuração e as recusas estão no [README do armazenamento](../storage/REA
 
 - `dry_run(pasta)` só lista a pasta e devolve o plano em ensaio, qualquer que seja o padrão `dry_run` da política. Nenhum item nasce consentido e o disco não muda. A ordem é fixa: primeiro a pasta é julgada só pelo texto (`organize::admit_root`), e pasta de perfil de CLI, caminho do produto ou pasta fora das raízes é recusada sem nenhum acesso ao disco; depois ela é aberta como o executor a abre, nome a nome e sem seguir link, e recusada (`RootNotPhysical`) se o caminho real não for o texto dado (link ou junção na pasta ou no caminho até ela); só então é listada, pelos mesmos handles e com a mesma classificação do `apply`.
 - `apply(pasta, plano, itens)` recebe o plano que o dono viu e os nomes que ele consentiu, item a item. O consentimento que o plano já traga é descartado: só os nomes de `itens` rodam. Lista vazia é recusada (`NoConsent`) e nome que não está no plano também (`UnknownItem`). O executor copia cada item para `<backup_dir>/<id do plano>/<nome>` antes de movê-lo, confere o item depois do movimento, nunca apaga nem substitui arquivo e nunca sai da pasta escolhida. Pasta que mudou desde o ensaio, ou plano de outra pasta (`RootMismatch`), é recusada com o disco intacto. Uma falha no meio informa o que moveu e o que não foi tentado (`OrganizeError::Apply`).
+- `export(plano, itens)` e `import(pasta, registro)` levam a aprovação a outra máquina ([organização portátil](../core/README.md#organização-portátil)). `import` faz um ensaio novo da pasta escolhida ali e só aponta o que casa; mover continua exigindo `apply` com os nomes consentidos. Sem comando da API.
 - Os dois comandos só funcionam com `file_organization_enabled = true` (`defaults/installer.toml`, desligado por padrão); `enabled_in` lê a chave de um texto TOML e qualquer valor ausente ou inválido vale como desligado. `OrganizeService::new` recebe o portão (raízes de trabalho e caminhos do produto) e as pastas de perfil dos CLIs de IA, que nunca são organizadas.
 - Tetos e categorias vêm de `defaults/organize.toml` (`max_entries`, `backup_dir`, `other_folder`, `skip_hidden`, `categories`); a listagem para de ler acima de `max_entries` e o plano é recusado.
 
@@ -170,6 +171,10 @@ Os nomes, valores e significados dos erros emitidos pela API local estão no
 | `QUEUE_NOT_FOUND` | `-32026` |
 | `QUEUE_NOT_CREATED` | `-32027` |
 
+`usage.get` responde `INTERNAL_ERROR` com a mensagem `usage data invalid` quando a fonte de uso
+produz um retrato fora do contrato da resposta, com percentual não finito ou com `harness` ou
+`account_alias` repetido; nada dele é enviado (`ApiError::UsageInvalid`).
+
 `api::Launcher::prepare` recebe os parâmetros gerados de `session.open` (ferramenta,
 apelido de pasta, identificador e tamanho) e devolve `OpenParams` do ptyhost.
 O daemon confere que identificador e tamanho foram preservados. Cada adaptador
@@ -204,7 +209,8 @@ o daemon precisa ser atualizado.
 
 A fila nasce parada e só o dono a liga. `queue.create`, `queue.get`, `queue.start` e
 `queue.stop` nomeiam a fila em `params.queue_id` e não aceitam mais nenhum
-campo: o dono e o aparelho vêm do daemon, nunca do pedido. Valem as mesmas
+campo; `queue.add` aceita `params.queue_id` e os campos da tarefa (abaixo). O dono e o aparelho
+vêm do daemon, nunca do pedido. Valem as mesmas
 conferências dos outros comandos: só depois de `auth.hello`, e origem remota
 recebe `REMOTE_ORIGIN_REFUSED`.
 
@@ -213,12 +219,30 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   disponível parada após a gravação. A cache de idempotência permite repetir o
   pedido confirmado. Um novo pedido para uma fila existente recebe
   `QUEUE_ALREADY_CREATED`.
+- `queue.add` ([`command.queue.add:1`](../../contracts/README.md#api-local)) recebe
+  `queue_id` (a fila configurada), `title` (o texto da tarefa, até 120 caracteres), `workspace_alias` (apelido do
+  cadastro, nunca um caminho) e `tool`. Grava `queue.task_created:4` no stream da
+  fila com origem manual, o aparelho do dono como ator, o id do comando em
+  `cause` e o `ts` do relógio do daemon, depois de `admit_manual_task` do núcleo
+  conferir, sobre o stream inteiro e a política em vigor, o teto de tentativas, o
+  limite total, a janela manual e o relógio. Vale com a fila parada ou ligada; a
+  gravação em si não abre sessão, e a execução segue a fila ligada (abaixo,
+  [ADR 0037](../../docs/adr/0037-queue-task-execution.md)). A chave de
+  idempotência do pedido é a origem manual. Repetir o pedido na cache responde
+  `replayed: true`; depois de a cache esquecer a chave ou de reiniciar, o mesmo
+  conteúdo ainda responde `replayed: true` sem gravar, e conteúdo diferente com a
+  mesma chave recebe `CONFLICT`. Uma origem gravada por `queue.task_created:1` a `:3`,
+  sem título nem ferramenta, também recebe `CONFLICT` com o mesmo conteúdo. Limite total, janela e relógio recusam com
+  `CAPACITY_EXCEEDED`; log ilegível ou falha de gravação, com `INTERNAL_ERROR`.
+  Uma fila criada antes de haver política gravada admite com a política embutida.
+  O apelido e a ferramenta só são conferidos contra o cadastro na execução.
 - `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`) e `policy`
   ([`command.queue.get.response:2`](../../contracts/README.md#api-local)). Lê os
   limites e janelas do log de auditoria ancorado. Vale o último
   `queue.policy_changed:1` ou, na ausência desse evento, a política de
   `queue.created:2`. Uma fila criada por `queue.created:1` sem mudança de
-  política retorna `policy: null`. A consulta fica fora da cache de idempotência.
+  política retorna `policy: null`. Com uma tarefa em execução, traz também
+  `running_session_id`. A consulta fica fora da cache de idempotência.
 - `queue.start` liga a fila só depois de gravar `queue.enabled` no log de
   auditoria ancorado, com o aparelho local como ator, o dono, `via: local_ui`,
   o `ts` do relógio do daemon e o id do comando em `cause`. A fila já ligada
@@ -239,11 +263,44 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   `reason: restart`, com o daemon como ator.
 - Daemon sem controles de fila recebe `QUEUE_NOT_CONFIGURED`; id que não é o
   da fila configurada recebe `QUEUE_NOT_FOUND`; a fila configurada ainda não
-  criada recebe `QUEUE_NOT_CREATED` em `queue.get`, `queue.start` e
-  `queue.stop`.
+  criada recebe `QUEUE_NOT_CREATED` em `queue.get`, `queue.start`,
+  `queue.stop` e `queue.add`.
 - `queue.configured` informa à sessão local o id da fila configurada, criada
   ou não, sem que a interface precise ler o arquivo de identidades. É só
   leitura e fica fora da cache de idempotência, como `queue.get`.
+
+Depois de um `queue.start` ou `queue.add` local aceito, o daemon pede à fila a próxima tarefa
+(`QueueControl::dispatch_next`, que só entrega com a fila ligada e nenhuma tarefa em `running`) e a
+abre pelo mesmo caminho de `session.open`: lançador de ferramentas, host de terminal e limite
+`max_sessions`, com a ferramenta e o apelido da tarefa e o id dela no `session.created`. Sem vaga
+de sessão, nada é retirado da fila; a tentativa se repete quando uma vaga é devolvida. O host pode
+estar cheio de sessões que este daemon não conhece, e isso só aparece na abertura: a tarefa já
+retirada fica em `running`, sem sessão, e a mesma tentativa abre depois, com novo pedido a cada
+`queue_retry_ms` e só com a fila ligada; as outras seguem em `queued`. Se o daemon reiniciar nessa
+espera, essa tarefa vai a `failed`, porque o host não tem a sessão dela. Comando de origem remota é
+recusado antes e não inicia tarefa. A sessão que não abre por outro motivo (ferramenta ou apelido
+desconhecido, outra recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
+tentada. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
+`running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída com
+código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada a
+leva a `failed`, e a fila segue com a próxima.
+
+O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
+devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
+`session/<id>`, escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
+das tarefas que o log mostra em `running`, antes de despachar qualquer outra. Sessão viva é
+retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` por
+`queue_session_rows`, e o fim dela decide a tarefa. Sessão cujo terminal o host ainda está criando
+segura a fila, com nova pergunta a cada `queue_retry_ms`, até abrir ou falhar. Sessão encerrada ou
+ausente leva a tarefa a `failed` e é fechada no host. Host sem resposta segura a fila, com nova
+pergunta a cada `queue_retry_ms`, até `host_confirm_seconds` da política; depois a tarefa vai a
+`cancelled` com `host_unconfirmed`.
+
+A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
+em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
+última tentativa de cada tarefa encerrada, fecha as que o host ainda lista, inclusive a que ainda
+está abrindo, e repete a cada `queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o
+host confirmar que não resta nenhuma; com o host em silêncio, a fila espera sem prazo.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
@@ -495,6 +552,8 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `subscription_ids_per_stream` | 2 | Ids de assinatura por conexão: este valor vezes `max_sessions`. Reassinar a mesma encarnação na mesma conexão soma um id, que só sai quando o stream termina; ids de encarnação já terminada não contam. A interface mantém uma assinatura por stream e conexão, então raramente passa de um id por stream; aumente para clientes que reassinam muito. |
 | `close_retries` | 3 | Tentativas do fechamento automático de sessão invalidada, de `open` que falhou ou de sessão que terminou sozinha; esgotadas numa sessão invalidada, a assinatura do stream recebe `SESSION_CLOSE_PENDING`. |
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
+| `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
+| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, sem resposta ou ainda abrindo a sessão, de 1 a 300000. |
 
 Os inteiros de capacidade aceitam de 1 a 1048576 (`max_message_bytes`: mínimo
 1024); prazos aceitam de 1 a 300000 ms. Valores altos elevam o teto de memória.
@@ -578,7 +637,7 @@ contrapressão ao canal, e o anel limitado recusa assinantes lentos. Falha depoi
 de abrir uma sessão agenda seu fechamento no host antes de liberar o id.
 Lacuna na sequência ou recusa da reassinatura do host invalida somente o stream
 afetado, que passa a recusar replay até reiniciar; os demais continuam disponíveis.
-Reiniciar não adota sessões antigas nesta implementação. Para desfazer, pare o daemon e volte
+Reiniciar só retoma a sessão da tarefa em execução da fila; as demais sessões antigas não são adotadas. Para desfazer, pare o daemon e volte
 ao consumidor anterior do cliente, sem migração de dados.
 
 ## Dependências e diagnóstico

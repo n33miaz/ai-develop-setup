@@ -20,6 +20,18 @@ Esta página fica no repositório, em canal diferente dos ativos da publicação
 
 A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de dentro da pasta do pacote. O ZIP só contém o que o manifesto lista, e uma chave dentro do pacote seria confirmada por ela mesma. Por isso a chave é entregue ao lançador por `--public-key`, com o arquivo obtido desta página, e não pelo padrão `update-signing.pub`, que no primeiro uso apontaria para a pasta do pacote.
 
+## Conferir a origem dos ativos
+
+Cada ativo leva um atestado de origem, assinado pelo GitHub e guardado fora da publicação, que liga o SHA-256 do arquivo à execução do workflow `release-draft.yml` que o gerou. A conferência é opcional, vem depois do download e antes de extrair o ZIP (passos 1 e 2 da próxima seção), e pede o [GitHub CLI](https://cli.github.com/) com uma conta conectada (`gh auth login`). Na pasta de downloads, repita para os três ativos:
+
+```powershell
+gh attestation verify .\ads-<versão>.zip --repo n33miaz/ai-develop-setup --signer-workflow n33miaz/ai-develop-setup/.github/workflows/release-draft.yml --source-ref refs/heads/develop --deny-self-hosted-runners
+```
+
+O comando termina com código zero só se o arquivo saiu daquele workflow, disparado na `develop`. Se falhar, pare e não execute nada do pacote.
+
+O commit no atestado é o do disparo do workflow. O commit de que o pacote foi compilado é o campo `commit` do `.update.json`; os dois diferem quando a tag já existia num commit anterior da `develop`. O atestado diz de onde o arquivo veio e não substitui a assinatura do manifesto, que é o que o lançador confere.
+
 ## Conferir os SHA-256
 
 1. Baixe os três ativos (`ads-<versão>.zip`, `ads-<versão>.update.json`, `ads-<versão>.update.json.sig`) para uma pasta nova e vazia.
@@ -51,6 +63,8 @@ A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de de
    ```powershell
    .\ads-<versão>\ads-launcher.exe --installer-apply --consent --package .\ads-<versão> --public-key .\update-signing.pub
    ```
+
+Os cenários de recusa (chave trocada, assinatura ou arquivo faltando, arquivo alterado) e os testes que os cobrem estão em [signed-package-acceptance.md](signed-package-acceptance.md). A publicação continua manual.
 
 ## Aviso do Windows
 

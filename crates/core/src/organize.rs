@@ -18,6 +18,8 @@ use serde::Deserialize;
 
 use crate::gate::{AbsPath, GatePolicy, PathStyle, Protection, same_name_loosely};
 
+pub mod portable;
+
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/organize.toml");
 
 /// Most entries each list of the record holds.
@@ -89,6 +91,7 @@ struct RawPolicy {
     backup_dir: String,
     other_folder: String,
     skip_hidden: bool,
+    portable_match_case: bool,
     max_entries: usize,
     categories: BTreeMap<String, Vec<String>>,
 }
@@ -99,6 +102,7 @@ pub struct OrganizePolicy {
     backup_dir: String,
     other_folder: String,
     skip_hidden: bool,
+    portable_match_case: bool,
     max_entries: usize,
     categories: Vec<String>,
     by_extension: HashMap<String, String>,
@@ -108,7 +112,7 @@ pub struct OrganizePolicy {
 pub enum PolicyError {
     Syntax(String),
     /// A folder name that is empty, has a separator, is not safe on Windows and POSIX alike, or
-    /// names a repository marker or the configuration folder of an AI CLI.
+    /// names a repository marker, or the configuration folder or credential file of an AI CLI.
     FolderName(String),
     /// Two folders (in lower or upper case) share a name, the backup folder included.
     FolderClash(String),
@@ -144,8 +148,13 @@ impl OrganizePolicy {
             .into_iter()
             .chain(raw.categories.keys().map(String::as_str));
         for name in names {
-            // A folder the planner would refuse as a root is never one it fills.
-            if !portable_name(name) || same_name_loosely(name, ".git") || is_cli_config_dir(name) {
+            // A folder the planner would refuse as a root, or whose presence would refuse its
+            // parent, is never one it fills.
+            if !portable_name(name)
+                || same_name_loosely(name, ".git")
+                || is_cli_config_dir(name)
+                || is_credential_file(name)
+            {
                 return Err(PolicyError::FolderName(name.to_owned()));
             }
             if !folders.insert(name) {
@@ -169,6 +178,7 @@ impl OrganizePolicy {
             backup_dir: raw.backup_dir,
             other_folder: raw.other_folder,
             skip_hidden: raw.skip_hidden,
+            portable_match_case: raw.portable_match_case,
             max_entries: raw.max_entries,
             categories: raw.categories.into_keys().collect(),
             by_extension,
@@ -198,12 +208,16 @@ impl OrganizePolicy {
             .map_or(self.other_folder.as_str(), String::as_str)
     }
 
-    fn reserved(&self) -> LooseNames {
+    /// Every folder the planner may fill inside the chosen one.
+    fn folders(&self) -> impl Iterator<Item = &str> {
         self.categories
             .iter()
             .chain([&self.backup_dir, &self.other_folder])
             .map(String::as_str)
-            .collect()
+    }
+
+    fn reserved(&self) -> LooseNames {
+        self.folders().collect()
     }
 }
 
@@ -222,7 +236,8 @@ pub enum PlanError {
     RootIsRepository,
     /// The chosen folder is a backup folder or is inside one.
     RootIsBackup,
-    /// The chosen folder is a quarantine folder of the gate or is inside one.
+    /// The chosen folder, or a folder of the policy in it, overlaps a quarantine folder of the
+    /// gate.
     RootIsQuarantine,
     /// The chosen folder is in no work root nor allowed root of the gate.
     RootOutsideAllowedRoots,
@@ -247,7 +262,9 @@ impl fmt::Display for PlanError {
             Self::RootIsCliConfig => f.write_str("chosen folder holds AI CLI configuration"),
             Self::RootIsRepository => f.write_str("chosen folder is a repository"),
             Self::RootIsBackup => f.write_str("chosen folder holds backups"),
-            Self::RootIsQuarantine => f.write_str("chosen folder holds quarantined items"),
+            Self::RootIsQuarantine => {
+                f.write_str("chosen folder or a target in it overlaps a quarantine")
+            }
             Self::RootOutsideAllowedRoots => f.write_str("chosen folder is outside allowed roots"),
             Self::TooManyEntries { found, limit } => {
                 write!(f, "listing has {found} entries, the limit is {limit}")
@@ -384,9 +401,17 @@ fn check_root(
     if inside(&policy.backup_dir) {
         return Err(PlanError::RootIsBackup);
     }
-    let quarantined = root
-        .ancestors()
-        .any(|above| root.is_loosely_within(&fence.gate.quarantine_root(&above)));
+    let targets: Vec<AbsPath> = policy
+        .folders()
+        .map(|folder| root.join(&[folder.to_owned()]))
+        .collect();
+    let quarantined = root.ancestors().chain([root.clone()]).any(|above| {
+        let quarantine = fence.gate.quarantine_root(&above);
+        root.is_loosely_within(&quarantine)
+            || targets.iter().any(|target| {
+                target.is_loosely_within(&quarantine) || quarantine.is_loosely_within(target)
+            })
+    });
     if quarantined {
         return Err(PlanError::RootIsQuarantine);
     }

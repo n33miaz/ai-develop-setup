@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::backend::PtyBackend;
 use crate::config::HostConfig;
 use crate::session::{Session, Subscription, lock};
-use crate::types::{ExitStatus, PtyError, ReplayFrom, SessionInfo, SpawnSpec, TerminalSize};
+use crate::types::{ExitStatus, PtyError, ReplayFrom, Seq, SessionInfo, SpawnSpec, TerminalSize};
 use crate::wire::SessionId;
 
 enum Slot {
@@ -114,21 +114,24 @@ impl PtyHost {
     }
 
     pub fn session_ids(&self) -> Vec<SessionId> {
-        let mut ids: Vec<_> = self.open_sessions().into_iter().map(|(id, _)| id).collect();
+        let mut ids: Vec<_> = self.slots().into_iter().map(|(id, _)| id).collect();
         ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         ids
     }
 
-    /// Every open session, ordered by name.
+    /// Every session, ordered by name. One whose terminal is still being created is there too,
+    /// as running and without output: it opens even if the client that asked for it is gone.
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let mut sessions: Vec<_> = self
-            .open_sessions()
+            .slots()
             .into_iter()
             .map(|(id, session)| {
-                let (oldest_seq, next_seq) = session.replay_bounds();
+                let (oldest_seq, next_seq) = session
+                    .as_ref()
+                    .map_or((Seq(1), Seq(1)), |session| session.replay_bounds());
                 SessionInfo {
                     id,
-                    exit: session.exit_status(),
+                    exit: session.and_then(|session| session.exit_status()),
                     oldest_seq,
                     next_seq,
                 }
@@ -157,13 +160,14 @@ impl PtyHost {
             .map_err(|err| PtyError::Io(err.to_string()))?
     }
 
-    /// The sessions taken out from under the lock, so reading them never holds it.
-    fn open_sessions(&self) -> Vec<(SessionId, Arc<Session>)> {
+    /// The sessions taken out from under the lock, so reading them never holds it; `None` for one
+    /// still being opened.
+    fn slots(&self) -> Vec<(SessionId, Option<Arc<Session>>)> {
         lock(&self.sessions)
             .iter()
-            .filter_map(|(id, slot)| match slot {
-                Slot::Open(session) => Some((id.clone(), Arc::clone(session))),
-                Slot::Opening => None,
+            .map(|(id, slot)| match slot {
+                Slot::Open(session) => (id.clone(), Some(Arc::clone(session))),
+                Slot::Opening => (id.clone(), None),
             })
             .collect()
     }

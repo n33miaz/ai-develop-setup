@@ -20,6 +20,7 @@ pub mod command_organize_apply_response_v1;
 pub mod command_organize_apply_v1;
 pub mod command_organize_plan_response_v1;
 pub mod command_organize_plan_v1;
+pub mod command_queue_add_v1;
 pub mod command_queue_configured_response_v1;
 pub mod command_queue_configured_v1;
 pub mod command_queue_create_v1;
@@ -35,6 +36,11 @@ pub mod command_session_close_v1;
 pub mod command_session_open_v1;
 pub mod command_session_resize_v1;
 pub mod command_session_write_v1;
+pub mod command_usage_get_response_v1;
+pub mod command_usage_get_v1;
+pub mod command_worker_claim_response_v1;
+pub mod command_worker_claim_v1;
+pub mod command_worker_result_v1;
 pub mod common_abspath_v1;
 pub mod common_abspath_v2;
 pub mod common_action_rule_v1;
@@ -62,6 +68,7 @@ pub mod contract_local_api_error_code_v6;
 pub mod contract_local_api_server_message_v1;
 pub mod contract_local_api_server_message_v10;
 pub mod contract_local_api_server_message_v11;
+pub mod contract_local_api_server_message_v12;
 pub mod contract_local_api_server_message_v2;
 pub mod contract_local_api_server_message_v3;
 pub mod contract_local_api_server_message_v4;
@@ -152,6 +159,7 @@ pub mod record_first_run_status_v1;
 pub mod record_host_event_v1;
 pub mod record_host_sample_v1;
 pub mod record_organize_plan_v1;
+pub mod record_organize_portable_v1;
 pub mod record_parameter_v1;
 pub mod record_queue_task_v1;
 pub mod record_queue_task_v2;
@@ -182,6 +190,7 @@ pub use command_organize_apply_response_v1::*;
 pub use command_organize_apply_v1::*;
 pub use command_organize_plan_response_v1::*;
 pub use command_organize_plan_v1::*;
+pub use command_queue_add_v1::*;
 pub use command_queue_configured_response_v1::*;
 pub use command_queue_configured_v1::*;
 pub use command_queue_create_v1::*;
@@ -197,6 +206,11 @@ pub use command_session_close_v1::*;
 pub use command_session_open_v1::*;
 pub use command_session_resize_v1::*;
 pub use command_session_write_v1::*;
+pub use command_usage_get_response_v1::*;
+pub use command_usage_get_v1::*;
+pub use command_worker_claim_response_v1::*;
+pub use command_worker_claim_v1::*;
+pub use command_worker_result_v1::*;
 pub use common_abspath_v1::*;
 pub use common_abspath_v2::*;
 pub use common_action_rule_v1::*;
@@ -232,6 +246,7 @@ pub use contract_local_api_server_message_v8::*;
 pub use contract_local_api_server_message_v9::*;
 pub use contract_local_api_server_message_v10::*;
 pub use contract_local_api_server_message_v11::*;
+pub use contract_local_api_server_message_v12::*;
 pub use contract_pty_host_frame_v1::*;
 pub use contract_pty_host_notification_v1::*;
 pub use contract_pty_host_request_v1::*;
@@ -314,6 +329,7 @@ pub use record_first_run_status_v1::*;
 pub use record_host_event_v1::*;
 pub use record_host_sample_v1::*;
 pub use record_organize_plan_v1::*;
+pub use record_organize_portable_v1::*;
 pub use record_parameter_v1::*;
 pub use record_queue_task_v1::*;
 pub use record_queue_task_v2::*;
@@ -388,6 +404,7 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         "command.organize.plan.v1",
         "urn:ads:command:organize.plan:1",
     ),
+    ("command.queue.add.v1", "urn:ads:command:queue.add:1"),
     (
         "command.queue.configured.response.v1",
         "urn:ads:command:queue.configured.response:1",
@@ -423,6 +440,20 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "command.session.write.v1",
         "urn:ads:command:session.write:1",
+    ),
+    (
+        "command.usage.get.response.v1",
+        "urn:ads:command:usage.get.response:1",
+    ),
+    ("command.usage.get.v1", "urn:ads:command:usage.get:1"),
+    (
+        "command.worker.claim.response.v1",
+        "urn:ads:command:worker.claim.response:1",
+    ),
+    ("command.worker.claim.v1", "urn:ads:command:worker.claim:1"),
+    (
+        "command.worker.result.v1",
+        "urn:ads:command:worker.result:1",
     ),
     ("common.abspath.v1", "urn:ads:common:abspath:1"),
     ("common.abspath.v2", "urn:ads:common:abspath:2"),
@@ -489,6 +520,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "contract.local-api.server-message.v11",
         "urn:ads:contract:local-api.server-message:11",
+    ),
+    (
+        "contract.local-api.server-message.v12",
+        "urn:ads:contract:local-api.server-message:12",
     ),
     (
         "contract.local-api.server-message.v2",
@@ -766,6 +801,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("record.host_event.v1", "urn:ads:record:host_event:1"),
     ("record.host_sample.v1", "urn:ads:record:host_sample:1"),
     ("record.organize-plan.v1", "urn:ads:record:organize-plan:1"),
+    (
+        "record.organize-portable.v1",
+        "urn:ads:record:organize-portable:1",
+    ),
     ("record.parameter.v1", "urn:ads:record:parameter:1"),
     ("record.queue-task.v1", "urn:ads:record:queue-task:1"),
     ("record.queue-task.v2", "urn:ads:record:queue-task:2"),
@@ -812,6 +851,7 @@ pub const PATTERNS: &[&str] = &[
     r"\{\{|\}\}",
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$",
     r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+    r"^([0-9a-f]{40}|[0-9a-f]{64})$",
     r#"^([A-Z]:\\([^\\/:"<>|]*[^\\/:"<>|. ](\\[^\\/:"<>|]*[^\\/:"<>|. ])*)?|/([^/\\]+(/[^/\\]+)*)?)$"#,
     r"^([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md$",
     r"^([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.toml$",
@@ -823,6 +863,7 @@ pub const PATTERNS: &[&str] = &[
     r"^T[0-3]$",
     r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
     r"^[0-9]{1,20}:[0-9]{1,39}$",
+    r"^[0-9]{4}-(0[1-9]|1[0-2])$",
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$",
     r"^[0-9a-f]{40}$",
     r"^[0-9a-f]{64}$",
@@ -913,6 +954,7 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
             support::reencode::<CommandOrganizePlanResponseV1>(value)
         }
         "urn:ads:command:organize.plan:1" => support::reencode::<CommandOrganizePlanV1>(value),
+        "urn:ads:command:queue.add:1" => support::reencode::<CommandQueueAddV1>(value),
         "urn:ads:command:queue.configured.response:1" => {
             support::reencode::<CommandQueueConfiguredResponseV1>(value)
         }
@@ -936,6 +978,15 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:command:session.open:1" => support::reencode::<CommandSessionOpenV1>(value),
         "urn:ads:command:session.resize:1" => support::reencode::<CommandSessionResizeV1>(value),
         "urn:ads:command:session.write:1" => support::reencode::<CommandSessionWriteV1>(value),
+        "urn:ads:command:usage.get.response:1" => {
+            support::reencode::<CommandUsageGetResponseV1>(value)
+        }
+        "urn:ads:command:usage.get:1" => support::reencode::<CommandUsageGetV1>(value),
+        "urn:ads:command:worker.claim.response:1" => {
+            support::reencode::<CommandWorkerClaimResponseV1>(value)
+        }
+        "urn:ads:command:worker.claim:1" => support::reencode::<CommandWorkerClaimV1>(value),
+        "urn:ads:command:worker.result:1" => support::reencode::<CommandWorkerResultV1>(value),
         "urn:ads:common:abspath:1" => support::reencode::<CommonAbspathV1>(value),
         "urn:ads:common:abspath:2" => support::reencode::<CommonAbspathV2>(value),
         "urn:ads:common:action-rule:1" => support::reencode::<CommonActionRuleV1>(value),
@@ -982,6 +1033,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         }
         "urn:ads:contract:local-api.server-message:11" => {
             support::reencode::<ContractLocalApiServerMessageV11>(value)
+        }
+        "urn:ads:contract:local-api.server-message:12" => {
+            support::reencode::<ContractLocalApiServerMessageV12>(value)
         }
         "urn:ads:contract:local-api.server-message:2" => {
             support::reencode::<ContractLocalApiServerMessageV2>(value)
@@ -1121,6 +1175,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:record:host_event:1" => support::reencode::<RecordHostEventV1>(value),
         "urn:ads:record:host_sample:1" => support::reencode::<RecordHostSampleV1>(value),
         "urn:ads:record:organize-plan:1" => support::reencode::<RecordOrganizePlanV1>(value),
+        "urn:ads:record:organize-portable:1" => {
+            support::reencode::<RecordOrganizePortableV1>(value)
+        }
         "urn:ads:record:parameter:1" => support::reencode::<RecordParameterV1>(value),
         "urn:ads:record:queue-task:1" => support::reencode::<RecordQueueTaskV1>(value),
         "urn:ads:record:queue-task:2" => support::reencode::<RecordQueueTaskV2>(value),

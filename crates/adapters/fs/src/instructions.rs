@@ -24,9 +24,22 @@ use crate::sys::{self, Identity, Kind, Node};
 const DEFAULTS_TOML: &str = include_str!("../../../../defaults/fs-instructions.toml");
 const BEGIN: &str = "<!-- ads:begin instructions v";
 const END: &str = "<!-- ads:end -->";
-/// The folders the tools keep in the home folder. Only a target right inside one is accepted:
-/// one below it would list it on Windows, and the tool keeps its login and settings there.
-const TOOL_HOMES: [&str; 3] = [".claude", ".codex", ".gemini"];
+/// The folders the tools keep in the home folder. Only the target of that tool, right inside
+/// it, is accepted: one below it would list it on Windows, and the tool keeps its login and
+/// settings there.
+const TOOL_HOMES: [(&str, Tool); 3] = [
+    (".claude", Tool::Claude),
+    (".codex", Tool::Codex),
+    (".gemini", Tool::Antigravity),
+];
+
+/// The tool that keeps the folder `name` in the home folder, in any case.
+fn home_of(name: &str) -> Option<Tool> {
+    let home = TOOL_HOMES
+        .iter()
+        .find(|(home, _)| name.eq_ignore_ascii_case(home));
+    home.map(|(_, tool)| *tool)
+}
 
 /// The tools whose instructions file may be written, with the name each one documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +64,7 @@ pub struct Settings {
     pub max_file_bytes: u64,
     pub max_backups: u32,
     pub max_diff_cells: u64,
+    pub max_block_bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +73,7 @@ struct Layer {
     max_file_bytes: Option<u64>,
     max_backups: Option<u32>,
     max_diff_cells: Option<u64>,
+    max_block_bytes: Option<u64>,
 }
 
 impl Settings {
@@ -74,8 +89,18 @@ impl Settings {
             max_file_bytes: user.max_file_bytes.or(shipped.max_file_bytes).unwrap_or(0),
             max_backups: user.max_backups.or(shipped.max_backups).unwrap_or(0),
             max_diff_cells: user.max_diff_cells.or(shipped.max_diff_cells).unwrap_or(0),
+            max_block_bytes: user
+                .max_block_bytes
+                .or(shipped.max_block_bytes)
+                .unwrap_or(0),
         };
-        if settings.max_file_bytes == 0 || settings.max_backups == 0 || settings.max_diff_cells == 0
+        if [
+            settings.max_file_bytes,
+            u64::from(settings.max_backups),
+            settings.max_diff_cells,
+            settings.max_block_bytes,
+        ]
+        .contains(&0)
         {
             return Err(Error::BadSettings);
         }
@@ -103,6 +128,9 @@ pub enum Error {
     /// A folder above the folder of the target is a tool folder (`.claude`, `.codex`,
     /// `.gemini`, in any case): reaching the target would list it on Windows.
     InsideToolFolder,
+    /// The folder of the target is the tool folder (`.claude`, `.codex`, `.gemini`, in any case)
+    /// of another tool: the file and its copies would be created among that tool's files.
+    OtherToolFolder,
     /// The path is not one of the configured targets.
     NotListed,
     /// The registered folder, or a folder above it, is missing, a link or not a folder, or
@@ -111,6 +139,11 @@ pub enum Error {
     /// The target is a link, not a regular file, or has more than one hard link.
     NotPlainFile,
     TooLarge,
+    /// The managed block, from the opening to the closing marker, is over `max_block_bytes`.
+    BlockTooLarge {
+        bytes: u64,
+        cap: u64,
+    },
     NotText,
     /// The rendered text is not one managed block.
     BadRendered,
@@ -204,6 +237,8 @@ pub struct Plan {
     read: Option<Identity>,
     diff: String,
     after: Vec<u8>,
+    block_bytes: u64,
+    max_block_bytes: u64,
 }
 
 impl Plan {
@@ -224,6 +259,16 @@ impl Plan {
         self.before
     }
 
+    /// Size of the managed block, from the opening to the closing marker.
+    pub fn block_bytes(&self) -> u64 {
+        self.block_bytes
+    }
+
+    /// The cap the block was checked against.
+    pub fn max_block_bytes(&self) -> u64 {
+        self.max_block_bytes
+    }
+
     /// Line diff of the managed block only.
     pub fn diff(&self) -> &str {
         &self.diff
@@ -236,6 +281,8 @@ impl fmt::Debug for Plan {
             .field("file", &self.file)
             .field("tool", &self.tool)
             .field("change", &self.change)
+            .field("block_bytes", &self.block_bytes)
+            .field("max_block_bytes", &self.max_block_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -287,7 +334,8 @@ fn parse_target(file: &Path) -> Result<AbsPath, Error> {
 impl Targets {
     /// Two paths that name one file on this system are one target: on Windows the case of
     /// ASCII letters does not tell them apart. A folder holds one target (ADR 0031); a folder
-    /// shared with another target, inside another, or below a tool folder is refused.
+    /// shared with another target, inside another, below a tool folder or kept by another tool
+    /// is refused.
     pub fn new(list: Vec<(Tool, PathBuf)>, settings: Settings) -> Result<Self, Error> {
         let mut targets: Vec<Target> = Vec::with_capacity(list.len());
         let mut folders: Vec<AbsPath> = Vec::with_capacity(list.len());
@@ -301,13 +349,16 @@ impl Targets {
             let path = parse_target(&file)?;
             let above = file.parent().and_then(Path::parent).into_iter();
             let tool_home = above.flat_map(Path::components).any(|part| match part {
-                Component::Normal(name) => name
-                    .to_str()
-                    .is_some_and(|name| TOOL_HOMES.iter().any(|h| name.eq_ignore_ascii_case(h))),
+                Component::Normal(name) => name.to_str().and_then(home_of).is_some(),
                 _ => false,
             });
             if tool_home {
                 return Err(Error::InsideToolFolder);
+            }
+            let own = file.parent().and_then(Path::file_name);
+            let owner = own.and_then(|name| name.to_str()).and_then(home_of);
+            if owner.is_some_and(|owner| owner != tool) {
+                return Err(Error::OtherToolFolder);
             }
             let same = |other: &Target| other.path.is_within(&path) && path.is_within(&other.path);
             if targets.iter().any(same) {
@@ -345,6 +396,14 @@ impl Targets {
         }
     }
 
+    fn check_block(&self, bytes: u64) -> Result<(), Error> {
+        let cap = self.settings.max_block_bytes;
+        if bytes > cap {
+            return Err(Error::BlockTooLarge { bytes, cap });
+        }
+        Ok(())
+    }
+
     /// The change of the block of `file` to `rendered`. Reads that file and nothing else.
     pub fn plan(&self, file: &Path, rendered: &str) -> Result<Plan, Error> {
         let target = self.target_of(file)?;
@@ -354,6 +413,8 @@ impl Targets {
         if !matches!(locate(block, version), Ok(Some(range)) if range == (0..block.len())) {
             return Err(Error::BadRendered);
         }
+        let block_bytes = block.len() as u64;
+        self.check_block(block_bytes)?;
         let folder = open_folder(&target.path)?;
         let (existing, read) = match folder.open_file(target.tool.file_name(), false) {
             Err(sys::Error::Missing(_)) => (None, None),
@@ -395,6 +456,8 @@ impl Targets {
             before: existing.as_deref().map(|text| sha(text.as_bytes())),
             read,
             after: after.into_bytes(),
+            block_bytes,
+            max_block_bytes: self.settings.max_block_bytes,
         })
     }
 
@@ -413,6 +476,7 @@ impl Targets {
         if plan.after.len() as u64 > self.settings.max_file_bytes {
             return Err(Error::TooLarge);
         }
+        self.check_block(plan.block_bytes)?;
         let bytes = day.as_bytes();
         if bytes.len() != 10
             || bytes[4] != b'-'

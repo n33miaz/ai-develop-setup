@@ -130,6 +130,46 @@ def missing_windows_cargo(workflow, crates):
     return sorted((crate, command) for crate in crates for command in ("clippy", "test") if (crate, command) not in found)
 
 
+def job_named(workflow, name):
+    return next(job for job in windows_jobs(workflow) if f"    name: {name}\n" in job)
+
+
+DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
+
+
+class WindowsJobLayoutTest(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+    def test_open_parameter_tests_run_in_the_vault_job(self):
+        moved = {"ads-core", "ads-child-env", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity"}
+        tested = {
+            job: set().union(*(names for command, names in cargo_commands(job_named(self.workflow, job)) if command == "test"))
+            for job in ("vault-windows", "pty-windows")
+        }
+        self.assertLessEqual(moved, tested["vault-windows"])
+        self.assertFalse(moved & tested["pty-windows"])
+
+    def test_small_jobs_share_one_cache_saved_by_one_job(self):
+        savers, settings = [], set()
+        for name in ("fs-windows", "storage-windows", "vault-windows"):
+            job = job_named(self.workflow, name)
+            self.assertIn("          shared-key: windows-small\n", job, name)
+            save = re.search(r"^          save-if: (.+)$", job, re.M)[1]
+            if save != "false":
+                self.assertEqual(save, DEVELOP_SAVE, name)
+                savers.append(name)
+            # A chave do cache inclui as variáveis CARGO_*: valores diferentes separariam os caches.
+            settings.add(re.search(r"^    env:\n((?:      .+\n)+)", job, re.M)[1])
+        self.assertEqual(savers, ["vault-windows"])
+        self.assertEqual(len(settings), 1, settings)
+        self.assertEqual(self.workflow.count("shared-key: windows-small\n"), 3)
+
+    def test_windows_only_tool_tests_run_in_the_launcher_job(self):
+        commands = [" ".join(words) for words in run_commands(job_named(self.workflow, "launcher-windows"))]
+        self.assertIn("python -B -m unittest discover -s tools -p test_check_script.py -v", commands)
+
+
 class WindowsPathFiltersTest(unittest.TestCase):
     def test_windows_unsafe_detection_sees_the_known_modules(self):
         metadata = load_metadata()

@@ -1,14 +1,24 @@
 """Tests for the desktop smoke check."""
 
 import io
+import json
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from subprocess import TimeoutExpired
 from threading import Event, Timer
 from unittest.mock import Mock, call, patch
 
 import smoke_desktop
-from smoke_desktop import stop, wait_for_host_banner
+from smoke_desktop import (
+    check_window_closes_without_launcher,
+    read_state,
+    stop,
+    wait_for_host_banner,
+    wait_for_window,
+    wait_for_window_exit,
+    window_running,
+)
 
 
 class StopProcessTests(unittest.TestCase):
@@ -159,3 +169,94 @@ class DesktopSmokeTests(unittest.TestCase):
             process.wait.assert_called_once_with(timeout=10)
         self.assertTrue(daemon.stdout.closed)
         self.assertTrue(host.stdout.closed)
+
+
+class LauncherLossTests(unittest.TestCase):
+    def state(self, pid=7, launcher_pid=1):
+        return {
+            "launcher_pid": launcher_pid,
+            "shell": {"pid": pid},
+            "daemon": {"pid": 8},
+            "ptyhost": {"pid": 9},
+        }
+
+    def test_finds_the_window_only_in_a_matching_listing(self):
+        for listing, expected in (
+            (b'"ads-shell.exe","7","Console","1","9,000 K"\r\n', True),
+            (b"INFO: No tasks are running which match the specified criteria.\r\n", False),
+        ):
+            with self.subTest(expected=expected):
+                with patch.object(smoke_desktop, "run", return_value=Mock(stdout=listing)) as run:
+                    self.assertIs(window_running(7), expected)
+                self.assertIn("PID eq 7", run.call_args.args[0])
+                self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_ignores_missing_partial_and_foreign_state(self):
+        with TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            path = Path(folder) / "state.json"
+            self.assertIsNone(read_state(path, 1))
+            path.write_text("{", encoding="utf-8")
+            self.assertIsNone(read_state(path, 1))
+            path.write_text(json.dumps(self.state(launcher_pid=2)), encoding="utf-8")
+            self.assertIsNone(read_state(path, 1))
+            path.write_text(json.dumps(self.state()), encoding="utf-8")
+            self.assertEqual(read_state(path, 1), self.state())
+
+    def test_returns_the_window_that_replaced_a_short_lived_one(self):
+        launcher = Mock(pid=1)
+        launcher.poll.return_value = None
+        states = [None, self.state(pid=6), self.state(pid=None), *[self.state()] * 50]
+
+        with (
+            patch.object(smoke_desktop, "read_state", side_effect=states),
+            patch.object(smoke_desktop, "window_running", return_value=True) as running,
+        ):
+            self.assertEqual(
+                wait_for_window(launcher, Path(), timeout=5, settle=0.02, poll=0.01), 7
+            )
+        running.assert_called_once_with(7)
+
+    def test_reports_a_launcher_that_exits_or_never_opens_the_window(self):
+        launcher = Mock(pid=1)
+        for code, message in ((1, "exited before opening"), (None, "did not keep a window open")):
+            launcher.poll.return_value = code
+            with self.subTest(code=code), patch.object(smoke_desktop, "read_state", return_value=None):
+                with self.assertRaisesRegex(SystemExit, message):
+                    wait_for_window(launcher, Path(), timeout=0.02, poll=0.01)
+
+    def test_window_exit_is_awaited_and_a_leftover_window_is_rejected(self):
+        with patch.object(smoke_desktop, "window_running", side_effect=[True, False]):
+            wait_for_window_exit(7, timeout=5, poll=0)
+        with patch.object(smoke_desktop, "window_running", return_value=True):
+            with self.assertRaisesRegex(SystemExit, "stayed open after its launcher was gone"):
+                wait_for_window_exit(7, timeout=0.02, poll=0.01)
+
+    def test_kills_the_launcher_before_the_check_and_cleans_up_after_a_failure(self):
+        launcher = Mock(pid=1)
+        launcher.poll.return_value = 1
+        failure = SystemExit("the window stayed open after its launcher was gone")
+
+        def window_exit(pid):
+            launcher.kill.assert_called_once_with()
+            raise failure
+
+        with (
+            patch.object(smoke_desktop, "Popen", return_value=launcher),
+            patch.object(smoke_desktop, "run") as run,
+            patch.object(smoke_desktop, "wait_for_window", return_value=7),
+            patch.object(smoke_desktop, "wait_for_window_exit", side_effect=window_exit),
+            patch.object(smoke_desktop, "read_state", return_value=self.state()),
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                check_window_closes_without_launcher(Path("target/debug"))
+
+        self.assertIs(raised.exception, failure)
+        killed = [args.args[0] for args in run.call_args_list if args.args[0][0] == "taskkill"]
+        self.assertEqual(
+            [(command[3], command[5]) for command in killed],
+            [
+                ("PID eq 7", "IMAGENAME eq ads-shell.exe"),
+                ("PID eq 8", "IMAGENAME eq ads-daemon.exe"),
+                ("PID eq 9", "IMAGENAME eq ads-ptyhost.exe"),
+            ],
+        )
