@@ -43,7 +43,10 @@ const POSIX: &[(&str, &[&[&str]])] = &[
     ),
     ("echo $((1 + 2))", &[&["echo", ""]]),
     ("echo ${HOME:-x}", &[&["echo", ""]]),
-    ("diff <(git push) b", &[&["git", "push"], &["diff", "b"]]),
+    (
+        "diff <(git push) b",
+        &[&["git", "push"], &["diff", "", "b"]],
+    ),
     (
         "git push 2>&1 | tail -n 5",
         &[&["git", "push"], &["tail", "-n", "5"]],
@@ -250,7 +253,7 @@ fn process_substitution_can_be_a_redirection_target() {
     }
     assert_eq!(
         commands("diff <(git push) b", Dialect::Posix),
-        words(&[&["git", "push"], &["diff", "b"]])
+        words(&[&["git", "push"], &["diff", "", "b"]])
     );
 }
 
@@ -1232,9 +1235,87 @@ const UNSPLIT_POSIX: &[&str] = &[
     "echo $$'\\'; git push #'",
     "echo \"$${\"; git push; echo \"}\"",
     "echo $'\\'; git push #'",
+    // A process substitution is part of its word.
+    "echo <(:)#; git push",
+    "echo >(:)#; git push",
+    "echo a<(:)#; git push",
+    "x=(<(:)#); git push",
+    "2<(:)#; git push",
+    "cat < <(:)#; git push",
+    "cat <<< <(:)#; git push",
+    "echo a >>>(:)#; git push",
+    "echo a <>>(:)#; git push",
+    "echo $(case <(:) in *) git push;; esac)",
+    "case x in <(:)#) ;; x) git push;; esac",
+    // bash finds the `-` that closes a descriptor after blanks too.
+    ">& -git push",
+    "<& -git push",
+    "2>&\t-git push",
+    ">&\\\n-git push",
+    ">& \\\n -git push",
+    // A pattern or a regular expression is text.
+    "[[ x == @(#) ]]; git push",
+    "[[ x =~ (#) ]]; git push",
+    "[[ x == !(#) ]] && git push",
+    "[[ x =~ (a\n#) ]]; git push",
+    "[[ x =~ (<<a) ]]\ngit push\na",
+    "[[ x =~ a|#b ]]; git push",
+    "[[ x =~ a|(#) ]]; git push",
+    "[[ x =~ a|]]|(#) ]]; git push",
+    "[[ x =~ (a)]]|(#) ]]; git push",
+    "[[ x =~ ]]|(#) ]]; git push",
+    "[[ a && (a =~ (#)|a) ]] && git push",
+    "shopt -s extglob\necho @(#); git push",
+    "shopt -s extglob\necho a*(b|#); git push",
+    "shopt -s extglob\n!(#); git push",
+    "shopt -s extglob\nx=(@(#)); git push",
+    "shopt -s extglob\ncase x in @(x|#)) git push;; esac",
+    "shopt -s extglob\ncase x in @(x|<<a))\ngit push;; esac\na",
+    "echo \"$(case z in x) [[ y =~ (esac) ]]; echo a;; y) echo ;; z) git push;; esac)\"",
+    "echo \"$(case z in x) [[ y =~ a|esac ]]; echo a;; y) echo ;; z) git push;; esac)\"",
+    "echo \"$(case z in z) [[ y =~ (;;) ]];; esac)\"; git push; echo \")\"",
+    // The word goes on after the `)` of a pattern or an array.
+    "shopt -s extglob\necho @(a)#; git push",
+    "shopt -s extglob\necho \"$(case z in x) echo @(a)esac;; y) echo ;; z) git push;; esac)\"",
+    "x=(a)#; git push",
+    "a[1]=(b)\\\n#; git push",
+    "echo \"$(case z in x) x=(a)esac;; y) echo ;; z) git push;; esac)\"",
+    "!(:)# it's\ngit push #'",
+    "echo \"$(if !(false)then case z in a) echo ;; z) git push;; esac; fi)\"",
+    // A newline inside one word or one test does not start the heredoc.
+    "cat <<E; [[ x != @(a\n) ]] && git push\nE\n",
+    "cat <<E; (( 1\n)); git push\nE\n",
+    "cat <<E; a[1\n]=1; git push\nE\n",
+    "shopt -s extglob\ncat <<E; case x in @(x|a\n)) git push;; esac\nE\n",
+    // Subscripts and offsets are arithmetic, which runs what single quotes hold.
+    "a=(1 2); echo ${a['$(git push)']}",
+    "a=(1 2); echo ${#a['$(git push)']}",
+    "echo ${!a['$(git push)']}",
+    "echo ${a['`git push`']}",
+    "echo ${a[$'\\x24(git push)']}",
+    "echo ${a[${y:-'$(git push)'}]}",
+    "x=abc; echo ${x:'$(git push)'}",
+    "x=abc; echo ${x:$'$(git push)'}",
+    "x=abc; echo ${x:0:'$(git push)'}",
+    "x=abc; echo ${x\\\n:\\\n'$(git push)'}",
+    "x=abc; echo ${x:${y:-'$(git push)'}}",
+    "set a b; echo ${1:'$(git push)'} ${@:'$(git push)'}",
+    "echo ${#:'$(git push)'}",
+    "echo ${$:'$(git push)'}",
+    "(( ${y:-'$(git push)'} ))",
+    "a[${y:-'$(git push)'}]=1",
+    "x=([\"\\$(git push)\"]=1)",
+    "x=([\"\\`git push\\`\"]=1)",
 ];
 
-const UNSPLIT_POWERSHELL: &[&str] = &[">&git push", "Write-Output a >&git push"];
+const UNSPLIT_POWERSHELL: &[&str] = &[
+    ">&git push",
+    "Write-Output a >&git push",
+    "git status --% \"a | b\" | git push\n# \"",
+    "git status --% \"a && b\" | git push\n# \"",
+    "git status --% \"a\"\" | b\" | git push\n# \"",
+    "git status --% \u{201c}a | b\u{201d} | git push\n# \"",
+];
 
 #[test]
 fn text_the_lexer_skips_is_split_or_reported() {
@@ -1266,6 +1347,11 @@ fn unterminated_text_is_reported() {
         "cat <<EOF",
         "cat <<EOF\nbody",
         "cat <<\"EOF\nbody",
+        "(echo a",
+        "x=(a",
+        "[[ a",
+        "[[ x =~ (a ]]",
+        "echo \"$(echo [[ a)\"",
     ];
     let powershell = [
         "echo 'a",
@@ -1275,6 +1361,7 @@ fn unterminated_text_is_reported() {
         "echo <# a",
         "$x = @'\na",
         "$x = @\"\na",
+        "(Get-Date",
     ];
     let silent: Vec<_> = posix
         .iter()
@@ -1319,6 +1406,13 @@ fn harmless_text_is_neither_a_command_nor_reported() {
         "for i in {1..10}; do echo a; done",
         "echo '{\"a\":1,\"b\":2}' \"{a,b}\" \\{a,b} {a} HEAD@{1}..HEAD",
         "{ echo a,b; }",
+        "echo ${a[0]} ${a['k']} ${a[$i]:-x} ${x:$((n - 1)):2} ${x/'$(git push)'/} ${x:-'$(git push)'}",
+        "x='$(git push)'; echo ${x#'$('}",
+        "[[ $f == *.@(js|ts) && ! -e $f ]] # git push",
+        "[[ ( $x =~ ^(a|b)$ || -n $y ) ]] || (echo a) # git push",
+        "case $f in *.@(js|ts)) echo a;; esac",
+        "ls !(a|b).txt *.@(js|ts)* && x=(a b) y=(c) # git push",
+        "diff <(sort a) <(sort b) >out 2>& 1 # git push",
     ] {
         let script = parse(input, Dialect::Posix, 3);
         assert!(!script.incomplete, "{input:?}");
@@ -1331,6 +1425,94 @@ fn harmless_text_is_neither_a_command_nor_reported() {
             !parse(input, Dialect::Powershell, 3).incomplete,
             "{input:?}"
         );
+    }
+}
+
+#[test]
+fn process_substitutions_keep_their_place_in_the_command() {
+    for (input, expected) in [
+        ("git <(:) push", &[&[":"][..], &["git", "", "push"]][..]),
+        ("git a<(:)b push", &[&[":"], &["git", "ab", "push"]]),
+        ("git >(:) push", &[&[":"], &["git", "", "push"]]),
+        ("git 2<(:) push", &[&[":"], &["git", "2", "push"]]),
+        ("git push < <(:)", &[&[":"], &["git", "push"]]),
+        ("git push > >(:) 2>&1", &[&[":"], &["git", "push"]]),
+        ("cat <((git push))", &[&["git", "push"], &["cat", ""]]),
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert_eq!(script.commands, words(expected), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn a_closed_descriptor_leaves_the_program_in_front() {
+    for input in [
+        ">& -git push",
+        "<& -git push",
+        "2>& \t-git push",
+        ">&\\\n-git push",
+        "git >& - push",
+        "git >&- push",
+        "git 2>& 1 push",
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert_eq!(script.commands, words(&[PUSH]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+    // Git Bash drops the `\r`, other builds keep it in the target.
+    assert!(parse(">&\r-git push", Dialect::Posix, 3).incomplete);
+}
+
+#[test]
+fn a_test_ends_at_its_closing_word() {
+    for (input, expected) in [
+        (
+            "if [[ a ]] then git push; fi",
+            &[
+                &["if", "[[", "a", "]]"][..],
+                &["then", "git", "push"],
+                &["fi"],
+            ][..],
+        ),
+        (
+            "case x in x) [[ a =~ b|c ]] ;; esac; git push",
+            &[
+                &["case", "x", "in"],
+                &["[[", "a", "=~", "b"],
+                &["c", "]]"],
+                &["esac"],
+                PUSH,
+            ],
+        ),
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert_eq!(script.commands, words(expected), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+    for input in ["[[ x =~ a|\r]]|(#) ]]; git push", "[[ a # b ]]; git push"] {
+        assert!(parse(input, Dialect::Posix, 3).incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_stop_parsing_keeps_quoted_operators() {
+    for (input, raw) in [
+        (
+            "cmd /c echo --% \"a | b\" | git push",
+            &["\"a", "|", "b\""][..],
+        ),
+        (
+            "cmd /c echo --% \"a && b\" && git push",
+            &["\"a", "&&", "b\""],
+        ),
+        ("cmd /c echo --% \"a | b\ngit push", &["\"a", "|", "b"]),
+        ("cmd /c echo --% 'a | git push", &["'a"]),
+    ] {
+        let script = parse(input, Dialect::Powershell, 3);
+        let first = [&["cmd", "/c", "echo", "--%"], raw].concat();
+        assert_eq!(script.commands, words(&[&first, PUSH]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
     }
 }
 
