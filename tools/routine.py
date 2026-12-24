@@ -3,8 +3,8 @@
 Each command answers one check in one call with capped output:
 - threads <pr...>  : unresolved review threads as path:line [author] severity: title,
                      prefixed with repo#number when several PRs are given
-- ci <pr|run>      : pending count, failed checks as workflow / name, failed run ids, error lines
-                     and context before ##[error]
+- ci <pr|run>      : pending count, failed checks as workflow / name, runs that are pending or blocked
+                     without a check to show it, failed run ids, error lines and context before ##[error]
 - lanes            : worktrees with branch, dirty files, ahead/behind, last commit age, open PR
 - issues           : open issues, marked when an open PR branch covers them (not queued work)
 - orient [path]    : branch, status, last commits, ahead/behind, diff --stat against merge base
@@ -36,7 +36,18 @@ FAILED_CONCLUSIONS = frozenset({
     "failure", "timed_out", "startup_failure", "action_required", "cancelled",
 })
 OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref}"
-SEVERITY_RE = re.compile(r"\b(critical|high|medium|low|nit|info|p[0-3])\b", re.IGNORECASE)
+# A severity counts only as a label: it starts the headline or a "|" or "·" segment and is closed by
+# markup, punctuation or the segment end, so "low latency" in a title is not one.
+SEVERITY_RE = re.compile(
+    r"(?:^|[|·])[\W_]*(?:severity\W+)?"
+    r"(?:(critical|high|medium|low|major|minor|trivial|nit|info)(?:\s+severity)?"
+    r"(?=\s*(?:$|[|·:])|[\])*_]+(?!\w)|\s+[-–—]\s)|(p[0-3])\b)",
+    re.IGNORECASE,
+)
+LABEL_LINE_END_RE = re.compile(r"[\s\])*_:]*(?:$|[|·])")
+# Code spans are matched first so that a tag quoted in a title survives.
+CODE_OR_TAG_RE = re.compile(r"(`[^`\n]*`)|</?(?:picture|source|img|sub|sup|br|span|strong|em|details|summary)\b[^<>]*>")
+BOLD_LINE_RE = re.compile(r"^\*\*(.+)\*\*[ \t]*$", re.MULTILINE)
 # Terminal sequences (CSI, then OSC and other strings, then short escapes), then lone control characters.
 CONTROL_RE = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]"
@@ -148,10 +159,22 @@ def parse_json_lines(text: str) -> list[dict]:
     return records
 
 
-def comment_title(body: str) -> str:
-    """First line of a review comment, after any leading HTML comments."""
-    text = LEADING_COMMENTS_RE.sub("", body).strip()
-    return text.splitlines()[0] if text else ""
+def comment_headline(body: str) -> tuple[str, str]:
+    """Return (severity or "NONE", title) of a review comment, ignoring leading HTML comments and tags.
+
+    The title is the first line, or the next bold line when the first one only lists labels.
+    """
+    text = CODE_OR_TAG_RE.sub(lambda m: m.group(1) or "", LEADING_COMMENTS_RE.sub("", body)).strip()
+    if not text:
+        return "NONE", ""
+    title = text.splitlines()[0]
+    match = SEVERITY_RE.search(title)
+    if not match:
+        return "NONE", title
+    if LABEL_LINE_END_RE.match(title, match.end()):
+        bold = BOLD_LINE_RE.search(text, len(title))
+        title = bold.group(1) if bold else title
+    return (match.group(1) or match.group(2)).upper(), title
 
 
 def fetch_open_prs(token: str, repo: str = GITHUB_REPO) -> tuple[list[tuple[int, str]], str | None]:
@@ -200,9 +223,7 @@ def cmd_threads(argv: list[str]) -> int:
             return 1
         prefix = f"{repo}#{pr_num} " if len(prs) > 1 else ""
         for thread in parse_json_lines(result.stdout):
-            title = comment_title(thread.get("title") or "")
-            sev = SEVERITY_RE.search(title)
-            severity = sev.group(1).upper() if sev else "NONE"
+            severity, title = comment_headline(thread.get("title") or "")
             all_threads.append(
                 f"{prefix}{thread.get('path') or '?'}:{thread.get('line') or '?'} "
                 f"[{thread.get('author') or '?'}] {severity}: {title}"
@@ -270,6 +291,29 @@ def parse_failed_log(log: str, cleanup: set[str] = frozenset()) -> tuple[list[st
     return lines[max(0, real_errors[0] - 10):real_errors[0]], [lines[i] for i in real_errors]
 
 
+def unexplained_runs(runs: list[dict], checks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Return (unfinished, blocked) newest runs whose state none of their own checks shows.
+
+    A run waiting for approval, failed at startup or queued may have no check at all. Only a newer run
+    of the same workflow and event replaces a run: a manual run does not approve a pull request run.
+    """
+    newest: dict[tuple, dict] = {}
+    for run in sorted(runs, key=lambda run: run["id"]):
+        newest[(run.get("workflow"), run.get("event"))] = run
+    shown: dict[str, set] = {}
+    for check in checks:
+        shown.setdefault(check["run"], set()).add(check.get("conclusion"))
+    unfinished, blocked = [], []
+    for run in newest.values():
+        conclusions = shown.get(str(run["id"]), set())
+        if run.get("conclusion") is None:
+            if None not in conclusions:
+                unfinished.append(run)
+        elif run["conclusion"] in FAILED_CONCLUSIONS and not conclusions & FAILED_CONCLUSIONS:
+            blocked.append(run)
+    return unfinished, blocked
+
+
 def cmd_ci(argv: list[str]) -> int:
     """Show failed CI checks, run ids, error lines and context."""
     parser = command_parser("ci", "Failed CI checks, run ids, error lines and context before ##[error]", repo=True)
@@ -296,7 +340,8 @@ def cmd_ci(argv: list[str]) -> int:
         # A check run does not carry its workflow; the run its URL points to does.
         runs_result = run_gh([
             "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--paginate",
-            "--jq", ".workflow_runs[] | {id: .id, workflow: .workflow_id, name: .name}",
+            "--jq", ".workflow_runs[] | {id: .id, workflow: .workflow_id, name: .name, "
+                    "event: .event, status: .status, conclusion: .conclusion}",
         ], token=token)
         for response in (result, runs_result):
             if response.returncode != 0:
@@ -304,8 +349,9 @@ def cmd_ci(argv: list[str]) -> int:
                 return 1
 
         runs = {str(run.get("id")): run for run in parse_json_lines(runs_result.stdout)}
+        checks = parse_json_lines(result.stdout)
         latest: dict[tuple, dict] = {}
-        for check in parse_json_lines(result.stdout):
+        for check in checks:
             m = RUN_URL_RE.search(check.get("url") or "")
             check["run"] = m.group(1) if m else None
             run = runs.get(check["run"], {})
@@ -317,9 +363,16 @@ def cmd_ci(argv: list[str]) -> int:
 
         failed = [check for check in latest.values() if check.get("conclusion") in FAILED_CONCLUSIONS]
         run_ids = list(dict.fromkeys(check["run"] for check in failed if check["run"]))
-        pending = sum(check.get("conclusion") is None for check in latest.values())
-        output_lines = [f"Pending checks: {pending}", "Failed checks:"]
-        output_lines.extend([f"  {check['label']} (id: {check['id']})" for check in failed] or ["  (none)"])
+        unfinished, blocked = unexplained_runs(list(runs.values()), checks)
+        pending = sum(check.get("conclusion") is None for check in latest.values()) + len(unfinished)
+        output_lines = [f"Pending checks: {pending}"]
+        output_lines.extend(f"  {run.get('name') or '?'} (run: {run['id']}, {run.get('status') or '?'})"
+                            for run in unfinished)
+        output_lines.append("Failed checks:")
+        # A run without a failed check has no failed log to fetch.
+        output_lines.extend([f"  {check['label']} (id: {check['id']})" for check in failed]
+                            + [f"  {run.get('name') or '?'} (run: {run['id']}, {run['conclusion']})" for run in blocked]
+                            or ["  (none)"])
         output_lines.append("")
     else:
         run_ids = [str(args.target)]

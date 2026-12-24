@@ -709,6 +709,54 @@ class ThreadTitles(unittest.TestCase):
         self.assertEqual(self._threads("Low: drop `<!-- x -->`"), "a.py:1 [bot] LOW: Low: drop `<!-- x -->`")
 
 
+class ThreadSeverity(unittest.TestCase):
+    ICON = ('<picture><img src="https://storage.example.com/review-comment-icons-v1/amber-16.svg" width="16" '
+            'height="16" align="absmiddle" alt=""></picture>')
+
+    def _threads(self, body):
+        node = {"path": "a.py", "line": 1, "author": "bot", "title": body}
+        _, out, _, _ = run_cli(routine.cmd_threads, ["1"], lambda a: cp(json.dumps(node)))
+        return out.strip()
+
+    def test_label_line_gives_the_severity_and_the_next_bold_line_the_title(self):
+        for label in ("Critical", "Major", "Minor", "Trivial"):
+            for note in ("", "<!-- reachability -->\n\n"):
+                with self.subTest(label=label, note=note):
+                    body = (f"<!-- generated:v1 -->\n\n**{self.ICON} {label}** · **Functional Correctness** · "
+                            f"**Low value**\n\n{note}**Use the `send` date, not the start date.**\n\n"
+                            "If the command starts before midnight, **it repeats**.\n")
+                    self.assertEqual(self._threads(body),
+                                     f"a.py:1 [bot] {label.upper()}: Use the `send` date, not the start date.")
+
+    def test_label_forms_are_severities(self):
+        for headline, severity in (
+            ("_\U0001f534 Critical_", "CRITICAL"),
+            ("_\u26a0\ufe0f Potential issue_ | _\U0001f7e0 Major_", "MAJOR"),
+            ("[High] broken", "HIGH"),
+            ("**Medium** broken", "MEDIUM"),
+            ("Severity: low", "LOW"),
+            ("High severity: broken", "HIGH"),
+            ("nit - rename", "NIT"),
+            ("**<sub><sub>![P1 Badge](https://example.com/P1)</sub></sub> broken**", "P1"),
+        ):
+            with self.subTest(headline=headline):
+                self.assertIn(f"] {severity}: ", self._threads(headline))
+
+    def test_severity_words_in_prose_are_not_labels(self):
+        for title in ("Allow low latency mode", "Critical section is never released", "low-latency mode breaks",
+                      "Return info about `high` load"):
+            with self.subTest(title=title):
+                self.assertEqual(self._threads(title), f"a.py:1 [bot] NONE: {title}")
+
+    def test_separator_inside_a_title_does_not_replace_it(self):
+        self.assertEqual(self._threads("P2: `a | b` fails\n\n**Suggested fix**"), "a.py:1 [bot] P2: P2: `a | b` fails")
+
+    def test_titles_keep_code_and_type_parameters(self):
+        for title in ("P2: `<img>` needs a label", "P2: return Vec<T> here"):
+            with self.subTest(title=title):
+                self.assertEqual(self._threads(title), f"a.py:1 [bot] P2: {title}")
+
+
 class ThreadsOfSeveralPrs(unittest.TestCase):
     def test_each_line_names_its_pr(self):
         node = {"path": "a.py", "line": 1, "author": "bot", "title": "High: x"}
@@ -777,8 +825,9 @@ class JsonLineRecords(unittest.TestCase):
 
 
 class CheckIdentity(unittest.TestCase):
-    RUNS = [{"id": 10, "workflow": 1, "name": "CI"}, {"id": 20, "workflow": 2, "name": "Nightly"},
-            {"id": 30, "workflow": 1, "name": "CI"}]
+    RUNS = [{"id": 10, "workflow": 1, "name": "CI", "conclusion": "success"},
+            {"id": 20, "workflow": 2, "name": "Nightly", "conclusion": "success"},
+            {"id": 30, "workflow": 1, "name": "CI", "conclusion": "success"}]
 
     def _ci(self, *checks):
         def responder(args):
@@ -812,6 +861,77 @@ class CheckIdentity(unittest.TestCase):
     def test_check_without_a_run_is_named_by_its_app(self):
         out = self._ci(self._check(1, None, "failure", app="reviewer"), self._check(2, 10, "success"))
         self.assertIn("reviewer / unit (id: 1)", out)
+
+
+class RunsWithoutChecks(unittest.TestCase):
+    """A run that is blocked, failed at startup or queued has no check run to show for it."""
+
+    @staticmethod
+    def _run(run_id, conclusion, status="completed", workflow=1, event="pull_request"):
+        return {"id": run_id, "workflow": workflow, "name": "CI", "event": event, "status": status,
+                "conclusion": conclusion}
+
+    @staticmethod
+    def _check(check_id, run_id, conclusion, name="unit"):
+        return {"name": name, "id": check_id, "url": f"https://github.com/o/r/actions/runs/{run_id}/job/{check_id}",
+                "app": "github-actions", "conclusion": conclusion}
+
+    def _ci(self, runs, checks=()):
+        def responder(args):
+            if args[1].endswith("/pulls/1"):
+                return cp(SHA)
+            rows = checks if "/check-runs" in args[1] else runs if "head_sha=" in args[1] else []
+            return cp("\n".join(json.dumps(row) for row in rows))
+        rc, out, _, calls = run_cli(routine.cmd_ci, ["1"], responder)
+        self.assertEqual(rc, 0)
+        return out, [c[2] for c in calls if c[:2] == ["run", "view"]]
+
+    def test_run_state_is_requested(self):
+        _, _, _, calls = run_cli(routine.cmd_ci, ["1"], lambda a: cp(SHA if a[1].endswith("/pulls/1") else ""))
+        query = next(c for c in calls if "head_sha=" in c[1])[-1]
+        for field in (".event", ".status", ".conclusion"):
+            self.assertIn(field, query)
+
+    def test_blocked_run_is_reported_without_asking_for_its_log(self):
+        for conclusion in ("action_required", "startup_failure", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                out, logs = self._ci([self._run(10, conclusion)])
+                self.assertIn(f"CI (run: 10, {conclusion})", out)
+                self.assertNotIn("(none)", out)
+                self.assertEqual(logs, [])
+
+    def test_unfinished_run_is_pending(self):
+        for status in ("queued", "waiting", "in_progress"):
+            for checks in ([], [self._check(1, 10, "success")]):
+                with self.subTest(status=status, checks=len(checks)):
+                    out, _ = self._ci([self._run(10, None, status)], checks)
+                    self.assertIn("Pending checks: 1", out)
+                    self.assertIn(f"CI (run: 10, {status})", out)
+                    self.assertIn("(none)", out)
+
+    def test_success_of_another_event_does_not_hide_a_blocked_run(self):
+        for blocked, passed in ((30, 20), (20, 30)):
+            with self.subTest(blocked=blocked):
+                out, _ = self._ci([self._run(blocked, "action_required"),
+                                   self._run(passed, "success", event="workflow_dispatch")],
+                                  [self._check(1, passed, "success")])
+                self.assertIn(f"CI (run: {blocked}, action_required)", out)
+
+    def test_run_replaced_by_a_newer_one_is_ignored(self):
+        for conclusion, status in (("cancelled", "completed"), (None, "queued")):
+            with self.subTest(conclusion=conclusion):
+                out, _ = self._ci([self._run(10, conclusion, status), self._run(30, "success")],
+                                  [self._check(1, 30, "success")])
+                self.assertIn("Pending checks: 0", out)
+                self.assertIn("(none)", out)
+
+    def test_run_explained_by_its_checks_is_not_repeated(self):
+        out, logs = self._ci([self._run(10, "failure")], [self._check(1, 10, "failure")])
+        self.assertNotIn("(run: 10", out)
+        self.assertEqual(logs, ["10"])
+        out, _ = self._ci([self._run(10, None, "in_progress")], [self._check(1, 10, None)])
+        self.assertIn("Pending checks: 1", out)
+        self.assertNotIn("(run: 10", out)
 
 
 class LogBytes(unittest.TestCase):
