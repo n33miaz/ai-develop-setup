@@ -134,6 +134,9 @@ def job_named(workflow, name):
     return next(job for job in windows_jobs(workflow) if f"    name: {name}\n" in job)
 
 
+DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
+
+
 class WindowsJobLayoutTest(unittest.TestCase):
     def setUp(self):
         self.workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -154,7 +157,7 @@ class WindowsJobLayoutTest(unittest.TestCase):
             self.assertIn("          shared-key: windows-small\n", job, name)
             save = re.search(r"^          save-if: (.+)$", job, re.M)[1]
             if save != "false":
-                self.assertIn("refs/heads/develop", save)
+                self.assertEqual(save, DEVELOP_SAVE, name)
                 savers.append(name)
             # A chave do cache inclui as variáveis CARGO_*: valores diferentes separariam os caches.
             settings.add(re.search(r"^    env:\n((?:      .+\n)+)", job, re.M)[1])
