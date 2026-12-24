@@ -434,7 +434,7 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 | `include_diffs` | `false` | Com `false`, recusa `git diff`, `git log` com opções que mostram trechos e `git status -v`. Com `true`, libera os três casos. |
 | `case_sensitive_paths` | `false` | Diferencia maiúsculas na comparação de caminhos. |
 
-As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Nenhuma chave desliga essa exclusão.
+As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Um caminho que começa com `/` e não informa a unidade é comparado com as pastas restritas de qualquer unidade. Nenhuma chave desliga essa exclusão.
 
 Só passa um comando simples: aspas, escape, encadeamento, redirecionamento, variável, curinga, opção global do `git` além de `-C` e `--no-pager` e qualquer outro programa são recusados.
 

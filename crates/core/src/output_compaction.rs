@@ -116,31 +116,55 @@ impl OutputCompactionPolicy {
         if restricted.is_empty() {
             return false;
         }
-        let Some(path) = self.components(path) else {
+        let Some(paths) = self.readings(path) else {
             return true;
         };
         restricted.iter().any(|folder| {
-            self.components(folder)
-                .is_none_or(|folder| path.starts_with(&folder) || folder.starts_with(&path))
+            self.readings(folder).is_none_or(|folders| {
+                paths
+                    .iter()
+                    .any(|path| folders.iter().any(|folder| path.overlaps(folder)))
+            })
         })
     }
 
-    /// Treats the `/c/dir` spelling of POSIX shells on Windows as `c:/dir`.
-    fn components(&self, path: &str) -> Option<Vec<String>> {
+    /// `/c/dir` is `c:/dir` in POSIX shells on Windows and a folder of the
+    /// current drive in other programs, so it has both readings.
+    fn readings(&self, path: &str) -> Option<Vec<Location>> {
         let mut parts = split_path(path, self.case_sensitive_paths)?;
-        if parts.first().is_some_and(|root| root == "/")
-            && parts
-                .get(1)
-                .is_some_and(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
-        {
-            parts.remove(0);
-            parts[0].push(':');
-        }
         // Drive letters never differ by case.
-        if let Some(drive) = parts.first_mut().filter(|part| part.ends_with(':')) {
-            drive.make_ascii_lowercase();
+        let root = parts.remove(0).to_ascii_lowercase();
+        if root != "/" {
+            return Some(vec![Location {
+                drive: Some(root),
+                parts,
+            }]);
         }
-        Some(parts)
+        let mut readings = Vec::new();
+        if let Some(letter) = parts
+            .first()
+            .filter(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
+        {
+            readings.push(Location {
+                drive: Some(format!("{}:", letter.to_ascii_lowercase())),
+                parts: parts[1..].to_vec(),
+            });
+        }
+        readings.push(Location { drive: None, parts });
+        Some(readings)
+    }
+}
+
+struct Location {
+    /// `None` when the path does not name one: it may be on any drive.
+    drive: Option<String>,
+    parts: Vec<String>,
+}
+
+impl Location {
+    fn overlaps(&self, other: &Self) -> bool {
+        (self.drive.is_none() || other.drive.is_none() || self.drive == other.drive)
+            && (self.parts.starts_with(&other.parts) || other.parts.starts_with(&self.parts))
     }
 }
 
@@ -206,9 +230,16 @@ fn abbreviates(arg: &str, options: &[&str]) -> bool {
         && options.iter().any(|option| option.starts_with(name))
 }
 
+/// Git groups short options; the text after `-S` and `-G` is a search value.
+fn short_group_shows_hunks(arg: &str) -> bool {
+    arg.strip_prefix('-')
+        .filter(|group| !group.starts_with('-'))
+        .and_then(|group| group.split(['S', 'G']).next())
+        .is_some_and(|options| options.contains(['p', 'u', 'c', 'U', 'L', 'W']))
+}
+
 fn log_shows_hunks(arg: &str) -> bool {
-    ["-p", "-u", "-c"].contains(&arg)
-        || ["-U", "-L", "-W"].iter().any(|flag| arg.starts_with(flag))
+    short_group_shows_hunks(arg)
         || abbreviates(
             arg,
             &[

@@ -93,6 +93,8 @@ fn listed_commands_are_compactable() {
         "git status -sb",
         "git log -20 --oneline",
         "git log --color --pretty=format:%h HEAD~3",
+        "git log -Supdate",
+        "git log -wGupdate",
         "git --no-pager log main..topic",
         "git -C sub status",
         "ls -la",
@@ -110,6 +112,13 @@ fn diff_output_is_excluded_by_default() {
         "git log -p",
         "git log -u -3",
         "git log -U8",
+        "git log -pw",
+        "git log -wp",
+        "git log -zp",
+        "git log -wu",
+        "git log -wc",
+        "git log -wU1",
+        "git log -wL1:file.rs",
         "git log --patch",
         "git log --pat",
         "git log --patch-with-stat",
@@ -253,6 +262,53 @@ fn arguments_cannot_reach_a_restricted_folder() {
             ),
             Err(Refusal::RestrictedFolder),
             "{command}"
+        );
+    }
+}
+
+#[test]
+fn paths_without_a_drive_cannot_reach_a_restricted_folder() {
+    let policy = executor();
+    let restricted = ["C:/work/restricted"];
+    for command in [
+        "git -C /work/restricted status",
+        "git -C /work -C restricted status",
+        "git -C /c/work/restricted status",
+        "git log -- /work/restricted/file",
+        "ls /work/restricted",
+        "ls /work/open/../restricted",
+        "ls /",
+    ] {
+        for cwd in ["C:/work/open", "/c/work/open"] {
+            assert_eq!(
+                decide_in(&policy, command, cwd, &[], &restricted),
+                Err(Refusal::RestrictedFolder),
+                "{command} in {cwd}"
+            );
+        }
+    }
+    for command in ["ls /work/open", "ls /c/work/open", "ls D:/work/restricted"] {
+        assert_eq!(
+            decide_in(&policy, command, "C:/work/open", &[], &restricted),
+            Ok(()),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn either_side_may_omit_the_drive() {
+    let policy = executor();
+    for (cwd, restricted) in [
+        ("/work/restricted/repo", "C:/work/restricted"),
+        ("C:/work/restricted/repo", "/work/restricted"),
+        ("C:/c/restricted", "/c/restricted"),
+        ("/c/restricted", "C:/c/restricted"),
+    ] {
+        assert_eq!(
+            decide_in(&policy, "git status", cwd, &[], &[restricted]),
+            Err(Refusal::RestrictedFolder),
+            "{cwd} with {restricted}"
         );
     }
 }
