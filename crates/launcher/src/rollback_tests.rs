@@ -197,6 +197,29 @@ fn a_switch_that_stopped_before_its_journal_line_is_recorded_not_repeated() {
     assert_eq!(lines, [format!("rollback: done ({V1} -> {V2})")]);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_switch_waiting_for_its_journal_line_is_not_undone_while_the_versions_folder_is_held() {
+    let data = two_versions();
+    product(&data).switch_current(V1).unwrap();
+    let journal = journal_text(&data);
+    let daemon = daemon_file(&data, V1);
+    let versions = daemon.ancestors().nth(3).unwrap();
+    let held = crate::supervisor::tests::hold_folder(versions);
+
+    let error = rollback(&data, true, false).unwrap_err();
+
+    assert!(
+        error.starts_with("current version cannot be read"),
+        "{error}"
+    );
+    assert_eq!(journal_text(&data), journal);
+    drop(held);
+    assert_eq!(current(&data).as_deref(), Some(V1));
+    let lines = rollback(&data, true, false).unwrap();
+    assert_eq!(lines, [format!("rollback: already_done ({V1})")]);
+}
+
 #[test]
 fn a_previous_version_changed_on_disk_is_refused_and_current_stays() {
     let data = two_versions();

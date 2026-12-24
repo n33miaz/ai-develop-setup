@@ -989,6 +989,22 @@ pub(crate) fn folder_link(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
+/// Another process that may add files to `folder`: the control folder check tolerates the handle,
+/// but an open that shares only reading fails with a sharing violation (32) until it is dropped.
+#[cfg(windows)]
+pub(crate) fn hold_folder(folder: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, SYNCHRONIZE,
+    };
+
+    fs::OpenOptions::new()
+        .access_mode(FILE_ADD_FILE.0 | SYNCHRONIZE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(folder)
+        .unwrap()
+}
+
 /// A link or junction in place of the folder is refused, never followed to its target.
 #[test]
 fn refuses_a_link_in_place_of_the_control_folder() {

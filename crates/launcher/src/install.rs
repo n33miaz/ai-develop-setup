@@ -442,6 +442,7 @@ impl ProductRoot {
     }
 
     /// The current version, or `None` when the pointer is missing or names no installed folder.
+    /// A folder that cannot be checked, for example while another process holds it, is an error.
     /// The pointer holds exactly the version name; any other byte, a newline included, names none.
     pub(crate) fn current_version(&self) -> io::Result<Option<String>> {
         let _root = match ControlDir::open_user_owned(&self.path, false) {
@@ -460,9 +461,7 @@ impl ProductRoot {
             result => result?,
         };
         if !safe_name(version, MAX_VERSION_LEN)
-            || self
-                .check_planned_entry(&versions.join(version), EntryKind::Directory)
-                .is_err()
+            || !self.is_planned_entry(&versions.join(version), EntryKind::Directory)?
         {
             return Ok(None);
         }
@@ -708,9 +707,17 @@ impl ProductRoot {
         path: &'a Path,
         kind: EntryKind,
     ) -> io::Result<CheckedEntry<'a>> {
+        CheckedEntry::open(&self.path, self.relative(path)?, kind)
+    }
+
+    /// Like `check_planned_entry`, but a missing entry or one of another kind is `false`.
+    fn is_planned_entry(&self, path: &Path, kind: EntryKind) -> io::Result<bool> {
+        CheckedEntry::is_present(&self.path, self.relative(path)?, kind)
+    }
+
+    fn relative<'a>(&self, path: &'a Path) -> io::Result<&'a Path> {
         self.ensure_inside(path)?;
-        let relative = path.strip_prefix(&self.path).map_err(io::Error::other)?;
-        CheckedEntry::open(&self.path, relative, kind)
+        path.strip_prefix(&self.path).map_err(io::Error::other)
     }
 
     /// Collects files and folders under `dir` (the folder itself included in `dirs`, parents before children).

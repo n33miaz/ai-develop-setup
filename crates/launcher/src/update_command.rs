@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Whether a failed observation may still succeed by asking again: the deadline ran out, or
-/// another process (an antivirus scan, an indexer) briefly holds a file of the new version.
+/// another process (an antivirus scan, an indexer) briefly holds a file or folder it needs.
 fn is_transient(error: &io::Error) -> bool {
     const SHARING_VIOLATION: i32 = 32;
     const LOCK_VIOLATION: i32 = 33;

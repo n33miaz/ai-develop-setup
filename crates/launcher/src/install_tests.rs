@@ -443,6 +443,39 @@ fn a_pointer_with_a_trailing_newline_is_current_for_no_reader() {
     assert!(root.recorded_pointer().is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_held_versions_folder_is_an_error_and_not_a_missing_version() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+        .unwrap();
+    let held = crate::supervisor::tests::hold_folder(&root.versions_dir());
+
+    let error = root.current_version().unwrap_err();
+
+    assert_eq!(error.raw_os_error(), Some(32), "{error}");
+    drop(held);
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+}
+
+#[test]
+fn only_a_missing_folder_or_another_entry_type_leaves_no_current_version() {
+    let root = root_in(&base());
+    root.install_version("1", |dir| fs::write(dir.join("bin"), "installed"))
+        .unwrap();
+    let version = root.versions_dir().join("1");
+    let moved = root.path().join("moved");
+    fs::rename(&version, &moved).unwrap();
+    assert_eq!(root.current_version().unwrap(), None);
+
+    write(&version, "a file");
+    assert_eq!(root.current_version().unwrap(), None);
+
+    fs::remove_file(&version).unwrap();
+    fs::rename(&moved, &version).unwrap();
+    assert_eq!(root.current_version().unwrap().as_deref(), Some("1"));
+}
+
 #[test]
 fn only_the_recovery_switch_leaves_a_version_without_a_receipt() {
     let root = root_in(&base());

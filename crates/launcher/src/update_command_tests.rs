@@ -1030,6 +1030,7 @@ mod held_files {
     use std::{cell::RefCell, os::windows::fs::OpenOptionsExt, time::Duration};
 
     use super::*;
+    use crate::supervisor::tests::hold_folder;
 
     const SHARE_NONE: u32 = 0;
     const SHARE_READ: u32 = 1;
@@ -1128,6 +1129,33 @@ mod held_files {
             assert!(product(&data).is_installed_current(V1).unwrap());
             assert_eq!(activation_history(&data), [V1]);
         }
+    }
+
+    #[test]
+    fn a_briefly_held_versions_folder_does_not_roll_back_the_new_version() {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+        let holder = Holder::new();
+        let mut clock = HolderClock::new(&holder, 1);
+        let checks = std::cell::Cell::new(0);
+
+        let line = update_on(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |product, target, remaining| {
+                if checks.replace(checks.get() + 1) == 0 {
+                    holder.file.replace(Some(hold_folder(&versions_of(&data))));
+                }
+                observe_activation(product, target, remaining)
+            },
+            &mut clock,
+        )
+        .unwrap();
+
+        assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+        assert_eq!((checks.get(), clock.waits), (2, 1));
+        assert!(product(&data).is_installed_current(V2).unwrap());
+        assert_eq!(activation_history(&data), [V1, V2]);
     }
 
     #[test]
