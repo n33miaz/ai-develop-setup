@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { ContractLocalApiServerMessageV12 } from './contracts'
+import type { ContractLocalApiServerMessageV13 } from './contracts'
 import type { Reply } from './ws'
 
-type ServerReply = Extract<ContractLocalApiServerMessageV12, { jsonrpc: '2.0' }>
+type ServerReply = Extract<ContractLocalApiServerMessageV13, { jsonrpc: '2.0' }>
 
 // Checked by tsc in the build: a command response in the server message that the client
 // reply union does not cover makes this assignment fail to compile.
@@ -31,12 +31,14 @@ describe('reply union', () => {
         state: 'enabled',
         policy: null,
         running_session_id: 'session-1',
+        tasks: [],
+        more_tasks: false,
       },
     }
     const idle: QueueGetReply = {
       jsonrpc: '2.0',
       id: '01JD0000000000000000000000',
-      result: { queue_id: 'queue-1', state: 'stopped', policy: null },
+      result: { queue_id: 'queue-1', state: 'stopped', policy: null, tasks: [], more_tasks: false },
     }
     expect(runningSession(running)).toBe('session-1')
     expect(runningSession(idle)).toBeUndefined()

@@ -169,7 +169,10 @@ describe('tool list', () => {
       if (command.method === 'queue.configured')
         return Promise.resolve({ ...reply, result: { queue_id } })
       if (command.method === 'queue.get')
-        return Promise.resolve({ ...reply, result: { queue_id, state: 'stopped', policy: null } })
+        return Promise.resolve({
+          ...reply,
+          result: { queue_id, state: 'stopped', policy: null, tasks: [], more_tasks: false },
+        })
       return Promise.resolve({ ...reply, result: { accepted: true, replayed: false } })
     })
     const t = createTranslator('en')

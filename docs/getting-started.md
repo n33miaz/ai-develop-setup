@@ -52,9 +52,9 @@ Siga [Abrir Claude ou Codex no navegador](../crates/daemon/README.md#abrir-claud
 
 ## 6. Adicionar uma tarefa
 
-Hoje a fila de tarefas só tem os controles do dono: criar, consultar, ligar e parar a fila (`queue.create`, `queue.get`, `queue.start`, `queue.stop`). A fila nasce parada. Na interface, abra **Fila de tarefas** ([cliente](../ui/README.md#fila-de-tarefas-e-aprovações)) e use **Criar fila** e **Ligar fila**; os comandos estão em [Fila de tarefas](../crates/daemon/README.md#fila-de-tarefas). Ações destrutivas em arquivos passam pelas [aprovações do portão](../crates/daemon/README.md#aprovações-do-portão).
+Na interface, abra **Fila de tarefas** ([cliente](../ui/README.md#fila-de-tarefas-e-aprovações)), clique em **Consultar** e, se a fila ainda não existir, em **Criar fila**. Com a fila criada, preencha **Texto da tarefa**, escolha **Pasta de trabalho** e **Ferramenta** e clique em **Adicionar tarefa**. A fila nasce parada: a tarefa espera até você clicar em **Ligar fila**.
 
-Ainda não há tela nem comando documentado para enfileirar uma tarefa nova; este passo será completado quando existir. O estado de cada módulo está em [modules.md](modules.md).
+Os comandos (`queue.create`, `queue.get`, `queue.add`, `queue.start`, `queue.stop`) estão em [Fila de tarefas](../crates/daemon/README.md#fila-de-tarefas). Ações destrutivas em arquivos passam pelas [aprovações do portão](../crates/daemon/README.md#aprovações-do-portão). O estado de cada módulo está em [modules.md](modules.md).
 
 ## 7. Desinstalar
 

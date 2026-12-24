@@ -35,8 +35,10 @@ use RecordTaskQueueV1State::{Enabled, Stopped};
 
 mod add;
 mod clock;
+mod list;
 pub use add::{ManualTaskAdmission, ManualTaskRefusal, ManualTaskRequest, admit_manual_task};
 pub use clock::{ClockAnchor, reanchor_admission_clock};
+pub use list::{TaskListLimit, list_tasks};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/queue.toml");
 
@@ -60,6 +62,10 @@ pub struct QueuePolicy {
     pub clock_rewind_seconds: u64,
     #[serde(default = "default_host_confirm_seconds")]
     pub host_confirm_seconds: NonZeroU64,
+    /// Only shapes what `queue.get` shows, so no event records it: a policy read from the log
+    /// carries the bundled value.
+    #[serde(default)]
+    pub task_list_limit: TaskListLimit,
 }
 
 impl QueuePolicy {
@@ -81,6 +87,7 @@ impl QueuePolicy {
             clock_skew_seconds: policy.clock_skew_seconds,
             clock_rewind_seconds: policy.clock_rewind_seconds,
             host_confirm_seconds: policy.host_confirm_seconds,
+            task_list_limit: TaskListLimit::default(),
         })
     }
 
@@ -716,6 +723,8 @@ pub fn replay_task<'a>(
 pub struct ReplayedQueue {
     /// One record per task, in creation order.
     pub tasks: Vec<RecordQueueTaskV3>,
+    /// Why each task now in `failed` failed, when the log says so.
+    pub failures: HashMap<CommonIdV1, EventQueueTaskStateChangedV2DataFailure>,
     pub anchor: Option<ClockAnchor>,
     /// Absent for a legacy queue with no recorded policy.
     pub policy: Option<QueuePolicy>,
@@ -739,6 +748,11 @@ pub fn replay_queue<'a>(
     let replayed = replay(None, log, owner_at)?;
     Ok(ReplayedQueue {
         tasks: replayed.tasks.iter().map(TaskProgress::record).collect(),
+        failures: replayed
+            .tasks
+            .iter()
+            .filter_map(|task| Some((task.creation.task_id.clone(), task.failure?)))
+            .collect(),
         anchor: replayed.anchor,
         policy: replayed.policy,
     })
@@ -751,6 +765,8 @@ struct TaskProgress<'a> {
     details: Option<(&'a CommonQueueTaskTitleV1, &'a CommonIdV1)>,
     state: CommonQueueTaskStateV1,
     attempts: u64,
+    /// Reason the last change gave for the failure; a later change clears it.
+    failure: Option<EventQueueTaskStateChangedV2DataFailure>,
     updated_at: &'a CommonTimestampV1,
 }
 
@@ -952,18 +968,21 @@ fn replay<'a>(
                     details,
                     state: Queued,
                     attempts: 0,
+                    failure: None,
                     updated_at: admitted.ts,
                 });
             }
             QueueLogEvent::TaskStateChanged(_) | QueueLogEvent::TaskStateChangedV2(_) => {
-                let (changed_task, from, to, recorded_attempts) = match event {
+                let (changed_task, from, to, recorded_attempts, failure) = match event {
                     QueueLogEvent::TaskStateChanged(change) => {
                         let data = &change.data;
-                        (&data.task_id, data.from, data.to, data.attempts.get())
+                        let attempts = data.attempts.get();
+                        (&data.task_id, data.from, data.to, attempts, None)
                     }
                     QueueLogEvent::TaskStateChangedV2(change) => {
                         let data = &change.data;
-                        (&data.task_id, data.from, data.to, data.attempts.get())
+                        let attempts = data.attempts.get();
+                        (&data.task_id, data.from, data.to, attempts, data.failure)
                     }
                     _ => unreachable!("task state change"),
                 };
@@ -995,6 +1014,7 @@ fn replay<'a>(
                     return Err(ReplayRefusal::InvalidChange);
                 }
                 *state = to;
+                task.failure = failure;
                 task.updated_at = event.ts();
             }
         }
@@ -1139,6 +1159,8 @@ pub fn remote_policy_change(
         clock_skew_seconds,
         clock_rewind_seconds,
         host_confirm_seconds,
+        // No event records it, so a remote change never carries it.
+        task_list_limit: _,
     } = current.ok_or(QueueRefusal::RemotePolicyUnknown)?;
     let QueuePolicy {
         attempt_limit: next_attempt_limit,
@@ -1150,6 +1172,7 @@ pub fn remote_policy_change(
         clock_skew_seconds: next_clock_skew_seconds,
         clock_rewind_seconds: next_clock_rewind_seconds,
         host_confirm_seconds: next_host_confirm_seconds,
+        task_list_limit: _,
     } = next;
     let loosened = [
         (

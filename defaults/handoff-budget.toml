@@ -1,6 +1,7 @@
 # Orçamento de contexto por papel de sessão, em tokens absolutos (ADR 0027).
 # Só decide quando avisar e quando pedir a troca; a passagem em si continua
 # exigindo consentimento, e handoff.toml com mode = "off" silencia tudo.
+# A linha de status só mostra estes limites, seja qual for o mode.
 
 # Depois do primeiro pedido de troca, repete o pedido a cada vez que o contexto
 # cresce mais isto, em tokens. De 1000 a 1000000.

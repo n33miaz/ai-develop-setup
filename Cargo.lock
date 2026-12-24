@@ -53,6 +53,7 @@ dependencies = [
 name = "ads-adapter-collectors"
 version = "0.0.0"
 dependencies = [
+ "ads-core",
  "serde",
  "serde_json",
  "toml",
@@ -77,7 +78,10 @@ name = "ads-adapter-relay"
 version = "0.0.0"
 dependencies = [
  "ads-contracts",
+ "log",
  "serde",
+ "serde_json",
+ "tokio-tungstenite",
  "toml",
 ]
 

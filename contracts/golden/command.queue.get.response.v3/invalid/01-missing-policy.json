@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "result": {
+    "queue_id": "queue-01",
+    "state": "stopped",
+    "tasks": [
+      {
+        "id": "task-01",
+        "title": "Fix the flaky parser test",
+        "workspace_alias": "docs",
+        "tool": "example-tool",
+        "state": "queued"
+      }
+    ],
+    "more_tasks": false
+  }
+}

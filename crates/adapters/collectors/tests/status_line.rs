@@ -2,6 +2,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 use ads_adapter_collectors::status_line::{Settings, render};
+use ads_core::handoff_budget::{DEFAULT_POLICY, HandoffBudget};
 
 fn settings(args: &[&str]) -> Result<Settings, String> {
     Settings::from_args(args.iter().map(|a| (*a).to_owned()))
@@ -9,6 +10,82 @@ fn settings(args: &[&str]) -> Result<Settings, String> {
 
 fn line(input: &str) -> Option<String> {
     render(input.as_bytes(), &settings(&[]).expect("defaults"))
+}
+
+fn line_with_policy(policy: &str, args: &[&str], tokens: u64) -> Option<String> {
+    let args = args.iter().map(|a| (*a).to_owned());
+    let settings = Settings::with_policy(policy, args).expect("valid options");
+    let input = format!(r#"{{"context_window":{{"current_usage":{tokens}}}}}"#);
+    render(input.as_bytes(), &settings)
+}
+
+const POLICY: &str = "repeat_every_tokens = 25000\n\
+    [roles.interactive]\nwarn_tokens = 90000\nswitch_tokens = 120000\n\
+    [roles.headless]\nwarn_tokens = 50000\nswitch_tokens = 80000\n\
+    [roles.short]\nwarn_tokens = 60000\n";
+
+#[test]
+fn default_limit_is_the_interactive_switch_point_of_the_shipped_policy() {
+    let policy = HandoffBudget::from_toml(DEFAULT_POLICY).expect("shipped policy");
+    let switch = policy.role("interactive").and_then(|r| r.switch_tokens());
+    let switch = switch.expect("interactive switch point") / 1000;
+    let expected = format!("context 1k/{switch}k | switch in {}k", switch - 1);
+    let input = r#"{"context_window":{"current_usage":1000}}"#;
+    assert_eq!(line(input), Some(expected));
+}
+
+#[test]
+fn limits_follow_the_policy_and_the_role() {
+    for (args, tokens, expected) in [
+        (&[][..], 100_000, "context 100k/120k | switch in 20k"),
+        (&[], 120_000, "context 120k/120k | switch now"),
+        (
+            &["--role", "headless"],
+            70_000,
+            "context 70k/80k | switch in 10k",
+        ),
+        (
+            &["--role", "headless", "--budget-tokens", "200000"],
+            70_000,
+            "context 70k/200k | switch in 130k",
+        ),
+    ] {
+        let line = line_with_policy(POLICY, args, tokens);
+        assert_eq!(line.as_deref(), Some(expected), "{args:?}");
+    }
+}
+
+#[test]
+fn role_without_switch_point_shows_the_warning_threshold_and_no_switch() {
+    let role = ["--role", "short"];
+    for (tokens, expected) in [(50_000, "context 50k/60k"), (70_000, "context 70k/60k")] {
+        let line = line_with_policy(POLICY, &role, tokens);
+        assert_eq!(line.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn unusable_policy_prints_nothing_unless_the_budget_is_given() {
+    let no_default_role =
+        "repeat_every_tokens = 25000\n[roles.other]\nwarn_tokens = 1000\nswitch_tokens = 2000\n";
+    let inverted = POLICY.replace("switch_tokens = 120000", "switch_tokens = 90000");
+    let below_display_unit = "repeat_every_tokens = 25000\n\
+        [roles.interactive]\nwarn_tokens = 1\nswitch_tokens = 999\n";
+    for policy in [
+        "",
+        "not toml",
+        no_default_role,
+        inverted.as_str(),
+        below_display_unit,
+    ] {
+        assert_eq!(line_with_policy(policy, &[], 5000), None, "{policy}");
+        assert_eq!(
+            line_with_policy(policy, &["--budget-tokens", "20000"], 5000).as_deref(),
+            Some("context 5k/20k | switch in 15k"),
+            "{policy}"
+        );
+    }
+    assert_eq!(line_with_policy("", &["--role", "headless"], 5000), None);
 }
 
 #[test]
@@ -99,6 +176,9 @@ fn invalid_options_are_rejected() {
         &["--budget-tokens", "many"],
         &["--budget-tokens", "999"],
         &["--language", "xx"],
+        &["--role"],
+        &["--role", "missing"],
+        &["--role", "missing", "--budget-tokens", "200000"],
         &["--other", "1"],
     ] {
         assert!(settings(args).is_err(), "{args:?}");
@@ -126,6 +206,16 @@ fn command_reads_stdin_with_byte_order_mark() {
     );
     assert!(output.status.success());
     assert_eq!(output.stdout, b"context 5k/250k | switch in 245k\n");
+}
+
+#[test]
+fn command_accepts_a_role() {
+    let output = run(
+        &["--role", "headless"],
+        br#"{"context_window":{"current_usage":5000}}"#,
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"context 5k/200k | switch in 195k\n");
 }
 
 #[test]

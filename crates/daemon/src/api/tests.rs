@@ -726,7 +726,7 @@ impl QueueControl for StubQueue {
         &self,
         _: &LocalSession,
         _: &CommonIdV1,
-    ) -> Result<ads_contracts::CommandQueueGetResponseV2Result, ApiError> {
+    ) -> Result<ads_contracts::CommandQueueGetResponseV3Result, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
     fn start(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {

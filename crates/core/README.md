@@ -94,7 +94,7 @@ O replay usa o `ts` do envelope de cada criação como relógio daquela admissã
 
 O cadastro responde pelo dono do aparelho em cada instante. Um aparelho mantém o dono que tinha quando agiu, e a revogação é uma marca com data: ela recusa os atos posteriores sem apagar os anteriores. O produtor usa o estado e o saldo reconstituídos antes de autorizar novas transições e reserva a origem na mesma operação que anexa a criação.
 
-[defaults/queue.toml](../../defaults/queue.toml) fornece os limites embutidos para filas novas. Chaves opcionais ausentes usam os padrões distribuídos. Nas filas existentes o produtor usa a política reconstruída do log. A admissão (`can_admit_task`) recebe a política, o relógio, o dono da fila, o aparelho que pediu e a âncora de relógio em `AdmissionContext`. Ela devolve o motivo da recusa (`AdmissionRefusal`), para a interface poder explicá-lo. A admissão recusa:
+[defaults/queue.toml](../../defaults/queue.toml) fornece os limites embutidos para filas novas. Chaves opcionais ausentes usam os padrões distribuídos. `task_list_limit` só limita o que `list_tasks` mostra ao dono: nenhum evento o grava, e a política reconstruída do log traz o valor embutido. Nas filas existentes o produtor usa a política reconstruída do log. A admissão (`can_admit_task`) recebe a política, o relógio, o dono da fila, o aparelho que pediu e a âncora de relógio em `AdmissionContext`. Ela devolve o motivo da recusa (`AdmissionRefusal`), para a interface poder explicá-lo. A admissão recusa:
 - criação com teto de tentativas acima do configurado;
 - pedido manual que não foi criado por um aparelho do dono da fila, com `actor.id` igual ao do aparelho;
 - `task_id` já usado em qualquer fila;
