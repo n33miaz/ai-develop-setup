@@ -2721,7 +2721,7 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
     let queue = replayed(Stream::new().enabled(OWNER_DEVICE).admit("task-01", 2));
     let task = &queue.tasks[0];
 
-    let start = runner_task_change(&enabled_record(), task, Running).unwrap();
+    let start = runner_task_change(&enabled_record(), task, Running, None).unwrap();
     assert_eq!(
         (start.from, start.to, start.attempts.get()),
         (Queued, Running, 1)
@@ -2730,8 +2730,8 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
 
     // A stopped queue starts nothing; a queued task cannot jump to review.
     let stopped = stopped_record(id("queue-01"), &device("device-01", "owner-01", LocalUi));
-    assert!(runner_task_change(&stopped, task, Running).is_none());
-    assert!(runner_task_change(&enabled_record(), task, Review).is_none());
+    assert!(runner_task_change(&stopped, task, Running, None).is_none());
+    assert!(runner_task_change(&enabled_record(), task, Review, None).is_none());
 
     // The data the runner builds is accepted by the replay for both endings.
     for (end, state) in [(Review, "review"), (Failed, "failed")] {
@@ -2741,7 +2741,7 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
                 .admit("task-01", 2)
                 .change(DAEMON, "queued", "running", 1),
         );
-        let change = runner_task_change(&enabled_record(), &running.tasks[0], end).unwrap();
+        let change = runner_task_change(&enabled_record(), &running.tasks[0], end, None).unwrap();
         assert_eq!(
             (change.from, change.to, change.attempts.get()),
             (Running, end, 1)
@@ -2751,5 +2751,14 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
             .change(DAEMON, "running", state, 1)
             .replay();
         assert_eq!(finished, Ok((end, 1)));
+
+        // Only a failure names why it failed.
+        let named = runner_task_change(
+            &enabled_record(),
+            &running.tasks[0],
+            end,
+            Some(EventQueueTaskStateChangedV2DataFailure::TaskTextNotSent),
+        );
+        assert_eq!(named.is_some(), end == Failed);
     }
 }

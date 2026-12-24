@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ads_contracts::{
     CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommonIdV1, CommonQueuePolicyV1,
-    CommonQueueTaskStateV1, CommonTimestampV1, EventEnvelopeV1, RecordQueueTaskV3,
-    RecordQueueTaskV3Attempts, RecordTaskQueueV1, RecordTaskQueueV1State, RecordTaskQueueV1Version,
+    CommonQueueTaskStateV1, CommonTimestampV1, EventEnvelopeV1,
+    EventQueueTaskStateChangedV2DataFailure, RecordQueueTaskV3, RecordQueueTaskV3Attempts,
+    RecordTaskQueueV1, RecordTaskQueueV1State, RecordTaskQueueV1Version,
 };
 use ads_core::queue::{
     AdmissionRefusal, DEFAULT_POLICY, HostProcess, ManualTaskAdmission, ManualTaskRefusal,
@@ -24,6 +25,15 @@ use crate::auth::LocalSession;
 use crate::events::{new_id, now_ts};
 
 use RecordTaskQueueV1State::{Enabled, Stopped};
+
+/// How the session of a queue task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskOutcome {
+    Succeeded,
+    Failed,
+    /// The task text did not reach its session whole.
+    TextNotSent,
+}
 
 /// What the local API asks of the queue. Each call takes the proof that the connection passed
 /// the token check; the owner and the device come from the implementation, never the request.
@@ -82,9 +92,15 @@ pub trait QueueControl: Send + Sync + 'static {
     fn is_enabled(&self, _: &CommonIdV1) -> Result<bool, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
-    /// Task runner end: moves the running `task_id` to `review` when `succeeded`, else to
-    /// `failed`. Returns whether this call wrote the change; a task that is not running gets none.
-    fn finish_task(&self, _: &CommonIdV1, _: &CommonIdV1, _: bool) -> Result<bool, ApiError> {
+    /// Task runner end: moves the running `task_id` to `review` when it succeeded, else to
+    /// `failed`, with the reason when there is one. Returns whether this call wrote the change; a
+    /// task that is not running gets none.
+    fn finish_task(
+        &self,
+        _: &CommonIdV1,
+        _: &CommonIdV1,
+        _: TaskOutcome,
+    ) -> Result<bool, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
     /// Tasks of the queue stream that are `running` or had an attempt. On daemon start they come
@@ -725,12 +741,12 @@ impl QueueControl for LocalQueue {
         &self,
         id: &CommonIdV1,
         task_id: &CommonIdV1,
-        succeeded: bool,
+        outcome: TaskOutcome,
     ) -> Result<bool, ApiError> {
         self.lock(id)?
             .as_ref()
             .ok_or(ApiError::QueueNotCreated)?
-            .finish_task(id, task_id, succeeded)
+            .finish_task(id, task_id, outcome)
     }
 
     fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
@@ -849,7 +865,8 @@ impl QueueControl for LoggedQueue {
         let Some(task) = next_dispatchable_task(&queue) else {
             return Ok(None);
         };
-        let Some(change) = runner_task_change(&inner.record, task, CommonQueueTaskStateV1::Running)
+        let Some(change) =
+            runner_task_change(&inner.record, task, CommonQueueTaskStateV1::Running, None)
         else {
             return Ok(None);
         };
@@ -869,7 +886,7 @@ impl QueueControl for LoggedQueue {
         &self,
         queue_id: &CommonIdV1,
         task_id: &CommonIdV1,
-        succeeded: bool,
+        outcome: TaskOutcome,
     ) -> Result<bool, ApiError> {
         let mut inner = self.lock(queue_id)?;
         let queue = inner.replay()?;
@@ -880,12 +897,15 @@ impl QueueControl for LoggedQueue {
         else {
             return Ok(false);
         };
-        let next = if succeeded {
-            CommonQueueTaskStateV1::Review
-        } else {
-            CommonQueueTaskStateV1::Failed
+        let (next, failure) = match outcome {
+            TaskOutcome::Succeeded => (CommonQueueTaskStateV1::Review, None),
+            TaskOutcome::Failed => (CommonQueueTaskStateV1::Failed, None),
+            TaskOutcome::TextNotSent => (
+                CommonQueueTaskStateV1::Failed,
+                Some(EventQueueTaskStateChangedV2DataFailure::TaskTextNotSent),
+            ),
         };
-        let Some(change) = runner_task_change(&inner.record, task, next) else {
+        let Some(change) = runner_task_change(&inner.record, task, next, failure) else {
             return Ok(false);
         };
         inner.append_task_change(change)?;
@@ -1225,7 +1245,7 @@ mod tests {
         );
         assert_eq!(
             DisabledQueue
-                .finish_task(&id("queue-run-off"), &id("task-01"), true)
+                .finish_task(&id("queue-run-off"), &id("task-01"), TaskOutcome::Succeeded)
                 .unwrap_err(),
             ApiError::QueueNotConfigured
         );
@@ -1275,9 +1295,21 @@ mod tests {
         let first = logged.dispatch_next(&queue).unwrap().unwrap();
 
         // Nothing runs under another id, and an unfinished task cannot finish twice.
-        assert!(!logged.finish_task(&queue, &id("task-other"), true).unwrap());
-        assert!(logged.finish_task(&queue, &first.id, true).unwrap());
-        assert!(!logged.finish_task(&queue, &first.id, true).unwrap());
+        assert!(
+            !logged
+                .finish_task(&queue, &id("task-other"), TaskOutcome::Succeeded)
+                .unwrap()
+        );
+        assert!(
+            logged
+                .finish_task(&queue, &first.id, TaskOutcome::Succeeded)
+                .unwrap()
+        );
+        assert!(
+            !logged
+                .finish_task(&queue, &first.id, TaskOutcome::Succeeded)
+                .unwrap()
+        );
         assert_eq!(
             task_states(&logged, &queue)[0].1,
             CommonQueueTaskStateV1::Review
@@ -1285,9 +1317,40 @@ mod tests {
 
         let second = logged.dispatch_next(&queue).unwrap().unwrap();
         assert_ne!(second.id, first.id);
-        assert!(logged.finish_task(&queue, &second.id, false).unwrap());
+        assert!(
+            logged
+                .finish_task(&queue, &second.id, TaskOutcome::Failed)
+                .unwrap()
+        );
         let states = task_states(&logged, &queue);
         assert_eq!(states[1].1, CommonQueueTaskStateV1::Failed);
+        assert!(logged.dispatch_next(&queue).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_task_whose_text_was_not_sent_records_the_reason() {
+        let (_folder, logged, queue, session) = runner_queue("queue-run-unsent", true);
+        add_task(&logged, &session, &queue, "First");
+        let task = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert!(
+            logged
+                .finish_task(&queue, &task.id, TaskOutcome::TextNotSent)
+                .unwrap()
+        );
+        let events = logged.lock(&queue).unwrap().read_stream().unwrap();
+        let Some(QueueStreamEvent::TaskStateChangedV2(change)) = events.last() else {
+            panic!("expected the change of the task");
+        };
+        assert_eq!(change.data.to, CommonQueueTaskStateV1::Failed);
+        assert_eq!(
+            change.data.failure,
+            Some(EventQueueTaskStateChangedV2DataFailure::TaskTextNotSent)
+        );
+        // The stream still replays, and the task is over.
+        assert_eq!(
+            task_states(&logged, &queue)[0].1,
+            CommonQueueTaskStateV1::Failed
+        );
         assert!(logged.dispatch_next(&queue).unwrap().is_none());
     }
 
@@ -1343,7 +1406,9 @@ mod tests {
             format!("{}-1", task.id.as_str()),
             "the first attempt is counted"
         );
-        logged.finish_task(&queue, &task.id, true).unwrap();
+        logged
+            .finish_task(&queue, &task.id, TaskOutcome::Succeeded)
+            .unwrap();
         assert_eq!(shown(), None);
     }
 
