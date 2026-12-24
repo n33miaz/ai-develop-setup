@@ -4,7 +4,7 @@ Lista de ações que só o dono pode fazer (aprovar um pedido de administrador, 
 
 ## Comandos
 
-`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX]]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check` ou `handoff`.
+`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX]]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff` ou `notify`.
 
 `--config`, `--store`, `--markdown` e `--lock` vêm antes do comando. `add`, `done`, `drop`, `render` e `check` importam primeiro as edições do arquivo e depois o renderizam; `list` considera as edições sem gravar o armazenamento nem o markdown. `check` fecha os itens cuja condição passou: o caminho existe ou, com `--check-pattern`, o arquivo contém a expressão regular. As condições são avaliadas fora da trava. Código de saída: 0 ok, 1 recusa ou falha, 2 erro de uso.
 
@@ -23,6 +23,19 @@ Owner inbox: 4 open, 1 overdue, 1 due soon; urgent 1, normal 3
 - O texto dos itens é dado: caracteres de controle e de formatação invisível saem, e cada linha é cortada em `handoff.max_line_chars` caracteres.
 - Só lê: considera as edições do arquivo sem gravar o armazenamento nem o markdown, e a trava cobre apenas a leitura dos dois.
 - Se a caixa ou a configuração faltar, estiver ilegível, corrompida ou travada além de `sync.lock_timeout_seconds`, a saída padrão fica vazia, o motivo sai em uma linha na saída de erro e o código é 0. Erro de uso continua sendo 2.
+
+## Notificação diária
+
+`notify` mostra no máximo uma notificação do Windows por dia, com as contagens no título e os primeiros `notify.max_items` itens. Com `notify.toast = "urgent"` só conta a prioridade mais alta (a primeira de `items.priorities`); com `"all"`, qualquer item aberto; com `"off"`, nada é enviado. Antes de `notify.earliest_hour` (hora local) nada é enviado.
+
+- O comando não cria tarefa agendada: quem quiser o aviso diário agenda `python tools/inbox.py notify`, de preferência várias vezes ao dia, porque uma execução repetida não avisa de novo.
+- O dia usado fica em `<armazenamento>.notified`, gravado por troca atômica só depois que o envio deu certo; `<armazenamento>.notify-lock` impede dois envios simultâneos. O armazenamento e o markdown não são alterados. Se o registro não puder ser gravado, nada é enviado.
+- O envio usa um processo filho do Windows PowerShell 5.1, sem janela de console e com um ambiente mínimo. A notificação aparece em nome de "Windows PowerShell".
+- O texto dos itens é dado: vai como JSON pela entrada padrão, nunca dentro do script; caracteres de controle e de formatação invisível saem, e cada linha é cortada em `notify.max_text_chars` caracteres.
+- Caixa ausente ou corrompida, configuração inválida, notificações desligadas no Windows ou falha no envio: uma linha na saída de erro, código 1, e o dia continua livre para nova tentativa.
+- Sem nada a enviar, a saída padrão diz o motivo e o código é 0. Fora do Windows o comando não faz nada e avisa.
+
+Limites em [Notificação da caixa de entrada perdida ou repetida](risks.md#notificação-da-caixa-de-entrada-perdida-ou-repetida).
 
 ## O que o dono pode fazer no arquivo
 
@@ -49,7 +62,7 @@ O arquivo só tem itens abertos. Cada linha não vazia, fora o cabeçalho, é um
 
 ## Parâmetros
 
-Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para outro arquivo. Chave de `handoff` ausente nele usa o padrão.
+Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para outro arquivo. Chave de `handoff` ou `notify` ausente nele usa o padrão.
 
 | Chave | Padrão | Para quê |
 |---|---|---|
@@ -63,5 +76,10 @@ Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para
 | `handoff.max_lines` | 8 | Máximo de linhas do bloco de passagem, com a de contagens; pelo menos 1. |
 | `handoff.max_line_chars` | 160 | Máximo de caracteres por linha do bloco; pelo menos 20. |
 | `handoff.due_soon_days` | 3 | Dias à frente em que um item conta como a vencer; 0 é só hoje. |
+| `notify.toast` | `urgent` | O que gera a notificação diária: `off`, `urgent` ou `all`. |
+| `notify.earliest_hour` | 9 | Primeira hora do dia (0 a 23, hora local) em que ela pode sair. |
+| `notify.max_items` | 3 | Itens listados na notificação; de 1 a 4. |
+| `notify.max_text_chars` | 120 | Máximo de caracteres por linha da notificação; de 20 a 160. |
+| `notify.timeout_seconds` | 30 | Espera pelo processo de envio; de 1 a 300. |
 | `check.max_file_bytes` | 1048576 | Bytes lidos numa condição de conteúdo. |
 | `check.denied_path_pattern` | ver o TOML | Caminhos que a condição nunca lê. |
