@@ -199,7 +199,15 @@ ID da fila configurada (`queue.configured`), exibe o ID recebido e preenche o
 campo **ID da fila** se ele estiver vazio. Clique em **Consultar** para ver o
 estado e acessar as ações de criar, ligar ou parar a fila. A consulta mostra o
 estado e os limites da última política registrada no histórico da fila, ou avisa
-que a fila ainda não tem limites registrados.
+que a fila ainda não tem limites registrados. Com uma tarefa em execução, mostra
+também o ID da sessão dela.
+
+Depois de consultar uma fila já criada, parada ou ligada, preencha **Texto da
+tarefa** (até 120 caracteres), escolha **Pasta de trabalho** e **Ferramenta** e
+clique em **Adicionar tarefa**. As opções vêm da lista que o núcleo informa. Com
+a fila ligada, a tarefa pode começar em seguida. Se o pedido for recusado, o
+texto continua preenchido para a próxima consulta. O painel não lista as tarefas,
+porque a API local não oferece essa lista.
 
 Se a descoberta falhar, digite o `queue_id` de `local-identities.toml` em **ID da
 fila** e clique em **Consultar**, ou feche e reabra o painel para tentar a

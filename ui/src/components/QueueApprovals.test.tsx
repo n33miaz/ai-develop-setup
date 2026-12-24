@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import recorded from '../../../contracts/golden/command.approval.list.response.v4/valid/02-with-effects.json'
@@ -6,13 +6,16 @@ import policyChanged from '../../../contracts/golden/command.approval.list.respo
 import refused from '../../../contracts/golden/command.approval.list.response.v4/valid/04-refused-with-more.json'
 import unreadable from '../../../contracts/golden/command.approval.list.response.v4/valid/05-empty-with-unreadable.json'
 import queued from '../../../contracts/golden/command.queue.get.response.v2/valid/01-recorded-policy.json'
+import running from '../../../contracts/golden/command.queue.get.response.v2/valid/03-running-session.json'
 import {
+  CAPACITY_EXCEEDED,
   HARNESS_NOT_CONFIGURED,
   INTERNAL_ERROR,
   METHOD_NOT_FOUND,
   QUEUE_NOT_CONFIGURED,
   QUEUE_NOT_CREATED,
   QUEUE_NOT_FOUND,
+  REMOTE_ORIGIN_REFUSED,
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import { CommandRefusal, type queueApprovals } from '../api/queueApprovals'
 import { isApprovalList, isQueueGet } from '../api/wire'
@@ -26,6 +29,7 @@ function mockApi() {
   return {
     get: vi.fn<Api['get']>(),
     configured: vi.fn<Api['configured']>().mockResolvedValue('queue-01'),
+    add: vi.fn<Api['add']>(),
     create: vi.fn<Api['create']>(),
     start: vi.fn<Api['start']>(),
     stop: vi.fn<Api['stop']>(),
@@ -460,6 +464,144 @@ it('shows the limits recorded for the queue', async () => {
   expect(panel.getByText('Prazo de confirmação da sessão pelo host: 60 s')).toBeVisible()
   expect(panel.getAllByRole('listitem')).toHaveLength(9)
   expect(panel.queryByText('A fila não tem limites registrados no histórico.')).toBeNull()
+})
+
+const catalog = { harnesses: ['claude', 'codex'], workdir_aliases: ['docs', 'repo'] }
+const stopped = { queue_id: 'queue-01', state: 'stopped', policy: null } as const
+
+async function openTaskForm(locale: 'pt-BR' | 'en' = 'pt-BR') {
+  const t = createTranslator(locale)
+  const api = mockApi()
+  api.get.mockResolvedValue(stopped)
+  render(
+    <I18nContext.Provider value={t}>
+      <QueuePanel api={api} catalog={catalog} />
+    </I18nContext.Provider>,
+  )
+  const panel = open(t('queue.heading'))
+  await panel.findByText(t('queue.configured', { value: 'queue-01' }))
+  expect(panel.queryByLabelText(t('queue.taskTitle'))).toBeNull()
+  fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
+  await panel.findByLabelText(t('queue.taskTitle'))
+  const fill = (title: string) => {
+    fireEvent.change(panel.getByLabelText(t('queue.taskTitle')), { target: { value: title } })
+    fireEvent.change(panel.getByLabelText(t('queue.taskFolder')), { target: { value: 'repo' } })
+    fireEvent.change(panel.getByLabelText(t('queue.taskTool')), { target: { value: 'codex' } })
+  }
+  const add = () => {
+    fireEvent.click(panel.getByRole('button', { name: t('queue.add') }))
+  }
+  return { api, panel, t, fill, add }
+}
+
+it.each(['pt-BR', 'en'] as const)(
+  'adds a task to the current queue and refreshes it in %s',
+  async (locale) => {
+    const { api, panel, t, fill } = await openTaskForm(locale)
+    fill('  Fix the   flaky parser test ')
+    const button = panel.getByRole('button', { name: t('queue.add') })
+    // Both clicks land before the panel renders again.
+    act(() => {
+      button.click()
+      button.click()
+    })
+    expect(await panel.findByText(t('controls.saved'))).toBeVisible()
+    expect(api.add).toHaveBeenCalledExactlyOnceWith({
+      queue_id: 'queue-01',
+      title: 'Fix the flaky parser test',
+      workspace_alias: 'repo',
+      tool: 'codex',
+    })
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(panel.getByLabelText(t('queue.taskTitle'))).toHaveValue('')
+  },
+)
+
+it('requires the text, the folder and the tool before adding a task', async () => {
+  const { api, panel, t, add } = await openTaskForm()
+  add()
+  for (const label of ['queue.taskTitle', 'queue.taskFolder', 'queue.taskTool'] as const) {
+    expect(panel.getByLabelText(t(label))).toBeInvalid()
+  }
+  expect(api.add).not.toHaveBeenCalled()
+})
+
+it('explains a task text the contract refuses without sending it', async () => {
+  const { api, panel, t, fill, add } = await openTaskForm()
+  fill('...')
+  add()
+  expect(await panel.findByRole('alert')).toHaveTextContent(t('queue.taskTitleInvalid'))
+  expect(panel.getByLabelText(t('queue.taskTitle'))).toHaveValue('...')
+  expect(api.add).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['a full queue', new CommandRefusal(CAPACITY_EXCEEDED), 'queue.addLimit'],
+  ['a queue not created yet', new CommandRefusal(QUEUE_NOT_CREATED), 'queue.missing'],
+  ['a remote origin', new CommandRefusal(REMOTE_ORIGIN_REFUSED), 'controls.refused'],
+  ['a lost connection', new Error('offline'), 'controls.failed'],
+] as const)('shows an error and keeps the task text after %s', async (_, error, message) => {
+  const { api, panel, t, fill, add } = await openTaskForm()
+  api.add.mockRejectedValueOnce(error)
+  fill('Fix the parser')
+  add()
+  expect(await panel.findByRole('alert')).toHaveTextContent(t(message))
+  expect(api.get).toHaveBeenCalledTimes(1)
+  // As with the other actions, a failure drops the old state until the next lookup.
+  expect(panel.queryByRole('button', { name: t('queue.add') })).toBeNull()
+  expect(panel.queryByRole('button', { name: t('queue.start') })).toBeNull()
+  fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
+  expect(await panel.findByLabelText(t('queue.taskTitle'))).toHaveValue('Fix the parser')
+})
+
+it('clears an accepted task when only the refresh fails', async () => {
+  const { api, panel, t, fill, add } = await openTaskForm()
+  api.get.mockRejectedValueOnce(new Error('offline'))
+  fill('Fix the parser')
+  add()
+  expect(await panel.findByRole('alert')).toHaveTextContent(t('queue.savedRefreshFailed'))
+  fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
+  expect(await panel.findByLabelText(t('queue.taskTitle'))).toHaveValue('')
+})
+
+it('hides the task form when the queue id changes', async () => {
+  const { panel, t } = await openTaskForm()
+  fireEvent.change(panel.getByLabelText(t('queue.id')), { target: { value: 'queue-02' } })
+  expect(panel.queryByLabelText(t('queue.taskTitle'))).toBeNull()
+})
+
+it.each([
+  ['no catalog', null],
+  ['no tools', { harnesses: [], workdir_aliases: ['docs'] }],
+  ['no folders', { harnesses: ['claude'], workdir_aliases: [] }],
+])('explains why a task cannot be added with %s', async (_, missing) => {
+  const api = mockApi()
+  api.get.mockResolvedValueOnce(stopped)
+  render(<QueuePanel api={api} catalog={missing} />)
+  const panel = open('Fila de tarefas')
+  await panel.findByText('Fila configurada no daemon: queue-01')
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  expect(await panel.findByText(/precisa informar ao menos uma ferramenta/)).toBeVisible()
+  expect(panel.queryByRole('button', { name: 'Adicionar tarefa' })).toBeNull()
+  expect(panel.getByRole('button', { name: 'Ligar fila' })).toBeVisible()
+})
+
+it('shows the running session only while the queue reports one', async () => {
+  const api = mockApi()
+  if (!isQueueGet(running)) throw new Error('invalid running queue fixture')
+  const session = running.result.running_session_id
+  if (!session) throw new Error('missing running session')
+  api.get.mockResolvedValueOnce(running.result).mockResolvedValueOnce(stopped)
+  render(<QueuePanel api={api} catalog={catalog} />)
+  const panel = open('Fila de tarefas')
+  fireEvent.change(panel.getByLabelText('ID da fila'), {
+    target: { value: running.result.queue_id },
+  })
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  expect(await panel.findByText(`Sessão em execução: ${session}`)).toBeVisible()
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  expect(await panel.findByText('Fila parada.')).toBeVisible()
+  expect(panel.queryByText(/Sessão em execução/)).toBeNull()
 })
 
 it('tells the owner how many unreadable requests were left out', async () => {

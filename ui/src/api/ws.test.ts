@@ -128,6 +128,25 @@ describe('local WebSocket client', () => {
       await expect(result).resolves.toMatchObject({ result: { accepted: true } })
     }
 
+    const task = {
+      queue_id: 'queue-01',
+      title: 'Fix the flaky parser test',
+      workspace_alias: 'docs',
+      tool: 'example-tool',
+    }
+    const added = api.add(task)
+    expect(socket.sent.at(-1)).toMatchObject({
+      method: 'queue.add',
+      params: { ...task, _meta: { origin: 'local' } },
+    })
+    socket.answer(socket.sent.length - 1)
+    await expect(added).resolves.toMatchObject({ result: { accepted: true } })
+    const sent = socket.sent.length
+    await expect(api.add({ ...task, workspace_alias: 'C:/work/docs' })).rejects.toThrow(
+      'invalid local command',
+    )
+    expect(socket.sent).toHaveLength(sent)
+
     const list = api.list()
     expect(socket.sent.at(-1)?.method).toBe('approval.list')
     socket.receive({

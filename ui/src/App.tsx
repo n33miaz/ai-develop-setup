@@ -54,10 +54,16 @@ import { useTheme } from './theme/useTheme'
 import type { SessionEvent } from './api'
 import { UpdateNotice } from './pwa/UpdateNotice'
 
-function QueueAndApprovals({ api }: { api: ReturnType<typeof queueApprovals> }) {
+function QueueAndApprovals({
+  api,
+  catalog,
+}: {
+  api: ReturnType<typeof queueApprovals>
+  catalog: HarnessCatalog | null
+}) {
   return (
     <>
-      <QueuePanel api={api} />
+      <QueuePanel api={api} catalog={catalog} />
       <ApprovalsPanel api={api} />
     </>
   )
@@ -704,7 +710,9 @@ export function App({
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
       <UpdateNotice className={styles.notice} />
       <UsagePanel tools={live ? null : sampleUsage} />
-      {live && connection === 'connected' && <QueueAndApprovals key={generation} api={controls} />}
+      {live && connection === 'connected' && (
+        <QueueAndApprovals key={generation} api={controls} catalog={listed} />
+      )}
       <div className={styles.body}>
         <Sidebar
           id={sidebarId}

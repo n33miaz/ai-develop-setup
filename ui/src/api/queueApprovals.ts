@@ -1,5 +1,6 @@
 import type { CommandApprovalAnswerV1 } from '../../../contracts/generated/ts/command.approval.answer.v1'
 import type { CommandApprovalListV1 } from '../../../contracts/generated/ts/command.approval.list.v1'
+import type { CommandQueueAddV1 } from '../../../contracts/generated/ts/command.queue.add.v1'
 import type { CommandQueueConfiguredV1 } from '../../../contracts/generated/ts/command.queue.configured.v1'
 import type { CommandQueueCreateV1 } from '../../../contracts/generated/ts/command.queue.create.v1'
 import type { CommandQueueGetV1 } from '../../../contracts/generated/ts/command.queue.get.v1'
@@ -21,6 +22,7 @@ export class CommandRefusal extends Error {
 type Request =
   | CommandQueueGetV1
   | CommandQueueConfiguredV1
+  | CommandQueueAddV1
   | CommandQueueCreateV1
   | CommandQueueStartV1
   | CommandQueueStopV1
@@ -63,6 +65,7 @@ export function queueApprovals(client: Pick<CoreClient, 'send'>) {
       if (!isQueueConfigured(response)) throw new Error('invalid queue response')
       return response.result.queue_id
     },
+    add: (params: Params<'queue.add'>) => request('queue.add', params),
     create: (queue_id: Params<'queue.create'>['queue_id']) => request('queue.create', { queue_id }),
     start: (queue_id: Params<'queue.start'>['queue_id']) => request('queue.start', { queue_id }),
     stop: (queue_id: Params<'queue.stop'>['queue_id']) => request('queue.stop', { queue_id }),
