@@ -16,6 +16,14 @@ impl Month {
     pub fn new(year: u16, month: u8) -> Option<Self> {
         (1..=12).contains(&month).then_some(Self { year, month })
     }
+
+    pub fn year(&self) -> u16 {
+        self.year
+    }
+
+    pub fn number(&self) -> u8 {
+        self.month
+    }
 }
 
 /// Whether spending is on and the monthly cap, in micro-dollars, from the caller's configuration.
@@ -148,6 +156,16 @@ impl SpendGuard {
     /// Spend of the guard's month.
     pub fn spent_micro_usd(&self) -> u64 {
         self.spent
+    }
+
+    /// The month `now` counts in and its spend, by the rule of [`Self::authorize`], changing
+    /// nothing: a later month reads as empty, an earlier one as the guard's month.
+    pub fn spent_in(&self, now: Month) -> (Month, u64) {
+        if now > self.month {
+            (now, 0)
+        } else {
+            (self.month, self.spent)
+        }
     }
 
     /// Hold `worst_case_micro_usd` for a call, or refuse. A later month starts with nothing

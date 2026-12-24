@@ -7,7 +7,7 @@ use super::common_queue_policy_v1::CommonQueuePolicyV1;
 use super::common_ulid_v1::CommonUlidV1;
 use crate::support;
 
-/// Resposta de queue.get. Resposta aceita de queue.get: estado da fila e política vigente registrada no histórico. A política é null se nunca foi registrada.
+/// Resposta de queue.get. Resposta aceita de queue.get: estado da fila e política vigente registrada no histórico. A política é null se nunca foi registrada. Com uma tarefa em execução, traz também o id da sessão dela.
 ///
 /// `urn:ads:command:queue.get.response:2`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,6 +48,12 @@ pub struct CommandQueueGetResponseV2Result {
     pub state: CommandQueueGetResponseV2ResultState,
     #[serde(deserialize_with = "support::nullable")]
     pub policy: Option<CommonQueuePolicyV1>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "support::present"
+    )]
+    pub running_session_id: Option<CommonIdV1>,
 }
 
 /// `result.state` in `urn:ads:command:queue.get.response:2`.

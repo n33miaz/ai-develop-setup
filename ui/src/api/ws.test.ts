@@ -5,8 +5,13 @@ import type { HarnessListError } from './client'
 import { newCommand } from './command'
 import { createFakeCoreClient } from './fake'
 import type { CommandRequestV1 } from './contracts'
-import { HARNESS_NOT_CONFIGURED } from '../../../contracts/generated/ts/contract.local-api.error-code.v4.constants'
+import {
+  CAPACITY_EXCEEDED,
+  HARNESS_NOT_CONFIGURED,
+  INTERNAL_ERROR,
+} from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import { queueApprovals } from './queueApprovals'
+import { usageApi } from './usage'
 import { createWsCoreClient } from './ws'
 
 const schemas = import.meta.glob<AnySchema>('../../../contracts/schemas/*.schema.json', {
@@ -33,7 +38,7 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event('close'))
   }
   receive(message: unknown) {
-    valid('urn:ads:contract:local-api.server-message:10', message)
+    valid('urn:ads:contract:local-api.server-message:12', message)
     this.receiveRaw(message)
   }
   /** Entrega sem conferir: simula um núcleo que manda o que o contrato não aceita. */
@@ -102,6 +107,30 @@ function event(seq: number, stream = 'session/session-a') {
 }
 
 describe('local WebSocket client', () => {
+  it('reads usage, quota and budget', async () => {
+    const { client, socket } = await connected()
+    const api = usageApi(client)
+    const result = {
+      tools: [
+        {
+          harness: 'claude',
+          profiles: [
+            {
+              account_alias: 'acct-01',
+              logged_in: true,
+              quota: { five_hour_pct: 4, weekly_pct: null },
+            },
+          ],
+        },
+      ],
+      budget: null,
+    }
+    const usage = api.get()
+    expect(socket.sent.at(-1)).toMatchObject({ method: 'usage.get', params: {} })
+    socket.receive({ jsonrpc: '2.0', id: socket.sent.at(-1)?.id, result })
+    await expect(usage).resolves.toEqual(result)
+  })
+
   it('sends the queue and approval commands and validates their replies', async () => {
     const { client, socket } = await connected()
     const api = queueApprovals(client)
@@ -127,6 +156,26 @@ describe('local WebSocket client', () => {
       socket.answer(socket.sent.length - 1)
       await expect(result).resolves.toMatchObject({ result: { accepted: true } })
     }
+
+    const task = {
+      queue_id: 'queue-01',
+      title: 'Fix the flaky parser test',
+      workspace_alias: 'docs',
+      tool: 'example-tool',
+    }
+    const added = api.add(task)
+    expect(socket.sent.at(-1)).toMatchObject({
+      method: 'queue.add',
+      params: { ...task, _meta: { origin: 'local' } },
+    })
+    socket.answer(socket.sent.length - 1)
+    await expect(added).resolves.toMatchObject({ result: { accepted: true } })
+    const sent = socket.sent.length
+    await expect(api.add({ ...task, workspace_alias: 'C:/work/docs' })).rejects.toThrow(
+      'invalid local command',
+    )
+    expect(socket.sent).toHaveLength(sent)
+    expect(api.unconfirmedAdd()).toBeUndefined()
 
     const list = api.list()
     expect(socket.sent.at(-1)?.method).toBe('approval.list')
@@ -156,6 +205,40 @@ describe('local WebSocket client', () => {
     })
     await expect(refused).rejects.toMatchObject({ code: HARNESS_NOT_CONFIGURED })
     expect(client.getState()).toBe('connected')
+  })
+
+  it('reuses the key of an unconfirmed task until the core accepts it', async () => {
+    const { client, socket } = await connected()
+    const api = queueApprovals(client)
+    const task = { queue_id: 'queue-01', title: 'Fix it', workspace_alias: 'docs', tool: 'codex' }
+    const keys = () => socket.sent.slice(1).map(({ params }) => params._meta.idempotency_key)
+    const refuse = async (code: number) => {
+      const result = api.add(task)
+      const id = socket.sent.at(-1)?.id
+      socket.receive({ jsonrpc: '2.0', id, error: { code, message: 'refused' } })
+      await expect(result).rejects.toMatchObject({ code })
+    }
+    const accept = async (params: typeof task) => {
+      const result = api.add(params)
+      socket.answer(socket.sent.length - 1)
+      await result
+    }
+    await refuse(CAPACITY_EXCEEDED)
+    expect(api.unconfirmedAdd()).toBeUndefined()
+    await refuse(INTERNAL_ERROR)
+    expect(api.unconfirmedAdd()).toEqual(task)
+    // A later refusal says nothing about the attempt that got no confirmation.
+    await refuse(CAPACITY_EXCEEDED)
+    expect(api.unconfirmedAdd()).toEqual(task)
+    await accept({ ...task, title: 'Another task' })
+    expect(api.unconfirmedAdd()).toEqual(task)
+    await accept(task)
+    expect(api.unconfirmedAdd()).toBeUndefined()
+    await accept(task)
+    const [first, lost, retried, other, accepted, repeated] = keys()
+    expect(retried).toBe(lost)
+    expect(accepted).toBe(lost)
+    expect(new Set([first, lost, other, repeated]).size).toBe(4)
   })
 
   it('accepts the oldest retained event when replay starts from zero', async () => {
@@ -189,6 +272,20 @@ describe('local WebSocket client', () => {
       client.send(newCommand('session.write', { session_id: 'session-a' })),
     ).rejects.toThrow('invalid local command')
     await expect(client.send(newCommand('fs.delete', {}))).rejects.toThrow('invalid local command')
+  })
+  it('drops the link when an organize reply answers another method', async () => {
+    const { client, socket } = await connected()
+    const write = client.send(
+      newCommand('session.write', { session_id: 'session-a', data: 'YQ==' }),
+    )
+    const id = socket.sent.at(-1)?.id
+    socket.receive({
+      jsonrpc: '2.0',
+      id,
+      result: { moved: [], failed: null, not_attempted: [] },
+    })
+    await expect(write).rejects.toBeDefined()
+    expect(client.getState()).toBe('link_unavailable')
   })
   it('rejects malformed server messages without exposing their contents', async () => {
     const { client, socket } = await connected()

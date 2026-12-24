@@ -278,6 +278,30 @@ fn rolls_back_the_pointer_when_recording_the_activation_fails() {
 }
 
 #[test]
+fn a_partially_written_activation_leaves_update_and_rollback_available() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = journal_entries(&data);
+    journal::PARTIAL_WRITE_FAILURE.set(Some(std::io::Error::other("injected write error")));
+
+    let error = update(&data, &package_of(V2, b"daemon two")).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "update failed: progress journal not written: injected write error; rolled back to {V1}"
+        )
+    );
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(journal_entries(&data), before);
+
+    let line = update(&data, &package_of(V3, b"daemon three")).unwrap();
+    assert_eq!(line, format!("update: done ({V1} -> {V3})"));
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V3} -> {V1})")]);
+}
+
+#[test]
 fn refuses_an_invalid_manifest_signature_before_touching_the_installation() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
@@ -512,4 +536,681 @@ fn dry_run_refuses_what_the_update_would_refuse() {
         "no current version is installed; nothing was changed"
     );
     assert_eq!(fs::read_dir(data_of(&empty)).unwrap().count(), 0);
+}
+
+struct JumpClock(std::time::Duration);
+
+impl Clock for JumpClock {
+    fn elapsed(&self) -> std::time::Duration {
+        self.0
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.0 += duration;
+    }
+}
+
+fn update_with(
+    data: &TestDir,
+    package: &TestDir,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
+) -> Result<String, String> {
+    update_at(data, package, observe, std::time::Duration::ZERO)
+}
+
+fn update_at(
+    data: &TestDir,
+    package: &TestDir,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
+    start: std::time::Duration,
+) -> Result<String, String> {
+    update_on(data, package, observe, &mut JumpClock(start))
+}
+
+fn update_on(
+    data: &TestDir,
+    package: &TestDir,
+    observe: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
+    clock: &mut impl Clock,
+) -> Result<String, String> {
+    run_with_check(
+        true,
+        false,
+        data_local(data),
+        request_for(package),
+        &[],
+        observe,
+        clock,
+    )
+}
+
+#[test]
+fn update_rolls_back_when_the_new_version_is_never_confirmed() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = journal_entries(&data).len();
+
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| {
+        Observation::Pending
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "update failed: the new version failed the installed files check (check_timeout); \
+             rolled back to {V1}"
+        )
+    );
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+    // The cancelled activation leaves the previous version as the latest one.
+    let cfg = config();
+    let dir = journal::open(&data_of(&data).join(&cfg.install_dir_relative)).unwrap();
+    let history = journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history.last().map(String::as_str), Some(V1));
+    assert!(journal_entries(&data).len() <= before + 3);
+}
+
+#[test]
+fn update_cancels_the_journaled_activation_when_current_returns_to_previous() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |product, _, _| {
+        product.switch_current(V1).unwrap();
+        Observation::Rejected
+    })
+    .unwrap_err();
+
+    assert!(error.contains("current version kept at"), "{error}");
+    let cfg = config();
+    let dir = journal::open(&data_of(&data).join(&cfg.install_dir_relative)).unwrap();
+    let history = journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history.last().map(String::as_str), Some(V1));
+}
+
+#[test]
+fn update_rolls_back_on_a_rejected_observation() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error = update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| {
+        Observation::Rejected
+    })
+    .unwrap_err();
+
+    assert!(error.contains("(check_rejected)"), "{error}");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+}
+
+#[test]
+fn update_accepts_intact_files_without_starting_the_daemon() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let line = update_with(&data, &package_of(V2, b"daemon two"), observe_activation).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn install_time_before_activation_does_not_use_up_the_check_deadline() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let line = update_at(
+        &data,
+        &package_of(V2, b"daemon two"),
+        |_, _, _| Observation::Intact,
+        std::time::Duration::from_secs(16),
+    )
+    .unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn interrupted_check_leaves_a_journal_that_rollback_can_recover() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = update_with(&data, &package, |_, _, _| panic!("interrupted"));
+    }));
+
+    assert!(interrupted.is_err());
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+}
+
+#[test]
+fn expired_deadline_stops_the_installed_version_check() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let observation = observe_activation(&product(&data), V1, std::time::Duration::ZERO);
+
+    assert_eq!(observation, Observation::Pending);
+    let error = product(&data)
+        .check_installed_until(V1, Some(std::time::Instant::now()))
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+}
+
+fn versions_of(data: &TestDir) -> PathBuf {
+    let cfg = config();
+    data_of(data)
+        .join(&cfg.product_dir_name)
+        .join(&cfg.versions_dir_name)
+}
+
+#[test]
+fn tampered_or_unreceipted_activation_is_rejected_at_once() {
+    let long = std::time::Duration::from_secs(15);
+    let tampered = TestDir::new();
+    seed_install(&tampered, V1, b"daemon one");
+    fs::write(versions_of(&tampered).join(V1).join("bin/daemon"), b"evil").unwrap();
+    assert_eq!(
+        observe_activation(&product(&tampered), V1, long),
+        Observation::Rejected
+    );
+
+    let planted = TestDir::new();
+    seed_install(&planted, V1, b"daemon one");
+    fs::write(versions_of(&planted).join(V1).join("bin/extra"), b"x").unwrap();
+    assert_eq!(
+        observe_activation(&product(&planted), V1, long),
+        Observation::Rejected
+    );
+
+    let unreceipted = TestDir::new();
+    seed_install(&unreceipted, V1, b"daemon one");
+    fs::remove_file(versions_of(&unreceipted).join(format!(".{V1}.receipt"))).unwrap();
+    assert_eq!(
+        observe_activation(&product(&unreceipted), V1, long),
+        Observation::Rejected
+    );
+}
+
+#[test]
+fn update_rolls_back_a_tampered_activation() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+
+    let error = update_with(
+        &data,
+        &package_of(V2, b"daemon two"),
+        |product, target, remaining| {
+            let daemon = versions_of(&data).join(target).join("bin/daemon");
+            fs::write(daemon, b"tampered").unwrap();
+            observe_activation(product, target, remaining)
+        },
+    )
+    .unwrap_err();
+
+    assert!(error.contains("(check_rejected)"), "{error}");
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+}
+
+type Damage = (&'static str, fn(&Path));
+
+/// Ways the version being left can be damaged after the switch.
+const DAMAGES: [Damage; 4] = [
+    ("installed file missing", |versions| {
+        fs::remove_file(versions.join(V2).join("bin/daemon")).unwrap();
+    }),
+    ("receipt missing", |versions| {
+        fs::remove_file(versions.join(format!(".{V2}.receipt"))).unwrap();
+    }),
+    ("receipt truncated", |versions| {
+        fs::write(versions.join(format!(".{V2}.receipt")), b"{").unwrap();
+    }),
+    ("folder moved", |versions| {
+        fs::rename(
+            versions.join(V2),
+            versions.parent().unwrap().join("moved-version"),
+        )
+        .unwrap();
+    }),
+];
+
+#[test]
+fn update_rolls_back_from_a_version_damaged_after_the_switch() {
+    for (name, damage) in DAMAGES {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error = update_with(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |product, target, remaining| {
+                damage(&versions_of(&data));
+                observe_activation(product, target, remaining)
+            },
+        )
+        .unwrap_err();
+
+        assert!(
+            error.ends_with(&format!("(check_rejected); rolled back to {V1}")),
+            "{name}: {error}"
+        );
+        assert!(product(&data).is_installed_current(V1).unwrap(), "{name}");
+        assert_eq!(activation_history(&data), [V1], "{name}");
+    }
+}
+
+#[test]
+fn rollback_command_leaves_a_damaged_version() {
+    for (name, damage) in DAMAGES {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+        update(&data, &package_of(V2, b"daemon two")).unwrap();
+        damage(&versions_of(&data));
+
+        let run = |consent, dry_run| {
+            rollback::run_command(consent, dry_run, data_local(&data), &[])
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+        };
+
+        assert_eq!(
+            run(false, true),
+            [format!("rollback: would_run ({V2} -> {V1})")]
+        );
+        assert_eq!(run(true, false), [format!("rollback: done ({V2} -> {V1})")]);
+        assert!(product(&data).is_installed_current(V1).unwrap(), "{name}");
+        assert_eq!(activation_history(&data).last().unwrap(), V1, "{name}");
+    }
+}
+
+#[test]
+fn rollback_from_a_damaged_version_still_verifies_the_destination() {
+    for (name, damage) in DAMAGES {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error = update_with(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |product, target, remaining| {
+                damage(&versions_of(&data));
+                fs::write(versions_of(&data).join(V1).join("bin/daemon"), b"evil").unwrap();
+                observe_activation(product, target, remaining)
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&format!("rollback to {V1} failed")),
+            "{name}: {error}"
+        );
+
+        let error = rollback::run_command(true, false, data_local(&data), &[]).unwrap_err();
+        assert!(error.contains("cannot be used"), "{name}: {error}");
+        assert_eq!(
+            product(&data).pointer_target().unwrap(),
+            install::PointerTarget::Named(V2.into()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn rollback_leaves_a_missing_version_whose_reactivation_was_not_journaled() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    update(&data, &package_of(V2, b"daemon two")).unwrap();
+    rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    product(&data).switch_current(V2).unwrap();
+    DAMAGES[3].1(&versions_of(&data));
+
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+    assert!(product(&data).is_installed_current(V1).unwrap());
+}
+
+#[test]
+fn expired_deadline_stops_the_check_of_a_version_without_files() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let versions = versions_of(&data);
+    ads_private_dir::create_dir(
+        &versions.join(V3),
+        &ads_private_dir::Identity::current().unwrap(),
+    )
+    .unwrap();
+    let receipt = serde_json::json!({ "version": V3, "files": {}, "directories": [] });
+    fs::write(
+        versions.join(format!(".{V3}.receipt")),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    product(&data).check_installed(V3).unwrap();
+
+    let error = product(&data)
+        .check_installed_until(V3, Some(std::time::Instant::now()))
+        .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn only_transient_errors_keep_the_activation_pending() {
+    use std::io::{Error, ErrorKind};
+
+    assert!(is_transient(&Error::from(ErrorKind::TimedOut)));
+    assert!(is_transient(&Error::from(ErrorKind::Interrupted)));
+    assert!(!is_transient(&Error::other(
+        "version differs from its install receipt"
+    )));
+    assert!(!is_transient(&Error::from(ErrorKind::PermissionDenied)));
+    assert!(!is_transient(&Error::from(ErrorKind::NotFound)));
+    assert_eq!(is_transient(&Error::from_raw_os_error(32)), cfg!(windows));
+}
+
+fn activation_history(data: &TestDir) -> Vec<String> {
+    let cfg = config();
+    let dir = journal::open(&data_of(data).join(&cfg.install_dir_relative)).unwrap();
+    journal::completion_details(&dir, &cfg.apply_journal_file, PACKAGE_STEP).unwrap()
+}
+
+#[test]
+fn a_version_rolled_back_by_a_timeout_is_activated_by_the_next_update() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    let error = update_with(&data, &package, |_, _, _| Observation::Pending).unwrap_err();
+    assert!(error.contains(&format!("rolled back to {V1}")), "{error}");
+    let versions = snapshot(&versions_of(&data));
+
+    let line = update(&data, &package).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    assert_eq!(snapshot(&versions_of(&data)), versions);
+    assert_eq!(activation_history(&data), [V1, V2]);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+    assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_past_the_deadline_does_not_block_the_version_after_its_release() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    let error = update_with(&data, &package, |product, target, remaining| {
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(versions_of(&data).join(target).join("bin/daemon"))
+            .unwrap();
+        observe_activation(product, target, remaining)
+    })
+    .unwrap_err();
+    assert!(error.contains("timeout"), "{error}");
+
+    let line = update(&data, &package).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+}
+
+#[test]
+fn a_finalized_version_is_not_reactivated_by_a_different_package_or_with_altered_files() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    update_with(&data, &package, |_, _, _| Observation::Pending).unwrap_err();
+    let versions = snapshot(&versions_of(&data));
+
+    let error = update(&data, &package_of(V2, b"daemon other")).unwrap_err();
+
+    assert!(
+        error.contains("package differs from the installed version"),
+        "{error}"
+    );
+    assert!(error.contains(&format!("kept at {V1}")), "{error}");
+    assert_eq!(snapshot(&versions_of(&data)), versions);
+
+    fs::write(versions_of(&data).join(V2).join("bin/daemon"), b"altered").unwrap();
+    let error = update(&data, &package).unwrap_err();
+
+    assert!(
+        error.contains("version differs from its install receipt"),
+        "{error}"
+    );
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(activation_history(&data), [V1]);
+}
+
+#[test]
+fn a_rejected_activation_is_reported_as_a_file_check_not_as_daemon_health() {
+    for answer in [Observation::Pending, Observation::Rejected] {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+
+        let error =
+            update_with(&data, &package_of(V2, b"daemon two"), |_, _, _| answer).unwrap_err();
+
+        assert!(error.contains("installed files check"), "{error}");
+        assert!(!error.contains("health"), "{error}");
+    }
+}
+
+#[test]
+fn only_transient_errors_are_retried_and_only_until_the_timeout() {
+    use std::{
+        io::{Error, ErrorKind},
+        time::Duration,
+    };
+
+    let settings = CheckSettings {
+        timeout_ms: 1200,
+        poll_interval_ms: 500,
+    };
+    let run = |kind: ErrorKind, failures: u32| {
+        // The time spent before the call does not count.
+        let mut clock = JumpClock(Duration::from_secs(60));
+        let mut attempts = 0;
+        let result = retry_transient(&mut clock, settings, || {
+            attempts += 1;
+            if attempts > failures {
+                Ok(())
+            } else {
+                Err(Error::from(kind))
+            }
+        });
+        let waited = clock.0 - Duration::from_secs(60);
+        (result.map_err(|error| error.kind()), attempts, waited)
+    };
+
+    assert_eq!(
+        run(ErrorKind::Interrupted, 2),
+        (Ok(()), 3, Duration::from_millis(1000))
+    );
+    assert_eq!(
+        run(ErrorKind::Interrupted, u32::MAX),
+        (Err(ErrorKind::Interrupted), 4, Duration::from_millis(1200))
+    );
+    assert_eq!(
+        run(ErrorKind::PermissionDenied, 1),
+        (Err(ErrorKind::PermissionDenied), 1, Duration::ZERO)
+    );
+}
+
+#[cfg(windows)]
+mod held_files {
+    use std::{cell::RefCell, os::windows::fs::OpenOptionsExt, time::Duration};
+
+    use super::*;
+    use crate::supervisor::tests::hold_folder;
+
+    const SHARE_NONE: u32 = 0;
+    const SHARE_READ: u32 = 1;
+
+    /// Another process holding a file; `HolderClock` releases it after some launcher pauses.
+    struct Holder {
+        file: RefCell<Option<fs::File>>,
+    }
+
+    impl Holder {
+        fn new() -> Self {
+            Self {
+                file: RefCell::new(None),
+            }
+        }
+        fn hold(&self, path: &Path, share: u32) {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(path)
+                .unwrap();
+            self.file.replace(Some(file));
+        }
+    }
+
+    struct HolderClock<'a> {
+        now: Duration,
+        waits: u32,
+        release_after: u32,
+        holder: &'a Holder,
+    }
+
+    impl<'a> HolderClock<'a> {
+        fn new(holder: &'a Holder, release_after: u32) -> Self {
+            Self {
+                now: Duration::ZERO,
+                waits: 0,
+                release_after,
+                holder,
+            }
+        }
+    }
+
+    impl Clock for HolderClock<'_> {
+        fn elapsed(&self) -> Duration {
+            self.now
+        }
+        fn sleep(&mut self, duration: Duration) {
+            self.now += duration;
+            self.waits += 1;
+            if self.waits == self.release_after {
+                self.holder.file.take();
+            }
+        }
+    }
+
+    fn pointer_of(data: &TestDir) -> PathBuf {
+        let cfg = config();
+        data_of(data)
+            .join(&cfg.product_dir_name)
+            .join(&cfg.current_file_name)
+    }
+
+    #[test]
+    fn rollback_waits_for_a_briefly_held_file() {
+        for (held, share) in [
+            ("previous version", SHARE_NONE),
+            ("pointer", SHARE_NONE),
+            ("pointer", SHARE_READ),
+        ] {
+            let data = TestDir::new();
+            seed_install(&data, V1, b"daemon one");
+            let path = match held {
+                "pointer" => pointer_of(&data),
+                _ => versions_of(&data).join(V1).join("bin/daemon"),
+            };
+            let holder = Holder::new();
+            let mut clock = HolderClock::new(&holder, 2);
+
+            let error = update_on(
+                &data,
+                &package_of(V2, b"daemon two"),
+                |_, _, _| {
+                    holder.hold(&path, share);
+                    Observation::Rejected
+                },
+                &mut clock,
+            )
+            .unwrap_err();
+
+            assert!(
+                error.ends_with(&format!("(check_rejected); rolled back to {V1}")),
+                "{held} shared as {share}: {error}"
+            );
+            assert_eq!(clock.waits, 2);
+            assert!(product(&data).is_installed_current(V1).unwrap());
+            assert_eq!(activation_history(&data), [V1]);
+        }
+    }
+
+    #[test]
+    fn a_briefly_held_versions_folder_does_not_roll_back_the_new_version() {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+        let holder = Holder::new();
+        let mut clock = HolderClock::new(&holder, 1);
+        let checks = std::cell::Cell::new(0);
+
+        let line = update_on(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |product, target, remaining| {
+                if checks.replace(checks.get() + 1) == 0 {
+                    holder.file.replace(Some(hold_folder(&versions_of(&data))));
+                }
+                observe_activation(product, target, remaining)
+            },
+            &mut clock,
+        )
+        .unwrap();
+
+        assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+        assert_eq!((checks.get(), clock.waits), (2, 1));
+        assert!(product(&data).is_installed_current(V2).unwrap());
+        assert_eq!(activation_history(&data), [V1, V2]);
+    }
+
+    #[test]
+    fn rollback_gives_up_at_the_deadline_when_the_file_stays_held() {
+        let data = TestDir::new();
+        seed_install(&data, V1, b"daemon one");
+        let holder = Holder::new();
+        let mut clock = HolderClock::new(&holder, u32::MAX);
+
+        let error = update_on(
+            &data,
+            &package_of(V2, b"daemon two"),
+            |_, _, _| {
+                holder.hold(&versions_of(&data).join(V1).join("bin/daemon"), SHARE_NONE);
+                Observation::Rejected
+            },
+            &mut clock,
+        )
+        .unwrap_err();
+
+        assert!(
+            error.contains(&format!("rollback to {V1} failed")),
+            "{error}"
+        );
+        assert_eq!(
+            clock.now,
+            Duration::from_millis(config().activation_check_timeout_ms)
+        );
+        holder.file.take();
+        assert!(product(&data).is_installed_current(V2).unwrap());
+        let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
+        assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+    }
 }

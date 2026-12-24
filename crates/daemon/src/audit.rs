@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -20,7 +20,7 @@ use ads_storage::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{gate::ProductState, startup::InstanceLock};
+use crate::{gate::ProductState, startup::InstanceLock, tool_launcher::Workdir};
 
 struct VaultAnchor<V> {
     vault: V,
@@ -189,7 +189,8 @@ pub fn canonical_path(config: &StorageConfig) -> Result<PathBuf, StorageError> {
     Ok(vault_directory()?.join("audit.db"))
 }
 
-fn vault_directory() -> Result<PathBuf, StorageError> {
+/// The private folder of the user that holds the identities and the locks of the audit log.
+pub fn vault_directory() -> Result<PathBuf, StorageError> {
     if !cfg!(windows) {
         return Err(StorageError::AnchorUnavailable);
     }
@@ -495,13 +496,57 @@ pub(crate) fn open_local_product(
     instance: Option<&InstanceLock>,
     workdirs: &[PathBuf],
 ) -> Result<(ProductLog, crate::product::LocalIdentities), crate::product::StartupError> {
-    open_local_product_in(
-        &vault_directory()?,
-        config,
-        Arc::new(vault),
-        instance,
-        workdirs,
-    )
+    use crate::product::StartupError;
+
+    // The daemon goes on without the queue and the approvals, so the lock outlives this call.
+    static REFUSED: OnceLock<File> = OnceLock::new();
+    let directory = vault_directory()?;
+    let opened = open_local_product_in(&directory, config, Arc::new(vault), instance, workdirs);
+    if let Err(StartupError::Audit(ProductLogError::Storage(error))) = &opened
+        && let Some(lock) = refused_start(&directory, *error)
+    {
+        let _ = REFUSED.set(lock);
+    }
+    opened
+}
+
+/// Tells the owner about the recovery command when `error` is what it repairs, and gives the
+/// lock that keeps the command out while this daemon runs.
+pub fn refused_start(directory: &Path, error: StorageError) -> Option<File> {
+    if error != StorageError::AnchorMismatch {
+        return None;
+    }
+    crate::diagnostic::warn(format_args!("{RECOVERY_HINT}"));
+    lock_runtime(directory).ok()
+}
+
+/// Opens the audit log as a normal start does, with the given private folder and vault.
+pub fn open_local_log(
+    directory: &Path,
+    config: &StorageConfig,
+    vault: impl Vault + Send + Sync + 'static,
+    workdirs: &[PathBuf],
+) -> Result<ProductLog, StorageError> {
+    use crate::product::StartupError;
+
+    match open_local_product_in(directory, config, Arc::new(vault), None, workdirs) {
+        Ok((log, _)) => Ok(log),
+        Err(StartupError::Audit(ProductLogError::Storage(error))) => Err(error),
+        Err(_) => Err(StorageError::Unavailable),
+    }
+}
+
+/// Takes the lock that a daemon keeps while it runs with this private folder.
+fn lock_runtime(directory: &Path) -> Result<File, StorageError> {
+    let private = ControlDir::open_user_owned(directory, false).map_err(audit_access_error)?;
+    let runtime = private
+        .lock_file("local-runtime.lock")
+        .map_err(audit_access_error)?;
+    runtime.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => StorageError::Busy,
+        TryLockError::Error(error) => error.into(),
+    })?;
+    Ok(runtime)
 }
 
 fn open_local_product_in<V: Vault + Send + Sync + 'static>(
@@ -520,13 +565,7 @@ fn open_local_product_in<V: Vault + Send + Sync + 'static>(
     let (canonical, anchor) = canonical_anchor(&path, config, true, Arc::clone(&vault), workdirs)?;
     let first_use = first_use(&canonical, vault.as_ref())?;
     let private = ControlDir::open_user_owned(directory, false).map_err(audit_access_error)?;
-    let runtime = private
-        .lock_file("local-runtime.lock")
-        .map_err(audit_access_error)?;
-    runtime.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => StorageError::Busy,
-        TryLockError::Error(error) => error.into(),
-    })?;
+    let runtime = lock_runtime(directory)?;
     let ids = LocalIdentities::load(&private, first_use).map_err(StartupError::Identity)?;
     let keys = VaultKeys::load(vault.as_ref(), first_use)?;
     let mut log = finish_product(
@@ -574,6 +613,235 @@ fn reanchor_with<V: Vault + Send>(
     let (path, anchor) = canonical_anchor(path, config, false, vault, workdirs)?;
     let _binding = lock_binding(&vault_directory()?)?;
     EventLog::reanchor(&path, config, keys, &anchor, confirmed)
+}
+
+/// The argument of the daemon that starts the recovery.
+pub const RECOVERY_COMMAND: &str = "recover-audit";
+
+/// Follows the refusal of a start whose anchor and database differ.
+pub const RECOVERY_HINT: &str = "the audit anchor and the database differ; close the product and \
+     run `ads-daemon recover-audit` with the same --config to see the recovery plan";
+
+const RECOVERY_EVENT: &str = "urn:ads:event:audit.anchor_recovered:1";
+const RECOVERY_STREAM: &str = "audit/recovery";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoveryError {
+    Storage(StorageError),
+    Running,
+    NothingToRecover,
+    /// The anchor is absent, or belongs to another database or location.
+    OtherDatabase,
+    /// Both sides have the same number of records, which no interrupted write leaves.
+    Diverged,
+    StalePlan,
+    Backup(std::io::ErrorKind),
+    Output,
+    /// The anchor was replaced, but the event that records it was not written.
+    NotRecorded(StorageError),
+}
+
+impl std::fmt::Display for RecoveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(StorageError::ChainBroken { position }) => write!(
+                f,
+                "record {position} of the audit log is changed or missing, which this command \
+                 does not repair; nothing was changed, restore a trusted backup"
+            ),
+            Self::Storage(error) => write!(f, "{error}; nothing was changed"),
+            Self::Running => f.write_str("the daemon is running; close the product and try again"),
+            Self::NothingToRecover => {
+                f.write_str("the anchor and the database agree; there is nothing to recover")
+            }
+            Self::OtherDatabase => f.write_str(
+                "the vault has no anchor for this database at this location; this command only \
+                 repairs the difference left by an interrupted write",
+            ),
+            Self::Diverged => f.write_str(
+                "the anchor and the database have the same number of records but different \
+                 contents, which an interrupted write does not leave; nothing was changed",
+            ),
+            Self::StalePlan => f.write_str(
+                "the confirmation is not for the current state; nothing was changed, review the \
+                 plan again",
+            ),
+            Self::Backup(kind) => write!(
+                f,
+                "the database could not be copied ({kind}); the anchor was not changed"
+            ),
+            Self::Output => f.write_str("the result could not be written to the output"),
+            Self::NotRecorded(error) => write!(
+                f,
+                "the anchor was recovered, but the recovery could not be recorded in the log \
+                 ({error}); keep the plan saved next to the database copy"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RecoveryError {}
+
+impl From<StorageError> for RecoveryError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// A verified plan to make the anchor follow the database again. It keeps every daemon of the
+/// user out until it is applied or dropped.
+pub struct Recovery<V> {
+    vault: Arc<V>,
+    config: StorageConfig,
+    path: PathBuf,
+    anchor: VaultAnchor<Arc<V>>,
+    plan: ReanchorPlan,
+    id: String,
+    anchor_position: i64,
+    _binding: File,
+    _runtime: File,
+}
+
+impl<V: Vault + Send + Sync + 'static> Recovery<V> {
+    /// Authenticates the whole chain and accepts only a different end of the same database.
+    pub fn prepare(
+        directory: &Path,
+        config: &StorageConfig,
+        vault: V,
+        workdirs: &[Workdir],
+    ) -> Result<Self, RecoveryError> {
+        let busy = |error| match error {
+            StorageError::Busy => RecoveryError::Running,
+            error => error.into(),
+        };
+        let workdirs: Vec<_> = workdirs.iter().map(|dir| dir.path.clone()).collect();
+        let vault = Arc::new(vault);
+        check_session()?;
+        check_audit_location(&directory.join("audit.db"), &workdirs)?;
+        let configured = canonical_path(config)?;
+        let (path, anchor) =
+            canonical_anchor(&configured, config, false, Arc::clone(&vault), &workdirs)?;
+        let binding = lock_binding(directory).map_err(busy)?;
+        let runtime = lock_runtime(directory).map_err(busy)?;
+        let keys = crate::product::VaultKeys::load(vault.as_ref(), false)?;
+        let plan = EventLog::plan_reanchor(&path, config, Box::new(keys), &anchor)?;
+        let summary = plan.summary();
+        let previous = anchor.recovery_anchor(summary.proposed_id)?;
+        let (Some(commitment), Some(anchor_position), Some(false)) = (
+            previous.commitment,
+            summary.previous_position,
+            summary.location_changed,
+        ) else {
+            return Err(RecoveryError::OtherDatabase);
+        };
+        if summary.previous_id != Some(summary.proposed_id) {
+            return Err(RecoveryError::OtherDatabase);
+        }
+        if commitment == *plan.proposed_commitment() {
+            return Err(RecoveryError::NothingToRecover);
+        }
+        if anchor_position == summary.proposed_position {
+            return Err(RecoveryError::Diverged);
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"urn:ads:storage:audit-recovery-plan:1");
+        hash.update(anchor.location);
+        hash.update(summary.proposed_id);
+        hash.update(commitment);
+        hash.update(plan.proposed_commitment());
+        let id = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self {
+            vault,
+            config: config.clone(),
+            path,
+            anchor,
+            plan,
+            id,
+            anchor_position,
+            _binding: binding,
+            _runtime: runtime,
+        })
+    }
+
+    /// Changes whenever the anchor, the database or its location changes.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn database(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn anchor_position(&self) -> i64 {
+        self.anchor_position
+    }
+
+    pub fn database_position(&self) -> i64 {
+        self.plan.summary().proposed_position
+    }
+
+    /// Applies the plan the owner confirmed, with the database already copied to `backup`,
+    /// and records it in the log.
+    pub fn apply(self, confirmed: &str, backup: &str) -> Result<(), RecoveryError> {
+        if confirmed != self.id {
+            return Err(RecoveryError::StalePlan);
+        }
+        let data = serde_json::json!({
+            "plan_id": self.id,
+            "anchor_position": self.anchor_position,
+            "database_position": self.database_position(),
+            "backup": backup,
+        });
+        let keys = || crate::product::VaultKeys::load(self.vault.as_ref(), false);
+        EventLog::reanchor(
+            &self.path,
+            &self.config,
+            Box::new(keys()?),
+            &self.anchor,
+            self.plan,
+        )
+        .map_err(|error| match error {
+            StorageError::AnchorMismatch => RecoveryError::StalePlan,
+            error => error.into(),
+        })?;
+        keys()
+            .and_then(|keys| {
+                EventLog::open(
+                    &self.path,
+                    &self.config,
+                    Box::new(keys),
+                    Box::new(self.anchor),
+                )
+            })
+            .and_then(|mut log| {
+                let event = recovery_event(&log, data)?;
+                log.append(&event)
+            })
+            .map_err(RecoveryError::NotRecorded)?;
+        Ok(())
+    }
+}
+
+fn recovery_event(
+    log: &EventLog,
+    data: serde_json::Value,
+) -> Result<ads_contracts::EventEnvelopeV1, StorageError> {
+    let stream = RECOVERY_STREAM
+        .to_owned()
+        .try_into()
+        .map_err(|_| StorageError::InvalidEvent)?;
+    serde_json::from_value(serde_json::json!({
+        "id": crate::events::new_id().map_err(|_| StorageError::InvalidEvent)?,
+        "type": RECOVERY_EVENT,
+        "ts": crate::events::now_ts().map_err(|_| StorageError::InvalidEvent)?,
+        "stream": stream,
+        "seq": log.head(&stream)? + 1,
+        "actor": {"kind": "daemon", "id": RECOVERY_COMMAND},
+        "cause": null,
+        "data_class": "internal",
+        "data": data,
+    }))
+    .map_err(|_| StorageError::InvalidEvent)
 }
 
 /// A product log in `root` (an existing, resolved folder) with an in-memory vault, for the

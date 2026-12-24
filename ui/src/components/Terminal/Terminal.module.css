@@ -13,3 +13,26 @@
   position: absolute;
   inset: 0.5rem;
 }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  padding-inline: 0.5rem;
+  font-size: 0.9375rem;
+}
+
+.hint {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}

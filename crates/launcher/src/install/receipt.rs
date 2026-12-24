@@ -1,4 +1,6 @@
-use super::{BTreeMap, BTreeSet, Path, PathBuf, ProductRoot, Read, fs, io};
+use super::{BTreeMap, BTreeSet, Instant, Path, PathBuf, ProductRoot, Read, fs, io};
+use crate::verify;
+use ads_contracts::RecordUpdateManifestV1;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -9,6 +11,20 @@ pub(super) struct Receipt {
     pub(super) version: String,
     pub(super) files: BTreeMap<PathBuf, [u8; 32]>,
     pub(super) directories: BTreeSet<PathBuf>,
+}
+
+impl Receipt {
+    /// Whether `manifest` names this version and lists exactly its files, with the same digests.
+    pub(super) fn records(&self, manifest: &RecordUpdateManifestV1) -> bool {
+        let listed = manifest.files.as_slice();
+        self.version == manifest.build.as_str()
+            && self.files.len() == listed.len()
+            && listed.iter().all(|item| {
+                self.files
+                    .get(Path::new(item.path.as_str()))
+                    .is_some_and(|digest| verify::digest_text(digest) == item.sha256.as_str())
+            })
+    }
 }
 
 /// Keep interrupted writes inside the unpublished staging folder. Publish the
@@ -78,7 +94,39 @@ pub(super) fn publish_pending(
     Err(io::Error::other("no available receipt temporary name"))
 }
 
-pub(super) fn digest(mut file: impl Read) -> io::Result<[u8; 32]> {
+pub(super) fn digest(file: impl Read) -> io::Result<[u8; 32]> {
+    digest_until(file, None)
+}
+
+/// Fails with `TimedOut` once `deadline` has passed; `None` never expires.
+pub(super) fn check_deadline(deadline: Option<Instant>) -> io::Result<()> {
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "deadline passed while reading the installed version",
+        ));
+    }
+    Ok(())
+}
+
+/// Reads through `inner`, checking `deadline` before every read.
+struct UntilReader<R> {
+    inner: R,
+    deadline: Option<Instant>,
+}
+
+impl<R: Read> Read for UntilReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        check_deadline(self.deadline)?;
+        self.inner.read(buffer)
+    }
+}
+
+pub(super) fn digest_until(file: impl Read, deadline: Option<Instant>) -> io::Result<[u8; 32]> {
+    let mut file = UntilReader {
+        inner: file,
+        deadline,
+    };
     let mut hash = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     loop {
@@ -92,9 +140,17 @@ pub(super) fn digest(mut file: impl Read) -> io::Result<[u8; 32]> {
 
 impl ProductRoot {
     pub(super) fn read_receipt(&self, path: &Path) -> io::Result<Receipt> {
-        Ok(serde_json::from_reader(
-            self.check_planned_file(path)?.read()?,
-        )?)
+        self.read_receipt_until(path, None)
+    }
+
+    pub(super) fn read_receipt_until(
+        &self,
+        path: &Path,
+        deadline: Option<Instant>,
+    ) -> io::Result<Receipt> {
+        check_deadline(deadline)?;
+        let inner = self.check_planned_file(path)?.read()?;
+        Ok(serde_json::from_reader(UntilReader { inner, deadline })?)
     }
 
     pub(super) fn capture_receipt(
@@ -103,8 +159,21 @@ impl ProductRoot {
         version: &str,
         expected: Option<&Receipt>,
     ) -> io::Result<Receipt> {
+        self.capture_receipt_until(folder, version, expected, None)
+    }
+
+    /// With a `deadline`, stops with `TimedOut` once it has passed: while listing, between reads
+    /// and before accepting the result, so an empty version cannot pass a spent deadline.
+    pub(super) fn capture_receipt_until(
+        &self,
+        folder: &Path,
+        version: &str,
+        expected: Option<&Receipt>,
+        deadline: Option<Instant>,
+    ) -> io::Result<Receipt> {
+        check_deadline(deadline)?;
         let (mut files, mut dirs) = (Vec::new(), Vec::new());
-        self.list(folder, 1, &mut files, &mut dirs)?;
+        self.list(folder, 1, deadline, &mut files, &mut dirs)?;
         let relative = |path: &Path| -> io::Result<PathBuf> {
             Ok(path
                 .strip_prefix(folder)
@@ -122,14 +191,17 @@ impl ProductRoot {
             files: BTreeMap::new(),
         };
         for path in files {
+            check_deadline(deadline)?;
             let name = relative(&path)?;
             if expected.is_some_and(|record| !record.files.contains_key(&name)) {
                 return Err(io::Error::other("unrecorded file in installed version"));
             }
-            receipt
-                .files
-                .insert(name, digest(self.check_planned_file(&path)?.read()?)?);
+            receipt.files.insert(
+                name,
+                digest_until(self.check_planned_file(&path)?.read()?, deadline)?,
+            );
         }
+        check_deadline(deadline)?;
         if expected.is_some_and(|record| record != &receipt) {
             return Err(io::Error::other("version differs from its install receipt"));
         }

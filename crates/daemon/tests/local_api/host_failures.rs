@@ -2,6 +2,7 @@ use super::{
     PeerCall, PeerScenario, TestLauncher, authenticated, bounded, call, closed, command, fixture,
     open_params, refusing_fixture, scripted_fixture, transmit, wait_until,
 };
+use crate::peer::expire_host_wait;
 use ads_daemon::api::ApiError;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
@@ -110,8 +111,8 @@ fn unavailable_service_and_host_timeout_share_the_internal_error_code() {
 
 #[tokio::test]
 async fn host_timeout_ends_the_service_after_an_uncertain_command() {
-    let (mut f, _) = scripted_fixture(
-        "host_timeout_ms = 50",
+    let (mut f, calls) = scripted_fixture(
+        "",
         PeerScenario::Stall,
         ads_ptyhost::wire::ErrorCode::InternalError,
         0,
@@ -128,6 +129,8 @@ async fn host_timeout_ends_the_service_after_an_uncertain_command() {
         ),
     )
     .await;
+    wait_until(|| calls.lock().unwrap().contains(&PeerCall::Write)).await;
+    expire_host_wait().await;
     assert_eq!(
         bounded(&mut f.api).await.unwrap(),
         Err(ApiError::Unavailable)
