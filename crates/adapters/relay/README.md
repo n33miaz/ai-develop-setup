@@ -7,6 +7,6 @@ Estado: contrato de transporte, sem conexão real. Decisão do transporte na [AD
 - `RelayTransport` é a porta que uma conexão com o relé implementa: entrega um envelope (`urn:ads:relay:envelope:1`) e busca os que esperam por um aparelho, até um limite. Erros não levam endereço nem texto cifrado.
 - `RelayLink` liga um aparelho local ao transporte. No envio, recusa envelope com outro remetente, endereçado a si mesmo ou com texto cifrado acima do teto, antes de chegar ao transporte. No recebimento, descarta e conta o que veio para outro aparelho, o que ele mesmo mandou, o que passa do teto e o que excede o limite pedido.
 - O adaptador mede só endereço e tamanho: nunca decodifica, decifra nem registra o texto cifrado. Cifra, assinatura e validade ficam com a sessão cifrada ([`crates/e2e`](../../e2e/README.md)).
-- Parâmetros em [`defaults/relay.toml`](../../../defaults/relay.toml): `max_ciphertext_bytes` e `max_frames_per_receive`. Chave desconhecida ou fora da faixa é recusada.
+- Parâmetros em [`defaults/relay.toml`](../../../defaults/relay.toml): `max_ciphertext_bytes`, `oversized_room_bytes` e `max_frames_per_receive`. Chave desconhecida ou fora da faixa é recusada.
 
 Falta: o transporte real até o Worker, a ligação no daemon e o parâmetro `remote.transport` (desligado por padrão). Os testes usam um relé falso em memória (`tests/link.rs`).

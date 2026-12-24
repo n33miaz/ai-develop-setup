@@ -30,7 +30,8 @@ pub trait RelayTransport {
 pub enum TransportError {
     /// Certainly nothing left and nothing was taken from the mailbox.
     Unreachable,
-    /// The relay may have received the envelope. Any doubt belongs here.
+    /// The relay may have received the envelope, or an envelope may have left the mailbox without
+    /// being delivered. Any doubt belongs here.
     MaybeSent,
 }
 
@@ -38,7 +39,7 @@ impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unreachable => "the relay could not be reached",
-            Self::MaybeSent => "the envelope may have reached the relay",
+            Self::MaybeSent => "an envelope may have reached the relay or left its mailbox",
         })
     }
 }

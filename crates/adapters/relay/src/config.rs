@@ -10,11 +10,15 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/relay.toml")
 
 /// Highest accepted `max_ciphertext_bytes`.
 pub const MAX_CIPHERTEXT_CEILING: usize = 16 * 1024 * 1024;
+/// Highest accepted `oversized_room_bytes`.
+pub const OVERSIZED_ROOM_CEILING: usize = 16 * 1024 * 1024;
 /// Highest accepted `max_frames_per_receive`.
 pub const MAX_FRAMES_CEILING: usize = 1024;
 
 // The shortest ciphertext the envelope Schema accepts.
 const MIN_CIPHERTEXT_BYTES: usize = 4;
+// Room for the envelope fields around the ciphertext; the Schema keeps them below 300 bytes.
+const MIN_OVERSIZED_ROOM_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
@@ -41,6 +45,7 @@ fn invalid(field: impl Into<String>, reason: &'static str) -> ConfigError {
 #[serde(deny_unknown_fields)]
 struct Raw {
     max_ciphertext_bytes: i64,
+    oversized_room_bytes: i64,
     max_frames_per_receive: i64,
 }
 
@@ -48,6 +53,7 @@ struct Raw {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayConfig {
     max_ciphertext_bytes: usize,
+    oversized_room_bytes: usize,
     max_frames_per_receive: NonZeroUsize,
 }
 
@@ -61,7 +67,7 @@ impl RelayConfig {
         for key in table.keys() {
             if !matches!(
                 key.as_str(),
-                "max_ciphertext_bytes" | "max_frames_per_receive"
+                "max_ciphertext_bytes" | "oversized_room_bytes" | "max_frames_per_receive"
             ) {
                 return Err(invalid(key.as_str(), "is not a relay setting"));
             }
@@ -76,6 +82,12 @@ impl RelayConfig {
                 MIN_CIPHERTEXT_BYTES,
                 MAX_CIPHERTEXT_CEILING,
             )?,
+            oversized_room_bytes: bounded(
+                "oversized_room_bytes",
+                raw.oversized_room_bytes,
+                MIN_OVERSIZED_ROOM_BYTES,
+                OVERSIZED_ROOM_CEILING,
+            )?,
             max_frames_per_receive: NonZeroUsize::new(bounded(
                 "max_frames_per_receive",
                 raw.max_frames_per_receive,
@@ -88,6 +100,10 @@ impl RelayConfig {
 
     pub fn max_ciphertext_bytes(&self) -> usize {
         self.max_ciphertext_bytes
+    }
+
+    pub fn oversized_room_bytes(&self) -> usize {
+        self.oversized_room_bytes
     }
 
     pub fn max_frames_per_receive(&self) -> NonZeroUsize {
@@ -121,6 +137,7 @@ mod tests {
         let config = RelayConfig::default();
         assert_eq!(config.max_ciphertext_bytes(), 65_536);
         assert_eq!(config.max_frames_per_receive().get(), 64);
+        assert_eq!(config.oversized_room_bytes(), 1_048_576);
     }
 
     #[test]
@@ -144,6 +161,8 @@ mod tests {
             ("max_ciphertext_bytes = 3", "max_ciphertext_bytes"),
             ("max_ciphertext_bytes = -1", "max_ciphertext_bytes"),
             ("max_ciphertext_bytes = 16777217", "max_ciphertext_bytes"),
+            ("oversized_room_bytes = 1023", "oversized_room_bytes"),
+            ("oversized_room_bytes = 16777217", "oversized_room_bytes"),
         ] {
             assert_eq!(
                 RelayConfig::from_toml(text).unwrap_err().field,

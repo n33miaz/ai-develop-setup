@@ -23,7 +23,8 @@ use tokio_tungstenite::tungstenite::{
 };
 
 pub use config::{
-    ConfigError, DEFAULT_POLICY, MAX_CIPHERTEXT_CEILING, MAX_FRAMES_CEILING, RelayConfig,
+    ConfigError, DEFAULT_POLICY, MAX_CIPHERTEXT_CEILING, MAX_FRAMES_CEILING,
+    OVERSIZED_ROOM_CEILING, RelayConfig,
 };
 pub use link::{Dropped, Received, RelayLink, SendError};
 pub use transport::{RelayTransport, TransportError};
@@ -32,21 +33,45 @@ pub use transport::{RelayTransport, TransportError};
 // `max_level_off` feature removes those calls from the build.
 const _: () = assert!(matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Off));
 
-/// Room for the envelope fields around the ciphertext; the Schema keeps them below 300 bytes.
-const ENVELOPE_OVERHEAD_BYTES: usize = 1024;
-
 /// Package name as declared in the manifest.
 pub const fn crate_name() -> &'static str {
     env!("CARGO_PKG_NAME")
 }
 
+/// Why [`WebSocketRelay::open`] gave no connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenError {
+    /// `receive_time` is zero or does not fit the clock; the stream was not used.
+    ReceiveTime,
+    /// The upgrade failed or took longer than `receive_time`.
+    Unreachable,
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ReceiveTime => "receive_time must be above zero and fit the clock",
+            Self::Unreachable => "the relay could not be reached",
+        })
+    }
+}
+
+impl std::error::Error for OpenError {}
+
 /// A [`RelayTransport`] over one WebSocket, where every text message is exactly one envelope.
 ///
-/// The first failure, close or message that is not an envelope ends the connection: every later
-/// call answers [`TransportError::Unreachable`] and the caller opens another one.
+/// The first failure, close or message that is not an envelope ends the connection, and the caller
+/// opens another one: every later `send` answers [`TransportError::Unreachable`]. `receive` only
+/// fails with [`TransportError::MaybeSent`], because the relay pushes on its own and may have taken
+/// from the mailbox an envelope that was never read.
+///
+/// Dropping the transport sends no close frame: the relay only sees the stream end.
+/// The caller enables TCP keepalive, because an idle connection and a dead one look the same here.
 pub struct WebSocketRelay<S> {
     socket: WebSocket<Watched<S>>,
     receive_time: Duration,
+    max_ciphertext: usize,
+    oversized_room: usize,
     usable: bool,
 }
 
@@ -55,32 +80,39 @@ impl<S: Read + Write> WebSocketRelay<S> {
     ///
     /// The caller opens the connection, with TLS outside the machine, and sets the read and write
     /// timeouts on this same handle (on Windows a clone does not share them): they bound each read
-    /// and write, and an expired read is how `receive` learns that nothing is waiting. Any failure
-    /// here is `Unreachable`, because no envelope was sent or taken.
+    /// and write, and an expired read is how `receive` learns that nothing is waiting.
     ///
-    /// `receive_time` must be above zero. Once it has passed, a `receive` starts no other read, so
-    /// a relay that never stops sending holds the caller for that long plus one read timeout. What
-    /// arrived of an unfinished message stays for the next call.
+    /// `receive_time` bounds the upgrade and each `receive`. Once it has passed, no other read or
+    /// write starts, so a slow relay holds the caller for that long plus one stream timeout. What
+    /// arrived of an unfinished message, and a reply still to be written, stay for the next call.
     pub fn open(
         stream: S,
         url: &str,
         receive_time: Duration,
         config: &RelayConfig,
-    ) -> Result<Self, TransportError> {
-        let largest = Some(config.max_ciphertext_bytes() + ENVELOPE_OVERHEAD_BYTES);
+    ) -> Result<Self, OpenError> {
+        let deadline = Instant::now()
+            .checked_add(receive_time)
+            .filter(|_| !receive_time.is_zero())
+            .ok_or(OpenError::ReceiveTime)?;
+        let max_ciphertext = config.max_ciphertext_bytes();
+        let oversized_room = config.oversized_room_bytes();
+        let largest = Some(max_ciphertext + oversized_room);
         let limits = WebSocketConfig::default()
             .max_message_size(largest)
             .max_frame_size(largest);
         let stream = Watched {
             stream,
-            deadline: None,
+            deadline: Some(deadline),
             write_failed: false,
         };
-        let (socket, _) = client_with_config(url, stream, Some(limits))
-            .map_err(|_| TransportError::Unreachable)?;
+        let (socket, _) =
+            client_with_config(url, stream, Some(limits)).map_err(|_| OpenError::Unreachable)?;
         Ok(Self {
             socket,
             receive_time,
+            max_ciphertext,
+            oversized_room,
             usable: true,
         })
     }
@@ -89,11 +121,10 @@ impl<S: Read + Write> WebSocketRelay<S> {
     fn finish(
         &mut self,
         taken: Vec<RelayEnvelopeV1>,
-        error: TransportError,
     ) -> Result<Vec<RelayEnvelopeV1>, TransportError> {
         self.usable = false;
         if taken.is_empty() {
-            Err(error)
+            Err(TransportError::MaybeSent)
         } else {
             Ok(taken)
         }
@@ -106,6 +137,7 @@ impl<S: Read + Write> RelayTransport for WebSocketRelay<S> {
             return Err(TransportError::Unreachable);
         }
         let text = serde_json::to_string(envelope).map_err(|_| TransportError::Unreachable)?;
+        self.socket.get_mut().deadline = None;
         self.socket.send(Message::text(text)).map_err(|_| {
             // The library keeps an unwritten frame and would send it again on the next call.
             self.usable = false;
@@ -114,35 +146,43 @@ impl<S: Read + Write> RelayTransport for WebSocketRelay<S> {
     }
 
     /// The relay picks the mailbox when the connection opens; [`RelayLink`] drops an envelope
-    /// addressed to any other device. Control messages count towards `limit`.
+    /// addressed to any other device, or above the size limit. Control messages count towards
+    /// `limit`, and the call ends early once its oversized envelopes pass `oversized_room_bytes`.
     fn receive(
         &mut self,
         _device: &CommonIdV1,
         limit: NonZeroUsize,
     ) -> Result<Vec<RelayEnvelopeV1>, TransportError> {
         if !self.usable {
-            return Err(TransportError::Unreachable);
+            return Err(TransportError::MaybeSent);
         }
         self.socket.get_mut().deadline = Instant::now().checked_add(self.receive_time);
         let mut taken = Vec::new();
+        let mut oversized = 0;
         for _ in 0..limit.get() {
             let read = self.socket.read();
             let write_failed = self.socket.get_ref().write_failed;
             match read {
-                Ok(Message::Text(text)) => match serde_json::from_str(&text) {
-                    Ok(envelope) => taken.push(envelope),
-                    Err(_) => return self.finish(taken, TransportError::MaybeSent),
-                },
-                Ok(Message::Ping(_) | Message::Pong(_)) => {}
-                Ok(Message::Close(_)) | Err(Error::ConnectionClosed | Error::AlreadyClosed) => {
-                    return self.finish(taken, TransportError::Unreachable);
+                Ok(Message::Text(text)) => {
+                    let Ok(envelope) = serde_json::from_str::<RelayEnvelopeV1>(&text) else {
+                        return self.finish(taken);
+                    };
+                    let bytes = envelope.ciphertext.as_str().len();
+                    taken.push(envelope);
+                    if bytes > self.max_ciphertext {
+                        oversized += bytes;
+                    }
                 }
+                Ok(Message::Ping(_) | Message::Pong(_)) => {}
                 Err(Error::Io(error)) if !write_failed && nothing_waiting(&error) => break,
-                Ok(_) | Err(_) => return self.finish(taken, TransportError::MaybeSent),
+                Ok(_) | Err(_) => return self.finish(taken),
             }
             // The library hides a reply that would block and goes on reading.
             if write_failed {
-                return self.finish(taken, TransportError::MaybeSent);
+                return self.finish(taken);
+            }
+            if oversized > self.oversized_room {
+                break;
             }
         }
         Ok(taken)
@@ -153,28 +193,38 @@ impl<S: Read + Write> RelayTransport for WebSocketRelay<S> {
 /// reports both failures alike, so this records which side failed.
 struct Watched<S> {
     stream: S,
-    /// When the current `receive` stops reading.
+    /// When the upgrade or the current `receive` stops reading and writing.
     deadline: Option<Instant>,
     write_failed: bool,
 }
 
+impl<S> Watched<S> {
+    /// The library keeps what a `WouldBlock` left unwritten and tries it again on the next call.
+    fn in_time(&self) -> io::Result<()> {
+        match self.deadline {
+            Some(end) if Instant::now() >= end => Err(ErrorKind::WouldBlock.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl<S: Read> Read for Watched<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.deadline.is_some_and(|end| Instant::now() >= end) {
-            return Err(ErrorKind::TimedOut.into());
-        }
+        self.in_time()?;
         self.stream.read(buffer)
     }
 }
 
 impl<S: Write> Write for Watched<S> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.in_time()?;
         let written = self.stream.write(bytes);
         self.write_failed |= written.is_err();
         written
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.in_time()?;
         let flushed = self.stream.flush();
         self.write_failed |= flushed.is_err();
         flushed
@@ -393,7 +443,7 @@ mod tests {
 
         assert_eq!(pc.receive().unwrap().envelopes, waiting[..2]);
         assert_eq!(pc.receive().unwrap().envelopes, waiting[2..]);
-        assert_eq!(pc.receive().unwrap_err(), TransportError::Unreachable);
+        assert_eq!(pc.receive().unwrap_err(), TransportError::MaybeSent);
         drop(pc);
         served.join().unwrap();
     }
@@ -419,7 +469,7 @@ mod tests {
             let (stream, served) = pushing(vec![message(&good), plain.clone(), message(&good)]);
             let mut pc = link(stream, PC, "");
             assert_eq!(pc.receive().unwrap().envelopes, vec![good.clone()]);
-            assert_eq!(pc.receive().unwrap_err(), TransportError::Unreachable);
+            assert_eq!(pc.receive().unwrap_err(), TransportError::MaybeSent);
             drop(pc);
             served.join().unwrap();
 
@@ -432,20 +482,43 @@ mod tests {
     }
 
     #[test]
-    fn a_message_above_the_size_limit_ends_the_connection() {
-        let settings = "max_ciphertext_bytes = 8";
-        let above = envelope(PHONE, PC, &"AAAA".repeat(3));
-        let huge = envelope(PHONE, PC, &"AAAA".repeat(ENVELOPE_OVERHEAD_BYTES));
-        let (stream, served) = pushing(vec![message(&above), message(&huge)]);
+    fn an_envelope_above_the_limit_is_dropped_and_the_next_one_delivered() {
+        let small = envelope(PHONE, PC, "AAAA");
+        for extra in [800, 1024, 512 * 1024] {
+            let above = envelope(PHONE, PC, &"A".repeat(65_536 + extra));
+            let (stream, served) = pushing(vec![message(&above), message(&small)]);
+            let mut pc = link(stream, PC, "");
+
+            let received = pc.receive().unwrap();
+            assert_eq!(received.envelopes, vec![small.clone()], "{extra}");
+            assert_eq!(received.dropped.oversized, 1, "{extra}");
+            drop(pc);
+            served.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_message_above_the_ceiling_ends_the_connection() {
+        let settings = "max_ciphertext_bytes = 8\noversized_room_bytes = 1024";
+        let huge = envelope(PHONE, PC, &"AAAA".repeat(1024));
+        let (stream, served) = pushing(vec![message(&huge)]);
         let mut pc = link(stream, PC, settings);
 
-        // Slightly above: read, then dropped and counted. Far above: never buffered whole.
-        let received = pc.receive().unwrap();
-        assert_eq!(
-            (received.envelopes.len(), received.dropped.oversized),
-            (0, 1)
-        );
-        assert_eq!(pc.receive().unwrap_err(), TransportError::Unreachable);
+        assert_eq!(pc.receive().unwrap_err(), TransportError::MaybeSent);
+        drop(pc);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn one_receive_holds_a_bounded_amount_of_oversized_envelopes() {
+        let settings = "max_ciphertext_bytes = 8\noversized_room_bytes = 1024";
+        let above = message(&envelope(PHONE, PC, &"AAAA".repeat(150)));
+        let (stream, served) = pushing(vec![above; 4]);
+        let mut pc = link(stream, PC, settings);
+
+        for _ in 0..2 {
+            assert_eq!(pc.receive().unwrap().dropped.oversized, 2);
+        }
         drop(pc);
         served.join().unwrap();
     }
@@ -473,8 +546,52 @@ mod tests {
             &RelayConfig::default(),
         );
 
-        assert_eq!(refused.err(), Some(TransportError::Unreachable));
+        assert_eq!(refused.err(), Some(OpenError::Unreachable));
         served.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_upgrade_ends_with_the_time_limit() {
+        /// Answers in small parts, each well within the read timeout of the device.
+        struct Slow(TcpStream);
+        impl Read for Slow {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0.read(buffer)
+            }
+        }
+        impl Write for Slow {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                thread::sleep(Duration::from_millis(50));
+                self.0.write(&bytes[..bytes.len().min(32)])
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.flush()
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        let served = thread::spawn(move || accept(Slow(listener.accept().unwrap().0)).is_ok());
+        let opened = WebSocketRelay::open(
+            stream,
+            "ws://relay.invalid/",
+            Duration::from_millis(100),
+            &RelayConfig::default(),
+        );
+
+        assert_eq!(opened.as_ref().err(), Some(&OpenError::Unreachable));
+        drop(opened);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_receive_time_that_bounds_nothing_is_refused() {
+        for time in [Duration::ZERO, Duration::MAX] {
+            let config = RelayConfig::default();
+            let refused = WebSocketRelay::open(io::empty(), "ws://relay.invalid/", time, &config);
+            let error = refused.err().unwrap().to_string();
+            assert!(error.contains("receive_time"), "{error}");
+        }
     }
 
     /// What a test changes in a connection already owned by the link.
@@ -482,6 +599,8 @@ mod tests {
         read_timeout: Cell<Duration>,
         broken: Cell<Option<ErrorKind>>,
         refused_writes: Cell<usize>,
+        write_delay: Cell<Duration>,
+        writes: Cell<usize>,
     }
 
     struct Steered(TcpStream, Rc<Controls>);
@@ -492,6 +611,8 @@ mod tests {
                 read_timeout: Cell::new(PATIENCE),
                 broken: Cell::new(None),
                 refused_writes: Cell::new(0),
+                write_delay: Cell::new(Duration::ZERO),
+                writes: Cell::new(0),
             });
             (Self(stream, controls.clone()), controls)
         }
@@ -510,6 +631,8 @@ mod tests {
                 self.1.refused_writes.set(self.1.refused_writes.get() + 1);
                 return Err(kind.into());
             }
+            self.1.writes.set(self.1.writes.get() + 1);
+            thread::sleep(self.1.write_delay.get());
             self.0.write(bytes)
         }
 
@@ -560,7 +683,7 @@ mod tests {
             stream,
             PC,
             "max_frames_per_receive = 1",
-            Duration::from_millis(100),
+            Duration::from_millis(500),
         );
 
         assert_eq!(pc.receive().unwrap().envelopes, vec![]);
@@ -568,6 +691,50 @@ mod tests {
         assert!(!served.join().unwrap(), "receive waited for the relay");
         // The part that had arrived was kept: the message completes on the same connection.
         assert_eq!(pc.receive().unwrap().envelopes, vec![late]);
+    }
+
+    #[test]
+    fn slow_ping_replies_do_not_hold_the_caller() {
+        let late = envelope(PHONE, PC, "AAAA");
+        let mut messages = vec![Message::Ping(Vec::new().into()); 40];
+        messages.push(message(&late));
+        let (stream, mailbox) = relay(move |mut peer| {
+            for message in messages {
+                peer.send(message).unwrap();
+            }
+            std::iter::from_fn(|| peer.read().ok()).any(|message| message.is_text())
+        });
+        let (stream, controls) = Steered::new(stream);
+        let settings = "max_frames_per_receive = 41";
+        let mut pc = link_for(stream, PC, settings, Duration::from_millis(500));
+        controls.write_delay.set(Duration::from_millis(100));
+        controls.writes.set(0);
+
+        let mut received = pc.receive().unwrap().envelopes;
+        // Five replies of 100 ms fill the 500 ms; the others wait, and the connection goes on.
+        assert!(controls.writes.get() <= 5, "{}", controls.writes.get());
+        controls.write_delay.set(Duration::ZERO);
+        controls.read_timeout.set(Duration::from_millis(50));
+        if received.is_empty() {
+            received = pc.receive().unwrap().envelopes;
+        }
+        assert_eq!(received, vec![late.clone()]);
+        // The time limit of a finished `receive` does not reach a later `send`.
+        thread::sleep(Duration::from_millis(500));
+        pc.send(&envelope(PC, PHONE, "AAAA")).unwrap();
+        assert!(mailbox.join().unwrap(), "the relay got no envelope");
+    }
+
+    #[test]
+    fn a_partial_message_before_a_close_may_have_left_the_mailbox() {
+        let text = serde_json::to_string(&envelope(PHONE, PC, "AAAA")).unwrap();
+        let part = Frame::message(text, OpCode::Data(Data::Text), false);
+        let (stream, served) = pushing(vec![Message::Frame(part)]);
+        let mut pc = link(stream, PC, "");
+
+        assert_eq!(pc.receive().unwrap_err(), TransportError::MaybeSent);
+        drop(pc);
+        served.join().unwrap();
     }
 
     #[test]
@@ -586,7 +753,7 @@ mod tests {
 
             assert_eq!(pc.receive().unwrap().envelopes, delivered, "{kind}");
             controls.broken.set(None);
-            assert_eq!(pc.receive().unwrap_err(), TransportError::Unreachable);
+            assert_eq!(pc.receive().unwrap_err(), TransportError::MaybeSent);
             drop(pc);
             served.join().unwrap();
         }
@@ -612,7 +779,7 @@ mod tests {
         assert_eq!(pc.send(&sent), failure(TransportError::MaybeSent));
         controls.broken.set(None);
         assert_eq!(pc.send(&sent), failure(TransportError::Unreachable));
-        assert_eq!(pc.receive().unwrap_err(), TransportError::Unreachable);
+        assert_eq!(pc.receive().unwrap_err(), TransportError::MaybeSent);
         assert_eq!(controls.refused_writes.get(), 1);
         drop(pc);
         assert!(mailbox.join().unwrap(), "the relay got an envelope");
