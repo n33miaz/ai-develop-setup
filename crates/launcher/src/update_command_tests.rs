@@ -78,6 +78,45 @@ fn seed_install(data: &TestDir, build: &str, content: &[u8]) {
     .unwrap();
 }
 
+/// `--update` without `--allow-downgrade`, the default.
+fn run_command(
+    consent: bool,
+    dry_run: bool,
+    local_app_data: Option<OsString>,
+    request: PackageRequest,
+    protected: &[PathBuf],
+) -> Result<String, String> {
+    let mode = Mode {
+        consent,
+        dry_run,
+        allow_downgrade: false,
+    };
+    super::run_command(mode, local_app_data, request, protected)
+}
+
+fn update_allowing_downgrade(
+    data: &TestDir,
+    package: &TestDir,
+    dry_run: bool,
+) -> Result<String, String> {
+    let mode = Mode {
+        consent: !dry_run,
+        dry_run,
+        allow_downgrade: true,
+    };
+    run_with_check(
+        mode,
+        data_local(data),
+        request_for(package),
+        &[],
+        Checks {
+            files: observe_activation,
+            daemon: |_: &ProductRoot, _: &str, _| Observation::Intact,
+        },
+        &mut SystemClock::start(),
+    )
+}
+
 fn update(data: &TestDir, package: &TestDir) -> Result<String, String> {
     update_on(data, package, observe_activation, &mut SystemClock::start())
 }
@@ -198,8 +237,10 @@ fn accepts_an_explicit_manifest_path() {
     request.manifest = Some(custom);
 
     let line = run_with_check(
-        true,
-        false,
+        Mode {
+            consent: true,
+            ..Mode::default()
+        },
         data_local(&data),
         request,
         &[],
@@ -422,6 +463,85 @@ fn refuses_when_the_package_version_equals_the_current_version() {
 }
 
 #[test]
+fn refuses_an_older_build_and_changes_nothing() {
+    let data = TestDir::new();
+    seed_install(&data, V2, b"daemon two");
+    let before = snapshot(&data_of(&data));
+    let older = package_of(V1, b"daemon one");
+
+    for (consent, dry_run) in [(true, false), (false, true)] {
+        let result = run_command(
+            consent,
+            dry_run,
+            data_local(&data),
+            request_for(&older),
+            &[],
+        );
+        let error = result.expect_err("an older build must be refused");
+        assert!(
+            error.starts_with(&format!("version {V1} is older than the current {V2}")),
+            "{error}"
+        );
+        assert!(error.contains("nothing was changed"), "{error}");
+        assert!(error.contains("--allow-downgrade"), "{error}");
+        assert_eq!(snapshot(&data_of(&data)), before);
+    }
+}
+
+#[test]
+fn installs_an_older_build_only_with_the_opt_in() {
+    let data = TestDir::new();
+    seed_install(&data, V2, b"daemon two");
+    let before = snapshot(&data_of(&data));
+    let older = package_of(V1, b"daemon one");
+
+    let line = update_allowing_downgrade(&data, &older, true).unwrap();
+    assert_eq!(
+        line,
+        format!(
+            "update: would_run ({V2} -> {V1}); not known to be newer, allowed by --allow-downgrade"
+        )
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+
+    let line = update_allowing_downgrade(&data, &older, false).unwrap();
+    assert_eq!(line, format!("update: done ({V2} -> {V1})"));
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(installed_file(&data, V2), b"daemon two");
+
+    // The opt-in neither replaces the consent nor accepts the version already in use.
+    let mode = Mode {
+        allow_downgrade: true,
+        ..Mode::default()
+    };
+    let error = super::run_command(mode, data_local(&data), request_for(&older), &[]).unwrap_err();
+    assert!(error.contains("needs explicit consent"), "{error}");
+    let error = update_allowing_downgrade(&data, &older, false).unwrap_err();
+    assert!(error.contains("already current"), "{error}");
+}
+
+#[test]
+fn refuses_a_build_that_cannot_be_ordered_unless_allowed() {
+    let same_day = "dev-20300102-fffffff";
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = snapshot(&data_of(&data));
+    let package = package_of(same_day, b"daemon other");
+
+    let error = update(&data, &package).unwrap_err();
+    assert!(
+        error.starts_with(&format!(
+            "version {same_day} cannot be ordered against the current {V1}; nothing was changed"
+        )),
+        "{error}"
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+
+    let line = update_allowing_downgrade(&data, &package, false).unwrap();
+    assert_eq!(line, format!("update: done ({V1} -> {same_day})"));
+}
+
+#[test]
 fn refuses_when_the_journal_cannot_be_trusted_and_keeps_the_current_version() {
     let data = TestDir::new();
     seed_install(&data, V1, b"daemon one");
@@ -585,8 +705,10 @@ fn update_on(
     clock: &mut impl Clock,
 ) -> Result<String, String> {
     run_with_check(
-        true,
-        false,
+        Mode {
+            consent: true,
+            ..Mode::default()
+        },
         data_local(data),
         request_for(package),
         &[],
@@ -605,8 +727,10 @@ fn update_with_daemon(
     answer: impl Fn(&ProductRoot, &str, std::time::Duration) -> Observation,
 ) -> Result<String, String> {
     run_with_check(
-        true,
-        false,
+        Mode {
+            consent: true,
+            ..Mode::default()
+        },
         data_local(data),
         request_for(package),
         &[],
@@ -659,8 +783,10 @@ fn update_keeps_a_daemon_that_answered_in_time_when_cleanup_passes_the_deadline(
     let clock = std::rc::Rc::new(std::cell::Cell::new(std::time::Duration::ZERO));
 
     let line = run_with_check(
-        true,
-        false,
+        Mode {
+            consent: true,
+            ..Mode::default()
+        },
         data_local(&data),
         request_for(&package_of(V2, b"daemon two")),
         &[],
@@ -716,8 +842,10 @@ fn the_daemon_of_a_version_with_altered_files_is_never_started() {
     seed_install(&data, V1, b"daemon one");
 
     let error = run_with_check(
-        true,
-        false,
+        Mode {
+            consent: true,
+            ..Mode::default()
+        },
         data_local(&data),
         request_for(&package_of(V2, b"daemon two")),
         &[],
@@ -837,6 +965,79 @@ fn interrupted_check_leaves_a_journal_that_rollback_can_recover() {
     assert!(product(&data).is_installed_current(V2).unwrap());
     let lines = rollback::run_command(true, false, data_local(&data), &[]).unwrap();
     assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
+}
+
+/// Installs `package` and makes it current without its journal line, as a run that stopped there.
+fn switch_without_journal(data: &TestDir, package: &TestDir) {
+    installer_apply::check_package(&config(), &data_of(data), request_for(package), &[])
+        .unwrap()
+        .install()
+        .unwrap();
+}
+
+#[test]
+fn an_update_stopped_before_its_journal_line_can_be_rolled_back() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    switch_without_journal(&data, &package_of(V2, b"daemon two"));
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    assert_eq!(activation_history(&data), [V1]);
+    let before = snapshot(&data_of(&data));
+
+    let preview = rollback::run_command(false, true, data_local(&data), &[]);
+
+    assert_eq!(
+        preview,
+        Ok(vec![format!("rollback: would_run ({V2} -> {V1})")])
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]);
+    assert_eq!(lines, Ok(vec![format!("rollback: done ({V2} -> {V1})")]));
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(activation_history(&data), [V1, V2, V1]);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]);
+    assert_eq!(lines, Ok(vec![format!("rollback: done ({V1} -> {V2})")]));
+}
+
+#[test]
+fn an_update_stopped_before_its_receipt_is_final_can_be_rolled_back() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    switch_without_journal(&data, &package);
+    let versions = versions_of(&data);
+    fs::rename(
+        versions.join(format!(".{V2}.receipt")),
+        versions.join(format!(".{V2}.pending")),
+    )
+    .unwrap();
+
+    let lines = rollback::run_command(true, false, data_local(&data), &[]);
+
+    assert_eq!(lines, Ok(vec![format!("rollback: done ({V2} -> {V1})")]));
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    // Only Windows can finish a version whose receipt is still pending.
+    if cfg!(windows) {
+        let line = update(&data, &package).unwrap();
+        assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    }
+}
+
+#[test]
+fn a_current_version_with_neither_journal_line_nor_receipt_is_not_rolled_back() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    switch_without_journal(&data, &package_of(V2, b"daemon two"));
+    fs::remove_file(versions_of(&data).join(format!(".{V2}.receipt"))).unwrap();
+    let before = snapshot(&data_of(&data));
+
+    let error = rollback::run_command(true, false, data_local(&data), &[]).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!("current version {V2} is not in the installation journal; nothing was changed")
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
 }
 
 #[test]

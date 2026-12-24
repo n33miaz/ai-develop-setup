@@ -20,6 +20,9 @@ const QUEUE_NOT_CONFIGURED: i64 = -32015;
 /// First argument that makes this executable act as the tool of a queue task.
 pub(crate) const STUB_TOOL: &str = "--stub-tool";
 const STUB_READY: &str = "stub-ready";
+/// Printed by the stub tool before the line it read.
+const STUB_RECEIVED: &str = "stub-received:";
+const TASK_TITLE: &str = "Fix the parser";
 /// Created in the work folder to let the stub tool exit.
 const STUB_RELEASE: &str = "release";
 const VAULT_VARIABLE: &str = "ADS_TEST_VAULT";
@@ -155,7 +158,9 @@ impl Installation {
 
     fn daemon(&self, flags: &[&str], tools: Value) -> (Process, String) {
         let config = self.path("daemon.toml");
+        // The stub tool reads a whole line, so the task text needs the Enter after it.
         let settings = json!({
+            "queue_text_submit": true,
             "storage": {"audit_database_path": self.path("audit/audit.db")},
             "workdirs": {"workspace": self.path("workspace")},
             "tools": tools,
@@ -198,9 +203,13 @@ impl Installation {
     }
 }
 
-/// Stands in for a tool: reports that it runs, then exits cleanly once released.
+/// Stands in for a tool: reports that it runs and the task it reads, then exits cleanly once
+/// released.
 pub(crate) fn stub_tool() {
     println!("{STUB_READY}");
+    let mut task = String::new();
+    std::io::stdin().read_line(&mut task).unwrap();
+    println!("{STUB_RECEIVED}{}", task.trim_end());
     let deadline = Instant::now() + TIMEOUT * 2;
     while !Path::new(STUB_RELEASE).is_file() {
         assert!(Instant::now() < deadline, "the stub tool was not released");
@@ -282,7 +291,7 @@ pub(crate) async fn an_enabled_queue_runs_a_task_and_moves_it_to_review() {
             &mut ws,
             "queue.add",
             json!({
-                "queue_id": "queue-01", "title": "Fix the parser",
+                "queue_id": "queue-01", "title": TASK_TITLE,
                 "workspace_alias": "workspace", "tool": "claude"
             }),
         )
@@ -306,8 +315,10 @@ pub(crate) async fn an_enabled_queue_runs_a_task_and_moves_it_to_review() {
             created["type"], "urn:ads:event:session.created:1",
             "{created}"
         );
+        // The task text reaches the tool itself, not only its terminal.
+        let received = format!("{STUB_RECEIVED}{TASK_TITLE}");
         let mut output = Vec::new();
-        while !String::from_utf8_lossy(&output).contains(STUB_READY) {
+        while !String::from_utf8_lossy(&output).contains(&received) {
             let event = receive(&mut events).await;
             assert_eq!(event["type"], "urn:ads:event:session.output:1", "{event}");
             let payload = event["data"]["payload"].as_str().unwrap();
@@ -361,6 +372,7 @@ pub(crate) async fn an_enabled_queue_runs_a_task_and_moves_it_to_review() {
         assert_eq!(data["from"], from, "{event}");
         assert_eq!(data["to"], to, "{event}");
         assert_eq!(data["attempts"], 1, "{event}");
+        assert_eq!(data["failure"], Value::Null, "{event}");
     }
     println!("an_enabled_queue_runs_a_task_and_moves_it_to_review passed");
 }

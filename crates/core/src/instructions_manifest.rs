@@ -45,7 +45,7 @@ pub enum InstructionsError {
     BacktickInPath,
     /// A path value carries a backtick, which would close the code span the common text puts it in.
     BacktickInValue { name: &'static str },
-    /// A path value is, is inside or contains a restricted path the target does not list.
+    /// A path value is, is inside or carries whole a restricted path the target does not list.
     RestrictedPathInValue { name: &'static str },
     /// The manifest has no target with this `id`.
     UnknownTarget { id: &'static str },
@@ -278,17 +278,47 @@ fn is_windows_path(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Components in lower case with a drive always as `c:`: `/c` at the start and `/mnt/c` anywhere are
+/// the spellings POSIX shells on Windows give it.
+fn drive_components(path: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for part in components(path, true) {
+        let is_letter = part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic();
+        let after_mnt = found.last().is_some_and(|last| last == "mnt");
+        if is_letter && (found.is_empty() || after_mnt) {
+            if after_mnt {
+                found.pop();
+            }
+            found.push(format!("{part}:"));
+        } else {
+            found.push(part);
+        }
+    }
+    found
+}
+
+fn carries(value: &[String], restricted: &[String]) -> bool {
+    restricted.is_empty() || value.windows(restricted.len()).any(|run| run == restricted)
+}
+
 /// True when `value` is `restricted`, is inside it or carries it whole: the restricted components
-/// appear in a row in the value. A sibling with the same prefix (`/work/ab` for `/work/a`) does not
-/// overlap. Case is ignored when either path is a Windows path.
+/// appear in a row in the value. A sibling with the same prefix (`/work/ab` for `/work/a`) and a
+/// parent folder do not overlap. Case is ignored when either path is a Windows path. A restricted
+/// path on a drive is also found in its other spellings (`C:\work`, `/c/work`, `/mnt/c/work`),
+/// without case.
 fn overlaps(value: &str, restricted: &str) -> bool {
     let fold_case = is_windows_path(value) || is_windows_path(restricted);
-    let value = components(value, fold_case);
-    let restricted = components(restricted, fold_case);
-    restricted.is_empty()
-        || value
-            .windows(restricted.len())
-            .any(|run| run == restricted.as_slice())
+    if carries(
+        &components(value, fold_case),
+        &components(restricted, fold_case),
+    ) {
+        return true;
+    }
+    let restricted = drive_components(restricted);
+    restricted
+        .first()
+        .is_some_and(|first| is_windows_path(first))
+        && carries(&drive_components(value), &restricted)
 }
 
 /// Refuses a path value that would close its code span or print a restricted path the target
@@ -476,6 +506,36 @@ mod tests {
             ("/work", "/work/a"),
             ("/Work/A", "/work/a"),
             (r"C:\work\ab", r"C:\work\a"),
+        ] {
+            assert!(!overlaps(value, restricted), "{value:?} {restricted:?}");
+        }
+    }
+
+    #[test]
+    fn overlap_reads_the_posix_spellings_of_a_drive() {
+        for (value, restricted) in [
+            ("/mnt/c/work/a", r"C:\work\a"),
+            ("/c/Work/A/b", r"C:\work\a"),
+            (r"C:\Work\A", "/mnt/c/work/a"),
+            (r"C:\work\a\b", "/c/work/a"),
+            ("/c/work/a", "/mnt/C/work/a"),
+            ("/mnt/c/work/a", "/c/Work/a"),
+            ("/mnt/d", r"D:\"),
+            ("/d/any", r"D:\"),
+            ("/x/c/work/a", "/c/work/a"),
+        ] {
+            assert!(overlaps(value, restricted), "{value:?} {restricted:?}");
+        }
+        for (value, restricted) in [
+            ("/mnt/d/work/a", r"C:\work\a"),
+            ("/mnt/c/work/ab", r"C:\work\a"),
+            ("/mnt/c/work", r"C:\work\a"),
+            ("/home/c/work/a", r"C:\work\a"),
+            ("/home/d/x", r"D:\"),
+            ("/mnt/data/work/a", r"D:\work\a"),
+            ("/mnt/c/Work/A", "/work/a"),
+            ("/mnt/work/a", "/mnt/Work/a"),
+            ("/work/a", "/mnt/work/a"),
         ] {
             assert!(!overlaps(value, restricted), "{value:?} {restricted:?}");
         }

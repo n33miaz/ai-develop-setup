@@ -119,9 +119,12 @@ pub enum Error {
     /// The file name is not the one the tool documents, letter by letter.
     WrongFileName,
     DuplicateTarget,
-    /// The folder of a target is the folder of another, as the system compares names: ADR 0031
-    /// allows one instructions file per folder.
+    /// The folder of a target is the folder of another, by its path as the system compares names
+    /// or by the identity of the open folder: ADR 0031 allows one instructions file per folder.
     SharedFolder,
+    /// The folder of another target could not be opened or identified (no access, a link, a name
+    /// in another case), so it is not known to be a different folder.
+    UnknownFolder,
     /// The folder of a target is inside the folder of another: reaching it would list that
     /// folder on Windows, where every folder above is listed to check the spelling.
     NestedTarget,
@@ -404,7 +407,24 @@ impl Targets {
         Ok(())
     }
 
-    /// The change of the block of `file` to `rendered`. Reads that file and nothing else.
+    /// The folder of `target`, open. Refused when the folder of another target is the same
+    /// object, reached by another path (a bind mount, a mapped drive), or cannot be told from it.
+    fn folder_of(&self, target: &Target) -> Result<Node, Error> {
+        let folder = open_folder(&target.path)?;
+        let own = folder.meta().map_err(|_| Error::BadFolder)?.id;
+        for other in self.list.iter().filter(|other| other.file != target.file) {
+            // `folder` stays open, so its identity cannot pass to another object meanwhile.
+            let other = find_folder(&other.path).and_then(|found| match found {
+                Some(node) => Ok(Some(node.meta()?.id)),
+                None => Ok(None),
+            });
+            check_distinct(own, other)?;
+        }
+        Ok(folder)
+    }
+
+    /// The change of the block of `file` to `rendered`. Reads that file and no other; the folders
+    /// of the other targets are opened, not listed, to tell them from the folder of `file`.
     pub fn plan(&self, file: &Path, rendered: &str) -> Result<Plan, Error> {
         let target = self.target_of(file)?;
         let block = rendered.trim_end_matches(['\r', '\n']);
@@ -415,7 +435,7 @@ impl Targets {
         }
         let block_bytes = block.len() as u64;
         self.check_block(block_bytes)?;
-        let folder = open_folder(&target.path)?;
+        let folder = self.folder_of(target)?;
         let (existing, read) = match folder.open_file(target.tool.file_name(), false) {
             Err(sys::Error::Missing(_)) => (None, None),
             other => {
@@ -489,7 +509,7 @@ impl Targets {
         {
             return Err(Error::BadDay);
         }
-        let folder = open_folder(&target.path)?;
+        let folder = self.folder_of(target)?;
         let name = target.tool.file_name();
         let (file, id, backup) = match plan.before {
             None => {
@@ -681,12 +701,27 @@ impl Targets {
     }
 }
 
+/// Whether a target may use the folder `own` next to another target, whose folder is `other`:
+/// `None` when it does not exist, an error when the system did not say which object it is.
+fn check_distinct(own: Identity, other: Result<Option<Identity>, Error>) -> Result<(), Error> {
+    match other {
+        Ok(Some(id)) if id == own => Err(Error::SharedFolder),
+        Ok(_) => Ok(()),
+        Err(_) => Err(Error::UnknownFolder),
+    }
+}
+
+fn open_folder(path: &AbsPath) -> Result<Node, Error> {
+    find_folder(path)?.ok_or(Error::BadFolder)
+}
+
 /// Opens the folder of `path` from the root of its volume, name by name, each one relative to
 /// the folder opened before it and never through a link, as the fence does. Where the system
 /// can (Windows), each folder is held in place as soon as it is open, so none of them can be
 /// renamed or moved while the last one is open. Everywhere, the names are then walked again
-/// and each one has to be the object of the first walk.
-fn open_folder(path: &AbsPath) -> Result<Node, Error> {
+/// and each one has to be the object of the first walk. `None` when the first walk finds that
+/// a folder of the path does not exist.
+fn find_folder(path: &AbsPath) -> Result<Option<Node>, Error> {
     let text = path.to_string();
     let (root, rest, separator) = match path.style() {
         PathStyle::Windows => {
@@ -709,7 +744,10 @@ fn open_folder(path: &AbsPath) -> Result<Node, Error> {
     let mut held = Vec::with_capacity(names.len());
     let mut ids = Vec::with_capacity(names.len());
     for name in &names {
-        let child = node.child(name).map_err(|_| Error::BadFolder)?;
+        let child = match node.child(name) {
+            Err(sys::Error::Missing(_)) => return Ok(None),
+            other => other.map_err(|_| Error::BadFolder)?,
+        };
         let meta = child.meta().map_err(bad)?;
         if meta.kind != Some(Kind::Dir) {
             return Err(Error::BadFolder);
@@ -736,7 +774,7 @@ fn open_folder(path: &AbsPath) -> Result<Node, Error> {
     }
     // The last handle keeps the folder and the ones above it in place on Windows.
     drop(held);
-    Ok(node)
+    Ok(Some(node))
 }
 
 fn allowed(gate: &mut impl FnMut(Step<'_>) -> Decision, step: Step<'_>) -> Result<(), Error> {
@@ -874,6 +912,25 @@ mod tests {
         assert_eq!(at(0), "1970-01-01");
         assert_eq!(at(951_782_400), "2000-02-29");
         assert_eq!(at(1_796_256_000 + 86_399), "2026-12-03");
+    }
+
+    #[test]
+    fn a_folder_is_told_from_another_by_its_identity() {
+        let id = |volume, file| Identity { volume, file };
+        let own = id(1, 7);
+        assert!(matches!(
+            check_distinct(own, Ok(Some(own))),
+            Err(Error::SharedFolder)
+        ));
+        for other in [Some(id(1, 8)), Some(id(2, 7)), None] {
+            assert!(check_distinct(own, Ok(other)).is_ok(), "{other:?}");
+        }
+        for error in [Error::BadFolder, Error::Io(io::Error::other("no answer"))] {
+            assert!(matches!(
+                check_distinct(own, Err(error)),
+                Err(Error::UnknownFolder)
+            ));
+        }
     }
 
     #[test]

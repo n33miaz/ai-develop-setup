@@ -32,6 +32,7 @@ pub use machine::{
     Action, ActionSnapshot, Command, ExecutionPermit, Refused, ReplayError, State, TransitionError,
     replay, replay_with_clock_rewind,
 };
+pub(crate) use path::is_short_name;
 pub(crate) use path::same_name_loosely;
 pub use path::{AbsPath, PathError, PathStyle, TargetPath};
 pub use plan::{

@@ -1,6 +1,7 @@
 //! Supervises the daemon and terminal host for one installation.
 
 mod activation_check;
+mod build_order;
 mod console;
 mod daemon_check;
 mod doctor;
@@ -45,7 +46,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) [--allow-downgrade] --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -330,21 +331,24 @@ impl PackageArgs {
     }
 }
 
-/// Leading `--consent` and `--dry-run` flags, each at most once, and the arguments after them.
-fn mode_flags(args: &[OsString]) -> (bool, bool, &[OsString]) {
-    let (mut consent, mut dry_run) = (false, false);
+/// Leading `--consent`, `--dry-run` and `--allow-downgrade` flags, each at most once, and the
+/// arguments after them.
+fn mode_flags(args: &[OsString]) -> (update_command::Mode, &[OsString]) {
+    let mut mode = update_command::Mode::default();
     let mut rest = args;
     while let [flag, tail @ ..] = rest {
-        if flag == installer_apply::CONSENT_FLAG && !consent {
-            consent = true;
-        } else if flag == installer_apply::DRY_RUN_FLAG && !dry_run {
-            dry_run = true;
+        if flag == installer_apply::CONSENT_FLAG && !mode.consent {
+            mode.consent = true;
+        } else if flag == installer_apply::DRY_RUN_FLAG && !mode.dry_run {
+            mode.dry_run = true;
+        } else if flag == update_command::ALLOW_DOWNGRADE_FLAG && !mode.allow_downgrade {
+            mode.allow_downgrade = true;
         } else {
             break;
         }
         rest = tail;
     }
-    (consent, dry_run, rest)
+    (mode, rest)
 }
 
 fn package_args(args: &[OsString]) -> Result<Option<PackageArgs>, Box<dyn std::error::Error>> {
@@ -558,8 +562,9 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|flag| flag == "--installer-apply") {
-        let (consent, dry_run, rest) = mode_flags(&args[1..]);
-        if !consent && !dry_run && !rest.is_empty() {
+        let (mode, rest) = mode_flags(&args[1..]);
+        let (consent, dry_run) = (mode.consent, mode.dry_run);
+        if mode.allow_downgrade || (!consent && !dry_run && !rest.is_empty()) {
             return Err(USAGE.into());
         }
         let package = match package_args(rest)? {
@@ -578,16 +583,15 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|flag| flag == "--update") {
-        let (consent, dry_run, rest) = mode_flags(&args[1..]);
+        let (mode, rest) = mode_flags(&args[1..]);
         let package = package_args(rest)?.ok_or(USAGE)?;
         if package.config.is_some() {
             return Err(USAGE.into());
         }
-        update_command::require_consent(consent, dry_run)?;
+        update_command::require_consent(mode.consent, mode.dry_run)?;
         let request = package.into_request(Config::load(None)?.package_limits())?;
         let line = update_command::run_command(
-            consent,
-            dry_run,
+            mode,
             env::var_os("LOCALAPPDATA"),
             request,
             &install::protected_folders(),

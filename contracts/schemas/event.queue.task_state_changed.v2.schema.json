@@ -61,6 +61,12 @@
               "enum": [
                 "host_unconfirmed"
               ]
+            },
+            "failure": {
+              "description": "Por que o daemon terminou a tarefa como falha. `task_text_not_sent`: o texto da tarefa não chegou inteiro à sessão aberta para ela.",
+              "enum": [
+                "task_text_not_sent"
+              ]
             }
           },
           "allOf": [
@@ -207,6 +213,23 @@
                   }
                 }
               }
+            },
+            {
+              "if": {
+                "required": [
+                  "failure"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "from": {
+                    "const": "running"
+                  },
+                  "to": {
+                    "const": "failed"
+                  }
+                }
+              }
             }
           ]
         }
@@ -290,6 +313,31 @@
             "type": "object",
             "required": [
               "reason"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "daemon"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "if": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "failure"
             ]
           }
         }

@@ -390,6 +390,40 @@ fn update_without_consent_changes_nothing() {
 }
 
 #[test]
+fn update_to_an_older_package_needs_the_allow_downgrade_flag() {
+    let scratch = Scratch::new("update-downgrade");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    write_next_package(&scratch);
+    let run = |flags: &[&str], package: &str| {
+        let tail = ["--package", package, "--public-key", "test.pub"];
+        scratch.run(&[flags, &tail[..]].concat())
+    };
+    assert!(run(&["--update", "--consent"], "pkg2").status.success());
+    let product = scratch.0.join("local/ai-develop-setup");
+    let current = || fs::read_to_string(product.join("current")).unwrap();
+
+    let refused = run(&["--update", "--consent"], "pkg");
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("is older than the current"), "{stderr}");
+    assert_eq!(current(), NEXT_BUILD);
+
+    // The flag belongs to `--update` only.
+    let misplaced = run(
+        &["--installer-apply", "--consent", "--allow-downgrade"],
+        "pkg",
+    );
+    assert!(!misplaced.status.success(), "{misplaced:?}");
+    let stderr = String::from_utf8_lossy(&misplaced.stderr);
+    assert!(stderr.contains("[--allow-downgrade]"), "{stderr}");
+    assert_eq!(current(), NEXT_BUILD);
+
+    let allowed = run(&["--update", "--allow-downgrade", "--consent"], "pkg");
+    assert!(allowed.status.success(), "{allowed:?}");
+    assert_eq!(current(), BUILD);
+}
+
+#[test]
 fn update_command_switches_to_a_new_package_and_allows_rollback() {
     let scratch = Scratch::new("update-cli");
     assert!(scratch.apply(&["--consent"]).status.success());

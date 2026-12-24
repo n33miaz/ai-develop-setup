@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-24
+
+- Campo opcional acrescentado (a versão não muda): `queue.task_state_changed:2`: `failure`, com o valor `task_text_not_sent`, aceito só do daemon em `running → failed`. Um daemon anterior a esta mudança recusa um stream que traga o campo.
+
 ## 2026-12-23
 
 - Contratos novos `command.worker.claim:1`, `command.worker.claim.response:1` e `command.worker.result:1`: um segundo computador do mesmo dono pede uma tarefa da fila, recebe uma concessão com prazo e a encerra ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). Só origem remota. Ainda sem consumidor.
