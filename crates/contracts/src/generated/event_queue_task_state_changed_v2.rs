@@ -85,6 +85,26 @@ static EVENT_QUEUE_TASK_STATE_CHANGED_V2_RULES: &[(&str, Rule)] = &[
             otherwise: None,
         },
     ),
+    (
+        "#/allOf/4/if",
+        Rule::If {
+            when: &Rule::Properties(&[(
+                "data",
+                Rule::AllOf(&[
+                    Rule::Type(&[JsonType::Object]),
+                    Rule::Required(&["failure"]),
+                ]),
+            )]),
+            then: Some(&Rule::Properties(&[(
+                "actor",
+                Rule::AllOf(&[
+                    Rule::Type(&[JsonType::Object]),
+                    Rule::Properties(&[("kind", Rule::Const(Literal::Str("daemon")))]),
+                ]),
+            )])),
+            otherwise: None,
+        },
+    ),
 ];
 
 /// Estado da tarefa da fila alterado. Registra os estados anterior e posterior e a contagem de tentativas após a mudança.
@@ -326,6 +346,17 @@ static EVENT_QUEUE_TASK_STATE_CHANGED_V2_DATA_RULES: &[(&str, Rule)] = &[
             otherwise: None,
         },
     ),
+    (
+        "#/properties/data/allOf/8",
+        Rule::If {
+            when: &Rule::Required(&["failure"]),
+            then: Some(&Rule::Properties(&[
+                ("from", Rule::Const(Literal::Str("running"))),
+                ("to", Rule::Const(Literal::Str("failed"))),
+            ])),
+            otherwise: None,
+        },
+    ),
 ];
 
 /// `data` in `urn:ads:event:queue.task_state_changed:2`.
@@ -356,6 +387,12 @@ pub struct EventQueueTaskStateChangedV2DataFields {
         deserialize_with = "support::present"
     )]
     pub reason: Option<EventQueueTaskStateChangedV2DataReason>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "support::present"
+    )]
+    pub failure: Option<EventQueueTaskStateChangedV2DataFailure>,
 }
 
 impl EventQueueTaskStateChangedV2Data {
@@ -475,6 +512,23 @@ impl EventQueueTaskStateChangedV2DataReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::HostUnconfirmed => "host_unconfirmed",
+        }
+    }
+}
+
+/// Por que o daemon terminou a tarefa como falha. `task_text_not_sent`: o texto da tarefa não chegou inteiro à sessão aberta para ela.
+///
+/// `data.failure` in `urn:ads:event:queue.task_state_changed:2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EventQueueTaskStateChangedV2DataFailure {
+    #[serde(rename = "task_text_not_sent")]
+    TaskTextNotSent,
+}
+
+impl EventQueueTaskStateChangedV2DataFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TaskTextNotSent => "task_text_not_sent",
         }
     }
 }

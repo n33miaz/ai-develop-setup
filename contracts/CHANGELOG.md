@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-24
+
+- Campo opcional acrescentado (a versão não muda): `queue.task_state_changed:2`: `failure`, com o valor `task_text_not_sent`, aceito só do daemon em `running → failed`. Um daemon anterior a esta mudança recusa um stream que traga o campo.
+
 ## 2026-12-23
 
 - Campo opcional acrescentado (a versão não muda): `command.queue.get.response:2`: `running_session_id`, o id da sessão da tarefa em `running`, para o dono assistir, escrever nela ou fechá-la.

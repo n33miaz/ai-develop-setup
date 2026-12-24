@@ -505,7 +505,7 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:event:queue.task_created:3` | O mesmo que a `:2`, com o apelido e a origem nos tipos comuns. As versões 1 e 2 continuam legíveis. |
 | `urn:ads:event:queue.task_created:4` | O mesmo que a `:3`, com o título e a ferramenta da tarefa obrigatórios; nunca `public`. As versões 1 a 3 continuam legíveis. |
 | `urn:ads:event:queue.task_state_changed:1` | Histórico de mudanças de estado, com as regras originais de canal. |
-| `urn:ads:event:queue.task_state_changed:2` | As novas mudanças exigem `via` para ator aparelho e recusam o campo para os demais. O daemon pode registrar `reason: host_unconfirmed` em `running → cancelled` após vencer o prazo de recuperação. |
+| `urn:ads:event:queue.task_state_changed:2` | As novas mudanças exigem `via` para ator aparelho e recusam o campo para os demais. O daemon pode registrar `reason: host_unconfirmed` em `running → cancelled` após vencer o prazo de recuperação, e `failure: task_text_not_sent` em `running → failed` quando o texto da tarefa não chegou inteiro à sessão. |
 | `urn:ads:event:queue.created:1` | A fila foi criada parada. |
 | `urn:ads:event:queue.created:2` | A fila foi criada parada com a política inicial completa. |
 | `urn:ads:event:queue.enabled:1` | O dono ligou a fila. |

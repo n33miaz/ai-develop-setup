@@ -5,7 +5,7 @@ use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands};
-use crate::queue::{DisabledQueue, QueueControl, task_session_id};
+use crate::queue::{DisabledQueue, QueueControl, TaskOutcome, task_session_id};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
     CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
@@ -41,6 +41,7 @@ use ads_ptyhost::wire::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use queue_text::PendingText;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -223,6 +224,13 @@ pub struct ApiConfig {
     /// Wait, in milliseconds, before a queue dispatch or outcome write that failed on storage
     /// is tried again.
     pub queue_retry_ms: u64,
+    /// The task text is typed once the session's output has been quiet for this long, in
+    /// milliseconds, and at the latest `queue_text_max_wait_ms` after its opening began.
+    pub queue_text_quiet_ms: u64,
+    pub queue_text_max_wait_ms: u64,
+    /// Whether the daemon presses Enter after typing the task text, and the wait before it does.
+    pub queue_text_submit: bool,
+    pub queue_text_submit_delay_ms: u64,
 }
 
 /// The highest `approval_list_max_bytes`: half of the 16 MiB frame the desktop client takes,
@@ -275,9 +283,13 @@ impl ApiConfig {
                 self.host_timeout_ms,
                 self.close_retry_ms,
                 self.queue_retry_ms,
+                self.queue_text_quiet_ms,
+                self.queue_text_max_wait_ms,
+                self.queue_text_submit_delay_ms,
             ]
             .iter()
             .any(|n| *n == 0 || *n > 300_000)
+            || self.queue_text_quiet_ms > self.queue_text_max_wait_ms
             || !valid_ui_base(&self.ui_base_url)
             || CommandSessionOpenV1ParamsCols::new(self.queue_session_cols).is_err()
             || CommandSessionOpenV1ParamsRows::new(self.queue_session_rows).is_err()
@@ -480,8 +492,10 @@ struct Service {
     generations: u64,
     /// Queue and task each session opened for the queue runs, by session id.
     queue_runs: HashMap<String, (CommonIdV1, CommonIdV1)>,
-    /// Queue tasks whose session ended, and whether it exited with success; the loop records them.
-    ended_runs: VecDeque<((CommonIdV1, CommonIdV1), bool)>,
+    /// Task text, or the Enter after it, those sessions still have to receive, by session id.
+    queue_texts: HashMap<String, PendingText>,
+    /// Queue tasks whose session ended, and how; the loop records them.
+    ended_runs: VecDeque<((CommonIdV1, CommonIdV1), TaskOutcome)>,
     /// Task named in the `created` record of the `session.open` the queue makes.
     opening_task: Option<CommonIdV1>,
     /// Queue that owns the session the `session.open` in progress creates.
@@ -499,7 +513,7 @@ struct Service {
     /// queue: the same attempt opens later.
     refused_opens: Vec<RecordQueueTaskV3>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
-    unrecorded: Vec<((CommonIdV1, CommonIdV1), bool)>,
+    unrecorded: Vec<((CommonIdV1, CommonIdV1), TaskOutcome)>,
     /// Earliest moment the queue work above is tried again; `None` when nothing waits for storage
     /// or for the host.
     queue_retry_due: Option<Instant>,
@@ -559,6 +573,10 @@ impl Service {
                     let params = json!({"session_id": session_id, "harness": task.tool, "workdir_alias": task.workspace_alias, "cols": self.config.queue_session_cols, "rows": self.config.queue_session_rows, "_meta": {"idempotency_key": key, "origin": "local"}});
                     // Mapped before the open: the session may end while its setup still runs.
                     self.queue_runs.insert(session_id.clone(), run.clone());
+                    // A task without a recorded text has nothing to type: the empty write is refused.
+                    let text = task.title.as_ref().map_or("", |title| title.as_str());
+                    let pending = PendingText::new(text, self.config.queue_text_max_wait_ms);
+                    self.queue_texts.insert(session_id.clone(), pending);
                     self.opening_task = Some(task.id.clone());
                     self.opening_queue = Some(queue_id.clone());
                     let deadline =
@@ -569,6 +587,7 @@ impl Service {
                     if opened.is_err() {
                         // A failed open owns the outcome: drop any end already queued for this run.
                         self.queue_runs.remove(&session_id);
+                        self.queue_texts.remove(&session_id);
                         self.ended_runs.retain(|(ended, _)| *ended != run);
                     }
                     opened.map(|_| ())
@@ -597,7 +616,7 @@ impl Service {
                 self.arm_queue_retry();
                 return Ok(());
             }
-            if self.finish_run(run, false).await {
+            if self.finish_run(run, TaskOutcome::Failed).await {
                 // The failed task is still `running` in the log: the queue goes on once it is recorded.
                 if !self.waiting_queues.contains(queue_id) {
                     self.waiting_queues.push(queue_id.clone());
@@ -608,17 +627,17 @@ impl Service {
     }
     /// Records how a queue task ended. A write that fails on storage is kept and tried again
     /// later; one that cannot be recorded at all is left `running` for restart recovery.
-    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), succeeded: bool) -> bool {
+    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), outcome: TaskOutcome) -> bool {
         let queue = self.queue.clone();
         let (queue_id, task_id) = run.clone();
         let finished =
-            tokio::task::spawn_blocking(move || queue.finish_task(&queue_id, &task_id, succeeded))
+            tokio::task::spawn_blocking(move || queue.finish_task(&queue_id, &task_id, outcome))
                 .await;
         match finished {
             Ok(Ok(_)) => false,
             Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
                 eprintln!("ads-daemon: queue task outcome deferred");
-                self.unrecorded.push((run, succeeded));
+                self.unrecorded.push((run, outcome));
                 self.arm_queue_retry();
                 true
             }
@@ -803,17 +822,17 @@ impl Service {
         }
         let waiting_for_storage = self.queue_retry_due.is_some();
         if !waiting_for_storage {
-            for (run, succeeded) in std::mem::take(&mut self.unrecorded) {
-                self.finish_run(run, succeeded).await;
+            for (run, outcome) in std::mem::take(&mut self.unrecorded) {
+                self.finish_run(run, outcome).await;
             }
         }
         while self.queue_retry_due.is_none()
-            && let Some((run, succeeded)) = self.ended_runs.pop_front()
+            && let Some((run, outcome)) = self.ended_runs.pop_front()
         {
             if !self.waiting_queues.contains(&run.0) {
                 self.waiting_queues.push(run.0.clone());
             }
-            self.finish_run(run, succeeded).await;
+            self.finish_run(run, outcome).await;
         }
         if !self.waiting_queues.is_empty() && self.free_slot() && self.queue_retry_due.is_none() {
             let mut queues = std::mem::take(&mut self.waiting_queues);
@@ -827,8 +846,19 @@ impl Service {
         Ok(())
     }
     fn run_ended(&mut self, id: &str, succeeded: bool) {
+        // A session closed by command failed for that, whether or not its text was still to come.
+        let closed = |s: &Session| s.closing || s.released;
+        let unsent =
+            self.queue_texts.remove(id).is_some() && !self.sessions.get(id).is_some_and(closed);
         if let Some(run) = self.queue_runs.remove(id) {
-            self.ended_runs.push_back((run, succeeded));
+            let outcome = if unsent {
+                TaskOutcome::TextNotSent
+            } else if succeeded {
+                TaskOutcome::Succeeded
+            } else {
+                TaskOutcome::Failed
+            };
+            self.ended_runs.push_back((run, outcome));
         }
     }
     fn idempotency(&self, method: &str, params: &Value) -> Result<Option<Entry>, ApiError> {
@@ -1118,7 +1148,7 @@ impl Service {
                     None,
                 );
                 if let Some(run) = self.queue_runs.remove(id.as_str()) {
-                    self.ended_runs.push_back((run, false));
+                    self.ended_runs.push_back((run, TaskOutcome::Failed));
                 }
             }
             if session.invalidated {
@@ -1127,7 +1157,7 @@ impl Service {
             session.released = true;
             // The close may be confirmed before the host reports the end: settle the run now.
             if let Some(run) = self.queue_runs.remove(id.as_str()) {
-                self.ended_runs.push_back((run, false));
+                self.ended_runs.push_back((run, TaskOutcome::Failed));
             }
             self.released.push_back(id);
             if self.released.len() > self.config.max_sessions
@@ -1257,7 +1287,7 @@ impl Service {
             session.invalidated = true;
             // A broken stream hides how the task ended: it is recorded as failed.
             if let Some(run) = self.queue_runs.remove(id.as_str()) {
-                self.ended_runs.push_back((run, false));
+                self.ended_runs.push_back((run, TaskOutcome::Failed));
             }
             // A invalidação pode ocorrer enquanto o daemon espera outra resposta do host.
             let closing = if session.released {
@@ -1324,6 +1354,9 @@ impl Service {
                     .checked_add(bytes.len() as u64)
                     .ok_or(ApiError::Capacity)?;
                 session.last_host_seq = header.seq.get();
+                if let Some(pending) = self.queue_texts.get_mut(id) {
+                    pending.output_seen(self.config.queue_text_quiet_ms);
+                }
             }
             Event::Notification(Notification::SessionExited(exit)) => {
                 let id = exit.session_id.as_str();
@@ -1626,6 +1659,7 @@ impl LocalApi {
             released: VecDeque::new(),
             generations: 0,
             queue_runs: HashMap::new(),
+            queue_texts: HashMap::new(),
             ended_runs: VecDeque::new(),
             opening_task: None,
             opening_queue: None,
@@ -1731,10 +1765,14 @@ impl LocalApi {
             }
             let retry_due = service.retries.iter().map(|r| r.due).min();
             let queue_retry_due = service.queue_retry_due;
+            let queue_text_due = service.queue_text_due();
             let mutation_idle = pending_mutation.is_none();
             tokio::select! {
                 _ = tokio::time::sleep_until(queue_retry_due.unwrap_or_else(Instant::now)), if queue_retry_due.is_some() => {
                     service.queue_retry_due = None;
+                },
+                _ = tokio::time::sleep_until(queue_text_due.unwrap_or_else(Instant::now)), if queue_text_due.is_some() => {
+                    service.send_queue_text().await?;
                 },
                 Some(closed) = service.leftovers.join_next(), if !service.leftovers.is_empty() => {
                     closed.map_err(|_| ApiError::Unavailable)??;
@@ -2324,6 +2362,7 @@ where
     .map_err(|_| ApiError::Unavailable)
 }
 
+mod queue_text;
 mod usage;
 
 #[cfg(test)]

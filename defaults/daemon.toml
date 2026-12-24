@@ -40,3 +40,14 @@ queue_session_rows = 32
 # uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host de
 # terminal sem vaga, sem resposta ou ainda abrindo a sessão. De 1 a 300000.
 queue_retry_ms = 1000
+
+# Quando digitar o texto da tarefa na sessão aberta para ela: depois de a saída da ferramenta ficar
+# `queue_text_quiet_ms` milissegundos parada, ou, no máximo, `queue_text_max_wait_ms` depois do início
+# da abertura. De 1 a 300000, e a pausa nunca maior que o máximo.
+queue_text_quiet_ms = 1500
+queue_text_max_wait_ms = 30000
+# `true` faz o daemon apertar Enter depois de digitar, com a espera abaixo entre os dois. O padrão só
+# digita e deixa o Enter para o dono: na partida a ferramenta pode mostrar um pedido de confiança ou
+# de login, e um Enter automático o aceitaria. De 1 a 300000.
+queue_text_submit = false
+queue_text_submit_delay_ms = 500

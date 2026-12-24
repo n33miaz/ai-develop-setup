@@ -14,6 +14,10 @@ export type EventQueueTaskStateChangedV2 = EventEnvelopeV1 & {
     attempts: number;
     via?: "local_ui" | "tray" | "remote_device";
     reason?: "host_unconfirmed";
+    /**
+     * Por que o daemon terminou a tarefa como falha. `task_text_not_sent`: o texto da tarefa não chegou inteiro à sessão aberta para ela.
+     */
+    failure?: "task_text_not_sent";
   };
 } & {};
 /**
