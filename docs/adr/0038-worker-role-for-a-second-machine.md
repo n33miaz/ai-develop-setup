@@ -35,6 +35,7 @@ O trabalhador puxa; o principal nunca abre conexão nem executa nada nele. São 
 - Fila desconhecida, de outro dono ou fora da inscrição recebem a mesma recusa, para o trabalhador não descobrir o que existe.
 - O núcleo escolhe a tarefa. O trabalhador só lê a tarefa concedida: texto, apelido, ferramenta e commit de partida.
 - Só há concessão com a fila ligada, a tarefa em `queued`, tentativa disponível e ferramenta registrada.
+- **Limite por executor.** A regra de uma tarefa em `running` por vez na fila vale para o executor do principal e conta só as tarefas locais. Concessão viva não o impede de iniciar a próxima, e tarefa local em `running` não impede uma concessão; as concessões contam só no limite do trabalhador (item 6). Assim as duas máquinas dividem a mesma fila. Quem precisa das tarefas de uma fila uma após a outra não a inclui na inscrição.
 - Revogar o aparelho encerra na hora as concessões dele e recusa o pedido seguinte.
 
 ### 4. Concessão, repetição e queda
@@ -103,8 +104,9 @@ Cada item abaixo é uma entrega própria, com issue própria:
 2. Eventos da concessão e do vencimento, e versão nova da mudança de estado com os motivos correspondentes. `queue.task_state_changed:2` não os exprime.
 3. Códigos de recusa do canal remoto. O catálogo da API local não serve, porque ela recusa origem remota.
 4. Serialização canônica do comando para a assinatura, em aberto na ADR 0023.
-5. Atendimento dos dois comandos no núcleo e o cliente do trabalhador.
-6. Teste de ponta a ponta com duas máquinas: queda no meio da tarefa, resposta perdida, resultado tardio, revogação e dois donos isolados.
+5. Separação entre tarefa local e concedida, antes de haver concessão: hoje o código supõe que toda tarefa em `running` tem sessão no principal. `next_dispatchable_task` passa a ignorar as concedidas no limite do executor. `recover_running` deixa de conferi-las no host, que não as conhece e as levaria a `failed` no reinício. `queue.get` mostra em `running_session_id` só a sessão da tarefa local, e uma versão nova da resposta lista as concessões vivas.
+6. Atendimento dos dois comandos no núcleo e o cliente do trabalhador.
+7. Teste de ponta a ponta com duas máquinas: tarefa local e concessão ao mesmo tempo na mesma fila, `queue.get` e reinício do principal com concessão viva, queda no meio da tarefa, resposta perdida, resultado tardio, revogação e dois donos isolados.
 
 O Schema confere a forma. Assinatura, contador, dono, prazo e estado da concessão dependem de dados de fora do documento e são testes das entregas acima.
 
