@@ -2,6 +2,7 @@
 
 Commands, file format, sync rules and parameters: `docs/inbox.md` and `defaults/inbox.toml`.
 Exit code 0 on success, 1 on a refused or failed operation, 2 on usage errors.
+`handoff` exits 0 even when the inbox is unavailable.
 """
 
 import argparse
@@ -11,10 +12,13 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import tomllib
+import unicodedata
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +29,35 @@ HEADER = re.compile(r"^#\s.*<!--\s*inbox-rev:(\d+)\s*-->\s*$")
 BULLET = re.compile(r"^\s*(?:(?:[-*+]|\d{1,3}[.)])(?:\s+|$))?(?:\[([ xX])\](?:\s+|$))?")
 DUE = re.compile(r"(?:^|\s)due:(\d{4}-\d{2}-\d{2})$")
 
+TOAST_MODES = ("off", "urgent", "all")
+# The only variables the sender gets; an inherited PSModulePath would load PowerShell 7 modules.
+TOAST_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
+TOAST_SHOW = "$notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))"
+# Constant source: the item text arrives as JSON on standard input and only becomes XML text nodes.
+TOAST_SCRIPT = """
+$ErrorActionPreference = 'Stop'
+try {
+    $data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+    $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]
+    $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
+    $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text/><text/></binding></visual></toast>')
+    $nodes = $xml.GetElementsByTagName('text')
+    $null = $nodes.Item(0).AppendChild($xml.CreateTextNode([string]$data.title))
+    $null = $nodes.Item(1).AppendChild($xml.CreateTextNode([string]$data.body))
+    $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app)
+    # Windows cannot report the setting before the first notification of an application.
+    try { $setting = [string]$notifier.Setting } catch { $setting = 'Enabled' }
+    if ($setting -ne 'Enabled') { throw ('notifications are off in Windows: ' + $setting) }
+    %s
+} catch {
+    $detail = [Text.Encoding]::UTF8.GetBytes($_.Exception.Message)
+    [Console]::OpenStandardError().Write($detail, 0, $detail.Length)
+    exit 1
+}
+""" % TOAST_SHOW
+
 
 class InboxError(Exception):
     pass
@@ -34,14 +67,21 @@ def load_config(path=CONFIG, overrides=None):
     try:
         with open(path, "rb") as fh:
             config = tomllib.load(fh)
+        # A custom config written before these sections existed keeps working.
+        with open(CONFIG, "rb") as fh:
+            defaults = tomllib.load(fh)
+        for section in ("handoff", "notify"):
+            config[section] = {**defaults[section], **config.get(section, {})}
         return _checked_config(config, overrides)
     except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
         raise InboxError("invalid inbox config %s: %s" % (path, error)) from None
 
 
-def _positive_int(value, name, minimum):
+def _positive_int(value, name, minimum, maximum=None):
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise InboxError("%s must be an integer of at least %d" % (name, minimum))
+    if maximum is not None and value > maximum:
+        raise InboxError("%s must be at most %d" % (name, maximum))
 
 
 def _checked_config(config, overrides):
@@ -52,8 +92,11 @@ def _checked_config(config, overrides):
     if not all(isinstance(config["paths"].get(k), str) and config["paths"][k].strip() for k in names):
         raise InboxError("paths.store, paths.markdown and paths.lock must be non-empty strings")
     paths = {k: Path(os.path.realpath(os.path.expanduser(config["paths"][k]))) for k in names}
+    # Derived from the store, so an inbox elsewhere never shares the record of the default one.
+    for key, suffix in (("notified", ".notified"), ("notify_lock", ".notify-lock")):
+        paths[key] = paths["store"].with_name(paths["store"].name + suffix)
     if len({os.path.normcase(p) for p in paths.values()}) != len(paths):
-        raise InboxError("store, markdown and lock must be different files")
+        raise InboxError("store, markdown, lock and the notification files must be different files")
     config["paths"] = paths
     title = config["markdown"]["title"]
     if not isinstance(title, str) or not title.strip() or title != title.strip() or "<!--" in title or len(title.splitlines()) != 1:
@@ -71,6 +114,17 @@ def _checked_config(config, overrides):
     _positive_int(config["check"]["max_file_bytes"], "check.max_file_bytes", 1)
     _positive_int(config["sync"]["write_attempts"], "sync.write_attempts", 1)
     _positive_int(config["sync"]["max_removed_lines"], "sync.max_removed_lines", 0)
+    _positive_int(config["handoff"]["max_lines"], "handoff.max_lines", 1)
+    _positive_int(config["handoff"]["max_line_chars"], "handoff.max_line_chars", 20)
+    _positive_int(config["handoff"]["due_soon_days"], "handoff.due_soon_days", 0)
+    notify = config["notify"]
+    if notify["toast"] not in TOAST_MODES:
+        raise InboxError("notify.toast must be one of: %s" % ", ".join(TOAST_MODES))
+    # The upper bounds keep the worst case under the 5 KB that Windows accepts per notification.
+    _positive_int(notify["earliest_hour"], "notify.earliest_hour", 0, 23)
+    _positive_int(notify["max_items"], "notify.max_items", 1, 4)
+    _positive_int(notify["max_text_chars"], "notify.max_text_chars", 20, 160)
+    _positive_int(notify["timeout_seconds"], "notify.timeout_seconds", 1, 300)
     re.compile(config["check"]["denied_path_pattern"], re.I)
     return config
 
@@ -364,8 +418,156 @@ def snapshot(config):
     """The store as the next sync would see it, without writing store or file."""
     with locked(config):
         store = load_store(config["paths"]["store"])
-        warnings = import_edits(store, read_text(config["paths"]["markdown"]), config)
-    return store, warnings
+        markdown = read_text(config["paths"]["markdown"])
+    return store, import_edits(store, markdown, config)
+
+
+def existing_snapshot(config):
+    # Checked before the lock, which would create the folder of an inbox that does not exist.
+    if not any(config["paths"][key].exists() for key in ("store", "markdown")):
+        raise InboxError("no inbox at %s" % config["paths"]["store"])
+    return snapshot(config)
+
+
+def one_line(text):
+    """`text` without control, invisible formatting or surrogate characters, on a single line."""
+    kept = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in ("Cc", "Zl", "Zp"):
+            kept.append(" ")
+        elif category not in ("Cf", "Cs"):
+            kept.append(char)
+    return " ".join("".join(kept).split())
+
+
+def capped(line, limit):
+    return line if len(line) <= limit else line[: limit - 3].rstrip() + "..."
+
+
+def handoff_lines(store, config, today):
+    """One line of counts, then the urgent, overdue and due-soon items, within the configured limits."""
+    settings = config["handoff"]
+    urgent = config["items"]["priorities"][0]
+    items = open_items(store, config)
+    groups = {"urgent": [], "overdue": [], "soon": []}
+    overdue = soon = 0
+    for item in items:
+        due, label = item["due"], item["priority"]
+        days = (datetime.date.fromisoformat(due) - today).days if due and valid_date(due) else None
+        late = days is not None and days < 0
+        near = days is not None and 0 <= days <= settings["due_soon_days"]
+        overdue += late
+        soon += near
+        if days is not None:
+            label += ", %s %s" % ("overdue" if late else "due", due)
+        group = "urgent" if item["priority"] == urgent else "overdue" if late else "soon" if near else None
+        if group:
+            groups[group].append("- #%d %s: %s" % (item["id"], label, item["text"]))
+    selected = groups["urgent"] + groups["overdue"] + groups["soon"]
+    shown = selected[: settings["max_lines"] - 1]
+
+    summary = "Owner inbox: %d open, %d overdue, %d due soon" % (len(items), overdue, soon)
+    if len(shown) < len(selected):
+        summary += ", listing %d of %d" % (len(shown), len(selected))
+    counts = Counter(item["priority"] for item in items)
+    if counts:
+        summary += "; " + ", ".join("%s %d" % pair for pair in counts.items())
+    return [capped(one_line(line), settings["max_line_chars"]) for line in [summary] + shown]
+
+
+def print_handoff(config_path, overrides):
+    try:
+        config = load_config(config_path, overrides)
+        store, warnings = existing_snapshot(config)
+        lines = handoff_lines(store, config, datetime.date.today())
+    except Exception as error:  # no inbox problem may fail the handoff that includes the block
+        reason = one_line(str(error)) or type(error).__name__
+        print("inbox: handoff block unavailable: %s" % reason, file=sys.stderr)
+        return 0
+    print("\n".join(lines))
+    for warning in warnings:
+        print("inbox: warning: %s" % warning, file=sys.stderr)
+    return 0
+
+
+def toast_supported():
+    return sys.platform == "win32"
+
+
+def toast_content(store, config):
+    """Title and body for the items the `toast` mode covers, or None when there are none."""
+    settings, urgent = config["notify"], config["items"]["priorities"][0]
+    items = open_items(store, config)
+    count = sum(item["priority"] == urgent for item in items)
+    selected = items if settings["toast"] == "all" else items[:count]
+    if not selected:
+        return None
+    title = "%s: %d %s, %d open" % (config["markdown"]["title"], count, urgent, len(items))
+    lines = [title] + ["#%d %s" % (item["id"], item["text"]) for item in selected[: settings["max_items"]]]
+    # U+FFFE and U+FFFF are not valid XML characters.
+    lines = [capped(one_line(re.sub("[\ufffe\uffff]", "", line)), settings["max_text_chars"]) for line in lines]
+    return lines[0], "\n".join(lines[1:])
+
+
+def send_toast(title, body, timeout):
+    """Show one notification through a windowless Windows PowerShell 5.1; raise InboxError on failure."""
+    root = os.environ.get("SYSTEMROOT", "C:\\Windows")
+    program = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    try:
+        result = subprocess.run(
+            [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", TOAST_SCRIPT],
+            input=json.dumps({"title": title, "body": body}).encode("ascii"),
+            capture_output=True,
+            timeout=timeout,
+            env={key: os.environ[key] for key in TOAST_ENV if key in os.environ},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        )
+    except subprocess.TimeoutExpired:
+        raise InboxError("the notification sender took more than %d s" % timeout) from None
+    except OSError as error:
+        raise InboxError("the notification sender did not start: %s" % error) from None
+    if result.returncode != 0:
+        detail = capped(one_line(result.stderr.decode("utf-8", errors="replace")), 200)
+        raise InboxError("the notification sender failed with code %d: %s" % (result.returncode, detail))
+
+
+def notify(config, now):
+    """Send at most one notification a day. Returns what happened and the import warnings."""
+    settings, record, today = config["notify"], config["paths"]["notified"], now.date().isoformat()
+    if settings["toast"] == "off":
+        return "nothing sent: notify.toast is off", []
+    if now.hour < settings["earliest_hour"]:
+        return "nothing sent: before %d:00" % settings["earliest_hour"], []
+    store, warnings = existing_snapshot(config)
+    content = toast_content(store, config)
+    if content is None:
+        return "nothing sent: no open item to notify", warnings
+    # A lock of its own: a slow sender must not hold up the inbox writers.
+    with locked(dict(config, paths=dict(config["paths"], lock=config["paths"]["notify_lock"]))):
+        if record.exists() and record.read_bytes().strip() == today.encode("ascii"):
+            return "nothing sent: already notified today", warnings
+        # Proves the record can be written; otherwise every run of the day would notify again.
+        write_atomic(record, "", config["sync"]["write_attempts"])
+        send_toast(*content, settings["timeout_seconds"])
+        write_atomic(record, today + "\n", config["sync"]["write_attempts"])
+    return "sent", warnings
+
+
+def print_notify(config_path, overrides):
+    if not toast_supported():
+        print("notify: nothing sent: notifications are only available on Windows")
+        return 0
+    try:
+        outcome, warnings = notify(load_config(config_path, overrides), datetime.datetime.now())
+    except Exception as error:  # a scheduled run reports any inbox problem in one line
+        reason = one_line(str(error)) or type(error).__name__
+        print("inbox: notification not sent: %s" % reason, file=sys.stderr)
+        return 1
+    print("notify: %s" % outcome)
+    for warning in warnings:
+        print("inbox: warning: %s" % warning, file=sys.stderr)
+    return 0
 
 
 def add(config, text, priority=None, due=None, check_path=None, pattern=None):
@@ -464,6 +666,8 @@ def build_parser():
     listing.add_argument("--json", action="store_true")
     commands.add_parser("render")
     commands.add_parser("check")
+    commands.add_parser("handoff", help="print a short read-only summary for a session handoff")
+    commands.add_parser("notify", help="show at most one Windows notification a day about open items")
     return parser
 
 
@@ -472,8 +676,13 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
+    overrides = {k: getattr(args, k) for k in ("store", "markdown", "lock")}
+    if args.command == "handoff":
+        return print_handoff(args.config, overrides)
+    if args.command == "notify":
+        return print_notify(args.config, overrides)
     try:
-        config = load_config(args.config, {k: getattr(args, k) for k in ("store", "markdown", "lock")})
+        config = load_config(args.config, overrides)
         if args.command == "add":
             ident, warnings = add(config, args.text, args.priority, args.due, args.check_path, args.check_pattern)
             print("added %d" % ident)

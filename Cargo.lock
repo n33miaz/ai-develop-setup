@@ -53,6 +53,7 @@ dependencies = [
 name = "ads-adapter-collectors"
 version = "0.0.0"
 dependencies = [
+ "ads-core",
  "serde",
  "serde_json",
  "toml",
@@ -180,6 +181,7 @@ dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
  "rustix",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

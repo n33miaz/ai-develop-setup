@@ -38,7 +38,7 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event('close'))
   }
   receive(message: unknown) {
-    valid('urn:ads:contract:local-api.server-message:12', message)
+    valid('urn:ads:contract:local-api.server-message:13', message)
     this.receiveRaw(message)
   }
   /** Entrega sem conferir: simula um núcleo que manda o que o contrato não aceita. */
@@ -138,9 +138,15 @@ describe('local WebSocket client', () => {
     socket.receive({
       jsonrpc: '2.0',
       id: socket.sent.at(-1)?.id,
-      result: { queue_id: 'queue-01', state: 'stopped', policy },
+      result: { queue_id: 'queue-01', state: 'stopped', policy, tasks: [], more_tasks: false },
     })
-    await expect(queue).resolves.toEqual({ queue_id: 'queue-01', state: 'stopped', policy })
+    await expect(queue).resolves.toEqual({
+      queue_id: 'queue-01',
+      state: 'stopped',
+      policy,
+      tasks: [],
+      more_tasks: false,
+    })
 
     const configured = api.configured()
     expect(socket.sent.at(-1)).toMatchObject({ method: 'queue.configured', params: {} })

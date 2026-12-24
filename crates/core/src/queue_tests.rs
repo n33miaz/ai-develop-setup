@@ -2156,6 +2156,7 @@ fn queue_policy_validates_configured_limits() {
     assert_eq!(policy.clock_skew_seconds, 5);
     assert_eq!(policy.clock_rewind_seconds, 300);
     assert_eq!(policy.host_confirm_seconds.get(), 60);
+    assert_eq!(policy.task_list_limit.get(), 100);
     for (key, value) in [
         ("attempt_limit", "0"),
         ("attempt_limit", "11"),
@@ -2167,6 +2168,8 @@ fn queue_policy_validates_configured_limits() {
         ("clock_skew_seconds", "-1"),
         ("clock_rewind_seconds", "-1"),
         ("host_confirm_seconds", "0"),
+        ("task_list_limit", "0"),
+        ("task_list_limit", "1001"),
     ] {
         let prefix = format!("{key} =");
         let settings: String = DEFAULT_POLICY
@@ -2680,6 +2683,48 @@ fn enabled_record() -> RecordTaskQueueV1 {
 }
 
 #[test]
+fn the_list_puts_what_still_runs_before_what_ended() {
+    let queue = replayed(
+        Stream::new()
+            .enabled(OWNER_DEVICE)
+            .admit("task-01", 2)
+            .admit("task-02", 2)
+            .admit("task-03", 2)
+            .admit("task-04", 2)
+            .admit("task-05", 2)
+            .change_of("task-01", DAEMON, "queued", "running", 1)
+            .change_of("task-01", DAEMON, "running", "review", 1)
+            .change_of("task-02", DAEMON, "queued", "running", 1)
+            .change_of("task-02", DAEMON, "running", "failed", 1)
+            .change_of("task-04", DAEMON, "queued", "running", 1),
+    );
+    let listed = |limit: u16| {
+        let (tasks, more) = list_tasks(&queue, TaskListLimit::try_from(limit).unwrap());
+        let ids: Vec<_> = tasks.iter().map(|task| task.id.as_str()).collect();
+        (ids.join(" "), more)
+    };
+    let all = "task-04 task-03 task-05 task-02 task-01";
+    assert_eq!(listed(5), (all.to_owned(), false));
+    assert_eq!(listed(4), (all[..31].to_owned(), true));
+    assert_eq!(listed(1), ("task-04".to_owned(), true));
+}
+
+#[test]
+fn a_replayed_failure_keeps_its_reason_until_the_task_changes_again() {
+    let mut failed = Stream::new()
+        .started()
+        .change_of("task-01", DAEMON, "running", "failed", 1);
+    let change = failed.0.last_mut().unwrap();
+    change["type"] = "urn:ads:event:queue.task_state_changed:2".into();
+    change["data"]["failure"] = "task_text_not_sent".into();
+    let reason = EventQueueTaskStateChangedV2DataFailure::TaskTextNotSent;
+    let queue = replayed(failed.clone());
+    assert_eq!(queue.failures.get(&id("task-01")), Some(&reason));
+    let retried = failed.change_of("task-01", DAEMON, "failed", "queued", 1);
+    assert!(replayed(retried).failures.is_empty());
+}
+
+#[test]
 fn the_runner_picks_the_oldest_queued_task() {
     let queue = replayed(
         Stream::new()
@@ -2721,7 +2766,7 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
     let queue = replayed(Stream::new().enabled(OWNER_DEVICE).admit("task-01", 2));
     let task = &queue.tasks[0];
 
-    let start = runner_task_change(&enabled_record(), task, Running).unwrap();
+    let start = runner_task_change(&enabled_record(), task, Running, None).unwrap();
     assert_eq!(
         (start.from, start.to, start.attempts.get()),
         (Queued, Running, 1)
@@ -2730,8 +2775,8 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
 
     // A stopped queue starts nothing; a queued task cannot jump to review.
     let stopped = stopped_record(id("queue-01"), &device("device-01", "owner-01", LocalUi));
-    assert!(runner_task_change(&stopped, task, Running).is_none());
-    assert!(runner_task_change(&enabled_record(), task, Review).is_none());
+    assert!(runner_task_change(&stopped, task, Running, None).is_none());
+    assert!(runner_task_change(&enabled_record(), task, Review, None).is_none());
 
     // The data the runner builds is accepted by the replay for both endings.
     for (end, state) in [(Review, "review"), (Failed, "failed")] {
@@ -2741,7 +2786,7 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
                 .admit("task-01", 2)
                 .change(DAEMON, "queued", "running", 1),
         );
-        let change = runner_task_change(&enabled_record(), &running.tasks[0], end).unwrap();
+        let change = runner_task_change(&enabled_record(), &running.tasks[0], end, None).unwrap();
         assert_eq!(
             (change.from, change.to, change.attempts.get()),
             (Running, end, 1)
@@ -2751,5 +2796,14 @@ fn the_runner_change_follows_the_queue_rules_and_replays() {
             .change(DAEMON, "running", state, 1)
             .replay();
         assert_eq!(finished, Ok((end, 1)));
+
+        // Only a failure names why it failed.
+        let named = runner_task_change(
+            &enabled_record(),
+            &running.tasks[0],
+            end,
+            Some(EventQueueTaskStateChangedV2DataFailure::TaskTextNotSent),
+        );
+        assert_eq!(named.is_some(), end == Failed);
     }
 }

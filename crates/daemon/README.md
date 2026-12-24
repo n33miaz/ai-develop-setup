@@ -236,13 +236,16 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   `CAPACITY_EXCEEDED`; log ilegível ou falha de gravação, com `INTERNAL_ERROR`.
   Uma fila criada antes de haver política gravada admite com a política embutida.
   O apelido e a ferramenta só são conferidos contra o cadastro na execução.
-- `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`) e `policy`
-  ([`command.queue.get.response:2`](../../contracts/README.md#api-local)). Lê os
+- `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`), `policy`, `tasks` e `more_tasks`
+  ([`command.queue.get.response:3`](../../contracts/README.md#api-local)). Lê os
   limites e janelas do log de auditoria ancorado. Vale o último
   `queue.policy_changed:1` ou, na ausência desse evento, a política de
   `queue.created:2`. Uma fila criada por `queue.created:1` sem mudança de
   política retorna `policy: null`. Com uma tarefa em execução, traz também
-  `running_session_id`. A consulta fica fora da cache de idempotência.
+  `running_session_id`. `tasks` traz as tarefas reconstruídas do mesmo stream, até
+  `task_list_limit` de `defaults/queue.toml`: a que está em `running`, depois as em
+  `queued`, depois as encerradas, da mais nova à mais antiga; `more_tasks` diz se
+  alguma ficou de fora. A consulta fica fora da cache de idempotência.
 - `queue.start` liga a fila só depois de gravar `queue.enabled` no log de
   auditoria ancorado, com o aparelho local como ator, o dono, `via: local_ui`,
   o `ts` do relógio do daemon e o id do comando em `cause`. A fila já ligada
@@ -284,6 +287,29 @@ tentada. Se o host não responde à abertura ou o canal cai, o serviço encerra 
 `running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída com
 código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada a
 leva a `failed`, e a fila segue com a próxima.
+
+Aberta a sessão, o daemon digita nela o texto da tarefa (`title`), uma vez, pelo mesmo caminho de
+`session.write`. Ele espera a saída da ferramenta ficar `queue_text_quiet_ms` parada, ou no máximo
+`queue_text_max_wait_ms` desde o início da abertura. O texto não é confiável, e a regra é:
+
+- Cada sequência de caracteres de controle (C0, inclusive ESC, tabulação e quebras de linha, DEL e
+  C1) e dos separadores U+2028 e U+2029 vira um espaço, e nenhuma sobra nas pontas. Assim um texto
+  de várias linhas chega numa linha só, sem ser enviado aos pedaços, e nenhuma sequência de escape
+  chega ao terminal. O daemon não usa o modo de colagem do terminal, então não há marcador de fim
+  de colagem a forjar.
+- Os demais caracteres chegam como estão. Um texto que começa com um comando da ferramenta, como
+  `/`, é interpretado por ela.
+- O padrão só digita: o Enter fica com o dono, porque na partida a ferramenta pode mostrar um pedido
+  de confiança ou de login. Com `queue_text_submit = true`, o daemon aperta Enter numa escrita
+  separada, `queue_text_submit_delay_ms` depois.
+
+Se a escrita do texto ou do Enter falha ou fica sem resposta, ou se a sessão termina sozinha antes
+de recebê-los, a tarefa vai a `failed` com `failure: task_text_not_sent`, e a sessão é fechada. A
+sessão que o dono fecha antes disso termina em `failed` sem esse motivo. Nada é digitado de novo: o
+texto pendente fica só na memória, e a sessão retomada depois de reiniciar o daemon não recebe
+texto, mesmo que ele ainda não tivesse sido digitado; o dono escreve nela ou a fecha.
+`queue.stop` não cancela o texto de uma sessão já aberta. O texto da tarefa nunca vai para as
+mensagens de diagnóstico do daemon.
 
 O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
 devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
@@ -554,6 +580,9 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
 | `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, sem resposta ou ainda abrindo a sessão, de 1 a 300000. |
+| `queue_text_quiet_ms`, `queue_text_max_wait_ms` | 1500, 30000 | O texto da tarefa é digitado depois de a saída da sessão ficar parada pelo primeiro, ou no máximo pelo segundo desde o início da abertura. De 1 a 300000, e o primeiro nunca maior que o segundo. |
+| `queue_text_submit` | false | `true` faz o daemon apertar Enter depois de digitar o texto da tarefa. |
+| `queue_text_submit_delay_ms` | 500 | Espera entre o texto e esse Enter, de 1 a 300000. |
 
 Os inteiros de capacidade aceitam de 1 a 1048576 (`max_message_bytes`: mínimo
 1024); prazos aceitam de 1 a 300000 ms. Valores altos elevam o teto de memória.

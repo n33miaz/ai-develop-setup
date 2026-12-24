@@ -210,6 +210,22 @@ pub(crate) fn protected_folders() -> Vec<PathBuf> {
     folders
 }
 
+/// Whether a failed check of an installed version may still succeed by asking again: the deadline
+/// ran out, or another process (an antivirus scan, an indexer) briefly holds a file or folder it
+/// needs.
+pub(crate) fn is_transient(error: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    ) || (cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(SHARING_VIOLATION | LOCK_VIOLATION)
+        ))
+}
+
 #[derive(Debug)]
 pub(crate) struct ProductRoot {
     path: PathBuf,
@@ -555,6 +571,13 @@ impl ProductRoot {
     pub(crate) fn is_finalized(&self, version: &str) -> io::Result<bool> {
         Ok(safe_name(version, MAX_VERSION_LEN)
             && exists(&self.versions_dir().join(format!(".{version}.receipt")))?)
+    }
+
+    /// Whether the launcher published `version`: its receipt exists, finalized or still pending.
+    pub(crate) fn has_receipt(&self, version: &str) -> io::Result<bool> {
+        Ok(self.is_finalized(version)?
+            || (safe_name(version, MAX_VERSION_LEN)
+                && exists(&self.versions_dir().join(format!(".{version}.pending")))?))
     }
 
     /// Makes a finalized version current again without copying the package, which must list exactly

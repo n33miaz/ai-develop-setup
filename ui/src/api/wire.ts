@@ -5,19 +5,19 @@ import type {
   CommandOrganizeApplyResponseV1,
   CommandOrganizePlanResponseV1,
   CommandQueueConfiguredResponseV1,
-  CommandQueueGetResponseV2,
+  CommandQueueGetResponseV3,
   CommandRequestV1,
   CommandUsageGetResponseV1,
-  ContractLocalApiServerMessageV12,
+  ContractLocalApiServerMessageV13,
 } from './contracts'
 
 function validate(urn: string, value: unknown): boolean {
   return validators[urn.replace(/[^a-zA-Z0-9]/g, '_')]?.(value) === true
 }
 
-export function isServerMessage(value: unknown): value is ContractLocalApiServerMessageV12 {
-  if (!validate('urn:ads:contract:local-api.server-message:12', value)) return false
-  const message = value as ContractLocalApiServerMessageV12
+export function isServerMessage(value: unknown): value is ContractLocalApiServerMessageV13 {
+  if (!validate('urn:ads:contract:local-api.server-message:13', value)) return false
+  const message = value as ContractLocalApiServerMessageV13
   if ('jsonrpc' in message) return true
   const event = message
   if (event.type.startsWith('urn:ads:event:session.')) {
@@ -32,8 +32,8 @@ export function isHarnessList(value: unknown): value is CommandHarnessListRespon
   return validate('urn:ads:command:harness.list.response:2', value)
 }
 
-export function isQueueGet(value: unknown): value is CommandQueueGetResponseV2 {
-  return validate('urn:ads:command:queue.get.response:2', value)
+export function isQueueGet(value: unknown): value is CommandQueueGetResponseV3 {
+  return validate('urn:ads:command:queue.get.response:3', value)
 }
 
 export function isQueueConfigured(value: unknown): value is CommandQueueConfiguredResponseV1 {

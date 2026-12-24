@@ -219,6 +219,167 @@ fn two_targets_in_one_folder_are_refused() {
     assert!(sandbox.sentinel_is_intact());
 }
 
+/// `real` and `alias` are two paths of one folder: neither target may be planned, and a plan
+/// made while only one of them was registered may not be applied.
+fn one_folder_under_two_paths_is_refused(real: &Path, alias: &Path) {
+    let claude = real.join("CLAUDE.md");
+    let codex = alias.join("AGENTS.md");
+    fs::write(&claude, BLOCK_V1).unwrap();
+    assert!(
+        alias.join("CLAUDE.md").is_file(),
+        "the two paths have to reach one folder"
+    );
+    let before = snapshot(real);
+    let alone = targets(&[(Tool::Claude, &claude)]);
+    let plan = alone.plan(&claude, BLOCK_V2).unwrap();
+    for list in [
+        [(Tool::Claude, &*claude), (Tool::Codex, &*codex)],
+        [(Tool::Codex, &*codex), (Tool::Claude, &*claude)],
+    ] {
+        let both = targets(&list);
+        for file in [&claude, &codex] {
+            let planned = both.plan(file, BLOCK_V2);
+            assert!(
+                matches!(planned, Err(Error::SharedFolder)),
+                "{}: {planned:?}",
+                file.display()
+            );
+        }
+        let applied = both.apply(&plan, DAY, |_| panic!("the gate was asked"));
+        assert!(matches!(applied, Err(Error::SharedFolder)), "{applied:?}");
+    }
+    assert_eq!(snapshot(real), before);
+}
+
+/// A link is never followed, so the folder behind it stays unknown: here it is the folder of
+/// the other target, and only a refusal keeps a second file out of it.
+#[test]
+fn a_target_next_to_one_with_an_unknown_folder_is_refused() {
+    let sandbox = Sandbox::new("instructions-unknown-folder");
+    let dir = sandbox.dir("profile");
+    let link = sandbox.path("alias");
+    let file = dir.join("CLAUDE.md");
+    let other = link.join("AGENTS.md");
+    let targets = targets(&[(Tool::Claude, &file), (Tool::Codex, &other)]);
+    // Not there yet: no folder at all is not this one.
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    if !folder_link(&link, &dir) {
+        return;
+    }
+
+    let planned = targets.plan(&file, BLOCK_V2);
+    assert!(matches!(planned, Err(Error::UnknownFolder)), "{planned:?}");
+    let applied = targets.apply(&plan, DAY, |_| panic!("the gate was asked"));
+    assert!(matches!(applied, Err(Error::UnknownFolder)), "{applied:?}");
+    assert!(names(&dir).is_empty());
+}
+
+#[test]
+fn a_target_next_to_one_with_a_missing_folder_is_written() {
+    let sandbox = Sandbox::new("instructions-missing-neighbour");
+    let file = sandbox.dir("profile").join("CLAUDE.md");
+    let absent = sandbox.path("absent");
+    let other = absent.join("AGENTS.md");
+    let targets = targets(&[(Tool::Claude, &file), (Tool::Codex, &other)]);
+    let plan = targets.plan(&file, BLOCK_V2).unwrap();
+    targets.apply(&plan, DAY, allow).unwrap();
+    assert!(file.is_file());
+    assert!(matches!(
+        targets.plan(&other, BLOCK_V2),
+        Err(Error::BadFolder)
+    ));
+    assert!(!absent.exists());
+}
+
+/// A drive letter mapped to a folder, removed when dropped. Needs no privilege.
+#[cfg(windows)]
+struct MappedDrive(String);
+
+#[cfg(windows)]
+impl MappedDrive {
+    fn new(folder: &Path) -> Self {
+        let folder = folder.to_str().unwrap().replace('/', "\\");
+        let free = ('G'..='Y').rev().map(|letter| format!("{letter}:"));
+        for drive in free.filter(|drive| !Path::new(&format!("{drive}\\")).exists()) {
+            let mapped = std::process::Command::new("subst")
+                .args([&drive, &folder])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            if mapped.success() {
+                return Self(drive);
+            }
+        }
+        panic!("no free drive letter");
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MappedDrive {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("subst")
+            .args([&self.0, "/D"])
+            .status();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn one_folder_reached_through_a_mapped_drive_is_refused() {
+    let sandbox = Sandbox::new("instructions-mapped-drive");
+    let real = sandbox.dir("profile");
+    let drive = MappedDrive::new(real.parent().unwrap());
+    let alias = PathBuf::from(format!("{}\\profile", drive.0));
+    one_folder_under_two_paths_is_refused(&real, &alias);
+    assert!(sandbox.sentinel_is_intact());
+}
+
+/// Runs the next test in a mount namespace of its own, where a bind mount needs no privilege.
+#[cfg(target_os = "linux")]
+#[test]
+fn one_folder_reached_through_a_bind_mount_is_refused() {
+    let own_mounts = || {
+        let mut command = std::process::Command::new("unshare");
+        command.args(["--user", "--map-root-user", "--mount"]);
+        command
+    };
+    if !own_mounts()
+        .arg("true")
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        eprintln!("SKIPPED: this system refused a mount namespace");
+        return;
+    }
+    let output = own_mounts()
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "bind_mount_in_its_own_namespace", "--ignored"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{text}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run by one_folder_reached_through_a_bind_mount_is_refused"]
+fn bind_mount_in_its_own_namespace() {
+    let sandbox = Sandbox::new("instructions-bind-mount");
+    let real = sandbox.dir("profile");
+    let alias = sandbox.dir("alias");
+    let mounted = std::process::Command::new("mount")
+        .arg("--bind")
+        .args([&real, &alias])
+        .status()
+        .unwrap();
+    assert!(mounted.success(), "mount --bind failed");
+    one_folder_under_two_paths_is_refused(&real, &alias);
+    assert!(sandbox.sentinel_is_intact());
+}
+
 /// A profile below an unregistered tool folder would have that folder listed on Windows,
 /// where every folder above the target is listed to check its spelling.
 #[test]

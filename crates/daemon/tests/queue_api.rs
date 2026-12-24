@@ -5,15 +5,17 @@
 mod temp;
 
 use ads_contracts::{
-    CommandQueueAddV1Params, CommandQueueGetResponseV2Result, CommandQueueGetResponseV2ResultState,
-    CommonIdV1, RecordQueueTaskV3, RecordTaskQueueV1State,
+    CommandQueueAddV1Params, CommandQueueGetResponseV3Result, CommandQueueGetResponseV3ResultState,
+    CommandQueueGetResponseV3ResultTasks, CommonIdV1, RecordQueueTaskV3, RecordTaskQueueV1State,
 };
 use ads_core::queue::{DEFAULT_POLICY, QueuePolicy, new_local_stopped};
 use ads_daemon::api::{ApiConfig, ApiError, DisabledLauncher, LocalApi};
 use ads_daemon::auth::LocalSession;
 use ads_daemon::events::new_id;
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
-use ads_daemon::queue::{LocalQueue, LoggedQueue, QueueControl, QueueOpenError, QueueOwner};
+use ads_daemon::queue::{
+    LocalQueue, LoggedQueue, QueueControl, QueueOpenError, QueueOwner, TaskOutcome,
+};
 use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
 use ads_storage::{
     EventLog, StorageConfig, StorageError,
@@ -257,7 +259,7 @@ impl<Q: QueueControl> QueueControl for QueueWithScratch<Q> {
         &self,
         session: &LocalSession,
         id: &CommonIdV1,
-    ) -> Result<CommandQueueGetResponseV2Result, ApiError> {
+    ) -> Result<CommandQueueGetResponseV3Result, ApiError> {
         self.queue.get(session, id)
     }
 
@@ -285,8 +287,13 @@ impl<Q: QueueControl> QueueControl for QueueWithScratch<Q> {
         self.queue.dispatch_next(id)
     }
 
-    fn finish_task(&self, id: &CommonIdV1, task: &CommonIdV1, ok: bool) -> Result<bool, ApiError> {
-        self.queue.finish_task(id, task, ok)
+    fn finish_task(
+        &self,
+        id: &CommonIdV1,
+        task: &CommonIdV1,
+        outcome: TaskOutcome,
+    ) -> Result<bool, ApiError> {
+        self.queue.finish_task(id, task, outcome)
     }
 }
 
@@ -444,7 +451,7 @@ async fn exchange(ws: &mut Socket, value: &Value) -> Value {
     };
     let reply: Value = serde_json::from_str(&text).unwrap();
     assert!(
-        valid("urn:ads:contract:local-api.server-message:10", &reply),
+        valid("urn:ads:contract:local-api.server-message:13", &reply),
         "{reply}"
     );
     if let Some(code) = reply["error"].get("code") {
@@ -467,7 +474,7 @@ async fn authenticated(f: &Fixture) -> Socket {
 async fn queue_result(ws: &mut Socket, params: &Value) -> Value {
     let reply = exchange(ws, &command("queue.get", params.clone())).await;
     assert!(
-        valid("urn:ads:command:queue.get.response:2", &reply),
+        valid("urn:ads:command:queue.get.response:3", &reply),
         "{reply}"
     );
     reply["result"].clone()
@@ -494,7 +501,7 @@ async fn get_reports_the_recorded_creation_policy() {
     let mut ws = authenticated(&f).await;
     assert_eq!(
         queue_result(&mut ws, &bench.params()).await,
-        json!({"queue_id": bench.queue, "state": "stopped", "policy": policy})
+        json!({"queue_id": bench.queue, "state": "stopped", "policy": policy, "tasks": [], "more_tasks": false})
     );
     bench.finish(f).await;
 }
@@ -542,7 +549,7 @@ async fn get_reports_null_for_a_legacy_queue_without_a_policy() {
     let mut ws = authenticated(&f).await;
     assert_eq!(
         queue_result(&mut ws, &bench.params()).await,
-        json!({"queue_id": bench.queue, "state": "stopped", "policy": null})
+        json!({"queue_id": bench.queue, "state": "stopped", "policy": null, "tasks": [], "more_tasks": false})
     );
     assert_eq!(bench.kinds(), ["created:1"]);
     bench.finish(f).await;
@@ -655,7 +662,7 @@ impl QueueControl for ObservedStop {
         &self,
         session: &LocalSession,
         id: &CommonIdV1,
-    ) -> Result<CommandQueueGetResponseV2Result, ApiError> {
+    ) -> Result<CommandQueueGetResponseV3Result, ApiError> {
         self.queue.get(session, id)
     }
 
@@ -734,13 +741,15 @@ impl QueueControl for Counting {
         &self,
         _: &LocalSession,
         id: &CommonIdV1,
-    ) -> Result<CommandQueueGetResponseV2Result, ApiError> {
+    ) -> Result<CommandQueueGetResponseV3Result, ApiError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(CommandQueueGetResponseV2Result {
+        Ok(CommandQueueGetResponseV3Result {
             queue_id: id.clone(),
-            state: CommandQueueGetResponseV2ResultState::Stopped,
+            state: CommandQueueGetResponseV3ResultState::Stopped,
             policy: None,
             running_session_id: None,
+            tasks: CommandQueueGetResponseV3ResultTasks::new(Vec::new()).unwrap(),
+            more_tasks: false,
         })
     }
 
@@ -940,7 +949,7 @@ impl QueueControl for BlockingDiscovery {
         &self,
         _: &LocalSession,
         _: &CommonIdV1,
-    ) -> Result<CommandQueueGetResponseV2Result, ApiError> {
+    ) -> Result<CommandQueueGetResponseV3Result, ApiError> {
         Err(ApiError::QueueNotFound)
     }
     fn state(&self, _: &LocalSession, _: &CommonIdV1) -> Result<RecordTaskQueueV1State, ApiError> {
@@ -1177,14 +1186,14 @@ fn versioned_error_catalogs_keep_the_published_queue_codes() {
     for schema in [
         "urn:ads:contract:local-api.server-message:8",
         "urn:ads:contract:local-api.server-message:9",
-        "urn:ads:contract:local-api.server-message:10",
+        "urn:ads:contract:local-api.server-message:13",
     ] {
         assert!(valid(schema, &listed), "{schema}");
     }
     let configured =
         json!({"jsonrpc": "2.0", "id": new_id().unwrap(), "result": {"queue_id": "queue-01"}});
     assert!(valid(
-        "urn:ads:contract:local-api.server-message:10",
+        "urn:ads:contract:local-api.server-message:13",
         &configured
     ));
     for schema in [
@@ -1399,7 +1408,16 @@ async fn add_records_a_task_with_the_queue_stopped_and_enabled() {
         reply["result"],
         json!({"accepted": true, "replayed": false})
     );
-    assert_eq!(state(&mut ws, &bench.params()).await, "stopped");
+    let shown = queue_result(&mut ws, &bench.params()).await;
+    assert_eq!(shown["state"], "stopped");
+    assert_eq!(
+        shown["tasks"],
+        json!([{
+            "id": bench.audit()[1]["data"]["task_id"], "title": "Fix the parser",
+            "workspace_alias": "docs", "tool": "claude", "state": "queued"
+        }])
+    );
+    assert_eq!(shown["more_tasks"], false);
     exchange(&mut ws, &command("queue.start", bench.params())).await;
     let second = command("queue.add", add_params(&bench.queue, "Review the docs"));
     assert_eq!(exchange(&mut ws, &second).await["result"]["accepted"], true);
