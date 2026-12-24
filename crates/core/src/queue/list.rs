@@ -38,19 +38,30 @@ impl Default for TaskListLimit {
 }
 
 /// The running task, then the queued ones in the order they will start, then the others from the
-/// newest to the oldest, up to `limit`; and whether the limit left any out. What still has to run
-/// is never pushed out by what already ended.
+/// newest to the oldest, up to `limit`; and whether the limit left any out. A task that is running,
+/// queued or awaiting review is unfinished, and ended tasks never push it out.
 pub fn list_tasks(queue: &ReplayedQueue, limit: TaskListLimit) -> (Vec<&RecordQueueTaskV3>, bool) {
+    use CommonQueueTaskStateV1::{Cancelled, Done, Failed, Queued, Review, Running};
+
     let in_state = |state| queue.tasks.iter().filter(move |task| task.state == state);
-    let ended = queue.tasks.iter().rev().filter(|task| {
-        !matches!(
-            task.state,
-            CommonQueueTaskStateV1::Running | CommonQueueTaskStateV1::Queued
-        )
+    let unfinished = queue
+        .tasks
+        .iter()
+        .filter(|task| matches!(task.state, Running | Queued | Review))
+        .count();
+    let mut room_for_ended = limit.get().saturating_sub(unfinished);
+    let others = queue.tasks.iter().rev().filter(|task| match task.state {
+        Running | Queued => false,
+        Review => true,
+        Done | Failed | Cancelled => {
+            let fits = room_for_ended > 0;
+            room_for_ended = room_for_ended.saturating_sub(1);
+            fits
+        }
     });
-    let tasks = in_state(CommonQueueTaskStateV1::Running)
-        .chain(in_state(CommonQueueTaskStateV1::Queued))
-        .chain(ended)
+    let tasks = in_state(Running)
+        .chain(in_state(Queued))
+        .chain(others)
         .take(limit.get())
         .collect();
     (tasks, queue.tasks.len() > limit.get())

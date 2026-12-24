@@ -202,7 +202,7 @@ estado e os limites da última política registrada no histórico da fila, ou av
 que a fila ainda não tem limites registrados. Com uma tarefa em execução, mostra
 também o ID da sessão dela. Lista ainda as tarefas, com estado, pasta, ferramenta e
 o motivo da falha, quando registrado: primeiro a que está em execução, depois as que
-esperam e as encerradas, e avisa quando há mais do que as mostradas. A lista muda ao
+esperam e as demais, e avisa quando há mais do que as mostradas. A lista muda ao
 consultar de novo.
 
 Depois de consultar uma fila já criada, parada ou ligada, preencha **Texto da

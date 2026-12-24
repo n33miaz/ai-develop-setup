@@ -36,6 +36,7 @@ clock_rewind_seconds = 300
 # continuar viva.
 host_confirm_seconds = 60
 
-# Quantas tarefas `queue.get` lista, de 1 a 1000: a que está em execução, depois as que esperam,
-# depois as encerradas mais novas. Só limita a consulta; não é gravado na política da fila.
+# Quantas tarefas `queue.get` lista, de 1 a 1000. No corte entram primeiro a que está em execução,
+# as que esperam e as que aguardam revisão; o espaço que sobra fica com as encerradas mais novas.
+# Só limita a consulta; não é gravado na política da fila.
 task_list_limit = 100
