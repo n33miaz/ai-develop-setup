@@ -6,7 +6,6 @@ Tests parsing logic with simulated CLI input/output.
 import contextlib
 import io
 import json
-import re
 import subprocess
 import sys
 import tempfile
@@ -38,34 +37,6 @@ Line after"""
         context, errors = routine.parse_failed_log(log)
         self.assertEqual(context, ["Line 1", "Line 2"])
         self.assertEqual(errors, ["##[error] First error", "##[error] Second error"])
-
-    def test_skips_cleanup_steps(self):
-        log = """##[group]Run tests
-##[error] Test failed
-##[endgroup]
-##[group]Cleanup
-##[error] Cleanup error (should be skipped)
-##[endgroup]"""
-        context, errors = routine.parse_failed_log(log)
-        # Context includes line before first error (the group line)
-        self.assertEqual(context, ["##[group]Run tests"])
-        self.assertEqual(errors, ["##[error] Test failed"])
-
-    def test_skips_teardown_group(self):
-        log = """##[error] Real error
-##[group]Teardown
-##[error] Teardown error
-##[endgroup]"""
-        context, errors = routine.parse_failed_log(log)
-        self.assertEqual(errors, ["##[error] Real error"])
-
-    def test_skips_post_group(self):
-        log = """##[error] Build failed
-##[group]Post actions
-##[error] Post error
-##[endgroup]"""
-        context, errors = routine.parse_failed_log(log)
-        self.assertEqual(errors, ["##[error] Build failed"])
 
     def test_context_limit_10_lines(self):
         lines = [f"Line {i}" for i in range(15)]
@@ -250,22 +221,15 @@ class IssuesParsing(unittest.TestCase):
         labels = ", ".join(l["name"] for l in issue.get("labels", []))
         self.assertEqual(labels, "")
 
-    def test_extract_issue_from_branch(self):
-        """Extract issue number from branch name patterns."""
-        branches = [
-            "fix/123-bug",
-            "feature/#456",
-            "issue-789",
-            "pr/123",
-            "no-number-here",
-        ]
-        queued = set()
-        for branch in branches:
-            m = re.search(r"[/#](\d+)", branch)
-            if m:
-                queued.add(int(m.group(1)))
-        # Regex [/#](\d+) matches /123, #456, /123 but not -789
-        self.assertEqual(queued, {123, 456})
+    def test_only_documented_branch_names_cover_an_issue(self):
+        cases = {
+            "feature/12-a": 12, "fix/123-bug": 123, "ci/7": 7, "docs/8-x": 8,
+            "feature/2fa-login": None, "release/2026-12": None, "dependabot/npm/7zip-1": None,
+            "feature/#456": None, "pr/123": None, "issue-789": None, "user/fix/5-a": None,
+        }
+        for branch, number in cases.items():
+            with self.subTest(branch=branch):
+                self.assertEqual(routine.branch_issue_number(branch), number)
 
 
 class OrientParsing(unittest.TestCase):
@@ -501,8 +465,14 @@ class IssuesCommand(unittest.TestCase):
         issues = [{"number": 12, "title": "a", "labels": []}, {"number": 123, "title": "b", "labels": []}]
         _, out, _, _ = self._run(["fix/123-beta"], issues)
         lines = out.splitlines()
-        self.assertNotIn("PR branch", lines[0])
-        self.assertIn("PR branch: fix/123-beta", lines[1])
+        self.assertNotIn("PR branch", lines[1])
+        self.assertIn("PR branch: fix/123-beta", lines[2])
+
+    def test_header_says_queued_work_is_not_included(self):
+        for issues in ([], [{"number": 12, "title": "a", "labels": []}]):
+            with self.subTest(issues=len(issues)):
+                _, out, _, _ = self._run([], issues)
+                self.assertIn("queued work is not included", out.splitlines()[0])
 
     def test_pr_list_failure_is_nonzero(self):
         def responder(args):
@@ -607,26 +577,7 @@ class Utf8Boundary(unittest.TestCase):
             self.assertEqual(routine.run_gh([]).stdout, "revis\u00e3o")
 
 
-class CleanupGroups(unittest.TestCase):
-    def test_cleanup_group_before_first_error_ignored(self):
-        log = "##[group]Cleanup\n##[error] cleanup noise\n##[endgroup]\n##[group]Run tests\nout\n##[error] real\n"
-        context, errors = routine.parse_failed_log(log)
-        self.assertEqual(errors, ["##[error] real"])
-        self.assertIn("out", context)
-        self.assertEqual(context[-1], "out")
-
-    def test_error_after_endgroup_in_post_step_ignored(self):
-        log = (
-            "job\tPost Checkout\t2026-12-20T06:52:20.0Z ##[group]Post Checkout\n"
-            "job\tPost Checkout\t2026-12-20T06:52:20.1Z ##[endgroup]\n"
-            "job\tPost Checkout\t2026-12-20T06:52:20.2Z ##[error]canceled\n"
-        )
-        self.assertEqual(routine.parse_failed_log(log), ([], []))
-
-    def test_nested_group_keeps_cleanup_state(self):
-        log = "##[group]Cleanup\n##[group]inner\n##[endgroup]\n##[error] noise\n##[endgroup]\n"
-        self.assertEqual(routine.parse_failed_log(log), ([], []))
-
+class StepNames(unittest.TestCase):
     def test_postgresql_group_is_not_post(self):
         log = "##[group]Run PostgreSQL tests\n##[error] db failed\n##[endgroup]\n"
         self.assertEqual(routine.parse_failed_log(log)[1], ["##[error] db failed"])
@@ -705,25 +656,6 @@ class AuditRegressions(unittest.TestCase):
     def test_bom_prefixed_first_line_error_is_detected(self):
         _, errors = routine.parse_failed_log("job\tstep\t\ufeff2026-12-12T22:54:10.3Z ##[error]boom")
         self.assertEqual(len(errors), 1)
-
-    def test_echoed_group_marker_does_not_hide_later_errors(self):
-        log = (
-            'tools\tRun tests\t2026-12-12T22:54:10.0Z > log = "##[group]Cleanup\\n##[error] x"\n'
-            "tools\tRun tests\t2026-12-12T22:54:11.0Z ##[error]Process completed with exit code 1.\n"
-        )
-        _, errors = routine.parse_failed_log(log)
-        self.assertEqual(len(errors), 1)
-
-    def test_unclosed_cleanup_group_resets_on_step_change(self):
-        log = (
-            "job1\tCleanup\t2026-12-12T22:54:10.0Z ##[group]Cleanup\n"
-            "job1\tCleanup\t2026-12-12T22:54:11.0Z ##[error]killed\n"
-            "job2\tTests\t2026-12-12T22:54:12.0Z fail\n"
-            "job2\tTests\t2026-12-12T22:54:13.0Z ##[error]exit 1\n"
-        )
-        _, errors = routine.parse_failed_log(log)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("exit 1", errors[0])
 
     def test_auth_failure_exits_cleanly(self):
         out, errio = io.StringIO(), io.StringIO()
@@ -842,6 +774,129 @@ class JsonLineRecords(unittest.TestCase):
             prs, error = routine.fetch_open_prs("t")
         self.assertEqual(prs, [])
         self.assertIn("unreadable record", error)
+
+
+class CheckIdentity(unittest.TestCase):
+    RUNS = [{"id": 10, "workflow": 1, "name": "CI"}, {"id": 20, "workflow": 2, "name": "Nightly"},
+            {"id": 30, "workflow": 1, "name": "CI"}]
+
+    def _ci(self, *checks):
+        def responder(args):
+            if args[:2] == ["run", "view"]:
+                return cp("")
+            if args[1].endswith("/pulls/1"):
+                return cp(SHA)
+            rows = checks if "/check-runs" in args[1] else self.RUNS if "head_sha=" in args[1] else []
+            return cp("\n".join(json.dumps(row) for row in rows))
+        return run_cli(routine.cmd_ci, ["1"], responder)[1]
+
+    @staticmethod
+    def _check(check_id, run_id, conclusion, name="unit", app="github-actions"):
+        url = f"https://github.com/o/r/actions/runs/{run_id}/job/{check_id}" if run_id else "https://example.com"
+        return {"name": name, "id": check_id, "url": url, "app": app, "conclusion": conclusion}
+
+    def test_pending_checks_are_counted(self):
+        out = self._ci(self._check(1, 10, None), self._check(2, 10, None, "lint"), self._check(3, 10, "success", "docs"))
+        self.assertIn("Pending checks: 2", out)
+        self.assertIn("Pending checks: 0", self._ci(self._check(1, 10, "success")))
+
+    def test_pending_rerun_replaces_the_old_result(self):
+        out = self._ci(self._check(1, 10, "failure"), self._check(2, 30, None))
+        self.assertIn("Pending checks: 1", out)
+        self.assertIn("(none)", out)
+
+    def test_same_name_in_two_workflows_is_two_checks(self):
+        out = self._ci(self._check(1, 10, "failure"), self._check(2, 20, "success"))
+        self.assertIn("CI / unit (id: 1)", out)
+
+    def test_check_without_a_run_is_named_by_its_app(self):
+        out = self._ci(self._check(1, None, "failure", app="reviewer"), self._check(2, 10, "success"))
+        self.assertIn("reviewer / unit (id: 1)", out)
+
+
+class LogBytes(unittest.TestCase):
+    def test_output_is_decoded_without_newline_translation(self):
+        code = "import sys; sys.stdout.buffer.write(b'a\\rb\\r\\nc')"
+        self.assertEqual(routine._run([sys.executable, "-c", code]).stdout, "a\rb\r\nc")
+
+    def test_only_a_line_feed_ends_a_log_line(self):
+        for char in ("\r", "\f", "\u2028", "\u0085"):
+            with self.subTest(char=ascii(char)):
+                log = f"job\tstep\tbefore{char}##[error]echoed\r\njob\tstep\t##[error]real\r\n"
+                self.assertEqual(routine.parse_failed_log(log), (
+                    [f"job\tstep\tbefore{char}##[error]echoed"], ["job\tstep\t##[error]real"]))
+
+
+class RunnerCleanupSteps(unittest.TestCase):
+    STEPS = ["Set up job", "Checkout", "Post results", "Post Checkout", "Post deploy", "deploy", "Cleanup"]
+
+    def _errors(self, step, before=""):
+        def responder(args):
+            if args[:2] == ["run", "view"]:
+                return cp(f"{before}job\t{step}\t##[error]boom\n")
+            return cp(json.dumps({"name": "job", "steps": self.STEPS}))
+        return run_cli(routine.cmd_ci, ["5", "--run"], responder)[1].count("##[error]boom")
+
+    def test_post_step_of_an_earlier_step_is_skipped(self):
+        self.assertEqual(self._errors("Post Checkout"), 0)
+
+    def test_steps_the_runner_did_not_create_are_kept(self):
+        for step in ("Post results", "Post deploy", "Cleanup", "UNKNOWN STEP"):
+            with self.subTest(step=step):
+                self.assertEqual(self._errors(step), 1)
+
+    def test_group_never_hides_an_error(self):
+        for group in ("Cleanup", "Post Checkout"):
+            for step in ("Checkout", "deploy"):
+                with self.subTest(group=group, step=step):
+                    self.assertEqual(self._errors(step, f"job\tCheckout\t##[group]{group}\n"), 1)
+
+    def test_unavailable_job_list_is_nonzero(self):
+        rc, out, _, _ = run_cli(routine.cmd_ci, ["5", "--run"],
+                                lambda a: cp("") if a[0] == "run" else cp(rc=1, stderr="HTTP 500"))
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 500", out)
+
+
+class ControlCharacters(unittest.TestCase):
+    def test_removed_before_the_width_is_counted(self):
+        cases = {
+            "\x1b[1;31mred\x1b[0m": "red",
+            "\x1b]8;;https://e.x\x1b\\link\x1b]8;;\x07": "link",
+            "\x1b]0;unterminated": "0;unterminated",
+            "a\rb\fc\x00d\u2028e\u0085f": "abcdef",
+            "job\tstep": "job step",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(routine.cap_lines(text, 1, len(expected)), expected)
+
+
+class RepositoryAndBaseOptions(unittest.TestCase):
+    def test_repo_option_reaches_every_call(self):
+        for argv in (["ci", "1"], ["issues"], ["threads", "1"]):
+            with self.subTest(argv=argv):
+                _, _, _, calls = run_cli(routine.main, argv + ["--repo", "o/r"], lambda a: cp(SHA if "/pulls/1" in a[1] else ""))
+                self.assertTrue(calls)
+                for call in calls:
+                    self.assertTrue("repos/o/r/" in call[1] or "owner=o" in call, call)
+
+    def test_malformed_repo_is_a_usage_error(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            routine.main(["issues", "--repo", "o"])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_base_option_is_the_compared_ref(self):
+        with tempfile.TemporaryDirectory() as d:
+            git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@e.x"]
+            for cmd in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a"], ["branch", "trunk"],
+                        ["commit", "-q", "--allow-empty", "-m", "b"]):
+                subprocess.run(git + cmd, check=True, capture_output=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(routine.main(["orient", d, "--base", "trunk"]), 0)
+        self.assertIn("Ahead: 1, Behind: 0", out.getvalue())
+        self.assertNotIn("origin/develop", out.getvalue())
 
 
 if __name__ == "__main__":

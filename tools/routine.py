@@ -3,13 +3,14 @@
 Each command answers one check in one call with capped output:
 - threads <pr...>  : unresolved review threads as path:line [author] severity: title,
                      prefixed with repo#number when several PRs are given
-- ci <pr|run>      : failed checks, failed run ids, error lines and context before ##[error]
+- ci <pr|run>      : pending count, failed checks as workflow / name, failed run ids, error lines
+                     and context before ##[error]
 - lanes            : worktrees with branch, dirty files, ahead/behind, last commit age, open PR
-- issues           : open issues, marked when an open PR branch or queued item already covers them
+- issues           : open issues, marked when an open PR branch covers them (not queued work)
 - orient [path]    : branch, status, last commits, ahead/behind, diff --stat against merge base
 
-All commands are read-only, take a line cap (default 40) and width cap (default 200),
-and read the GitHub token from the host credential store via `gh auth token` without printing it.
+All commands are read-only, take a line cap (default 40) and width cap (default 200)
+and, where they apply, --repo and --base, and read the GitHub token from the host credential store via `gh auth token` without printing it.
 
 Exit code 0 on success, 1 on gh/API error, 2 on usage error.
 """
@@ -20,7 +21,6 @@ import os
 import re
 import subprocess
 import sys
-import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,7 @@ from typing import Any
 DEFAULT_LINE_CAP = 40
 DEFAULT_WIDTH_CAP = 200
 GITHUB_REPO = "n33miaz/ai-develop-setup"
-
+BASE_REF = "origin/develop"
 
 GH_CMD = ["gh"]
 FAILED_CONCLUSIONS = frozenset({
@@ -37,6 +37,11 @@ FAILED_CONCLUSIONS = frozenset({
 })
 OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref}"
 SEVERITY_RE = re.compile(r"\b(critical|high|medium|low|nit|info|p[0-3])\b", re.IGNORECASE)
+# Terminal sequences (CSI, then OSC and other strings, then short escapes), then lone control characters.
+CONTROL_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]"
+    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]"
+)
 LEADING_COMMENTS_RE = re.compile(r"\A(?:\s*<!--.*?-->)+", re.DOTALL)
 GRAPHQL_THREADS = (
     "query($owner:String!,$name:String!,$number:Int!,$endCursor:String){"
@@ -51,9 +56,10 @@ THREADS_JQ = (
 
 
 def _run(cmd: list[str], env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
-    """Run a command decoding output as UTF-8 regardless of the Windows code page."""
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          env=env, cwd=cwd, check=False)
+    """Run a command decoding output as UTF-8, without newline translation (text mode turns a lone CR into LF)."""
+    result = subprocess.run(cmd, capture_output=True, env=env, cwd=cwd, check=False)
+    return subprocess.CompletedProcess(cmd, result.returncode, result.stdout.decode("utf-8", "replace"),
+                                       result.stderr.decode("utf-8", "replace"))
 
 
 def run_git(path: Path, args: list[str]) -> subprocess.CompletedProcess:
@@ -78,12 +84,12 @@ def get_gh_token() -> str:
 
 
 def cap_lines(text: str, line_cap: int, width_cap: int) -> str:
-    """Cap output to at most line_cap lines of at most width_cap columns, markers included."""
+    """Cap output to at most line_cap lines of at most width_cap columns, markers included, without control characters."""
     if not text:
         return ""
     line_cap = max(line_cap, 1)
     width_cap = max(width_cap, 2)
-    lines = text.splitlines()
+    lines = CONTROL_RE.sub("", text.replace("\t", " ")).split("\n")
     if len(lines) > line_cap:
         hidden = len(lines) - (line_cap - 1)
         lines = lines[: line_cap - 1] + [f"... ({hidden} more lines)"]
@@ -96,22 +102,33 @@ def positive_int(value: str) -> int:
     return int(value)
 
 
-def pr_arg(value: str) -> tuple[str, int]:
-    """Argparse type for a PR argument like '123' or 'owner/repo#123'."""
-    try:
-        return parse_pr_arg(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"not a PR reference: {value!r}")
+def repo_arg(value: str) -> str:
+    """Argparse type for owner/name."""
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", value):
+        raise argparse.ArgumentTypeError(f"not owner/name: {value!r}")
+    return value
 
 
-def parse_pr_arg(arg: str) -> tuple[str, int]:
+def parse_pr_arg(arg: str, default_repo: str = GITHUB_REPO) -> tuple[str, int]:
     """Parse PR argument like '123' or 'owner/repo#123'."""
     repo, sep, num = arg.partition("#")
     if not sep:
-        repo, num = GITHUB_REPO, arg
-    if not num.isdigit() or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
-        raise ValueError(arg)
-    return repo, int(num)
+        repo, num = default_repo, arg
+    if not num.isdigit():
+        raise argparse.ArgumentTypeError(f"not a PR reference: {arg!r}")
+    return repo_arg(repo), int(num)
+
+
+def command_parser(name: str, description: str, repo: bool = False, base: bool = False) -> argparse.ArgumentParser:
+    """Parser with the caps every command takes, plus --repo and --base for the commands that use them."""
+    parser = argparse.ArgumentParser(prog=f"routine {name}", description=description)
+    parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help="Max output lines (default: %(default)s)")
+    parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help="Max columns per line (default: %(default)s)")
+    if repo:
+        parser.add_argument("--repo", type=repo_arg, default=GITHUB_REPO, help="GitHub owner/name (default: %(default)s)")
+    if base:
+        parser.add_argument("--base", default=BASE_REF, help="Base branch ref (default: %(default)s)")
+    return parser
 
 
 def parse_json_lines(text: str) -> list[dict]:
@@ -137,9 +154,9 @@ def comment_title(body: str) -> str:
     return text.splitlines()[0] if text else ""
 
 
-def fetch_open_prs(token: str) -> tuple[list[tuple[int, str]], str | None]:
+def fetch_open_prs(token: str, repo: str = GITHUB_REPO) -> tuple[list[tuple[int, str]], str | None]:
     """Return ([(number, head branch)], error) for all open PRs, paginated."""
-    result = run_gh(["api", f"repos/{GITHUB_REPO}/pulls?state=open&per_page=100", "--paginate",
+    result = run_gh(["api", f"repos/{repo}/pulls?state=open&per_page=100", "--paginate",
                      "--jq", OPEN_PRS_JQ], token=token)
     if result.returncode != 0:
         return [], result.stderr.strip() or "gh failed"
@@ -152,27 +169,25 @@ def fetch_open_prs(token: str) -> tuple[list[tuple[int, str]], str | None]:
 
 
 def branch_issue_number(branch: str) -> int | None:
-    """Issue number of a branch like fix/123-name or feature/#123, compared as a whole integer."""
-    m = re.search(r"[/#](\d+)(?!\d)", branch)
+    """Issue number of a branch named as CONTRIBUTING.md documents, like fix/123-name."""
+    m = re.match(r"(?:feature|fix|ci|docs)/([0-9]+)(?:-|\Z)", branch)
     return int(m.group(1)) if m else None
 
 
 def cmd_threads(argv: list[str]) -> int:
     """List unresolved review threads for one or more PRs."""
-    parser = argparse.ArgumentParser(
-        prog="routine threads",
-        description="Unresolved review threads as path:line [author] severity: title",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("prs", nargs="+", type=pr_arg, help="PR numbers (e.g., 123) or owner/repo#123")
-    parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
-    parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
+    parser = command_parser("threads", "Unresolved review threads as path:line [author] severity: title", repo=True)
+    parser.add_argument("prs", nargs="+", help="PR numbers (e.g., 123) or owner/repo#123")
     args = parser.parse_args(argv)
+    try:
+        prs = [parse_pr_arg(value, args.repo) for value in args.prs]
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
 
     token = get_gh_token()
     all_threads = []
 
-    for repo, pr_num in args.prs:
+    for repo, pr_num in prs:
         owner, name = repo.split("/", 1)
         result = run_gh([
             "api", "graphql", "--paginate",
@@ -183,7 +198,7 @@ def cmd_threads(argv: list[str]) -> int:
         if result.returncode != 0:
             print(f"Error fetching threads for {repo}#{pr_num}: {result.stderr.strip()}", file=sys.stderr)
             return 1
-        prefix = f"{repo}#{pr_num} " if len(args.prs) > 1 else ""
+        prefix = f"{repo}#{pr_num} " if len(prs) > 1 else ""
         for thread in parse_json_lines(result.stdout):
             title = comment_title(thread.get("title") or "")
             sev = SEVERITY_RE.search(title)
@@ -198,9 +213,6 @@ def cmd_threads(argv: list[str]) -> int:
     return 0
 
 
-BASE_REF = "origin/develop"
-# GitHub names its own post-action steps "Post <step>"; the other words count only as the whole name.
-CLEANUP_GROUP_RE = re.compile(r"^(?:Post \S.*|(?i:clean ?up|teardown))$")
 RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 
@@ -221,45 +233,37 @@ def configure_output() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-def is_error_line(line: str) -> bool:
-    return bool(ERROR_PAYLOAD_RE.match(split_log_line(line)[1]))
-
-
-def ahead_behind(path: Path) -> tuple[int, int] | None:
+def ahead_behind(path: Path, base: str = BASE_REF) -> tuple[int, int] | None:
     """Return (ahead, behind) of HEAD vs the base ref, or None when the base ref is unavailable."""
-    result = run_git(path, ["rev-list", "--left-right", "--count", f"{BASE_REF}...HEAD"])
+    result = run_git(path, ["rev-list", "--left-right", "--count", f"{base}...HEAD"])
     parts = result.stdout.split()
     if result.returncode != 0 or len(parts) != 2:
         return None
     return int(parts[1]), int(parts[0])
 
 
-def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
+def cleanup_keys(jobs: list[dict]) -> set[str]:
+    """Log keys (job, tab, step) of the steps the runner adds: "Post " plus the name of an earlier step."""
+    keys = set()
+    for job in jobs:
+        steps = job.get("steps") or []
+        for i, step in enumerate(steps):
+            if step.startswith("Post ") and step[len("Post "):] in steps[:i]:
+                keys.add(f"{job['name']}\t{step}")
+    return keys
+
+
+def parse_failed_log(log: str, cleanup: set[str] = frozenset()) -> tuple[list[str], list[str]]:
     """Parse a failed CI log to extract error lines and context before the first real error.
 
-    Returns (context_lines, error_lines): up to 10 lines before the first error outside a
-    cleanup/teardown/post group, and every error line outside such groups. Group state is
-    tracked from the first line of the log.
+    Returns (context_lines, error_lines): up to 10 lines before the first error outside the cleanup
+    steps, and every error line outside them. A log group never hides an error.
     """
-    lines = log.splitlines()
+    lines = [line.removesuffix("\r") for line in log.split("\n")]
     real_errors = []
-    groups: list[bool] = []
-    last_key = None
     for i, line in enumerate(lines):
         key, payload = split_log_line(line)
-        if key != last_key:
-            groups = []
-            last_key = key
-        if payload.startswith("##[group]"):
-            groups.append(bool(CLEANUP_GROUP_RE.search(payload[len("##[group]"):])))
-            continue
-        if payload.startswith("##[endgroup]"):
-            if groups:
-                groups.pop()
-            continue
-        step = key.split("\t", 1)[1] if key and "\t" in key else ""
-        in_cleanup = any(groups) or bool(CLEANUP_GROUP_RE.search(step))
-        if ERROR_PAYLOAD_RE.match(payload) and not in_cleanup:
+        if ERROR_PAYLOAD_RE.match(payload) and key not in cleanup:
             real_errors.append(i)
     if not real_errors:
         return [], []
@@ -268,19 +272,13 @@ def parse_failed_log(log: str) -> tuple[list[str], list[str]]:
 
 def cmd_ci(argv: list[str]) -> int:
     """Show failed CI checks, run ids, error lines and context."""
-    parser = argparse.ArgumentParser(
-        prog="routine ci",
-        description="Failed CI checks, run ids, error lines and context before ##[error]",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
+    parser = command_parser("ci", "Failed CI checks, run ids, error lines and context before ##[error]", repo=True)
     parser.add_argument("target", type=positive_int, help="PR number (e.g., 123), or a run ID with --run")
     parser.add_argument("--run", action="store_true", help="Treat target as a workflow run ID instead of a PR number")
-    parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
-    parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
     args = parser.parse_args(argv)
 
     token = get_gh_token()
-    repo = GITHUB_REPO
+    repo = args.repo
     exit_code = 0
     run_ids: list[str] = []
 
@@ -293,30 +291,35 @@ def cmd_ci(argv: list[str]) -> int:
         result = run_gh([
             "api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--paginate",
             "--jq", ".check_runs[] | {name: .name, id: .id, url: .details_url, "
-                    "conclusion: .conclusion, started: .started_at}",
+                    "app: .app.slug, conclusion: .conclusion}",
         ], token=token)
-        if result.returncode != 0:
-            print(f"Error fetching check runs: {result.stderr.strip()}", file=sys.stderr)
-            return 1
+        # A check run does not carry its workflow; the run its URL points to does.
+        runs_result = run_gh([
+            "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--paginate",
+            "--jq", ".workflow_runs[] | {id: .id, workflow: .workflow_id, name: .name}",
+        ], token=token)
+        for response in (result, runs_result):
+            if response.returncode != 0:
+                print(f"Error fetching check runs: {response.stderr.strip()}", file=sys.stderr)
+                return 1
 
-        latest: dict[str, dict] = {}
+        runs = {str(run.get("id")): run for run in parse_json_lines(runs_result.stdout)}
+        latest: dict[tuple, dict] = {}
         for check in parse_json_lines(result.stdout):
-            # Check-run ids grow monotonically; started_at is null for runs that never started.
-            prev = latest.get(check["name"])
-            if prev is None or (check.get("id") or 0) > (prev.get("id") or 0):
-                latest[check["name"]] = check
-
-        failed_checks = []
-        for check in latest.values():
-            if check.get("conclusion") not in FAILED_CONCLUSIONS:
-                continue
-            failed_checks.append(f"{check['name']} (id: {check['id']})")
             m = RUN_URL_RE.search(check.get("url") or "")
-            if m and m.group(1) not in run_ids:
-                run_ids.append(m.group(1))
+            check["run"] = m.group(1) if m else None
+            run = runs.get(check["run"], {})
+            check["label"] = f"{run.get('name') or check.get('app') or '?'} / {check['name']}"
+            # Check-run ids grow monotonically; started_at is null for runs that never started.
+            key = (run.get("workflow") or check.get("app"), check["name"])
+            if key not in latest or (check.get("id") or 0) > (latest[key].get("id") or 0):
+                latest[key] = check
 
-        output_lines = ["Failed checks:"]
-        output_lines.extend(f"  {c}" for c in failed_checks) if failed_checks else output_lines.append("  (none)")
+        failed = [check for check in latest.values() if check.get("conclusion") in FAILED_CONCLUSIONS]
+        run_ids = list(dict.fromkeys(check["run"] for check in failed if check["run"]))
+        pending = sum(check.get("conclusion") is None for check in latest.values())
+        output_lines = [f"Pending checks: {pending}", "Failed checks:"]
+        output_lines.extend([f"  {check['label']} (id: {check['id']})" for check in failed] or ["  (none)"])
         output_lines.append("")
     else:
         run_ids = [str(args.target)]
@@ -325,12 +328,15 @@ def cmd_ci(argv: list[str]) -> int:
     for run_id in run_ids:
         output_lines.append(f"Run {run_id} failed log:")
         log_result = run_gh(["run", "view", run_id, "--repo", repo, "--log-failed"], token=token)
-        if log_result.returncode != 0:
-            output_lines.append(f"  Error fetching log: {log_result.stderr.strip()}")
+        jobs_result = run_gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", "--paginate",
+                              "--jq", ".jobs[] | {name: .name, steps: [.steps[].name]}"], token=token)
+        error = next((r.stderr.strip() for r in (log_result, jobs_result) if r.returncode != 0), None)
+        if error is not None:
+            output_lines.append(f"  Error fetching log: {error}")
             exit_code = 1
             continue
 
-        context, errors = parse_failed_log(log_result.stdout)
+        context, errors = parse_failed_log(log_result.stdout, cleanup_keys(parse_json_lines(jobs_result.stdout)))
         if context:
             output_lines.append("  Context before first error:")
             output_lines.extend(f"    {line}" for line in context)
@@ -356,13 +362,7 @@ def format_age(seconds: float) -> str:
 
 def cmd_lanes(argv: list[str]) -> int:
     """List worktrees with branch, dirty files, ahead/behind, last commit age, open PR."""
-    parser = argparse.ArgumentParser(
-        prog="routine lanes",
-        description="Worktrees with branch, dirty files, ahead/behind, last commit age, open PR",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
-    parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
+    parser = command_parser("lanes", "Worktrees with branch, dirty files, ahead/behind, last commit age, open PR", repo=True, base=True)
     args = parser.parse_args(argv)
 
     result = _run(["git", "--no-optional-locks", "worktree", "list", "--porcelain"])
@@ -394,7 +394,7 @@ def cmd_lanes(argv: list[str]) -> int:
     exit_code = 0
     try:
         token = get_gh_token()
-        prs, pr_error = fetch_open_prs(token)
+        prs, pr_error = fetch_open_prs(token, args.repo)
     except (RuntimeError, OSError) as exc:
         prs, pr_error = [], str(exc)
     if pr_error:
@@ -423,9 +423,9 @@ def cmd_lanes(argv: list[str]) -> int:
             dirty_count = len(dirty_result.stdout.strip().splitlines())
             dirty_str = f"{dirty_count} dirty" if dirty_count else "clean"
 
-        ab = ahead_behind(wt_path)
+        ab = ahead_behind(wt_path, args.base)
         if ab is None:
-            ab_str = f"unknown ({BASE_REF} not found)"
+            ab_str = f"unknown ({args.base} not found)"
         else:
             ahead, behind = ab
             ab_str = f"ahead {ahead}, behind {behind}" if ahead or behind else "even"
@@ -448,21 +448,15 @@ def cmd_lanes(argv: list[str]) -> int:
 
 
 def cmd_issues(argv: list[str]) -> int:
-    """List open issues, marked when an open PR branch already covers them."""
-    parser = argparse.ArgumentParser(
-        prog="routine issues",
-        description="Open issues, marked when an open PR branch already covers them",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
-    parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
+    """List open issues, marked when an open PR branch covers them; queued work is not included."""
+    parser = command_parser("issues", "Open issues, marked when an open PR branch covers them; queued work is not included", repo=True)
     args = parser.parse_args(argv)
 
     token = get_gh_token()
 
     issues_result = run_gh([
         "api",
-        f"repos/{GITHUB_REPO}/issues",
+        f"repos/{args.repo}/issues",
         "--paginate",
         "--jq", ".[] | select(.state == \"open\" and .pull_request == null) | {number: .number, title: .title, labels: [.labels[].name]}",
     ], token=token)
@@ -472,7 +466,7 @@ def cmd_issues(argv: list[str]) -> int:
 
     issues = parse_json_lines(issues_result.stdout)
 
-    prs, pr_error = fetch_open_prs(token)
+    prs, pr_error = fetch_open_prs(token, args.repo)
     if pr_error:
         print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
         return 1
@@ -482,7 +476,8 @@ def cmd_issues(argv: list[str]) -> int:
         if num is not None:
             covering.setdefault(num, branch)
 
-    output_lines = []
+    # The product queue is readable only through the running daemon.
+    output_lines = ["Open issues, marked by open PR branch (queued work is not included):"]
     for issue in issues:
         num = issue["number"]
         labels = ", ".join(issue.get("labels", []))
@@ -490,21 +485,16 @@ def cmd_issues(argv: list[str]) -> int:
         title = " ".join(issue["title"].split())
         output_lines.append(f"#{num} {title} ({labels}){marker}")
 
-    output = "\n".join(output_lines) if output_lines else "(no open issues)"
-    print(cap_lines(output, args.lines, args.width))
+    if not issues:
+        output_lines.append("(no open issues)")
+    print(cap_lines("\n".join(output_lines), args.lines, args.width))
     return 0
 
 
 def cmd_orient(argv: list[str]) -> int:
     """Show branch, status, last commits, ahead/behind, diff --stat against merge base."""
-    parser = argparse.ArgumentParser(
-        prog="routine orient",
-        description="Branch, status, last commits, ahead/behind, diff --stat against merge base",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
+    parser = command_parser("orient", "Branch, status, last commits, ahead/behind, diff --stat against merge base", base=True)
     parser.add_argument("path", nargs="?", default=".", help="Path to git repository (default: current directory)")
-    parser.add_argument("--lines", type=int, default=DEFAULT_LINE_CAP, help=f"Max output lines (default: {DEFAULT_LINE_CAP})")
-    parser.add_argument("--width", type=int, default=DEFAULT_WIDTH_CAP, help=f"Max columns per line (default: {DEFAULT_WIDTH_CAP})")
     args = parser.parse_args(argv)
 
     repo_path = Path(args.path).resolve()
@@ -522,10 +512,10 @@ def cmd_orient(argv: list[str]) -> int:
         sha = run_git(repo_path, ["rev-parse", "--short", "HEAD"]).stdout.strip() or "?"
         branch = f"HEAD (detached at {sha})"
 
-    base_result = run_git(repo_path, ["merge-base", BASE_REF, "HEAD"])
+    base_result = run_git(repo_path, ["merge-base", args.base, "HEAD"])
     merge_base = base_result.stdout.strip() if base_result.returncode == 0 else ""
 
-    ab = ahead_behind(repo_path)
+    ab = ahead_behind(repo_path, args.base)
 
     log_result = run_git(repo_path, ["log", "-5", "--oneline"])
     commits = log_result.stdout.strip().splitlines() if log_result.returncode == 0 and log_result.stdout.strip() else []
@@ -540,8 +530,8 @@ def cmd_orient(argv: list[str]) -> int:
         f"Repository: {repo_path}",
         f"Branch: {branch}",
         f"Status: {dirty_count} file(s) changed" if dirty_count else "Status: clean",
-        (f"Ahead: {ab[0]}, Behind: {ab[1]}" if ab[0] or ab[1] else "Ahead: 0, Behind: 0 (even with origin/develop)")
-        if ab else "Ahead/Behind: unknown (origin/develop not found)",
+        (f"Ahead: {ab[0]}, Behind: {ab[1]}" if ab[0] or ab[1] else f"Ahead: 0, Behind: 0 (even with {args.base})")
+        if ab else f"Ahead/Behind: unknown ({args.base} not found)",
         "",
         "Last 5 commits:",
     ]
@@ -549,11 +539,11 @@ def cmd_orient(argv: list[str]) -> int:
         output_lines.append(f"  {commit}")
 
     if diff_stat:
-        output_lines.extend(["", "Diff --stat vs merge-base (origin/develop):"])
+        output_lines.extend(["", f"Diff --stat vs merge-base ({args.base}):"])
         for line in diff_stat.splitlines():
             output_lines.append(f"  {line}")
     else:
-        output_lines.extend(["", "Diff --stat vs merge-base (origin/develop): (no merge base or no changes)"])
+        output_lines.extend(["", f"Diff --stat vs merge-base ({args.base}): (no merge base or no changes)"])
 
     print(cap_lines("\n".join(output_lines), args.lines, args.width))
     return 0
