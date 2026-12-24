@@ -32,9 +32,11 @@ import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { queueApprovals } from './api/queueApprovals'
+import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
 import { UsagePanel } from './components/UsagePanel/UsagePanel'
+import { servedUsage } from './components/UsagePanel/served'
 import { eventByteSource, staticByteSource } from './components/Terminal/byteSource'
 import { DEFAULT_LEAVE_KEY } from './components/Terminal/leaveKey'
 import { Terminal } from './components/Terminal/Terminal'
@@ -174,6 +176,7 @@ export function App({
   const connection = useConnectionState(client)
   const generation = useConnectionGeneration(client)
   const controls = useMemo(() => queueApprovals(client), [client])
+  const usage = useMemo(() => usageApi(client), [client])
   const { preference, cycle } = useTheme()
   const compact = useSyncExternalStore(subscribeCompact, isCompact)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -370,6 +373,31 @@ export function App({
       current = false
     }
   }, [client, live, connection, generation])
+
+  const [usageOpened, setUsageOpened] = useState(0)
+  const [usageServed, setUsageServed] = useState<{
+    generation: number
+    value: ReturnType<typeof servedUsage>
+  } | null>(null)
+  useEffect(() => {
+    if (!live || connection !== 'connected' || usageOpened === 0) return
+    let current = true
+    usage.get().then(
+      (result) => {
+        if (current) setUsageServed({ generation, value: servedUsage(result) })
+      },
+      () => {
+        if (current) setUsageServed(null)
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [usage, live, connection, generation, usageOpened])
+  const liveUsage =
+    live && connection === 'connected' && usageServed?.generation === generation
+      ? usageServed.value
+      : null
 
   const liveCatalog =
     live && connection === 'connected' && catalog?.generation === generation ? catalog.value : null
@@ -703,7 +731,13 @@ export function App({
       )}
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
       <UpdateNotice className={styles.notice} />
-      <UsagePanel tools={live ? null : sampleUsage} />
+      <UsagePanel
+        tools={live ? (liveUsage?.tools ?? null) : sampleUsage}
+        budget={live ? (liveUsage?.budget ?? null) : null}
+        onOpen={() => {
+          setUsageOpened((count) => count + 1)
+        }}
+      />
       {live && connection === 'connected' && <QueueAndApprovals key={generation} api={controls} />}
       <div className={styles.body}>
         <Sidebar

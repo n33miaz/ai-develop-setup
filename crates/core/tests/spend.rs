@@ -167,3 +167,11 @@ fn refusals_name_no_adapter() {
         assert!(!refusal.to_string().contains("api"), "{refusal}");
     }
 }
+
+#[test]
+fn reading_the_spend_of_a_later_month_is_empty_and_changes_nothing() {
+    let guard = SpendGuard::new(capped(1_000), month(5), 700);
+    assert_eq!(guard.spent_in(month(6)), (month(6), 0));
+    assert_eq!(guard.spent_in(month(5)), (month(5), 700));
+    assert_eq!(guard.spent_in(month(4)), (month(5), 700));
+}
