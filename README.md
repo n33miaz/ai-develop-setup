@@ -27,6 +27,17 @@ computador. O nome é provisório.
 [pré-lançamentos](https://github.com/n33miaz/ai-develop-setup/releases) trazem só a tag e as notas; para usar, é preciso
 compilar o código.
 
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+  <img width="800" alt="O daemon reinicia enquanto o host continua ativo e o terminal da sessão segue imprimindo" src=".github/assets/demo-light.svg">
+</picture>
+
+<sub>Ilustração: o terminal continua ativo quando o daemon reinicia.</sub>
+
+</div>
+
 | Funciona hoje | Planejado ou incompleto |
 |---|---|
 | Abrir ferramentas de IA em terminais reais, pelo navegador ou pela janela do Windows | Instalador e pacote assinado para baixar |
