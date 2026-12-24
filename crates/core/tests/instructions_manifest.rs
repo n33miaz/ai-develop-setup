@@ -561,6 +561,65 @@ fn a_path_value_that_overlaps_a_restricted_path_is_refused() {
 }
 
 #[test]
+fn a_restricted_drive_folder_is_refused_in_every_spelling() {
+    let render_value = |restricted: &str, value: &str| {
+        let mut json = manifest_json();
+        json["restricted_paths"] = serde_json::json!([restricted]);
+        let filled: ManifestInstructionsV1 = serde_json::from_value(json).unwrap();
+        let id = filled.targets.as_slice()[0].id;
+        [
+            ("projects_root", value, "/work/q"),
+            ("quarantine_dir", "/work/p", value),
+        ]
+        .map(|(name, root, quarantine)| (name, render_with(&filled, id, "none", root, quarantine)))
+    };
+    let restricted_spellings = [
+        r"C:\sentinel\b",
+        "/c/sentinel/b",
+        "/mnt/c/sentinel/b",
+        "/mnt/C/Sentinel/B",
+    ];
+    for restricted in restricted_spellings {
+        for value in [
+            r"C:\sentinel\b",
+            r"C:\Sentinel\B\x",
+            "/c/sentinel/b",
+            "/C/SENTINEL/b/x",
+            "/mnt/c/sentinel/b",
+            "/mnt/C/Sentinel/B/x",
+            "/host/mnt/c/sentinel/b",
+        ] {
+            for (name, result) in render_value(restricted, value) {
+                assert_eq!(
+                    result,
+                    Err(InstructionsError::RestrictedPathInValue { name }),
+                    "{name} = {value:?}, restricted {restricted:?}"
+                );
+            }
+        }
+        for value in [
+            r"C:\sentinel",
+            r"D:\sentinel\b",
+            "/c/sentinel",
+            "/c/sentinel/bc",
+            "/d/sentinel/b",
+            "/mnt/c/sentinel",
+            "/mnt/c/sentinel/bc",
+            "/mnt/d/sentinel/b",
+            "/mnt/sentinel/b",
+            "/sentinel/b",
+        ] {
+            for (name, result) in render_value(restricted, value) {
+                assert!(
+                    result.is_ok(),
+                    "{name} = {value:?}, restricted {restricted:?}: {result:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_path_value_inside_a_restricted_path_passes_only_where_the_paths_are_listed() {
     let mut value = manifest_json();
     value["targets"][1]["restricted_paths_in_text"] = Value::from(true);

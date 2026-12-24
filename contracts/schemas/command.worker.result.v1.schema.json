@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:worker.result:1",
+  "title": "Entregar o resultado de uma concessão",
+  "description": "O trabalhador encerra a concessão que recebeu, uma única vez. O commit entregue fica no ramo worker/<lease_id> do repositório que o apelido nomeia; head_commit é nulo quando a tarefa não mudou arquivo. O resultado é uma alegação do trabalhador: sucesso leva a tarefa a review, nunca a done, e nada é aplicado na máquina principal. Concessão vencida, encerrada, revogada ou de outro aparelho é recusada pelo núcleo. A resposta é command.response:2.",
+  "allOf": [
+    {
+      "$ref": "urn:ads:command:request:1"
+    },
+    {
+      "type": "object",
+      "required": [
+        "method",
+        "params"
+      ],
+      "properties": {
+        "method": {
+          "const": "worker.result"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lease_id",
+            "outcome",
+            "_meta"
+          ],
+          "properties": {
+            "lease_id": {
+              "$ref": "urn:ads:common:ulid:1"
+            },
+            "outcome": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "head_commit"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "succeeded"
+                    },
+                    "head_commit": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "reason"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "failed"
+                    },
+                    "reason": {
+                      "enum": [
+                        "base_unavailable",
+                        "tool_unavailable",
+                        "tool_failed",
+                        "worker_stopped"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "_meta": true
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "origin": {
+                  "const": "remote"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "method": "worker.result",
+      "params": {
+        "lease_id": "01ARZ3NDEKTSV4RRFFQ69G5FAG",
+        "outcome": {
+          "status": "succeeded",
+          "head_commit": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "_meta": {
+          "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE",
+          "origin": "remote",
+          "remote": {
+            "device_id": "device-worker",
+            "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA==",
+            "counter": 1,
+            "expires_at": "2030-01-02T03:05:05Z"
+          }
+        }
+      }
+    }
+  ]
+}
