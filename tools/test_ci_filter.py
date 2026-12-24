@@ -17,7 +17,7 @@ HEAD = "4" * 40
 
 # Jobs that build the core, which embeds files of `defaults/`.
 CORE_JOBS = {"shell", "pty", "fs", "storage", "vault"}
-LAUNCHER_DEFAULTS = {"harnesses", "host-tuning", "installer", "launcher", "readiness", "release-keys"}
+LAUNCHER_DEFAULTS = {"harnesses", "host-tuning", "installer", "launcher", "machine-facts", "readiness", "release-keys"}
 
 # Records each call on stderr; stdout is the changed file list the script captures.
 GIT_DOUBLE = r'''
