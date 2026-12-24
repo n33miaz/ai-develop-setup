@@ -88,7 +88,13 @@ describe('desktop client selection', () => {
         methods.push(request.method)
         const result =
           request.method === 'queue.get'
-            ? { queue_id: request.params.queue_id, state: 'enabled', policy: null }
+            ? {
+                queue_id: request.params.queue_id,
+                state: 'enabled',
+                policy: null,
+                tasks: [],
+                more_tasks: false,
+              }
             : { approvals: [], more: false, unreadable: 0 }
         channel?.onmessage({
           kind: 'message',
@@ -105,6 +111,8 @@ describe('desktop client selection', () => {
         queue_id: 'queue-01',
         state: 'enabled',
         policy: null,
+        tasks: [],
+        more_tasks: false,
       })
       await expect(api.list()).resolves.toEqual({ approvals: [], more: false, unreadable: 0 })
       expect(methods).toEqual(['queue.get', 'approval.list'])

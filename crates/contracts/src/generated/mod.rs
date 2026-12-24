@@ -26,6 +26,7 @@ pub mod command_queue_configured_v1;
 pub mod command_queue_create_v1;
 pub mod command_queue_get_response_v1;
 pub mod command_queue_get_response_v2;
+pub mod command_queue_get_response_v3;
 pub mod command_queue_get_v1;
 pub mod command_queue_start_v1;
 pub mod command_queue_stop_v1;
@@ -69,6 +70,7 @@ pub mod contract_local_api_server_message_v1;
 pub mod contract_local_api_server_message_v10;
 pub mod contract_local_api_server_message_v11;
 pub mod contract_local_api_server_message_v12;
+pub mod contract_local_api_server_message_v13;
 pub mod contract_local_api_server_message_v2;
 pub mod contract_local_api_server_message_v3;
 pub mod contract_local_api_server_message_v4;
@@ -196,6 +198,7 @@ pub use command_queue_configured_v1::*;
 pub use command_queue_create_v1::*;
 pub use command_queue_get_response_v1::*;
 pub use command_queue_get_response_v2::*;
+pub use command_queue_get_response_v3::*;
 pub use command_queue_get_v1::*;
 pub use command_queue_start_v1::*;
 pub use command_queue_stop_v1::*;
@@ -247,6 +250,7 @@ pub use contract_local_api_server_message_v9::*;
 pub use contract_local_api_server_message_v10::*;
 pub use contract_local_api_server_message_v11::*;
 pub use contract_local_api_server_message_v12::*;
+pub use contract_local_api_server_message_v13::*;
 pub use contract_pty_host_frame_v1::*;
 pub use contract_pty_host_notification_v1::*;
 pub use contract_pty_host_request_v1::*;
@@ -422,6 +426,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         "command.queue.get.response.v2",
         "urn:ads:command:queue.get.response:2",
     ),
+    (
+        "command.queue.get.response.v3",
+        "urn:ads:command:queue.get.response:3",
+    ),
     ("command.queue.get.v1", "urn:ads:command:queue.get:1"),
     ("command.queue.start.v1", "urn:ads:command:queue.start:1"),
     ("command.queue.stop.v1", "urn:ads:command:queue.stop:1"),
@@ -524,6 +532,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "contract.local-api.server-message.v12",
         "urn:ads:contract:local-api.server-message:12",
+    ),
+    (
+        "contract.local-api.server-message.v13",
+        "urn:ads:contract:local-api.server-message:13",
     ),
     (
         "contract.local-api.server-message.v2",
@@ -968,6 +980,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:command:queue.get.response:2" => {
             support::reencode::<CommandQueueGetResponseV2>(value)
         }
+        "urn:ads:command:queue.get.response:3" => {
+            support::reencode::<CommandQueueGetResponseV3>(value)
+        }
         "urn:ads:command:queue.get:1" => support::reencode::<CommandQueueGetV1>(value),
         "urn:ads:command:queue.start:1" => support::reencode::<CommandQueueStartV1>(value),
         "urn:ads:command:queue.stop:1" => support::reencode::<CommandQueueStopV1>(value),
@@ -1036,6 +1051,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         }
         "urn:ads:contract:local-api.server-message:12" => {
             support::reencode::<ContractLocalApiServerMessageV12>(value)
+        }
+        "urn:ads:contract:local-api.server-message:13" => {
+            support::reencode::<ContractLocalApiServerMessageV13>(value)
         }
         "urn:ads:contract:local-api.server-message:2" => {
             support::reencode::<ContractLocalApiServerMessageV2>(value)

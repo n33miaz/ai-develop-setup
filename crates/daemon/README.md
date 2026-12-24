@@ -236,13 +236,16 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   `CAPACITY_EXCEEDED`; log ilegível ou falha de gravação, com `INTERNAL_ERROR`.
   Uma fila criada antes de haver política gravada admite com a política embutida.
   O apelido e a ferramenta só são conferidos contra o cadastro na execução.
-- `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`) e `policy`
-  ([`command.queue.get.response:2`](../../contracts/README.md#api-local)). Lê os
+- `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`), `policy`, `tasks` e `more_tasks`
+  ([`command.queue.get.response:3`](../../contracts/README.md#api-local)). Lê os
   limites e janelas do log de auditoria ancorado. Vale o último
   `queue.policy_changed:1` ou, na ausência desse evento, a política de
   `queue.created:2`. Uma fila criada por `queue.created:1` sem mudança de
   política retorna `policy: null`. Com uma tarefa em execução, traz também
-  `running_session_id`. A consulta fica fora da cache de idempotência.
+  `running_session_id`. `tasks` traz as tarefas reconstruídas do mesmo stream, até
+  `task_list_limit` de `defaults/queue.toml`: a que está em `running`, depois as em
+  `queued`, depois as encerradas, da mais nova à mais antiga; `more_tasks` diz se
+  alguma ficou de fora. A consulta fica fora da cache de idempotência.
 - `queue.start` liga a fila só depois de gravar `queue.enabled` no log de
   auditoria ancorado, com o aparelho local como ator, o dono, `via: local_ui`,
   o `ts` do relógio do daemon e o id do comando em `cause`. A fila já ligada

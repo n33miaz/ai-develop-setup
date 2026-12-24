@@ -33,6 +33,7 @@ const limits: readonly (keyof Policy)[] = [
   'clock_rewind_seconds',
   'host_confirm_seconds',
 ]
+type Task = Queue['tasks'][number]
 type Action = 'add' | 'create' | 'start' | 'stop'
 
 const refusals: Partial<Record<number, MessageKey>> = {
@@ -59,6 +60,36 @@ const discoveryRefusals: Partial<Record<number, MessageKey>> = {
   [METHOD_NOT_FOUND]: 'queue.discoveryUnsupported',
 }
 
+function TaskList({ tasks, more }: { tasks: readonly Task[]; more: boolean }) {
+  const t = useT()
+  if (tasks.length === 0) return <p>{t('queue.noTasks')}</p>
+  return (
+    <>
+      <p>{t('queue.tasks')}</p>
+      <ul aria-label={t('queue.tasks')} className={styles.profiles}>
+        {tasks.map((task) => (
+          <li key={task.id}>
+            <p>
+              <bdi>{task.title ?? t('queue.taskUntitled', { value: task.id })}</bdi>
+            </p>
+            <div>{t('queue.taskState', { value: t(`queue.task.${task.state}`) })}</div>
+            {task.failure && <div>{t(`queue.failure.${task.failure}`)}</div>}
+            <div>
+              {t('queue.taskFolder')}: {task.workspace_alias}
+            </div>
+            {task.tool && (
+              <div>
+                {t('queue.taskTool')}: {task.tool}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {more && <p>{t('queue.moreTasks')}</p>}
+    </>
+  )
+}
+
 export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: HarnessCatalog | null }) {
   const t = useT()
   // Losing the connection unmounts the panel; the unconfirmed task comes back filled in.
@@ -67,6 +98,8 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
   const [state, setState] = useState<State>()
   const [policy, setPolicy] = useState<Queue['policy']>(null)
   const [session, setSession] = useState<string>()
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [moreTasks, setMoreTasks] = useState(false)
   const [title, setTitle] = useState(unconfirmed?.title ?? '')
   const [folder, setFolder] = useState(unconfirmed?.workspace_alias ?? '')
   const [tool, setTool] = useState(unconfirmed?.tool ?? '')
@@ -110,6 +143,8 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
     setState(undefined)
     setPolicy(null)
     setSession(undefined)
+    setTasks([])
+    setMoreTasks(false)
   }
 
   async function run(action?: Action) {
@@ -137,6 +172,8 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
       setState(queue.state)
       setPolicy(queue.policy)
       setSession(queue.running_session_id)
+      setTasks(queue.tasks)
+      setMoreTasks(queue.more_tasks)
       if (action) setMessage('controls.saved')
     } catch (error) {
       if (!action && error instanceof CommandRefusal && error.code === QUEUE_NOT_CREATED) {
@@ -212,6 +249,7 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
         )}
         {state && <p>{t(`queue.${state}`)}</p>}
         {session && <p>{t('queue.runningSession', { value: session })}</p>}
+        {state && state !== 'missing' && <TaskList tasks={tasks} more={moreTasks} />}
         {state && state !== 'missing' && !policy && <p>{t('queue.limitsNotRecorded')}</p>}
         {state && state !== 'missing' && policy && (
           <>

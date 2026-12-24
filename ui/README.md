@@ -200,15 +200,17 @@ campo **ID da fila** se ele estiver vazio. Clique em **Consultar** para ver o
 estado e acessar as ações de criar, ligar ou parar a fila. A consulta mostra o
 estado e os limites da última política registrada no histórico da fila, ou avisa
 que a fila ainda não tem limites registrados. Com uma tarefa em execução, mostra
-também o ID da sessão dela.
+também o ID da sessão dela. Lista ainda as tarefas, com estado, pasta, ferramenta e
+o motivo da falha, quando registrado: primeiro a que está em execução, depois as que
+esperam e as encerradas, e avisa quando há mais do que as mostradas. A lista muda ao
+consultar de novo.
 
 Depois de consultar uma fila já criada, parada ou ligada, preencha **Texto da
 tarefa** (até 120 caracteres), escolha **Pasta de trabalho** e **Ferramenta** e
 clique em **Adicionar tarefa**. As opções vêm da lista que o núcleo informa, sem
 os apelidos de pasta que a fila não aceita (com maiúsculas ou `:`, por exemplo).
 Com a fila ligada, a tarefa pode começar em seguida. Se o pedido for recusado, o
-texto continua preenchido. O painel não lista as tarefas, porque a API local não
-oferece essa lista.
+texto continua preenchido.
 
 Se a conexão cair antes da resposta, a tarefa pode já estar na fila. O painel
 avisa e, depois de reconectar, traz os campos preenchidos: consulte a fila e

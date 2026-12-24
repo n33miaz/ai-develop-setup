@@ -214,7 +214,8 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
         let created = exchange(&mut ws, "queue.create", queue.clone()).await;
         let read = exchange(&mut ws, "queue.get", queue).await;
         let listed = exchange(&mut ws, "approval.list", json!({})).await;
-        let policy: toml::Table = toml::from_str(DEFAULT_POLICY).unwrap();
+        let mut policy: toml::Table = toml::from_str(DEFAULT_POLICY).unwrap();
+        policy.remove("task_list_limit");
 
         assert!(
             created["result"]["accepted"] == true
@@ -222,7 +223,9 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
                     == json!({
                         "queue_id": "queue-01",
                         "state": "stopped",
-                        "policy": policy
+                        "policy": policy,
+                        "tasks": [],
+                        "more_tasks": false
                     })
                 && listed["result"] == json!({"approvals": [], "more": false, "unreadable": 0}),
             "queue.create: {created}\nqueue.get: {read}\napproval.list: {listed}",
