@@ -158,6 +158,16 @@ impl SpendGuard {
         self.spent
     }
 
+    /// The month `now` counts in and its spend, by the rule of [`Self::authorize`], changing
+    /// nothing: a later month reads as empty, an earlier one as the guard's month.
+    pub fn spent_in(&self, now: Month) -> (Month, u64) {
+        if now > self.month {
+            (now, 0)
+        } else {
+            (self.month, self.spent)
+        }
+    }
+
     /// Hold `worst_case_micro_usd` for a call, or refuse. A later month starts with nothing
     /// spent or held; an earlier one (clock set back) counts in the guard's month.
     pub fn authorize(

@@ -14,6 +14,8 @@ pub struct ApiCalls<T> {
     limit: SpendLimit,
     guard: Mutex<SpendGuard>,
     transport: T,
+    /// Dates each usage reading; the tests replace it.
+    clock: fn() -> OffsetDateTime,
 }
 
 /// Why a call did not start. Carries no provider alias, request text or key reference.
@@ -49,6 +51,7 @@ impl<T: Transport> ApiCalls<T> {
             limit,
             guard: Mutex::new(guard),
             transport,
+            clock: OffsetDateTime::now_utc,
         })
     }
 
@@ -79,18 +82,21 @@ impl<T: Transport> ApiCalls<T> {
 /// `usage.get` shows the spend guard of the calls this daemon makes; quota collectors are not bound.
 impl<T: Transport + Send + Sync + 'static> UsageSource for ApiCalls<T> {
     fn snapshot(&self) -> UsageSnapshot {
+        let now = utc_month((self.clock)());
         let guard = self
             .guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let month = guard.month();
+        // The guard's month only advances when a call is authorized.
+        let now = now.map_or(guard.month(), |(month, _)| month);
+        let (month, spent_micro_usd) = guard.spent_in(now);
         UsageSnapshot {
             tools: Vec::new(),
             budget: Some(UsageBudget::new(
                 month.year(),
                 month.number(),
                 self.limit,
-                guard.spent_micro_usd(),
+                spent_micro_usd,
             )),
         }
     }

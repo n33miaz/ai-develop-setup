@@ -130,12 +130,13 @@ fn an_unknown_provider_or_a_disabled_adapter_sends_nothing() {
 #[test]
 fn usage_reports_the_configured_budget_and_its_spend() {
     let now = at(15, 12, 0, 0);
-    let calls = ApiCalls::new(
+    let mut calls = ApiCalls::new(
         config("enabled = true\nmonthly_cap_usd = 20.0"),
         Answering::default(),
         now,
     )
     .unwrap();
+    calls.clock = || at(15, 12, 0, 0);
     let before = calls.snapshot().budget.unwrap();
     assert_eq!(before.month, "2030-01");
     assert!(before.enabled);
@@ -143,4 +144,32 @@ fn usage_reports_the_configured_budget_and_its_spend() {
     assert_eq!(before.spent_micro_usd, 0);
     let _ = calls.call("provider-a", &request(), now).unwrap();
     assert!(calls.snapshot().budget.unwrap().spent_micro_usd > 0);
+}
+
+#[test]
+fn usage_in_a_new_month_starts_empty_before_any_call() {
+    let january = at(15, 12, 0, 0);
+    let mut calls = ApiCalls::new(
+        config("enabled = true\nmonthly_cap_usd = 20.0"),
+        Answering::default(),
+        january,
+    )
+    .unwrap();
+    let _ = calls.call("provider-a", &request(), january).unwrap();
+    calls.clock = || at(15, 12, 0, 0);
+    let spent = calls.snapshot().budget.unwrap().spent_micro_usd;
+    assert!(spent > 0);
+
+    // 23:30 at -03:00 is already February in UTC.
+    calls.clock = || at(31, 23, 30, -3);
+    let february = calls.snapshot().budget.unwrap();
+    assert_eq!(february.month, "2030-02");
+    assert_eq!(february.spent_micro_usd, 0);
+    assert_eq!(february.monthly_cap_micro_usd, Some(20_000_000));
+
+    // Reading changes nothing: a clock set back still finds January's spend.
+    calls.clock = || at(15, 12, 0, 0);
+    let back = calls.snapshot().budget.unwrap();
+    assert_eq!(back.month, "2030-01");
+    assert_eq!(back.spent_micro_usd, spent);
 }
