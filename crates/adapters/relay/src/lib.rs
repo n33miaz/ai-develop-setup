@@ -13,6 +13,7 @@ mod transport;
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ads_contracts::{
@@ -41,9 +42,9 @@ pub const fn crate_name() -> &'static str {
 /// Why [`WebSocketRelay::open`] gave no connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
-    /// `receive_time` is zero or does not fit the clock; the stream was not used.
+    /// `receive_time` is zero or does not fit the clock; the socket was not used.
     ReceiveTime,
-    /// The upgrade failed or took longer than `receive_time`.
+    /// Securing the socket or the upgrade failed, or both took longer than `receive_time`.
     Unreachable,
 }
 
@@ -76,17 +77,23 @@ pub struct WebSocketRelay<S> {
 }
 
 impl<S: Read + Write> WebSocketRelay<S> {
-    /// Upgrades `stream`, already connected to the relay that `url` names.
+    /// Secures `socket`, already connected to the relay that `url` names, and upgrades it.
     ///
-    /// The caller opens the connection, with TLS outside the machine, and sets the read and write
-    /// timeouts on this same handle (on Windows a clone does not share them): they bound each read
-    /// and write, and an expired read is how `receive` learns that nothing is waiting.
+    /// `secure` does the TLS handshake, required outside the machine, over the socket it receives;
+    /// inside the machine it may return that socket as it is. One TLS read or write can take many
+    /// on the socket, so the time limit has to sit below TLS.
     ///
-    /// `receive_time` bounds the upgrade and each `receive`. Once it has passed, no other read or
-    /// write starts, so a slow relay holds the caller for that long plus one stream timeout. What
-    /// arrived of an unfinished message, and a reply still to be written, stay for the next call.
-    pub fn open(
-        stream: S,
+    /// The caller sets the read and write timeouts on this same `socket` handle (on Windows a clone
+    /// does not share them): they bound each read and write, and an expired read is how `receive`
+    /// learns that nothing is waiting.
+    ///
+    /// `receive_time` bounds `secure` with the upgrade, and each `receive`. Once it has passed, no
+    /// other read or write starts on the socket, so a slow relay holds the caller for that long
+    /// plus one socket timeout. What arrived of an unfinished message, and a reply still to be
+    /// written, stay for the next call, as long as the TLS stream resumes after `WouldBlock`.
+    pub fn open<T: Read + Write, E>(
+        socket: T,
+        secure: impl FnOnce(DeadlineSocket<T>) -> Result<S, E>,
         url: &str,
         receive_time: Duration,
         config: &RelayConfig,
@@ -101,9 +108,16 @@ impl<S: Read + Write> WebSocketRelay<S> {
         let limits = WebSocketConfig::default()
             .max_message_size(largest)
             .max_frame_size(largest);
+        let clock = Clock::default();
+        clock.set(Some(deadline));
+        let stream = secure(DeadlineSocket {
+            socket,
+            clock: clock.clone(),
+        })
+        .map_err(|_| OpenError::Unreachable)?;
         let stream = Watched {
             stream,
-            deadline: Some(deadline),
+            clock,
             write_failed: false,
         };
         let (socket, _) =
@@ -137,7 +151,7 @@ impl<S: Read + Write> RelayTransport for WebSocketRelay<S> {
             return Err(TransportError::Unreachable);
         }
         let text = serde_json::to_string(envelope).map_err(|_| TransportError::Unreachable)?;
-        self.socket.get_mut().deadline = None;
+        self.socket.get_ref().clock.set(None);
         self.socket.send(Message::text(text)).map_err(|_| {
             // The library keeps an unwritten frame and would send it again on the next call.
             self.usable = false;
@@ -156,7 +170,8 @@ impl<S: Read + Write> RelayTransport for WebSocketRelay<S> {
         if !self.usable {
             return Err(TransportError::MaybeSent);
         }
-        self.socket.get_mut().deadline = Instant::now().checked_add(self.receive_time);
+        let deadline = Instant::now().checked_add(self.receive_time);
+        self.socket.get_ref().clock.set(deadline);
         let mut taken = Vec::new();
         let mut oversized = 0;
         for _ in 0..limit.get() {
@@ -189,44 +204,99 @@ impl<S: Read + Write> RelayTransport for WebSocketRelay<S> {
     }
 }
 
-/// The caller's stream. Reading a message may also write the reply to a ping, and the library
-/// reports both failures alike, so this records which side failed.
-struct Watched<S> {
-    stream: S,
-    /// When the upgrade or the current `receive` stops reading and writing.
+/// The time limit of the current call, shared by both sides of the TLS stream.
+#[derive(Clone, Default)]
+struct Clock(Arc<Mutex<Limit>>);
+
+#[derive(Default)]
+struct Limit {
+    /// When `open` or the current `receive` stops reading and writing.
     deadline: Option<Instant>,
-    write_failed: bool,
+    /// Whether the deadline has refused a read or write since it was set.
+    refused: bool,
 }
 
-impl<S> Watched<S> {
-    /// The library keeps what a `WouldBlock` left unwritten and tries it again on the next call.
-    fn in_time(&self) -> io::Result<()> {
-        match self.deadline {
-            Some(end) if Instant::now() >= end => Err(ErrorKind::WouldBlock.into()),
-            _ => Ok(()),
-        }
+impl Clock {
+    fn limit(&self) -> MutexGuard<'_, Limit> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn set(&self, deadline: Option<Instant>) {
+        *self.limit() = Limit {
+            deadline,
+            refused: false,
+        };
+    }
+
+    /// `WouldBlock` leaves what is unread or unwritten in place, to be tried on the next call.
+    fn in_time(&self) -> io::Result<()> {
+        let mut limit = self.limit();
+        if limit.deadline.is_some_and(|end| Instant::now() >= end) {
+            limit.refused = true;
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    fn refused(&self) -> bool {
+        self.limit().refused
+    }
+}
+
+/// The caller's socket under the time limit of [`WebSocketRelay::open`], which hands it to the TLS
+/// step. A read or write past the limit answers `WouldBlock` without touching the socket.
+pub struct DeadlineSocket<T> {
+    socket: T,
+    clock: Clock,
+}
+
+impl<T: Read> Read for DeadlineSocket<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.clock.in_time()?;
+        self.socket.read(buffer)
+    }
+}
+
+impl<T: Write> Write for DeadlineSocket<T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.clock.in_time()?;
+        self.socket.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.clock.in_time()?;
+        self.socket.flush()
+    }
+}
+
+/// The secured stream. Reading a message may also write the reply to a ping, and the library
+/// reports both failures alike, so this records which side failed. A write that only ran out of
+/// time did not fail: the rest of it waits for the next call.
+struct Watched<S> {
+    stream: S,
+    clock: Clock,
+    write_failed: bool,
 }
 
 impl<S: Read> Read for Watched<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.in_time()?;
+        self.clock.in_time()?;
         self.stream.read(buffer)
     }
 }
 
 impl<S: Write> Write for Watched<S> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.in_time()?;
+        self.clock.in_time()?;
         let written = self.stream.write(bytes);
-        self.write_failed |= written.is_err();
+        self.write_failed |= written.is_err() && !self.clock.refused();
         written
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.in_time()?;
+        self.clock.in_time()?;
         let flushed = self.stream.flush();
-        self.write_failed |= flushed.is_err();
+        self.write_failed |= flushed.is_err() && !self.clock.refused();
         flushed
     }
 }
@@ -298,9 +368,11 @@ pub fn remote_queue_command(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::convert::Infallible;
     use std::net::{TcpListener, TcpStream};
     use std::rc::Rc;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::thread::{self, JoinHandle};
 
     use serde_json::{Value, json};
@@ -353,24 +425,129 @@ mod tests {
         CommonIdV1::new(text).unwrap()
     }
 
-    fn link<S: Read + Write>(
-        stream: S,
-        device: &str,
-        settings: &str,
-    ) -> RelayLink<WebSocketRelay<S>> {
-        link_for(stream, device, settings, PATIENCE)
+    fn plain<T>(socket: T) -> Result<T, Infallible> {
+        Ok(socket)
     }
 
-    fn link_for<S: Read + Write>(
-        stream: S,
+    fn records<T>(socket: T) -> Result<Records<T>, Infallible> {
+        Ok(Records {
+            socket,
+            arriving: Vec::new(),
+            ready: Vec::new(),
+            leaving: Vec::new(),
+            accepted: 0,
+        })
+    }
+
+    /// Stands for TLS: one read or write loops on the socket until a whole record has passed, and
+    /// what a failed call left halfway is kept for the next one.
+    struct Records<T> {
+        socket: T,
+        arriving: Vec<u8>,
+        ready: Vec<u8>,
+        leaving: Vec<u8>,
+        accepted: usize,
+    }
+
+    impl<T: Read> Read for Records<T> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            while self.ready.is_empty() {
+                let wanted = match self.arriving[..] {
+                    [high, low, ..] => 2 + usize::from(u16::from_be_bytes([high, low])),
+                    _ => 2,
+                };
+                let mut part = vec![0; wanted - self.arriving.len()];
+                let read = self.socket.read(&mut part)?;
+                if read == 0 {
+                    return Ok(0);
+                }
+                self.arriving.extend(&part[..read]);
+                if wanted > 2 && self.arriving.len() == wanted {
+                    self.ready = self.arriving.split_off(2);
+                    self.arriving.clear();
+                }
+            }
+            let taken = buffer.len().min(self.ready.len());
+            buffer[..taken].copy_from_slice(&self.ready[..taken]);
+            self.ready.drain(..taken);
+            Ok(taken)
+        }
+    }
+
+    impl<T: Write> Write for Records<T> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.leaving.is_empty() {
+                let length = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+                self.accepted = usize::from(length);
+                self.leaving.extend(length.to_be_bytes());
+                self.leaving.extend(&bytes[..self.accepted]);
+            }
+            while !self.leaving.is_empty() {
+                let written = self.socket.write(&self.leaving)?;
+                self.leaving.drain(..written);
+            }
+            Ok(self.accepted)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.socket.flush()
+        }
+    }
+
+    /// The relay's socket: once `slow`, one byte every 20 ms until the device sets `hurry`.
+    struct Trickle {
+        socket: TcpStream,
+        slow: bool,
+        hurry: Arc<AtomicBool>,
+    }
+
+    impl Read for Trickle {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.socket.read(buffer)
+        }
+    }
+
+    impl Write for Trickle {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if !self.slow || self.hurry.load(Ordering::SeqCst) {
+                return self.socket.write(bytes);
+            }
+            thread::sleep(Duration::from_millis(20));
+            self.socket.write(&bytes[..1])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.socket.flush()
+        }
+    }
+
+    fn link<T: Read + Write>(
+        socket: T,
+        device: &str,
+        settings: &str,
+    ) -> RelayLink<WebSocketRelay<impl Read + Write>> {
+        link_for(socket, plain, device, settings, PATIENCE)
+    }
+
+    fn link_for<T: Read + Write, S: Read + Write>(
+        socket: T,
+        secure: impl FnOnce(DeadlineSocket<T>) -> Result<S, Infallible>,
         device: &str,
         settings: &str,
         receive_time: Duration,
     ) -> RelayLink<WebSocketRelay<S>> {
         let config = RelayConfig::from_toml(settings).unwrap();
-        let transport =
-            WebSocketRelay::open(stream, "ws://relay.invalid/", receive_time, &config).unwrap();
+        let transport = open(socket, secure, receive_time, &config).unwrap();
         RelayLink::new(transport, id(device), config)
+    }
+
+    fn open<T: Read + Write, S: Read + Write, E>(
+        socket: T,
+        secure: impl FnOnce(DeadlineSocket<T>) -> Result<S, E>,
+        receive_time: Duration,
+        config: &RelayConfig,
+    ) -> Result<WebSocketRelay<S>, OpenError> {
+        WebSocketRelay::open(socket, secure, "ws://relay.invalid/", receive_time, config)
     }
 
     fn envelope(from: &str, to: &str, ciphertext: &str) -> RelayEnvelopeV1 {
@@ -539,12 +716,7 @@ mod tests {
             peer.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
                 .unwrap();
         });
-        let refused = WebSocketRelay::open(
-            stream,
-            "ws://relay.invalid/",
-            PATIENCE,
-            &RelayConfig::default(),
-        );
+        let refused = open(stream, plain, PATIENCE, &RelayConfig::default());
 
         assert_eq!(refused.err(), Some(OpenError::Unreachable));
         served.join().unwrap();
@@ -572,12 +744,8 @@ mod tests {
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
         let served = thread::spawn(move || accept(Slow(listener.accept().unwrap().0)).is_ok());
-        let opened = WebSocketRelay::open(
-            stream,
-            "ws://relay.invalid/",
-            Duration::from_millis(100),
-            &RelayConfig::default(),
-        );
+        let time = Duration::from_millis(100);
+        let opened = open(stream, plain, time, &RelayConfig::default());
 
         assert_eq!(opened.as_ref().err(), Some(&OpenError::Unreachable));
         drop(opened);
@@ -588,7 +756,7 @@ mod tests {
     fn a_receive_time_that_bounds_nothing_is_refused() {
         for time in [Duration::ZERO, Duration::MAX] {
             let config = RelayConfig::default();
-            let refused = WebSocketRelay::open(io::empty(), "ws://relay.invalid/", time, &config);
+            let refused = open(io::empty(), plain, time, &config);
             let error = refused.err().unwrap().to_string();
             assert!(error.contains("receive_time"), "{error}");
         }
@@ -600,6 +768,7 @@ mod tests {
         broken: Cell<Option<ErrorKind>>,
         refused_writes: Cell<usize>,
         write_delay: Cell<Duration>,
+        write_most: Cell<usize>,
         writes: Cell<usize>,
     }
 
@@ -612,6 +781,7 @@ mod tests {
                 broken: Cell::new(None),
                 refused_writes: Cell::new(0),
                 write_delay: Cell::new(Duration::ZERO),
+                write_most: Cell::new(usize::MAX),
                 writes: Cell::new(0),
             });
             (Self(stream, controls.clone()), controls)
@@ -633,7 +803,8 @@ mod tests {
             }
             self.1.writes.set(self.1.writes.get() + 1);
             thread::sleep(self.1.write_delay.get());
-            self.0.write(bytes)
+            self.0
+                .write(&bytes[..bytes.len().min(self.1.write_most.get())])
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -681,6 +852,7 @@ mod tests {
         });
         let mut pc = link_for(
             stream,
+            plain,
             PC,
             "max_frames_per_receive = 1",
             Duration::from_millis(500),
@@ -706,7 +878,7 @@ mod tests {
         });
         let (stream, controls) = Steered::new(stream);
         let settings = "max_frames_per_receive = 41";
-        let mut pc = link_for(stream, PC, settings, Duration::from_millis(500));
+        let mut pc = link_for(stream, plain, PC, settings, Duration::from_millis(500));
         controls.write_delay.set(Duration::from_millis(100));
         controls.writes.set(0);
 
@@ -723,6 +895,106 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         pc.send(&envelope(PC, PHONE, "AAAA")).unwrap();
         assert!(mailbox.join().unwrap(), "the relay got no envelope");
+    }
+
+    #[test]
+    fn a_slow_record_below_the_stream_does_not_hold_the_caller() {
+        let late = envelope(PHONE, PC, "AAAA");
+        let slow = message(&late);
+        let hurry = Arc::new(AtomicBool::new(false));
+        let sent = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        let served = thread::spawn({
+            let (hurry, sent) = (hurry.clone(), sent.clone());
+            move || {
+                let socket = listener.accept().unwrap().0;
+                let slow_socket = Trickle {
+                    socket,
+                    slow: false,
+                    hurry,
+                };
+                let Ok(stream) = records(slow_socket);
+                let mut peer = accept(stream).unwrap();
+                peer.get_mut().socket.slow = true;
+                peer.send(slow).unwrap();
+                sent.store(true, Ordering::SeqCst);
+                while peer.read().is_ok() {}
+            }
+        });
+        let settings = "max_frames_per_receive = 1";
+        let mut pc = link_for(stream, records, PC, settings, Duration::from_millis(500));
+
+        let first = pc.receive().unwrap().envelopes;
+        let waited = sent.load(Ordering::SeqCst);
+        hurry.store(true, Ordering::SeqCst);
+        assert!(!waited, "receive waited for the whole record");
+        assert_eq!(first, vec![]);
+        // The bytes that had arrived were kept: the record completes on the same connection.
+        let mut received = Vec::new();
+        for _ in 0..20 {
+            received = pc.receive().unwrap().envelopes;
+            if !received.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(received, vec![late]);
+        drop(pc);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_reply_below_the_stream_does_not_hold_the_caller() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let served = thread::spawn(move || {
+            let Ok(stream) = records(listener.accept().unwrap().0);
+            let mut peer = accept(stream).unwrap();
+            peer.send(Message::Ping(vec![7; 40].into())).unwrap();
+            [peer.read().unwrap(), peer.read().unwrap()]
+        });
+        let (stream, controls) = Steered::new(stream);
+        let mut pc = link_for(stream, records, PC, "", Duration::from_millis(500));
+        controls.write_delay.set(Duration::from_millis(100));
+        controls.write_most.set(1);
+        controls.writes.set(0);
+
+        assert_eq!(pc.receive().unwrap().envelopes, vec![]);
+        assert!(controls.writes.get() <= 5, "{}", controls.writes.get());
+        // The rest of the reply leaves before the envelope, on the same connection.
+        controls.write_delay.set(Duration::ZERO);
+        controls.write_most.set(usize::MAX);
+        let sent = envelope(PC, PHONE, "AAAA");
+        pc.send(&sent).unwrap();
+        let pong = Message::Pong(vec![7; 40].into());
+        assert_eq!(served.join().unwrap(), [pong, message(&sent)]);
+    }
+
+    #[test]
+    fn a_slow_securing_step_ends_with_the_time_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        let served = thread::spawn(move || {
+            let mut slow = Trickle {
+                socket: listener.accept().unwrap().0,
+                slow: true,
+                hurry: Arc::default(),
+            };
+            slow.write_all(&[0; 200]).is_ok()
+        });
+        let handshake = |mut socket: DeadlineSocket<TcpStream>| {
+            socket.read_exact(&mut [0; 200]).map(|()| socket)
+        };
+        let time = Duration::from_millis(100);
+        let started = Instant::now();
+        let opened = open(stream, handshake, time, &RelayConfig::default());
+
+        assert_eq!(opened.err(), Some(OpenError::Unreachable));
+        // The whole answer takes 4 s.
+        assert!(started.elapsed() < Duration::from_secs(2));
+        served.join().unwrap();
     }
 
     #[test]
