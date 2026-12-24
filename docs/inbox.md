@@ -29,7 +29,7 @@ Owner inbox: 4 open, 1 overdue, 1 due soon; urgent 1, normal 3
 `notify` mostra no máximo uma notificação do Windows por dia, com as contagens no título e os primeiros `notify.max_items` itens. Com `notify.toast = "urgent"` só conta a prioridade mais alta (a primeira de `items.priorities`); com `"all"`, qualquer item aberto; com `"off"`, nada é enviado. Antes de `notify.earliest_hour` (hora local) nada é enviado.
 
 - O comando não cria tarefa agendada: quem quiser o aviso diário agenda `python tools/inbox.py notify`, de preferência várias vezes ao dia, porque uma execução repetida não avisa de novo.
-- O dia usado fica em `<armazenamento>.notified`, gravado por troca atômica só depois que o envio deu certo; `<armazenamento>.notify-lock` impede dois envios simultâneos. O armazenamento e o markdown não são alterados. Se o registro não puder ser gravado, nada é enviado.
+- O dia em que o envio foi feito fica em `<armazenamento>.notified`, gravado por troca atômica só depois que o envio deu certo; `<armazenamento>.notify-lock` impede dois envios simultâneos. O armazenamento e o markdown não são alterados. Se o registro não puder ser gravado, nada é enviado.
 - O envio usa um processo filho do Windows PowerShell 5.1, sem janela de console e com um ambiente mínimo. A notificação aparece em nome de "Windows PowerShell".
 - O texto dos itens é dado: vai como JSON pela entrada padrão, nunca dentro do script; caracteres de controle e de formatação invisível saem, e cada linha é cortada em `notify.max_text_chars` caracteres.
 - Caixa ausente ou corrompida, configuração inválida, notificações desligadas no Windows ou falha no envio: uma linha na saída de erro, código 1, e o dia continua livre para nova tentativa.

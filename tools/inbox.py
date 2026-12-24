@@ -532,9 +532,9 @@ def send_toast(title, body, timeout):
         raise InboxError("the notification sender failed with code %d: %s" % (result.returncode, detail))
 
 
-def notify(config, now):
+def notify(config, clock):
     """Send at most one notification a day. Returns what happened and the import warnings."""
-    settings, record, today = config["notify"], config["paths"]["notified"], now.date().isoformat()
+    settings, record, now = config["notify"], config["paths"]["notified"], clock()
     if settings["toast"] == "off":
         return "nothing sent: notify.toast is off", []
     if now.hour < settings["earliest_hour"]:
@@ -545,12 +545,14 @@ def notify(config, now):
         return "nothing sent: no open item to notify", warnings
     # A lock of its own: a slow sender must not hold up the inbox writers.
     with locked(dict(config, paths=dict(config["paths"], lock=config["paths"]["notify_lock"]))):
-        if record.exists() and record.read_bytes().strip() == today.encode("ascii"):
+        # The wait for the lock can cross midnight: a record of either day counts.
+        days = {moment.date().isoformat().encode("ascii") for moment in (now, clock())}
+        if record.exists() and record.read_bytes().strip() in days:
             return "nothing sent: already notified today", warnings
         # Proves the record can be written; otherwise every run of the day would notify again.
         write_atomic(record, "", config["sync"]["write_attempts"])
         send_toast(*content, settings["timeout_seconds"])
-        write_atomic(record, today + "\n", config["sync"]["write_attempts"])
+        write_atomic(record, clock().date().isoformat() + "\n", config["sync"]["write_attempts"])
     return "sent", warnings
 
 
@@ -559,7 +561,7 @@ def print_notify(config_path, overrides):
         print("notify: nothing sent: notifications are only available on Windows")
         return 0
     try:
-        outcome, warnings = notify(load_config(config_path, overrides), datetime.datetime.now())
+        outcome, warnings = notify(load_config(config_path, overrides), datetime.datetime.now)
     except Exception as error:  # a scheduled run reports any inbox problem in one line
         reason = one_line(str(error)) or type(error).__name__
         print("inbox: notification not sent: %s" % reason, file=sys.stderr)

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -36,7 +37,7 @@ class NotifyCase(InboxCase):
         self.sent.append((title, body))
 
     def notify(self, now=MORNING, **settings):
-        return inbox.notify(dict(self.config, notify=dict(self.config["notify"], **settings)), now)[0]
+        return inbox.notify(dict(self.config, notify=dict(self.config["notify"], **settings)), lambda: now)[0]
 
     def command(self, *extra, **settings):
         text = inbox.CONFIG.read_text(encoding="utf-8")
@@ -113,6 +114,30 @@ class OncePerDay(NotifyCase):
         self.assertEqual(self.notify(MORNING + datetime.timedelta(days=1)), "sent")
         self.assertEqual(len(self.sent), 2)
 
+    def clock_reading(self, *moments):
+        """Make the command read `moments` in order, then keep reading the last one."""
+        pending = list(moments)
+
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return pending.pop(0) if len(pending) > 1 else pending[0]
+
+        fake = types.SimpleNamespace(datetime=Clock, date=datetime.date)
+        return mock.patch.object(inbox, "datetime", fake)
+
+    def test_records_the_day_of_the_send_not_of_the_start(self):
+        late, after = datetime.datetime(2030, 1, 31, 23, 59), datetime.datetime(2030, 2, 1, 0, 1)
+        with self.clock_reading(late, late, after):
+            self.assertEqual(self.command()[1], "notify: sent\n")
+        self.assertEqual(self.record.read_text(encoding="utf-8"), "2030-02-01\n")
+
+    def test_run_that_crossed_midnight_sees_the_new_record(self):
+        self.record.write_text("2030-02-01\n", encoding="utf-8")
+        with self.clock_reading(datetime.datetime(2030, 1, 31, 23, 59), datetime.datetime(2030, 2, 1, 0, 1)):
+            self.assertIn("already notified", self.command()[1])
+        self.assertEqual(self.sent, [])
+
     def test_store_and_rendered_file_are_not_changed(self):
         self.write(self.markdown() + "!urgent typed by hand\n")
         before = [self.paths[key].read_bytes() for key in ("store", "markdown")]
@@ -140,7 +165,7 @@ class OncePerDay(NotifyCase):
             self.sent.append(args)
             no_wait = dict(self.config, sync=dict(self.config["sync"], lock_timeout_seconds=0))
             with self.assertRaises(inbox.InboxError):
-                inbox.notify(no_wait, MORNING)
+                inbox.notify(no_wait, lambda: MORNING)
             outcomes.append(inbox.add(no_wait, "added meanwhile")[0])
 
         with mock.patch.object(inbox, "send_toast", send):
