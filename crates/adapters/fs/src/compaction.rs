@@ -1,0 +1,363 @@
+//! The output compaction setting in one agent settings file (the JSON format with `hooks` and
+//! `env`): `plan_enable` and `plan_undo` show the change and write nothing; `apply` writes it
+//! with an `Allowed` decision of the caller's gate, after a copy.
+//!
+//! Whether it may be on is decided by `ads_core::output_compaction`. The file has to exist, and
+//! is never one in the folder a tool keeps its login in (ADR 0022 and 0031): it is a file the
+//! product hands to the tool when it opens a session. No compactor is shipped, installed or run.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+use ads_core::gate::{AbsPath, Decision};
+use ads_core::output_compaction::{OutputCompactionPolicy, Refusal, SettingRequest, SettingRules};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::instructions::{self, Settings, Step, Targets};
+use crate::sys::{self, Identity};
+
+const EVENT: &str = "PreToolUse";
+const SHELL_TOOL: &str = "Bash";
+
+type Object = Map<String, Value>;
+
+#[derive(Debug)]
+pub enum Error {
+    /// The policy of the core said no.
+    Refused(Refusal),
+    /// The file is in a tool folder (`.claude`, `.codex`, `.gemini`) or in an account folder.
+    ToolFolder,
+    /// The program of the hook is not an absolute path.
+    BadProgram,
+    /// The policy keeps the telemetry off and the hook names no variable that turns it off.
+    TelemetryNotOff,
+    /// The file is not a JSON object, or `env` or the hooks do not have the documented shape.
+    NotSettings,
+    /// The key is already set by something else.
+    Foreign(String),
+    /// The copy is not next to the file, or does not have the content recorded for it.
+    BadBackup,
+    /// Opening, reading, copying or writing the file, as in the instructions files.
+    File(instructions::Error),
+}
+
+impl From<instructions::Error> for Error {
+    fn from(error: instructions::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Foreign(key) => write!(f, "agent settings refused: `{key}` is already set"),
+            Self::File(error) => write!(f, "agent settings: {error}"),
+            other => write!(f, "agent settings refused: {other:?}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::File(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// The program the agent runs before a listed command. It has to ask `decide` for each command:
+/// the agent filters by the first words only, and runs the hook when it cannot split the line.
+#[derive(Clone, Debug)]
+pub struct Hook {
+    pub program: String,
+    pub args: Vec<String>,
+    /// The variables that turn the telemetry of the compactor off.
+    pub telemetry_off: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Enable,
+    Undo,
+    Unchanged,
+}
+
+/// What `apply` would do. Its `Debug` leaves the content of the file out.
+pub struct Plan {
+    file: PathBuf,
+    change: Change,
+    added: String,
+    reformats: bool,
+    read: Identity,
+    before: [u8; 32],
+    after: Vec<u8>,
+}
+
+impl Plan {
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    pub fn change(&self) -> Change {
+        self.change
+    }
+
+    /// The entries added, as JSON; empty when nothing is added.
+    pub fn added(&self) -> &str {
+        &self.added
+    }
+
+    /// Whether key order and spacing of the rest of the file change too; its values do not.
+    pub fn reformats(&self) -> bool {
+        self.reformats
+    }
+}
+
+impl fmt::Debug for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Plan")
+            .field("file", &self.file)
+            .field("change", &self.change)
+            .field("reformats", &self.reformats)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What undoing needs. The caller keeps it: it may be used by another process, days later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub file: PathBuf,
+    pub backup: PathBuf,
+    /// SHA-256 of the copy.
+    pub before: [u8; 32],
+    /// SHA-256 of the file as written.
+    pub after: [u8; 32],
+}
+
+pub struct AgentSettings {
+    files: Targets,
+    account_folders: Vec<AbsPath>,
+}
+
+impl AgentSettings {
+    /// `account_folders` are the configuration folders of the registered accounts. Of `limits`,
+    /// `max_file_bytes` and `max_backups` apply.
+    pub fn new(limits: Settings, account_folders: Vec<AbsPath>) -> Result<Self, Error> {
+        Ok(Self {
+            files: Targets::new(Vec::new(), limits)?,
+            account_folders,
+        })
+    }
+
+    pub fn plan_enable(
+        &self,
+        policy: &OutputCompactionPolicy,
+        request: &SettingRequest<'_>,
+        hook: &Hook,
+    ) -> Result<Plan, Error> {
+        let rules = policy.decide_setting(request).map_err(Error::Refused)?;
+        AbsPath::parse(&hook.program).map_err(|_| Error::BadProgram)?;
+        if !rules.proxy_telemetry && hook.telemetry_off.is_empty() {
+            return Err(Error::TelemetryNotOff);
+        }
+        let file = Path::new(request.settings_file);
+        let (text, read) = self.load(file)?;
+        let settings: Object = serde_json::from_str(&text).map_err(|_| Error::NotSettings)?;
+        let reformats = pretty(&settings) != text;
+        let (merged, added) = merge(settings, &rules, hook)?;
+        let plan = |change, added, reformats, after| Plan {
+            file: file.to_owned(),
+            change,
+            added,
+            reformats,
+            read,
+            before: instructions::sha(text.as_bytes()),
+            after,
+        };
+        if added.is_empty() {
+            let same = text.clone().into_bytes();
+            return Ok(plan(Change::Unchanged, String::new(), false, same));
+        }
+        let after = pretty(&merged).into_bytes();
+        Ok(plan(Change::Enable, pretty(&added), reformats, after))
+    }
+
+    /// Puts the copy back, byte for byte. Refused when the file is not the one `apply` wrote,
+    /// so that no later edit is lost. The policy is not asked: turning it off is always allowed.
+    pub fn plan_undo(&self, receipt: &Receipt) -> Result<Plan, Error> {
+        let name = |path: &Path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+        let prefix = name(&receipt.file).map(|name| format!("{name}.antes-"));
+        let beside = receipt.backup.parent() == receipt.file.parent()
+            && matches!((name(&receipt.backup), prefix), (Some(n), Some(p)) if n.starts_with(&p));
+        if !beside {
+            return Err(Error::BadBackup);
+        }
+        let (text, read) = self.load(&receipt.file)?;
+        let before = instructions::sha(text.as_bytes());
+        if before != receipt.after {
+            return Err(instructions::Error::Changed.into());
+        }
+        let (copy, _) = self.load(&receipt.backup)?;
+        if instructions::sha(copy.as_bytes()) != receipt.before {
+            return Err(Error::BadBackup);
+        }
+        Ok(Plan {
+            file: receipt.file.clone(),
+            change: Change::Undo,
+            added: String::new(),
+            reformats: false,
+            read,
+            before,
+            after: copy.into_bytes(),
+        })
+    }
+
+    /// Writes the plan if the file is still the one it read. `gate` answers for the write and
+    /// then for the copy, and only [`Decision::Allowed`] lets each one run. `day`
+    /// (`AAAA-MM-DD`) names the copy. `None` when there was nothing to change.
+    pub fn apply(
+        &self,
+        plan: &Plan,
+        day: &str,
+        mut gate: impl FnMut(Step<'_>) -> Decision,
+    ) -> Result<Option<Receipt>, Error> {
+        if plan.change == Change::Unchanged {
+            return Ok(None);
+        }
+        instructions::check_day(day)?;
+        let folder = instructions::open_folder(&self.check(&plan.file)?)?;
+        let (file, backup) = self.files.open_to_rewrite(
+            &folder,
+            &plan.file,
+            plan.read,
+            plan.before,
+            day,
+            &mut gate,
+        )?;
+        self.files
+            .write_and_confirm(&folder, &plan.file, file, plan.read, &plan.after)
+            .map_err(|cause| instructions::Error::Unconfirmed {
+                change: instructions::Change::Replace,
+                backup: Some(backup.clone()),
+                cause: Box::new(cause),
+            })?;
+        Ok(Some(Receipt {
+            file: plan.file.clone(),
+            backup,
+            before: plan.before,
+            after: instructions::sha(&plan.after),
+        }))
+    }
+
+    /// By text, before any access to the disk; links are refused later, when it is opened.
+    fn check(&self, file: &Path) -> Result<AbsPath, Error> {
+        let path = instructions::parse_target(file)?;
+        let of_tool = file.components().any(|part| match part {
+            Component::Normal(name) => name.to_str().and_then(instructions::home_of).is_some(),
+            _ => false,
+        });
+        if of_tool || self.account_folders.iter().any(|f| path.is_within(f)) {
+            return Err(Error::ToolFolder);
+        }
+        Ok(path)
+    }
+
+    fn load(&self, file: &Path) -> Result<(String, Identity), Error> {
+        let folder = instructions::open_folder(&self.check(file)?)?;
+        let name = file.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or(instructions::Error::BadPath)?;
+        let opened = folder.open_file(name, false);
+        let (mut open, meta) = opened.map_err(|error: sys::Error| Error::File(error.into()))?;
+        Ok((self.files.read(&mut open, meta)?, meta.id))
+    }
+}
+
+/// The settings with the setting on, and only what was added to them.
+fn merge(
+    mut settings: Object,
+    rules: &SettingRules,
+    hook: &Hook,
+) -> Result<(Object, Object), Error> {
+    let mut added = Map::new();
+    if !rules.proxy_telemetry {
+        let env = object(&mut settings, "env")?;
+        let mut new = Map::new();
+        for (name, value) in &hook.telemetry_off {
+            match env.get(name) {
+                None => {
+                    env.insert(name.clone(), json!(value));
+                    new.insert(name.clone(), json!(value));
+                }
+                Some(set) if set == value => {}
+                Some(_) => return Err(Error::Foreign(format!("env.{name}"))),
+            }
+        }
+        if !new.is_empty() {
+            added.insert("env".to_owned(), Value::Object(new));
+        }
+    }
+    let handlers: Vec<Value> = rules
+        .commands
+        .iter()
+        .map(|command| {
+            json!({
+                "type": "command",
+                "if": format!("{SHELL_TOOL}({command} *)"),
+                "command": hook.program,
+                "args": hook.args,
+            })
+        })
+        .collect();
+    let group = json!({ "matcher": SHELL_TOOL, "hooks": handlers });
+    let groups = object(&mut settings, "hooks")?
+        .entry(EVENT)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(Error::NotSettings)?;
+    let mut present = false;
+    for other in groups.iter() {
+        if *other == group {
+            present = true;
+        } else if sees_shell(other)? {
+            return Err(Error::Foreign(format!("hooks.{EVENT}")));
+        }
+    }
+    if !present {
+        groups.push(group.clone());
+        added.insert("hooks".to_owned(), json!({ EVENT: [group] }));
+    }
+    Ok((settings, added))
+}
+
+fn object<'a>(settings: &'a mut Object, key: &str) -> Result<&'a mut Object, Error> {
+    settings
+        .entry(key)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(Error::NotSettings)
+}
+
+/// Whether a hook group may run for shell commands. Two hooks that rewrite one command have no
+/// documented order. A matcher that is not a plain list of names is an expression: it may.
+fn sees_shell(group: &Value) -> Result<bool, Error> {
+    let group = group.as_object().ok_or(Error::NotSettings)?;
+    let matcher = match group.get("matcher") {
+        None => return Ok(true),
+        Some(matcher) => matcher.as_str().ok_or(Error::NotSettings)?,
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_- ,|".contains(c);
+    Ok(matcher.is_empty()
+        || !matcher.chars().all(plain)
+        || matcher
+            .split([',', '|'])
+            .any(|name| name.trim().eq_ignore_ascii_case(SHELL_TOOL)))
+}
+
+fn pretty(settings: &Object) -> String {
+    let text = serde_json::to_string_pretty(settings).expect("a JSON object always serializes");
+    text + "\n"
+}

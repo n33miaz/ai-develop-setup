@@ -1,5 +1,7 @@
 use ads_contracts::RecordUsageEventV1Role as Role;
-use ads_core::output_compaction::{DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request};
+use ads_core::output_compaction::{
+    DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request, SettingRequest, SettingRules,
+};
 
 const ROLES: [Role; 5] = [
     Role::Executor,
@@ -357,4 +359,79 @@ fn path_case_follows_the_parameter() {
     };
     assert_eq!(run(&executor()), Err(Refusal::RestrictedFolder));
     assert_eq!(run(&sensitive), Ok(()));
+}
+
+fn setting(
+    policy: &OutputCompactionPolicy,
+    role: Role,
+    work_folders: &[&str],
+    restricted: &[&str],
+) -> Result<SettingRules, Refusal> {
+    let restricted: Vec<String> = restricted.iter().map(|f| (*f).to_owned()).collect();
+    policy.decide_setting(&SettingRequest {
+        role,
+        settings_file: "/var/product/settings.json",
+        work_folders,
+        restricted_folders: &restricted,
+    })
+}
+
+#[test]
+fn the_setting_is_off_by_default_and_per_role() {
+    for role in ROLES {
+        let work = ["/home/user/open"];
+        assert_eq!(
+            setting(&parse(DEFAULT_POLICY), role, &work, &[]),
+            Err(Refusal::RoleDisabled)
+        );
+        assert_eq!(
+            setting(&executor(), role, &work, &[]).is_ok(),
+            role == Role::Executor
+        );
+    }
+}
+
+#[test]
+fn the_setting_leaves_diffs_and_telemetry_out_by_default() {
+    let work = ["/home/user/open"];
+    let rules = setting(&executor(), Role::Executor, &work, &[]).unwrap();
+    assert_eq!(rules.commands, ["git status", "git log", "ls"]);
+    assert!(!rules.proxy_telemetry);
+
+    let text = replaced(
+        &executor_text(),
+        "include_diffs = false",
+        "include_diffs = true",
+    );
+    let text = replaced(&text, "proxy_telemetry = false", "proxy_telemetry = true");
+    let rules = setting(&parse(&text), Role::Executor, &work, &[]).unwrap();
+    assert!(rules.commands.contains(&"git diff"));
+    assert!(rules.proxy_telemetry);
+
+    let none = replaced(&executor_text(), "\"git status\", \"git log\", \"ls\"", "");
+    assert_eq!(
+        setting(&parse(&none), Role::Executor, &work, &[]),
+        Err(Refusal::NotListed)
+    );
+}
+
+#[test]
+fn the_setting_is_refused_for_restricted_or_unknown_folders() {
+    let check = |work: &[&str], restricted: &[&str]| {
+        setting(&executor(), Role::Executor, work, restricted).map(|_| ())
+    };
+    let open = "/home/user/open";
+    assert_eq!(check(&[open], &["/srv/restricted"]), Ok(()));
+    assert_eq!(check(&[], &[]), Err(Refusal::UnknownWorkFolders));
+    for (work, restricted) in [
+        (&[open, "/srv/restricted/repo"][..], "/srv/restricted"),
+        (&["/srv"][..], "/srv/restricted"),
+        (&[open][..], "/var/product"),
+    ] {
+        assert_eq!(
+            check(work, &[restricted]),
+            Err(Refusal::RestrictedFolder),
+            "{work:?}"
+        );
+    }
 }

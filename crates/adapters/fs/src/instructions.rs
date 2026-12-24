@@ -34,7 +34,7 @@ const TOOL_HOMES: [(&str, Tool); 3] = [
 ];
 
 /// The tool that keeps the folder `name` in the home folder, in any case.
-fn home_of(name: &str) -> Option<Tool> {
+pub(crate) fn home_of(name: &str) -> Option<Tool> {
     let home = TOOL_HOMES
         .iter()
         .find(|(home, _)| name.eq_ignore_ascii_case(home));
@@ -322,7 +322,7 @@ struct Target {
 
 /// One registered file as the system is asked for it: the root of its volume and the names
 /// of the folders down to it.
-fn parse_target(file: &Path) -> Result<AbsPath, Error> {
+pub(crate) fn parse_target(file: &Path) -> Result<AbsPath, Error> {
     let path = AbsPath::parse(file.to_str().ok_or(Error::BadPath)?).map_err(|_| Error::BadPath)?;
     let native = match path.style() {
         PathStyle::Windows => cfg!(windows),
@@ -497,18 +497,7 @@ impl Targets {
             return Err(Error::TooLarge);
         }
         self.check_block(plan.block_bytes)?;
-        let bytes = day.as_bytes();
-        if bytes.len() != 10
-            || bytes[4] != b'-'
-            || bytes[7] != b'-'
-            || bytes[..4]
-                .iter()
-                .chain(&bytes[5..7])
-                .chain(&bytes[8..])
-                .any(|byte| !byte.is_ascii_digit())
-        {
-            return Err(Error::BadDay);
-        }
+        check_day(day)?;
         let folder = self.folder_of(target)?;
         let name = target.tool.file_name();
         let (file, id, backup) = match plan.before {
@@ -529,37 +518,17 @@ impl Targets {
                 (file, meta.id, None)
             }
             Some(hash) => {
-                let write = plan.change != Change::Unchanged;
-                let (mut file, meta) =
-                    folder.open_file(name, write).map_err(|error| match error {
-                        sys::Error::Missing(_) => Error::Changed,
-                        other => other.into(),
-                    })?;
-                if plan.read != Some(meta.id) {
-                    return Err(Error::Changed);
-                }
-                let text = self.read(&mut file, meta)?;
-                if sha(text.as_bytes()) != hash {
-                    return Err(Error::Changed);
-                }
+                let read = plan.read.ok_or(Error::Changed)?;
                 if plan.change == Change::Unchanged {
+                    self.reopen(&folder, name, false, read, hash)?;
                     return Ok(Applied {
                         change: Change::Unchanged,
                         backup: None,
                     });
                 }
-                allowed(&mut gate, Step::Write { into: &plan.file })?;
-                // Checked again after the gate, which may take long, so a file changed meanwhile
-                // gets no copy.
-                self.still(&folder, name, &mut file, meta, hash)?;
-                let backup =
-                    self.write_backup(&folder, &plan.file, day, text.as_bytes(), &mut gate)?;
-                // The name has to still be the object read: on Linux an editor that saves by
-                // renaming leaves the open descriptor on the old, unlinked file. An edit made
-                // after this last check is lost without notice (docs/risks.md, "Bloco de
-                // instruções na pasta da ferramenta").
-                self.still(&folder, name, &mut file, meta, hash)?;
-                (file, meta.id, Some(backup))
+                let (file, backup) =
+                    self.open_to_rewrite(&folder, &plan.file, read, hash, day, &mut gate)?;
+                (file, read, Some(backup))
             }
         };
         if let Err(cause) = self.write_and_confirm(&folder, &plan.file, file, id, &plan.after) {
@@ -575,10 +544,62 @@ impl Targets {
         })
     }
 
+    /// Opens the entry `name` again: it has to be the object `read` with the text of `hash`.
+    fn reopen(
+        &self,
+        folder: &Node,
+        name: &str,
+        write: bool,
+        read: Identity,
+        hash: [u8; 32],
+    ) -> Result<(std::fs::File, sys::Meta, String), Error> {
+        let (mut file, meta) = folder.open_file(name, write).map_err(|error| match error {
+            sys::Error::Missing(_) => Error::Changed,
+            other => other.into(),
+        })?;
+        if read != meta.id {
+            return Err(Error::Changed);
+        }
+        let text = self.read(&mut file, meta)?;
+        if sha(text.as_bytes()) != hash {
+            return Err(Error::Changed);
+        }
+        Ok((file, meta, text))
+    }
+
+    /// The file at `path`, still the object `read` with the text of `hash`, open to be
+    /// rewritten, and the copy made of it. Both the write and the copy are asked to `gate`.
+    pub(crate) fn open_to_rewrite(
+        &self,
+        folder: &Node,
+        path: &Path,
+        read: Identity,
+        hash: [u8; 32],
+        day: &str,
+        gate: &mut impl FnMut(Step<'_>) -> Decision,
+    ) -> Result<(std::fs::File, PathBuf), Error> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::NotListed)?;
+        let (mut file, meta, text) = self.reopen(folder, name, true, read, hash)?;
+        allowed(gate, Step::Write { into: path })?;
+        // Checked again after the gate, which may take long, so a file changed meanwhile
+        // gets no copy.
+        self.still(folder, name, &mut file, meta, hash)?;
+        let backup = self.write_backup(folder, path, day, text.as_bytes(), gate)?;
+        // The name has to still be the object read: on Linux an editor that saves by
+        // renaming leaves the open descriptor on the old, unlinked file. An edit made
+        // after this last check is lost without notice (docs/risks.md, "Bloco de
+        // instruções na pasta da ferramenta").
+        self.still(folder, name, &mut file, meta, hash)?;
+        Ok((file, backup))
+    }
+
     /// Writes `after` over the open `file`, the object `id`, in place, so it keeps its owner,
     /// access list and mode; has it and the folder on disk and reads the name back, which has
     /// to be still `id` with the text `after`.
-    fn write_and_confirm(
+    pub(crate) fn write_and_confirm(
         &self,
         folder: &Node,
         path: &Path,
@@ -640,7 +661,7 @@ impl Targets {
         Ok(())
     }
 
-    fn read(&self, file: &mut std::fs::File, meta: sys::Meta) -> Result<String, Error> {
+    pub(crate) fn read(&self, file: &mut std::fs::File, meta: sys::Meta) -> Result<String, Error> {
         if meta.kind != Some(Kind::File) || meta.links != 1 {
             return Err(Error::NotPlainFile);
         }
@@ -711,7 +732,7 @@ fn check_distinct(own: Identity, other: Result<Option<Identity>, Error>) -> Resu
     }
 }
 
-fn open_folder(path: &AbsPath) -> Result<Node, Error> {
+pub(crate) fn open_folder(path: &AbsPath) -> Result<Node, Error> {
     find_folder(path)?.ok_or(Error::BadFolder)
 }
 
@@ -784,6 +805,22 @@ fn allowed(gate: &mut impl FnMut(Step<'_>) -> Decision, step: Step<'_>) -> Resul
     }
 }
 
+pub(crate) fn check_day(day: &str) -> Result<(), Error> {
+    let bytes = day.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[..4]
+            .iter()
+            .chain(&bytes[5..7])
+            .chain(&bytes[8..])
+            .any(|byte| !byte.is_ascii_digit())
+    {
+        return Err(Error::BadDay);
+    }
+    Ok(())
+}
+
 /// The UTC day of `now`, `AAAA-MM-DD`, for the name of the copy.
 pub fn utc_day(now: SystemTime) -> String {
     let days = now
@@ -802,7 +839,7 @@ pub fn utc_day(now: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn sha(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn sha(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 

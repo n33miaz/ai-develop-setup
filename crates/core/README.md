@@ -427,7 +427,7 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 
 ## Compactação de saída de comandos
 
-[`output_compaction`](src/output_compaction.rs) só decide se a saída de um comando pode ser compactada (`decide`). Nada instala, executa ou liga um compactador, nem altera as configurações de um agente. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
+[`output_compaction`](src/output_compaction.rs) só decide: `decide`, se a saída de um comando pode ser compactada; `decide_setting`, se a opção pode ser ligada num arquivo de configurações de agente e para quais comandos. Quem grava e desfaz é o [`ads-adapter-fs`](../adapters/fs/README.md#compactação-de-saída). Nada instala nem executa um compactador. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
 
 | Chave | Padrão | Efeito |
 |---|---|---|
@@ -435,10 +435,13 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 | `commands` | `["git status", "git log", "ls"]` | Comandos compactáveis; só esses três valores são aceitos. |
 | `include_diffs` | `false` | Com `false`, recusa `git diff`, `git log` com opções que mostram trechos e `git status -v`. Com `true`, libera os três casos. |
 | `case_sensitive_paths` | `false` | Diferencia maiúsculas na comparação de caminhos. |
+| `proxy_telemetry` | `false` | Com `false`, a opção só é ligada junto com as variáveis que desligam a telemetria do compactador. |
 
 As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Um caminho que começa com `/` e não informa a unidade é comparado com as pastas restritas de qualquer unidade. Um caminho de dispositivo do Windows (`//./` ou `//?/`) conta como não resolvido. Nenhuma chave desliga essa exclusão.
 
-Só passa um comando simples: aspas, escape, encadeamento, redirecionamento, variável, curinga, opção global do `git` além de `-C` e `--no-pager` e qualquer outro programa são recusados.
+`decide_setting` recusa papel desligado, lista de comandos vazia, pastas de trabalho não informadas e pasta de trabalho ou arquivo de configurações que toque uma pasta restrita.
+
+Em `decide`, só passa um comando simples: aspas, escape, encadeamento, redirecionamento, variável, curinga, opção global do `git` além de `-C` e `--no-pager` e qualquer outro programa são recusados.
 
 Limites: a comparação é textual e não resolve links, junções, montagens nem nomes curtos do Windows; o repositório que envolve a pasta atual só é conhecido se vier em `work_folders`; apelidos de shell e a configuração do `git` não são lidos.
 

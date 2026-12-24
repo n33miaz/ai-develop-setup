@@ -18,6 +18,16 @@ pub enum Command {
     Ls,
 }
 
+impl Command {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::GitStatus => "git status",
+            Self::GitLog => "git log",
+            Self::Ls => "ls",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputCompactionPolicy {
@@ -25,6 +35,26 @@ pub struct OutputCompactionPolicy {
     commands: Vec<Command>,
     include_diffs: bool,
     case_sensitive_paths: bool,
+    proxy_telemetry: bool,
+}
+
+/// Turning the setting on in one agent settings file, for the sessions that load it.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingRequest<'a> {
+    pub role: Role,
+    pub settings_file: &'a str,
+    /// Every folder those sessions work in, repository roots included. Empty is refused.
+    pub work_folders: &'a [&'a str],
+    /// The `restricted_paths` of the instructions configuration.
+    pub restricted_folders: &'a [String],
+}
+
+/// What an allowed setting may cover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingRules {
+    /// First words of the commands. Their arguments still go through `decide`, one by one.
+    pub commands: Vec<&'static str>,
+    pub proxy_telemetry: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +76,8 @@ pub enum Refusal {
     Unrecognized,
     Diff,
     NotListed,
+    /// The folders of the sessions were not given, so none can be told from a restricted one.
+    UnknownWorkFolders,
 }
 
 struct Parsed<'a> {
@@ -58,6 +90,30 @@ struct Parsed<'a> {
 impl OutputCompactionPolicy {
     pub fn from_toml(input: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(input)
+    }
+
+    pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
+        if !self.enabled_roles.contains(&request.role) {
+            return Err(Refusal::RoleDisabled);
+        }
+        if request.work_folders.is_empty() {
+            return Err(Refusal::UnknownWorkFolders);
+        }
+        let mut paths = request.work_folders.iter().chain([&request.settings_file]);
+        if paths.any(|path| self.touches_restricted(path, request.restricted_folders)) {
+            return Err(Refusal::RestrictedFolder);
+        }
+        let mut commands: Vec<_> = self.commands.iter().map(|c| c.words()).collect();
+        if self.include_diffs {
+            commands.push("git diff");
+        }
+        if commands.is_empty() {
+            return Err(Refusal::NotListed);
+        }
+        Ok(SettingRules {
+            commands,
+            proxy_telemetry: self.proxy_telemetry,
+        })
     }
 
     pub fn decide(&self, request: &Request<'_>) -> Result<(), Refusal> {

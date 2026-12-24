@@ -7,6 +7,8 @@
 # arquivo existente, a recusa de link, de arquivo com mais de um vinculo fisico e de marcador invalido, e a
 # regra de nunca apagar nem criar a pasta.
 
+# `max_file_bytes` e `max_backups` valem tambem para o arquivo de configuracoes de agente (modulo `compaction`).
+
 # Maior arquivo de instrucoes lido ou gravado, em bytes. Arquivo maior e recusado sem gravar nada.
 max_file_bytes = 1048576
 
