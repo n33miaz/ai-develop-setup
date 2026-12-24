@@ -1,9 +1,11 @@
 //! `--update`: checks the signed manifest and package digests, installs the new version alongside
 //! the current one to keep the previous version for rollback, switches `current` atomically and
 //! records the activation in the installation journal. A version already installed by an earlier run
-//! is only made current again. Needs `--consent`; `--dry-run` only checks.
+//! is only made current again. Needs `--consent`; `--dry-run` only checks. An older build is refused
+//! unless `--allow-downgrade` is given.
 
 use std::{
+    cmp::Ordering,
     ffi::OsString,
     io,
     path::PathBuf,
@@ -14,6 +16,7 @@ use crate::{
     activation_check::{
         CheckSettings, Clock, Decision, Observation, Probe, SystemClock, await_activation,
     },
+    build_order,
     install::{PointerTarget, ProductRoot, is_transient},
     installer_apply::{
         self, CONSENT_FLAG, DRY_RUN_FLAG, Outcome, PACKAGE_STEP, PackageRequest,
@@ -22,6 +25,17 @@ use crate::{
     installer_config::InstallerConfig,
     journal,
 };
+
+/// Lets `--update` install a build that is older than the current one or cannot be ordered.
+pub(crate) const ALLOW_DOWNGRADE_FLAG: &str = "--allow-downgrade";
+
+/// The flags given before `--package`; all off by default.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Mode {
+    pub(crate) consent: bool,
+    pub(crate) dry_run: bool,
+    pub(crate) allow_downgrade: bool,
+}
 
 fn observed(error: &io::Error) -> Observation {
     if is_transient(error) {
@@ -81,7 +95,12 @@ pub(crate) fn require_consent(consent: bool, dry_run: bool) -> Result<(), String
     }
 }
 
-fn current_for_update(product: &ProductRoot, target: &str) -> Result<String, String> {
+/// The current version, when `target` may replace it.
+fn current_for_update(
+    product: &ProductRoot,
+    target: &str,
+    allow_downgrade: bool,
+) -> Result<String, String> {
     let current = product
         .current_version()
         .map_err(|error| format!("current version cannot be read, nothing was changed: {error}"))?
@@ -91,7 +110,21 @@ fn current_for_update(product: &ProductRoot, target: &str) -> Result<String, Str
             "version {current} is already current; nothing was changed"
         ));
     }
-    Ok(current)
+    if allow_downgrade {
+        return Ok(current);
+    }
+    match build_order::compare(target, &current) {
+        Some(Ordering::Greater) => Ok(current),
+        Some(_) => Err(format!(
+            "version {target} is older than the current {current}; nothing was changed. Use \
+             --rollback-apply to return to the previous version, or pass {ALLOW_DOWNGRADE_FLAG} \
+             to install this older build"
+        )),
+        None => Err(format!(
+            "version {target} cannot be ordered against the current {current}; nothing was \
+             changed. Pass {ALLOW_DOWNGRADE_FLAG} to install it anyway"
+        )),
+    }
 }
 
 /// Returns `current` to `previous`, even when `target` lost its folder or its receipt.
@@ -133,21 +166,20 @@ fn retry_transient<T>(
 }
 
 /// Checks the manifest signature and every listed file before inspecting or modifying the
-/// installation, refuses when no version is current or when the package names the current version,
+/// installation, refuses when no version is current, when the package names the current version or,
+/// without `allow_downgrade`, when its build is not known to be newer than the current one,
 /// installs the new version next to the previous one (or reuses it when it is already installed from
 /// the same package), switches `current` atomically and appends
 /// the step to the installation journal. With `dry_run` the same checks run, the journal is only
 /// read and nothing is written.
 pub(crate) fn run_command(
-    consent: bool,
-    dry_run: bool,
+    mode: Mode,
     local_app_data: Option<OsString>,
     request: PackageRequest,
     protected: &[PathBuf],
 ) -> Result<String, String> {
     run_with_check(
-        consent,
-        dry_run,
+        mode,
         local_app_data,
         request,
         protected,
@@ -157,14 +189,18 @@ pub(crate) fn run_command(
 }
 
 fn run_with_check(
-    consent: bool,
-    dry_run: bool,
+    mode: Mode,
     local_app_data: Option<OsString>,
     request: PackageRequest,
     protected: &[PathBuf],
     observe: impl Fn(&ProductRoot, &str, Duration) -> Observation,
     clock: &mut impl Clock,
 ) -> Result<String, String> {
+    let Mode {
+        consent,
+        dry_run,
+        allow_downgrade,
+    } = mode;
     require_consent(consent, dry_run)?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let settings = CheckSettings {
@@ -180,7 +216,7 @@ fn run_with_check(
         return Err("the product folder is not the install folder; nothing was changed".into());
     }
     let target = package.manifest.build.as_str();
-    let previous = current_for_update(product, target)?;
+    let previous = current_for_update(product, target, allow_downgrade)?;
     product.check_installed(&previous).map_err(|error| {
         format!("current version cannot be verified, nothing was changed: {error}")
     })?;
@@ -190,11 +226,17 @@ fn run_with_check(
     if dry_run {
         journal::completion_details(&dir, &config.apply_journal_file, PACKAGE_STEP)
             .map_err(untrusted_journal)?;
-        return Ok(format!("update: would_run ({previous} -> {target})"));
+        let mut line = format!("update: would_run ({previous} -> {target})");
+        if build_order::compare(target, &previous) != Some(Ordering::Greater) {
+            line.push_str(&format!(
+                "; not known to be newer, allowed by {ALLOW_DOWNGRADE_FLAG}"
+            ));
+        }
+        return Ok(line);
     }
     let mut locked =
         journal::Locked::open(&dir, &config.apply_journal_file).map_err(untrusted_journal)?;
-    if current_for_update(product, target)? != previous {
+    if current_for_update(product, target, allow_downgrade)? != previous {
         return Err("the current version changed before the update could start".into());
     }
     if locked.completed_detail(PACKAGE_STEP).flatten() != Some(&previous) {
