@@ -129,8 +129,12 @@ impl OutputCompactionPolicy {
     }
 
     /// `/c/dir` is `c:/dir` in POSIX shells on Windows and a folder of the
-    /// current drive in other programs, so it has both readings.
+    /// current drive in other programs, so it has both readings. Windows
+    /// device paths (`//./`, `//?/`) can name any folder and have none.
     fn readings(&self, path: &str) -> Option<Vec<Location>> {
+        if is_device_path(path) {
+            return None;
+        }
         let mut parts = split_path(path, self.case_sensitive_paths)?;
         // Drive letters never differ by case.
         let root = parts.remove(0).to_ascii_lowercase();
@@ -166,6 +170,15 @@ impl Location {
         (self.drive.is_none() || other.drive.is_none() || self.drive == other.drive)
             && (self.parts.starts_with(&other.parts) || other.parts.starts_with(&self.parts))
     }
+}
+
+fn is_device_path(path: &str) -> bool {
+    let path = path.trim().replace('\\', "/");
+    path.starts_with("//")
+        && matches!(
+            path.split('/').find(|part| !part.is_empty()),
+            Some("." | "?")
+        )
 }
 
 /// Accepts one plain command: no quoting, escaping, chaining, redirection,

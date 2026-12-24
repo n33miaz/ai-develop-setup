@@ -314,6 +314,30 @@ fn either_side_may_omit_the_drive() {
 }
 
 #[test]
+fn device_paths_cannot_reach_a_restricted_folder() {
+    let policy = executor();
+    let restricted = ["C:/work/restricted"];
+    for command in [
+        "git -C //./C:/work/restricted status",
+        "git log -- //./C:/work/restricted/file",
+        "ls //./C:/work/restricted",
+    ] {
+        assert_eq!(
+            decide_in(&policy, command, "C:/work/open", &[], &restricted),
+            Err(Refusal::RestrictedFolder),
+            "{command}"
+        );
+    }
+    for cwd in [r"\\?\C:\work\restricted", r"\\.\C:\work\restricted"] {
+        assert_eq!(
+            decide_in(&policy, "git status", cwd, &[], &restricted),
+            Err(Refusal::RestrictedFolder),
+            "{cwd}"
+        );
+    }
+}
+
+#[test]
 fn an_unresolvable_restricted_folder_fails_closed() {
     assert_eq!(
         decide_in(&executor(), "ls", "/home/user/open", &[], &["secrets"]),
