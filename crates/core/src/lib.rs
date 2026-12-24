@@ -13,6 +13,7 @@ pub mod handoff_document;
 pub mod handoff_proposal;
 pub mod instructions;
 pub mod instructions_manifest;
+pub mod integrations;
 pub mod limit_resume;
 pub mod memory_layers;
 pub mod organize;
