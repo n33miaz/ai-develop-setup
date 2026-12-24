@@ -30,6 +30,7 @@ A configuração e as recusas estão no [README do armazenamento](../storage/REA
 
 - `dry_run(pasta)` só lista a pasta e devolve o plano em ensaio, qualquer que seja o padrão `dry_run` da política. Nenhum item nasce consentido e o disco não muda. A ordem é fixa: primeiro a pasta é julgada só pelo texto (`organize::admit_root`), e pasta de perfil de CLI, caminho do produto ou pasta fora das raízes é recusada sem nenhum acesso ao disco; depois ela é aberta como o executor a abre, nome a nome e sem seguir link, e recusada (`RootNotPhysical`) se o caminho real não for o texto dado (link ou junção na pasta ou no caminho até ela); só então é listada, pelos mesmos handles e com a mesma classificação do `apply`.
 - `apply(pasta, plano, itens)` recebe o plano que o dono viu e os nomes que ele consentiu, item a item. O consentimento que o plano já traga é descartado: só os nomes de `itens` rodam. Lista vazia é recusada (`NoConsent`) e nome que não está no plano também (`UnknownItem`). O executor copia cada item para `<backup_dir>/<id do plano>/<nome>` antes de movê-lo, confere o item depois do movimento, nunca apaga nem substitui arquivo e nunca sai da pasta escolhida. Pasta que mudou desde o ensaio, ou plano de outra pasta (`RootMismatch`), é recusada com o disco intacto. Uma falha no meio informa o que moveu e o que não foi tentado (`OrganizeError::Apply`).
+- `export(plano, itens)` e `import(pasta, registro)` levam a aprovação a outra máquina ([organização portátil](../core/README.md#organização-portátil)). `import` faz um ensaio novo da pasta escolhida ali e só aponta o que casa; mover continua exigindo `apply` com os nomes consentidos. Sem comando da API.
 - Os dois comandos só funcionam com `file_organization_enabled = true` (`defaults/installer.toml`, desligado por padrão); `enabled_in` lê a chave de um texto TOML e qualquer valor ausente ou inválido vale como desligado. `OrganizeService::new` recebe o portão (raízes de trabalho e caminhos do produto) e as pastas de perfil dos CLIs de IA, que nunca são organizadas.
 - Tetos e categorias vêm de `defaults/organize.toml` (`max_entries`, `backup_dir`, `other_folder`, `skip_hidden`, `categories`); a listagem para de ler acima de `max_entries` e o plano é recusado.
 
@@ -208,7 +209,8 @@ o daemon precisa ser atualizado.
 
 A fila nasce parada e só o dono a liga. `queue.create`, `queue.get`, `queue.start` e
 `queue.stop` nomeiam a fila em `params.queue_id` e não aceitam mais nenhum
-campo: o dono e o aparelho vêm do daemon, nunca do pedido. Valem as mesmas
+campo; `queue.add` aceita `params.queue_id` e os campos da tarefa (abaixo). O dono e o aparelho
+vêm do daemon, nunca do pedido. Valem as mesmas
 conferências dos outros comandos: só depois de `auth.hello`, e origem remota
 recebe `REMOTE_ORIGIN_REFUSED`.
 
@@ -217,6 +219,23 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   disponível parada após a gravação. A cache de idempotência permite repetir o
   pedido confirmado. Um novo pedido para uma fila existente recebe
   `QUEUE_ALREADY_CREATED`.
+- `queue.add` ([`command.queue.add:1`](../../contracts/README.md#api-local)) recebe
+  `queue_id` (a fila configurada), `title` (o texto da tarefa, até 120 caracteres), `workspace_alias` (apelido do
+  cadastro, nunca um caminho) e `tool`. Grava `queue.task_created:4` no stream da
+  fila com origem manual, o aparelho do dono como ator, o id do comando em
+  `cause` e o `ts` do relógio do daemon, depois de `admit_manual_task` do núcleo
+  conferir, sobre o stream inteiro e a política em vigor, o teto de tentativas, o
+  limite total, a janela manual e o relógio. Vale com a fila parada ou ligada e
+  não abre sessão: executar a tarefa é outra etapa
+  ([ADR 0037](../../docs/adr/0037-queue-task-execution.md)). A chave de
+  idempotência do pedido é a origem manual. Repetir o pedido na cache responde
+  `replayed: true`; depois de a cache esquecer a chave ou de reiniciar, o mesmo
+  conteúdo ainda responde `replayed: true` sem gravar, e conteúdo diferente com a
+  mesma chave recebe `CONFLICT`. Uma origem gravada por `queue.task_created:1` a `:3`,
+  sem título nem ferramenta, também recebe `CONFLICT` com o mesmo conteúdo. Limite total, janela e relógio recusam com
+  `CAPACITY_EXCEEDED`; log ilegível ou falha de gravação, com `INTERNAL_ERROR`.
+  Uma fila criada antes de haver política gravada admite com a política embutida.
+  O apelido e a ferramenta só são conferidos contra o cadastro na execução.
 - `queue.get` devolve `queue_id`, `state` (`stopped` ou `enabled`) e `policy`
   ([`command.queue.get.response:2`](../../contracts/README.md#api-local)). Lê os
   limites e janelas do log de auditoria ancorado. Vale o último
@@ -243,8 +262,8 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   `reason: restart`, com o daemon como ator.
 - Daemon sem controles de fila recebe `QUEUE_NOT_CONFIGURED`; id que não é o
   da fila configurada recebe `QUEUE_NOT_FOUND`; a fila configurada ainda não
-  criada recebe `QUEUE_NOT_CREATED` em `queue.get`, `queue.start` e
-  `queue.stop`.
+  criada recebe `QUEUE_NOT_CREATED` em `queue.get`, `queue.start`,
+  `queue.stop` e `queue.add`.
 - `queue.configured` informa à sessão local o id da fila configurada, criada
   ou não, sem que a interface precise ler o arquivo de identidades. É só
   leitura e fica fora da cache de idempotência, como `queue.get`.

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use ads_contracts::{CommonTimestampV1, CommonUlidV1, RecordOrganizePlanV1};
 use ads_core::gate::{AbsPath, GatePolicy, HostFacts, Protection};
+use ads_core::organize::portable::{self, PortableError};
 use ads_core::organize::{
     ConsentError, Entry, EntryKind, Fence, OrganizePolicy, PlanError, PolicyError, VerifyError,
     grant_consent, leave_dry_run, verify,
@@ -1092,6 +1093,79 @@ fn policy_refuses_repository_and_cli_config_folder_names() {
 }
 
 #[test]
+fn policy_refuses_folder_names_that_would_refuse_the_folder_afterwards() {
+    let base = ads_core::organize::DEFAULT_POLICY;
+    for name in ["auth.json", "OAuth_Creds.JSON", ".credentials.json"] {
+        // Once such a folder exists, its parent is refused as one that holds a CLI login.
+        let organized = [entry(name, EntryKind::Directory), file("photo.jpg")];
+        assert!(matches!(
+            plan(&OrganizePolicy::recommended(), ROOT, id(), ts(), &organized),
+            Err(PlanError::RootIsCliConfig)
+        ));
+        for text in [
+            base.replace("\"other\"", &format!("\"{name}\"")),
+            base.replace("\".ads-backup\"", &format!("\"{name}\"")),
+            format!("{base}\"{name}\" = [\"cfg\"]\n"),
+        ] {
+            assert_eq!(
+                OrganizePolicy::parse(&text),
+                Err(PolicyError::FolderName(name.to_owned()))
+            );
+        }
+    }
+    let near = base.replace("\"other\"", "\"auth.json.old\"");
+    assert!(OrganizePolicy::parse(&near).is_ok());
+}
+
+#[test]
+fn no_target_folder_overlaps_a_quarantine() {
+    let base = ads_core::organize::DEFAULT_POLICY;
+    let gate = gate(r"C:\Users\me");
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    };
+    let judge = |root: &str, text: &str| {
+        let policy = OrganizePolicy::parse(text).unwrap();
+        let planned =
+            ads_core::organize::plan(&policy, &fence, root, id(), ts(), &[file("photo.jpg")]);
+        // A record made for another folder is judged by the same rule.
+        let mut record = serde_json::to_value(make(&[])).unwrap();
+        record["root"] = root.into();
+        let record: RecordOrganizePlanV1 = serde_json::from_value(record).unwrap();
+        (planned, verify(&record, &policy, &fence))
+    };
+    for (root, name) in [
+        (r"D:\proj", ".ads"),
+        (r"D:\proj", ".ADS"),
+        (r"D:\proj\.ads", "quarantine"),
+    ] {
+        for text in [
+            base.replace("\"other\"", &format!("\"{name}\"")),
+            base.replace("\".ads-backup\"", &format!("\"{name}\"")),
+            format!("{base}\"{name}\" = [\"cfg\"]\n"),
+        ] {
+            let (planned, verified) = judge(root, &text);
+            assert!(
+                matches!(planned, Err(PlanError::RootIsQuarantine)),
+                "{root} {name}"
+            );
+            assert!(
+                matches!(
+                    verified,
+                    Err(VerifyError::Root(PlanError::RootIsQuarantine))
+                ),
+                "{root} {name}"
+            );
+        }
+    }
+    for (root, name) in [(r"D:\proj", "quarantine"), (r"D:\proj", ".ads2")] {
+        let (planned, verified) = judge(root, &base.replace("\"other\"", &format!("\"{name}\"")));
+        assert!(planned.is_ok() && verified.is_ok(), "{root} {name}");
+    }
+}
+
+#[test]
 fn verify_refuses_a_move_into_a_folder_listed_as_not_a_directory() {
     let policy = OrganizePolicy::recommended();
     let gate = gate(r"C:\Users\me");
@@ -1180,4 +1254,78 @@ fn verify_refuses_a_move_whose_source_is_also_skipped() {
             "{name} {reason}"
         );
     }
+}
+
+fn fenced<T>(run: impl FnOnce(&Fence<'_>) -> T) -> T {
+    let gate = gate("C:\\Users\\me");
+    run(&Fence {
+        gate: &gate,
+        cli_profiles: &[],
+    })
+}
+
+#[test]
+fn a_portable_record_keeps_only_approved_names_and_categories() {
+    let policy = OrganizePolicy::recommended();
+    let plan = make(&[file("photo.jpg"), file("notes.txt")]);
+    let record = fenced(|f| portable::export(&plan, &policy, f, &["photo.jpg"])).unwrap();
+    assert_eq!(
+        serde_json::to_value(&record).unwrap(),
+        serde_json::json!({"version": 1, "items": [{"source": "photo.jpg", "category": "images"}]})
+    );
+    assert!(matches!(
+        fenced(|f| portable::export(&plan, &policy, f, &[])),
+        Err(PortableError::NoApproval)
+    ));
+    assert!(matches!(
+        fenced(|f| portable::export(&plan, &policy, f, &["other.txt"])),
+        Err(PortableError::UnknownItem(_))
+    ));
+}
+
+#[test]
+fn matching_follows_the_category_and_case_parameter() {
+    let record = serde_json::from_value(serde_json::json!({"version": 1, "items": [
+        {"source": "Photo.JPG", "category": "images"},
+        {"source": "notes.txt", "category": "archives"},
+    ]}))
+    .unwrap();
+    let plan = make(&[file("photo.jpg"), file("notes.txt")]);
+
+    let exact = portable::matching(&record, &plan, &OrganizePolicy::recommended());
+    assert!(exact.approvable.is_empty());
+    assert_eq!(exact.unmatched, ["Photo.JPG", "notes.txt"]);
+
+    let loose = ads_core::organize::DEFAULT_POLICY
+        .replace("portable_match_case = true", "portable_match_case = false");
+    let loose = portable::matching(&record, &plan, &OrganizePolicy::parse(&loose).unwrap());
+    assert_eq!(loose.approvable, ["photo.jpg"]);
+    assert_eq!(loose.unmatched, ["notes.txt"]);
+}
+
+#[test]
+fn matching_never_approves_a_source_that_collides_with_another_record_item() {
+    let plan = make(&[file("photo.jpg")]);
+
+    // The same source under two categories cannot probe which one the local plan picks.
+    let record = serde_json::from_value(serde_json::json!({"version": 1, "items": [
+        {"source": "photo.jpg", "category": "images"},
+        {"source": "photo.jpg", "category": "archives"},
+    ]}))
+    .unwrap();
+    let matched = portable::matching(&record, &plan, &OrganizePolicy::recommended());
+    assert!(matched.approvable.is_empty());
+    assert_eq!(matched.unmatched, ["photo.jpg", "photo.jpg"]);
+
+    // Under loose case matching, case variants of one source collide the same way.
+    let record = serde_json::from_value(serde_json::json!({"version": 1, "items": [
+        {"source": "Photo.JPG", "category": "images"},
+        {"source": "photo.jpg", "category": "images"},
+    ]}))
+    .unwrap();
+    let loose = ads_core::organize::DEFAULT_POLICY
+        .replace("portable_match_case = true", "portable_match_case = false");
+    let matched = portable::matching(&record, &plan, &OrganizePolicy::parse(&loose).unwrap());
+    assert!(matched.approvable.is_empty());
+    assert_eq!(matched.unmatched, ["Photo.JPG", "photo.jpg"]);
 }

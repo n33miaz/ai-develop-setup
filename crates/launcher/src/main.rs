@@ -9,6 +9,7 @@ mod host_tuning;
 #[cfg(test)]
 mod host_tuning_tests;
 mod install;
+mod install_command;
 mod installer_apply;
 mod installer_config;
 #[cfg(test)]
@@ -42,7 +43,7 @@ use std::{
 use ads_child_env::{EnvLayer, EnvPolicy, HARNESSES_TOML, NameCase};
 use serde::Deserialize;
 
-const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
+const USAGE: &str = "usage: ads-launcher [--check-ready <seconds>] [--config <file>] | --install --package <dir> [--manifest <file>] [--public-key <file>] | --installer-plan [--package <dir> [--manifest <file>] [--public-key <file>] [--config <file>]] | --installer-apply (--consent | --dry-run) [--package <dir> [--manifest <file>] [--public-key <file>]] | --update (--consent | --dry-run) --package <dir> [--manifest <file>] [--public-key <file>] | --rollback-apply (--consent | --dry-run) | --uninstall | --uninstall-plan | --uninstall-apply --consent | --powershell-check | --doctor | --version";
 const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Deserialize)]
@@ -495,6 +496,33 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         } else {
             ExitCode::SUCCESS
         });
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == install_command::FLAG)
+    {
+        let Some(mut package) =
+            package_args(&args[1..])?.filter(|package| package.config.is_none())
+        else {
+            return Err(USAGE.into());
+        };
+        let request = installer_apply::PackageRequest {
+            trust: package.trust()?,
+            root: package.root,
+            manifest: package.manifest,
+            limits: Config::load(None)?.package_limits(),
+        };
+        let lines = install_command::run(
+            &mut io::stdin().lock(),
+            &mut io::stdout(),
+            installer_env(),
+            request,
+            &install::protected_folders(),
+        )?;
+        for line in lines {
+            println!("{line}");
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|flag| flag == "--installer-apply") {
         let (consent, dry_run, rest) = mode_flags(&args[1..]);

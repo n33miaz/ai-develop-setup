@@ -3,6 +3,7 @@ use super::{
     host_sessions_settle, open_params, receive, refusing_fixture, scripted_fixture, transmit,
     wait_until,
 };
+use crate::peer::expire_host_wait;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -470,7 +471,7 @@ async fn refused_automatic_close_is_retried_until_the_host_closes() {
 #[tokio::test]
 async fn automatic_close_timeout_is_retried_without_stopping_the_service() {
     let (f, calls) = scripted_fixture(
-        "max_sessions = 1\nhost_timeout_ms = 200\nclose_retry_ms = 20",
+        "max_sessions = 1\nclose_retry_ms = 20",
         PeerScenario::GapOutputDropClose,
         ads_ptyhost::wire::ErrorCode::InternalError,
         0,
@@ -485,12 +486,11 @@ async fn automatic_close_timeout_is_retried_without_stopping_the_service() {
         json!({"session_id": "session", "data": "YQ=="}),
     )
     .await;
-    bounded(async {
-        while !f.backend.terminals()[0].was_killed() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
+    // The host drops the first close; only the expired deadline lets the daemon try again.
+    wait_closes(&calls, 1).await;
+    assert!(!f.backend.terminals()[0].was_killed());
+    expire_host_wait().await;
+    wait_until(|| f.backend.terminals()[0].was_killed()).await;
     assert_eq!(
         calls
             .lock()
@@ -614,7 +614,7 @@ async fn exhausted_automatic_close_reaches_the_original_subscriber() {
 #[tokio::test]
 async fn failed_open_cleanup_timeout_keeps_the_record_until_the_host_closes() {
     let (f, calls) = scripted_fixture(
-        "max_sessions = 1\nhost_timeout_ms = 200\nclose_retry_ms = 20",
+        "max_sessions = 1\nclose_retry_ms = 20",
         PeerScenario::HostDropClose,
         ads_ptyhost::wire::ErrorCode::InternalError,
         0,
@@ -622,22 +622,23 @@ async fn failed_open_cleanup_timeout_keeps_the_record_until_the_host_closes() {
     )
     .await;
     let mut ws = authenticated(&f).await;
+    // The first automatic close passes; the retry waits until the test has checked the slot.
+    f.hooks.automatic_close.hold();
+    f.hooks.automatic_close.admit_one();
     assert_eq!(
         call(&mut ws, "session.open", open_params("session")).await["error"]["code"],
         -32014
     );
     // The host opened a real terminal; the first close never gets a reply.
+    wait_closes(&calls, 1).await;
+    expire_host_wait().await;
     assert_eq!(f.host.sessions().len(), 1);
     assert_eq!(
         call(&mut ws, "session.open", open_params("other")).await["error"]["code"],
         -32003
     );
-    bounded(async {
-        while !f.backend.terminals()[0].was_killed() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
+    f.hooks.automatic_close.release();
+    wait_until(|| f.backend.terminals()[0].was_killed()).await;
     assert!(f.host.sessions().is_empty());
     assert_eq!(
         calls
@@ -729,7 +730,7 @@ async fn stale_automatic_close_never_reaches_a_reopened_id() {
 #[tokio::test]
 async fn subscribe_without_host_reply_keeps_the_record_and_schedules_the_close() {
     let (f, calls) = scripted_fixture(
-        "max_sessions = 1\nhost_timeout_ms = 200\nclose_retry_ms = 20",
+        "max_sessions = 1\nclose_retry_ms = 20",
         PeerScenario::HostHoldSubscribe,
         ads_ptyhost::wire::ErrorCode::InternalError,
         0,
@@ -737,10 +738,13 @@ async fn subscribe_without_host_reply_keeps_the_record_and_schedules_the_close()
     )
     .await;
     let mut ws = authenticated(&f).await;
-    assert_eq!(
-        call(&mut ws, "session.open", open_params("session")).await["error"]["code"],
-        -32014
-    );
+    let open = command("session.open", open_params("session"));
+    transmit(&mut ws, &open).await;
+    wait_until(|| calls.lock().unwrap().contains(&PeerCall::Subscribe)).await;
+    expire_host_wait().await;
+    let refused = receive(&mut ws).await;
+    assert_eq!(refused["id"], open["id"]);
+    assert_eq!(refused["error"]["code"], -32014);
     assert!(!f.api.is_finished());
     wait_until(|| f.backend.terminals()[0].was_killed()).await;
     assert!(f.host.sessions().is_empty());
@@ -835,7 +839,7 @@ async fn delayed_subscriber_gets_the_exhausted_close_after_a_manual_close() {
 
 async fn host_event_during_an_automatic_close(scenario: PeerScenario) {
     let (f, calls) = scripted_fixture(
-        "max_sessions = 2\nhost_timeout_ms = 300\nclose_retry_ms = 20",
+        "max_sessions = 2\nclose_retry_ms = 20",
         scenario,
         ads_ptyhost::wire::ErrorCode::InternalError,
         0,
@@ -868,6 +872,8 @@ async fn host_event_during_an_automatic_close(scenario: PeerScenario) {
         // The event came while the close of "a" still had no reply.
         assert_eq!(close_calls(&calls), 1);
         f.release.notify_one();
+    } else {
+        expire_host_wait().await;
     }
     // After the reply, or after the deadline and one more attempt, both slots come back.
     let expected = if holds_close { 2 } else { 3 };

@@ -52,6 +52,8 @@ A chave pública (`update-signing.pub`) nunca entra no ZIP e nunca é lida de de
    .\ads-<versão>\ads-launcher.exe --installer-apply --consent --package .\ads-<versão> --public-key .\update-signing.pub
    ```
 
+Os cenários de recusa (chave trocada, assinatura ou arquivo faltando, arquivo alterado) e os testes que os cobrem estão em [signed-package-acceptance.md](signed-package-acceptance.md). A publicação continua manual.
+
 ## Aviso do Windows
 
 O instalador não tem certificado de código. O Windows (SmartScreen) pode mostrar "O Windows protegeu o computador" ou "Editor desconhecido". O aviso não indica adulteração: ele existe porque não há certificado. A proteção do conteúdo vem do manifesto assinado e dos SHA-256, não do aviso.

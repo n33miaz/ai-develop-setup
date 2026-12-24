@@ -30,6 +30,7 @@ padrão, uma linha, lida só do arquivo dado em `--private-key` (fora do reposit
 mensagem de erro). `build --private-key ARQUIVO` assina o manifesto de atualização na mesma execução e exige
 `--commit`; sem a opção, nada é assinado. `verify-sig` confere a assinatura com a chave pública (32 bytes em base64,
 uma linha) pela mesma regra estrita do lançador. `public-key` imprime a chave pública da chave privada dada.
+O workflow `release-draft.yml` não usa `sign`: assina o manifesto com `openssl`, sem executar código do repositório.
 Erro de entrada ou de conferência termina com código 1.
 """
 
@@ -52,6 +53,7 @@ SEMVER = re.compile(
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(-" + _PRERELEASE_ID + r"(\." + _PRERELEASE_ID + r")*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
 )
+VERSION_MAX = 64
 WINDOWS_COMPONENTS = ("ads-launcher", "ads-daemon", "ads-ptyhost", "ads-shell")
 EXE_SUFFIX = ".exe"
 FIXED_TIME =(1980, 1, 1, 0, 0, 0)
@@ -76,7 +78,7 @@ def sha256_file(path):
 
 
 def check_version(version):
-    if not isinstance(version, str) or not SEMVER.fullmatch(version):
+    if not isinstance(version, str) or len(version) > VERSION_MAX or not SEMVER.fullmatch(version):
         raise PackageError("versão inválida: %r" % (version,))
 
 

@@ -1,5 +1,7 @@
 //! Inicialização do daemon local.
 
+mod recover;
+
 use ads_core::vault::Vault;
 use ads_daemon::api::{ApiError, LocalApi};
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
@@ -36,6 +38,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         } else {
             None
         };
+        let recovery = recover::Request::take(&mut args)?;
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
         let (config, host_config, tools, storage, api_adapter) =
@@ -60,6 +63,17 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             ads_adapter_claude::DiskProbe,
             ads_adapter_codex::DiskProbe,
         )?;
+        if let Some(request) = recovery {
+            let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
+            return Ok(recover::run(
+                &request,
+                &ads_daemon::audit::vault_directory()?,
+                &storage?,
+                vault,
+                &workdirs,
+                &mut std::io::stdout(),
+            )?);
+        }
         let host = tokio::time::timeout(
             std::time::Duration::from_millis(config.host_timeout_ms),
             PtyClient::connect(&host_config, ClientConfig::recommended(&host_config)),

@@ -88,6 +88,22 @@ Conserve a chave, o compromisso do cofre e o arquivo de identidades do
 
 O cofre é obrigatório. Falha de acesso retorna `AnchorUnavailable` e impede abrir ou acrescentar eventos. O `append` publica a nova âncora antes do commit do SQLite e mantém o lock de escrita durante as duas operações. Se o cofre recusar a gravação, a transação é desfeita. Uma interrupção entre a publicação e o commit pode deixar a âncora adiantada. A próxima abertura ou tentativa de escrita recusa a divergência. `fail_open_actions` segue a mesma ordem, com uma só publicação para a passada inteira e só quando grava algum evento: uma queda nesse intervalo impede a partida seguinte (`AnchorMismatch`) até a recuperação confirmada abaixo, sem aceitar a âncora adiantada.
 
+#### Recuperar depois de uma queda
+
+Quando a partida recusa com `AnchorMismatch`, o daemon continua sem a fila e as aprovações, e a mensagem em stderr indica o comando `recover-audit` do próprio `ads-daemon`. Ele repara só a diferença entre a âncora e o fim do mesmo banco, no mesmo local:
+
+1. Feche o produto. O comando recusa enquanto um daemon do usuário estiver rodando, inclusive um que tenha partido sem a fila.
+2. Rode `ads-daemon recover-audit`, com o mesmo `--config` do daemon. Ele autentica a cadeia inteira e mostra o plano: quantos registros a âncora anuncia, quantos o banco tem, quantos são afetados e o código do plano. Nada é aplicado.
+3. Confira o número de registros afetados. Uma queda perde os registros de uma gravação; uma diferença maior sugere cópia antiga ou corte do fim, e vale procurar antes uma cópia mais nova do banco. Os registros que faltam no banco não voltam.
+4. Rode `ads-daemon recover-audit --confirm <código>`, com o mesmo `--config`. O código vale só para aquele estado do banco e da âncora; se algo mudou, o comando recusa e pede outro plano. Antes de aplicar, ele copia o banco, os arquivos auxiliares existentes e o plano (`plan.txt`) para uma pasta privada nova, `audit-recovery-<id>`, ao lado do banco. O comando nunca apaga essa pasta.
+5. Abra o produto e confira a fila e as aprovações.
+
+A recuperação fica registrada no próprio log, no stream `audit/recovery`, como `urn:ads:event:audit.anchor_recovered:1`, com o código do plano, as duas posições e o nome da pasta da cópia. Se esse registro falhar depois da troca da âncora, o comando avisa, e o plano salvo junto da cópia é o que resta como prova.
+
+O comando recusa sem mudar nada: registro alterado ou faltando no meio (`ChainBroken`), âncora ausente ou de outro banco ou local, e o mesmo número de registros com conteúdo diferente. Para esses casos, siga o procedimento abaixo.
+
+#### Outros casos
+
 Para recuperar, pare todos os processos que usam o log. Preserve uma cópia consistente dos arquivos existentes (banco, WAL e, se existirem, journal e SHM) em quarentena antes de preparar o plano. Recupere as chaves antigas e procure uma cópia que coincida com a âncora.
 
 - **Banco movido.** Copie o banco e seus arquivos auxiliares consistentes para o novo local e configure `audit_database_path`. Prepare o plano com `ads_daemon::audit::plan_reanchor`. A identidade e o compromisso têm de coincidir com o cofre para reconhecer a mudança de caminho. Depois da confirmação, a abertura no endereço anterior é recusada.

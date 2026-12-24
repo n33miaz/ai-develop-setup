@@ -16,6 +16,7 @@ Estado da mitigação, em cada risco:
 |---|---|---|
 | [Ação destrutiva fora do escopo](#ação-destrutiva-fora-do-escopo) | portão de ações e executor de arquivos | implementada e testada; ligada só na biblioteca do daemon, com itens da #26 abertos |
 | [Troca no disco durante a execução](#troca-no-disco-durante-a-execução) | executor de arquivos | implementada e testada, com limites escritos |
+| [Salvamento do editor perdido na lista do dono](#salvamento-do-editor-perdido-na-lista-do-dono) | caixa de entrada do dono (`tools/inbox.py`) | parcial: janela mínima restante, sem coordenação com o editor |
 | [Licença de execução usada duas vezes](#licença-de-execução-usada-duas-vezes) | portão, executor e armazenamento | implementada e testada com o `EventLog` ancorado; execução pela API local pendente |
 | [Desinstalação depende de transação do NTFS](#desinstalação-depende-de-transação-do-ntfs) | lançador e pasta privada | implementada e testada: sem suporte, nada é removido; volumes reais sem teste |
 | [Perda de sessões de terminal](#perda-de-sessões-de-terminal) | host de terminais | implementada e testada; host supervisionado pelo [lançador](../crates/launcher/README.md) |
@@ -86,6 +87,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
 - **Plano B.** No Linux, usar quarentena e restauração: o executor recusa a exclusão definitiva, inclusive a purga da quarentena. Os testes `by_default_nothing_is_removed_for_good_where_folders_cannot_be_held` e `isolated_requires_the_same_containment_as_the_default`, em `tests/contain.rs`, verificam a recusa sem alterações no disco. Quando a chegada não confere, o passo sai "não verificado"; nada é apagado nem sobrescrito por esses caminhos.
 - **O que falta.** Escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste. Ver [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora).
+
+### Salvamento do editor perdido na lista do dono
+
+- **Descrição.** O editor do dono não participa da trava da caixa de entrada. Se ele salva entre a última conferência e a troca atômica da lista, a troca sobrescreve esse salvamento.
+- **Impacto.** Perde-se a edição feita nessa janela (marcação, texto ou linha nova); o armazenamento JSON e as demais linhas ficam íntegros.
+- **Dono.** Caixa de entrada do dono ([`docs/inbox.md`](inbox.md#proteções)).
+- **Teto.** Uma edição por troca, e só se o salvamento cair entre a conferência e a troca (milissegundos); `sync.write_attempts` limita as renderizações refeitas.
+- **Mitigação existente (implementada e testada).** Troca por arquivo temporário sob trava do sistema operacional; conferência do conteúdo imediatamente antes da troca e nova renderização se ele mudou (`test_owner_save_during_a_render_is_not_overwritten`).
+- **Plano B.** O dono refaz a edição perdida a partir do editor (histórico de desfazer) e roda `inbox.py render`; antes de apontar a ferramenta para um arquivo existente, copiá-lo.
+- **O que falta.** Fechar a janela exige que todos os escritores usem o mesmo protocolo; não há como fazer a troca condicional num arquivo que um editor comum grava.
 
 ### Licença de execução usada duas vezes
 
@@ -252,7 +263,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** Duas trocas por dia; prova de 10 minutos com volta em três quedas (ADR 0015).
 - **Mitigação existente (parcial).** [ADR 0015](adr/0015-ci-built-artifact-with-verified-self-update.md): manifesto assinado e conferido com chave embutida, versão anterior guardada, volta para ela. Os Schemas `record.update-manifest` e `record.update-status` existem. Implementado e testado no lançador: `--installer-plan`, `--installer-apply` e `--update` recusam o pacote sem assinatura Ed25519 do manifesto que confira com a chave de lançamento, a de `manifest_public_key_file` ou `--public-key`, e recusam chave revogada ([assinatura do manifesto](../crates/launcher/README.md#assinatura-do-manifesto); testes em `crates/launcher/src/verify_tests.rs`). `--update --consent` instala a nova versão ao lado da anterior, troca o ponteiro `current` de forma atômica e restaura a anterior se a falha vier depois da troca ([atualização de versão](../crates/launcher/README.md#atualização-de-versão)); `--rollback-apply --consent` volta o ponteiro à versão anterior ([rollback](../crates/launcher/README.md#rollback)). O workflow `package.yml` gera o artefato do pacote com o manifesto de atualização ([estado de cada fatia](installer.md#estado-de-cada-fatia)).
 - **Plano B.** Suspender a atualização automática (condição de reversão da ADR 0015); rollback manual pelo lançador.
-- **O que falta.** A lista de chaves de lançamento embutidas ainda está vazia, então hoje só passa pacote assinado por chave indicada com `--public-key`. O CI não assina o manifesto nem publica versões. Faltam a consulta de saúde depois da troca, a conferência do commit esperado, a volta automática em três quedas, o limite de duas trocas por dia e o uso do verificador na inicialização. Não há programa de instalação nem desinstalador; `--uninstall-apply` ainda não remove os atalhos.
+- **O que falta.** A chave pública de lançamento está publicada e embutida no lançador, mas ainda não há publicação assinada. O workflow manual `release-draft.yml` assina o manifesto e cria só rascunho ([Rascunho de versão](installer.md#rascunho-de-versão)), com a chave privada no ambiente `update-signing`, liberado só para a `develop` e lido só por jobs que não executam código do repositório. Se a chave privada vazar: apagar o segredo, gerar outra chave, listar a chave vazada em `revoked` de `defaults/release-keys.toml` e a nova em `trusted`, entregar essa lista por uma versão do lançador assinada por uma chave ainda confiável (lançadores já instalados continuam aceitando a chave vazada até receberem essa atualização) e refazer os rascunhos ainda não publicados. Faltam a consulta de saúde depois da troca, a conferência do commit esperado, a volta automática em três quedas, o limite de duas trocas por dia e o uso do verificador na inicialização. Não há programa de instalação nem desinstalador; `--uninstall-apply` ainda não remove os atalhos.
 
 ### Package file replaced during verification
 
@@ -284,7 +295,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `remote.transport = none` por padrão, decidido na ADR 0008; o parâmetro ainda não existe em `defaults/`.
 - **Mitigação existente (decidida, não implementada).** [ADR 0008](adr/0008-relay-worker-as-first-remote-transport.md): cifra de ponta a ponta, comandos assinados pelo aparelho, relé na conta do próprio usuário. Schemas `relay.envelope` e `relay.device`; a API local recusa `origin: "remote"` (ADR 0020).
 - **Plano B.** Trocar de transporte (condição de reversão da ADR 0008).
-- **O que falta.** Relé e sessão cifrada são esqueletos.
+- **O que falta.** O relé tem só a porta de transporte, que confere endereço e tamanho sem abrir o texto cifrado; faltam o transporte real e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
 
 ### Cliente remoto adulterado pelo Worker
 
@@ -324,7 +335,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `adapters.agy.headless = false` por padrão, decidido na ADR 0010. Troca de conta: `switch = "propose"` por padrão (o mantenedor confirma cada troca) até o isolamento por perfil estar validado; Antigravity fixo em manual ([ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md)). A continuação após o limite de uso segue o mesmo modo de troca e para depois de `max_attempts` continuações (padrão 4) por execução ([ADR 0034](adr/0034-resume-after-usage-limit.md)).
 - **Mitigação existente (decidida, não implementada).** [ADR 0010](adr/0010-api-key-for-automation-agy-headless-on-demand.md): automação pela chave de API, modo sem interface só depois de aceite registrado. [ADR 0022](adr/0022-account-profile-folders-and-automatic-switching.md): troca só entre pastas de perfil em que o mantenedor fez o login, nunca no meio da sessão. O FAQ do Antigravity declara a rotação automática fora dos termos; Claude Code e Codex documentam várias contas por pasta, sem dizer se a troca automática entre elas é aceita.
 - **Plano B.** Voltar a troca para manual em todas as ferramentas (condição de reversão da ADR 0022); retirar a CLI do produto (condição de reversão da ADR 0010).
-- **O que falta.** O adaptador de Antigravity é esqueleto, e o de API tem transporte de rede, mas nenhum comando da API local o usa ([mapa de módulos](modules.md)). O parâmetro `adapters.agy.headless` ainda não existe em `defaults/`. `switch` e `switch_at_pct` estão em [`defaults/harnesses.toml`](../defaults/harnesses.toml) e o núcleo os valida na carga, mas nada aplica a troca de conta ([perfis de conta](../crates/core/README.md#perfis-de-conta)). Os termos atuais de Claude e Codex sobre troca automática entre contas não foram conferidos.
+- **O que falta.** O adaptador de Antigravity só identifica a ferramenta para a política de abertura e ainda não está ligado ao daemon, e o de API tem transporte de rede, mas nenhum comando da API local o usa ([mapa de módulos](modules.md)). O parâmetro `adapters.agy.headless` ainda não existe em `defaults/`. `switch` e `switch_at_pct` estão em [`defaults/harnesses.toml`](../defaults/harnesses.toml) e o núcleo os valida na carga, mas nada aplica a troca de conta ([perfis de conta](../crates/core/README.md#perfis-de-conta)). Os termos atuais de Claude e Codex sobre troca automática entre contas não foram conferidos.
 
 ### Gasto de IA sem teto
 
