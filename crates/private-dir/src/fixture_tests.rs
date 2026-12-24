@@ -162,6 +162,32 @@ fn subfolder_replaced_before_opening_loses_only_the_named_file() {
 
 #[cfg(windows)]
 #[test]
+fn replacing_a_file_in_use_reports_the_sharing_violation_code() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const SHARING_VIOLATION: i32 = 32;
+    const SHARE_READ: u32 = 1;
+    let temp = Temp::new("in-use", &["private/listed", "private"]);
+    let root = crate::ControlDir::open_user_owned(&temp.path("private"), true).unwrap();
+    temp.file("private/listed", "original");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(temp.path("private/listed"))
+        .unwrap();
+    let publish = || root.try_publish_with_temp("listed", "listed.tmp", b"replacement", |_| Ok(()));
+
+    let error = publish().unwrap_err();
+
+    assert_eq!(error.raw_os_error(), Some(SHARING_VIOLATION), "{error}");
+    assert_eq!(temp.read("private/listed"), "original");
+    drop(held);
+    assert!(publish().unwrap());
+    assert_eq!(temp.read("private/listed"), "replacement");
+}
+
+#[cfg(windows)]
+#[test]
 fn open_subfolder_cannot_be_replaced() {
     const SHARING_VIOLATION: i32 = 32;
     const ACCESS_DENIED: i32 = 5;

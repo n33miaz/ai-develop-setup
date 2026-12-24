@@ -256,7 +256,7 @@ fn inspect_versions(
             None
         }
     };
-    if let Some(current) = current.as_deref() {
+    if let Some(current) = current.as_deref().or(install.pointer_target.as_deref()) {
         match rollback::restorable_previous(&product, activations, current) {
             Ok(previous) => install.previous_version = previous.cloned(),
             Err(error) => install.previous_version_error = Some(error),

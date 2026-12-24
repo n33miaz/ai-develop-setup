@@ -27,9 +27,10 @@ use windows::Wdk::Storage::FileSystem::{
     NtCreateFile, NtSetInformationFile,
 };
 use windows::Win32::Foundation::{
-    ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_ACCESS_DENIED,
-    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED,
-    STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
+    ERROR_SHARING_VIOLATION, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree, NTSTATUS,
+    OBJ_CASE_INSENSITIVE, STATUS_ACCESS_DENIED, STATUS_INVALID_INFO_CLASS,
+    STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_OBJECT_NAME_COLLISION,
+    STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SHARING_VIOLATION,
     UNICODE_STRING,
 };
 use windows::Win32::Security::Authorization::{
@@ -240,6 +241,10 @@ impl std::error::Error for NtStatusError {}
 
 fn status_error(status: NTSTATUS) -> io::Error {
     let kind = match status {
+        // The code the standard library reports, so callers recognize a file briefly in use.
+        STATUS_SHARING_VIOLATION => {
+            return io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION.0 as i32);
+        }
         STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => io::ErrorKind::NotFound,
         STATUS_OBJECT_NAME_COLLISION => io::ErrorKind::AlreadyExists,
         STATUS_ACCESS_DENIED => io::ErrorKind::PermissionDenied,

@@ -164,6 +164,8 @@ inicial é a pasta `profiles` de `apply_folders`.
 |---|---|---|
 | `first_run_tools` | `["claude", "codex"]` | Ferramentas cujo status entra no plano. Nomes simples (a-z, 0-9, `-`, `_`), sem repetição; lista vazia desliga os passos. A sobreposição `installer.toml` da pasta de controle também a aceita. |
 | `tool_status_timeout_ms` | `5000` | Tempo máximo do comando de status de cada ferramenta no `--installer-apply`; passou disso o processo é encerrado. Aceito: 1 a 60000. |
+| `activation_check_timeout_ms` | `15000` | Prazo para o `--update` confirmar que a versão recém-ativada é a atual e que os arquivos dela conferem com o recibo final, sem iniciar o daemon; passou disso, o lançador volta à versão anterior. A volta automática tem um prazo igual, contado à parte, para repetir enquanto outro processo segurar um arquivo. No `--update` vale só o padrão embutido; a sobreposição `installer.toml` não é lida. Aceito: 1 a 600000. |
+| `activation_check_poll_interval_ms` | `500` | Intervalo entre duas conferências, ou duas tentativas de volta, durante o prazo acima, também só o padrão embutido no `--update`. Aceito: 1 até o prazo. |
 | `tool_status_max_output_bytes` | `65536` | Máximo lido da saída do comando de status; saída maior vale como inesperada. Aceito: 1 a 1048576. |
 
 ### Sondagem de status das ferramentas
@@ -316,7 +318,8 @@ passos ainda não concluídos. Arquivo ausente ou vazio significa nenhum passo c
 ativou, e é o histórico que o [rollback](#rollback) lê. Uma linha `failed` com o mesmo `detail` da
 última ativação desse histórico cancela essa ativação; com outro `detail` ou sem `detail`, não muda
 o histórico. O `--update` usa essa regra quando a ativação da nova versão ficou no arquivo, mas a
-descarga falhou e o ponteiro voltou para a anterior: anexa `failed` com a versão nova e
+descarga falhou ou a conferência depois da troca não confirmou a versão, e o ponteiro voltou para a
+anterior: anexa `failed` com a versão nova e
 `already_done` com a anterior, sem reescrever linhas.
 
 A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
@@ -340,7 +343,7 @@ Sem `--consent` nem `--dry-run`, o comando recusa antes de ler o ambiente ou o p
 mesmas conferências (pacote, versão atual e seu recibo final, `build` diferente, diário íntegro e
 privado), só lê o diário, sem travá-lo, não grava nada e imprime
 `update: would_run (<anterior> -> <nova>)`; com os dois, vale a simulação. A simulação não confere se
-a nova versão já tem pasta ou recibo em `versions/`; isso só é recusado ao aplicar.
+a nova versão já tem pasta ou recibo em `versions/`; isso só é conferido ao aplicar.
 
 Depois da conferência do pacote e antes de gravar qualquer coisa, o comando exige que exista uma
 versão atual que confira com seu recibo final, que `build` difira da versão atual e que o diário
@@ -352,10 +355,22 @@ ela ainda não for a última versão registrada, anexa a nova ativação ao pass
 imprime `update: done (<anterior> -> <nova>)`. Depois de um sucesso, use
 [`--rollback-apply --consent`](#rollback) para voltar à versão anterior.
 
+Depois da troca, o comando confere que `current` nomeia a nova versão e que os arquivos dela batem
+com o recibo final, e repete a conferência até `activation_check_timeout_ms` enquanto outro processo
+segurar um arquivo. Se não confirmar (`check_timeout`) ou se algo divergir (`check_rejected`), volta à
+versão anterior, mesmo que a pasta ou o recibo da versão nova tenha sumido ou esteja danificado; só a
+versão anterior precisa conferir com o recibo final dela. Essa conferência não inicia nem consulta o
+daemon: um daemon assinado que falha ao iniciar ainda termina em `update: done`, e a volta é manual,
+pelo rollback.
+
 Uma falha antes da troca mantém a versão anterior em uso. Ao detectar uma falha depois da troca,
 o comando tenta restaurar o ponteiro automaticamente usando a versão anterior e relata o resultado.
-A pasta da versão candidata ou sua montagem pode ficar no disco para inspeção. Uma atualização
-posterior recusa uma versão que já tem recibo final. Uma falha ao gravar no diário pode exigir a
+Enquanto outro processo segurar um arquivo da versão anterior ou o ponteiro, ele repete a tentativa
+por até `activation_check_timeout_ms`, contados do início da volta; outro erro encerra na hora.
+A pasta da versão candidata ou sua montagem pode ficar no disco para inspeção. Se a versão já tem
+recibo final (por exemplo, depois de um `check_timeout`), repetir o `--update` com o mesmo pacote a
+ativa de novo sem copiar nada; um pacote com outro conteúdo ou uma pasta que não confere com o recibo
+é recusado, e a versão atual continua em uso. Uma falha ao gravar no diário pode exigir a
 inspeção do diário antes de outra atualização.
 
 ## Plano de desinstalação
@@ -414,8 +429,9 @@ bloqueado. Pastas de dados do usuário e arquivos fora do diário nunca são rem
 anterior é a última ativação registrada que difere da atual. Um segundo rollback volta, portanto,
 à versão que o primeiro deixou. Antes de trocar, o comando confere que a pasta da versão anterior
 existe, é privada da conta e bate com o recibo final dela; qualquer divergência recusa, sem alterar
-nada. A troca usa a mesma gravação atômica do ponteiro da instalação. Nenhuma pasta de versão é
-criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
+nada. Da versão que sai, basta que `current` a nomeie e que ela conste do diário: a volta funciona
+mesmo sem a pasta ou o recibo dela, ou com eles danificados. A troca usa a mesma gravação atômica do
+ponteiro da instalação. Nenhuma pasta de versão é criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
 
 Sem `--consent` o comando recusa e não lê nada; com `--dry-run`, no lugar de `--consent`, imprime
 `rollback: would_run (<atual> -> <anterior>)` e não grava nada. Sem instalação, sem versão atual ou
