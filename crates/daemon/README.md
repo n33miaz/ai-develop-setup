@@ -199,8 +199,9 @@ confere de novo se o programa e a pasta existem no momento de abrir a sessão.
 Como só lê, não passa pela cache de idempotência: repetir a chave devolve a
 lista de novo, nunca `replayed`. `api::Launcher::catalog` fornece a lista; o
 padrão é vazio, como em `DisabledLauncher`. O daemon escreve a
-`local-api.server-message:10`, que inclui a resposta sobre pastas indisponíveis,
-`queue.configured.response:1` e a listagem `approval.list.response:4`.
+`local-api.server-message:13`, que inclui a resposta sobre pastas indisponíveis,
+`queue.get.response:3`, `queue.configured.response:1` e a listagem
+`approval.list.response:4`.
 A resposta de `harness.list` é enviada quando o cliente a solicita. Um daemon
 anterior ao comando o recusa com `METHOD_NOT_FOUND`, e a interface mostra que
 o daemon precisa ser atualizado.
@@ -244,8 +245,10 @@ recebe `REMOTE_ORIGIN_REFUSED`.
   política retorna `policy: null`. Com uma tarefa em execução, traz também
   `running_session_id`. `tasks` traz as tarefas reconstruídas do mesmo stream, até
   `task_list_limit` de `defaults/queue.toml`: a que está em `running`, depois as em
-  `queued`, depois as encerradas, da mais nova à mais antiga; `more_tasks` diz se
-  alguma ficou de fora. A consulta fica fora da cache de idempotência.
+  `queued`, na ordem de criação, depois as demais, da mais nova à mais antiga. No
+  corte, as encerradas (`done`, `failed`, `cancelled`) saem antes de qualquer
+  tarefa em `running`, `queued` ou `review`; `more_tasks` diz se alguma ficou de
+  fora. A consulta fica fora da cache de idempotência.
 - `queue.start` liga a fila só depois de gravar `queue.enabled` no log de
   auditoria ancorado, com o aparelho local como ator, o dono, `via: local_ui`,
   o `ts` do relógio do daemon e o id do comando em `cause`. A fila já ligada

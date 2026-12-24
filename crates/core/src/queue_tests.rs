@@ -2705,8 +2705,42 @@ fn the_list_puts_what_still_runs_before_what_ended() {
     };
     let all = "task-04 task-03 task-05 task-02 task-01";
     assert_eq!(listed(5), (all.to_owned(), false));
-    assert_eq!(listed(4), (all[..31].to_owned(), true));
+    assert_eq!(
+        listed(4),
+        ("task-04 task-03 task-05 task-01".to_owned(), true)
+    );
     assert_eq!(listed(1), ("task-04".to_owned(), true));
+}
+
+#[test]
+fn a_cut_list_keeps_a_task_awaiting_review_over_newer_ended_ones() {
+    let queue = replayed(
+        Stream::new()
+            .enabled(OWNER_DEVICE)
+            .admit("task-01", 2)
+            .admit("task-02", 2)
+            .admit("task-03", 2)
+            .admit("task-04", 2)
+            .change_of("task-01", DAEMON, "queued", "running", 1)
+            .change_of("task-01", DAEMON, "running", "review", 1)
+            .change_of("task-02", DAEMON, "queued", "running", 1)
+            .change_of("task-02", DAEMON, "running", "review", 1)
+            .change_of("task-02", OWNER_DEVICE, "review", "done", 1)
+            .change_of("task-03", DAEMON, "queued", "running", 1)
+            .change_of("task-03", DAEMON, "running", "failed", 1)
+            .change_of("task-04", OWNER_DEVICE, "queued", "cancelled", 0),
+    );
+    let listed = |limit: u16| {
+        let (tasks, more) = list_tasks(&queue, TaskListLimit::try_from(limit).unwrap());
+        let ids: Vec<_> = tasks.iter().map(|task| task.id.as_str()).collect();
+        (ids.join(" "), more)
+    };
+    assert_eq!(listed(1), ("task-01".to_owned(), true));
+    assert_eq!(listed(2), ("task-04 task-01".to_owned(), true));
+    assert_eq!(
+        listed(4),
+        ("task-04 task-03 task-02 task-01".to_owned(), false)
+    );
 }
 
 #[test]
