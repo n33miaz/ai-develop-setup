@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:queue.get.response:3",
+  "title": "Resposta de queue.get",
+  "description": "Resposta aceita de queue.get: estado da fila, política vigente registrada no histórico e tarefas da fila. A política é null se nunca foi registrada. Com uma tarefa em execução, traz também o id da sessão dela. A versão 3 acrescenta tasks e more_tasks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jsonrpc",
+    "id",
+    "result"
+  ],
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0"
+    },
+    "id": {
+      "$ref": "urn:ads:common:ulid:1"
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queue_id",
+        "state",
+        "policy",
+        "tasks",
+        "more_tasks"
+      ],
+      "properties": {
+        "queue_id": {
+          "$ref": "urn:ads:common:id:1"
+        },
+        "state": {
+          "enum": [
+            "stopped",
+            "enabled"
+          ]
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "urn:ads:common:queue-policy:1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running_session_id": {
+          "$ref": "urn:ads:common:id:1",
+          "description": "Sessão da tarefa em running; ausente quando nenhuma roda. O dono a usa para assinar session/<id>, escrever nela ou fechá-la."
+        },
+        "tasks": {
+          "type": "array",
+          "maxItems": 1000,
+          "description": "Tarefas da fila até o limite do núcleo: a que está em running, depois as em queued na ordem de criação, depois as demais, da criada por último à mais antiga.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "workspace_alias",
+              "tool",
+              "state"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "urn:ads:common:id:1"
+              },
+              "title": {
+                "description": "Texto da tarefa; null quando o evento de criação, anterior à :4, não o registrava.",
+                "anyOf": [
+                  {
+                    "$ref": "urn:ads:common:queue-task-title:1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "workspace_alias": {
+                "$ref": "urn:ads:common:workdir-alias:1"
+              },
+              "tool": {
+                "description": "Ferramenta da tarefa; null quando o evento de criação, anterior à :4, não a registrava.",
+                "anyOf": [
+                  {
+                    "$ref": "urn:ads:common:id:1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "$ref": "urn:ads:common:queue-task-state:1"
+              },
+              "failure": {
+                "description": "Motivo registrado da falha; só em failed, e ausente quando o histórico não o traz. `task_text_not_sent`: o texto da tarefa não chegou inteiro à sessão aberta para ela.",
+                "enum": [
+                  "task_text_not_sent"
+                ]
+              }
+            },
+            "if": {
+              "required": [
+                "failure"
+              ]
+            },
+            "then": {
+              "properties": {
+                "state": {
+                  "const": "failed"
+                }
+              }
+            }
+          }
+        },
+        "more_tasks": {
+          "type": "boolean",
+          "description": "O limite do núcleo deixou tarefas fora de tasks."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "result": {
+        "queue_id": "queue-01",
+        "state": "stopped",
+        "policy": {
+          "attempt_limit": 2,
+          "admission_limit": 1000,
+          "window_seconds": 3600,
+          "window_admissions": 10,
+          "manual_window_admissions": 10,
+          "bug_rule_window_admissions": 3,
+          "clock_skew_seconds": 5,
+          "clock_rewind_seconds": 300,
+          "host_confirm_seconds": 60
+        },
+        "tasks": [
+          {
+            "id": "task-01",
+            "title": "Fix the flaky parser test",
+            "workspace_alias": "docs",
+            "tool": "example-tool",
+            "state": "queued"
+          }
+        ],
+        "more_tasks": false
+      }
+    }
+  ]
+}

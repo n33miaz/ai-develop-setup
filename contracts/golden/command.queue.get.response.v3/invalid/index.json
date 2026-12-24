@@ -1,0 +1,62 @@
+{
+  "01-missing-policy.json": {
+    "rule": "A resposta inclui policy mesmo quando seu valor é null.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "policy"
+    }
+  },
+  "02-zero-window.json": {
+    "rule": "A janela de admissão deve ser positiva.",
+    "keyword": "minimum",
+    "instancePath": "/result/policy/window_seconds"
+  },
+  "03-extra-field.json": {
+    "rule": "O resultado contém apenas a fila, o estado, a política, a sessão em execução e as tarefas.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result",
+    "params": {
+      "additionalProperty": "owner_id"
+    }
+  },
+  "04-null-session.json": {
+    "rule": "Sem tarefa em execução, running_session_id fica ausente, nunca null.",
+    "keyword": "type",
+    "instancePath": "/result/running_session_id"
+  },
+  "05-missing-tasks.json": {
+    "rule": "A resposta inclui tasks mesmo quando a fila não tem tarefa.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "tasks"
+    }
+  },
+  "06-missing-more-tasks.json": {
+    "rule": "A resposta diz se deixou tarefas de fora.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "more_tasks"
+    }
+  },
+  "07-unknown-state.json": {
+    "rule": "O estado é um dos estados da tarefa da fila.",
+    "keyword": "enum",
+    "instancePath": "/result/tasks/0/state"
+  },
+  "08-failure-outside-failed.json": {
+    "rule": "Só uma tarefa em failed traz o motivo da falha.",
+    "keyword": "const",
+    "instancePath": "/result/tasks/0/state"
+  },
+  "09-task-with-path.json": {
+    "rule": "A tarefa nomeia a pasta só pelo apelido, nunca pelo caminho.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result/tasks/0",
+    "params": {
+      "additionalProperty": "path"
+    }
+  }
+}

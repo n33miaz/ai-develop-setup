@@ -5,8 +5,9 @@ import recorded from '../../../contracts/golden/command.approval.list.response.v
 import policyChanged from '../../../contracts/golden/command.approval.list.response.v4/valid/06-policy-changed.json'
 import refused from '../../../contracts/golden/command.approval.list.response.v4/valid/04-refused-with-more.json'
 import unreadable from '../../../contracts/golden/command.approval.list.response.v4/valid/05-empty-with-unreadable.json'
-import queued from '../../../contracts/golden/command.queue.get.response.v2/valid/01-recorded-policy.json'
-import running from '../../../contracts/golden/command.queue.get.response.v2/valid/03-running-session.json'
+import queued from '../../../contracts/golden/command.queue.get.response.v3/valid/01-recorded-policy.json'
+import legacy from '../../../contracts/golden/command.queue.get.response.v3/valid/02-legacy-queue.json'
+import running from '../../../contracts/golden/command.queue.get.response.v3/valid/03-running-session.json'
 import {
   CAPACITY_EXCEEDED,
   HARNESS_NOT_CONFIGURED,
@@ -64,9 +65,27 @@ it('creates, starts and stops a queue using the reported state', async () => {
   const api = mockApi()
   api.get
     .mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CREATED))
-    .mockResolvedValueOnce({ queue_id: 'queue-01', state: 'stopped', policy: null })
-    .mockResolvedValueOnce({ queue_id: 'queue-01', state: 'enabled', policy: null })
-    .mockResolvedValueOnce({ queue_id: 'queue-01', state: 'stopped', policy: null })
+    .mockResolvedValueOnce({
+      queue_id: 'queue-01',
+      state: 'stopped',
+      policy: null,
+      tasks: [],
+      more_tasks: false,
+    })
+    .mockResolvedValueOnce({
+      queue_id: 'queue-01',
+      state: 'enabled',
+      policy: null,
+      tasks: [],
+      more_tasks: false,
+    })
+    .mockResolvedValueOnce({
+      queue_id: 'queue-01',
+      state: 'stopped',
+      policy: null,
+      tasks: [],
+      more_tasks: false,
+    })
   render(<QueuePanel api={api} />)
   const panel = open('Fila de tarefas')
   expect(panel.queryByRole('button', { name: 'Criar fila' })).toBeNull()
@@ -244,9 +263,13 @@ it('tells queue controls that did not start apart from a missing queue', async (
 
 it('offers to create a queue not created yet and refuses to start it', async () => {
   const api = mockApi()
-  api.get
-    .mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CREATED))
-    .mockResolvedValueOnce({ queue_id: 'queue-01', state: 'stopped', policy: null })
+  api.get.mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CREATED)).mockResolvedValueOnce({
+    queue_id: 'queue-01',
+    state: 'stopped',
+    policy: null,
+    tasks: [],
+    more_tasks: false,
+  })
   api.start.mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CREATED))
   render(<QueuePanel api={api} />)
   const panel = open('Fila de tarefas')
@@ -264,9 +287,13 @@ it('offers to create a queue not created yet and refuses to start it', async () 
 
 it('shows a failed query and a specific executor refusal', async () => {
   const api = mockApi()
-  api.get
-    .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce({ queue_id: 'queue-01', state: 'stopped', policy: null })
+  api.get.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+    queue_id: 'queue-01',
+    state: 'stopped',
+    policy: null,
+    tasks: [],
+    more_tasks: false,
+  })
   api.start.mockRejectedValueOnce(new CommandRefusal(HARNESS_NOT_CONFIGURED))
   render(<QueuePanel api={api} />)
   const panel = open('Fila de tarefas')
@@ -464,12 +491,18 @@ it('shows the limits recorded for the queue', async () => {
   expect(panel.getByText('Tentativas por tarefa: 2')).toBeVisible()
   expect(panel.getByText('Janela de admissão: 3600 s')).toBeVisible()
   expect(panel.getByText('Prazo de confirmação da sessão pelo host: 60 s')).toBeVisible()
-  expect(panel.getAllByRole('listitem')).toHaveLength(9)
+  expect(panel.getAllByRole('listitem')).toHaveLength(9 + queued.result.tasks.length)
   expect(panel.queryByText('A fila não tem limites registrados no histórico.')).toBeNull()
 })
 
 const catalog = { harnesses: ['claude', 'codex'], workdir_aliases: ['docs', 'repo'] }
-const stopped = { queue_id: 'queue-01', state: 'stopped', policy: null } as const
+const stopped: Awaited<ReturnType<Api['get']>> = {
+  queue_id: 'queue-01',
+  state: 'stopped',
+  policy: null,
+  tasks: [],
+  more_tasks: false,
+}
 
 async function openTaskForm(locale: 'pt-BR' | 'en' = 'pt-BR', api = mockApi()) {
   const t = createTranslator(locale)
@@ -717,6 +750,53 @@ it('shows the running session only while the queue reports one', async () => {
   expect(await panel.findByText('Fila parada.')).toBeVisible()
   expect(panel.queryByText(/Sessão em execução/)).toBeNull()
 })
+
+it.each(['pt-BR', 'en'] as const)(
+  'lists the queue tasks with their state in %s',
+  async (locale) => {
+    const t = createTranslator(locale)
+    const api = mockApi()
+    if (!isQueueGet(running) || !isQueueGet(legacy)) throw new Error('invalid queue fixture')
+    const shown: Awaited<ReturnType<Api['get']>> = running.result
+    const markup = '<img src=x onerror=alert(1)>'
+    const [first, ...others] = shown.tasks
+    if (!first) throw new Error('missing recorded task')
+    api.get
+      .mockResolvedValueOnce({ ...shown, tasks: [{ ...first, title: markup }, ...others] })
+      .mockResolvedValueOnce(legacy.result)
+      .mockResolvedValueOnce(stopped)
+    render(
+      <I18nContext.Provider value={t}>
+        <QueuePanel api={api} />
+      </I18nContext.Provider>,
+    )
+    const panel = open(t('queue.heading'))
+    await vi.waitFor(() => {
+      expect(panel.getByLabelText(t('queue.id'))).toHaveValue('queue-01')
+    })
+    const refresh = () =>
+      fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
+    refresh()
+    const list = await panel.findByRole('list', { name: t('queue.tasks') })
+    const rows = within(list).getAllByRole('listitem')
+    expect(rows).toHaveLength(shown.tasks.length)
+    shown.tasks.forEach((task, index) => {
+      expect(rows[index]).toHaveTextContent(index === 0 ? markup : (task.title ?? ''))
+      expect(rows[index]).toHaveTextContent(t(`queue.task.${task.state}`))
+      expect(rows[index]).toHaveTextContent(task.workspace_alias)
+      expect(rows[index]).toHaveTextContent(task.tool ?? '')
+    })
+    expect(list.querySelector('img')).toBeNull()
+    expect(panel.getAllByText(t('queue.failure.task_text_not_sent'))).toHaveLength(1)
+    expect(panel.getByText(t('queue.moreTasks'))).toBeVisible()
+
+    refresh()
+    expect(await panel.findByText(t('queue.taskUntitled', { value: 'task-01' }))).toBeVisible()
+    expect(panel.queryByText(t('queue.moreTasks'))).toBeNull()
+    refresh()
+    expect(await panel.findByText(t('queue.noTasks'))).toBeVisible()
+  },
+)
 
 it('tells the owner how many unreadable requests were left out', async () => {
   const api = mockApi()

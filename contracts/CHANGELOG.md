@@ -4,6 +4,7 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 
 ## 2026-12-24
 
+- Versão nova `command.queue.get.response:3`: acrescenta `tasks` (id, título, apelido da pasta, ferramenta, estado e motivo da falha, quando houver) e `more_tasks`. `contract.local-api.server-message:13` a usa no lugar da `:2`.
 - Campo opcional acrescentado (a versão não muda): `queue.task_state_changed:2`: `failure`, com o valor `task_text_not_sent`, aceito só do daemon em `running → failed`. Um daemon anterior a esta mudança recusa um stream que traga o campo.
 
 ## 2026-12-23

@@ -4,7 +4,7 @@ import {
   SUBSCRIPTION_REPLAY_UNAVAILABLE,
   type CommandRequestV1,
   type CommandQueueConfiguredResponseV1,
-  type CommandQueueGetResponseV2,
+  type CommandQueueGetResponseV3,
   type CommandUsageGetResponseV1,
   type CommandOrganizePlanResponseV1,
   type CommandOrganizeApplyResponseV1,
@@ -17,7 +17,7 @@ import {
 export type LocalCommandReply =
   | CommandResponseV2
   | ((
-      | CommandQueueGetResponseV2
+      | CommandQueueGetResponseV3
       | CommandQueueConfiguredResponseV1
       | CommandUsageGetResponseV1
       | CommandApprovalListResponseV4
