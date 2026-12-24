@@ -5,7 +5,11 @@ import type { HarnessListError } from './client'
 import { newCommand } from './command'
 import { createFakeCoreClient } from './fake'
 import type { CommandRequestV1 } from './contracts'
-import { HARNESS_NOT_CONFIGURED } from '../../../contracts/generated/ts/contract.local-api.error-code.v4.constants'
+import {
+  CAPACITY_EXCEEDED,
+  HARNESS_NOT_CONFIGURED,
+  INTERNAL_ERROR,
+} from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import { queueApprovals } from './queueApprovals'
 import { usageApi } from './usage'
 import { createWsCoreClient } from './ws'
@@ -153,6 +157,26 @@ describe('local WebSocket client', () => {
       await expect(result).resolves.toMatchObject({ result: { accepted: true } })
     }
 
+    const task = {
+      queue_id: 'queue-01',
+      title: 'Fix the flaky parser test',
+      workspace_alias: 'docs',
+      tool: 'example-tool',
+    }
+    const added = api.add(task)
+    expect(socket.sent.at(-1)).toMatchObject({
+      method: 'queue.add',
+      params: { ...task, _meta: { origin: 'local' } },
+    })
+    socket.answer(socket.sent.length - 1)
+    await expect(added).resolves.toMatchObject({ result: { accepted: true } })
+    const sent = socket.sent.length
+    await expect(api.add({ ...task, workspace_alias: 'C:/work/docs' })).rejects.toThrow(
+      'invalid local command',
+    )
+    expect(socket.sent).toHaveLength(sent)
+    expect(api.unconfirmedAdd()).toBeUndefined()
+
     const list = api.list()
     expect(socket.sent.at(-1)?.method).toBe('approval.list')
     socket.receive({
@@ -181,6 +205,40 @@ describe('local WebSocket client', () => {
     })
     await expect(refused).rejects.toMatchObject({ code: HARNESS_NOT_CONFIGURED })
     expect(client.getState()).toBe('connected')
+  })
+
+  it('reuses the key of an unconfirmed task until the core accepts it', async () => {
+    const { client, socket } = await connected()
+    const api = queueApprovals(client)
+    const task = { queue_id: 'queue-01', title: 'Fix it', workspace_alias: 'docs', tool: 'codex' }
+    const keys = () => socket.sent.slice(1).map(({ params }) => params._meta.idempotency_key)
+    const refuse = async (code: number) => {
+      const result = api.add(task)
+      const id = socket.sent.at(-1)?.id
+      socket.receive({ jsonrpc: '2.0', id, error: { code, message: 'refused' } })
+      await expect(result).rejects.toMatchObject({ code })
+    }
+    const accept = async (params: typeof task) => {
+      const result = api.add(params)
+      socket.answer(socket.sent.length - 1)
+      await result
+    }
+    await refuse(CAPACITY_EXCEEDED)
+    expect(api.unconfirmedAdd()).toBeUndefined()
+    await refuse(INTERNAL_ERROR)
+    expect(api.unconfirmedAdd()).toEqual(task)
+    // A later refusal says nothing about the attempt that got no confirmation.
+    await refuse(CAPACITY_EXCEEDED)
+    expect(api.unconfirmedAdd()).toEqual(task)
+    await accept({ ...task, title: 'Another task' })
+    expect(api.unconfirmedAdd()).toEqual(task)
+    await accept(task)
+    expect(api.unconfirmedAdd()).toBeUndefined()
+    await accept(task)
+    const [first, lost, retried, other, accepted, repeated] = keys()
+    expect(retried).toBe(lost)
+    expect(accepted).toBe(lost)
+    expect(new Set([first, lost, other, repeated]).size).toBe(4)
   })
 
   it('accepts the oldest retained event when replay starts from zero', async () => {

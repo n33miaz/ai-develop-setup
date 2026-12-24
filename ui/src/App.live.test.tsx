@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -6,6 +6,7 @@ import {
   HarnessListError,
   type CommandRequestV1,
   type CommandResponseV2,
+  type CoreClient,
   type FakeCoreClient,
   type SubscriptionEndCode,
 } from './api'
@@ -155,6 +156,50 @@ describe('tool list', () => {
       })
     },
   )
+
+  it('offers the tools and folders the core reports for a new queue task', async () => {
+    const client: CoreClient = createFakeCoreClient({
+      harnesses: ['codex'],
+      workdir_aliases: ['repo'],
+    })
+    const send = vi.spyOn(client, 'send').mockImplementation((command) => {
+      expect(isLocalCommand(command)).toBe(true)
+      const reply = { jsonrpc: '2.0' as const, id: command.id }
+      const queue_id = 'queue-01'
+      if (command.method === 'queue.configured')
+        return Promise.resolve({ ...reply, result: { queue_id } })
+      if (command.method === 'queue.get')
+        return Promise.resolve({ ...reply, result: { queue_id, state: 'stopped', policy: null } })
+      return Promise.resolve({ ...reply, result: { accepted: true, replayed: false } })
+    })
+    const t = createTranslator('en')
+    render(
+      <I18nContext value={t}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    await screen.findByRole('button', { name: 'Open codex' })
+    const details = screen.getByText(t('queue.heading')).closest('details')
+    if (!details) throw new Error('missing panel')
+    details.open = true
+    await screen.findByText(t('queue.configured', { value: 'queue-01' }))
+    const refresh = within(details).getByRole('button', { name: t('controls.refresh') })
+    fireEvent.click(refresh)
+    fireEvent.change(await screen.findByLabelText(t('queue.taskTitle')), {
+      target: { value: 'Fix the parser' },
+    })
+    fireEvent.change(screen.getByLabelText(t('queue.taskFolder')), { target: { value: 'repo' } })
+    fireEvent.change(screen.getByLabelText(t('queue.taskTool')), { target: { value: 'codex' } })
+    fireEvent.click(screen.getByRole('button', { name: t('queue.add') }))
+    expect(await screen.findByText(t('controls.saved'))).toBeVisible()
+    const added = send.mock.calls.find(([command]) => command.method === 'queue.add')
+    expect(added?.[0].params).toMatchObject({
+      queue_id: 'queue-01',
+      title: 'Fix the parser',
+      workspace_alias: 'repo',
+      tool: 'codex',
+    })
+  })
 
   it('uses the tools and folder alias the core reports, ignoring the build-time list', async () => {
     const client = createFakeCoreClient({ harnesses: ['codex'], workdir_aliases: ['repo'] })

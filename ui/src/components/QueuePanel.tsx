@@ -1,7 +1,11 @@
 import { useRef, useState, type SubmitEvent } from 'react'
+import type { HarnessCatalog } from '../api'
 import { CommandRefusal, type queueApprovals } from '../api/queueApprovals'
+import { isQueueTaskTitle, isWorkdirAlias } from '../api/wire'
 import {
+  CAPACITY_EXCEEDED,
   HARNESS_NOT_CONFIGURED,
+  INTERNAL_ERROR,
   METHOD_NOT_FOUND,
   QUEUE_ALREADY_CREATED,
   QUEUE_ALREADY_ENABLED,
@@ -29,7 +33,7 @@ const limits: readonly (keyof Policy)[] = [
   'clock_rewind_seconds',
   'host_confirm_seconds',
 ]
-type Action = 'create' | 'start' | 'stop'
+type Action = 'add' | 'create' | 'start' | 'stop'
 
 const refusals: Partial<Record<number, MessageKey>> = {
   [QUEUE_NOT_CONFIGURED]: 'queue.unconfigured',
@@ -40,16 +44,32 @@ const refusals: Partial<Record<number, MessageKey>> = {
   [QUEUE_ALREADY_ENABLED]: 'queue.alreadyEnabled',
 }
 
+const addRefusals: typeof refusals = {
+  ...refusals,
+  [CAPACITY_EXCEEDED]: 'queue.addLimit',
+  [QUEUE_NOT_CREATED]: 'queue.missing',
+  [INTERNAL_ERROR]: 'controls.failed',
+}
+
+/** Recusas de uma tarefa que desmentem o estado mostrado. */
+const outdated: readonly number[] = [QUEUE_NOT_CONFIGURED, QUEUE_NOT_FOUND, QUEUE_NOT_CREATED]
+
 const discoveryRefusals: Partial<Record<number, MessageKey>> = {
   [QUEUE_NOT_CONFIGURED]: 'queue.unconfigured',
   [METHOD_NOT_FOUND]: 'queue.discoveryUnsupported',
 }
 
-export function QueuePanel({ api }: { api: Api }) {
+export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: HarnessCatalog | null }) {
   const t = useT()
-  const [id, setId] = useState('')
+  // Losing the connection unmounts the panel; the unconfirmed task comes back filled in.
+  const [unconfirmed, setUnconfirmed] = useState(() => api.unconfirmedAdd())
+  const [id, setId] = useState(unconfirmed?.queue_id ?? '')
   const [state, setState] = useState<State>()
   const [policy, setPolicy] = useState<Queue['policy']>(null)
+  const [session, setSession] = useState<string>()
+  const [title, setTitle] = useState(unconfirmed?.title ?? '')
+  const [folder, setFolder] = useState(unconfirmed?.workspace_alias ?? '')
+  const [tool, setTool] = useState(unconfirmed?.tool ?? '')
   const [message, setMessage] = useState<MessageKey>()
   const [discoveryNotice, setDiscoveryNotice] = useState<MessageKey>()
   const [busy, setBusy] = useState(false)
@@ -85,32 +105,52 @@ export function QueuePanel({ api }: { api: Api }) {
     )
   }
 
-  async function run(action?: Action) {
-    if (lock.current) return
-    lock.current = true
-    setBusy(true)
+  function forget() {
     setMessage(undefined)
     setState(undefined)
     setPolicy(null)
+    setSession(undefined)
+  }
+
+  async function run(action?: Action) {
+    if (lock.current) return
+    const text = title.trim().replace(/\s+/g, ' ')
+    if (action === 'add' && !isQueueTaskTitle(text)) {
+      setMessage('queue.taskTitleInvalid')
+      return
+    }
+    lock.current = true
+    setBusy(true)
+    if (action === 'add') setMessage(undefined)
+    else forget()
     let changed = false
     try {
-      if (action) {
+      if (action === 'add') {
+        await api.add({ queue_id: id, title: text, workspace_alias: folder, tool })
+        setTitle((current) => (current === title ? '' : current))
+        setUnconfirmed(api.unconfirmedAdd())
+      } else if (action) {
         await api[action](id)
-        changed = true
       }
+      changed = action !== undefined
       const queue = await api.get(id)
       setState(queue.state)
       setPolicy(queue.policy)
+      setSession(queue.running_session_id)
       if (action) setMessage('controls.saved')
     } catch (error) {
       if (!action && error instanceof CommandRefusal && error.code === QUEUE_NOT_CREATED) {
         setState('missing')
       } else {
+        if (action === 'add' && !changed) {
+          setUnconfirmed(api.unconfirmedAdd())
+          if (error instanceof CommandRefusal && outdated.includes(error.code)) forget()
+        }
         setMessage(
           changed
             ? 'queue.savedRefreshFailed'
             : error instanceof CommandRefusal
-              ? (refusals[error.code] ?? 'controls.refused')
+              ? ((action === 'add' ? addRefusals : refusals)[error.code] ?? 'controls.refused')
               : 'controls.failed',
         )
       }
@@ -124,6 +164,12 @@ export function QueuePanel({ api }: { api: Api }) {
     event.preventDefault()
     void run()
   }
+
+  const tools = catalog?.harnesses ?? []
+  const reported = catalog?.workdir_aliases ?? []
+  // The core also reports aliases that `queue.add` refuses, such as `Docs` and `team:docs`.
+  const folders = reported.filter(isWorkdirAlias)
+  const canAdd = tools.length > 0 && folders.length > 0
 
   return (
     <details
@@ -145,9 +191,7 @@ export function QueuePanel({ api }: { api: Api }) {
               disabled={busy}
               onChange={(event) => {
                 setId(event.target.value)
-                setState(undefined)
-                setPolicy(null)
-                setMessage(undefined)
+                forget()
               }}
             />
           </label>
@@ -163,7 +207,11 @@ export function QueuePanel({ api }: { api: Api }) {
               : t(message)}
           </p>
         )}
+        {unconfirmed && (
+          <p role="alert">{t('queue.addUnconfirmed', { value: unconfirmed.title })}</p>
+        )}
         {state && <p>{t(`queue.${state}`)}</p>}
+        {session && <p>{t('queue.runningSession', { value: session })}</p>}
         {state && state !== 'missing' && !policy && <p>{t('queue.limitsNotRecorded')}</p>}
         {state && state !== 'missing' && policy && (
           <>
@@ -182,6 +230,66 @@ export function QueuePanel({ api }: { api: Api }) {
           <button onClick={() => void run('start')}>{t('queue.start')}</button>
         )}
         {state === 'enabled' && <button onClick={() => void run('stop')}>{t('queue.stop')}</button>}
+        {state && state !== 'missing' && !canAdd && (
+          <p>
+            {t(
+              tools.length > 0 && reported.length > 0
+                ? 'queue.addFoldersIncompatible'
+                : 'queue.addUnavailable',
+            )}
+          </p>
+        )}
+        {state && state !== 'missing' && canAdd && (
+          <form
+            className={styles.picker}
+            onSubmit={(event) => {
+              event.preventDefault()
+              void run('add')
+            }}
+          >
+            <label>
+              {t('queue.taskTitle')}{' '}
+              <input
+                required
+                value={title}
+                onChange={(event) => {
+                  setTitle(event.target.value)
+                }}
+              />
+            </label>
+            <label>
+              {t('queue.taskFolder')}{' '}
+              <select
+                required
+                value={folder}
+                onChange={(event) => {
+                  setFolder(event.target.value)
+                }}
+              >
+                <option value="">{t('queue.choose')}</option>
+                {folders.map((alias) => (
+                  <option key={alias}>{alias}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t('queue.taskTool')}{' '}
+              <select
+                required
+                value={tool}
+                onChange={(event) => {
+                  setTool(event.target.value)
+                }}
+              >
+                <option value="">{t('queue.choose')}</option>
+                {tools.map((harness) => (
+                  <option key={harness}>{harness}</option>
+                ))}
+              </select>
+            </label>
+            <button>{t('queue.add')}</button>
+          </form>
+        )}
       </div>
     </details>
   )

@@ -22,6 +22,22 @@ export const ptBR = {
   'queue.clock_skew_seconds': 'Tolerância de relógio adiantado: {value} s',
   'queue.clock_rewind_seconds': 'Tolerância de relógio atrasado: {value} s',
   'queue.host_confirm_seconds': 'Prazo de confirmação da sessão pelo host: {value} s',
+  'queue.runningSession': 'Sessão em execução: {value}',
+  'queue.taskTitle': 'Texto da tarefa',
+  'queue.taskFolder': 'Pasta de trabalho',
+  'queue.taskTool': 'Ferramenta',
+  'queue.choose': 'Escolha…',
+  'queue.add': 'Adicionar tarefa',
+  'queue.addUnavailable':
+    'Para adicionar tarefas, o núcleo precisa informar ao menos uma ferramenta e uma pasta de trabalho.',
+  'queue.addFoldersIncompatible':
+    'Nenhum apelido de pasta de trabalho serve para a fila. Cadastre um só com letras minúsculas, dígitos, ponto, hífen ou sublinhado.',
+  'queue.addUnconfirmed':
+    'O núcleo não confirmou a tarefa “{value}”, que pode já estar na fila. Para confirmar sem duplicar, consulte a fila e adicione de novo com o mesmo texto, pasta e ferramenta, sem recarregar a página.',
+  'queue.addLimit':
+    'A fila não aceita mais tarefas agora. Confira os limites registrados e tente mais tarde.',
+  'queue.taskTitleInvalid':
+    'O texto da tarefa precisa de uma letra ou um número, até 120 caracteres e nenhum caractere de controle.',
   'queue.create': 'Criar fila',
   'queue.start': 'Ligar fila',
   'queue.stop': 'Parar fila',
@@ -240,6 +256,22 @@ export const en: Record<MessageKey, string> = {
   'queue.clock_skew_seconds': 'Tolerance for a clock ahead: {value} s',
   'queue.clock_rewind_seconds': 'Tolerance for a clock behind: {value} s',
   'queue.host_confirm_seconds': 'Deadline for the host to confirm the session: {value} s',
+  'queue.runningSession': 'Running session: {value}',
+  'queue.taskTitle': 'Task text',
+  'queue.taskFolder': 'Work folder',
+  'queue.taskTool': 'Tool',
+  'queue.choose': 'Choose…',
+  'queue.add': 'Add task',
+  'queue.addUnavailable':
+    'To add tasks, the core must report at least one tool and one work folder.',
+  'queue.addFoldersIncompatible':
+    'No work folder alias is valid for the queue. Register one with only lowercase letters, digits, dots, hyphens or underscores.',
+  'queue.addUnconfirmed':
+    'The core did not confirm the task “{value}”, which may already be in the queue. To confirm it without a duplicate, refresh the queue and add it again with the same text, folder and tool, without reloading the page.',
+  'queue.addLimit':
+    'The queue accepts no more tasks right now. Check the recorded limits and try again later.',
+  'queue.taskTitleInvalid':
+    'The task text needs a letter or a number, at most 120 characters and no control characters.',
   'queue.create': 'Create queue',
   'queue.start': 'Start queue',
   'queue.stop': 'Stop queue',
