@@ -15,6 +15,11 @@ max_removed_lines = 3
 lock_timeout_seconds = 10.0
 write_attempts = 5
 
+[handoff]
+max_lines = 8
+max_line_chars = 160
+due_soon_days = 3
+
 [check]
 max_file_bytes = 1048576
 denied_path_pattern = "(credential|auth|token|secret|keychain|\\.env|\\.claude\\.json|id_rsa|id_ed25519)"

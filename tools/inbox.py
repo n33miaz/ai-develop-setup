@@ -2,6 +2,7 @@
 
 Commands, file format, sync rules and parameters: `docs/inbox.md` and `defaults/inbox.toml`.
 Exit code 0 on success, 1 on a refused or failed operation, 2 on usage errors.
+`handoff` exits 0 even when the inbox is unavailable.
 """
 
 import argparse
@@ -15,6 +16,8 @@ import sys
 import tempfile
 import time
 import tomllib
+import unicodedata
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +37,9 @@ def load_config(path=CONFIG, overrides=None):
     try:
         with open(path, "rb") as fh:
             config = tomllib.load(fh)
+        # A custom config written before this section existed keeps working.
+        with open(CONFIG, "rb") as fh:
+            config["handoff"] = {**tomllib.load(fh)["handoff"], **config.get("handoff", {})}
         return _checked_config(config, overrides)
     except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
         raise InboxError("invalid inbox config %s: %s" % (path, error)) from None
@@ -71,6 +77,9 @@ def _checked_config(config, overrides):
     _positive_int(config["check"]["max_file_bytes"], "check.max_file_bytes", 1)
     _positive_int(config["sync"]["write_attempts"], "sync.write_attempts", 1)
     _positive_int(config["sync"]["max_removed_lines"], "sync.max_removed_lines", 0)
+    _positive_int(config["handoff"]["max_lines"], "handoff.max_lines", 1)
+    _positive_int(config["handoff"]["max_line_chars"], "handoff.max_line_chars", 20)
+    _positive_int(config["handoff"]["due_soon_days"], "handoff.due_soon_days", 0)
     re.compile(config["check"]["denied_path_pattern"], re.I)
     return config
 
@@ -364,8 +373,71 @@ def snapshot(config):
     """The store as the next sync would see it, without writing store or file."""
     with locked(config):
         store = load_store(config["paths"]["store"])
-        warnings = import_edits(store, read_text(config["paths"]["markdown"]), config)
-    return store, warnings
+        markdown = read_text(config["paths"]["markdown"])
+    return store, import_edits(store, markdown, config)
+
+
+def one_line(text):
+    """`text` without control, invisible formatting or surrogate characters, on a single line."""
+    kept = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in ("Cc", "Zl", "Zp"):
+            kept.append(" ")
+        elif category not in ("Cf", "Cs"):
+            kept.append(char)
+    return " ".join("".join(kept).split())
+
+
+def handoff_lines(store, config, today):
+    """One line of counts, then the urgent, overdue and due-soon items, within the configured limits."""
+    settings = config["handoff"]
+    urgent = config["items"]["priorities"][0]
+    items = open_items(store, config)
+    groups = {"urgent": [], "overdue": [], "soon": []}
+    overdue = soon = 0
+    for item in items:
+        due, label = item["due"], item["priority"]
+        days = (datetime.date.fromisoformat(due) - today).days if due and valid_date(due) else None
+        late = days is not None and days < 0
+        near = days is not None and 0 <= days <= settings["due_soon_days"]
+        overdue += late
+        soon += near
+        if days is not None:
+            label += ", %s %s" % ("overdue" if late else "due", due)
+        group = "urgent" if item["priority"] == urgent else "overdue" if late else "soon" if near else None
+        if group:
+            groups[group].append("- #%d %s: %s" % (item["id"], label, item["text"]))
+    selected = groups["urgent"] + groups["overdue"] + groups["soon"]
+    shown = selected[: settings["max_lines"] - 1]
+
+    summary = "Owner inbox: %d open, %d overdue, %d due soon" % (len(items), overdue, soon)
+    if len(shown) < len(selected):
+        summary += ", listing %d of %d" % (len(shown), len(selected))
+    counts = Counter(item["priority"] for item in items)
+    if counts:
+        summary += "; " + ", ".join("%s %d" % pair for pair in counts.items())
+    limit = settings["max_line_chars"]
+    lines = [one_line(line) for line in [summary] + shown]
+    return [line if len(line) <= limit else line[: limit - 3].rstrip() + "..." for line in lines]
+
+
+def print_handoff(config_path, overrides):
+    try:
+        config = load_config(config_path, overrides)
+        # Checked before the lock, which would create the folder of an inbox that does not exist.
+        if not any(config["paths"][key].exists() for key in ("store", "markdown")):
+            raise InboxError("no inbox at %s" % config["paths"]["store"])
+        store, warnings = snapshot(config)
+        lines = handoff_lines(store, config, datetime.date.today())
+    except Exception as error:  # no inbox problem may fail the handoff that includes the block
+        reason = one_line(str(error)) or type(error).__name__
+        print("inbox: handoff block unavailable: %s" % reason, file=sys.stderr)
+        return 0
+    print("\n".join(lines))
+    for warning in warnings:
+        print("inbox: warning: %s" % warning, file=sys.stderr)
+    return 0
 
 
 def add(config, text, priority=None, due=None, check_path=None, pattern=None):
@@ -464,6 +536,7 @@ def build_parser():
     listing.add_argument("--json", action="store_true")
     commands.add_parser("render")
     commands.add_parser("check")
+    commands.add_parser("handoff", help="print a short read-only summary for a session handoff")
     return parser
 
 
@@ -472,8 +545,11 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
+    overrides = {k: getattr(args, k) for k in ("store", "markdown", "lock")}
+    if args.command == "handoff":
+        return print_handoff(args.config, overrides)
     try:
-        config = load_config(args.config, {k: getattr(args, k) for k in ("store", "markdown", "lock")})
+        config = load_config(args.config, overrides)
         if args.command == "add":
             ident, warnings = add(config, args.text, args.priority, args.due, args.check_path, args.check_pattern)
             print("added %d" % ident)
