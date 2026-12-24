@@ -23,7 +23,7 @@ use crate::{
         journal_error_message,
     },
     installer_config::InstallerConfig,
-    journal,
+    journal, supervisor,
 };
 use ads_launcher::readiness_timing::ReadinessSettings;
 
@@ -231,6 +231,8 @@ fn run_with_check(
         allow_downgrade,
     } = mode;
     require_consent(consent, dry_run)?;
+    // The daemon check refuses such a session, which must not cost the version a rollback.
+    supervisor::user_session().map_err(|error| format!("nothing was changed: {error}"))?;
     let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
     let settings = CheckSettings {
         timeout_ms: config.activation_check_timeout_ms,

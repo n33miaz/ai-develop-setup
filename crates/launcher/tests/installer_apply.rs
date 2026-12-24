@@ -342,6 +342,22 @@ fn write_next_package(scratch: &Scratch) {
 }
 
 fn write_package(scratch: &Scratch, dir: &str, build: &str, created_at: &str, content: &[u8]) {
+    // On Windows the update starts these before it keeps the new version.
+    #[cfg(windows)]
+    let programs = &stub::PROGRAMS[..];
+    #[cfg(not(windows))]
+    let programs = &[];
+    write_package_with(scratch, dir, build, created_at, content, programs);
+}
+
+fn write_package_with(
+    scratch: &Scratch,
+    dir: &str,
+    build: &str,
+    created_at: &str,
+    content: &[u8],
+    programs: &[&str],
+) {
     let package = scratch.0.join(dir);
     fs::create_dir_all(package.join("bin")).unwrap();
     fs::write(package.join("bin/daemon"), content).unwrap();
@@ -352,12 +368,12 @@ fn write_package(scratch: &Scratch, dir: &str, build: &str, created_at: &str, co
             .collect();
         json!({ "path": path, "sha256": format!("sha256:{digest}") })
     };
-    #[allow(unused_mut)]
     let mut files = vec![entry("bin/daemon", content)];
-    // On Windows the update starts these before it keeps the new version.
-    #[cfg(windows)]
-    for name in stub::PROGRAMS {
+    for name in programs {
+        #[cfg(windows)]
         let program = stub::program(&scratch.0);
+        #[cfg(not(windows))]
+        let program = b"";
         fs::write(package.join(name), program).unwrap();
         files.push(entry(name, program));
     }
@@ -399,6 +415,29 @@ fn update_without_consent_changes_nothing() {
     assert_eq!(fs::read(product.join("current")).unwrap(), current);
     assert_eq!(fs::read(&journal).unwrap(), entries);
     assert!(!product.join("versions").join(NEXT_BUILD).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_daemon_check_that_cannot_run_says_why() {
+    let scratch = Scratch::new("update-check-cause");
+    assert!(scratch.apply(&["--consent"]).status.success());
+    let created_at = "2030-01-03T03:04:05Z";
+    write_package_with(&scratch, "pkg2", NEXT_BUILD, created_at, NEXT_CONTENT, &[]);
+
+    let failed = scratch.run(&[
+        "--update",
+        "--consent",
+        "--package",
+        "pkg2",
+        "--public-key",
+        "test.pub",
+    ]);
+
+    assert!(!failed.status.success(), "{failed:?}");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("check_rejected"), "{stderr}");
+    assert!(stderr.contains("the version lacks a program"), "{stderr}");
 }
 
 #[test]

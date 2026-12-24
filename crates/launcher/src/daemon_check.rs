@@ -5,14 +5,15 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ads_private_dir::{Identity, create_dir};
 
 use crate::{
-    Config, DAEMON_LOCK_FILE, activation_check::Observation, console, installation_commands,
-    shell_command, supervisor,
+    Config, DAEMON_LOCK_FILE, activation_check::Observation, console, install::is_transient,
+    installation_commands, shell_command, supervisor,
 };
 
 const HOST_CONFIG_FILE: &str = "ptyhost.toml";
@@ -20,6 +21,7 @@ const HOST_CONFIG_FILE: &str = "ptyhost.toml";
 /// Private control folder of one check. Dropping it removes only the files the check creates.
 struct ControlFolder {
     path: PathBuf,
+    channel: String,
     files: [String; 3],
 }
 
@@ -33,15 +35,17 @@ impl ControlFolder {
         let name = format!("daemon-check-{}-{stamp}", std::process::id());
         let path = parent.join(&name);
         create_dir(&path, &Identity::current()?)?;
-        let folder = Self {
+        Ok(Self {
             path,
+            channel: name,
             files: [HOST_CONFIG_FILE, lock_file, DAEMON_LOCK_FILE].map(str::to_owned),
-        };
-        fs::write(
-            folder.path.join(HOST_CONFIG_FILE),
-            format!("channel_name = \"{name}\"\n"),
-        )?;
-        Ok(folder)
+        })
+    }
+
+    fn write_host_config(&self) -> io::Result<PathBuf> {
+        let path = self.path.join(HOST_CONFIG_FILE);
+        fs::write(&path, format!("channel_name = \"{}\"\n", self.channel))?;
+        Ok(path)
     }
 }
 
@@ -60,8 +64,9 @@ impl Drop for ControlFolder {
     }
 }
 
-/// One attempt of at most `remaining`; every process it starts has ended when it returns.
-/// `IntactInTime` means the daemon answered, `Pending` that the time ran out first. `root` receives the
+/// Observes for at most `remaining`; every process it starts has ended when it returns.
+/// `IntactInTime` means the daemon answered, `Pending` that the time ran out first, also when a
+/// file stayed held by another process. The cause of a failure goes to stderr. `root` receives the
 /// temporary control folder and must be outside `version`.
 pub(crate) fn observe(
     version: &Path,
@@ -69,14 +74,60 @@ pub(crate) fn observe(
     poll_ms: u64,
     remaining: Duration,
 ) -> Observation {
-    match attempt(version, root, poll_ms, remaining) {
-        Ok(()) => Observation::IntactInTime,
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => Observation::Pending,
-        Err(_) => Observation::Rejected,
+    observe_with(version, root, poll_ms, remaining, |cause| {
+        eprintln!("ads-launcher: daemon readiness check: {cause}");
+    })
+}
+
+/// `report` receives each cause once in a row, however many attempts repeat it.
+fn observe_with(
+    version: &Path,
+    root: &Path,
+    poll_ms: u64,
+    remaining: Duration,
+    mut report: impl FnMut(&str),
+) -> Observation {
+    let start = Instant::now();
+    let left = || remaining.saturating_sub(start.elapsed());
+    // Kept between attempts, so a held file never leaves more than one folder behind.
+    let mut control = None;
+    let mut reported = None;
+    loop {
+        let Err(error) = attempt(version, root, poll_ms, left(), &mut control) else {
+            return Observation::IntactInTime;
+        };
+        if error.kind() == io::ErrorKind::TimedOut {
+            return Observation::Pending;
+        }
+        let cause = error.to_string();
+        if reported.as_ref() != Some(&cause) {
+            report(&cause);
+            reported = Some(cause);
+        }
+        if !worth_retrying(&error) {
+            return Observation::Rejected;
+        }
+        let left = left();
+        if left.is_zero() {
+            return Observation::Pending;
+        }
+        thread::sleep(Duration::from_millis(poll_ms).min(left));
     }
 }
 
-fn attempt(version: &Path, root: &Path, poll_ms: u64, remaining: Duration) -> io::Result<()> {
+/// Another process briefly holding a file says nothing about the version. Ctrl+C also arrives as
+/// `Interrupted`, and must end the check.
+fn worth_retrying(error: &io::Error) -> bool {
+    error.kind() != io::ErrorKind::Interrupted && is_transient(error)
+}
+
+fn attempt(
+    version: &Path,
+    root: &Path,
+    poll_ms: u64,
+    remaining: Duration,
+    control: &mut Option<ControlFolder>,
+) -> io::Result<()> {
     let deadline = Instant::now()
         .checked_add(remaining)
         .ok_or_else(|| io::Error::other("daemon check timeout is too long"))?;
@@ -92,9 +143,12 @@ fn attempt(version: &Path, root: &Path, poll_ms: u64, remaining: Duration) -> io
     }
     // Ctrl+C then ends the check, and the update returns to the previous version.
     console::install_console_handler()?;
-    let control = ControlFolder::create(root, &config.lock_file)?;
+    let control = match control {
+        Some(control) => control,
+        None => control.insert(ControlFolder::create(root, &config.lock_file)?),
+    };
+    config.ptyhost_config = Some(control.write_host_config()?);
     config.control_dir = control.path.clone();
-    config.ptyhost_config = Some(control.path.join(HOST_CONFIG_FILE));
     config.poll_ms = poll_ms;
     config.readiness_deadline = Some(deadline);
     config.without_storage = true;

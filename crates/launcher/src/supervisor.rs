@@ -471,6 +471,18 @@ fn session_identity() -> io::Result<Identity> {
     Identity::current()
 }
 
+/// The identity of this session, refused when what it creates would not belong to the user.
+pub(crate) fn user_session() -> io::Result<Identity> {
+    let local = session_identity()?;
+    if !local.creates_as_user() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            ads_private_dir::ELEVATED_SESSION,
+        ));
+    }
+    Ok(local)
+}
+
 fn run_with_interrupt(
     config: &Config,
     control: &Path,
@@ -480,15 +492,9 @@ fn run_with_interrupt(
     started: SystemTime,
     mut interrupted: impl FnMut() -> bool,
 ) -> io::Result<()> {
-    let local = session_identity()?;
     // The daemon and the host would create files the next run refuses; stop before any of
     // them, or the control folder, exists.
-    if !local.creates_as_user() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            ads_private_dir::ELEVATED_SESSION,
-        ));
-    }
+    let local = user_session()?;
     let control = ControlDir::open(control, &local)?;
     let _lock = open_lock(&control, &config.lock_file)?;
     // The daemon opens its lock by path; checking it here refuses one left open to other

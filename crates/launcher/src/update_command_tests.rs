@@ -5,7 +5,13 @@ use std::{
 };
 
 use super::*;
-use crate::{install, plan::UserEnv, rollback, supervisor::tests::TestDir, verify::PackageLimits};
+use crate::{
+    install,
+    plan::UserEnv,
+    rollback,
+    supervisor::tests::{TestDir, as_administrator},
+    verify::PackageLimits,
+};
 
 const V1: &str = "dev-20300102-0123456";
 const V2: &str = "dev-20300103-0123457";
@@ -834,6 +840,31 @@ fn update_rolls_back_when_the_new_daemon_is_not_ready() {
         );
         assert_eq!(activation_history(&data).last().unwrap(), V1);
     }
+}
+
+#[test]
+fn an_elevated_session_is_refused_before_the_version_changes() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let before = journal_entries(&data).len();
+
+    let error = as_administrator(|| {
+        update_with_daemon(&data, &package_of(V2, b"daemon two"), |_, _, _| {
+            Observation::Intact
+        })
+    })
+    .unwrap_err();
+
+    assert!(
+        error.contains(ads_private_dir::ELEVATED_SESSION) && error.contains("nothing was changed"),
+        "{error}"
+    );
+    assert_eq!(
+        product(&data).current_version().unwrap().as_deref(),
+        Some(V1)
+    );
+    assert!(!product(&data).version_dir(V2).exists());
+    assert_eq!(journal_entries(&data).len(), before);
 }
 
 #[test]

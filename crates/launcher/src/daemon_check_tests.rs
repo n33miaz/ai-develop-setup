@@ -84,3 +84,47 @@ fn a_version_without_a_program_is_rejected_before_anything_starts() {
     assert_eq!(observe(&version, &root.0, 20, LIMIT), Observation::Rejected);
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
+
+/// Keeps other programs, and this one, from opening `file` while the handle lives.
+fn hold(file: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(file)
+        .unwrap()
+}
+
+#[test]
+fn a_file_held_for_a_moment_does_not_condemn_the_version() {
+    let (root, version) = installed("");
+    let held = hold(&version.join("ads-shell.exe"));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(held);
+    });
+    let answer = observe(&version, &root.0, 20, LIMIT);
+    release.join().unwrap();
+    assert_eq!(answer, Observation::IntactInTime);
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+}
+
+#[test]
+fn a_file_held_until_the_deadline_is_pending_and_its_cause_is_reported_once() {
+    let (root, version) = installed("");
+    let held = hold(&version.join("ads-shell.exe"));
+    let mut causes = Vec::new();
+    let answer = observe_with(&version, &root.0, 20, Duration::from_secs(2), |cause| {
+        causes.push(cause.to_owned());
+    });
+    drop(held);
+    assert_eq!(answer, Observation::Pending);
+    assert_eq!(causes, [io::Error::from_raw_os_error(32).to_string()]);
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+}
+
+#[test]
+fn an_interrupt_is_never_retried() {
+    assert!(!worth_retrying(&io::ErrorKind::Interrupted.into()));
+    assert!(worth_retrying(&io::Error::from_raw_os_error(32)));
+}

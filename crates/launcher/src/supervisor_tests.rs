@@ -243,10 +243,8 @@ fn alone(name: &str, verify: impl FnOnce(&Path)) -> Option<TestDir> {
     None
 }
 
-#[test]
-fn a_session_that_creates_as_administrators_starts_nothing() {
-    let dir = TestDir::new();
-    let control = dir.0.join("control");
+/// Runs `body` as an elevated session, whose new files belong to Administrators.
+pub(crate) fn as_administrator<T>(body: impl FnOnce() -> T) -> T {
     let user = Identity::current().unwrap().user;
     SESSION.with(|session| {
         *session.borrow_mut() = Some(Identity {
@@ -254,16 +252,26 @@ fn a_session_that_creates_as_administrators_starts_nothing() {
             default_owner: "S-1-5-32-544".into(),
         });
     });
-    let refused = run_with_interrupt(
-        &config(),
-        &control,
-        fixture(None),
-        fixture(None),
-        None,
-        SystemTime::now(),
-        || panic!("nothing may run in this session"),
-    );
+    let result = body();
     SESSION.with(|session| session.borrow_mut().take());
+    result
+}
+
+#[test]
+fn a_session_that_creates_as_administrators_starts_nothing() {
+    let dir = TestDir::new();
+    let control = dir.0.join("control");
+    let refused = as_administrator(|| {
+        run_with_interrupt(
+            &config(),
+            &control,
+            fixture(None),
+            fixture(None),
+            None,
+            SystemTime::now(),
+            || panic!("nothing may run in this session"),
+        )
+    });
     let error = refused.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(error.to_string(), ads_private_dir::ELEVATED_SESSION);
