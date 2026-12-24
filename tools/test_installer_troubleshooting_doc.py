@@ -71,11 +71,14 @@ class InstallerTroubleshootingDoc(unittest.TestCase):
         self.assertNotIn("Falha ou interrupção mantém a versão anterior como a atual.", section)
         self.assertIn("pode já ser a atual", section)
 
-    def test_unrecorded_activation_blocks_rollback(self):
+    def test_unrecorded_activation_can_be_rolled_back(self):
         section = self._update_section()
         self.assertNotIn("não há o que repetir", section)
-        self.assertIn("is not in the installation journal", section)
-        self.assertIn("--rollback-apply", section)
+        line = next(l for l in section.splitlines() if "antes da linha do diário" in l)
+        self.assertIn("use `--rollback-apply`", line)
+        self.assertIn("grava a ativação que faltou e volta", line)
+        self.assertNotIn("fica indisponível", line)
+        self.assertRegex(line, "só recusa.*is not in the installation journal.*recibo")
 
     def test_update_dry_run_example_has_package_and_caveat(self):
         section = self._update_section()

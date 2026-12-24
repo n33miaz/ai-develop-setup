@@ -330,7 +330,7 @@ fn an_unreadable_journal_is_reported_without_its_content() {
 }
 
 #[test]
-fn a_current_version_missing_from_the_journal_offers_no_previous_version() {
+fn a_current_version_missing_from_the_journal_needs_a_receipt_to_offer_the_previous_one() {
     let data = TestDir::new();
     let profile = TestDir::new();
     install(&data, V1, b"one");
@@ -348,6 +348,23 @@ fn a_current_version_missing_from_the_journal_offers_no_previous_version() {
     product
         .install_version(V3, |dir| fs::write(dir.join("daemon"), b"three"))
         .unwrap();
+    let report = doctor(&data, &profile, ready());
+    assert_eq!(report.install.current_version.as_deref(), Some(V3));
+    assert_eq!(report.install.previous_version.as_deref(), Some(V2));
+    assert_eq!(report.install.previous_version_error, None);
+    let local = Some(data_of(&data).into_os_string());
+    assert_eq!(
+        rollback::run_command(false, true, local, &[]),
+        Ok(vec![format!("rollback: would_run ({V3} -> {V2})")])
+    );
+
+    fs::remove_file(
+        data_of(&data)
+            .join(&config.product_dir_name)
+            .join(&config.versions_dir_name)
+            .join(format!(".{V3}.receipt")),
+    )
+    .unwrap();
     let report = doctor(&data, &profile, ready());
     assert_eq!(report.install.current_version.as_deref(), Some(V3));
     assert_eq!(report.install.previous_version, None);

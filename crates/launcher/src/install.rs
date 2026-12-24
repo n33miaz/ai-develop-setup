@@ -557,6 +557,13 @@ impl ProductRoot {
             && exists(&self.versions_dir().join(format!(".{version}.receipt")))?)
     }
 
+    /// Whether the launcher published `version`: its receipt exists, finalized or still pending.
+    pub(crate) fn has_receipt(&self, version: &str) -> io::Result<bool> {
+        Ok(self.is_finalized(version)?
+            || (safe_name(version, MAX_VERSION_LEN)
+                && exists(&self.versions_dir().join(format!(".{version}.pending")))?))
+    }
+
     /// Makes a finalized version current again without copying the package, which must list exactly
     /// the files and digests that the install receipt records.
     pub(crate) fn reactivate(&self, manifest: &RecordUpdateManifestV1) -> io::Result<()> {

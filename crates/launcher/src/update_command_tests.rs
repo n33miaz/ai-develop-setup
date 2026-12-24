@@ -690,6 +690,79 @@ fn interrupted_check_leaves_a_journal_that_rollback_can_recover() {
     assert_eq!(lines, [format!("rollback: done ({V2} -> {V1})")]);
 }
 
+/// Installs `package` and makes it current without its journal line, as a run that stopped there.
+fn switch_without_journal(data: &TestDir, package: &TestDir) {
+    installer_apply::check_package(&config(), &data_of(data), request_for(package), &[])
+        .unwrap()
+        .install()
+        .unwrap();
+}
+
+#[test]
+fn an_update_stopped_before_its_journal_line_can_be_rolled_back() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    switch_without_journal(&data, &package_of(V2, b"daemon two"));
+    assert!(product(&data).is_installed_current(V2).unwrap());
+    assert_eq!(activation_history(&data), [V1]);
+    let before = snapshot(&data_of(&data));
+
+    let preview = rollback::run_command(false, true, data_local(&data), &[]);
+
+    assert_eq!(
+        preview,
+        Ok(vec![format!("rollback: would_run ({V2} -> {V1})")])
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]);
+    assert_eq!(lines, Ok(vec![format!("rollback: done ({V2} -> {V1})")]));
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    assert_eq!(activation_history(&data), [V1, V2, V1]);
+    let lines = rollback::run_command(true, false, data_local(&data), &[]);
+    assert_eq!(lines, Ok(vec![format!("rollback: done ({V1} -> {V2})")]));
+}
+
+#[test]
+fn an_update_stopped_before_its_receipt_is_final_can_be_rolled_back() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let package = package_of(V2, b"daemon two");
+    switch_without_journal(&data, &package);
+    let versions = versions_of(&data);
+    fs::rename(
+        versions.join(format!(".{V2}.receipt")),
+        versions.join(format!(".{V2}.pending")),
+    )
+    .unwrap();
+
+    let lines = rollback::run_command(true, false, data_local(&data), &[]);
+
+    assert_eq!(lines, Ok(vec![format!("rollback: done ({V2} -> {V1})")]));
+    assert!(product(&data).is_installed_current(V1).unwrap());
+    // Only Windows can finish a version whose receipt is still pending.
+    if cfg!(windows) {
+        let line = update(&data, &package).unwrap();
+        assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    }
+}
+
+#[test]
+fn a_current_version_with_neither_journal_line_nor_receipt_is_not_rolled_back() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    switch_without_journal(&data, &package_of(V2, b"daemon two"));
+    fs::remove_file(versions_of(&data).join(format!(".{V2}.receipt"))).unwrap();
+    let before = snapshot(&data_of(&data));
+
+    let error = rollback::run_command(true, false, data_local(&data), &[]).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!("current version {V2} is not in the installation journal; nothing was changed")
+    );
+    assert_eq!(snapshot(&data_of(&data)), before);
+}
+
 #[test]
 fn expired_deadline_stops_the_installed_version_check() {
     let data = TestDir::new();

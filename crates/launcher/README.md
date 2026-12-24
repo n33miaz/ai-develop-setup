@@ -430,7 +430,8 @@ anterior é a última ativação registrada que difere da atual. Um segundo roll
 à versão que o primeiro deixou. Antes de trocar, o comando confere que a pasta da versão anterior
 existe, é privada da conta e bate com o recibo final dela; qualquer divergência recusa, sem alterar
 nada. Da versão que sai, basta que `current` a nomeie e que ela conste do diário: a volta funciona
-mesmo sem a pasta ou o recibo dela, ou com eles danificados. A troca usa a mesma gravação atômica do
+mesmo sem a pasta ou o recibo dela, ou com eles danificados (fora do diário, vale a regra da
+atualização interrompida, abaixo). A troca usa a mesma gravação atômica do
 ponteiro da instalação. Nenhuma pasta de versão é criada, alterada nem removida, e a versão que deixou de ser atual continua no disco.
 
 Sem `--consent` o comando recusa e não lê nada; com `--dry-run`, no lugar de `--consent`, imprime
@@ -442,6 +443,13 @@ O ponteiro é trocado antes da linha do diário. Se a execução parar entre os 
 que a versão atual já é uma ativação conhecida e só grava a linha (`rollback: already_done`).
 O passo gravado continua sendo `install_package`, que a [desinstalação](#aplicação-da-desinstalação)
 já reconhece.
+
+Um `--update` que parou depois de trocar o ponteiro e antes da linha do diário também pode ser
+desfeito. A versão atual não consta do diário, mas o recibo dela, final ou ainda pendente, mostra que
+o lançador a instalou: o rollback grava essa ativação (`already_done`) e só então volta para a última
+versão registrada. Sem linha no diário e sem recibo, ele recusa e não altera nada. Se a versão que o
+`--update` reativou já constava do diário, a primeira execução só grava a linha
+(`rollback: already_done`) e a segunda volta para a anterior.
 
 ## Conferência do pacote
 
