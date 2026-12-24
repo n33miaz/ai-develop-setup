@@ -1,4 +1,5 @@
-budget_tokens = 250000
+# Papel de defaults/handoff-budget.toml que define os limites mostrados na linha.
+role = "interactive"
 language = "en"
 
 [text.en]
