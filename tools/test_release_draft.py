@@ -28,6 +28,8 @@ REPO = "example/project"
 VERSION = "0.1.0-rc.1"
 ARCHIVE, MANIFEST, SIGNATURE = (f"ads-{VERSION}{suffix}" for suffix in (".zip", ".update.json", ".update.json.sig"))
 SUFFIX_CASES = ROOT / "crates" / "launcher" / "tests" / "fixtures" / "signature-suffixes.toml"
+# Write scopes of each job; every other job has none.
+WRITES = {"sign": ["id-token", "attestations"], "draft": ["contents"]}
 ASSET_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 
 
@@ -233,10 +235,10 @@ class DraftWorkflowContractTest(unittest.TestCase):
         self.assertLess(plan_job.index('git show "$sha:defaults/installer.toml"'), plan_job.index("tools/release.py draft"))
         self.assertIn('--installer-config "$installer"', plan_job)
 
-    def test_only_the_draft_job_writes_and_none_of_the_key_or_write_jobs_runs_repository_code(self):
+    def test_only_the_sign_job_attests_only_the_draft_job_writes_and_none_of_the_key_or_write_jobs_runs_repository_code(self):
         for name, job in self.jobs.items():
             with self.subTest(job=name):
-                self.assertEqual(write_grants(job), ["contents"] if name == "draft" else [])
+                self.assertEqual(write_grants(job), WRITES.get(name, []))
         for name in ("preflight", "sign", "draft"):
             job = self.jobs[name]
             with self.subTest(job=name):
@@ -244,7 +246,7 @@ class DraftWorkflowContractTest(unittest.TestCase):
                 self.assertNotRegex(job, r"\bpython")
                 self.assertNotIn("tools/", job)
                 for action in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", job):
-                    self.assertRegex(action, r"^actions/(download|upload)-artifact@[0-9a-f]{40}$")
+                    self.assertRegex(action, r"^actions/((download|upload)-artifact|attest)@[0-9a-f]{40}$")
 
     def test_key_reaches_only_the_preflight_and_sign_jobs_of_the_signing_environment(self):
         for name, job in self.jobs.items():
@@ -252,10 +254,28 @@ class DraftWorkflowContractTest(unittest.TestCase):
                 holds = name in ("preflight", "sign")
                 self.assertEqual("secrets." in job, holds)
                 self.assertEqual("    environment: update-signing\n" in job, holds)
-                if holds:
-                    self.assertIn("    permissions: {}\n", job)
         self.assertEqual(re.findall(r"secrets\.(\w+)", self.text), ["UPDATE_SIGNING_KEY"] * 2)
         self.assertNotIn("secrets: inherit", self.text)
+
+    def test_key_jobs_get_only_the_permissions_they_use(self):
+        self.assertIn("    permissions: {}\n", self.jobs["preflight"])
+        self.assertIn(
+            "    permissions:\n      id-token: write\n      attestations: write\n    env:\n", self.jobs["sign"]
+        )
+
+    def test_every_signed_asset_is_attested_before_it_leaves_the_sign_job(self):
+        self.assertEqual(self.text.count("actions/attest@"), 1)
+        sign = self.jobs["sign"]
+        attest = sign[sign.index("actions/attest@"):sign.index("actions/upload-artifact@")]
+        self.assertIn("          subject-path: assets/*\n", attest)
+        self.assertNotIn("if:", attest)
+        self.assertNotIn("continue-on-error", sign)
+        self.assertLess(sign.index("openssl pkeyutl -verify"), sign.index("actions/attest@"))
+
+    def test_trusted_keys_come_from_the_planned_commit(self):
+        self.assertIn("      trusted_keys: ${{ steps.plan.outputs.trusted_keys }}\n", self.jobs["plan"])
+        self.assertIn('git show "$sha:defaults/release-keys.toml"', self.jobs["plan"])
+        self.assertIn("      TRUSTED_KEYS: ${{ needs.plan.outputs.trusted_keys }}\n", self.jobs["sign"])
 
     def test_release_is_only_ever_a_draft(self):
         draft = self.jobs["draft"]
@@ -291,6 +311,75 @@ def run_script(job, folder, env, doubles=""):
         env=dict(os.environ, ADS_TEST_PYTHON=sys.executable, **env), capture_output=True,
         encoding="utf-8",
     )
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class PlanStepTest(unittest.TestCase):
+    """Runs the plan step in a small repository whose key list changes between the tag and develop."""
+
+    OLD, NEW, REVOKED = (bytes([value]) * 32 for value in (1, 2, 3))
+
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.repo / "tmp").mkdir()
+        for name in ("tools/release.py", "defaults/release.toml", "defaults/installer.toml"):
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            shutil.copy(ROOT / name, self.repo / name)
+        self.git("init", "-q")
+
+    def git(self, *args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=none")
+        return subprocess.run(["git", *identity, *args], cwd=self.repo, check=True, capture_output=True,
+                              encoding="utf-8").stdout.strip()
+
+    def commit(self, trusted, revoked=()):
+        lists = [json.dumps([base64.b64encode(key).decode() for key in keys]) for keys in (trusted, revoked)]
+        self.commit_text('source = "embedded"\ntrusted = %s\nrevoked = %s\n' % tuple(lists))
+
+    def commit_text(self, text):
+        (self.repo / "defaults" / "release-keys.toml").write_text(text, encoding="utf-8")
+        self.git("add", "tools", "defaults")
+        self.git("commit", "-q", "-m", "x")
+
+    def plan(self):
+        env = dict(TAG="v0.1.0", GITHUB_SHA=self.git("rev-parse", "HEAD"), RUNNER_TEMP="tmp", GITHUB_OUTPUT="output")
+        result = run_script("plan", self.repo, env)
+        output = self.repo / "output"
+        lines = output.read_text(encoding="utf-8").splitlines() if output.exists() else []
+        return result, dict(line.split("=", 1) for line in lines)
+
+    def test_lists_the_keys_of_the_tag_commit_not_of_develop(self):
+        self.commit([self.OLD])
+        self.git("tag", "v0.1.0")
+        tagged = self.git("rev-parse", "HEAD")
+        self.commit([self.NEW])
+        result, outputs = self.plan()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((outputs["sha"], outputs["trusted_keys"]), (tagged, self.OLD.hex()))
+
+    def test_lists_every_trusted_key_and_no_revoked_one(self):
+        self.commit([self.OLD, self.NEW], [self.REVOKED])
+        result, outputs = self.plan()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs["trusted_keys"], f"{self.OLD.hex()} {self.NEW.hex()}")
+
+    def test_unusable_key_list_stops_the_plan(self):
+        for name, text in (
+            ("empty", "trusted = []\nrevoked = []\n"),
+            ("missing", "revoked = []\n"),
+            ("short key", 'trusted = ["AAAA"]\nrevoked = []\n'),
+            ("not base64", 'trusted = ["%s"]\nrevoked = []\n' % ("!" * 44)),
+            ("trusted and revoked", 'trusted = ["{0}"]\nrevoked = ["{0}"]\n'.format(
+                base64.b64encode(self.OLD).decode())),
+            ("not toml", "trusted ="),
+        ):
+            with self.subTest(case=name):
+                self.commit_text(text)
+                result, outputs = self.plan()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("::error::", result.stdout)
+                self.assertNotIn("trusted_keys", outputs)
 
 
 def openssl_with_ed25519():
@@ -330,7 +419,12 @@ class SignStepTest(unittest.TestCase):
     def key(self, name):
         return (Path(self.scratch.name) / name).read_text(encoding="utf-8")
 
-    def sign(self, key, drop=None, tamper=None):
+    def public_hex(self, name):
+        der = subprocess.run(["openssl", "pkey", "-in", name, "-pubout", "-outform", "DER"], cwd=self.scratch.name,
+                             check=True, capture_output=True).stdout
+        return der[-32:].hex()
+
+    def sign(self, key, drop=None, tamper=None, trusted=None):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(Path(self.scratch.name) / "built", folder / "package")
         if drop:
@@ -341,6 +435,7 @@ class SignStepTest(unittest.TestCase):
         env = dict(
             MODE="create", VERSION=VERSION, SHA=SHA, ARCHIVE=ARCHIVE, MANIFEST=MANIFEST, SIGNATURE=SIGNATURE,
             SIGNING_KEY=key, RUNNER_TEMP="tmp", GITHUB_STEP_SUMMARY="summary",
+            TRUSTED_KEYS=self.public_hex("ed25519.pem") if trusted is None else trusted,
         )
         return run_script("sign", folder, env), folder
 
@@ -380,6 +475,20 @@ class SignStepTest(unittest.TestCase):
                 self.assertIn("nothing was signed", result.stdout)
                 self.assertFalse((folder / "assets" / SIGNATURE).exists())
                 self.assertEqual(list((folder / "tmp").glob("*/key.pem")), [])
+
+    def test_key_outside_the_trusted_list_signs_nothing(self):
+        trusted, other = self.public_hex("ed25519.pem"), "ab" * 32
+        for name, keys in (("other key", other), ("no key", ""), ("part of the key", trusted[:62]),
+                           ("key inside a longer word", trusted + "00"), ("pattern", "*")):
+            with self.subTest(case=name):
+                result, folder = self.sign(self.key("ed25519.pem"), trusted=keys)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("nothing was signed", result.stdout)
+                self.assertFalse((folder / "assets" / SIGNATURE).exists())
+                self.assertFalse((folder / "summary").exists())
+                self.assertEqual(list((folder / "tmp").glob("*/key.pem")), [])
+        result, _ = self.sign(self.key("ed25519.pem"), trusted=f"{other} {trusted}")
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_inconsistent_package_signs_nothing(self):
         def replace_manifest(folder):
