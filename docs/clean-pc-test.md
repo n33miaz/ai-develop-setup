@@ -88,7 +88,7 @@ Saída que não seja um JSON com um desses status também falha, com mensagem pr
 
 ## Ensaio de instalação e atualização no runner
 
-O job `clean-pc` compila o lançador e roda `tools/update_rehearsal.py --launcher <ads-launcher.exe>`, sem rede e sem binários reais do produto. O script monta, numa pasta temporária, um perfil falso (`Local`, `Roaming`, `User`, com arquivos sintéticos) e três pacotes sintéticos feitos pelo `tools/package/build_package.py` com `--commit` e `--created-at`, assina o manifesto de cada um com uma chave de teste descartável (`tools/ed25519_sign.py`, sem dependências) e usa só `--installer-apply --consent --package --public-key`:
+O job `clean-pc` compila o lançador e roda `tools/update_rehearsal.py --launcher <ads-launcher.exe>`, sem rede e sem binários reais do produto. O script monta, numa pasta temporária, um perfil falso (`Local`, `Roaming`, `User`, com arquivos sintéticos) e três pacotes sintéticos feitos pelo `tools/package/build_package.py` com `--commit` e `--created-at`, assina o manifesto de cada um com uma chave de teste descartável (pelo mesmo `build_package.py`, sem dependências) e usa só `--installer-apply --consent --package --public-key`:
 
 1. Instala a primeira versão e confere a pasta da versão, os bytes de cada arquivo e o ponteiro `current`.
 2. Atualiza para a segunda versão (com um arquivo a mais e outro a menos) e confere que o ponteiro mudou, que a versão anterior continua intacta e que repetir a atualização não muda nada.
