@@ -80,6 +80,7 @@ async function runBrowser(paths) {
       const page = browserPage(cdpRequests(socket))
       await openTerminal(page, link)
       await checkKeyboardShortcuts(page)
+      await checkSafeArea(page)
       await stop(daemon.child)
       await checkRecovery(page, link)
       await checkSampleMode(page)
@@ -268,6 +269,70 @@ async function checkKeyboardShortcuts({ send, evaluate, text, hasText }) {
   )
   assert.equal((await text()).match(/INPUT 03/g)?.length, 1)
   console.log('Browser keyboard shortcuts reached the substitute with the expected bytes')
+}
+
+async function checkSafeArea({ send, evaluate }) {
+  // Each part returns the elements that must be inside the free area.
+  const header = `[...document.querySelectorAll('header button')].filter((b) => b.offsetWidth)`
+  const lastLine = `[document.querySelector('.xterm-rows > div:last-child')]`
+  const menu = `[[...document.querySelectorAll('nav button')].at(-1)]`
+
+  async function check(name, [width, height], insets, parts, scrollTop = 0) {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: true,
+    })
+    await send('Emulation.setSafeAreaInsetsOverride', { insets })
+    let problems
+    // The terminal fits its lines to the new size a moment later.
+    const clear = async () => {
+      problems = await evaluate(`(() => {
+        scrollTo(0, ${scrollTop})
+        const size = [innerWidth, innerHeight, document.documentElement.scrollWidth].join()
+        if (size !== '${width},${height},${width}') return 'window size ' + size
+        return [${parts.map((part) => `...${part}`).join()}]
+          .map((element) => {
+            const box = element.getBoundingClientRect()
+            const free =
+              box.width > 0 && box.height > 0 &&
+              box.top >= ${insets.top} && box.bottom <= innerHeight - ${insets.bottom} &&
+              box.left >= ${insets.left} && box.right <= innerWidth - ${insets.right}
+            const small = element.closest('header') && Math.min(box.width, box.height) < 44
+            if (free && !small) return ''
+            return (element.textContent.trim() || 'last line') + ' ' + JSON.stringify(box)
+          })
+          .filter(Boolean)
+          .join()
+      })()`)
+      return !problems
+    }
+    await until(clear, name, 30).catch((error) => {
+      throw new Error(`${error.message}: ${problems}`, { cause: error })
+    })
+  }
+  const clickMenu = () => evaluate(`document.querySelector('header button').click()`)
+  const upright = { top: 47, right: 0, bottom: 34, left: 0 }
+  const sideways = { top: 0, right: 47, bottom: 21, left: 47 }
+
+  await check('Phone', [390, 844], upright, [header, lastLine])
+  await clickMenu()
+  await check('Phone with the menu open', [390, 844], upright, [header, menu])
+  await check('Short window with the menu open', [390, 480], upright, [header, menu])
+  await clickMenu()
+  await evaluate(`document.querySelector('.xterm-helper-textarea').focus({ preventScroll: true })`)
+  await check('Phone with its keyboard open', [390, 480], { ...upright, bottom: 0 }, [
+    header,
+    lastLine,
+  ])
+  await check('Phone turned sideways', [844, 390], sideways, [header])
+  await check('End of the page sideways', [844, 390], sideways, [lastLine], 9999)
+
+  await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
+  await send('Emulation.clearDeviceMetricsOverride')
+  await evaluate('scrollTo(0, 0)')
+  console.log('Header, menu and last terminal line stay clear of the system bars')
 }
 
 async function checkRecovery({ send, state, text, hasText, navigateToBlank }, link) {

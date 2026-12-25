@@ -1,13 +1,13 @@
 .app {
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
+  min-height: var(--visible-height);
 }
 
 .skip {
   position: absolute;
-  top: 0.5rem;
-  left: 0.5rem;
+  top: calc(0.5rem + var(--safe-top));
+  left: calc(0.5rem + var(--safe-left));
   z-index: 1;
   display: inline-flex;
   align-items: center;
@@ -16,7 +16,7 @@
   background: var(--accent);
   border-radius: 0.5rem;
   color: var(--accent-contrast);
-  transform: translateY(-200%);
+  transform: translateY(calc(-200% - var(--safe-top)));
 }
 
 .skip:focus {
@@ -28,7 +28,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 0.75rem;
-  padding: 0.5rem 1rem;
+  padding: calc(0.5rem + var(--safe-top)) calc(1rem + var(--safe-right)) 0.5rem
+    calc(1rem + var(--safe-left));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -57,13 +58,18 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
+}
+
+/* Avisos sem classe própria. */
+.app > p:not([class]) {
+  padding-inline: var(--safe-left) var(--safe-right);
 }
 
 .notice {
   overflow-wrap: anywhere;
   margin: 0;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   font-size: 0.9375rem;
@@ -74,7 +80,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 1rem;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   color: var(--warn);
@@ -108,13 +114,20 @@
   flex: 1 0 auto;
   flex-direction: column;
   min-width: 0;
-  padding: 1rem;
+  padding: 1rem calc(1rem + var(--safe-right)) 1rem 1rem;
+}
+
+/* Um item, e não padding: numa janela baixa o terminal passa do fim de `.main` e o padding não conta. */
+.main::after {
+  content: '';
+  flex: none;
+  height: var(--safe-bottom);
 }
 
 @media (width < 30rem) {
   .header {
     gap: 0.5rem;
-    padding-inline: 0.5rem;
+    padding-inline: calc(0.5rem + var(--safe-left)) calc(0.5rem + var(--safe-right));
   }
 
   .header .button {
@@ -129,13 +142,24 @@
 
 @media (width < 48rem) {
   .main {
-    padding: 0;
+    padding: 0 var(--safe-right) 0 var(--safe-left);
+  }
+}
+
+/* Com o teclado aberto a página não cabe: o terminal em uso, ou o menu aberto, fica preso ao fim da
+   parte visível, sobre os avisos. Numa janela mais baixa ele cobriria o cabeçalho; ali a página só rola. */
+@media (width < 48rem) and (height >= 24rem) {
+  .body:focus-within,
+  .body:has(> [data-open='true']) {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg);
   }
 }
 
 @media (min-width: 48rem) {
   .app {
-    height: 100dvh;
+    height: var(--visible-height);
   }
 
   .menu {
@@ -145,7 +169,7 @@
   .body {
     display: grid;
     flex: 1 1 0;
-    grid-template-columns: 18rem minmax(0, 1fr);
+    grid-template-columns: calc(18rem + var(--safe-left)) minmax(0, 1fr);
     min-height: 0;
   }
 
