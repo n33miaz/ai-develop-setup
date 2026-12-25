@@ -5,6 +5,7 @@ pub mod delete;
 pub mod export;
 pub mod health;
 mod inspect;
+pub mod lock;
 pub mod prune;
 pub mod recovery;
 pub mod schema;

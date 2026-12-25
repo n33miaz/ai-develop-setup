@@ -15,7 +15,7 @@ use std::{
 };
 
 use ads_contracts::RecordUpdateManifestV1;
-use ads_private_dir::{ControlDir, Identity, create_dir};
+use ads_private_dir::{ControlDir, Identity, create_dir, is_held};
 use serde::Deserialize;
 
 mod copy;
@@ -288,16 +288,10 @@ pub(crate) fn protected_folders() -> Vec<PathBuf> {
 /// ran out, or another process (an antivirus scan, an indexer) briefly holds a file or folder it
 /// needs.
 pub(crate) fn is_transient(error: &io::Error) -> bool {
-    const SHARING_VIOLATION: i32 = 32;
-    const LOCK_VIOLATION: i32 = 33;
     matches!(
         error.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-    ) || (cfg!(windows)
-        && matches!(
-            error.raw_os_error(),
-            Some(SHARING_VIOLATION | LOCK_VIOLATION)
-        ))
+    ) || is_held(error)
 }
 
 #[derive(Debug)]
@@ -595,8 +589,8 @@ impl ProductRoot {
     }
 
     /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` once it has passed,
-    /// at any step. The check also could not finish when it returns a Windows sharing or lock
-    /// violation (32 or 33): another process holds a file, which says nothing about its integrity.
+    /// at any step. The check also could not finish when another process holds a file (see
+    /// `is_held`), which says nothing about its integrity.
     pub(crate) fn check_installed_until(
         &self,
         version: &str,
@@ -1165,6 +1159,17 @@ fn starts_with(path: &Path, prefix: &Path) -> bool {
             )
         })
     })
+}
+
+#[cfg(test)]
+mod transient_tests {
+    #[test]
+    fn a_file_held_for_a_moment_is_transient() {
+        for code in [32, 33, 303] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert_eq!(super::is_transient(&error), cfg!(windows), "{code}");
+        }
+    }
 }
 
 #[cfg(test)]

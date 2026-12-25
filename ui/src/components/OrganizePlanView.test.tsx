@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import type { OrganizeApi, OrganizePlan } from '../api/organize'
 import { OrganizePlanView } from './OrganizePlanView'
@@ -171,4 +172,29 @@ it('shows a plan request error', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Não foi possível gerar ou aplicar o plano.',
   )
+})
+
+it('keeps the button of a pending plan focusable and asks once', async () => {
+  const user = userEvent.setup()
+  const api = mockApi()
+  let refuse: (reason: Error) => void = () => undefined
+  api.requestPlan.mockReturnValue(
+    new Promise((_, reject) => {
+      refuse = reject
+    }),
+  )
+  plan(api)
+  const button = screen.getByRole('button', { name: 'Gerar plano' })
+  button.focus()
+  expect(button).toBeEnabled()
+  expect(button).toHaveAttribute('aria-disabled', 'true')
+  fireEvent.click(button)
+  expect(api.requestPlan).toHaveBeenCalledOnce()
+  refuse(new Error('boom'))
+  await screen.findByRole('alert')
+  expect(button).toHaveFocus()
+  expect(button).toHaveAttribute('aria-disabled', 'false')
+  api.requestPlan.mockRejectedValue(new Error('boom'))
+  await user.keyboard('{Enter>4/}')
+  expect(api.requestPlan).toHaveBeenCalledTimes(2)
 })

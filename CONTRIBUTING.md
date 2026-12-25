@@ -97,7 +97,7 @@ Cada commit leva `Signed-off-by`, atestando o [Developer Certificate of Origin 1
 
 ### Autoria
 
-Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências"). Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente; `tools/commit-as-agent.sh` não é mais usado. O padrão de `defaults/devflow.toml` é `ai_attribution = "none"`: o hook não acrescenta coautor e o checador recusa qualquer `Co-authored-by`.
+Todo commit novo do projeto é do mantenedor, sem coautor ([ADR 0030](docs/adr/0030-maintainer-only-commit-authorship.md)), ressalvadas a exceção automática do workflow `dependabot-coauthor.yml` (seção "Dependências"). Use o Git diretamente, com `ADS_AI_AUTHOR` vazia ou ausente. O padrão de `defaults/devflow.toml` é `ai_attribution = "none"`: o hook não acrescenta coautor e o checador recusa qualquer `Co-authored-by`.
 
 ### Ligar o hook e testar
 

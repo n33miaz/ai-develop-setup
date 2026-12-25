@@ -1,8 +1,239 @@
-//! Moves the events the hook left waiting into the memory database.
+//! Events that found the store busy: one encrypted file each, until a later hook stores them.
 
+use std::cell::Cell;
 use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read};
 use std::process::ExitCode;
+use std::time::Duration;
+
+use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
+use ads_memory::store::{MemoryError, Record, Store};
+use ads_private_dir::ControlDir;
+use ads_storage::cipher::{AssociatedData, Ciphertext, KeyProvider, decrypt, encrypt};
+use zeroize::Zeroizing;
+
+use crate::hook::{MemoryKey, Reason, count, write_kept};
+
+/// Folder of the waiting events, inside the private folder of the user.
+pub const FOLDER: &str = "memory-spool";
+/// Waiting events that one hook stores, so that no call pays for a long queue.
+pub const DRAINED_PER_CALL: usize = 8;
+/// Entries of the folder that one hook looks at to find them; some may not be events.
+const LOOKED_AT_PER_CALL: usize = 256;
+
+const LABEL: &[u8] = b"urn:ads:memory:spool:1";
+/// A small file, even an empty one, still counts as a block of the disk.
+const BLOCK: u64 = 4096;
+/// A temporary file this old was left by a process that ended while writing it.
+const ABANDONED: Duration = Duration::from_secs(3600);
+
+/// As the policy reads it back.
+fn kind_name(kind: CaptureEvent) -> &'static str {
+    match kind {
+        CaptureEvent::Start => "start",
+        CaptureEvent::Prompt => "prompt",
+        CaptureEvent::Tool => "tool",
+        CaptureEvent::Failure => "failure",
+        CaptureEvent::Stop => "stop",
+        CaptureEvent::End => "end",
+    }
+}
 
 pub fn run(_args: &[OsString]) -> ExitCode {
     crate::unfinished("spool")
+}
+
+/// Keeps an event for later, unless the spool is off or would pass its limit.
+pub(crate) fn add(
+    home: &ControlDir,
+    key: &MemoryKey,
+    record: &Record,
+    max_mib: u32,
+) -> Result<(), Reason> {
+    if max_mib == 0 {
+        return Err(Reason::StoreBusy);
+    }
+    let sealed = seal(key, record).ok_or(Reason::SpoolFailed)?;
+    let kept = ControlDir::open_user_owned(&home.path().join(FOLDER), true)
+        .and_then(|folder| Ok((used(&folder)?, folder)));
+    let (used, folder) = kept.map_err(|_| Reason::SpoolFailed)?;
+    if used + on_disk(sealed.len() as u64) > u64::from(max_mib) << 20 {
+        return Err(Reason::SpoolFull);
+    }
+    let published = folder.publish(&record.id, &sealed);
+    published.map_err(|_| Reason::SpoolFailed)
+}
+
+fn on_disk(bytes: u64) -> u64 {
+    bytes.max(1).next_multiple_of(BLOCK)
+}
+
+fn used(folder: &ControlDir) -> io::Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(folder.path())? {
+        // An event without size was stored by another hook meanwhile.
+        total += on_disk(entry?.metadata().map_or(0, |meta| meta.len()));
+    }
+    Ok(total)
+}
+
+/// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
+pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
+    let entries = match fs::read_dir(home.path().join(FOLDER)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
+        entries => entries.ok()?,
+    };
+    let names = entries.map(|entry| Some(entry.ok()?.file_name()));
+    let names = names.collect::<Option<Vec<_>>>()?;
+    let unfinished = |name: &OsString| name.to_string_lossy().ends_with(".tmp");
+    Some(names.iter().filter(|name| !unfinished(name)).count())
+}
+
+/// Whether an event may wait here; also when the folder cannot be read.
+pub(crate) fn may_have_events(home: &ControlDir) -> bool {
+    match fs::read_dir(home.path().join(FOLDER)) {
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+        Ok(mut entries) => entries.next().is_some(),
+    }
+}
+
+/// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
+/// call waits for the store once. The store refuses the ids that were deleted and those it already
+/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many events
+/// were dropped instead. With the recorder off the policy keeps nothing, so every event waits on.
+pub(crate) fn drain(
+    home: &ControlDir,
+    key: &MemoryKey,
+    policy: &MemoryLayersPolicy,
+    store: &mut Store,
+) -> usize {
+    if !policy.recorder_enabled() {
+        return 0;
+    }
+    let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
+        return 0;
+    };
+    let dropped = Cell::new(0);
+    let remove = |id: &str, lost: Option<Reason>| {
+        let removed = fs::remove_file(folder.path().join(id)).is_ok();
+        if let Some(reason) = lost.filter(|_| removed) {
+            count(home, reason);
+            dropped.set(dropped.get() + 1);
+        }
+    };
+    let mut records = Vec::new();
+    for (name, sealed) in waiting(&folder).take(DRAINED_PER_CALL) {
+        match open(key, &name, &sealed) {
+            Some(record) => records.push(record),
+            None => remove(&name, Some(Reason::SpoolUnreadable)),
+        }
+    }
+    let mut batches = vec![records];
+    while let Some(mut batch) = batches.pop() {
+        let (refused, written) = write_kept(policy, store, &mut batch);
+        refused.iter().for_each(|(id, why)| remove(id, Some(*why)));
+        match (written, batch.as_slice()) {
+            (Ok(()), []) => {}
+            // The other batches would wait for the store again; a later hook takes them.
+            (Ok(()), stored) => {
+                stored.iter().for_each(|record| remove(&record.id, None));
+                break;
+            }
+            // The store refuses a name before it waits, but does not tell of which record.
+            (Err(MemoryError::InvalidField(_)), [record]) => {
+                remove(&record.id, Some(Reason::SpoolUnreadable));
+            }
+            (Err(MemoryError::InvalidField(_)), _) => {
+                batches.extend(batch.into_iter().map(|record| vec![record]));
+            }
+            (Err(_), _) => break,
+        }
+    }
+    dropped.get()
+}
+
+/// The files that hold an event, with their content. An abandoned temporary file is removed.
+fn waiting(folder: &ControlDir) -> impl Iterator<Item = (String, Vec<u8>)> {
+    let entries = fs::read_dir(folder.path()).into_iter().flatten();
+    let looked_at = entries.take(LOOKED_AT_PER_CALL);
+    looked_at.filter_map(|entry| {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        if name.ends_with(".tmp") {
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            if modified.elapsed().is_ok_and(|age| age > ABANDONED) {
+                let _ = fs::remove_file(entry.path());
+            }
+            return None;
+        }
+        let mut sealed = Vec::new();
+        // Another hook may be storing it; a later one tries again.
+        let mut file = folder.open_private_file(&name).ok()?;
+        file.read_to_end(&mut sealed).ok()?;
+        Some((name, sealed))
+    })
+}
+
+/// The nonce followed by the ciphertext of every field, bound to the name of the file.
+fn seal(key: &MemoryKey, record: &Record) -> Option<Vec<u8>> {
+    let Record {
+        id,
+        session,
+        tool,
+        folder,
+        title,
+        body,
+        ..
+    } = record;
+    let (kind, time_ms) = (kind_name(record.kind), record.time_ms);
+    let fields = (id, session, tool, kind, time_ms, folder, title, body);
+    let text = Zeroizing::new(serde_json::to_vec(&fields).ok()?);
+    let data = AssociatedData(&[Some(LABEL), Some(id.as_bytes())]);
+    let sealed = encrypt(key, &data, &text).ok()?;
+    Some([&sealed.nonce[..], &sealed.bytes].concat())
+}
+
+fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
+    let (nonce, bytes) = sealed.split_first_chunk()?;
+    let sealed = Ciphertext {
+        key_id: key.current().ok()?.0,
+        nonce: *nonce,
+        bytes: bytes.to_vec(),
+    };
+    let data = AssociatedData(&[Some(LABEL), Some(name.as_bytes())]);
+    let text = decrypt(key, &data, &sealed).ok()?;
+    let (id, session, tool, kind, time_ms, folder, title, body) =
+        serde_json::from_slice(&text).ok()?;
+    // The name is what the drain removes and counts.
+    (id == name).then_some(Record {
+        id,
+        session,
+        tool,
+        kind,
+        time_ms,
+        imported: false,
+        folder,
+        title,
+        body,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_with_the_id_of_another_event_is_refused() {
+        let key = MemoryKey::new([7; 32]);
+        let opened = |name: &str, id: &str| {
+            let fields = (id, "session", "claude", "prompt", 1, "C:/dev", "", "text");
+            let text = serde_json::to_vec(&fields).unwrap();
+            let data = AssociatedData(&[Some(LABEL), Some(name.as_bytes())]);
+            let sealed = encrypt(&key, &data, &text).unwrap();
+            open(&key, name, &[&sealed.nonce[..], &sealed.bytes].concat())
+        };
+        assert_eq!(opened("event-1", "event-1").unwrap().id, "event-1");
+        assert!(opened("event-1", "event-2").is_none());
+    }
 }

@@ -15,6 +15,7 @@ import {
   isQueueConfigured,
   isQueueGet,
   isQueueTaskTitle,
+  isResponseTo,
   isServerMessage,
   isUsageGet,
 } from './wire'
@@ -62,4 +63,24 @@ it('accepts the usage reply and refuses a profile that carries the configuration
   expect(isHarnessList(usageGet)).toBe(false)
   expect(isServerMessage(usageWithPath)).toBe(false)
   expect(isUsageGet(usageWithPath)).toBe(false)
+})
+
+it('matches the organize replies only to their own methods', () => {
+  const reply = (result: object) => ({ jsonrpc: '2.0', id: '01ARZ3NDEKTSV4RRFFQ69G5FAD', result })
+  const plan = reply({
+    version: 1,
+    plan_id: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    created_at: '2026-01-01T00:00:00Z',
+    root: '/srv/example',
+    dry_run: true,
+    moves: [],
+    skipped: [],
+  })
+  const applied = reply({ moved: [], failed: null, not_attempted: [] })
+  const acknowledged = reply({ accepted: true, replayed: false })
+  const matching = (method: string) =>
+    [plan, applied, acknowledged].map((value) => isResponseTo(method, value))
+  expect(matching('organize.plan')).toEqual([true, false, false])
+  expect(matching('organize.apply')).toEqual([false, true, false])
+  expect(matching('session.write')).toEqual([false, false, true])
 })

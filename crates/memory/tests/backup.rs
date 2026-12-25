@@ -130,3 +130,14 @@ fn a_required_code_that_does_not_exist_stops_the_copy() {
     assert_eq!(refused, CopyError::CodeRequired);
     assert!(!copies.exists());
 }
+
+#[test]
+fn a_failed_flush_leaves_no_copy() {
+    let store = open(&private_folder().join("memory.db"));
+    let folder = private_folder();
+    let failure = std::io::Error::other("synthetic");
+    ads_private_dir::SYNC_DIRECTORY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let refused = store.backup(&without_code(&folder, 4), PROFILE, None, NOW);
+    assert!(matches!(refused.unwrap_err(), CopyError::Memory(_)));
+    assert!(names(&folder).is_empty());
+}

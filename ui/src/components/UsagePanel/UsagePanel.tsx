@@ -5,7 +5,9 @@ import type {
   RecordUsageEventV1,
 } from '../../api/contracts'
 import { useT, type MessageKey } from '../../i18n'
-import styles from './UsagePanel.module.css'
+import { PanelFrame } from '../Panel'
+import styles from '../Panel.module.css'
+import own from './UsagePanel.module.css'
 
 export interface UsageTool {
   harness: string
@@ -22,6 +24,15 @@ export interface UsageTool {
 }
 
 export type UsageBudget = NonNullable<CommandUsageGetResponseV1['result']['budget']>
+
+/** `ready`: não há consulta em curso e os valores mostrados são os da última resposta. */
+export type UsageQueryState = 'ready' | 'loading' | 'failed' | 'unavailable'
+
+const NOTICE: Record<Exclude<UsageQueryState, 'ready'>, MessageKey> = {
+  loading: 'controls.loading',
+  failed: 'controls.failed',
+  unavailable: 'usage.unavailable',
+}
 
 const windows = [
   ['five_hour_pct', 'usage.fiveHour'],
@@ -92,7 +103,7 @@ function ToolUsage({ tool }: { tool: UsageTool }) {
                 {plan ? ` · ${t('usage.plan', { plan })}` : ''}
               </p>
             )}
-            <dl>
+            <dl className={own.quota}>
               {windows.map(([field, label]) => {
                 const observed = quota?.[field]
                 const used = observed == null ? null : Math.min(100, Math.max(0, observed))
@@ -141,52 +152,31 @@ function ToolUsage({ tool }: { tool: UsageTool }) {
 export function UsagePanel({
   tools,
   budget = null,
+  state = tools === null ? 'unavailable' : 'ready',
   onOpen,
 }: {
   tools: readonly UsageTool[] | null
   budget?: UsageBudget | null
+  state?: UsageQueryState
   /** Chamado a cada abertura do painel, para a tela buscar dados novos. */
   onOpen?: () => void
 }) {
   const t = useT()
-  const id = useId()
+  const heading = t('usage.heading')
   return (
-    <details
-      className={styles.panel}
-      onToggle={(event) => {
-        if (event.currentTarget.open) onOpen?.()
-      }}
-    >
-      <summary
-        id={id}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            if (event.key === 'Enter' && !event.repeat) event.currentTarget.click()
-          }
-        }}
-        onKeyUp={(event) => {
-          if (event.key === ' ') {
-            event.preventDefault()
-            event.currentTarget.click()
-          }
-        }}
-      >
-        {t('usage.heading')}
-      </summary>
-      <div className={styles.content} role="region" aria-labelledby={id} tabIndex={0}>
-        {tools === null ? (
-          <p>{t('usage.unavailable')}</p>
-        ) : (
-          <>
-            {tools.length === 0 && budget === null && <p>{t('usage.empty')}</p>}
-            {tools.map((tool) => (
-              <ToolUsage key={tool.harness} tool={tool} />
-            ))}
-            {budget && <MonthlyBudget budget={budget} />}
-          </>
-        )}
-      </div>
-    </details>
+    <PanelFrame heading={heading} onOpen={onOpen} role="region" aria-label={heading} tabIndex={0}>
+      {state !== 'ready' && (
+        <p role={state === 'failed' ? 'alert' : 'status'}>{t(NOTICE[state])}</p>
+      )}
+      {tools !== null && (
+        <>
+          {tools.length === 0 && budget === null && <p>{t('usage.empty')}</p>}
+          {tools.map((tool) => (
+            <ToolUsage key={tool.harness} tool={tool} />
+          ))}
+          {budget && <MonthlyBudget budget={budget} />}
+        </>
+      )}
+    </PanelFrame>
   )
 }

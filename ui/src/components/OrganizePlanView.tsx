@@ -1,7 +1,8 @@
 import { useRef, useState, type SubmitEvent } from 'react'
 import type { OrganizeApi, OrganizePlan } from '../api/organize'
 import { useT, type MessageKey } from '../i18n'
-import styles from './UsagePanel/UsagePanel.module.css'
+import styles from './Panel.module.css'
+import { ignoreHeldPress } from './usePanelRequest'
 
 type Status = 'idle' | 'loading' | 'ready' | 'applied' | 'partial'
 
@@ -73,7 +74,7 @@ export function OrganizePlanView({ api }: { api: OrganizeApi }) {
   const showPlan = plan !== undefined && (status === 'ready' || status === 'idle')
 
   return (
-    <section className={styles.panel}>
+    <section className={styles.panel} onKeyDownCapture={ignoreHeldPress}>
       <h2>{t('organize.heading')}</h2>
       <form onSubmit={submit}>
         <label>
@@ -85,7 +86,12 @@ export function OrganizePlanView({ api }: { api: OrganizeApi }) {
             }}
           />
         </label>
-        <button type="submit" disabled={loading || root.trim().length === 0}>
+        <button
+          type="submit"
+          className={styles.action}
+          disabled={root.trim().length === 0}
+          aria-disabled={loading}
+        >
           {t('organize.plan')}
         </button>
       </form>
@@ -120,7 +126,7 @@ export function OrganizePlanView({ api }: { api: OrganizeApi }) {
               </li>
             ))}
           </ul>
-          <button type="button" disabled={loading || approved.size === 0} onClick={apply}>
+          <button type="button" disabled={approved.size === 0} onClick={apply}>
             {t('organize.apply')}
           </button>
         </>

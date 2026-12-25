@@ -271,64 +271,70 @@ impl MemoryLayersPolicy {
         self.recorder.enabled && self.recorder.allow_paid_provider
     }
 
-    /// Whether a working directory is inside a work folder. A path that cannot
-    /// be resolved to an absolute one counts as inside when folders exist.
-    pub fn is_isolated(&self, cwd: &str) -> bool {
-        if self.isolation.work_folders.is_empty() {
+    /// Whether `folder` is inside a work folder in any known spelling, or cannot be
+    /// proven outside: empty, relative or with `..`, because a link may precede it.
+    /// So is a network or device path, which may lead to a local folder, except a drive
+    /// after the long path prefix of Windows (`\\?\`), judged as that drive.
+    /// `false` when the list is empty. The recorder may be on or off.
+    pub fn in_work_folder(&self, folder: &str) -> bool {
+        let work_folders = &self.isolation.work_folders;
+        if work_folders.is_empty() {
             return false;
         }
-        let cs = self.isolation.case_sensitive;
-        let Some(path) = split_path(cwd, cs) else {
-            return true;
-        };
-        self.isolation
-            .work_folders
-            .iter()
-            .filter_map(|folder| split_path(folder, cs))
-            .any(|folder| path.starts_with(&folder))
+        let text = folder.trim().replace('\\', "/");
+        without_long_prefix(&text).is_none_or(|plain| {
+            plain.starts_with("//")
+                || is_device_path(plain)
+                || self.listed_or_unproven(work_folders, plain)
+        })
+    }
+
+    /// Whether `isolation.drop_mentions` drops an event with this text, because it
+    /// cites a work folder. The recorder may be on or off.
+    pub fn drops_mention(&self, text: &str) -> bool {
+        let isolation = &self.isolation;
+        isolation.drop_mentions
+            && cites_escaped(&isolation.work_folders, text, isolation.case_sensitive)
+    }
+
+    /// The components of an absolute folder without `..`.
+    fn proven_parts(&self, folder: &str) -> Option<Vec<String>> {
+        let text = folder.trim().replace('\\', "/");
+        split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
+            .filter(|_| !text.split('/').any(|part| part.trim() == ".."))
+    }
+
+    fn listed_or_unproven(&self, list: &[String], folder: &str) -> bool {
+        self.proven_parts(folder)
+            .is_none_or(|parts| cites(list, &folder_text(&parts), self.isolation.case_sensitive))
     }
 
     /// Whether an event of a session in `folder`, carrying `text`, may be recorded.
-    /// Work folders win over the capture list; a folder that is relative or has
-    /// `..` cannot be proven outside, because a link may precede the `..`.
+    /// Work folders win over the capture list.
     pub fn capture_decision(&self, folder: &str, text: &str) -> CaptureDecision {
-        let Isolation {
-            work_folders,
-            case_sensitive: cs,
-            capture_mode,
-            capture_folders,
-            drop_mentions,
-        } = &self.isolation;
         if !self.recorder.enabled {
             return CaptureDecision::Drop(DropReason::RecorderOff);
         }
         if folder.trim().is_empty() {
             return CaptureDecision::Drop(DropReason::FolderMissing);
         }
-        let parts = split_path(folder, *cs)
-            .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."));
-        let resolved = parts.as_deref().map(folder_text);
-        let listed_or_unproven = |list: &[String]| {
-            resolved
-                .as_deref()
-                .is_none_or(|path| cites(list, path, *cs))
-        };
-        if !work_folders.is_empty() && listed_or_unproven(work_folders) {
+        if self.in_work_folder(folder) {
             return CaptureDecision::Drop(DropReason::WorkFolder);
         }
-        let allowed = match capture_mode {
-            CaptureMode::Allow => parts.is_some_and(|parts| {
+        let capture_folders = &self.isolation.capture_folders;
+        let allowed = match self.isolation.capture_mode {
+            CaptureMode::Allow => self.proven_parts(folder).is_some_and(|parts| {
                 capture_folders
                     .iter()
-                    .filter_map(|allowed| split_path(allowed, *cs))
+                    .filter_map(|allowed| split_path(allowed, self.isolation.case_sensitive))
                     .any(|allowed| parts.starts_with(&allowed))
             }),
-            CaptureMode::Deny => !listed_or_unproven(capture_folders),
+            CaptureMode::Deny => !self.listed_or_unproven(capture_folders, folder),
         };
         if !allowed {
             return CaptureDecision::Drop(DropReason::FolderNotAllowed);
         }
-        if *drop_mentions && cites_escaped(work_folders, text, *cs) {
+        if self.drops_mention(text) {
             return CaptureDecision::Drop(DropReason::CitesWorkFolder);
         }
         CaptureDecision::Keep
@@ -343,18 +349,16 @@ impl MemoryLayersPolicy {
     /// to record: that is `capture_decision`.
     pub fn folder_name(&self, folder: &str) -> Option<String> {
         let text = folder.trim().replace('\\', "/");
-        let plain = text
-            .strip_prefix("//?/")
-            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
-            .unwrap_or(&text);
-        split_path(plain, self.isolation.case_sensitive).map(|parts| folder_text(&parts))
+        split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
+            .map(|parts| folder_text(&parts))
     }
 
-    /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
+    /// Ids of stored sessions inside a work folder, by `in_work_folder`. Any id here
+    /// fails the check.
     pub fn isolation_violations<'a>(&self, stored: &[SessionRecord<'a>]) -> Vec<&'a str> {
         stored
             .iter()
-            .filter(|session| self.is_isolated(session.cwd))
+            .filter(|session| self.in_work_folder(session.cwd))
             .map(|session| session.id)
             .collect()
     }
@@ -404,13 +408,34 @@ pub fn exit_code(breaches: &[Breach]) -> i32 {
     i32::from(!breaches.is_empty())
 }
 
+fn starts_with_drive(text: &str) -> bool {
+    matches!(text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+}
+
+/// Removes the long path prefix of Windows before a drive. The separators are `/`.
+/// `None` when a `:` is where the one of a drive would be, but no letter precedes it.
+fn without_long_prefix(text: &str) -> Option<&str> {
+    match text.strip_prefix("//?/") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => {
+            Some(rest).filter(|rest| starts_with_drive(rest))
+        }
+        _ => Some(text),
+    }
+}
+
+/// Whether a path names a device of Windows. The separators are `/`.
+fn is_device_path(text: &str) -> bool {
+    ["//./", "//?/", "/??/"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 /// Splits an absolute path (drive or leading slash) into its components,
 /// resolving `.` and `..`. `None` when relative or when `..` leaves the root.
 pub(crate) fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>> {
     let text = text.trim().replace('\\', "/");
     let mut parts = Vec::new();
-    let bytes = text.as_bytes();
-    let rest = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    let rest = if starts_with_drive(&text) {
         parts.push(text[..2].to_owned());
         &text[2..]
     } else {
@@ -524,21 +549,28 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect();
+            // A mount folder may be inside another root, such as the one of a distribution.
+            let inner = path.starts_with("/mnt/") || path.starts_with("/cygdrive/");
             // "-" after the dashed form may start a sub-folder, so it still matches.
             path.is_empty()
-                || contains_name(&plain, path, "_-")
-                || contains_name(&plain, &dashed, "_")
+                || contains_name(&plain, path, inner, "_-")
+                || contains_name(&plain, &dashed, inner, "_")
         })
     })
 }
 
-/// The folder as a drive path and as the mount forms of that drive. Empty for the root.
+/// The folder as a drive path, as the mount forms of that drive and as its administrative share
+/// (`\\host\c$`), of any host. Empty for the root.
 fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let parts = split_path(folder, case_sensitive).unwrap_or_default();
     let names: Vec<&str> = parts.iter().map(String::as_str).collect();
     let letter = |name: &str| name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic();
     let (drive, rest) = match names.as_slice() {
-        ["/", "mnt" | "cygdrive", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
+        ["/", "mnt" | "cygdrive", drive, rest @ ..] | ["/", "mnt", "host", drive, rest @ ..]
+            if letter(drive) =>
+        {
+            (Some(*drive), rest)
+        }
         ["/", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
         ["/", rest @ ..] => (None, rest),
         [drive, rest @ ..] => (Some(&drive[..1]), rest),
@@ -550,20 +582,24 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     };
     [drive.to_ascii_lowercase(), drive.to_ascii_uppercase()]
         .iter()
+        // Without case, the text is in lower case and the second letter would never match.
+        .take(if case_sensitive { 2 } else { 1 })
         .flat_map(|d| {
             [
                 format!("{d}:{tail}"),
                 format!("/{d}{tail}"),
                 format!("/mnt/{d}{tail}"),
                 format!("/cygdrive/{d}{tail}"),
+                format!("/mnt/host/{d}{tail}"),
+                format!("{d}${tail}"),
             ]
         })
         .collect()
 }
 
-/// Finds `name` when no letter or digit precedes it and no letter, digit or
+/// Finds `name` when no letter or digit precedes it, unless `inner`, and no letter, digit or
 /// `joiners` continues it. Dots alone end a sentence, not a longer name.
-fn contains_name(text: &str, name: &str, joiners: &str) -> bool {
+fn contains_name(text: &str, name: &str, inner: bool, joiners: &str) -> bool {
     // Every position is tried: an overlapping match may be the one that stands alone.
     text.char_indices().any(|(at, _)| {
         if !text[at..].starts_with(name) {
@@ -571,7 +607,7 @@ fn contains_name(text: &str, name: &str, joiners: &str) -> bool {
         }
         let before = text[..at].chars().next_back();
         let after = text[at + name.len()..].trim_start_matches('.');
-        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+        (inner || !before.is_some_and(|c| c.is_ascii_alphanumeric()))
             && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || joiners.contains(c))
     })
 }
@@ -629,15 +665,23 @@ fn deserialize_events<'de, D: Deserializer<'de>>(
     Ok(events)
 }
 
+/// The entries keep one spelling of the prefix and of the separators, as the judged folder.
 fn deserialize_folders<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
+    let plain = |folder: String| {
+        let text = folder.trim().replace('\\', "/");
+        let plain = without_long_prefix(&text).filter(|plain| !is_device_path(plain));
+        let plain = plain.ok_or_else(|| {
+            de::Error::custom(
+                "folders must not be device paths; write C:\\folder or \\\\?\\C:\\folder",
+            )
+        })?;
+        if split_path(plain, false).is_none() {
+            return Err(de::Error::custom("folders must be absolute paths"));
+        }
+        Ok(plain.to_owned())
+    };
     let folders = Vec::<String>::deserialize(deserializer)?;
-    if folders
-        .iter()
-        .any(|folder| split_path(folder, false).is_none())
-    {
-        return Err(de::Error::custom("folders must be absolute paths"));
-    }
-    Ok(folders)
+    folders.into_iter().map(plain).collect()
 }

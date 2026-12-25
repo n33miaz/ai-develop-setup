@@ -5,7 +5,7 @@ use std::{ffi::OsString, io, path::PathBuf};
 
 use crate::{
     install::{self, PointerTarget, ProductRoot},
-    installer_apply::{self, Outcome, PACKAGE_STEP},
+    installer_apply::{self, Outcome, PACKAGE_STEP, journal_error_message},
     installer_config::InstallerConfig,
     journal,
 };
@@ -169,14 +169,24 @@ pub(crate) fn run_command(
         }
         Plan::Record { current } => (current, "already_done"),
     };
-    locked
-        .append(PACKAGE_STEP, Outcome::Done, Some(to))
-        .map_err(|error| {
+    if let Err(error) = locked.append_entry(PACKAGE_STEP, Outcome::Done, Some(to)) {
+        // Once the journal ends at the restored version, another run would be a new rollback.
+        let recorded = locked
+            .completion_details(PACKAGE_STEP)
+            .is_ok_and(|activations| activations.last() == Some(to));
+        let next = if recorded {
             format!(
-                "{}\nprogress journal not written: {error}; run the command again to record it",
-                plan.line(label)
+                "the journal already names {to} as current, and another run would roll back again"
             )
-        })?;
+        } else {
+            "run the command again to record it".to_owned()
+        };
+        return Err(format!(
+            "{}\n{}; {next}",
+            plan.line(label),
+            journal_error_message(&error)
+        ));
+    }
     Ok(vec![plan.line(label)])
 }
 

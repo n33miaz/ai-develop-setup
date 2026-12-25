@@ -25,17 +25,19 @@ import {
   type HarnessCatalog,
 } from './api'
 
-import { INVALID_PARAMS } from './api/contracts'
+import { INVALID_PARAMS, METHOD_NOT_FOUND } from './api/contracts'
 import { sessionInput } from './api/session'
 
 import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
 import { Sidebar } from './components/Sidebar/Sidebar'
-import { queueApprovals } from './api/queueApprovals'
+import { CommandRefusal, queueApprovals } from './api/queueApprovals'
 import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
-import { UsagePanel } from './components/UsagePanel/UsagePanel'
+import panel from './components/Panel.module.css'
+import { ignoreHeldPress } from './components/usePanelRequest'
+import { UsagePanel, type UsageQueryState } from './components/UsagePanel/UsagePanel'
 import { servedUsage } from './components/UsagePanel/served'
 import { eventByteSource, staticByteSource } from './components/Terminal/byteSource'
 import { DEFAULT_LEAVE_KEY } from './components/Terminal/leaveKey'
@@ -71,6 +73,9 @@ function QueueAndApprovals({
   )
 }
 
+/** Um botão que espera resposta mantém o foco: usa `aria-disabled`, não `disabled`. */
+const WAITING_BUTTON = [styles.button, panel.action].join(' ')
+
 const NO_STREAMS: readonly string[] = []
 
 const THEME_LABEL: Record<ThemePreference, MessageKey> = {
@@ -92,7 +97,13 @@ const SESSION_NOTICE: Record<SessionStatus, MessageKey> = {
   setupFailed: 'session.notice.setupFailed',
 }
 
-type SessionStatuses = Readonly<Record<string, SessionStatus>>
+/**
+ * `endUnconfirmed` aparece como `ended`, com o botão de fechar: a assinatura refeita foi recusada,
+ * mas a sessão ainda pode ocupar uma vaga.
+ */
+type LocalStatus = SessionStatus | 'endUnconfirmed'
+
+type SessionStatuses = Readonly<Record<string, LocalStatus>>
 
 interface OpenSubscription {
   stop: () => void
@@ -100,20 +111,32 @@ interface OpenSubscription {
   preparing: boolean
 }
 
+/**
+ * Assina só com a conexão ativa: ela pode cair entre a renderização e o efeito, ou dentro da
+ * assinatura anterior do mesmo laço, e assinar sem ela é um erro. A reconexão refaz as que faltaram.
+ */
+function subscribeLive(
+  client: CoreClient,
+  ...subscription: Parameters<CoreClient['subscribe']>
+): ReturnType<CoreClient['subscribe']> {
+  return client.getState() === 'connected' ? client.subscribe(...subscription) : () => undefined
+}
+
 function without(statuses: SessionStatuses, id: string): SessionStatuses {
   return Object.fromEntries(Object.entries(statuses).filter(([key]) => key !== id))
 }
 
-/** Junta o estado local às sessões dos eventos; fechamento pendente ou falha aparecem mesmo sem `session.created`. */
+/** Junta o estado local às sessões dos eventos; sem `session.created`, só um fim confirmado não aparece. */
 function withStatuses(sessions: SessionView[], statuses: SessionStatuses): SessionView[] {
   const views: SessionView[] = []
+  const shown = (status: LocalStatus) => (status === 'endUnconfirmed' ? 'ended' : status)
   for (const session of sessions) {
     const status = statuses[session.id]
-    views.push(status ? { ...session, status } : session)
+    views.push(status ? { ...session, status: shown(status) } : session)
   }
   for (const [id, status] of Object.entries(statuses)) {
-    if (status !== 'closing' && status !== 'setupFailed') continue
-    if (!sessions.some((session) => session.id === id)) views.push({ id, activity: 'idle', status })
+    if (status === 'ended' || sessions.some((session) => session.id === id)) continue
+    views.push({ id, activity: 'idle', status: shown(status) })
   }
   return views
 }
@@ -210,8 +233,9 @@ export function App({
 
   const mainRef = useRef<HTMLElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
 
-  // Assinaturas abertas por `open`, por sessão, até terminarem ou a sessão acabar.
+  // Assinaturas abertas por `open`, por sessão, até terminarem ou a sessão acabar; uma reconexão as refaz.
   const openedSubscriptions = useRef(new Map<string, OpenSubscription>())
 
   const releaseOpened = useCallback((id: string) => {
@@ -251,11 +275,12 @@ export function App({
     setClosingIds(new Set(closeLocks.current.keys()))
   }, [])
 
-  const markSession = useCallback((id: string, status: SessionStatus) => {
+  const markSession = useCallback((id: string, status: LocalStatus) => {
     if (replay.current.isFinished(id)) return
     setStatuses((previous) => {
       // Um resultado de outra assinatura não remove a ação de fechamento já disponível.
       if (previous[id] === 'closing' || previous[id] === status) return previous
+      if (previous[id] === 'endUnconfirmed' && status === 'ended') return previous
       return { ...previous, [id]: status }
     })
   }, [])
@@ -341,16 +366,47 @@ export function App({
     [finishSession],
   )
 
-  useEffect(
-    () => () => {
-      const opened = openedSubscriptions.current
-      for (const entry of opened.values()) entry.stop()
-
-      opened.clear()
+  /** Assina uma sessão aberta aqui desde o começo; `SessionReplay` descarta o que já foi visto. */
+  const followOpened = useCallback(
+    (id: string, entry: OpenSubscription, resumed = false) => {
+      const stop = subscribeLive(client, SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
+        if (openedSubscriptions.current.get(id) !== entry) return
+        releaseOpened(id)
+        if (code === SESSION_CLOSE_PENDING) {
+          markSession(id, 'closing')
+        } else if (entry.preparing) {
+          // Refeita, a assinatura recebe este código também com o fechamento automático em curso:
+          // a sessão fica na lista, com o botão de fechar.
+          if (resumed) markSession(id, 'setupFailed')
+          else finishSession(id)
+        } else {
+          markSession(id, resumed ? 'endUnconfirmed' : 'ended')
+        }
+      })
+      // O fim da sessão pode chegar dentro de `subscribe`, antes de haver o que desligar.
+      if (openedSubscriptions.current.get(id) === entry) entry.stop = stop
+      else stop()
     },
-    // A geração refaz tudo numa reconexão que a tela não chegou a ver.
-    [client, connection, generation],
+    [client, receiveSession, releaseOpened, markSession, finishSession],
   )
+
+  useEffect(() => {
+    const opened = openedSubscriptions.current
+    if (connection === 'connected') {
+      for (const [id, entry] of [...opened]) followOpened(id, entry, true)
+    }
+    return () => {
+      for (const entry of opened.values()) entry.stop()
+    }
+    // A geração refaz tudo numa reconexão que a tela não chegou a ver.
+  }, [client, connection, generation, followOpened])
+
+  useEffect(() => {
+    const opened = openedSubscriptions.current
+    return () => {
+      opened.clear()
+    }
+  }, [client])
 
   useEffect(() => {
     if (!live) return
@@ -381,29 +437,44 @@ export function App({
   }, [client, live, connection, generation])
 
   const [usageOpened, setUsageOpened] = useState(0)
-  const [usageServed, setUsageServed] = useState<{
+  const [usageAnswer, setUsageAnswer] = useState<{
     generation: number
-    value: ReturnType<typeof servedUsage>
+    opened: number
+    value: ReturnType<typeof servedUsage> | 'failed' | 'unavailable'
   } | null>(null)
   useEffect(() => {
     if (!live || connection !== 'connected' || usageOpened === 0) return
     let current = true
+    const answer = (value: NonNullable<typeof usageAnswer>['value']) => {
+      if (current) setUsageAnswer({ generation, opened: usageOpened, value })
+    }
     usage.get().then(
       (result) => {
-        if (current) setUsageServed({ generation, value: servedUsage(result) })
+        answer(servedUsage(result))
       },
-      () => {
-        if (current) setUsageServed(null)
+      (error: unknown) => {
+        const unsupported = error instanceof CommandRefusal && error.code === METHOD_NOT_FOUND
+        answer(unsupported ? 'unavailable' : 'failed')
       },
     )
     return () => {
       current = false
     }
   }, [usage, live, connection, generation, usageOpened])
-  const liveUsage =
-    live && connection === 'connected' && usageServed?.generation === generation
-      ? usageServed.value
+  const currentUsage =
+    live && connection === 'connected' && usageAnswer?.generation === generation
+      ? usageAnswer
       : null
+  // Ao reabrir, os valores anteriores ficam à vista enquanto a nova consulta corre.
+  const liveUsage = typeof currentUsage?.value === 'object' ? currentUsage.value : null
+  const usageState: UsageQueryState =
+    connection !== 'connected' && connection !== 'connecting'
+      ? 'failed'
+      : currentUsage?.opened !== usageOpened
+        ? 'loading'
+        : typeof currentUsage.value === 'string'
+          ? currentUsage.value
+          : 'ready'
 
   const liveCatalog =
     live && connection === 'connected' && catalog?.generation === generation ? catalog.value : null
@@ -437,7 +508,8 @@ export function App({
     const unsubscribe = sessionStreams.map((stream) => {
       const id = stream.slice(SESSION_STREAM_PREFIX.length)
       let creation: string | undefined
-      return client.subscribe(
+      return subscribeLive(
+        client,
         stream,
         0,
         (event) => {
@@ -462,12 +534,25 @@ export function App({
   const { tasks, sessions } = useMemo(() => {
     if (live)
       return {
-        tasks: [],
         sessions: withStatuses([...liveSessions.values()], statuses),
       }
     const replayed = events(t)
     return { tasks: tasksFrom(replayed.tasks), sessions: sessionsFrom(replayed.sessions) }
   }, [events, t, live, liveSessions, statuses])
+
+  const menuCovers = compact && menuOpen
+  useEffect(() => {
+    if (!menuCovers) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      setMenuOpen(false)
+      menuButtonRef.current?.focus()
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [menuCovers])
 
   if (openingSessionId !== null && sessions.some((item) => item.id === openingSessionId))
     chooseSession(openingSessionId)
@@ -528,7 +613,7 @@ export function App({
 
   const open = async (harness: string) => {
     // A lista e o apelido são da conexão em que o botão apareceu.
-    if (workdirAlias === undefined || client.getGeneration() !== generation) return
+    if (opening || workdirAlias === undefined || client.getGeneration() !== generation) return
     setOpening(true)
 
     clearWarning('command')
@@ -546,17 +631,7 @@ export function App({
     try {
       const entry: OpenSubscription = { stop: () => undefined, preparing: true }
       openedSubscriptions.current.set(id, entry)
-      entry.stop = client.subscribe(SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
-        if (openedSubscriptions.current.get(id) !== entry) return
-        releaseOpened(id)
-        if (code === SESSION_CLOSE_PENDING) {
-          markSession(id, 'closing')
-        } else if (entry.preparing) {
-          finishSession(id)
-        } else {
-          markSession(id, 'ended')
-        }
-      })
+      followOpened(id, entry)
 
       const response = await client.send(
         newCommand('session.open', {
@@ -583,6 +658,8 @@ export function App({
         reportSuccess()
       }
     } catch {
+      // Não a segue após a queda: acima do limite de sessões, a própria assinatura derruba a conexão,
+      // e repeti-la derrubaria todas as seguintes.
       releaseOpened(id)
       cancelOpening()
       reportError()
@@ -639,10 +716,7 @@ export function App({
   }
 
   const warningMessages = sessions
-    .filter(
-      ({ id, status }) =>
-        (status === 'closing' || status === 'setupFailed') && warnings.has('close:' + id),
-    )
+    .filter(({ id, status }) => status && warnings.has('close:' + id))
     .map(({ displayName }) =>
       t('session.closeFailed', { name: displayName ?? t('session.unnamed') }),
     )
@@ -660,6 +734,7 @@ export function App({
       </a>
       <header className={styles.header}>
         <button
+          ref={menuButtonRef}
           type="button"
           className={[styles.button, styles.menu].join(' ')}
           aria-expanded={menuOpen}
@@ -678,13 +753,14 @@ export function App({
       </header>
 
       {available.length > 0 && (
-        <div className={styles.actions}>
+        <div className={styles.actions} onKeyDownCapture={ignoreHeldPress}>
           {available.map((harness) => (
             <button
               key={harness}
               type="button"
-              className={styles.button}
-              disabled={connection !== 'connected' || opening || workdirAlias === undefined}
+              className={WAITING_BUTTON}
+              disabled={connection !== 'connected' || workdirAlias === undefined}
+              aria-disabled={opening}
               onClick={() => {
                 void open(harness)
               }}
@@ -712,14 +788,17 @@ export function App({
             {sessionNotices.join(' ')}
           </p>
           {(session?.status === 'closing' ||
+            (session !== undefined && statuses[session.id] === 'endUnconfirmed') ||
             (session?.status === 'setupFailed' &&
               generation !== setupGenerations.get(session.id))) && (
             <button
               ref={closeButtonRef}
               type="button"
-              className={styles.button}
+              className={WAITING_BUTTON}
               data-session={session.id}
-              disabled={connection !== 'connected' || closingIds.has(session.id)}
+              disabled={connection !== 'connected'}
+              aria-disabled={closingIds.has(session.id)}
+              onKeyDown={ignoreHeldPress}
               onClick={() => {
                 close(session.id)
               }}
@@ -740,6 +819,7 @@ export function App({
       <UsagePanel
         tools={live ? (liveUsage?.tools ?? null) : sampleUsage}
         budget={live ? (liveUsage?.budget ?? null) : null}
+        state={live ? usageState : 'ready'}
         onOpen={() => {
           setUsageOpened((count) => count + 1)
         }}
@@ -752,6 +832,7 @@ export function App({
           id={sidebarId}
           open={menuOpen}
           hidden={compact && !menuOpen}
+          connected={!live || connection === 'connected'}
           tasks={tasks}
           sessions={sessions}
           selectedSessionId={sessionId ?? null}

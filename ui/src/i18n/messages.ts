@@ -1,6 +1,7 @@
 export const ptBR = {
   'controls.refresh': 'Consultar',
   'controls.loading': 'Consultando o núcleo…',
+  'controls.updating': 'Atualizando. Abaixo está a resposta anterior.',
   'controls.saved': 'Alteração registrada.',
   'controls.failed': 'Não foi possível concluir a consulta.',
   'controls.refused': 'O núcleo recusou o pedido.',
@@ -179,6 +180,7 @@ export const ptBR = {
   'session.unnamed': 'Sessão sem nome',
   'session.state.active': 'Ativa',
   'session.state.idle': 'Ociosa',
+  'session.state.unknown': 'Sem conexão',
   'terminal.label': 'Terminal da sessão {name}',
   'terminal.leaveHint': 'Pressione {key} para sair do terminal.',
   'terminal.screenReaderMode': 'Modo leitor de tela',
@@ -247,6 +249,7 @@ export type MessageKey = keyof typeof ptBR
 export const en: Record<MessageKey, string> = {
   'controls.refresh': 'Refresh',
   'controls.loading': 'Contacting the core…',
+  'controls.updating': 'Updating. The previous answer is shown below.',
   'controls.saved': 'Change recorded.',
   'controls.failed': 'Could not complete the request.',
   'controls.refused': 'The core refused the request.',
@@ -421,6 +424,7 @@ export const en: Record<MessageKey, string> = {
   'session.unnamed': 'Unnamed session',
   'session.state.active': 'Active',
   'session.state.idle': 'Idle',
+  'session.state.unknown': 'No connection',
   'terminal.label': 'Terminal of session {name}',
   'terminal.leaveHint': 'Press {key} to leave the terminal.',
   'terminal.screenReaderMode': 'Screen reader mode',

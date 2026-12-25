@@ -23,17 +23,7 @@ import {
   replayLimit,
   type ReplayBuffer,
 } from './replay'
-import {
-  isApprovalList,
-  isHarnessList,
-  isLocalCommand,
-  isOrganizeApply,
-  isOrganizePlan,
-  isQueueConfigured,
-  isQueueGet,
-  isServerMessage,
-  isUsageGet,
-} from './wire'
+import { isHarnessList, isLocalCommand, isResponseTo, isServerMessage } from './wire'
 
 export type Reply = LocalCommandReply | CommandHarnessListResponseV2
 
@@ -43,7 +33,12 @@ export interface WsClientOptions {
   url: string
   token: string
   socketFactory?: (url: string) => CoreSocket
-  /** Prazo de `harness.list`; ao vencer, o pedido é esquecido e a consulta falha. */
+  /**
+   * Prazo de cada leitura e de `auth.hello` (padrão 10000). Ao vencer, a leitura falha e a resposta
+   * tardia é descartada; sem resposta ao `auth.hello`, a tentativa de conexão falha.
+   */
+  answerTimeoutMs?: number
+  /** Nome anterior de `answerTimeoutMs`, usado quando ele falta. */
   listTimeoutMs?: number
   /**
    * Eventos recentes guardados por stream para quem assina depois, sem nova assinatura no núcleo.
@@ -62,7 +57,22 @@ function accepted(response: Reply): boolean {
   return response.result !== undefined && 'accepted' in response.result
 }
 
-/** Quantos ids de `harness.list` vencidos são lembrados para descartar a resposta tardia. */
+/**
+ * Pedidos com prazo. Um comando que muda algo fica fora: a resposta pode chegar tarde e valer, e a
+ * tela esconderia, por exemplo, uma sessão aberta. `events.subscribe` também: o núcleo responde na
+ * ordem, então a confirmação espera um comando lento à frente dela; vencê-la daria por encerrada uma
+ * sessão viva, e a assinatura, que o protocolo não cancela, continuaria no núcleo.
+ */
+const EXPIRING = new Set([
+  'auth.hello',
+  'harness.list',
+  'queue.get',
+  'queue.configured',
+  'approval.list',
+  'usage.get',
+])
+
+/** Quantos ids vencidos são lembrados para descartar a resposta tardia. */
 const EXPIRED_IDS = 32
 
 export function createWsCoreClient({
@@ -94,6 +104,7 @@ export function createCoreClient(
   socketFactory: (reconnecting: boolean) => CoreSocket,
   {
     listTimeoutMs = 10000,
+    answerTimeoutMs = listTimeoutMs,
     replayEvents: configuredEvents,
     replayBytes: configuredBytes,
     reconnectOnDrop = false,
@@ -111,7 +122,12 @@ export function createCoreClient(
   const listeners = new Set<(state: ConnectionState) => void>()
   const pending = new Map<
     string,
-    { method: string; resolve: (response: Reply) => void; reject: (error: Error) => void }
+    {
+      method: string
+      resolve: (response: Reply) => void
+      reject: (error: Error) => void
+      timer: ReturnType<typeof setTimeout> | undefined
+    }
   >()
   interface Listener {
     seq: number
@@ -145,7 +161,10 @@ export function createCoreClient(
     streams.clear()
     subscriptionRequests.clear()
     expired.clear()
-    for (const request of pending.values()) request.reject(unavailable())
+    for (const request of pending.values()) {
+      clearTimeout(request.timer)
+      request.reject(unavailable())
+    }
     pending.clear()
     setState(next)
     previous?.close()
@@ -171,11 +190,29 @@ export function createCoreClient(
     listener.onEvent(event)
     return true
   }
+  function expire(id: string) {
+    const request = pending.get(id)
+    if (!request) return
+    pending.delete(id)
+    expired.add(id)
+    for (const oldest of expired) {
+      if (expired.size <= EXPIRED_IDS) break
+      expired.delete(oldest)
+    }
+    request.reject(new CoreClientError('timeout', 'core timeout'))
+  }
   function transmit(command: CommandRequestV1): Promise<Reply> {
     if (!isLocalCommand(command)) return Promise.reject(new Error('invalid local command'))
     if (pending.has(command.id)) return Promise.reject(new Error('duplicate request id'))
+    // Enviado de novo, o id volta a ter quem espere a resposta.
+    expired.delete(command.id)
     return new Promise((resolve, reject) => {
-      pending.set(command.id, { method: command.method, resolve, reject })
+      const timer = EXPIRING.has(command.method)
+        ? setTimeout(() => {
+            expire(command.id)
+          }, answerTimeoutMs)
+        : undefined
+      pending.set(command.id, { method: command.method, resolve, reject, timer })
       try {
         socket?.send(JSON.stringify(command))
       } catch {
@@ -277,20 +314,12 @@ export function createCoreClient(
             const request = pending.get(response.id)
             if ('error' in response) {
               response.error = { code: response.error.code, message: 'command rejected' }
-            } else if (
-              request &&
-              (isHarnessList(response) !== (request.method === 'harness.list') ||
-                isQueueGet(response) !== (request.method === 'queue.get') ||
-                isQueueConfigured(response) !== (request.method === 'queue.configured') ||
-                isUsageGet(response) !== (request.method === 'usage.get') ||
-                isOrganizePlan(response) !== (request.method === 'organize.plan') ||
-                isOrganizeApply(response) !== (request.method === 'organize.apply') ||
-                isApprovalList(response) !== (request.method === 'approval.list'))
-            ) {
+            } else if (request && !isResponseTo(request.method, response)) {
               fail()
               return
             }
             pending.delete(response.id)
+            clearTimeout(request?.timer)
             // Uma resposta que encerra a assinatura, inicial ou tardia, afeta só o stream dela;
             // outro erro não tem explicação e derruba a conexão, a menos que ninguém mais ouça o stream.
             const shared = subscriptionRequests.get(response.id)
@@ -347,32 +376,18 @@ export function createCoreClient(
     listHarnesses() {
       if (state !== 'connected') return Promise.reject(unavailable())
       const command = newCommand('harness.list')
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          const request = pending.get(command.id)
-          pending.delete(command.id)
-          if (request) {
-            expired.add(command.id)
-            for (const id of expired) {
-              if (expired.size <= EXPIRED_IDS) break
-              expired.delete(id)
-            }
-          }
-          request?.reject(new HarnessListError('timeout'))
-          reject(new HarnessListError('timeout'))
-        }, listTimeoutMs)
-      })
-      return Promise.race([transmit(command), deadline])
-        .then((response) => {
+      return transmit(command).then(
+        (response) => {
           if (isHarnessList(response)) return response.result
           throw new HarnessListError(
             response.error?.code === METHOD_NOT_FOUND ? 'unsupported' : 'refused',
           )
-        })
-        .finally(() => {
-          clearTimeout(timer)
-        })
+        },
+        (error: unknown) => {
+          const expired = error instanceof CoreClientError && error.code === 'timeout'
+          throw expired ? new HarnessListError('timeout') : error
+        },
+      )
     },
     subscribe(stream, afterSeq, onEvent, onEnd) {
       if (state !== 'connected') throw unavailable()

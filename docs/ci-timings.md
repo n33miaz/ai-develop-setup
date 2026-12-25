@@ -2,6 +2,21 @@
 
 Tempos medidos na API do GitHub a partir de `startedAt` e `completedAt` de cada job. Os jobs atuais estão no [workflow de CI](../.github/workflows/ci.yml); o alvo do modo expresso é chegar ao `ci-ok` em até 5 minutos.
 
+## Trabalho repetido nas ferramentas e no PC limpo, em 25/12/2026
+
+Base: as 6 últimas execuções verdes do `clean-pc` (25/12, da 51748133821 à 51797866424), as 5 últimas do `package-windows` (20 a 23/12, da 50663769076 à 51459691507) e 5 do `rust` (25/12, da 51786210287 à 51798110584). Mediana e faixa, em segundos.
+
+| Medida | Antes | Depois (estimado) |
+|---|---|---|
+| `clean-pc`, job inteiro | 301 (235 a 333) | 174 (141 a 198) |
+| `clean-pc-scripts`, testes dos scripts, agora em paralelo | 117 (88 a 135), dentro do `clean-pc` | 117, mais o checkout |
+| `rust`, passo dos testes Python | 39 (32 a 41) | cerca de 19 s a menos |
+| `package-windows`, job inteiro | 510 (415 a 585) | cerca de 6 s a menos |
+
+- O passo Python compilava o lançador de novo (19 s na 51798110584) para repetir testes que o `cargo test --locked` já tinha rodado no mesmo job.
+- O `clean-pc` e o `package-windows` não usam cache Rust. Nenhum dos dois roda em push na `develop`, então nada salvava as chaves deles: nos três registros conferidos, a restauração levou de 5 a 6 s e terminou em "No cache found".
+- Um gatilho de push para salvar o cache do `clean-pc` pouparia no máximo os 50 s que as dependências levaram para compilar na 51797866424 (dos 164 s da compilação; o resto é código do repositório, que o cache não guarda), menos a restauração. Em troca, seriam cerca de 5 minutos de runner Windows por junção que toca esses caminhos (cerca de 15 na semana anterior) e mais uma entrada num cache já perto do limite.
+
 ## Por job, em 23/12/2026
 
 Base: as 15 últimas execuções verdes de push na `develop` (20 a 23/12) e as 15 últimas de PR (23/12), antes de os parâmetros de abertura das ferramentas passarem do `pty-windows` ao `vault-windows` e de os três jobs Windows pequenos dividirem um cache. Pushes: da 50678598401 à 51447583644. PRs: da 51418536517 à 51458114075. Mediana e faixa, em segundos; `n` é em quantas das 15 o job rodou.

@@ -25,7 +25,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
 import build_package  # noqa: E402
-import ed25519_sign  # noqa: E402
 import clean_pc_check  # noqa: E402
 
 PRODUCT = "Local/ai-develop-setup"
@@ -71,7 +70,7 @@ def make_package(work, version, tamper=False):
         zipped.extractall(package)
     manifest = out / f"ads-{version}.update.json"
     manifest.write_bytes((archive.parent / f"ads-{version}.update.json").read_bytes())
-    signature = ed25519_sign.sign(SIGNING_SEED, manifest.read_bytes())
+    signature = build_package.ed25519_sign(SIGNING_SEED, manifest.read_bytes())
     manifest.with_name(manifest.name + ".sig").write_text(base64.b64encode(signature).decode(), encoding="ascii")
     if tamper:
         (package / "bin" / "tool.dat").write_bytes(b"changed after the manifest")
@@ -115,7 +114,7 @@ def rehearse(command, work):
         (profile / folder).mkdir(parents=True)
     write_tree(profile, USER_FILES)
     key = work / KEY_FILE
-    key.write_text(base64.b64encode(ed25519_sign.public_key(SIGNING_SEED)).decode(), encoding="ascii")
+    key.write_text(base64.b64encode(build_package.ed25519_public_key(SIGNING_SEED)).decode(), encoding="ascii")
     first, second = make_package(work, FIRST), make_package(work, SECOND)
     tampered = make_package(work, TAMPERED, tamper=True)
 

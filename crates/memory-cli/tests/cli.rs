@@ -3,22 +3,28 @@
 use std::io::{ErrorKind, Write};
 use std::process::{Command, Output, Stdio};
 
-const UNFINISHED: [&str; 10] = [
+const NO_HOME: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-home");
+
+/// Absolute on every system; never written.
+const TARGET: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/none.jsonl");
+
+const UNFINISHED: [&str; 7] = [
     "spool",
     "hooks-print",
-    "search",
-    "export",
-    "delete",
     "prune",
     "backup",
     "restore",
     "health",
     "import",
 ];
+const READY: [&str; 3] = ["search", "export", "delete"];
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
         .args(args)
+        // A folder that does not exist, so that no policy of the user is read.
+        .env("LOCALAPPDATA", NO_HOME)
+        .env("XDG_DATA_HOME", NO_HOME)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -49,6 +55,30 @@ fn unfinished_commands_say_so_and_exit_2() {
 }
 
 #[test]
+fn a_command_of_the_owner_reports_on_standard_error() {
+    for name in READY {
+        let output = run(&[name, "--synthetic-secret", "value"], b"");
+        let error = String::from_utf8(output.stderr).expect("utf-8");
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        assert!(output.stdout.is_empty(), "{name}");
+        assert!(error.contains(&format!("usage: ads-memory {name}")));
+        assert!(!error.contains("synthetic-secret"));
+    }
+    for args in [
+        &["search", "word"][..],
+        &["export", "--to", TARGET],
+        &["delete", "--session", "session-1"],
+    ] {
+        let output = run(args, b"");
+        let error = String::from_utf8(output.stderr).expect("utf-8");
+        assert_eq!(output.status.code(), Some(3), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error.trim_end(), "ads-memory: nothing is recorded yet");
+    }
+    assert!(!std::path::Path::new(NO_HOME).exists());
+}
+
+#[test]
 fn hook_exits_0_in_silence_for_any_input() {
     let large = vec![b'x'; 1 << 20];
     let inputs: [&[u8]; 5] = [
@@ -76,7 +106,7 @@ fn missing_or_unknown_command_shows_the_usage_without_echoing_it() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(!error.contains("synthetic-secret"));
-        for name in UNFINISHED.iter().chain(&["hook"]) {
+        for name in UNFINISHED.iter().chain(&READY).chain(&["hook"]) {
             assert!(error.contains(name), "usage misses {name}");
         }
     }

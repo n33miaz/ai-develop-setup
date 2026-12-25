@@ -141,14 +141,14 @@ fn used_tokens(window: &Value) -> Option<u64> {
         return Some(tokens);
     }
     // Output tokens stay out, matching how `used_percentage` is defined.
-    if let Some(usage) = usage.filter(|u| u.get("input_tokens").is_some()) {
+    if let Some(usage) = usage.filter(|u| reported(u, "input_tokens").is_some()) {
         let mut total = 0_u64;
         for key in [
             "input_tokens",
             "cache_creation_input_tokens",
             "cache_read_input_tokens",
         ] {
-            if let Some(value) = usage.get(key) {
+            if let Some(value) = reported(usage, key) {
                 total = total.checked_add(value.as_u64()?)?;
             }
         }
@@ -160,6 +160,11 @@ fn used_tokens(window: &Value) -> Option<u64> {
         return None;
     }
     Some((percentage / 100.0 * size as f64).round() as u64)
+}
+
+/// A `null` field means the CLI has no value for it, the same as leaving it out.
+fn reported<'a>(usage: &'a Value, key: &str) -> Option<&'a Value> {
+    usage.get(key).filter(|value| !value.is_null())
 }
 
 fn model_name(status: &Value) -> Option<String> {

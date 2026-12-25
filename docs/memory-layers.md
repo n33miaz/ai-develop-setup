@@ -18,7 +18,7 @@ Texto de memória, de web ou de saída de ferramenta é dado, nunca instrução.
 
 ## Gravador de sessões opcional
 
-O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.md)); hoje existe só a política, e nada é gravado em disco. Parâmetros em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml); leitura e conferências em [`ads_core::memory_layers`](../crates/core/src/memory_layers.rs).
+O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.md)); o comando [`ads-memory hook`](../crates/memory-cli/README.md) grava num arquivo cifrado os eventos que a política aceita, só com `recorder.enabled = true`. Nada é injetado em sessão. Parâmetros em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml); leitura e conferências em [`ads_core::memory_layers`](../crates/core/src/memory_layers.rs).
 
 | Chave | Padrão | Efeito |
 |---|---|---|
@@ -57,12 +57,12 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 
 ## Isolamento de pastas de trabalho
 
-`isolation_violations` recebe o identificador e o diretório de trabalho de cada sessão que está no armazenamento compartilhado e devolve as que rodaram dentro de uma pasta da lista. Qualquer resultado reprova a conferência. Detalhes:
+`isolation_violations` recebe o identificador e o diretório de trabalho de cada sessão que está no armazenamento compartilhado e devolve as que rodaram dentro de uma pasta da lista, pela mesma conferência da captura e da exportação (`in_work_folder`). Qualquer resultado reprova a conferência. Detalhes:
 
-- a comparação é por componente do caminho: `C:\corp` não cobre `C:\corporate`; `..` e `.` são resolvidos antes;
-- `\` e `/` valem igual; só caminhos absolutos (unidade ou barra inicial) entram na lista;
+- a comparação é por componente do caminho: `C:\corp` não cobre `C:\corporate`; `.` é ignorado, e as grafias reconhecidas estão em "Decisão de captura";
+- `\` e `/` valem igual; só caminhos absolutos (unidade ou barra inicial) entram na lista; o prefixo `\\?\` antes de uma unidade é retirado, e outro caminho de dispositivo (`\\.\`, `\??\`, `\\?\UNC\`) é recusado na leitura, também em `capture_folders`;
 - com a lista vazia, nada é isolado e a conferência não acusa nada;
-- diretório relativo ou que sai da raiz não se prova fora, então conta como dentro quando há pastas na lista;
+- diretório relativo, com `..`, de rede ou de dispositivo não se prova fora, então conta como dentro quando há pastas na lista;
 - não há resolução de link simbólico nem de ponto de montagem.
 
 ## Decisão de captura
@@ -75,7 +75,9 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 4. `FolderNotAllowed`: pasta recusada por `capture_mode`;
 5. `CitesWorkFolder`: texto que cita uma pasta de `work_folders`, se `drop_mentions`.
 
-Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), com componentes `.` e com escapes de texto JSON, mesmo que o texto não seja um documento JSON inteiro. Texto com mais de sete níveis de escapes é descartado. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido, e `..` no texto não é resolvido.
+Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. Com `work_folders` preenchida, vale o mesmo para caminho de rede ou de dispositivo (`\\servidor\pasta`, `\\.\`, `\\?\UNC\`), que pode levar a uma pasta local; `\\?\C:\corp` é tratado como `C:\corp`, na pasta julgada e nas listas. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/mnt/host/c/`, `/cygdrive/c/`; as três últimas também dentro de outra raiz, como `\\wsl$\Ubuntu\mnt\c\`), no compartilhamento administrativo de qualquer máquina (`\\servidor\c$\`) e com hífens no lugar dos separadores (`C--corp-app`), com componentes `.` e com escapes de texto JSON, mesmo que o texto não seja um documento JSON inteiro. Texto com mais de sete níveis de escapes é descartado. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido, e `..` no texto não é resolvido.
+
+A exportação usa as mesmas conferências de pasta (`in_work_folder`) e de texto (`drops_mention`), com o gravador ligado ou desligado. Com `work_folders` preenchida, a sessão com algum evento numa pasta da lista, ou numa pasta que não se prova fora dela, fica de fora inteira; isso inclui a sessão importada com um único evento sem pasta. O evento cujo texto cita uma pasta da lista fica de fora sozinho.
 
 ## Evento, marca de segredos e corte
 
