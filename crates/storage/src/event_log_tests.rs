@@ -242,22 +242,23 @@ fn anchored_with(path: &Path, anchor: &MemoryAnchor, config: &str) -> EventLog {
     .unwrap()
 }
 
-/// Flips one byte of a stored blob straight in the file, outside SQLite.
-fn flip_in_file(path: &Path, blob: &[u8]) {
+/// Flips one byte of a stored blob straight in the file, outside SQLite. A page split can leave
+/// a stale copy of the row in the file, so every copy changes.
+pub(crate) fn flip_in_file(path: &Path, blob: &[u8]) {
     use std::io::{Seek, SeekFrom, Write};
     let bytes = std::fs::read(path).unwrap();
-    let starts: Vec<usize> = bytes
-        .windows(blob.len())
-        .enumerate()
-        .filter(|(_, window)| *window == blob)
-        .map(|(start, _)| start)
-        .collect();
-    assert_eq!(starts.len(), 1);
-    let at = starts[0] + blob.len() / 2;
     let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    file.seek(SeekFrom::Start(u64::try_from(at).unwrap()))
-        .unwrap();
-    file.write_all(&[bytes[at] ^ 0x01]).unwrap();
+    let mut copies = 0;
+    for (start, window) in bytes.windows(blob.len()).enumerate() {
+        if window == blob {
+            let at = start + blob.len() / 2;
+            file.seek(SeekFrom::Start(u64::try_from(at).unwrap()))
+                .unwrap();
+            file.write_all(&[bytes[at] ^ 0x01]).unwrap();
+            copies += 1;
+        }
+    }
+    assert!(copies > 0);
     file.sync_all().unwrap();
 }
 

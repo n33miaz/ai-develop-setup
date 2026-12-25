@@ -71,15 +71,17 @@ pub fn queue_stream(queue_id: &CommonIdV1) -> EventEnvelopeV1Stream {
 
 impl EventLog {
     /// Every event of the queue, from `seq` 1 up to its head, for a caller that decides on
-    /// them. It runs under the write lock and first checks the vault anchor and the whole chain
+    /// them. It runs under the write lock and first checks the vault anchor and the chain
     /// (`AnchorMismatch` for a cut tail or an older copy, `ChainBroken` for a broken link,
-    /// `AnchorUnavailable` without an anchor), with a cost proportional to the log like the
-    /// anchored open. Then it reads pages of `read_page_limit`, each authenticated like
-    /// `read_stream`, the next starting at the `seq` after the last one received. It never
-    /// refuses a stream for its length: lowering `queue_max_events` only stops new appends.
+    /// `AnchorUnavailable` without an anchor). The first read, and each read after another
+    /// connection committed, checks the whole chain, with a cost proportional to the log like
+    /// the anchored open; the others check the rows of this queue. Then it reads pages of
+    /// `read_page_limit`, each authenticated like `read_stream`, the next starting at the `seq`
+    /// after the last one received. It never refuses a stream for its length: lowering
+    /// `queue_max_events` only stops new appends.
     pub fn read_queue(&self, queue_id: &CommonIdV1) -> Result<Vec<StoredEvent>, StorageError> {
         let stream = queue_stream(queue_id);
-        self.read_anchored(|log, tx| {
+        self.read_anchored_stream(&stream, |log, tx| {
             let head =
                 u64::try_from(head_in(tx, stream.as_str())?).map_err(|_| StorageError::Corrupt)?;
             let mut events: Vec<StoredEvent> = Vec::new();

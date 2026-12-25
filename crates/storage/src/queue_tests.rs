@@ -1,6 +1,7 @@
 use crate::{
     EventLog, StorageConfig, StorageError,
-    event_log_tests::{MemoryAnchor, data_ct, keys, tamper},
+    event_log_tests::{MemoryAnchor, data_ct, flip_in_file, keys, tamper},
+    log::ROWS_READ,
     queue::queue_stream,
 };
 use ads_contracts::{CommonIdV1, EventEnvelopeV1};
@@ -539,4 +540,194 @@ fn reading_a_queue_requires_the_anchor() {
         EventLog::open_unanchored(&fixture.db(), &StorageConfig::defaults(), keys("key-a", 1))
             .unwrap();
     assert_eq!(read_back(&unanchored), Err(StorageError::AnchorUnavailable));
+}
+
+/// An event of another stream, large enough to fill a page of its own.
+fn other_event(seq: u64) -> EventEnvelopeV1 {
+    serde_json::from_value(serde_json::json!({
+        "id": format!("01ARZ3NDEKTSV4RV{seq:010}"),
+        "type": "urn:ads:event:task.noted:1",
+        "ts": "2030-01-02T03:04:05Z",
+        "stream": "task/t1",
+        "seq": seq,
+        "actor": { "kind": "daemon", "id": "core-01" },
+        "cause": null,
+        "data_class": "internal",
+        "data": { "f": "x".repeat(3000) },
+    }))
+    .unwrap()
+}
+
+/// The queue events in positions 1 to 6, then `others` events of another stream, reopened so
+/// that every row is in the main file.
+fn queue_before_others(fixture: &Fixture, anchor: &MemoryAnchor, others: u64) -> EventLog {
+    let mut log = open(&fixture.db(), anchor, "").unwrap();
+    for event in &queue_events() {
+        log.append(event).unwrap();
+    }
+    for seq in 1..=others {
+        log.append(&other_event(seq)).unwrap();
+    }
+    drop(log);
+    open(&fixture.db(), anchor, "").unwrap()
+}
+
+fn rows_read<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    let before = ROWS_READ.get();
+    let value = run();
+    (value, ROWS_READ.get() - before)
+}
+
+#[test]
+fn a_queue_read_costs_the_rows_of_the_queue_and_not_of_the_log() {
+    let mut costs = Vec::new();
+    for others in [10, 200] {
+        let fixture = Fixture::new();
+        let anchor = MemoryAnchor::default();
+        let mut log = queue_before_others(&fixture, &anchor, others);
+        let events = queue_events();
+        assert_eq!(read_back(&log).unwrap(), events);
+        let (read, first) = rows_read(|| read_back(&log).unwrap());
+        assert_eq!(read, events);
+        // Events of this process, in the queue or not, keep the next read as short.
+        log.append(&other_event(others + 1)).unwrap();
+        let stop = envelope(
+            7,
+            "stopped:1",
+            ("daemon", "core-01"),
+            serde_json::json!({ "queue_id": "queue-01", "reason": "restart" }),
+        );
+        log.append(&stop).unwrap();
+        let (read, second) = rows_read(|| read_back(&log).unwrap());
+        assert_eq!(read.last(), Some(&stop));
+        costs.push((first, second));
+    }
+    // Each row is read once to check its link and once to decrypt it.
+    assert_eq!(costs, [(12, 14), (12, 14)]);
+}
+
+#[test]
+fn a_commit_of_another_connection_makes_the_queue_read_check_the_whole_log() {
+    let fixture = Fixture::new();
+    let anchor = MemoryAnchor::default();
+    let log = queue_before_others(&fixture, &anchor, 20);
+    read_back(&log).unwrap();
+    let mut other = open(&fixture.db(), &anchor, "").unwrap();
+    let stop = envelope(
+        7,
+        "stopped:1",
+        ("daemon", "core-01"),
+        serde_json::json!({ "queue_id": "queue-01", "reason": "restart" }),
+    );
+    other.append(&stop).unwrap();
+    let (read, rows) = rows_read(|| read_back(&log).unwrap());
+    assert_eq!(read.last(), Some(&stop));
+    assert_eq!(rows, 27 + 7);
+    assert_eq!(rows_read(|| read_back(&log).unwrap()).1, 14);
+
+    // A commit outside the queue counts too, and a damaged row there stops the read.
+    other.append(&other_event(21)).unwrap();
+    assert_eq!(rows_read(|| read_back(&log).unwrap()).1, 28 + 7);
+    tamper(
+        &fixture.db(),
+        "UPDATE event SET ts = '2031-01-01T00:00:00Z' WHERE position = 10",
+        None,
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            read_back(&log),
+            Err(StorageError::ChainBroken { position: 10 })
+        );
+    }
+}
+
+#[test]
+fn verify_on_append_always_checks_the_whole_log_on_each_queue_read() {
+    let fixture = Fixture::new();
+    let anchor = MemoryAnchor::default();
+    drop(queue_before_others(&fixture, &anchor, 20));
+    let blob = data_ct(&fixture.db(), 10);
+    let log = open(&fixture.db(), &anchor, "verify_on_append = 'always'").unwrap();
+    for _ in 0..2 {
+        assert_eq!(rows_read(|| read_back(&log).unwrap()).1, 26 + 6);
+    }
+    flip_in_file(&fixture.db(), &blob);
+    assert_eq!(
+        read_back(&log),
+        Err(StorageError::ChainBroken { position: 10 })
+    );
+}
+
+#[test]
+fn a_queue_row_damaged_in_the_file_stops_a_repeated_read() {
+    let fixture = Fixture::new();
+    let anchor = MemoryAnchor::default();
+    drop(queue_before_others(&fixture, &anchor, 20));
+    let blob = data_ct(&fixture.db(), 4);
+    let log = open(&fixture.db(), &anchor, "").unwrap();
+    read_back(&log).unwrap();
+    // Outside SQLite, so no commit announces it.
+    flip_in_file(&fixture.db(), &blob);
+    for _ in 0..2 {
+        assert_eq!(
+            read_back(&log),
+            Err(StorageError::ChainBroken { position: 4 })
+        );
+    }
+}
+
+#[test]
+fn a_missing_queue_row_stops_a_repeated_read() {
+    // Position 6 is the last of the queue, so no later `seq` shows the gap.
+    for position in [4, 6] {
+        let fixture = Fixture::new();
+        let anchor = MemoryAnchor::default();
+        let log = queue_before_others(&fixture, &anchor, 20);
+        read_back(&log).unwrap();
+        tamper(
+            &fixture.db(),
+            &format!("DELETE FROM event WHERE position = {position}"),
+            None,
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                read_back(&log),
+                Err(StorageError::ChainBroken {
+                    position: position + 1
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn a_queue_tail_removed_in_the_file_stops_a_repeated_read() {
+    let fixture = Fixture::new();
+    let anchor = MemoryAnchor::default();
+    drop(queue_before_others(&fixture, &anchor, 20));
+    // The same file without the last queue row, put in place without any commit.
+    let cut = fixture.dir.join("cut.db");
+    std::fs::copy(fixture.db(), &cut).unwrap();
+    tamper(&cut, "DELETE FROM event WHERE position = 6", None);
+    let mut bytes = std::fs::read(&cut).unwrap();
+    std::fs::remove_file(&cut).unwrap();
+    let whole = std::fs::read(fixture.db()).unwrap();
+    // The first page counts the commits; the original keeps it.
+    bytes[..100].copy_from_slice(&whole[..100]);
+
+    let log = open(&fixture.db(), &anchor, "").unwrap();
+    read_back(&log).unwrap();
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(fixture.db())
+        .unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            read_back(&log),
+            Err(StorageError::ChainBroken { position: 7 })
+        );
+    }
 }

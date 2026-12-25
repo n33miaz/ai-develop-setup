@@ -20,7 +20,12 @@ use ads_core::gate::{
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, num::NonZeroU64, path::Path};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    num::NonZeroU64,
+    path::Path,
+};
 use zeroize::Zeroizing;
 
 /// Label leading the associated data of every event row; the row format follows it.
@@ -138,8 +143,16 @@ fn gate_ids(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Event rows this thread copied out of the database, for the tests of what a read costs.
+    pub(crate) static ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Row {
     fn from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        #[cfg(test)]
+        ROWS_READ.set(ROWS_READ.get() + 1);
         Ok(Self {
             position: r.get(0)?,
             format: r.get(1)?,
@@ -299,13 +312,41 @@ impl Row {
     }
 }
 
+/// What the last check of the whole chain by this handle covered. Its own appends move it
+/// forward; a commit of any other connection changes `data_version` and voids it.
+#[derive(Default)]
+struct Verified {
+    data_version: i64,
+    /// Last `seq` of each queue stream read under that check.
+    heads: HashMap<String, i64>,
+}
+
+impl Verified {
+    /// Records a check of the whole chain that ran at `data_version`.
+    fn at(&mut self, data_version: i64) {
+        if self.data_version != data_version {
+            self.data_version = data_version;
+            self.heads.clear();
+        }
+    }
+
+    /// Follows an append of this handle, only from the exact head it knows.
+    fn advance(&mut self, stream: &str, seq: i64) {
+        if let Some(head) = self.heads.get_mut(stream)
+            && *head == seq - 1
+        {
+            *head = seq;
+        }
+    }
+}
+
 /// Audit store plus the key provider that encrypts and decrypts event data.
 pub struct EventLog {
     store: AuditStore,
     keys: Box<dyn KeyProvider + Send>,
     config: StorageConfig,
     anchor: Option<Box<dyn AnchorStore>>,
-    verified_data_version: i64,
+    verified: RefCell<Verified>,
     /// Full chain authentications run by this handle, for the tests of their cost.
     #[cfg(test)]
     pub(crate) verifications: usize,
@@ -588,7 +629,7 @@ impl EventLog {
         anchor.bind(database)?;
         tx.commit()?;
         log.anchor = Some(anchor);
-        log.verified_data_version = version;
+        log.verified.get_mut().at(version);
         Ok(log)
     }
 
@@ -661,7 +702,7 @@ impl EventLog {
             keys,
             config: config.clone(),
             anchor: None,
-            verified_data_version: 0,
+            verified: RefCell::default(),
             #[cfg(test)]
             verifications: 0,
         })
@@ -738,7 +779,7 @@ impl EventLog {
             // neither does a write made straight to the file's bytes: only
             // `Always` catches the latter before the anchor moves.
             let version = data_version(&tx)?;
-            if always || version != self.verified_data_version {
+            if always || version != self.verified.get_mut().data_version {
                 check_log_schema(&tx)?;
                 #[cfg(test)]
                 {
@@ -750,7 +791,7 @@ impl EventLog {
                     }
                     other => other,
                 })?;
-                self.verified_data_version = version;
+                self.verified.get_mut().at(version);
             }
             Some((anchor, database))
         } else {
@@ -766,6 +807,9 @@ impl EventLog {
             anchor.store(database, &commitment(&tx)?)?;
         }
         tx.commit()?;
+        if let Ok(seq) = i64::try_from(event.seq.get()) {
+            self.verified.get_mut().advance(event.stream.as_str(), seq);
+        }
         Ok(Position(position))
     }
 
@@ -826,6 +870,44 @@ impl EventLog {
         let tx =
             Transaction::new_unchecked(&self.store.connection, TransactionBehavior::Immediate)?;
         anchored_in(&tx, &**anchor, &*self.keys)?;
+        let value = read(self, &tx)?;
+        tx.finish()?;
+        Ok(value)
+    }
+
+    /// Like [`Self::read_anchored`], for a `read` that uses only `stream`: once this handle
+    /// checked the whole chain, and while no other connection commits, it authenticates again
+    /// only the rows of `stream`, up to the head it already knows. Any doubt there, and
+    /// `verify_on_append = "always"`, check the whole chain, which alone decides the error.
+    pub(crate) fn read_anchored_stream<T>(
+        &self,
+        stream: &EventEnvelopeV1Stream,
+        read: impl FnOnce(&Self, &Transaction<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let anchor = self
+            .anchor
+            .as_ref()
+            .ok_or(StorageError::AnchorUnavailable)?;
+        let tx =
+            Transaction::new_unchecked(&self.store.connection, TransactionBehavior::Immediate)?;
+        let (_, version) = anchor_in(&tx, &**anchor)?;
+        let stream = stream.as_str();
+        let known = {
+            let verified = self.verified.borrow();
+            (self.config.verify_on_append == VerifyOnAppend::Changed
+                && verified.data_version == version)
+                .then(|| verified.heads.get(stream).copied())
+                .flatten()
+        };
+        let intact = known
+            .is_some_and(|head| verify_stream_in(&tx, &*self.keys, stream, head).unwrap_or(false));
+        if !intact {
+            verify_in(&tx, &*self.keys)?;
+            let head = head_in(&tx, stream)?;
+            let mut verified = self.verified.borrow_mut();
+            verified.at(version);
+            verified.heads.insert(stream.to_owned(), head);
+        }
         let value = read(self, &tx)?;
         tx.finish()?;
         Ok(value)
@@ -1451,7 +1533,7 @@ impl EventLog {
     /// action. Each history is read only when its turn comes. Skipped histories do not count
     /// toward the page limit. `reads` serves other streams in the same transaction. A gate history that
     /// does not read comes as [`Pending::Unreadable`], once per action, and the walk goes on.
-    /// Like `read_queue`, it runs under the write lock after the anchor and the whole chain were
+    /// It runs under the write lock after the anchor and the whole chain were
     /// checked once. A validity that is over without an `approval.expired` still counts as
     /// waiting: the caller judges the clock.
     pub fn visit_pending_approvals(
@@ -1544,7 +1626,7 @@ impl EventLog {
             self.verifications += 1;
         }
         let (database, version) = anchored_in(&tx, &**anchor, &*self.keys)?;
-        self.verified_data_version = version;
+        self.verified.get_mut().at(version);
         let gate = GateAppend {
             action_id,
             expected_events: 0,
@@ -1616,7 +1698,7 @@ impl EventLog {
         }
         let (database, version) =
             anchored_in(&tx, &**anchor, &*self.keys).map_err(journal_error)?;
-        self.verified_data_version = version;
+        self.verified.get_mut().at(version);
         let history = read_gate(&tx, &*self.keys, action_id)
             .map_err(journal_error)?
             .ok_or(JournalError::Missing)?;
@@ -1688,12 +1770,22 @@ impl GateJournal for EventLog {
     }
 }
 
-/// Drops cached pages, then checks the anchor, the schema and the whole chain under
-/// the lock `tx` holds. Returns the database id and the data version it saw.
+/// [`anchor_in`], then the whole chain.
 fn anchored_in(
     tx: &Transaction<'_>,
     anchor: &dyn AnchorStore,
     keys: &dyn KeyProvider,
+) -> Result<(DatabaseId, i64), StorageError> {
+    let checked = anchor_in(tx, anchor)?;
+    verify_in(tx, keys)?;
+    Ok(checked)
+}
+
+/// Drops cached pages, then checks the anchor and the schema under the lock `tx` holds.
+/// Returns the database id and the data version it saw.
+fn anchor_in(
+    tx: &Transaction<'_>,
+    anchor: &dyn AnchorStore,
 ) -> Result<(DatabaseId, i64), StorageError> {
     tx.pragma_query_value(None, "shrink_memory", |_| Ok(()))
         .optional()?;
@@ -1705,7 +1797,6 @@ fn anchored_in(
     }
     let version = data_version(tx)?;
     check_log_schema(tx)?;
-    verify_in(tx, keys)?;
     Ok((database, version))
 }
 
@@ -1774,6 +1865,41 @@ fn verify_in(tx: &rusqlite::Connection, keys: &dyn KeyProvider) -> Result<u64, S
         previous = row.chain;
     }
     u64::try_from(count).map_err(|_| StorageError::Corrupt)
+}
+
+/// Whether `stream` holds exactly the rows 1 to `head`, each with an authentic link. The outer
+/// query takes every column from the table, never from the index that finds the rows.
+fn verify_stream_in(
+    tx: &rusqlite::Connection,
+    keys: &dyn KeyProvider,
+    stream: &str,
+    head: i64,
+) -> Result<bool, StorageError> {
+    let mut statement = tx.prepare(&format!(
+        "SELECT {ROW_COLUMNS} FROM event NOT INDEXED
+         WHERE position IN (SELECT position FROM event WHERE stream = ?1) ORDER BY position"
+    ))?;
+    let mut rows = statement.query([stream])?;
+    let mut active: Option<(String, ChainKey)> = None;
+    let mut count = 0;
+    while let Some(r) = rows.next()? {
+        let row = Row::from_sql(r)?;
+        count += 1;
+        if row.stream != stream || row.seq != count || row.known_format().is_err() {
+            return Ok(false);
+        }
+        if active.as_ref().is_none_or(|(id, _)| id != &row.key_id) {
+            let Some(key) = chain_key_of(tx, keys, &row.key_id)? else {
+                return Ok(false);
+            };
+            active = Some((row.key_id.clone(), key));
+        }
+        let (_, key) = active.as_ref().expect("active key for this row");
+        if !row.chained(|fields| key.verify(fields, &row.chain)) {
+            return Ok(false);
+        }
+    }
+    Ok(count == head)
 }
 
 impl EventLog {
