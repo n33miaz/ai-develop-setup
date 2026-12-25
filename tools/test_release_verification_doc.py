@@ -12,6 +12,25 @@ ACCEPTANCE = ROOT / "docs" / "signed-package-acceptance.md"
 WORKFLOWS = ROOT / ".github" / "workflows"
 RELEASE_KEYS = ROOT / "defaults" / "release-keys.toml"
 
+# Documents that tell the reader whether a package signature can be checked.
+KEY_LIST_DOCS = (
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "docs/getting-started.md",
+    "docs/installer.md",
+    "docs/modules.md",
+    "docs/release-verification.md",
+    "docs/risks.md",
+    "docs/signed-package-acceptance.md",
+)
+# The claim stays inside one clause, so a sentence about another empty list does not match.
+EMPTY_KEY_LIST = re.compile(
+    r"chaves? [^.;:\n]{0,60}\(lista (?:ainda )?vazia\)"
+    r"|lista (?:de chaves(?! revogadas)|`trusted`)[^.;:,\n]{0,60}\bvazia\b"
+    r"|não há (?:nenhuma )?chaves? (?:de lançamento|embutidas?|confiáve(?:l|is))",
+    re.IGNORECASE,
+)
+
 PRIVATE_MARKERS = ("PRIVATE KEY", "BEGIN OPENSSH", "BEGIN PGP PRIVATE", "BEGIN RSA")
 
 
@@ -118,6 +137,35 @@ class ReleaseVerificationDocTest(unittest.TestCase):
 
     def test_clean_pc_links_to_guide(self):
         self.assertIn("release-verification.md", CLEAN_PC.read_text(encoding="utf-8"))
+
+
+class EmbeddedKeyListClaimTest(unittest.TestCase):
+    def test_no_document_says_a_filled_key_list_is_empty(self):
+        with RELEASE_KEYS.open("rb") as handle:
+            trusted = tomllib.load(handle)["trusted"]
+        if not trusted:
+            self.skipTest("the key list is empty")
+        for name in KEY_LIST_DOCS:
+            text = (ROOT / name).read_text(encoding="utf-8")
+            with self.subTest(document=name):
+                self.assertEqual([m.group() for m in EMPTY_KEY_LIST.finditer(text)], [])
+
+    def test_recognizes_the_claim_and_nothing_else(self):
+        for claim in (
+            "a lista de chaves embutidas está vazia",
+            "com as chaves de lançamento embutidas (lista ainda vazia)",
+            "a lista `trusted` continua vazia",
+            "Não há chave embutida no lançador",
+        ):
+            self.assertRegex(claim, EMPTY_KEY_LIST)
+        for other in (
+            "a lista de chaves embutidas tem a chave de lançamento",
+            "a lista de chaves revogadas está vazia",
+            "chave revogada ou nenhuma chave embutida gera `blocked_package`",
+            "Sem alternativa elegível, a proposta fica vazia",
+            "a lista de chaves é lida antes; a fila começa vazia",
+        ):
+            self.assertNotRegex(other, EMPTY_KEY_LIST)
 
 
 class SignedPackageAcceptanceDocTest(unittest.TestCase):

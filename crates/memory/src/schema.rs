@@ -1,1 +1,56 @@
 //! Tables and versions of the memory database.
+
+use crate::store::MemoryError;
+use rusqlite::Connection;
+
+/// Marks the file as a memory database ("ADSM").
+pub const APPLICATION_ID: i64 = 0x4144_534d;
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// `folder`, `title` and `body` hold a nonce followed by the ciphertext. Everything else is clear.
+const STATEMENTS: &str = "
+CREATE TABLE file (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    key_id TEXT NOT NULL,
+    key_check BLOB NOT NULL
+) STRICT;
+CREATE TABLE event (
+    id TEXT NOT NULL UNIQUE,
+    session TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    time_ms INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    folder BLOB NOT NULL,
+    title BLOB NOT NULL,
+    body BLOB NOT NULL
+) STRICT;
+CREATE INDEX event_session ON event (session, time_ms);
+";
+
+/// Whether the file already holds this schema; `false` for an empty file. Only reads.
+pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
+    let integer = |name| c.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+    let version = integer("user_version")?;
+    let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+    match integer("application_id")? {
+        0 if version == 0 && objects == 0 => return Ok(false),
+        APPLICATION_ID if version > 0 => {}
+        _ => return Err(MemoryError::NotAMemoryFile),
+    }
+    if version > SCHEMA_VERSION {
+        return Err(MemoryError::SchemaTooNew {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(true)
+}
+
+pub(crate) fn create(c: &Connection) -> Result<(), MemoryError> {
+    c.execute_batch(STATEMENTS)?;
+    c.pragma_update(None, "application_id", APPLICATION_ID)?;
+    c.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}

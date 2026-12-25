@@ -390,3 +390,15 @@ fn the_dry_run_lists_the_profile_slot_folders_without_creating_them() {
     assert!(targets.contains(&profiles.join("codex-main")));
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
 }
+
+#[test]
+fn the_shortcut_target_is_the_launcher_in_the_product_root() {
+    let base = std::env::temp_dir();
+    let root = base.join("ai-develop-setup");
+    let user = |name: &str| Some(base.join(name).into_os_string());
+
+    let plan = configured_shortcuts(root.clone(), user("roaming"), user("home"));
+
+    let plan = plan.unwrap().unwrap();
+    assert_eq!(plan.shortcuts[0].target, root.join("ads-launcher.exe"));
+}
