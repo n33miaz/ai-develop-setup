@@ -543,3 +543,34 @@ mod shortcuts {
         assert!(link.exists());
     }
 }
+
+#[test]
+fn a_start_during_the_cleanup_is_refused_or_keeps_its_own_files() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let folder = root.join("launcher-control");
+    let mut running = None;
+    let mut taken_after = None;
+
+    let item = remove_control_with(&root, &ControlFiles::defaults().unwrap(), |name| {
+        // What a start does first.
+        let control = ads_private_dir::ControlDir::open_user_owned(&folder, false).unwrap();
+        if running.is_none()
+            && let Ok(lock) = control.lock_file("supervisor.lock")
+            && lock.try_lock().is_ok()
+        {
+            control.lock_file("daemon.lock").unwrap();
+            running = Some(lock);
+            taken_after = Some(name.to_owned());
+        }
+    });
+
+    // Only the removal of the last file lets a start in, and nothing it creates is removed.
+    assert_eq!(taken_after.as_deref(), Some("supervisor.lock"));
+    let item = item.unwrap();
+    assert_eq!(item.status, Status::Blocked, "{item:?}");
+    assert!(item.reason.unwrap().contains("is running"));
+    for name in ["supervisor.lock", "daemon.lock"] {
+        assert!(folder.join(name).is_file(), "{name}");
+    }
+}

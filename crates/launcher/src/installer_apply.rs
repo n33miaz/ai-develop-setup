@@ -28,8 +28,8 @@ pub(crate) const CONSENT_FLAG: &str = "--consent";
 pub(crate) const PACKAGE_STEP: &str = "install_package";
 /// Places the launcher of the package in the product root; its detail is the digest of the file.
 pub(crate) const LAUNCHER_STEP: &str = "root_launcher";
-/// Journal detail of a shortcut about to be removed and created again. Until the new one is
-/// recorded the step counts as failed, which tells an interrupted repair from a user's deletion.
+/// Journal detail of a shortcut about to be removed and created again. While it is the latest
+/// line of the step, a missing shortcut is an unfinished repair and not a user's deletion.
 #[cfg(windows)]
 const REPLACING: &str = "replacing a shortcut whose target does not exist";
 /// Ids of the read-only status queries: `tool_status:<tool>`.
@@ -598,15 +598,22 @@ fn apply_shortcut(
     file: &str,
 ) -> Result<Outcome, crate::shortcuts::win::StepError> {
     use crate::shortcuts::win;
-    if points_nowhere(link) {
-        journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(REPLACING))
-            .map_err(win::StepError::Journal)?;
-        win::remove(link, dir, file).map_err(|reason| win::StepError::Step {
-            reason,
-            journal: None,
-        })?;
+    if !points_nowhere(link) {
+        return win::apply(link, dir, file);
     }
-    win::apply(link, dir, file)
+    let failed =
+        |detail: &str| journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(detail));
+    failed(REPLACING).map_err(win::StepError::Journal)?;
+    win::remove(link, dir, file).map_err(|reason| win::StepError::Step {
+        journal: failed(&reason.to_string()).err(),
+        reason,
+    })?;
+    let created = win::apply(link, dir, file);
+    if matches!(created, Err(win::StepError::Step { .. })) {
+        // The creation recorded its own failure; the replacement is still unfinished.
+        failed(REPLACING).map_err(win::StepError::Journal)?;
+    }
+    created
 }
 
 #[cfg(windows)]
@@ -625,12 +632,36 @@ fn needs_repair(
     file: &str,
 ) -> io::Result<bool> {
     let step = link.step_id();
-    let journal = journal::Locked::open(dir, file)?;
-    let unfinished = journal.completed_detail(&step).is_none()
+    if journal::Locked::open(dir, file)?
+        .receipts(&step)
+        .next()
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let unfinished = latest_detail(dir, file, &step)?.as_deref() == Some(REPLACING)
         && link.target.is_file()
         && std::fs::symlink_metadata(&link.path)
             .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-    Ok(journal.receipts(&step).next().is_some() && (unfinished || points_nowhere(link)))
+    Ok(unfinished || points_nowhere(link))
+}
+
+/// The detail of the latest line of `step`, whatever its outcome, in a journal already checked.
+#[cfg(windows)]
+fn latest_detail(
+    dir: &ads_private_dir::ControlDir,
+    file: &str,
+    step: &str,
+) -> io::Result<Option<String>> {
+    let text = io::read_to_string(dir.open_private_file(file)?)?;
+    let mut latest = None;
+    for line in text.lines() {
+        let entry: serde_json::Value = serde_json::from_str(line)?;
+        if entry["step"] == step {
+            latest = entry["detail"].as_str().map(str::to_owned);
+        }
+    }
+    Ok(latest)
 }
 
 /// What an update adds to an installation made before the launcher had its place in the product

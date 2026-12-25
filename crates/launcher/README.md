@@ -460,7 +460,8 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
   `already_absent`. Fora do Windows sai `blocked`.
 - `control_folder`: apaga da pasta de controle da raiz, pelo nome exato, só `supervisor.lock`,
   `daemon.lock`, `state.json`, `restart` e `stop`, e depois a pasta vazia. Com o lançador ou o daemon
-  em execução sai `blocked`, sem apagar nada; com outro arquivo dentro (por exemplo, `installer.toml`),
+  em execução sai `blocked`, sem apagar nada; as travas ficam presas durante a remoção, e a do lançador
+  sai por último. Com outro arquivo dentro (por exemplo, `installer.toml`),
   a pasta fica e sai `preserved`.
 - `root_launcher`: apaga `ads-launcher.exe` da raiz se o SHA-256 é um dos registrados no diário;
   alterado, sai `blocked`. Também fica, `blocked`, enquanto o item das versões ou o da pasta de

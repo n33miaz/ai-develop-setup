@@ -172,9 +172,20 @@ fn apply_steps(
     Ok(Report { items })
 }
 
+const RUNNING: &str = "the installed program is running; close it and uninstall again";
+
 /// Removes the files a start creates in the control folder, each by its exact name, and then the
 /// folder when nothing else is in it. `None` when there is no control folder.
 fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
+    remove_control_with(root, control, |_| {})
+}
+
+/// `removed` runs after each file is removed; tests use it to start the program in between.
+fn remove_control_with(
+    root: &Path,
+    control: &ControlFiles,
+    mut removed: impl FnMut(&str),
+) -> Option<Item> {
     let folder = root.join(&control.folder);
     let blocked = |reason: &str| Some(item(CONTROL_ITEM, Status::Blocked, &folder, Some(reason)));
     let dir = match ads_private_dir::ControlDir::open_user_owned(&folder, false) {
@@ -182,8 +193,8 @@ fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => return blocked(&error.to_string()),
     };
-    // Held until every other file is gone, so that nothing starts in between; a missing lock is
-    // created for the same reason.
+    // Held through the removal, so that nothing starts in between; a missing lock is created for
+    // the same reason.
     let mut held = Vec::new();
     for name in &control.locks {
         let lock = match dir.lock_file(name) {
@@ -193,23 +204,21 @@ fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
         match lock.try_lock() {
             Ok(()) => held.push(lock),
             Err(TryLockError::WouldBlock) => {
-                return blocked("the installed program is running; close it and uninstall again");
+                return blocked(RUNNING);
             }
             Err(TryLockError::Error(error)) => return blocked(&error.to_string()),
         }
     }
-    for (index, name) in control.others.iter().chain(&control.locks).enumerate() {
-        // Windows does not remove a file this process holds. A start that takes the lock first
-        // makes the removal fail there, and leaves its own files behind elsewhere.
-        if cfg!(windows) && index == control.others.len() {
-            held.clear();
-        }
+    // The launcher's lock, the first thing a start takes, goes last.
+    let [launcher_lock, daemon_lock] = &control.locks;
+    for name in control.others.iter().chain([daemon_lock, launcher_lock]) {
         let path = folder.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() && !uninstall::is_link_metadata(&meta) => {
                 if let Err(error) = fs::remove_file(&path) {
                     return blocked(&format!("{name} could not be removed: {error}"));
                 }
+                removed(name);
             }
             // Anything else under a known name is reported below as another entry.
             Ok(_) => {}
@@ -218,6 +227,10 @@ fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
         }
     }
     drop((held, dir));
+    if fs::symlink_metadata(folder.join(launcher_lock)).is_ok_and(|meta| meta.is_file()) {
+        // A start came right after the last removal and owns what is there now.
+        return blocked(RUNNING);
+    }
     match uninstall::has_other_entries(&folder, &[]) {
         Ok(false) => match fs::remove_dir(&folder) {
             Ok(()) => Some(item(CONTROL_ITEM, Status::Removed, &folder, None)),

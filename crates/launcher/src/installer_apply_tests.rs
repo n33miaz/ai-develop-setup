@@ -1405,3 +1405,50 @@ fn a_repair_finishes_an_interrupted_replacement_but_respects_a_user_deletion() {
     assert_eq!(repair_start(env(), &[]).unwrap().len(), 1);
     assert!(link.path.is_file());
 }
+
+/// A failed removal leaves the shortcut in place: it is tried again, unless the user deletes it.
+#[cfg(windows)]
+#[test]
+fn a_failed_removal_is_retried_but_a_later_user_deletion_stays() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for deleted in [true, false] {
+        let data = TestDir::new();
+        let user = |name: &str| Some(data_of(&data).join(name).into_os_string());
+        let env = || UserEnv {
+            local_app_data: Some(data_of(&data).into_os_string()),
+            app_data: user("roaming"),
+            user_profile: user("home"),
+        };
+        for folder in ["roaming", "home"] {
+            fs::create_dir(data_of(&data).join(folder)).unwrap();
+        }
+        install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+        let plan = crate::plan::configured_shortcuts(root_of(&data), user("roaming"), user("home"));
+        let mut link = plan.unwrap().unwrap().shortcuts.remove(0);
+        link.target = root_of(&data).join("current").join(install::LAUNCHER_FILE);
+        let file = config().apply_journal_file;
+        let dir = journal::open(&root_of(&data)).unwrap();
+        crate::shortcuts::win::apply(&link, &dir, &file).unwrap();
+        // Others may read the shortcut, but not delete it.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&link.path)
+            .unwrap();
+        assert!(repair_start(env(), &[]).is_err());
+        assert!(link.path.is_file());
+        drop(held);
+        if deleted {
+            fs::remove_file(&link.path).unwrap();
+        }
+
+        let lines = repair_start(env(), &[]).unwrap();
+
+        assert_eq!(lines.is_empty(), deleted, "{lines:?}");
+        assert_eq!(link.path.is_file(), !deleted);
+        if !deleted {
+            let target = crate::doctor::shortcut_target(&link.path).unwrap();
+            assert_eq!(crate::doctor::target_present(&target), Some(true));
+        }
+    }
+}
