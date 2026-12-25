@@ -81,7 +81,10 @@ tap() {
   [ -n "$bounds" ] || return 1
   # shellcheck disable=SC2086
   set -- $bounds
-  adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
+  local x=$((($1 + $3) / 2)) y=$((($2 + $4) / 2))
+  adb exec-out screencap >"$RUNNER_TEMP/before.raw"
+  # A touch of 80 ms: `input tap` lasts no time at all.
+  adb shell input swipe $x $y $x $y 80
 }
 
 export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$out/../avd}
@@ -127,20 +130,31 @@ same_process "landscape"
 
 # Extra pictures of the menu and of the keyboard; they never decide the result.
 turn 0 || report "portrait again: no"
-# Taps `$1` and tells whether `$2` shows up.
+# Touches `$1` and tells whether `$2` shows up and how much of the screen changed: the page tree can be late.
 try_tap() {
+  local changed
   if ! dump || ! tap "$1"; then
     report "touch on $1: not tried"
     return
   fi
-  sleep 2
+  sleep 3
   picture "touch-$3"
+  adb exec-out screencap >"$RUNNER_TEMP/after.raw"
+  changed=$(python3 - "$RUNNER_TEMP/before.raw" "$RUNNER_TEMP/after.raw" <<'PY'
+import sys
+
+before, after = (open(path, "rb").read()[16:] for path in sys.argv[1:])
+pixels = len(after) // 4
+print(100 * sum(before[i : i + 4] != after[i : i + 4] for i in range(0, 4 * pixels, 4)) // pixels)
+PY
+  )
   if dump && grep -qiF "$2" "$out/ui.xml"; then
-    report "touch on $1: opens"
+    report "touch on $1: opens ($changed% of the screen changed)"
   else
-    report "touch on $1: no effect"
+    report "touch on $1: no effect in the page tree ($changed% of the screen changed)"
   fi
 }
+report "focus: $(adb shell dumpsys window | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | sort -u | xargs)"
 try_tap Menu "Task inbox" menu
 layout menu
 try_tap "Usage and accounts" "Next session" usage

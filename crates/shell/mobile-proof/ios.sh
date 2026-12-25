@@ -19,34 +19,30 @@ fail() {
   exit 1
 }
 shot() { xcrun simctl io "$device" screenshot "$1" >/dev/null 2>&1; }
-side() { sips -g "$1" "$2" | awk 'END { print $2 }'; }
 layout() {
   report "layout $1:"
   "$work/find-text" --layout "$out/$1.png" | tee -a "$out/result.txt"
 }
-# Starts the app, takes a picture `$1`, upright after one of the turns `$2`, and leaves in `drawn` when the
-# text appeared. The simulator keeps the panel of a landscape app in portrait, so its text comes sideways.
-open_and_wait() {
-  local name=$1 turns=$2 start deadline frames="$work/$1" found="" turned frame before="" at
-  mkdir -p "$frames"
-  start=$(now)
-  pid=$(xcrun simctl launch "$device" "$app" | awk '{ print $NF }')
-  deadline=$((SECONDS + limit))
+# Waits until the text shows with the shape `$1`, portrait or landscape, counting from `$2`. Leaves the picture,
+# upright, in `$1.png` and the time in `drawn`. A panel of a landscape app may come sideways in the screenshot.
+wait_drawn() {
+  local shape=$1 start=$2 deadline=$((SECONDS + $3)) frames found="" turned frame before="" at
+  frames=$(mktemp -d "$work/$shape.XXXX")
   # Pictures first, reading later: reading one takes longer than taking it.
   while [ -z "$found" ] && [ "$SECONDS" -lt "$deadline" ]; do
     local batch=()
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5; do
       at=$(printf '%06d' $(($(now) - start)))
       shot "$frames/$at.png" && batch+=("$frames/$at.png")
     done
     [ ${#batch[@]} -gt 0 ] || continue
-    found=$("$work/find-text" "$text" "$turns" "${batch[@]}" || true)
+    found=$("$work/find-text" "$text" "$shape" "${batch[@]}" 2>/dev/null || true)
   done
-  sleep 2
-  shot "$work/$name.png"
   if [ -z "$found" ]; then
-    cp "$work/$name.png" "$out/not-drawn-$name.png"
-    fail "the interface text did not appear in $limit s ($name)"
+    shot "$out/not-drawn-$shape.png"
+    layout "not-drawn-$shape"
+    kill -0 "$pid" 2>/dev/null || report "the app closed by itself"
+    return 1
   fi
   read -r found turned <<<"$found"
   for frame in "$frames"/*.png; do
@@ -54,8 +50,18 @@ open_and_wait() {
     before=$(basename "$frame" .png)
   done
   drawn="between $((10#${before:-0})) and $((10#$(basename "$found" .png))) ms"
-  sips -r "$turned" "$work/$name.png" --out "$out/$name.png" >/dev/null
-  kill -0 "$pid" 2>/dev/null || fail "the app closed by itself ($name)"
+  sleep 2
+  shot "$work/$shape.png"
+  sips -r "$turned" "$work/$shape.png" --out "$out/$shape.png" >/dev/null
+  layout "$shape"
+}
+launch() { pid=$(xcrun simctl launch "$device" "$app" | awk '{ print $NF }'); }
+# Turns the device with the menu of the Simulator, which needs a window and permission to drive it.
+rotate() {
+  open -a Simulator --args -CurrentDeviceUDID "$device"
+  sleep 15
+  perl -e 'alarm 60; exec @ARGV' osascript -e 'tell application "Simulator" to activate' -e 'delay 2' \
+    -e 'tell application "System Events" to tell process "Simulator" to click menu item "Rotate Left" of menu "Device" of menu bar 1'
 }
 
 swiftc -O "$here/find-text.swift" -o "$work/find-text"
@@ -90,23 +96,31 @@ ditto -c -k --keepParent "$bundle" "$work/app.zip"
 report "package: $(($(du -sk "$bundle" | cut -f 1) * 1024)) bytes, $(stat -f %z "$work/app.zip") bytes zipped"
 
 xcrun simctl install "$device" "$bundle"
-open_and_wait portrait 0
-report "start to drawn interface: $drawn (portrait, first start)"
-layout portrait
+start=$(now)
+launch
+wait_drawn portrait "$start" "$limit" || fail "the interface text did not appear in $limit s"
+report "start to drawn interface: $drawn"
 sleep 5
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (portrait)"
 
-# `simctl` cannot turn the device: a copy of the same build that only allows landscape shows that layout.
-xcrun simctl terminate "$device" "$app"
-turned="$work/landscape.app"
-ditto "$bundle" "$turned"
-plutil -replace UISupportedInterfaceOrientations -json '["UIInterfaceOrientationLandscapeRight"]' "$turned/Info.plist"
-codesign --force --sign - "$turned"
-xcrun simctl install "$device" "$turned"
-open_and_wait landscape 90,270
-report "start to drawn interface: $drawn (landscape, second start)"
-[ "$(side pixelWidth "$out/landscape.png")" -gt "$(side pixelHeight "$out/landscape.png")" ] ||
-  fail "the app did not turn to landscape"
-layout landscape
+if rotate && wait_drawn landscape "$(now)" 60; then
+  report "landscape: the device turned with the app open"
+else
+  # A copy of the same build that only allows landscape shows that layout.
+  xcrun simctl terminate "$device" "$app" || true
+  turned="$work/landscape.app"
+  ditto "$bundle" "$turned"
+  plutil -replace UISupportedInterfaceOrientations -json '["UIInterfaceOrientationLandscapeRight"]' "$turned/Info.plist"
+  codesign --force --sign - "$turned"
+  xcrun simctl install "$device" "$turned"
+  start=$(now)
+  launch
+  if ! wait_drawn landscape "$start" "$limit"; then
+    xcrun simctl spawn "$device" log show --last 3m --style compact \
+      --predicate 'process == "ads-shell"' 2>/dev/null | grep -iE 'orientation|exception|error|fault' | head -n 40 || true
+    fail "the interface text did not appear in landscape"
+  fi
+  report "landscape: a copy that only allows it, $drawn"
+fi
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (end of the run)"
 report "OPENED"

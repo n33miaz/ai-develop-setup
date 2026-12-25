@@ -1,10 +1,18 @@
 // Reads the text of pictures of the screen.
-// find-text <text> <turns> <picture>...   prints the first picture that shows the text and the clockwise
-//                                         turn, one of the comma separated `turns`, that makes it upright
+// find-text <text> <shape> <picture>...   prints the first picture that shows the text with that shape,
+//                                         portrait or landscape, and the clockwise turn that makes it upright
 // find-text --layout <picture>            prints each line of text with its box, in pixels
 import Foundation
 import ImageIO
 import Vision
+
+func size(_ path: String) -> (width: Int, height: Int) {
+    let url = URL(fileURLWithPath: path) as CFURL
+    guard let source = CGImageSourceCreateWithURL(url, nil),
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { return (1, 1) }
+    return (image.width, image.height)
+}
 
 func read(_ path: String, _ turn: CGImagePropertyOrientation = .up) -> [VNRecognizedTextObservation] {
     let request = VNRecognizeTextRequest()
@@ -19,10 +27,7 @@ func text(_ observation: VNRecognizedTextObservation) -> String {
 
 let arguments = CommandLine.arguments
 if arguments[1] == "--layout" {
-    let url = URL(fileURLWithPath: arguments[2]) as CFURL
-    guard let source = CGImageSourceCreateWithURL(url, nil),
-        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-    else { exit(1) }
+    let image = size(arguments[2])
     print("  picture \(image.width)x\(image.height)")
     for observation in read(arguments[2]) {
         // Vision counts from the bottom left corner.
@@ -33,13 +38,21 @@ if arguments[1] == "--layout" {
     }
     exit(0)
 }
-let orientations: [String: CGImagePropertyOrientation] = ["0": .up, "90": .right, "270": .left]
 let wanted = arguments[1].lowercased()
+let landscape = arguments[2] == "landscape"
 for path in arguments.dropFirst(3) {
-    for turn in arguments[2].split(separator: ",").map(String.init) {
-        let lines = read(path, orientations[turn]!).map(text).joined(separator: " ")
-        if lines.lowercased().contains(wanted) {
-            print(path, turn)
+    let (width, height) = size(path)
+    var turns: [(CGImagePropertyOrientation, Int)] = [(.up, 0)]
+    if landscape && height > width { turns = [(.right, 90), (.left, 270)] }
+    if !landscape && width > height { turns = [] }
+    for (orientation, degrees) in turns {
+        let (across, down) = degrees == 0 ? (width, height) : (height, width)
+        // Vision also reads sideways text: a line of upright text is wider than tall.
+        let lines = read(path, orientation).filter {
+            $0.boundingBox.width * CGFloat(across) > $0.boundingBox.height * CGFloat(down)
+        }
+        if lines.map(text).joined(separator: " ").lowercased().contains(wanted) {
+            print(path, degrees)
             exit(0)
         }
     }
