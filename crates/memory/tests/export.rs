@@ -488,7 +488,7 @@ fn other_spellings_of_an_excluded_folder_are_left_out() {
 }
 
 /// Every form of a folder that the policy knows, for `C:\corp`, and whether it is left out.
-const FOLDERS: [(&str, bool); 20] = [
+const FOLDERS: [(&str, bool); 21] = [
     (r"C:\corp\app", true),
     ("c:/CORP", true),
     ("C:/corp/./app/.", true),
@@ -498,6 +498,7 @@ const FOLDERS: [(&str, bool); 20] = [
     ("/cygdrive/c/corp", true),
     (r"\\?\C:\corp", true),
     (r"\\?\UNC\server\share", true),
+    ("//?/UNC/server/share", true),
     ("/home/u/.tool/projects/C--corp-app", true),
     ("C--corp-app", true),
     ("/work/link/../x", true),
@@ -532,7 +533,7 @@ fn every_spelling_has_one_answer_with_the_recorder_on_and_off() {
             // None of these folders exists, so the others are refused for that.
             let target = Path::new(name).join("ads-export-absent/out.jsonl");
             let done = export(&store, &policy, &Filter::default(), &target, PAGE);
-            let network = name.starts_with(r"\\") && cfg!(windows);
+            let network = name.replace('\\', "/").starts_with("//");
             if target.is_absolute() && !network {
                 let excluded = done == Err(ExportError::TargetExcluded);
                 assert_eq!(excluded, *left_out, "target, {enabled}, {name}");
@@ -557,6 +558,42 @@ fn an_event_is_judged_by_its_own_folder_and_not_only_by_its_project() {
     let done = export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
     assert_eq!((done.events, done.left_out), (1, 1));
     assert_eq!(ids(&read_back(&target).1), ["plain"]);
+}
+
+/// One session has both folders of one project, and the other only the plain one.
+fn export_two_folders_of_a_project(dotted_ms: i64, plain_ms: i64) {
+    let folder = folder();
+    let mut store = open(&folder);
+    let events = [
+        record("dotted", "both", Some("/work/link/../heron"), dotted_ms),
+        record("plain", "both", Some(HERON), plain_ms),
+        record("other", "clean", Some(HERON), 2),
+    ];
+    store.write(&events).unwrap();
+    for enabled in [true, false] {
+        let target = folder.join(format!("{enabled}.jsonl"));
+        let policy = policy(enabled, &[EGRET]);
+        let done = export(
+            &store,
+            &policy,
+            &Filter::default(),
+            &target,
+            NonZeroU32::MIN,
+        )
+        .unwrap();
+        assert_eq!(ids(&read_back(&target).1), ["other"]);
+        assert_eq!((done.events, done.left_out), (1, 2));
+    }
+}
+
+#[test]
+fn a_session_is_judged_by_every_folder_when_the_dotted_one_is_newer() {
+    export_two_folders_of_a_project(3, 1);
+}
+
+#[test]
+fn a_session_is_judged_by_every_folder_when_the_plain_one_is_newer() {
+    export_two_folders_of_a_project(1, 3);
 }
 
 /// An event without a known folder may have been in the excluded one, so its session is too.
@@ -633,6 +670,23 @@ fn a_filter_outside_ascii_keeps_the_first_line_in_its_place() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["filter"]["session"], "sessão-é-日本語-🦩");
     assert_eq!(lines[0]["filter"]["tool"], "ferramenta-ç");
+}
+
+#[test]
+fn a_long_filter_value_is_written_in_the_first_line() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let long = "x".repeat(70_000);
+    let filter = Filter {
+        session: Some(long.clone()),
+        ..Filter::default()
+    };
+    let target = folder.join("out.jsonl");
+    export(&store, &policy(true, &[]), &filter, &target, PAGE).unwrap();
+    let lines = lines(&target);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0]["filter"]["session"] == *long);
 }
 
 /// A session that entered an excluded folder is left out whole, also when the filter does not
@@ -764,8 +818,9 @@ fn another_connection_does_not_change_an_export_that_started() {
         let sql = "DELETE FROM event WHERE id = 'e01'";
         assert_eq!(raw.execute(sql, []).unwrap(), 1);
     };
-    // Three values to an event: the first page is read and the last ones are not.
-    *keys.0.lock().unwrap() = Some((45, Box::new(act)));
+    // Three values to an event. The folders of 27 events are judged first; then the first page is
+    // read and the last ones are not.
+    *keys.0.lock().unwrap() = Some((126, Box::new(act)));
     let target = folder.join("out.jsonl");
     let policy = policy(true, &["/work/ibis"]);
     let done = export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
