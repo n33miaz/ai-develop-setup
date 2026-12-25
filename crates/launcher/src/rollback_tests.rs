@@ -286,6 +286,63 @@ fn an_unrecorded_current_version_with_the_receipt_of_another_is_left() {
     });
 }
 
+/// Rolls back while `fail` breaks the journal write that follows the switch.
+fn rollback_with_a_failed_journal_write(data: &TestDir, fail: impl FnOnce()) -> String {
+    fail();
+    rollback(data, true, false).unwrap_err()
+}
+
+fn assert_no_repeat_is_asked(error: &str, version: &str) {
+    assert!(!error.contains("run the command again"), "{error}");
+    assert!(
+        error.contains(&format!("already names {version} as current")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_failed_write_asks_for_no_repeat_when_the_journal_already_ends_at_the_version() {
+    let data = two_versions();
+    product(&data).switch_current(V1).unwrap();
+    fs::write(daemon_file(&data, V1), b"tampered!!").unwrap();
+    let journal = journal_text(&data);
+
+    let error = rollback_with_a_failed_journal_write(&data, || {
+        journal::PARTIAL_WRITE_FAILURE.set(Some(io::Error::other("injected write error")));
+    });
+
+    assert_eq!(current(&data).as_deref(), Some(V2));
+    assert_eq!(journal_text(&data), journal);
+    assert_no_repeat_is_asked(&error, V2);
+}
+
+#[test]
+fn a_failed_flush_asks_for_no_repeat_when_the_line_is_in_the_journal() {
+    let data = two_versions();
+
+    let error = rollback_with_a_failed_journal_write(&data, || {
+        journal::SYNC_FILE_FAILURE.set(Some(io::Error::other("injected I/O error")));
+    });
+
+    assert_eq!(current(&data).as_deref(), Some(V1));
+    assert_no_repeat_is_asked(&error, V1);
+}
+
+#[test]
+fn a_failed_write_that_left_no_line_is_recorded_by_running_again() {
+    let data = two_versions();
+
+    let error = rollback_with_a_failed_journal_write(&data, || {
+        journal::PARTIAL_WRITE_FAILURE.set(Some(io::Error::other("injected write error")));
+    });
+
+    assert!(error.contains("run the command again"), "{error}");
+    assert_eq!(current(&data).as_deref(), Some(V1));
+    let lines = rollback(&data, true, false).unwrap();
+    assert_eq!(lines, [format!("rollback: already_done ({V1})")]);
+    assert_eq!(current(&data).as_deref(), Some(V1));
+}
+
 #[test]
 fn a_damaged_current_version_stays_unrecorded_when_the_previous_one_is_damaged_too() {
     let data = two_versions();
