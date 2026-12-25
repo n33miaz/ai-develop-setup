@@ -1,8 +1,77 @@
 //! Receives one event from a tool. Never fails nor prints, so the tool's session goes on.
 
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ads_core::memory_event::MemoryEvent;
+use ads_core::memory_layers::{
+    CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason, MemoryLayersPolicy,
+};
+use ads_core::vault::{Secret, SecretName, Vault};
+use ads_memory::store::{MemoryError, Normalize, Record, Store, default_path};
+use ads_private_dir::ControlDir;
+use ads_storage::StorageError;
+use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use zeroize::Zeroizing;
+
+use crate::spool;
+
+/// Largest payload read from the tool; a larger one is dropped.
+pub const MAX_INPUT_BYTES: usize = 8 << 20;
+/// What is still read of a payload that is too large, so that the tool can finish writing it.
+const MAX_DISCARDED_BYTES: u64 = 256 << 20;
+/// The user's own values over the default policy, in the private folder of the user.
+pub const POLICY_FILE: &str = "memory-layers.toml";
+/// One little-endian 64-bit counter for each [`Reason`]. No content.
+const DROPS_FILE: &str = "memory-drops";
+const STORE_FILE: &str = "memory.db";
+/// Passes of the redaction and the cut until the text stays the same; two are usual.
+const MAX_PASSES: usize = 8;
+const KEY_LOCK: &str = "memory-key.lock";
+
+/// Why an event was lost. The order is the format of the counter file: new reasons go at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    PolicyInvalid,
+    ToolUnknown,
+    InputTooLarge,
+    InputInvalid,
+    FolderMissing,
+    WorkFolder,
+    FolderNotAllowed,
+    CitesWorkFolder,
+    VaultUnavailable,
+    StoreFailed,
+    StoreBusy,
+    SpoolFull,
+    SpoolFailed,
+    SpoolUnreadable,
+    KindNotCaptured,
+}
+
+/// What happened to the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The recorder is off, or the adapter does not know this kind of event.
+    Ignored,
+    Dropped(Reason),
+    Stored,
+    /// The store was busy; a later hook stores the event.
+    Spooled,
+}
+
+/// What the hook works with. `home` is the private folder of the user.
+pub struct Setup<'a> {
+    pub home: &'a Path,
+    pub vault: &'a dyn Vault,
+}
 
 /// Runs the hook body; even a panic ends in silence with exit code 0.
 pub fn shielded(body: impl FnOnce()) -> ExitCode {
@@ -11,5 +80,355 @@ pub fn shielded(body: impl FnOnce()) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Records nothing yet.
-pub fn run(_args: &[OsString]) {}
+pub fn run(args: &[OsString]) {
+    // First of all, or the tool would see a closed pipe.
+    let input = read_input(&mut io::stdin().lock());
+    let Ok(store) = default_path(|name| std::env::var_os(name)) else {
+        return;
+    };
+    let setup = Setup {
+        home: store.parent().unwrap_or(&store),
+        vault: &ads_adapter_vault::OsVault,
+    };
+    let tool = match args {
+        [name, tool] if name == "--tool" => tool.to_str().unwrap_or_default(),
+        _ => "",
+    };
+    judge(&setup, tool, input);
+}
+
+/// Reads one payload and records its event if the policy keeps it. A lost event is counted.
+pub fn record(setup: &Setup<'_>, tool: &str, input: &mut dyn Read) -> Outcome {
+    judge(setup, tool, read_input(input))
+}
+
+fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outcome {
+    // Without the folder there is no policy of the user, and the default records nothing.
+    let Ok(home) = ControlDir::open_user_owned(setup.home, false) else {
+        return Outcome::Ignored;
+    };
+    let result = policy(&home).and_then(|policy| {
+        if policy.recorder_enabled() {
+            capture(setup, &home, policy, tool, &input?)
+        } else {
+            Ok(Outcome::Ignored)
+        }
+    });
+    result.unwrap_or_else(|reason| {
+        count(&home, reason);
+        Outcome::Dropped(reason)
+    })
+}
+
+fn read_input(input: &mut dyn Read) -> Result<Vec<u8>, Reason> {
+    let mut bytes = Vec::new();
+    let limit = MAX_INPUT_BYTES as u64 + 1;
+    let read = input.take(limit).read_to_end(&mut bytes);
+    read.or(Err(Reason::InputInvalid))?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        let _ = io::copy(&mut input.take(MAX_DISCARDED_BYTES), &mut io::sink());
+        return Err(Reason::InputTooLarge);
+    }
+    Ok(bytes)
+}
+
+/// The default policy with the values of the user's file, when there is one.
+fn policy(home: &ControlDir) -> Result<MemoryLayersPolicy, Reason> {
+    let invalid = |_| Reason::PolicyInvalid;
+    let mut own = String::new();
+    match home.open_private_file(POLICY_FILE) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        file => {
+            let read = file.and_then(|mut file| file.read_to_string(&mut own));
+            read.or(Err(Reason::PolicyInvalid))?;
+        }
+    }
+    let own: toml::Table = toml::from_str(&own).map_err(invalid)?;
+    let mut policy: toml::Table = toml::from_str(DEFAULT_POLICY).map_err(invalid)?;
+    for (section, values) in own {
+        match (policy.get_mut(&section), values) {
+            (Some(toml::Value::Table(section)), toml::Value::Table(values)) => {
+                section.extend(values);
+            }
+            _ => return Err(Reason::PolicyInvalid),
+        }
+    }
+    MemoryLayersPolicy::from_toml(&policy.to_string()).map_err(invalid)
+}
+
+fn capture(
+    setup: &Setup<'_>,
+    home: &ControlDir,
+    policy: MemoryLayersPolicy,
+    tool: &str,
+    input: &[u8],
+) -> Result<Outcome, Reason> {
+    let now = SystemTime::now();
+    let Some(event) = parse(tool, input, now)? else {
+        return Ok(Outcome::Ignored);
+    };
+    let mut record = to_record(event, now)?;
+    apply(&policy, &mut record)?;
+
+    let own_path = policy.store_path().map(PathBuf::from);
+    let path = own_path.unwrap_or_else(|| home.path().join(STORE_FILE));
+    let key = MemoryKey::load(setup.vault, home, &path)?;
+    let mut records = vec![record];
+    let spool_max_mib = policy.capture.spool_max_mib;
+    let busy_timeout = Duration::from_millis(policy.capture.busy_timeout_ms.into());
+    let policy = Arc::new(policy);
+    let rule = folder_rule(policy.clone());
+    let written =
+        Store::open(&path, Box::new(key.clone()), rule, busy_timeout).and_then(|mut store| {
+            let (refused, written) = write_kept(&policy, &mut store, &mut records);
+            written.map(|()| (refused, store))
+        });
+    match written {
+        Ok((refused, mut store)) => {
+            if let Some((_, reason)) = refused.first() {
+                return Err(*reason);
+            }
+            spool::drain(home, &key, &policy, &mut store);
+            Ok(Outcome::Stored)
+        }
+        Err(MemoryError::Storage(StorageError::Busy)) => {
+            spool::add(home, &key, &records[0], spool_max_mib).map(|()| Outcome::Spooled)
+        }
+        Err(MemoryError::InvalidField(_)) => Err(Reason::InputInvalid),
+        Err(_) => Err(Reason::StoreFailed),
+    }
+}
+
+/// The rule of the policy as the store takes it.
+pub fn folder_rule(policy: Arc<MemoryLayersPolicy>) -> Normalize {
+    Box::new(move |folder| policy.folder_name(folder))
+}
+
+/// Refuses the record or leaves in it only what the policy keeps. Applying it again changes
+/// nothing, so an event may pass here before it waits and after.
+fn apply(policy: &MemoryLayersPolicy, record: &mut Record) -> Result<(), Reason> {
+    let capture = &policy.capture;
+    if !capture.events.contains(&record.kind) {
+        return Err(Reason::KindNotCaptured);
+    }
+    let text = format!("{}\n{}", record.title, record.body);
+    decide(policy, record.folder.as_deref().unwrap_or_default(), &text)?;
+    if record.kind == CaptureEvent::Stop && !capture.assistant {
+        record.body.clear();
+    }
+    let time = "1970-01-01T00:00:00Z".to_owned().try_into();
+    let mut event = MemoryEvent {
+        tool: String::new(),
+        session_id: String::new(),
+        kind: record.kind,
+        // Only the texts are cleaned.
+        time: time.or(Err(Reason::InputInvalid))?,
+        folder: String::new(),
+        title: std::mem::take(&mut record.title),
+        body: std::mem::take(&mut record.body),
+    };
+    // What one pass leaves, or cuts, may look like a secret to the next one.
+    for _ in 0..MAX_PASSES {
+        let (title, body) = (event.title.clone(), event.body.clone());
+        event.clean(capture);
+        if event.title == title && event.body == body {
+            break;
+        }
+    }
+    (record.title, record.body) = (event.title, event.body);
+    Ok(())
+}
+
+fn decide(policy: &MemoryLayersPolicy, folder: &str, text: &str) -> Result<(), Reason> {
+    let CaptureDecision::Drop(reason) = policy.capture_decision(folder, text) else {
+        return Ok(());
+    };
+    Err(match reason {
+        // `judge` has already left when the recorder is off.
+        DropReason::RecorderOff | DropReason::FolderNotAllowed => Reason::FolderNotAllowed,
+        DropReason::FolderMissing => Reason::FolderMissing,
+        DropReason::WorkFolder => Reason::WorkFolder,
+        DropReason::CitesWorkFolder => Reason::CitesWorkFolder,
+    })
+}
+
+/// The only way into the store: the policy of now applies to each record, the refused ones leave
+/// `records` and are returned by id, whatever the store answers, and the others are written in one
+/// transaction.
+pub(crate) fn write_kept(
+    policy: &MemoryLayersPolicy,
+    store: &mut Store,
+    records: &mut Vec<Record>,
+) -> (Vec<(String, Reason)>, Result<(), MemoryError>) {
+    let mut refused = Vec::new();
+    records.retain_mut(|record| {
+        let decision = apply(policy, record);
+        refused.extend(decision.err().map(|reason| (record.id.clone(), reason)));
+        decision.is_ok()
+    });
+    let written = match records.as_slice() {
+        [] => Ok(()),
+        kept => store.write(kept).map(drop),
+    };
+    (refused, written)
+}
+
+fn parse(tool: &str, input: &[u8], now: SystemTime) -> Result<Option<MemoryEvent>, Reason> {
+    let invalid = Reason::InputInvalid;
+    let time = OffsetDateTime::from(now).replace_nanosecond(0);
+    let time = time.or(Err(invalid))?.format(&Rfc3339).or(Err(invalid))?;
+    let time = time.try_into().or(Err(invalid))?;
+    match tool {
+        ads_adapter_claude::HARNESS_ID => ads_adapter_claude::parse(input, time).or(Err(invalid)),
+        ads_adapter_codex::HARNESS_ID => ads_adapter_codex::parse(input, time).or(Err(invalid)),
+        _ => Err(Reason::ToolUnknown),
+    }
+}
+
+fn to_record(event: MemoryEvent, now: SystemTime) -> Result<Record, Reason> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| Reason::StoreFailed)?;
+    let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Ok(Record {
+        id: id.iter().map(|byte| format!("{byte:02x}")).collect(),
+        session: event.session_id,
+        tool: event.tool,
+        kind: event.kind,
+        time_ms: since.as_millis() as i64,
+        imported: false,
+        folder: Some(event.folder),
+        title: event.title,
+        body: event.body,
+    })
+}
+
+/// The key of the memory, as the vault keeps it.
+#[derive(Clone)]
+pub struct MemoryKey(Zeroizing<[u8; 32]>);
+
+impl MemoryKey {
+    pub fn new(key: [u8; 32]) -> Self {
+        Self(Zeroizing::new(key))
+    }
+
+    /// Reads the key. It is created only while nothing that another key encrypted may exist.
+    fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, Reason> {
+        if let Some(key) = Self::read(vault)? {
+            return Ok(key);
+        }
+        // Two first hooks at once must not create two keys.
+        let _lock = lock(home, KEY_LOCK).ok_or(Reason::VaultUnavailable)?;
+        if let Some(key) = Self::read(vault)? {
+            return Ok(key);
+        }
+        let absent = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
+        let default_store = home.path().join(STORE_FILE);
+        if !absent(store) || !absent(&default_store) || spool::may_have_events(home) {
+            return Err(Reason::VaultUnavailable);
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        getrandom::fill(&mut *key).map_err(|_| Reason::VaultUnavailable)?;
+        Secret::new(key.to_vec())
+            .and_then(|secret| vault.store(SecretName::MemoryKey, &secret))
+            .map_err(|_| Reason::VaultUnavailable)?;
+        Ok(Self(key))
+    }
+
+    fn read(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
+        let secret = vault.read(SecretName::MemoryKey);
+        let Some(secret) = secret.map_err(|_| Reason::VaultUnavailable)? else {
+            return Ok(None);
+        };
+        let key = <[u8; 32]>::try_from(secret.expose()).map_err(|_| Reason::VaultUnavailable)?;
+        Ok(Some(Self::new(key)))
+    }
+}
+
+impl KeyProvider for MemoryKey {
+    fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+        let id = KeyId::new(&SecretName::MemoryKey.as_str())?;
+        Ok((id, SecretKey::new(&self.0)))
+    }
+
+    fn by_id(&self, id: &KeyId) -> Result<SecretKey, CipherError> {
+        if id.as_str() != SecretName::MemoryKey.as_str() {
+            return Err(CipherError::KeyUnavailable);
+        }
+        Ok(SecretKey::new(&self.0))
+    }
+}
+
+/// Holds a file of the private folder for this process alone; gives up after a short wait.
+fn lock(home: &ControlDir, name: &str) -> Option<File> {
+    let file = home.lock_file(name).ok()?;
+    patiently(|| file.try_lock()).ok()?;
+    Some(file)
+}
+
+fn patiently(attempt: impl Fn() -> Result<(), TryLockError>) -> io::Result<()> {
+    for _ in 0..40 {
+        match attempt() {
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            result => return result.map_err(io::Error::from),
+        }
+    }
+    Err(ErrorKind::TimedOut.into())
+}
+
+/// Counts a lost event. A counter that cannot be read or written stays as it is.
+pub(crate) fn count(home: &ControlDir, reason: Reason) {
+    let Some(mut file) = lock(home, DROPS_FILE) else {
+        return;
+    };
+    let _ = add_one(&mut file, reason);
+}
+
+fn add_one(file: &mut File, reason: Reason) -> io::Result<()> {
+    let value = read_count(file, reason)?.saturating_add(1);
+    file.seek(slot(reason))?;
+    file.write_all(&value.to_le_bytes())
+}
+
+fn slot(reason: Reason) -> SeekFrom {
+    SeekFrom::Start(reason as u64 * 8)
+}
+
+/// Zero for a slot after the end of the file: it was never counted.
+fn read_count(file: &mut File, reason: Reason) -> io::Result<u64> {
+    let mut value = [0; 8];
+    file.seek(slot(reason))?;
+    match file.read_exact(&mut value) {
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(0),
+        read => read.map(|()| u64::from_le_bytes(value)),
+    }
+}
+
+/// How many events were lost for `reason`, for the health check. An error is not a zero.
+pub fn lost(home: &ControlDir, reason: Reason) -> io::Result<u64> {
+    let mut file = match home.open_private_file(DROPS_FILE) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+        file => file?,
+    };
+    patiently(|| file.try_lock_shared())?;
+    read_count(&mut file, reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_counter_that_cannot_be_read_is_an_error_and_is_not_written_over() {
+        let name = format!("ads-memory-count-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, 7_u64.to_le_bytes()).unwrap();
+        // Open only for writing, so that every read fails.
+        let mut file = File::options().write(true).open(&path).unwrap();
+        let read = read_count(&mut file, Reason::PolicyInvalid);
+        let added = add_one(&mut file, Reason::PolicyInvalid);
+        let kept = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(read.is_err() && added.is_err());
+        assert_eq!(kept, 7_u64.to_le_bytes());
+    }
+}
