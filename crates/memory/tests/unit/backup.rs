@@ -136,3 +136,34 @@ fn a_store_that_changes_during_the_copy_is_copied_again() {
     remove(&home);
     remove(&copies);
 }
+
+#[test]
+fn a_name_comes_only_from_a_hard_link() {
+    let folder = folder("name");
+    let (part, target) = (folder.join("part"), folder.join("target"));
+    // A link that cannot be made keeps its cause and leaves nothing under the final name.
+    let missing = MemoryError::Storage(StorageError::CantOpen);
+    assert_eq!(name_new(&part, &target), Err(missing.into()));
+    assert!(!target.exists());
+    fs::write(&part, "new").unwrap();
+    fs::write(&target, "mine").unwrap();
+    assert_eq!(name_new(&part, &target), Err(CopyError::Exists));
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
+    fs::remove_file(&target).unwrap();
+    name_new(&part, &target).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    remove(&folder);
+}
+
+#[test]
+fn only_a_disk_without_hard_links_is_reported_as_one() {
+    let error = |code| link_error(io::Error::from_raw_os_error(code));
+    // "Operation not permitted" on Linux and "incorrect function" on Windows.
+    assert_eq!(error(1), CopyError::NoHardLink);
+    let unsupported = link_error(io::ErrorKind::Unsupported.into());
+    assert_eq!(unsupported, CopyError::NoHardLink);
+    let full = link_error(io::ErrorKind::StorageFull.into());
+    assert_eq!(full, MemoryError::Storage(StorageError::Full).into());
+    let denied = link_error(io::ErrorKind::PermissionDenied.into());
+    assert_eq!(denied, MemoryError::NotPrivate.into());
+}

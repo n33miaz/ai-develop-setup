@@ -1,0 +1,718 @@
+//! The recovery code and the restore of a copy. Everything is synthetic.
+
+mod common;
+
+use ads_core::memory_layers::MemoryLayersPolicy;
+use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::backup::{CopyError, restore};
+use ads_memory::recovery::{Code, NewCode, RecoveryError};
+use ads_memory::store::{MemoryError, Store};
+use ads_storage::StorageError;
+use common::*;
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use zeroize::ZeroizeOnDrop;
+
+const NAME: SecretName = SecretName::StorageKey;
+const KEY: [u8; 32] = [7; 32];
+const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// One entry, and what the vault does when it is asked to store.
+#[derive(Default)]
+struct TestVault {
+    entry: Rc<RefCell<Option<Vec<u8>>>>,
+    on_store: Option<Box<dyn Fn() -> Result<(), VaultError>>>,
+    stores: Cell<u32>,
+    /// Refuses to remove.
+    stuck: bool,
+}
+
+impl TestVault {
+    fn with(key: &[u8]) -> Self {
+        let vault = Self::default();
+        *vault.entry.borrow_mut() = Some(key.to_vec());
+        vault
+    }
+    fn acting(on_store: impl Fn() -> Result<(), VaultError> + 'static) -> Self {
+        Self {
+            on_store: Some(Box::new(on_store)),
+            ..Self::default()
+        }
+    }
+    fn key(&self) -> Option<Vec<u8>> {
+        self.entry.borrow().clone()
+    }
+}
+
+impl Vault for TestVault {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        assert_eq!(name, NAME);
+        self.stores.set(self.stores.get() + 1);
+        *self.entry.borrow_mut() = Some(secret.expose().to_vec());
+        self.on_store.as_ref().map_or(Ok(()), |act| act())
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        assert_eq!(name, NAME);
+        self.key().map(Secret::new).transpose()
+    }
+    fn remove(&self, name: SecretName) -> Result<(), VaultError> {
+        assert_eq!(name, NAME);
+        if self.stuck {
+            return Err(VaultError::Unavailable);
+        }
+        *self.entry.borrow_mut() = None;
+        Ok(())
+    }
+}
+
+fn required(folder: &Path) -> MemoryLayersPolicy {
+    policy(&[("directory = \"\"", &directory(folder))])
+}
+
+fn new_store() -> (Store, PathBuf) {
+    let path = private_folder().join("memory.db");
+    let mut store = open(&path);
+    let events = [record("a", 1, false), record("b", 2, true)];
+    store.write(&events).unwrap();
+    (store, path)
+}
+
+/// The first of the two steps: nothing is stored yet.
+fn made(store: &Store) -> NewCode {
+    let vault = TestVault::with(&KEY);
+    store.create_recovery_code(&vault, NAME).unwrap()
+}
+
+/// Both steps: the code is made, and typed back by its owner.
+fn new_code(store: &mut Store) -> Code {
+    let new = made(store);
+    let typed = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &typed).unwrap();
+    typed
+}
+
+/// A store with a code, one copy of it, and the code.
+fn copied() -> (Store, PathBuf, Code) {
+    let (mut store, _) = new_store();
+    let code = new_code(&mut store);
+    let policy = required(&private_folder());
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    (store, copy, code)
+}
+
+/// The restore is refused with `expected` and leaves no file and no key.
+#[track_caller]
+fn refused(copy: &Path, code: &Code, expected: RecoveryError) {
+    let (vault, folder) = (TestVault::default(), private_folder());
+    let result = restore(copy, &folder.join("memory.db"), &vault, NAME, Some(code));
+    assert_eq!(result.unwrap_err(), CopyError::Recovery(expected));
+    assert!(names(&folder).is_empty());
+    assert_eq!((vault.key(), vault.stores.get()), (None, 0));
+}
+
+#[test]
+fn an_empty_vault_and_the_code_open_a_copy() {
+    let (store, copy, code) = copied();
+    // Typed again, as the owner would.
+    let typed = code.groups().to_lowercase().replace('-', " ");
+    let code = Code::parse(&typed).unwrap();
+    let (vault, target) = (TestVault::default(), private_folder().join("memory.db"));
+    let restored = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap();
+    assert_eq!((restored.events, restored.key_stored), (2, true));
+    assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
+    let events = store.session("session-1").unwrap();
+    assert_eq!(open(&target).session("session-1").unwrap(), events);
+    assert_eq!(names(target.parent().unwrap()), ["memory.db"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn the_key_of_the_vault_opens_a_copy_without_the_code() {
+    let (_, copy, code) = copied();
+    let vault = TestVault::with(&KEY);
+    let target = || private_folder().join("memory.db");
+    let restored = restore(&copy, &target(), &vault, NAME, None).unwrap();
+    assert_eq!((restored.events, restored.key_stored), (2, false));
+    // The code works too when the vault already holds the same key.
+    let restored = restore(&copy, &target(), &vault, NAME, Some(&code)).unwrap();
+    assert!(!restored.key_stored);
+    assert_eq!(vault.stores.get(), 0);
+
+    let folder = private_folder();
+    let missing = restore(
+        &copy,
+        &folder.join("a.db"),
+        &TestVault::default(),
+        NAME,
+        None,
+    );
+    let expected = CopyError::Recovery(RecoveryError::NoKey);
+    assert_eq!(missing.unwrap_err(), expected);
+    let wrong = TestVault::with(&[8; 32]);
+    let wrong = restore(&copy, &folder.join("a.db"), &wrong, NAME, None);
+    assert_eq!(wrong.unwrap_err(), CopyError::Memory(MemoryError::WrongKey));
+    assert!(names(&folder).is_empty());
+}
+
+#[test]
+fn each_refused_code_has_its_own_category() {
+    let (mut store, copy, _) = copied();
+    refused(&copy, &new_code(&mut store), RecoveryError::WrongCode);
+    refused(&copy, &copied().2, RecoveryError::OtherStore);
+
+    let text = new_code(&mut store).groups().to_string();
+    let other = if text.starts_with('7') { "8" } else { "7" };
+    let mistyped = Code::parse(&format!("{other}{}", &text[1..]));
+    assert_eq!(mistyped.unwrap_err(), RecoveryError::Mistyped);
+
+    let (without, folder) = (new_store().0, private_folder());
+    let off = policy(&[
+        ("directory = \"\"", &directory(&folder)),
+        ("recovery_code = \"required\"", "recovery_code = \"off\""),
+    ]);
+    let copy = without.backup(&off, PROFILE, None, NOW).unwrap().path;
+    refused(&copy, &new_code(&mut store), RecoveryError::NoCode);
+}
+
+#[test]
+fn one_wrong_or_two_swapped_characters_are_always_found() {
+    let code = new_code(&mut new_store().0);
+    let text: Vec<u8> = code.groups().bytes().filter(|b| *b != b'-').collect();
+    assert_eq!(text.len(), 60);
+    assert!(text.iter().all(|byte| ALPHABET.contains(byte)));
+    let parse = |bytes: &[u8]| Code::parse(std::str::from_utf8(bytes).unwrap());
+    assert!(parse(&text).is_ok());
+    for i in 0..text.len() {
+        let mut typed = text.clone();
+        for byte in ALPHABET.iter().filter(|byte| **byte != text[i]) {
+            typed[i] = *byte;
+            assert_eq!(parse(&typed).unwrap_err(), RecoveryError::Mistyped);
+        }
+        for j in (0..i).filter(|j| text[*j] != text[i]) {
+            let mut typed = text.clone();
+            typed.swap(i, j);
+            assert_eq!(parse(&typed).unwrap_err(), RecoveryError::Mistyped);
+        }
+    }
+    for text in [
+        "",
+        "-",
+        "é",
+        &"0".repeat(59),
+        &"0".repeat(61),
+        &"U".repeat(60),
+    ] {
+        assert_eq!(Code::parse(text).unwrap_err(), RecoveryError::Mistyped);
+    }
+}
+
+#[test]
+fn letters_that_look_like_zero_and_one_are_read_as_digits() {
+    // A random code lacks one of the two digits about once in four times.
+    let mut store = new_store().0;
+    let text = std::iter::repeat_with(|| new_code(&mut store).groups().to_string())
+        .take(100)
+        .find(|text| text.contains('0') && text.contains('1'))
+        .unwrap();
+    for one in ["I", "l"] {
+        let typed = text.replace('0', "o").replace('1', one);
+        assert_eq!(*Code::parse(&typed).unwrap().groups(), text);
+    }
+}
+
+#[test]
+fn the_code_is_in_no_file_and_no_message() {
+    let (store, copy, code) = copied();
+    let text = code.groups();
+    let symbols: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
+    // The raw bits, read back from the text without the crate.
+    let mut raw = [0_u8; 32];
+    for bit in 0..256 {
+        let value = ALPHABET
+            .iter()
+            .position(|b| *b == symbols[bit / 5])
+            .unwrap();
+        raw[bit / 8] |= ((value >> (4 - bit % 5) & 1) as u8) << (7 - bit % 8);
+    }
+    assert!(raw != [0; 32]);
+
+    let (vault, target) = (TestVault::default(), private_folder().join("memory.db"));
+    restore(&copy, &target, &vault, NAME, Some(&code)).unwrap();
+    let source = private_folder();
+    store
+        .backup(&required(&source), PROFILE, None, NOW)
+        .unwrap();
+    drop(store);
+    let mut files = 0;
+    let store_folder = copy.parent().unwrap();
+    for folder in [store_folder, target.parent().unwrap(), &source] {
+        for name in names(folder) {
+            let bytes = fs::read(folder.join(name)).unwrap();
+            let holds = |part: &[u8]| bytes.windows(part.len()).any(|found| found == part);
+            assert!(!holds(text.as_bytes()) && !holds(&symbols) && !holds(&raw));
+            assert!(!holds(&raw[..16]) && !holds(&raw[16..]) && !holds(&KEY));
+            files += 1;
+        }
+    }
+    assert_eq!(files, 3);
+
+    assert_eq!(format!("{code:?}"), "Code { .. }");
+    let errors = [
+        RecoveryError::Mistyped,
+        RecoveryError::OtherStore,
+        RecoveryError::WrongCode,
+        RecoveryError::NoCode,
+        RecoveryError::NoKey,
+        RecoveryError::OtherKey,
+        RecoveryError::Vault(VaultError::Unavailable),
+    ];
+    for error in errors {
+        let shown = format!("{error:?} {}", CopyError::Recovery(error));
+        assert!(text.split('-').all(|group| !shown.contains(group)));
+    }
+    fn wiped_on_drop<T: ZeroizeOnDrop>(_: &T) {}
+    wiped_on_drop(&code);
+}
+
+#[test]
+fn the_live_store_does_not_hold_the_code() {
+    let (mut store, path) = new_store();
+    let text = new_code(&mut store).groups().to_string();
+    let folder = path.parent().unwrap();
+    // The log is still there, because the store is open.
+    assert!(names(folder).len() > 1);
+    for name in names(folder) {
+        let bytes = fs::read(folder.join(name)).unwrap();
+        for group in text.split('-').collect::<Vec<_>>().windows(2) {
+            let part = group.concat();
+            assert!(!bytes.windows(part.len()).any(|w| w == part.as_bytes()));
+        }
+    }
+}
+
+#[test]
+fn a_new_code_opens_only_the_copies_made_after_it() {
+    let (mut store, path) = new_store();
+    let policy = required(&private_folder());
+    let old = new_code(&mut store);
+    let before = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let new = new_code(&mut store);
+    // The sealed key is in the file, so another opening of the store copies it too.
+    drop(store);
+    let store = open(&path);
+    assert!(store.has_recovery_code().unwrap());
+    let after = store.backup(&policy, PROFILE, None, NOW + 1).unwrap().path;
+    refused(&after, &old, RecoveryError::WrongCode);
+    refused(&before, &new, RecoveryError::WrongCode);
+    for (copy, code) in [(&before, &old), (&after, &new)] {
+        let target = private_folder().join("memory.db");
+        restore(copy, &target, &TestVault::default(), NAME, Some(code)).unwrap();
+        // A restored store keeps its code.
+        assert!(open(&target).has_recovery_code().unwrap());
+    }
+}
+
+#[test]
+fn a_code_is_made_only_with_the_key_of_the_store() {
+    let store = new_store().0;
+    assert!(!store.has_recovery_code().unwrap());
+    let cases = [
+        (TestVault::default(), RecoveryError::NoKey),
+        (
+            TestVault::with(&[8; 32]),
+            RecoveryError::Memory(MemoryError::WrongKey),
+        ),
+        (
+            TestVault::with(&[7; 31]),
+            RecoveryError::Memory(MemoryError::WrongKey),
+        ),
+    ];
+    for (vault, expected) in cases {
+        let refused = store.create_recovery_code(&vault, NAME).unwrap_err();
+        assert_eq!(refused, expected);
+        assert!(!store.has_recovery_code().unwrap());
+    }
+}
+
+#[test]
+fn an_existing_file_is_never_replaced() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    for name in ["memory.db", "memory.db-wal"] {
+        fs::write(folder.join(name), "mine").unwrap();
+        let vault = TestVault::default();
+        let result = restore(&copy, &target, &vault, NAME, Some(&code));
+        assert_eq!(result.unwrap_err(), CopyError::Exists);
+        assert_eq!(names(&folder), [name]);
+        assert_eq!(fs::read(folder.join(name)).unwrap(), b"mine");
+        assert_eq!((vault.key(), vault.stores.get()), (None, 0));
+        fs::remove_file(folder.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_vault_with_another_key_is_refused_and_kept() {
+    let (_, copy, code) = copied();
+    for other in [vec![8; 32], vec![7; 31]] {
+        let (vault, folder) = (TestVault::with(&other), private_folder());
+        let result = restore(
+            &copy,
+            &folder.join("new/memory.db"),
+            &vault,
+            NAME,
+            Some(&code),
+        );
+        let expected = CopyError::Recovery(RecoveryError::OtherKey);
+        assert_eq!(result.unwrap_err(), expected);
+        assert_eq!((vault.key(), vault.stores.get()), (Some(other), 0));
+        assert!(names(&folder).is_empty());
+    }
+}
+
+#[test]
+fn a_failure_between_the_steps_leaves_no_new_file() {
+    let (_, copy, code) = copied();
+
+    // The vault fails after it kept the key.
+    let (vault, folder) = (
+        TestVault::acting(|| Err(VaultError::Unavailable)),
+        private_folder(),
+    );
+    let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+    let expected = RecoveryError::Vault(VaultError::Unavailable);
+    assert_eq!(result.unwrap_err(), CopyError::Recovery(expected));
+    assert!(names(&folder).is_empty() && vault.key().is_none());
+
+    // The name is taken after the key was stored.
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    let taken = target.clone();
+    let vault = TestVault::acting(move || {
+        fs::write(&taken, "mine").unwrap();
+        Ok(())
+    });
+    let result = restore(&copy, &target, &vault, NAME, Some(&code));
+    assert_eq!(result.unwrap_err(), CopyError::Exists);
+    assert_eq!(names(&folder), ["memory.db"]);
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
+    // Whoever took it may depend on the key.
+    assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
+
+    // The folder cannot be flushed after the file got its name.
+    let (vault, folder) = (TestVault::default(), private_folder());
+    let failure = std::io::Error::other("synthetic");
+    ads_private_dir::SYNC_DIRECTORY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+    assert!(matches!(result.unwrap_err(), CopyError::Memory(_)));
+    assert!(names(&folder).is_empty() && vault.key().is_none());
+}
+
+#[test]
+fn a_restore_that_was_interrupted_can_run_again() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    let vault = TestVault::acting(|| panic!("interrupted"));
+    let run = || restore(&copy, &target, &vault, NAME, Some(&code));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err());
+    assert!(names(&folder).is_empty());
+    // Only the key can be left, and the next run accepts it.
+    let vault = TestVault::with(&vault.key().unwrap());
+    let restored = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap();
+    assert_eq!((restored.events, restored.key_stored), (2, false));
+}
+
+#[test]
+fn a_damaged_copy_is_refused_before_anything_is_written() {
+    let (_, copy, code) = copied();
+    let whole = fs::read(&copy).unwrap();
+    let mut scribbled = whole.clone();
+    scribbled[4096..].fill(0xa5);
+    for bytes in [&scribbled[..], &whole[..whole.len() / 2], b"", b"other"] {
+        fs::write(&copy, bytes).unwrap();
+        let (vault, folder) = (TestVault::default(), private_folder());
+        // The folder of the target does not exist and is not created either.
+        let target = folder.join("new").join("memory.db");
+        let result = restore(&copy, &target, &vault, NAME, Some(&code));
+        assert_eq!(result.unwrap_err(), CopyError::Damaged);
+        assert!(names(&folder).is_empty() && vault.stores.get() == 0);
+    }
+}
+
+/// A vault that must not be used.
+struct Untouched;
+
+impl Vault for Untouched {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        panic!("stored")
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        panic!("read")
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        panic!("removed")
+    }
+}
+
+#[test]
+fn a_target_is_refused_like_the_file_of_a_store_and_before_the_copy_is_read() {
+    let no_copy = private_folder().join("absent.db");
+    let run = |target: &str| {
+        let target = Path::new(target);
+        let refused = restore(&no_copy, target, &Untouched, NAME, None).unwrap_err();
+        assert_eq!(refused, try_open(target).unwrap_err().into(), "{target:?}");
+        refused
+    };
+    for target in ["memory.db", "folder/memory.db", ""] {
+        assert_eq!(run(target), MemoryError::InvalidPath.into());
+    }
+    for target in ["//server/share/memory.db", r"\\server\share\memory.db"] {
+        assert_eq!(run(target), MemoryError::NetworkPath.into());
+    }
+}
+
+/// Changes to the objects of a file, or an empty table that must have one row.
+const FOREIGN: [&str; 6] = [
+    "CREATE TRIGGER extra AFTER INSERT ON event BEGIN DELETE FROM tombstone; END",
+    "CREATE VIEW extra AS SELECT id FROM event",
+    "CREATE TABLE extra (text)",
+    "DROP INDEX event_time",
+    "DELETE FROM file",
+    "DELETE FROM recovery",
+];
+
+fn change(path: &Path, sql: &str) {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    raw.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_copy_with_other_objects_is_damaged() {
+    let (_, copy, code) = copied();
+    let whole = fs::read(&copy).unwrap();
+    for sql in FOREIGN {
+        fs::write(&copy, &whole).unwrap();
+        change(&copy, sql);
+        let folder = private_folder();
+        let target = folder.join("new").join("memory.db");
+        let refused = restore(&copy, &target, &Untouched, NAME, Some(&code));
+        assert_eq!(refused.unwrap_err(), CopyError::Damaged, "{sql}");
+        assert!(names(&folder).is_empty());
+    }
+}
+
+#[test]
+fn a_store_with_other_objects_is_not_opened() {
+    for sql in FOREIGN {
+        let (mut store, path) = new_store();
+        new_code(&mut store);
+        drop(store);
+        change(&path, sql);
+        let before = fs::read(&path).unwrap();
+        let expected = MemoryError::Storage(StorageError::UnsupportedSchema);
+        assert_eq!(try_open(&path).unwrap_err(), expected, "{sql}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_target_that_cannot_be_looked_at_is_not_called_existing() {
+    let (_, copy, code) = copied();
+    let (vault, folder) = (TestVault::default(), private_folder());
+    let target = folder.join("n".repeat(300));
+    let refused = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap_err();
+    assert!(
+        matches!(refused, CopyError::Memory(MemoryError::Storage(_))),
+        "{refused:?}"
+    );
+    assert!(names(&folder).is_empty() && vault.key().is_none());
+}
+
+#[test]
+fn a_key_that_could_not_be_removed_is_reported() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let vault = TestVault {
+        stuck: true,
+        ..TestVault::acting(|| Err(VaultError::Unavailable))
+    };
+    let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+    assert_eq!(result.unwrap_err(), CopyError::NotUndone);
+    assert!(names(&folder).is_empty() && vault.key().is_some());
+}
+
+#[test]
+fn without_the_code_in_the_policy_a_copy_opens_only_with_the_vault() {
+    let (mut store, _) = new_store();
+    let code = new_code(&mut store);
+    let folder = private_folder();
+    let off = policy(&[
+        ("directory = \"\"", &directory(&folder)),
+        ("recovery_code = \"required\"", "recovery_code = \"off\""),
+    ]);
+    let copy = store.backup(&off, PROFILE, None, NOW).unwrap().path;
+    assert_eq!(names(&folder).len(), 1);
+    refused(&copy, &code, RecoveryError::NoCode);
+    // The sealed key is not in the free space of the copy either.
+    let with = store.backup(&required(&private_folder()), PROFILE, None, NOW);
+    let with = rusqlite::Connection::open(with.unwrap().path).unwrap();
+    let sealed: Vec<u8> = with
+        .query_row("SELECT sealed FROM recovery", [], |row| row.get(0))
+        .unwrap();
+    let bytes = fs::read(&copy).unwrap();
+    assert!(!bytes.windows(16).any(|part| part == &sealed[..16]));
+    // The store keeps its code, and the vault still opens the copy.
+    assert!(store.has_recovery_code().unwrap());
+    let (vault, target) = (TestVault::with(&KEY), private_folder().join("memory.db"));
+    assert_eq!(
+        restore(&copy, &target, &vault, NAME, None).unwrap().events,
+        2
+    );
+}
+
+#[test]
+fn a_second_restore_inside_the_first_keeps_the_key_it_depends_on() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    let entry = Rc::<RefCell<Option<Vec<u8>>>>::default();
+    let second = {
+        let (copy, target, entry) = (copy.clone(), target.clone(), entry.clone());
+        let code = Code::parse(&code.groups()).unwrap();
+        move || {
+            let vault = TestVault {
+                entry: entry.clone(),
+                ..TestVault::default()
+            };
+            let restored = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap();
+            assert_eq!((restored.events, restored.key_stored), (2, false));
+            Ok(())
+        }
+    };
+    let vault = TestVault {
+        entry,
+        ..TestVault::acting(second)
+    };
+    let first = restore(&copy, &target, &vault, NAME, Some(&code));
+    assert_eq!(first.unwrap_err(), CopyError::Exists);
+    assert_eq!(names(&folder), ["memory.db"]);
+    assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
+    assert_eq!(open(&target).session("session-1").unwrap().len(), 2);
+    // A new try accepts the key that stayed.
+    let again = private_folder().join("memory.db");
+    let restored = restore(&copy, &again, &vault, NAME, Some(&code)).unwrap();
+    assert!(!restored.key_stored);
+}
+
+const HELPER: &str = "ADS_MEMORY_TEST_NEW_CODE";
+
+#[test]
+#[ignore = "runs as a child of a_process_that_ends_between_the_steps_changes_nothing"]
+fn process_that_makes_a_code() {
+    let Ok(path) = std::env::var(HELPER) else {
+        return;
+    };
+    let store = open(Path::new(&path));
+    let _new = made(&store);
+    // Without closing the store.
+    std::process::exit(0);
+}
+
+fn make_in_a_process_that_ends(path: &Path) {
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "process_that_makes_a_code", "--ignored"])
+        .env(HELPER, path)
+        .status();
+    assert!(status.unwrap().success());
+}
+
+#[test]
+fn a_process_that_ends_between_the_steps_changes_nothing() {
+    let (store, path) = new_store();
+    drop(store);
+    let policy = required(&private_folder());
+    make_in_a_process_that_ends(&path);
+    let mut store = open(&path);
+    assert!(!store.has_recovery_code().unwrap());
+    let refused = store.backup(&policy, PROFILE, None, NOW).unwrap_err();
+    assert_eq!(refused, CopyError::CodeRequired);
+
+    let previous = new_code(&mut store);
+    drop(store);
+    make_in_a_process_that_ends(&path);
+    let store = open(&path);
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let target = private_folder().join("memory.db");
+    let vault = TestVault::default();
+    restore(&copy, &target, &vault, NAME, Some(&previous)).unwrap();
+}
+
+#[test]
+fn a_wrong_code_typed_back_changes_nothing() {
+    let mut store = new_store().0;
+    let policy = required(&private_folder());
+    let new = made(&store);
+    let other = Code::parse(&made(&store).groups()).unwrap();
+    let foreign = new_code(&mut new_store().0);
+    for typed in [&other, &foreign] {
+        let refused = store.confirm_recovery_code(&new, typed).unwrap_err();
+        assert_eq!(refused, RecoveryError::NotConfirmed);
+        assert!(!store.has_recovery_code().unwrap());
+        let refused = store.backup(&policy, PROFILE, None, NOW).unwrap_err();
+        assert_eq!(refused, CopyError::CodeRequired);
+    }
+    // The owner may type it again.
+    let first = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &first).unwrap();
+
+    let next = made(&store);
+    let refused = store.confirm_recovery_code(&next, &first).unwrap_err();
+    assert_eq!(refused, RecoveryError::NotConfirmed);
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let target = private_folder().join("memory.db");
+    restore(&copy, &target, &TestVault::default(), NAME, Some(&first)).unwrap();
+    self::refused(
+        &copy,
+        &Code::parse(&next.groups()).unwrap(),
+        RecoveryError::WrongCode,
+    );
+}
+
+#[test]
+fn a_new_code_is_confirmed_only_in_its_own_store() {
+    let new = made(&new_store().0);
+    let typed = Code::parse(&new.groups()).unwrap();
+    let mut other = new_store().0;
+    let refused = other.confirm_recovery_code(&new, &typed).unwrap_err();
+    assert_eq!(refused, RecoveryError::OtherStore);
+    assert!(!other.has_recovery_code().unwrap());
+    assert_eq!(format!("{new:?}"), "NewCode { .. }");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_target_folder_that_is_not_text_is_refused_and_not_created() {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = private_folder();
+    let target = folder.join(std::ffi::OsStr::from_bytes(b"new-\xff"));
+    let target = target.join("memory.db");
+    let no_copy = folder.join("absent.db");
+    let refused = restore(&no_copy, &target, &Untouched, NAME, None);
+    assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+    let (_, copy, code) = copied();
+    let vault = TestVault::default();
+    let refused = restore(&copy, &target, &vault, NAME, Some(&code));
+    assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}

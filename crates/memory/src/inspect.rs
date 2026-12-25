@@ -1,6 +1,6 @@
 //! Looks at the files of a store before SQLite, which would replay or delete some of them.
 
-use crate::schema;
+use crate::schema::{self, APPLICATION_ID, SCHEMA_VERSION};
 use crate::store::{MemoryError, check_file, file_error};
 use ads_private_dir::ControlDir;
 use std::fs::File;
@@ -14,20 +14,30 @@ type Start = [u8; START];
 
 const FRAME_HEADER: usize = 24;
 
-/// Refuses what is not an empty file or one of this product. A leftover journal, or a log beside
-/// an empty or missing file, may belong to a process creating the file now: it has until
-/// `deadline` to go away.
+/// Refuses what is not an empty file or one of this product. Another process may be creating the
+/// file now: a half written header, a leftover journal, or a log beside an empty or missing file
+/// has until `deadline` to be completed or go away.
 pub(crate) fn wait(folder: &ControlDir, name: &str, deadline: Instant) -> Result<(), MemoryError> {
-    while leftover(folder, name)? {
+    let pause = || std::thread::sleep(Duration::from_millis(5));
+    wait_with(folder, name, deadline, pause)
+}
+
+fn wait_with(
+    folder: &ControlDir,
+    name: &str,
+    deadline: Instant,
+    mut pause: impl FnMut(),
+) -> Result<(), MemoryError> {
+    while unsettled(folder, name)? {
         if Instant::now() >= deadline {
             return Err(MemoryError::NotAMemoryFile);
         }
-        std::thread::sleep(Duration::from_millis(5));
+        pause();
     }
     Ok(())
 }
 
-fn leftover(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
+fn unsettled(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
     let (log, journal) = (format!("{name}-wal"), format!("{name}-journal"));
     let mut bytes = Vec::new();
     if check_file(folder, name)? {
@@ -36,10 +46,14 @@ fn leftover(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
     if !bytes.is_empty() {
         let start = bytes.try_into().map_err(|_| MemoryError::NotAMemoryFile)?;
         let page = page_size(&start)?;
-        check(&start)?;
+        if half_written(&start)? {
+            return Ok(true);
+        }
         // A file that was never checkpointed has its mark only in the log.
-        if let Some(start) = logged_start(&folder.path().join(&log), page)? {
-            check(&start)?;
+        if let Some(start) = logged_start(&folder.path().join(&log), page)?
+            && half_written(&start)?
+        {
+            return Ok(true);
         }
         return check_file(folder, &journal);
     }
@@ -63,11 +77,17 @@ fn page_size(start: &Start) -> Result<usize, MemoryError> {
     known.then_some(page).ok_or(MemoryError::NotAMemoryFile)
 }
 
-fn check(start: &Start) -> Result<(), MemoryError> {
+/// Refuses the marks of another program. The two marks of this product are committed together, so
+/// one of them beside a zero was read, without a lock, while another process wrote the header.
+fn half_written(start: &Start) -> Result<bool, MemoryError> {
     let integer = |at| i64::from(word(start, at).cast_signed());
+    let (id, version) = (integer(68), integer(60));
+    if [(APPLICATION_ID, 0), (0, SCHEMA_VERSION)].contains(&(id, version)) {
+        return Ok(true);
+    }
     // 13 is a tree of a single page.
     let no_objects = start[100] == 13 && start[103..105] == [0, 0];
-    schema::accepts(integer(68), integer(60), no_objects).map(drop)
+    schema::accepts(id, version, no_objects).map(|_| false)
 }
 
 /// The start of the first page as the last commit in the log left it; `None` when no commit
@@ -145,4 +165,117 @@ fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
     let read = opened[index].read_at(&mut bytes, 0)?;
     bytes.truncate(read);
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const NAME: &str = "memory.db";
+    const OURS: [u32; 2] = [SCHEMA_VERSION as u32, APPLICATION_ID as u32];
+    const HALVES: [[u32; 2]; 2] = [[OURS[0], 0], [0, OURS[1]]];
+
+    /// The start of a database with a table and these marks: `user_version`, `application_id`.
+    fn header([version, id]: [u32; 2]) -> Vec<u8> {
+        let mut bytes = vec![0; START];
+        bytes[..16].copy_from_slice(b"SQLite format 3\0");
+        bytes[16..20].copy_from_slice(&[0x10, 0, 2, 2]);
+        bytes[60..64].copy_from_slice(&version.to_be_bytes());
+        bytes[68..72].copy_from_slice(&id.to_be_bytes());
+        bytes[100] = 13;
+        bytes[104] = 1;
+        bytes
+    }
+
+    /// A log with the same start as its only commit.
+    fn log(marks: [u32; 2]) -> Vec<u8> {
+        let mut bytes = vec![0; 32 + FRAME_HEADER + 4096];
+        bytes[..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
+        bytes[8..12].copy_from_slice(&4096_u32.to_be_bytes());
+        bytes[35] = 1;
+        bytes[39] = 1;
+        bytes[32 + FRAME_HEADER..][..START].copy_from_slice(&header(marks));
+        bytes
+    }
+
+    /// Writes over the file, private when new, without another handle being closed meanwhile.
+    fn put(folder: &ControlDir, name: &str, bytes: &[u8]) {
+        let mut file = folder.lock_file(name).unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    fn folder(label: &str) -> ControlDir {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let stamp = stamp.as_nanos();
+        let name = format!("ads-memory-{label}-{}-{stamp}", std::process::id());
+        ControlDir::open_user_owned(&std::env::temp_dir().join(name), true).unwrap()
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(600)
+    }
+
+    #[test]
+    fn a_half_written_header_is_read_again_until_it_is_complete() {
+        for (index, half) in HALVES.into_iter().enumerate() {
+            let folder = folder(&format!("half-{index}"));
+            put(&folder, NAME, &header(half));
+            let mut pauses = 0;
+            let waited = wait_with(&folder, NAME, far(), || {
+                pauses += 1;
+                if pauses == 3 {
+                    put(&folder, NAME, &header(OURS));
+                }
+            });
+            assert_eq!((waited, pauses), (Ok(()), 3), "{half:?}");
+        }
+    }
+
+    #[test]
+    fn a_half_written_header_in_the_log_is_read_again() {
+        let folder = folder("log");
+        let log_name = format!("{NAME}-wal");
+        put(&folder, NAME, &header(OURS));
+        put(&folder, &log_name, &log(HALVES[1]));
+        let mut pauses = 0;
+        let waited = wait_with(&folder, NAME, far(), || {
+            pauses += 1;
+            put(&folder, &log_name, &log(OURS));
+        });
+        assert_eq!((waited, pauses), (Ok(()), 1));
+    }
+
+    #[test]
+    fn a_header_that_stays_half_written_is_refused_after_the_deadline() {
+        for (index, half) in HALVES.into_iter().enumerate() {
+            let folder = folder(&format!("stays-{index}"));
+            put(&folder, NAME, &header(half));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let mut pauses = 0;
+            let waited = wait_with(&folder, NAME, deadline, || {
+                pauses += 1;
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            });
+            assert_eq!(waited, Err(MemoryError::NotAMemoryFile), "{half:?}");
+            assert!(pauses > 0, "{half:?}: refused before the deadline");
+            let kept = std::fs::read(folder.path().join(NAME)).unwrap();
+            assert_eq!(kept, header(half), "{half:?}");
+        }
+    }
+
+    #[test]
+    fn a_header_of_another_program_is_refused_at_once() {
+        // Another program's mark beside our number of the version is not a write in progress.
+        for (index, marks) in [[0, 0], [7, 0], [0, 7], [OURS[0], 7]]
+            .into_iter()
+            .enumerate()
+        {
+            let folder = folder(&format!("foreign-{index}"));
+            put(&folder, NAME, &header(marks));
+            let waited = wait_with(&folder, NAME, far(), || panic!("{marks:?}: waited"));
+            assert_eq!(waited, Err(MemoryError::NotAMemoryFile), "{marks:?}");
+        }
+    }
 }
