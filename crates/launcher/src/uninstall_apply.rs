@@ -1,18 +1,22 @@
 //! `--uninstall-apply`: removes only what the installation journal and the version layout
 //! recorded, after explicit consent. User-data folders are never touched.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs::{self, TryLockError},
+    io,
+    path::Path,
+};
 
 use serde::Serialize;
 
 use crate::{
-    install,
-    installer_apply::{self, PACKAGE_STEP},
+    install::{self, LAUNCHER_FILE},
+    installer_apply::{self, LAUNCHER_STEP, PACKAGE_STEP},
     installer_config::InstallerConfig,
     journal,
     plan::UserEnv,
     shortcuts::{ShortcutLocation, ShortcutRecord, UserFolders},
-    uninstall::{self, Action},
+    uninstall::{self, Action, CONTROL_ITEM, ControlFiles},
 };
 
 const SHORTCUT_PREFIX: &str = "shortcut:";
@@ -103,75 +107,173 @@ pub(crate) fn run_command(
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
     let completed = journal::completed(&dir, &config.apply_journal_file)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
+    let launchers = journal::completion_details(&dir, &config.apply_journal_file, LAUNCHER_STEP)
+        .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
+    let control = ControlFiles::defaults()?;
     let folders = crate::plan::user_folders(root.clone(), env.app_data, env.user_profile);
     let shortcuts = remove_shortcuts(&config, &dir, folders.as_ref(), &completed);
     drop(dir);
-    Ok(apply(
-        &config, &data, &root, &completed, shortcuts, protected,
-    ))
+    let mut report = apply_steps(&config, &root, &completed, shortcuts)?;
+    if completed.iter().any(|step| step == PACKAGE_STEP) {
+        report
+            .items
+            .push(remove_package(&config, &data, &root, protected));
+    }
+    let installed = completed.iter().any(|step| step == "install_folder");
+    if installed {
+        report.items.extend(remove_control(&root, &control));
+    }
+    if completed.iter().any(|step| step == LAUNCHER_STEP) {
+        // Kept while something it could still finish removing is in place.
+        let needed = report.items.iter().any(|item| {
+            item.status == Status::Blocked && [PACKAGE_STEP, CONTROL_ITEM].contains(&&*item.id)
+        });
+        report
+            .items
+            .push(remove_launcher(&root, &launchers, needed));
+    }
+    if installed {
+        let has = |status| report.items.iter().any(|item| item.status == status);
+        let last = remove_root(&config, &root, has(Status::Preserved), has(Status::Blocked));
+        report.items.push(last);
+    }
+    Ok(report)
 }
 
-fn apply(
+/// The recorded folders, which are only reported, and the shortcuts already handled.
+fn apply_steps(
     config: &InstallerConfig,
-    data: &Path,
     root: &Path,
     completed: &[String],
     shortcuts: Vec<Item>,
-    protected: &[std::path::PathBuf],
-) -> Report {
-    let mut items = Vec::new();
-    let mut preserved = false;
-    let mut unsafe_step = false;
-
+) -> Result<Report, String> {
+    let own = |step: &str| {
+        [PACKAGE_STEP, LAUNCHER_STEP, "install_folder"].contains(&step)
+            || step.starts_with(SHORTCUT_PREFIX)
+    };
     let known: Vec<String> = completed
         .iter()
-        .filter(|step| step.as_str() != PACKAGE_STEP && !step.starts_with(SHORTCUT_PREFIX))
+        .filter(|step| !own(step))
         .cloned()
         .collect();
-    let plan = uninstall::plan(config, root, &known).expect("the plan has no failure path");
-    for planned in plan.items {
-        if planned.id == "install_folder" {
-            continue;
-        }
-        let target = Path::new(&planned.target);
-        match planned.action {
-            Action::PreserveFolder => {
-                preserved = true;
-                items.push(item(&planned.id, Status::Preserved, target, None));
-            }
-            _ => {
-                unsafe_step = true;
-                items.push(item(
-                    &planned.id,
-                    Status::Blocked,
-                    target,
-                    planned.reason.as_deref(),
-                ));
-            }
-        }
-    }
-
-    unsafe_step |= shortcuts
-        .iter()
-        .any(|shortcut| shortcut.status == Status::Blocked);
+    let mut items: Vec<Item> = uninstall::plan(config, root, &known, &[])?
+        .items
+        .into_iter()
+        .map(|planned| {
+            let status = match planned.action {
+                Action::PreserveFolder => Status::Preserved,
+                _ => Status::Blocked,
+            };
+            let reason = planned.reason.as_deref();
+            item(&planned.id, status, Path::new(&planned.target), reason)
+        })
+        .collect();
     items.extend(shortcuts);
+    Ok(Report { items })
+}
 
-    if completed.iter().any(|step| step == PACKAGE_STEP) {
-        items.push(remove_package(config, data, root, protected));
-    }
+const RUNNING: &str = "the installed program is running; close it and uninstall again";
 
-    if completed.iter().any(|step| step == "install_folder") {
-        items.push(remove_root(
-            config,
-            root,
-            preserved,
-            unsafe_step,
-            items
-                .iter()
-                .any(|item| item.id == PACKAGE_STEP && item.status == Status::Blocked),
-        ));
+/// Removes the files a start creates in the control folder, each by its exact name, and then the
+/// folder when nothing else is in it. `None` when there is no control folder.
+fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
+    remove_control_with(root, control, |_| {})
+}
+
+/// `removed` runs after each file is removed; tests use it to start the program in between.
+fn remove_control_with(
+    root: &Path,
+    control: &ControlFiles,
+    mut removed: impl FnMut(&str),
+) -> Option<Item> {
+    let folder = root.join(&control.folder);
+    let blocked = |reason: &str| Some(item(CONTROL_ITEM, Status::Blocked, &folder, Some(reason)));
+    let dir = match ads_private_dir::ControlDir::open_user_owned(&folder, false) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => return blocked(&error.to_string()),
+    };
+    // Held through the removal, so that nothing starts in between; a missing lock is created for
+    // the same reason.
+    let mut held = Vec::new();
+    for name in &control.locks {
+        let lock = match dir.lock_file(name) {
+            Ok(lock) => lock,
+            Err(error) => return blocked(&error.to_string()),
+        };
+        match lock.try_lock() {
+            Ok(()) => held.push(lock),
+            Err(TryLockError::WouldBlock) => {
+                return blocked(RUNNING);
+            }
+            Err(TryLockError::Error(error)) => return blocked(&error.to_string()),
+        }
     }
-    Report { items }
+    // The launcher's lock, the first thing a start takes, goes last.
+    let [launcher_lock, daemon_lock] = &control.locks;
+    for name in control.others.iter().chain([daemon_lock, launcher_lock]) {
+        let path = folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && !uninstall::is_link_metadata(&meta) => {
+                if let Err(error) = fs::remove_file(&path) {
+                    return blocked(&format!("{name} could not be removed: {error}"));
+                }
+                removed(name);
+            }
+            // Anything else under a known name is reported below as another entry.
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return blocked(&error.to_string()),
+        }
+    }
+    drop((held, dir));
+    if fs::symlink_metadata(folder.join(launcher_lock)).is_ok_and(|meta| meta.is_file()) {
+        // A start came right after the last removal and owns what is there now.
+        return blocked(RUNNING);
+    }
+    match uninstall::has_other_entries(&folder, &[]) {
+        Ok(false) => match fs::remove_dir(&folder) {
+            Ok(()) => Some(item(CONTROL_ITEM, Status::Removed, &folder, None)),
+            Err(error) => blocked(&error.to_string()),
+        },
+        Ok(true) => Some(item(
+            CONTROL_ITEM,
+            Status::Preserved,
+            &folder,
+            Some("the control folder holds files the launcher does not create"),
+        )),
+        Err(()) => blocked("the control folder contents could not be verified"),
+    }
+}
+
+/// Removes the launcher from the product root when its digest is one the journal recorded.
+fn remove_launcher(root: &Path, recorded: &[String], needed: bool) -> Item {
+    let path = root.join(LAUNCHER_FILE);
+    let blocked = |reason: &str| item(LAUNCHER_STEP, Status::Blocked, &path, Some(reason));
+    let digest = match uninstall::launcher_digest(root) {
+        Ok(Some(digest)) => digest,
+        Ok(None) => return item(LAUNCHER_STEP, Status::AlreadyAbsent, &path, None),
+        Err(error) => return blocked(&error.to_string()),
+    };
+    if !recorded.contains(&digest) {
+        return blocked(uninstall::LAUNCHER_CHANGED);
+    }
+    if needed {
+        return blocked("kept so that the uninstall can run again after the blocked items");
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => item(LAUNCHER_STEP, Status::Removed, &path, None),
+        Err(_) if is_running_program(&path) => blocked(&format!(
+            "a running program cannot remove itself: close it and delete {}",
+            path.display()
+        )),
+        Err(error) => blocked(&format!("{} is in use: {error}", path.display())),
+    }
+}
+
+fn is_running_program(path: &Path) -> bool {
+    let running = std::env::current_exe().and_then(fs::canonicalize);
+    matches!((running, fs::canonicalize(path)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Removes each recorded shortcut by its literal path, checked against the journal receipt. A
@@ -306,13 +408,7 @@ fn remove_package(
     }
 }
 
-fn remove_root(
-    config: &InstallerConfig,
-    root: &Path,
-    preserved: bool,
-    unsafe_step: bool,
-    package_blocked: bool,
-) -> Item {
+fn remove_root(config: &InstallerConfig, root: &Path, preserved: bool, any_blocked: bool) -> Item {
     let id = "install_folder";
     let blocked = |reason: &str| item(id, Status::Blocked, root, Some(reason));
     if preserved {
@@ -323,7 +419,7 @@ fn remove_root(
             Some("the install folder contains preserved user-data folders"),
         );
     }
-    if unsafe_step || package_blocked {
+    if any_blocked {
         return blocked("a recorded step is unrecognized, unsafe or could not be removed");
     }
     match fs::symlink_metadata(root) {
@@ -336,7 +432,7 @@ fn remove_root(
         }
         Err(_) => return blocked("the install folder could not be inspected"),
     }
-    match uninstall::root_has_unrecorded_entries(root, &config.apply_journal_file) {
+    match uninstall::has_other_entries(root, &[&config.apply_journal_file]) {
         Ok(false) => {}
         Ok(true) => return blocked("the install folder contains unrecorded entries"),
         Err(()) => return blocked("the install folder contents could not be verified"),
