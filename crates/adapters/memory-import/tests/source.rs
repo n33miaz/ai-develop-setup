@@ -459,29 +459,28 @@ fn a_failed_tool_call_comes_in_as_a_failure() {
 }
 
 #[test]
-fn a_cut_title_does_not_keep_part_of_a_secret() {
+fn a_cut_title_loses_its_last_word_whatever_the_body_says() {
     let mut fixture = Fixture::new();
     // Made of parts, so that no scanner takes it for a token.
     let token = ["gh", "p_", &"Ab1".repeat(12)].concat();
-    let start = format!("use the key {}", &token[..17]);
+    let start = format!("the key {}", &token[..17]);
     let cut = format!("{start}…");
     let events = [
-        (&cut, format!("\nuse the key {token} to sign in")),
-        // The source may have replaced the secret in the body only.
-        (&cut, "use the key [REDACTED] to sign in".to_owned()),
-        // A whole title is not built again.
-        (&"use the key".to_owned(), format!("use the key {token}")),
-        (&"a plain te…".to_owned(), "a plain text é".to_owned()),
+        (
+            cut.clone(),
+            format!("the key {token} signs in"),
+            "the key …",
+        ),
+        // The line does not go on after the cut.
+        (cut, format!("{start}\nmore"), "the key …"),
+        ("the key".to_owned(), format!("the key {token}"), "the key"),
     ];
-    for (title, body) in &events {
+    for (title, body, _) in &events {
         fixture.event(OPEN, "user-prompt", title, body);
     }
     let records = records(&fixture.open(rules(&[])));
     let titles: Vec<_> = records.iter().map(|record| record.title.as_str()).collect();
-    let same_length = "use the key [redacted] to sig…";
-    assert_eq!(same_length.chars().count(), cut.chars().count());
-    let expected = [same_length, "use the key …", "use the key", "a plain te…"];
-    assert_eq!(titles, expected);
+    assert_eq!(titles, events.map(|(_, _, expected)| expected));
 }
 
 /// The mark that the source leaves between the two ends of a long text.
@@ -507,6 +506,8 @@ fn a_cut_body_loses_the_word_at_each_cut() {
             format!("the key {MARK} signs in"),
         ),
         ("wait… then go".to_owned(), "wait… then go".to_owned()),
+        // One word between two cuts.
+        (format!("a b{MIDDLE}{start}…"), format!("a {MIDDLE}…")),
     ];
     for (body, _) in &bodies {
         fixture.event(OPEN, "user-prompt", "", body);
@@ -536,6 +537,11 @@ fn a_work_folder_split_by_a_cut_is_still_cited() {
         format!("see{MIDDLE}rp/big app/src and more"),
         format!("see{MIDDLE}ork\\app\\src and more"),
         format!("see{MIDDLE}rk-app and more"),
+        format!("see{MIDDLE}/corp/bi…"),
+        "see \\u002fcorp\\u002f…".to_owned(),
+        "see \\\\u002fcorp\\\\u002fbig\\\\u0020…".to_owned(),
+        format!("see{MIDDLE}\\u002fbig app and more"),
+        format!("see{MIDDLE}\\u0070/big app and more"),
     ];
     let kept = [
         "see /corporate…".to_owned(),
@@ -570,6 +576,63 @@ fn a_work_folder_split_by_a_cut_is_still_cited() {
     let off = base.replace("drop_mentions = true", "drop_mentions = false");
     let source = fixture.open(Rules::from_toml(&off).unwrap());
     assert!(left_out(&source.plan().unwrap()).is_empty());
+}
+
+#[test]
+fn a_long_work_folder_split_by_a_cut_is_still_cited() {
+    let long = format!("/corp/{}", "long name/".repeat(60));
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "", &format!("see {}…", &long[..590]));
+    let end = &long[10..];
+    fixture.event(
+        OPEN,
+        "user-prompt",
+        "",
+        &format!("see{MIDDLE}{end} and more"),
+    );
+    let policy = policy(&[]).replace("'/corp'", &format!("'{long}'"));
+    let source = fixture.open(Rules::from_toml(&policy).unwrap());
+    let reasons = left_out(&source.plan().unwrap());
+    assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, 2)]));
+}
+
+#[test]
+fn the_case_of_a_drive_follows_the_policy_on_every_system() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "", "text");
+    fixture.run("UPDATE sessions SET cwd = 'C:\\Dev\\mono\\app'");
+    fixture.project_folder(1, "c:/Dev/mono".to_owned());
+    let policy = policy(&[]).replace("['/dev']", "['C:/Dev/mono/app']");
+    let exact = policy.replace("case_sensitive = false", "case_sensitive = true");
+    assert_ne!(exact, policy);
+    for (policy, reason) in [(policy, None), (exact, Some(LeftOut::FolderNotAllowed))] {
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let expected: BTreeMap<_, _> = reason.map(|reason| (reason, 1)).into_iter().collect();
+        assert_eq!(left_out(&source.plan().unwrap()), expected);
+    }
+}
+
+#[test]
+fn a_file_without_a_column_of_any_query_is_refused_when_it_opens() {
+    for (table, column) in [
+        ("workspaces", "id"),
+        ("workspaces", "name"),
+        ("projects", "id"),
+        ("projects", "workspace_id"),
+        ("projects", "name"),
+        ("projects", "repo_path"),
+        ("observations", "project_id"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.run(&format!(
+            "ALTER TABLE {table} RENAME COLUMN {column} TO gone"
+        ));
+        assert_eq!(
+            fixture.refusal(),
+            ImportError::NotASource,
+            "{table}.{column}"
+        );
+    }
 }
 
 #[test]

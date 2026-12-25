@@ -78,6 +78,10 @@ SELECT o.rowid AS position, CAST(o.project_id AS BLOB) AS project, o.id AS id, s
 FROM observations o LEFT JOIN sessions s ON s.id = o.session_id
      LEFT JOIN projects p ON p.id = o.project_id
 WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2";
+const PROJECTS: &str = "SELECT CAST(project_id AS BLOB) FROM observations";
+const NAMES: &str = "
+SELECT w.name, p.name FROM projects p LEFT JOIN workspaces w ON w.id = p.workspace_id
+WHERE p.id = ?1";
 
 /// A database of the other recorder, open only for reading.
 pub struct Source {
@@ -166,8 +170,7 @@ impl Source {
 
     /// How many events each project has, one row in memory at a time and with no join.
     fn events_by_project(&self) -> Result<BTreeMap<ProjectId, u64>, ImportError> {
-        let sql = "SELECT CAST(project_id AS BLOB) FROM observations";
-        let mut query = self.connection.prepare(sql)?;
+        let mut query = self.connection.prepare(PROJECTS)?;
         let mut rows = query.query([])?;
         let mut read = BTreeMap::new();
         while let Some(row) = rows.next()? {
@@ -177,9 +180,7 @@ impl Source {
     }
 
     fn names(&self, id: &ProjectId) -> Result<(Option<String>, Option<String>), ImportError> {
-        let sql = "SELECT w.name, p.name FROM projects p
-                   LEFT JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?1";
-        let mut query = self.connection.prepare(sql)?;
+        let mut query = self.connection.prepare(NAMES)?;
         let names = query.query_row([id], |row| {
             let (workspace, project) = (row.get_ref(0)?, row.get_ref(1)?);
             Ok((self.rules.shown(workspace), self.rules.shown(project)))
@@ -214,6 +215,8 @@ fn check(c: &Connection, versions: &RangeInclusive<i64>) -> Result<(), ImportErr
             return Err(ImportError::Damaged);
         }
     }
-    c.prepare(PAGE)?;
+    for query in [PAGE, PROJECTS, NAMES] {
+        c.prepare(query)?;
+    }
     Ok(())
 }
