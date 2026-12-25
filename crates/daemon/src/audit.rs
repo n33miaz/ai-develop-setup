@@ -9,7 +9,7 @@ use std::{
 
 use ads_adapter_vault::OsVault;
 use ads_core::vault::{Secret, SecretName, Vault};
-use ads_private_dir::{ControlDir, Identity, is_network_path};
+use ads_private_dir::{ControlDir, Identity, is_held, is_network_path};
 use ads_storage::{
     EventLog, StorageConfig, StorageError,
     anchor::{
@@ -202,6 +202,9 @@ pub fn vault_directory() -> Result<PathBuf, StorageError> {
 }
 
 fn audit_access_error(error: std::io::Error) -> StorageError {
+    if is_held(&error) {
+        return StorageError::Busy;
+    }
     match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory => {
             StorageError::AuditDirectoryNotPrivate
@@ -842,6 +845,27 @@ pub(crate) fn test_product_log(root: &Path, storage: &str, vault: &TestVault) ->
 
 #[cfg(test)]
 pub(crate) use tests::TestVault;
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_audit_folder_or_file_is_busy() {
+        let held = if cfg!(windows) {
+            StorageError::Busy
+        } else {
+            StorageError::Io
+        };
+        for code in [32, 33, 303] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert_eq!(audit_access_error(error), held, "{code}");
+        }
+        let denied = std::io::ErrorKind::PermissionDenied.into();
+        let not_private = StorageError::AuditDirectoryNotPrivate;
+        assert_eq!(audit_access_error(denied), not_private);
+    }
+}
 
 #[cfg(test)]
 #[path = "audit_tests.rs"]
