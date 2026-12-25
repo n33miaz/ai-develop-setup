@@ -1,0 +1,83 @@
+//! The `ads-memory` binary as a caller sees it: exit code, standard output and standard error.
+
+use std::io::{ErrorKind, Write};
+use std::process::{Command, Output, Stdio};
+
+const UNFINISHED: [&str; 10] = [
+    "spool",
+    "hooks-print",
+    "search",
+    "export",
+    "delete",
+    "prune",
+    "backup",
+    "restore",
+    "health",
+    "import",
+];
+
+fn run(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start ads-memory");
+    // The process may end before it reads its input.
+    match child.stdin.take().expect("stdin").write_all(input) {
+        Err(error) if !matches!(error.kind(), ErrorKind::BrokenPipe) => panic!("{error}"),
+        _ => {}
+    }
+    child.wait_with_output().expect("wait for ads-memory")
+}
+
+#[test]
+fn unfinished_commands_say_so_and_exit_2() {
+    for name in UNFINISHED {
+        for args in [&[name][..], &[name, "--any", "value"]] {
+            let output = run(args, b"");
+            let error = String::from_utf8(output.stderr).expect("utf-8");
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(
+                error.trim_end(),
+                format!("ads-memory: `{name}` is not implemented yet")
+            );
+        }
+    }
+}
+
+#[test]
+fn hook_exits_0_in_silence_for_any_input() {
+    let large = vec![b'x'; 1 << 20];
+    let inputs: [&[u8]; 5] = [
+        b"",
+        b"{}",
+        b"{\"prompt\":\"synthetic\"}",
+        b"\xff\x00{[",
+        &large,
+    ];
+    for input in inputs {
+        for args in [&["hook"][..], &["hook", "--unknown", ""]] {
+            let output = run(args, input);
+            assert_eq!(output.status.code(), Some(0), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert!(output.stderr.is_empty(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn missing_or_unknown_command_shows_the_usage_without_echoing_it() {
+    for args in [&[][..], &["synthetic-secret"], &["HOOK"], &["hooks_print"]] {
+        let output = run(args, b"");
+        let error = String::from_utf8(output.stderr).expect("utf-8");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!error.contains("synthetic-secret"));
+        for name in UNFINISHED.iter().chain(&["hook"]) {
+            assert!(error.contains(name), "usage misses {name}");
+        }
+    }
+}

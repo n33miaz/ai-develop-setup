@@ -1,0 +1,11 @@
+//! Store of the optional session recorder: records the owner can search, export and delete.
+
+pub mod backup;
+pub mod delete;
+pub mod export;
+pub mod health;
+pub mod prune;
+pub mod recovery;
+pub mod schema;
+pub mod search;
+pub mod store;
