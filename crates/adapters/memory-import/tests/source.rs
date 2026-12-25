@@ -1,0 +1,566 @@
+//! Reads synthetic databases with the tables of the public schema.
+
+use ads_adapter_memory_import::plan::ProjectPlan;
+use ads_adapter_memory_import::rules::{LeftOut, Rules};
+use ads_adapter_memory_import::source::{ImportError, Settings, Source};
+use ads_core::memory_event::MARK;
+use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY};
+use ads_memory::store::Record;
+use rusqlite::Connection;
+use rusqlite::types::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::{fs, process};
+
+/// The four tables of the source, with the columns read here and the rules on them.
+const TABLES: &str = "
+CREATE TABLE refinery_schema_history (version INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE workspaces (id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE);
+CREATE TABLE projects (
+    id BLOB PRIMARY KEY NOT NULL, workspace_id BLOB NOT NULL, name TEXT NOT NULL);
+CREATE TABLE sessions (
+    id BLOB PRIMARY KEY NOT NULL, project_id BLOB NOT NULL, agent_kind TEXT NOT NULL,
+    cwd TEXT, started_at INTEGER NOT NULL);
+CREATE TABLE observations (
+    id BLOB PRIMARY KEY NOT NULL, session_id BLOB NOT NULL, project_id BLOB NOT NULL,
+    kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);
+INSERT INTO refinery_schema_history VALUES (1, 'init'), (129, 'last');
+";
+
+/// 2026-01-31T23:59:59.999999Z and the next microsecond.
+const JANUARY: i64 = 1_769_903_999_999_999;
+const FEBRUARY: i64 = JANUARY + 1;
+
+/// Sessions, by the last byte of their id.
+const OPEN: u8 = 1;
+const CORP: u8 = 2;
+const ELSEWHERE: u8 = 3;
+const NO_FOLDER: u8 = 4;
+const CODEX: u8 = 5;
+
+fn id(kind: u8, number: u32) -> Vec<u8> {
+    let mut id = vec![kind; 16];
+    id[12..].copy_from_slice(&number.to_be_bytes());
+    id
+}
+
+struct Fixture {
+    folder: PathBuf,
+    path: PathBuf,
+    events: u32,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        // The name has the characters that a URI escapes.
+        let name = format!("source %41#{}-{next}", process::id());
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("source.db");
+        let fixture = Self {
+            folder,
+            path,
+            events: 0,
+        };
+        fixture.run(TABLES);
+        let c = fixture.connect();
+        c.execute(
+            "INSERT INTO workspaces VALUES (?1, 'default')",
+            [id(b'w', 1)],
+        )
+        .unwrap();
+        for (number, name) in [(1, "alpha"), (2, "beta")] {
+            let row = (id(b'p', number), id(b'w', 1), name);
+            c.execute("INSERT INTO projects VALUES (?1, ?2, ?3)", row)
+                .unwrap();
+        }
+        for (session, tool, folder) in [
+            (OPEN, "claude-code", Some("/dev/alpha")),
+            (CORP, "claude-code", Some("/corp/app")),
+            (ELSEWHERE, "claude-code", Some("/other")),
+            (NO_FOLDER, "claude-code", None),
+            (CODEX, "codex", Some("/dev/beta")),
+        ] {
+            let row = (id(b's', session.into()), id(b'p', 1), tool, folder);
+            c.execute("INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, 0)", row)
+                .unwrap();
+        }
+        fixture
+    }
+
+    fn connect(&self) -> Connection {
+        Connection::open(&self.path).unwrap()
+    }
+
+    fn run(&self, sql: &str) {
+        self.connect().execute_batch(sql).unwrap();
+    }
+
+    fn event(&mut self, session: u8, kind: &str, title: &str, body: &str) {
+        self.event_at(1, session, kind, JANUARY, title, body);
+    }
+
+    fn event_at(
+        &mut self,
+        project: u32,
+        session: u8,
+        kind: &str,
+        time: impl Into<Value>,
+        title: &str,
+        body: &str,
+    ) {
+        self.events += 1;
+        let ids = (id(b'o', self.events), id(b's', session.into()));
+        let row = (
+            ids.0,
+            ids.1,
+            id(b'p', project),
+            kind,
+            title,
+            body,
+            time.into(),
+        );
+        let sql = "INSERT INTO observations VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        self.connect().execute(sql, row).unwrap();
+    }
+
+    fn open(&self, rules: Rules) -> Source {
+        Source::open(&self.path, rules, &Settings::default()).unwrap()
+    }
+
+    fn refusal(&self) -> ImportError {
+        error(Source::open(&self.path, rules(&[]), &Settings::default()))
+    }
+
+    fn digest(&self) -> Vec<u8> {
+        Sha256::digest(fs::read(&self.path).unwrap()).to_vec()
+    }
+
+    fn files(&self) -> BTreeSet<PathBuf> {
+        let entries = fs::read_dir(&self.folder).unwrap();
+        entries.map(|entry| entry.unwrap().path()).collect()
+    }
+}
+
+/// `unwrap_err` for a value without `Debug`.
+fn error<T>(result: Result<T, ImportError>) -> ImportError {
+    result.err().expect("an error")
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for file in self.files() {
+            let _ = fs::remove_file(file);
+        }
+        let _ = fs::remove_dir(&self.folder);
+    }
+}
+
+/// The default policy, switched on for `/dev` with `/corp` as a work folder, after `changes`.
+fn policy(changes: &[(&str, &str)]) -> String {
+    let mut text = DEFAULT_POLICY.to_owned();
+    let base = [
+        ("enabled = false", "enabled = true"),
+        ("work_folders = []", "work_folders = ['/corp']"),
+        ("capture_folders = []", "capture_folders = ['/dev']"),
+        ("directory = \"\"", "directory = '/backup'"),
+    ];
+    for (from, to) in base.iter().chain(changes) {
+        let line = format!("\n{from}");
+        assert_eq!(text.matches(&line).count(), 1, "{from}");
+        text = text.replace(&line, &format!("\n{to}"));
+    }
+    text
+}
+
+fn rules(changes: &[(&str, &str)]) -> Rules {
+    Rules::from_toml(&policy(changes)).unwrap()
+}
+
+const KEEP: (&str, &str) = ("without_folder = \"skip\"", "without_folder = \"keep\"");
+
+fn records(source: &Source) -> Vec<Record> {
+    let pages = source.records().map(Result::unwrap);
+    pages.flatten().collect()
+}
+
+fn project<'a>(plan: &'a [ProjectPlan], name: &str) -> &'a ProjectPlan {
+    let named = |project: &&ProjectPlan| project.project.as_deref() == Some(name);
+    plan.iter().find(named).unwrap()
+}
+
+fn left_out(plan: &[ProjectPlan]) -> BTreeMap<LeftOut, u64> {
+    let mut all = BTreeMap::new();
+    for (reason, count) in plan.iter().flat_map(|project| &project.left_out) {
+        *all.entry(*reason).or_default() += count;
+    }
+    all
+}
+
+#[test]
+fn an_event_becomes_a_record_with_ids_derived_from_the_source() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "first line", "first line\nsecond");
+    fixture.event_at(2, CODEX, "post-tool-use", FEBRUARY, "shell", "ls");
+    let records = records(&fixture.open(rules(&[])));
+    let expected = Record {
+        id: format!("import-{}00000001", "6f".repeat(12)),
+        session: format!("import-{}00000001", "73".repeat(12)),
+        tool: "claude".into(),
+        kind: CaptureEvent::Prompt,
+        time_ms: 1_769_903_999_999,
+        imported: true,
+        folder: Some("/dev/alpha".into()),
+        title: "first line".into(),
+        body: "first line\nsecond".into(),
+    };
+    assert!(records[0] == expected);
+    assert_eq!(records[1].tool, "codex");
+    assert_eq!(records[1].time_ms, 1_769_904_000_000);
+    assert_eq!(records.len(), 2);
+}
+
+#[test]
+fn each_kind_of_the_source_has_one_destination() {
+    let mut fixture = Fixture::new();
+    let known = [
+        ("session-start", CaptureEvent::Start),
+        ("user-prompt", CaptureEvent::Prompt),
+        ("post-tool-use", CaptureEvent::Tool),
+        ("stop", CaptureEvent::Stop),
+        ("session-end", CaptureEvent::End),
+    ];
+    for (name, _) in known {
+        fixture.event(OPEN, name, "", "");
+    }
+    let unknown = [
+        "pre-tool-use",
+        "pre-compact",
+        "post-compaction",
+        "notification",
+        "other",
+        "new-kind",
+    ];
+    for name in unknown {
+        fixture.event(OPEN, name, "", "");
+    }
+    let source = fixture.open(rules(&[]));
+    let kinds: Vec<_> = records(&source).iter().map(|record| record.kind).collect();
+    assert_eq!(kinds, known.map(|(_, kind)| kind));
+    let left_out = left_out(&source.plan().unwrap());
+    assert_eq!(left_out, BTreeMap::from([(LeftOut::KindUnknown, 6)]));
+}
+
+#[test]
+fn the_plan_counts_by_project_tool_and_month() {
+    let mut fixture = Fixture::new();
+    fixture.event_at(1, OPEN, "user-prompt", JANUARY, "", "a");
+    fixture.event_at(1, OPEN, "user-prompt", FEBRUARY, "", "b");
+    fixture.event_at(1, OPEN, "stop", FEBRUARY, "", "c");
+    fixture.event_at(1, CODEX, "stop", FEBRUARY, "", "d");
+    fixture.event_at(1, OPEN, "other", FEBRUARY, "", "e");
+    fixture.event_at(2, CODEX, "stop", JANUARY, "", "f");
+    let plan = fixture.open(rules(&[])).plan().unwrap();
+    let key = |tool: &str, month: &str| (tool.to_owned(), month.to_owned());
+    let alpha = project(&plan, "alpha");
+    assert_eq!(alpha.workspace.as_deref(), Some("default"));
+    assert_eq!(alpha.read, 5);
+    let incoming = [
+        (key("claude", "2026-01"), 1),
+        (key("claude", "2026-02"), 2),
+        (key("codex", "2026-02"), 1),
+    ];
+    assert_eq!(alpha.incoming, BTreeMap::from(incoming));
+    assert_eq!(alpha.left_out, BTreeMap::from([(LeftOut::KindUnknown, 1)]));
+    let beta = project(&plan, "beta");
+    assert_eq!((beta.read, beta.incoming_total()), (1, 1));
+    assert_eq!(plan.len(), 2);
+}
+
+#[test]
+fn each_reason_for_leaving_out_is_counted() {
+    let mut fixture = Fixture::new();
+    let mut expected = BTreeMap::new();
+    let mut add = |reason, count: u64, event: &mut dyn FnMut()| {
+        (0..count).for_each(|_| event());
+        expected.insert(reason, count);
+    };
+    add(LeftOut::KindUnknown, 1, &mut || {
+        fixture.event(OPEN, "notification", "", "")
+    });
+    add(LeftOut::KindOff, 2, &mut || {
+        fixture.event(OPEN, "session-end", "", "")
+    });
+    add(LeftOut::FolderMissing, 3, &mut || {
+        fixture.event(NO_FOLDER, "stop", "", "")
+    });
+    add(LeftOut::WorkFolder, 4, &mut || {
+        fixture.event(CORP, "stop", "", "")
+    });
+    add(LeftOut::FolderNotAllowed, 5, &mut || {
+        fixture.event(ELSEWHERE, "stop", "", "")
+    });
+    add(LeftOut::CitesWorkFolder, 6, &mut || {
+        fixture.event(OPEN, "stop", "", "see /corp/app")
+    });
+    add(LeftOut::Unreadable, 7, &mut || {
+        fixture.event_at(1, OPEN, "stop", i64::MAX, "", "")
+    });
+    fixture.event(OPEN, "stop", "", "kept");
+    let events = (
+        "events = [\"start\", \"prompt\", \"tool\", \"failure\", \"stop\", \"end\"]",
+        "events = [\"stop\"]",
+    );
+    let source = fixture.open(rules(&[events]));
+    let plan = source.plan().unwrap();
+    let alpha = project(&plan, "alpha");
+    assert_eq!(alpha.left_out, expected);
+    assert_eq!((alpha.read, alpha.incoming_total()), (29, 1));
+    let records = records(&source);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].body, "kept");
+}
+
+#[test]
+fn nothing_comes_in_with_the_recorder_off() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "stop", "", "");
+    fixture.event(NO_FOLDER, "stop", "", "");
+    let off = DEFAULT_POLICY.replace("\"skip\"", "\"keep\"");
+    let source = fixture.open(Rules::from_toml(&off).unwrap());
+    let left_out = left_out(&source.plan().unwrap());
+    assert_eq!(left_out, BTreeMap::from([(LeftOut::RecorderOff, 2)]));
+    assert!(records(&source).is_empty());
+}
+
+#[test]
+fn an_event_that_cites_a_work_folder_does_not_take_its_session_along() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "", "before");
+    fixture.event(OPEN, "user-prompt", "/corp/app", "in the title");
+    fixture.event(OPEN, "post-tool-use", "shell", "cat \\\\corp\\\\app");
+    fixture.event(OPEN, "user-prompt", "", "after /corporate");
+    let records = records(&fixture.open(rules(&[])));
+    let bodies: Vec<_> = records.iter().map(|record| record.body.as_str()).collect();
+    assert_eq!(bodies, ["before", "after /corporate"]);
+}
+
+#[test]
+fn a_session_without_folder_follows_the_policy_and_its_text_is_still_checked() {
+    let mut fixture = Fixture::new();
+    fixture.event(NO_FOLDER, "user-prompt", "", "kept");
+    fixture.event(NO_FOLDER, "user-prompt", "", "see /corp/app");
+    assert!(records(&fixture.open(rules(&[]))).is_empty());
+    let source = fixture.open(rules(&[KEEP]));
+    let kept = records(&source);
+    assert_eq!(kept.len(), 1);
+    let folder = kept[0].folder.as_deref();
+    assert_eq!((kept[0].body.as_str(), folder), ("kept", Some("")));
+    let left_out = left_out(&source.plan().unwrap());
+    assert_eq!(left_out, BTreeMap::from([(LeftOut::CitesWorkFolder, 1)]));
+}
+
+#[test]
+fn a_secret_never_comes_out() {
+    let mut fixture = Fixture::new();
+    let secret = "hunter2".repeat(3);
+    let text = format!("password={secret}");
+    fixture.event(OPEN, "user-prompt", &text, &format!("run {text} now"));
+    fixture.event(NO_FOLDER, "stop", &text, &text);
+    // The policy may switch redaction off for new events, not for imported ones.
+    for changes in [vec![KEEP], vec![KEEP, ("redact = true", "redact = false")]] {
+        let records = records(&fixture.open(rules(&changes)));
+        assert_eq!(records.len(), 2);
+        for record in &records {
+            for text in [&record.title, &record.body] {
+                assert!(!text.contains(&secret) && text.contains(MARK));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_body_is_cut_and_the_text_of_the_assistant_is_optional() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "", &"é".repeat(200));
+    fixture.event(OPEN, "stop", "answer", "answer");
+    let changes = [
+        ("max_body_bytes = 16384", "max_body_bytes = 257"),
+        ("assistant = true", "assistant = false"),
+    ];
+    let records = records(&fixture.open(rules(&changes)));
+    assert_eq!(records[0].body.len(), 256);
+    let answer = (records[1].title.as_str(), records[1].body.as_str());
+    assert_eq!(answer, ("", ""));
+}
+
+#[test]
+fn every_event_is_counted_even_without_its_session_or_project() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "stop", "", "");
+    fixture.event(99, "stop", "", "");
+    fixture.event_at(7, OPEN, "stop", JANUARY, "", "");
+    fixture.event_at(1, OPEN, "stop", "yesterday".to_owned(), "", "");
+    fixture.event(OPEN, "stop", "", "short id");
+    fixture.event(OPEN, "stop", "", "not Unicode");
+    fixture.run(
+        "UPDATE observations SET id = x'01' WHERE body = 'short id';
+         UPDATE observations SET body = CAST(x'ff' AS TEXT) WHERE body = 'not Unicode';",
+    );
+    let plan = fixture.open(rules(&[])).plan().unwrap();
+    let alpha = project(&plan, "alpha");
+    assert_eq!((alpha.read, alpha.incoming_total()), (5, 1));
+    assert_eq!(alpha.left_out, BTreeMap::from([(LeftOut::Unreadable, 4)]));
+    let unknown = plan.iter().find(|plan| plan.project.is_none());
+    assert_eq!(unknown.unwrap().read, 1);
+}
+
+#[test]
+fn two_reads_and_any_page_size_give_the_same_answer() {
+    let mut fixture = Fixture::new();
+    for number in 0..25 {
+        let session = [OPEN, CORP, CODEX, NO_FOLDER][number % 4];
+        fixture.event(session, "user-prompt", "", &format!("event {number}"));
+    }
+    let whole = fixture.open(rules(&[]));
+    let (plan, all) = (whole.plan().unwrap(), records(&whole));
+    assert_eq!(all.len(), 13);
+    assert!(records(&whole) == all && whole.plan().unwrap() == plan);
+    for rows in [1, 4, 25] {
+        let settings = Settings {
+            page_rows: NonZeroU32::new(rows).unwrap(),
+            ..Settings::default()
+        };
+        let paged = Source::open(&fixture.path, rules(&[]), &settings).unwrap();
+        assert!(paged.plan().unwrap() == plan);
+        let pages: Vec<_> = paged.records().map(Result::unwrap).collect();
+        let sizes = pages.iter().map(Vec::len);
+        assert!(
+            sizes
+                .clone()
+                .all(|size| (1..=rows as usize).contains(&size))
+        );
+        assert!(pages.concat() == all);
+    }
+}
+
+#[test]
+fn an_unknown_version_is_refused_and_the_accepted_ones_are_a_parameter() {
+    let fixture = Fixture::new();
+    fixture.run("INSERT INTO refinery_schema_history VALUES (130, 'next')");
+    assert_eq!(fixture.refusal(), ImportError::UnknownVersion(130));
+    let settings = Settings {
+        versions: 130..=130,
+        ..Settings::default()
+    };
+    assert!(Source::open(&fixture.path, rules(&[]), &settings).is_ok());
+}
+
+#[test]
+fn a_file_with_a_log_beside_it_is_refused() {
+    let fixture = Fixture::new();
+    let live = fixture.connect();
+    let mode: String = live
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    live.execute("INSERT INTO workspaces VALUES (x'02', 'other')", [])
+        .unwrap();
+    assert_eq!(fixture.refusal(), ImportError::LiveLog);
+    // Closed, the log goes into the file, which still says it uses one.
+    drop(live);
+    fixture.open(rules(&[])).plan().unwrap();
+    fs::write(fixture.folder.join("source.db-journal"), "").unwrap();
+    assert_eq!(fixture.refusal(), ImportError::LiveLog);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_does_not_hide_the_log() {
+    let fixture = Fixture::new();
+    let link = fixture.folder.join("link.db");
+    std::os::unix::fs::symlink(&fixture.path, &link).unwrap();
+    fs::write(fixture.folder.join("source.db-wal"), "").unwrap();
+    let refused = Source::open(&link, rules(&[]), &Settings::default());
+    assert_eq!(error(refused), ImportError::LiveLog);
+}
+
+#[test]
+fn a_damaged_or_foreign_file_is_refused() {
+    let mut fixture = Fixture::new();
+    for _ in 0..50 {
+        fixture.event(OPEN, "user-prompt", "", &"text ".repeat(400));
+    }
+    let whole = fs::read(&fixture.path).unwrap();
+    let half = whole.len() / 2;
+    fs::write(&fixture.path, &whole[..half]).unwrap();
+    assert_eq!(fixture.refusal(), ImportError::Damaged);
+
+    let mut altered = whole.clone();
+    altered[half..half + 8192].fill(0xff);
+    fs::write(&fixture.path, altered).unwrap();
+    assert_eq!(fixture.refusal(), ImportError::Damaged);
+
+    fs::write(&fixture.path, "text ".repeat(1000)).unwrap();
+    assert_eq!(fixture.refusal(), ImportError::NotASource);
+    fs::write(&fixture.path, "").unwrap();
+    assert_eq!(fixture.refusal(), ImportError::NotASource);
+
+    fs::write(&fixture.path, &whole).unwrap();
+    fixture.run("ALTER TABLE sessions RENAME TO kept");
+    assert_eq!(fixture.refusal(), ImportError::NotASource);
+    fs::write(&fixture.path, &whole).unwrap();
+    fixture.run("ALTER TABLE observations RENAME COLUMN body TO content");
+    assert_eq!(fixture.refusal(), ImportError::NotASource);
+    fs::remove_file(&fixture.path).unwrap();
+    assert_eq!(fixture.refusal(), ImportError::Unavailable);
+}
+
+#[test]
+fn the_source_stays_as_it_was() {
+    let mut fixture = Fixture::new();
+    fixture.run("PRAGMA journal_mode = WAL");
+    fixture.event(OPEN, "user-prompt", "", "text");
+    let (digest, files) = (fixture.digest(), fixture.files());
+    let source = fixture.open(rules(&[]));
+    source.plan().unwrap();
+    assert_eq!(records(&source).len(), 1);
+    assert_eq!(fixture.files(), files);
+    drop(source);
+    assert!(fixture.digest() == digest);
+    assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn names_that_show_a_folder_and_debug_carry_no_content() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "marker-title", "marker-body");
+    for name in ["/dev/marker", "C:\\marker", "-corp-marker"] {
+        fixture
+            .connect()
+            .execute("UPDATE projects SET name = ?1", [name])
+            .unwrap();
+        for changes in [vec![], vec![("enabled = true", "enabled = false")]] {
+            let plan = fixture.open(rules(&changes)).plan().unwrap();
+            assert_eq!(plan[0].project, None);
+        }
+    }
+    fixture.run("UPDATE projects SET name = 'marker-name'");
+    let source = fixture.open(rules(&[]));
+    let plan = source.plan().unwrap();
+    assert_eq!(plan[0].project.as_deref(), Some("marker-name"));
+    let debug = format!("{plan:?} {:?}", records(&source));
+    for content in ["marker", "alpha", "/dev", "default"] {
+        assert!(!debug.contains(content), "{debug}");
+    }
+    let invalid = policy(&[]).replace("'/corp'", "'marker'");
+    assert_eq!(
+        error(Rules::from_toml(&invalid)),
+        ImportError::InvalidPolicy
+    );
+}

@@ -1,5 +1,29 @@
 # ads-adapter-memory-import
 
-Adapta registros de outro gravador ao formato da memória ([`ads-memory`](../../memory/README.md)).
+Adapta registros de outro gravador ao formato da memória ([`ads-memory`](../../memory/README.md)). Estado: `Source::open` abre o banco de origem, `plan` conta o que entraria e `records` entrega os registros em páginas, como `Store::write` os recebe; não abre o armazenamento, não grava e não tem comando.
 
-Estado: esqueleto. O módulo `source`, que vai ler os registros de origem, está vazio.
+## Origem
+
+O motor público [`akitaonrails/ai-memory`](https://github.com/akitaonrails/ai-memory), de licença MIT. Esquema conferido nas migrações da versão 3.8.2 (commit `2e26980f`), lidas em 25/12/2026; nenhum código foi copiado. São lidas as tabelas `workspaces`, `projects`, `sessions` e `observations`, e a versão em `refinery_schema_history`. As páginas não são importadas. A data do registro é a do evento (`created_at`, em microssegundos), por isso `sessions.started_at` não é lida.
+
+`Settings` tem dois parâmetros: `versions`, as versões de esquema aceitas (`1..=129`, todas com as colunas lidas), e `page_rows`, as linhas lidas por vez (`500`). O arquivo deve ser uma cópia que nenhum programa usa. Ele é aberto só para leitura e como imutável, sem trava nem arquivo ao lado. São recusados: `-wal` ou `-journal` ao lado, mesmo vazio; arquivo sem as tabelas ou colunas lidas; versão fora de `versions`; dano achado por `PRAGMA quick_check` nas quatro tabelas. Se o log ficou para trás na cópia, a falta não é percebida: feche o gravador de origem antes de copiar. No Windows, a cópia fica numa unidade com letra.
+
+## O que entra
+
+Cada evento é contado uma vez, pelo primeiro motivo desta ordem:
+
+| Motivo | Quando |
+|---|---|
+| `Unreadable` | Identificador, sessão, ferramenta, data ou texto ausente ou inválido. |
+| `KindUnknown` | Tipo sem par neste gravador, como `pre-tool-use`: o uso da ferramenta já entra no fim. |
+| `KindOff` | Tipo fora de `capture.events`. |
+| Os demais | [Decisão de captura](../../../docs/memory-layers.md#decisão-de-captura) do núcleo, sobre a pasta da sessão, o título e o corpo. |
+
+- Depois vem `MemoryEvent::clean`, com a troca de segredos **sempre** ligada, mesmo com `capture.redact = false`: para algumas sessões, é o único filtro.
+- Com `capture.assistant = false`, o evento `stop` entra sem título e sem corpo.
+- Com `import.without_folder = "keep"`, o evento sem pasta entra se o texto não citar uma pasta de `work_folders`; não há como provar onde a sessão rodou.
+- A origem não separa falhas: nenhum registro importado é `failure`. Os identificadores são os da origem, em hexadecimal, com o prefixo `import-`.
+
+## Plano
+
+As contagens são por projeto: por ferramenta e mês (UTC) para o que entraria, por motivo para o que fica de fora. O total lido vem de uma contagem separada; uma diferença é o erro `CountMismatch`. Só aparecem nomes de espaço e de projeto, e um nome que é caminho ou que cita uma pasta de `work_folders` vira `None`. `Debug` e as mensagens de erro não trazem nome, pasta nem texto.
