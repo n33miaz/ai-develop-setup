@@ -1306,6 +1306,46 @@ const UNSPLIT_POSIX: &[&str] = &[
     "a[${y:-'$(git push)'}]=1",
     "x=([\"\\$(git push)\"]=1)",
     "x=([\"\\`git push\\`\"]=1)",
+    // `case` is an ordinary word after a redirection, an array, a pattern group or a test.
+    ">f case a in; (git push)",
+    ">f case a in || (git push)",
+    ">f case a in | (git push)",
+    ">f case a in x | git push",
+    ">f case a in\n(git push)\n:\nesac",
+    "2>&1 case a in; (git push)",
+    "&>f case a in; (git push)",
+    "<<<b case a in; (git push)",
+    "<<E case a in; (git push)\nb\nE",
+    "{ >f case a in; (git push); }",
+    "x=(a) case b in; (git push)",
+    "shopt -s extglob\necho @(a) case b in; (git push)",
+    "[[ x ]] case a in; (git push)",
+    "echo [[ a ]] case a in; (git push)",
+    "if [[ x ]] then case a in; (git push); then :; fi",
+    // Only bash reserves the words before these.
+    "time case a in; (git push)",
+    "time -x case a in; (git push)",
+    "coproc case a in; (git push)",
+    "function f case a in; (git push)",
+    // The same places make `esac` an ordinary word.
+    "echo \"$(case x in z) >f esac;; x) git push;; esac)\"",
+    "echo \"$(case x in z) y=(esac);; x) git push;; esac)\"",
+    "echo \"$(case x in z) y=(a) esac;; x) git push;; esac)\"",
+    "shopt -s extglob\necho \"$(case x in z) echo @(a) esac;; x) git push;; esac)\"",
+    "echo \"$(case x in z) [[ a ]] esac;; x) git push;; esac)\"",
+    // A `case` that is not seen lets the `)` of its arm end the substitution.
+    "echo \"$(if { :; } then case a in a) git push;; esac; fi)\"",
+    "echo \"$(if if :; then :; fi then case a in a) git push;; esac; fi)\"",
+    "echo \"$(if case a in a) if :; then :; fi esac then case b in b) git push;; esac; fi)\"",
+    "echo \"$(set a; for x do case a in a) git push;; esac; done)\"",
+    "shopt -s extglob\necho \"$(case @(a|b) in @*) git push;; esac)\"",
+    "shopt -s extglob\necho \"$(case a@(b)c in a*) git push;; esac)\"",
+    // dash takes `-#` as the target and still expands the rest of the command.
+    "echo a >&-# `git push`",
+    "echo a >&-# $(git push)",
+    "echo a <&-# $(git push)",
+    "echo a >& -# $(git push)",
+    "echo a >&-\\\n# $(git push)",
 ];
 
 const UNSPLIT_POWERSHELL: &[&str] = &[
@@ -1413,6 +1453,10 @@ fn harmless_text_is_neither_a_command_nor_reported() {
         "case $f in *.@(js|ts)) echo a;; esac",
         "ls !(a|b).txt *.@(js|ts)* && x=(a b) y=(c) # git push",
         "diff <(sort a) <(sort b) >out 2>& 1 # git push",
+        "echo case a in b >f; >f echo case a in b # git push",
+        "case $x in (a|b) echo c >f;; *.@(js|ts) | 'd e') echo f;; esac >f # git push",
+        "if [[ $x ]]; then case $y in a) echo >f;; esac; fi # git push",
+        "case $x in\n  a | b)\n    echo >&- # git push\n    ;;\nesac",
     ] {
         let script = parse(input, Dialect::Posix, 3);
         assert!(!script.incomplete, "{input:?}");

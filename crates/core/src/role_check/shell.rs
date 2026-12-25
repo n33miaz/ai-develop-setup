@@ -58,12 +58,17 @@ struct CaseArm {
     paren: usize,
     /// The pattern opened with `(`, so even `esac` is a pattern word.
     lead: bool,
+    /// `|` read in the pattern, which has one word around each.
+    bars: usize,
 }
 
-/// Words that may precede `case` in the same simple command.
+/// Reserved words that may precede `case` in the same simple command, in every shell.
 const CASE_PREFIX: &[&str] = &[
-    "if", "then", "elif", "else", "do", "while", "until", "!", "time", "{", "coproc",
+    "if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "fi", "done", "esac",
 ];
+
+/// Words that make a later `case` reserved only in some shells or in some of their forms.
+const CASE_DOUBT: &[&str] = &["time", "coproc", "function", "for", "select"];
 
 /// PowerShell assignment operators; a command may follow one.
 const ASSIGN: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "??="];
@@ -201,6 +206,9 @@ struct Lexer {
     /// The command goes on after a `)` or `}`, so its first words are not known.
     after_group: bool,
     skip_word: bool,
+    /// A redirection, an array, a pattern group or a `]]` came before in the command, so
+    /// `case` and `esac` may be ordinary words.
+    unreserved: bool,
     /// The skipped word is a here-string, so it is a body.
     here_word: bool,
     /// Words before a `&>`, where dash ends the command and bash does not.
@@ -245,6 +253,7 @@ impl Lexer {
             quoted: false,
             after_group: false,
             skip_word: false,
+            unreserved: false,
             here_word: false,
             split_at: None,
             braces: 0,
@@ -429,13 +438,15 @@ impl Lexer {
         if let Some(r) = self.region.take() {
             self.cases = r.cases;
         }
-        // `then` or `}` may follow without a separator.
+        // `then` or `}` may follow without a separator, but dash has no `[[`.
         self.case_wait = false;
+        self.unreserved = true;
         self.flush_words();
     }
 
     /// After the `)` of a pattern or an array bash goes on with the same word.
     fn rejoin(&mut self, pattern: bool) {
+        self.unreserved = true;
         let next = self.peek(self.past(&['\r']));
         let Some(c) = next.filter(|c| !" \t\n;&|()<>".contains(*c)) else {
             return;
@@ -547,6 +558,7 @@ impl Lexer {
             && self.words.is_empty()
             && !self.cases.is_empty()
             && !self.lead_paren();
+        self.skipped(!ends_case || self.reserves());
         let posix = self.dialect == Dialect::Posix;
         let opens_test =
             word == "[[" && !quoted && posix && !self.in_region() && !self.in_pattern();
@@ -570,6 +582,7 @@ impl Lexer {
                 pattern: true,
                 paren: 0,
                 lead: false,
+                bars: 0,
             });
             self.case_wait = false;
             self.flush_words();
@@ -585,46 +598,39 @@ impl Lexer {
         }
     }
 
-    /// Index of an unquoted `case` that starts the current command, after any
-    /// keyword that may precede it.
-    fn case_head(&self) -> Option<usize> {
-        let mut i = 0;
-        while i < self.words.len() && self.plain[i] {
-            let w = self.words[i].as_str();
-            let next = self.words.get(i + 1).map(String::as_str);
-            if w == "function" && next.is_some() {
-                i += 2;
-            } else if w == "time" && next.is_some_and(|p| p.starts_with('-')) {
-                i += 1;
-                while self.words.get(i).is_some_and(|p| p.starts_with('-')) {
-                    i += 1;
-                }
-            } else if w == "coproc"
-                && next.is_some_and(|n| n != "case" && !CASE_PREFIX.contains(&n))
-                && self
-                    .words
-                    .get(i + 2)
-                    .is_some_and(|c| c == "case" || CASE_PREFIX.contains(&c.as_str()))
-            {
-                i += 2;
-            } else if CASE_PREFIX.contains(&w) {
-                i += 1;
-            } else {
-                break;
-            }
+    /// `case` and `esac` are surely reserved where a command starts.
+    fn reserves(&self) -> bool {
+        !self.unreserved && self.array.is_none()
+    }
+
+    /// The last two words are an unquoted `case` that starts the command, after any keyword,
+    /// and its subject. Where it may be an ordinary word instead, fail closed.
+    fn case_head(&mut self) -> bool {
+        let Some(case) = self.words.len().checked_sub(2) else {
+            return false;
+        };
+        if !self.plain[case] || self.words[case] != "case" {
+            return false;
         }
-        (i < self.words.len() && self.plain[i] && self.words[i] == "case").then_some(i)
+        let known = |i: &usize| self.plain[*i] && CASE_PREFIX.contains(&self.words[*i].as_str());
+        let first = (0..case).find(|i| !known(i)).unwrap_or(case);
+        let doubt = self.plain[first] && CASE_DOUBT.contains(&self.words[first].as_str());
+        if first < case && !doubt {
+            return false;
+        }
+        self.skipped(!doubt && self.reserves());
+        true
     }
 
     /// The `in` about to be pushed completes `case WORD in`, on one line or after a newline.
-    fn opens_case(&self) -> bool {
+    fn opens_case(&mut self) -> bool {
         if self.dialect != Dialect::Posix {
             return false;
         }
         if self.words.is_empty() {
             return self.case_wait;
         }
-        matches!(self.case_head(), Some(i) if self.words.len() == i + 2)
+        self.case_head()
     }
 
     fn in_pattern(&self) -> bool {
@@ -657,8 +663,9 @@ impl Lexer {
             self.cases.pop();
         }
         if !self.words.is_empty() {
-            self.case_wait = matches!(self.case_head(), Some(i) if self.words.len() == i + 2);
+            self.case_wait = self.dialect == Dialect::Posix && self.case_head();
         }
+        self.unreserved = false;
         self.flush_words();
     }
 
@@ -732,6 +739,10 @@ impl Lexer {
                     self.pos += 1;
                 }
                 ')' if self.in_pattern() && (self.lead_paren() || !self.esac_first()) => {
+                    let parts = self.words.len() + usize::from(self.word.is_some());
+                    // Any other text here is not a pattern but commands.
+                    let known = |c: &CaseArm| c.paren > 0 || parts == c.bars + 1;
+                    self.skipped(self.cases.last().is_some_and(known));
                     if let Some(arm) = self.cases.last_mut() {
                         if arm.paren > 0 {
                             arm.paren -= 1;
@@ -739,6 +750,7 @@ impl Lexer {
                         } else {
                             arm.pattern = false;
                             arm.lead = false;
+                            arm.bars = 0;
                             self.word = None;
                             self.quoted = false;
                             self.words.clear();
@@ -750,6 +762,9 @@ impl Lexer {
                 }
                 '|' if self.in_pattern() && (self.lead_paren() || !self.esac_first()) => {
                     self.end_word();
+                    if let Some(arm) = self.cases.last_mut() {
+                        arm.bars += 1;
+                    }
                     self.pos += 1;
                 }
                 ';' if self.in_case_body() && matches!(self.peek(self.nth(1)), Some(';' | '&')) => {
@@ -800,6 +815,8 @@ impl Lexer {
                     self.pos += 1;
                 }
                 ';' | '&' | '|' => {
+                    // No pattern holds one of these.
+                    self.skipped(!self.in_pattern() || self.esac_first());
                     self.end_command();
                     self.invoked = !posix && c == '&';
                     self.pos += 1;
@@ -970,6 +987,8 @@ impl Lexer {
         if self.dialect != Dialect::Posix {
             return;
         }
+        // The subject of a `case` goes on after the group.
+        self.skipped(!self.case_wait);
         if array && self.array.is_none() {
             self.array = Some(self.level);
         }
@@ -1451,6 +1470,7 @@ impl Lexer {
             self.out.incomplete |= subscript.is_some_and(|s| self.quoted || s.is_empty());
         }
         self.end_word();
+        self.unreserved = true;
         self.invoked |= !posix;
         if posix && c == '<' && next == Some('<') {
             if self.peek(self.nth(2)) == Some('<') {
@@ -1495,6 +1515,8 @@ impl Lexer {
             self.skipped(!dropped);
             self.pos += dash + 1;
             self.skip_word = false;
+            // dash takes `-#` as the target and expands the rest of the command.
+            self.skipped(self.peek(self.past(&['\r'])) != Some('#'));
         }
     }
 
