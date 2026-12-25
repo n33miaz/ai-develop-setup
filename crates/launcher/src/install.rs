@@ -589,8 +589,8 @@ impl ProductRoot {
     }
 
     /// Like `check_installed`; with a `deadline` it gives up with `TimedOut` once it has passed,
-    /// at any step. The check also could not finish when it returns a Windows sharing or lock
-    /// violation (32 or 33): another process holds a file, which says nothing about its integrity.
+    /// at any step. The check also could not finish when another process holds a file (see
+    /// `is_held`), which says nothing about its integrity.
     pub(crate) fn check_installed_until(
         &self,
         version: &str,

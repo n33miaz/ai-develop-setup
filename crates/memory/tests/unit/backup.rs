@@ -3,6 +3,7 @@
 use super::*;
 use crate::store::Record;
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY};
+use ads_core::vault::{Secret, VaultError};
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::cell::Cell;
 use std::fs;
@@ -108,6 +109,128 @@ fn a_damaged_copy_is_refused_and_the_older_ones_stay() {
 }
 
 #[test]
+fn a_temporary_copy_that_stays_is_reported() {
+    let (home, copies) = (folder("part-store"), folder("part-copies"));
+    let store = open(&home.join("memory.db"));
+    // A folder in its place cannot be removed as a file.
+    let replace = |path: &Path| {
+        fs::remove_file(path).unwrap();
+        fs::create_dir(path).unwrap();
+    };
+    let refused = store.backup_with(&policy(&copies), PROFILE, None, 0, replace);
+    assert_eq!(refused.unwrap_err(), CopyError::NotUndone);
+    drop(store);
+    for entry in fs::read_dir(&copies).unwrap() {
+        fs::remove_dir(entry.unwrap().path()).unwrap();
+    }
+    remove(&home);
+    remove(&copies);
+}
+
+#[test]
+fn old_temporary_copies_are_removed_and_other_files_stay() {
+    let (home, copies) = (folder("old-store"), folder("old-copies"));
+    let store = open(&home.join("memory.db"));
+    let put = |name: &str, age: Duration| {
+        let file = fs::File::create(copies.join(name)).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    };
+    let old = ABANDONED + Duration::from_secs(60);
+    let copy = "memory-backup-20250101T000000000Z.db";
+    put(&format!("{copy}.12-345.tmp"), old);
+    let strangers = [
+        format!("{copy}.12-345.tmp.bak"),
+        format!("{copy}.12.tmp"),
+        format!("{copy}.a-345.tmp"),
+        "memory-backup-old.db.12-345.tmp".to_owned(),
+        "notes.12-345.tmp".to_owned(),
+    ];
+    strangers.iter().for_each(|name| put(name, old));
+    // Another process may be writing it.
+    let recent = format!("{copy}.12-346.tmp");
+    put(&recent, Duration::ZERO);
+
+    let made = store.backup(&policy(&copies), PROFILE, None, 0).unwrap();
+    assert!(made.rotated);
+    let mut found: Vec<_> = fs::read_dir(&copies)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let mut kept = strangers.to_vec();
+    kept.extend([recent, copy_name(0).unwrap()]);
+    found.sort();
+    kept.sort();
+    assert_eq!(found, kept);
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+/// One entry for the memory key.
+#[derive(Default)]
+struct OneKey(std::cell::RefCell<Option<Vec<u8>>>);
+
+impl Vault for OneKey {
+    fn store(&self, _: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        *self.0.borrow_mut() = Some(secret.expose().to_vec());
+        Ok(())
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        self.0.borrow().clone().map(Secret::new).transpose()
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        *self.0.borrow_mut() = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn the_key_stays_while_the_restored_file_does() {
+    let (home, copies) = (folder("stays-store"), folder("stays-copies"));
+    let mut store = open(&home.join("memory.db"));
+    let vault = OneKey::default();
+    let name = SecretName::MemoryKey;
+    vault
+        .store(name, &Secret::new(vec![7; 32]).unwrap())
+        .unwrap();
+    let new = store.create_recovery_code(&vault, name).unwrap();
+    let code = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &code).unwrap();
+    let policy = MemoryLayersPolicy::from_toml(&DEFAULT_POLICY.replace(
+        "directory = \"\"",
+        &format!("directory = '{}'", copies.display()),
+    ));
+    let copy = store.backup(&policy.unwrap(), PROFILE, None, 0);
+    let copy = copy.unwrap().path;
+    drop(store);
+
+    let private = ControlDir::open_user_owned(&home, false).unwrap();
+    for removable in [true, false] {
+        let restored = folder("stays-restored");
+        let target = restored.join("memory.db");
+        let vault = OneKey::default();
+        let result = restore_with(&private, &copy, &target, &vault, name, Some(&code), |_| {
+            if !removable {
+                // A folder in its place cannot be removed as a file.
+                fs::remove_file(&target).unwrap();
+                fs::create_dir(&target).unwrap();
+            }
+            Err(io::Error::other("synthetic"))
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error == CopyError::NotUndone, !removable, "{error:?}");
+        assert_eq!(target.exists(), !removable);
+        assert_eq!(vault.0.borrow().is_some(), !removable);
+        if !removable {
+            fs::remove_dir(&target).unwrap();
+        }
+        remove(&restored);
+    }
+    remove(&home);
+    remove(&copies);
+}
+
+#[test]
 fn a_store_that_changes_during_the_copy_is_copied_again() {
     let (home, copies) = (folder("change-store"), folder("change-copies"));
     let path = home.join("memory.db");
@@ -158,8 +281,9 @@ fn a_name_comes_only_from_a_hard_link() {
 #[test]
 fn only_a_disk_without_hard_links_is_reported_as_one() {
     let error = |code| link_error(io::Error::from_raw_os_error(code));
-    // "Operation not permitted" on Linux and "incorrect function" on Windows.
+    // "Operation not permitted" on Linux; "incorrect function" and "not supported" on Windows.
     assert_eq!(error(1), CopyError::NoHardLink);
+    assert_eq!(error(50), CopyError::NoHardLink);
     let unsupported = link_error(io::ErrorKind::Unsupported.into());
     assert_eq!(unsupported, CopyError::NoHardLink);
     let full = link_error(io::ErrorKind::StorageFull.into());

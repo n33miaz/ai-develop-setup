@@ -4,9 +4,10 @@ mod common;
 
 use ads_core::memory_layers::MemoryLayersPolicy;
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
-use ads_memory::backup::{CopyError, restore};
+use ads_memory::backup::{CopyError, Restored};
 use ads_memory::recovery::{Code, NewCode, RecoveryError};
 use ads_memory::store::{MemoryError, Store};
+use ads_private_dir::ControlDir;
 use ads_storage::StorageError;
 use common::*;
 use std::cell::{Cell, RefCell};
@@ -66,6 +67,29 @@ impl Vault for TestVault {
         *self.entry.borrow_mut() = None;
         Ok(())
     }
+}
+
+/// A restore with a private folder of the user that nobody else uses.
+fn restore(
+    copy: &Path,
+    target: &Path,
+    vault: &dyn Vault,
+    name: SecretName,
+    code: Option<&Code>,
+) -> Result<Restored, CopyError> {
+    restore_in(&private_folder(), copy, target, vault, name, code)
+}
+
+fn restore_in(
+    home: &Path,
+    copy: &Path,
+    target: &Path,
+    vault: &dyn Vault,
+    name: SecretName,
+    code: Option<&Code>,
+) -> Result<Restored, CopyError> {
+    let home = ControlDir::open_user_owned(home, false).unwrap();
+    ads_memory::backup::restore(&home, copy, target, vault, name, code)
 }
 
 fn required(folder: &Path) -> MemoryLayersPolicy {
@@ -579,38 +603,48 @@ fn without_the_code_in_the_policy_a_copy_opens_only_with_the_vault() {
     );
 }
 
+/// Without the lock, the second one finds the key, does not store it, and loses it when the first
+/// one takes it back.
 #[test]
-fn a_second_restore_inside_the_first_keeps_the_key_it_depends_on() {
+fn two_restores_together_do_not_take_the_key_of_each_other() {
     let (_, copy, code) = copied();
-    let folder = private_folder();
-    let target = folder.join("memory.db");
+    let home = private_folder();
     let entry = Rc::<RefCell<Option<Vec<u8>>>>::default();
+    let second_target = private_folder().join("memory.db");
     let second = {
-        let (copy, target, entry) = (copy.clone(), target.clone(), entry.clone());
-        let code = Code::parse(&code.groups()).unwrap();
+        let (home, copy, target) = (home.clone(), copy.clone(), second_target.clone());
+        let (entry, code) = (entry.clone(), Code::parse(&code.groups()).unwrap());
         move || {
             let vault = TestVault {
                 entry: entry.clone(),
                 ..TestVault::default()
             };
-            let restored = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap();
-            assert_eq!((restored.events, restored.key_stored), (2, false));
-            Ok(())
+            restore_in(&home, &copy, &target, &vault, NAME, Some(&code))
         }
     };
-    let vault = TestVault {
-        entry,
-        ..TestVault::acting(second)
+    let answer = Rc::new(RefCell::new(None));
+    let vault = {
+        let answer = answer.clone();
+        TestVault {
+            entry,
+            ..TestVault::acting(move || {
+                *answer.borrow_mut() = Some(second());
+                Err(VaultError::Unavailable)
+            })
+        }
     };
-    let first = restore(&copy, &target, &vault, NAME, Some(&code));
-    assert_eq!(first.unwrap_err(), CopyError::Exists);
-    assert_eq!(names(&folder), ["memory.db"]);
-    assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
-    assert_eq!(open(&target).session("session-1").unwrap().len(), 2);
-    // A new try accepts the key that stayed.
-    let again = private_folder().join("memory.db");
-    let restored = restore(&copy, &again, &vault, NAME, Some(&code)).unwrap();
-    assert!(!restored.key_stored);
+    let first_target = private_folder().join("memory.db");
+    let first = restore_in(&home, &copy, &first_target, &vault, NAME, Some(&code));
+    let expected = RecoveryError::Vault(VaultError::Unavailable);
+    assert_eq!(first.unwrap_err(), CopyError::Recovery(expected));
+    let busy = CopyError::Memory(MemoryError::Storage(StorageError::Busy));
+    assert_eq!(answer.take().unwrap().unwrap_err(), busy);
+    assert!(!first_target.exists() && !second_target.exists() && vault.key().is_none());
+
+    // The first one is over, so the second one has the entry.
+    let vault = TestVault::default();
+    let restored = restore_in(&home, &copy, &second_target, &vault, NAME, Some(&code));
+    assert!(restored.unwrap().key_stored);
 }
 
 const HELPER: &str = "ADS_MEMORY_TEST_NEW_CODE";

@@ -24,7 +24,7 @@ use serde::de::value::{Error, StrDeserializer};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::hook::{MemoryKey, Setup, folder_rule, policy, store_path, user_home};
+use crate::hook::{FOLDER_REFUSED, MemoryKey, Setup, folder_rule, policy, store_path, user_home};
 use crate::spool;
 
 /// Version of the `--json` output. It changes when a field is removed or changes its meaning.
@@ -197,10 +197,7 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let home = ControlDir::open_user_owned(setup.home, false);
     let home = home.map_err(|error| match error.kind() {
         ErrorKind::NotFound => nothing(),
-        _ => failure(
-            FAILED,
-            "only your account may have access to the data folder",
-        ),
+        _ => failure(FAILED, FOLDER_REFUSED),
     })?;
     let policy = policy(&home, toml::Table::new()).ok();
     let policy = Arc::new(policy.ok_or_else(fail("memory-layers.toml is not valid"))?);

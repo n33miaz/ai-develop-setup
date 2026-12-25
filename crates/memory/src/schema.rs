@@ -44,13 +44,16 @@ CREATE TABLE tombstone (
 pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
     let integer = |name| c.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
     let version = integer("user_version")?;
-    let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-    if !accepts(integer("application_id")?, version, objects == 0)? {
+    // Read once: another process may write the first recovery code meanwhile.
+    let objects = objects_of(c)?;
+    if !accepts(integer("application_id")?, version, objects.is_empty())? {
         return Ok(false);
     }
     let reference = Connection::open_in_memory()?;
     reference.execute_batch(STATEMENTS)?;
-    let recovery = has_recovery(c)?;
+    let recovery = objects
+        .iter()
+        .any(|(kind, name, ..)| kind == "table" && name == "recovery");
     if recovery {
         reference.execute_batch(RECOVERY)?;
     }
@@ -58,9 +61,8 @@ pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
         let sql = format!("SELECT EXISTS (SELECT 1 FROM {table})");
         c.query_row(&sql, [], |row| row.get::<_, bool>(0))
     };
-    let known = objects_of(c)? == objects_of(&reference)?
-        && filled("file")?
-        && (!recovery || filled("recovery")?);
+    let known =
+        objects == objects_of(&reference)? && filled("file")? && (!recovery || filled("recovery")?);
     known
         .then_some(true)
         .ok_or(StorageError::UnsupportedSchema.into())
@@ -120,4 +122,46 @@ pub(crate) fn put_recovery(c: &Connection, sealed: &[u8]) -> Result<(), MemoryEr
     c.execute_batch(RECOVERY)?;
     c.execute("INSERT OR REPLACE INTO recovery VALUES (1, ?1)", [sealed])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::hooks::{AuthContext, Authorization};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_first_recovery_code_written_between_two_reads_does_not_refuse_the_store() {
+        let mut fired = 0;
+        // The code is written just before the read number `at` of the check.
+        for at in 0..100 {
+            let name = format!("ads-memory-schema-{}-{at}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let writer = Connection::open(&path).unwrap();
+            create(&writer).unwrap();
+            writer
+                .execute("INSERT INTO file VALUES (1, 'key', x'00')", [])
+                .unwrap();
+            let mut reader = Connection::open(&path).unwrap();
+            let count = Arc::new(AtomicUsize::new(0));
+            let calls = count.clone();
+            let before = move |_: AuthContext<'_>| {
+                if calls.fetch_add(1, Ordering::Relaxed) == at {
+                    put_recovery(&writer, b"sealed").unwrap();
+                }
+                Authorization::Allow
+            };
+            reader.authorizer(Some(before)).unwrap();
+            let found = exists(&reader);
+            drop(reader);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(found, Ok(true), "before the read {at}");
+            if count.load(Ordering::Relaxed) <= at {
+                break;
+            }
+            fired += 1;
+        }
+        assert!(fired > 1);
+    }
 }

@@ -8,6 +8,7 @@ Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-mem
 |---|---|
 | `schema` | Tabelas e versão do banco. |
 | `inspect` | Conferência dos arquivos antes de o SQLite abri-los. |
+| `lock` | Travas dos arquivos da pasta privada, como a da chave no cofre. |
 | `store` | Abertura do banco, gravação e leitura. |
 | `delete` | Apagamento, com marca sem conteúdo. |
 | `search` | Busca nos registros cifrados, com limite de tempo. |
@@ -48,7 +49,7 @@ A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da cha
 3. Na mesma transação, cada evento apagado deixa uma marca com o identificador e a data do apagamento, sem conteúdo. Uma falha no meio desfaz tudo.
 4. Depois, o log de escrita é esvaziado, para o texto cifrado não ficar nele. Se outro processo segura o log, os eventos já estão apagados, `log_truncated` volta `false` e `truncate_log` tenta de novo. `truncate_log` só responde `true` quando o log inteiro foi para o arquivo.
 
-A remoção das marcas depois de `delete.keep_tombstones_days` ainda não existe.
+`prune` remove as marcas com mais de `delete.keep_tombstones_days`; nenhum comando o chama ainda.
 
 ## Código de recuperação
 
@@ -57,7 +58,11 @@ A remoção das marcas depois de `delete.keep_tombstones_days` ainda não existe
 
 Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia. Cada cópia abre com o código que valia quando ela foi feita.
 
-`restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é o nome ocupado nesse intervalo: a chave fica, porque o outro armazenamento pode depender dela, e uma nova tentativa a aceita.
+`restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
+
+Só uma restauração por vez mexe na chave: da primeira leitura do cofre até o fim, `restore` segura `memory-key.lock` na pasta privada do usuário, a mesma trava com que o `hook` cria a chave. Quem não consegue a trava em cerca de 200 ms é recusado; o primeiro evento de um `hook` nesse intervalo é contado como perdido.
+
+A cópia temporária que não pôde ser removida é o erro `NotUndone`. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
 
 Os erros são categorias: nunca trazem conteúdo, caminho nem identificador. Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
 

@@ -6,7 +6,7 @@ use ads_private_dir::ControlDir;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The file header and, after it, the kind and the number of cells of the table list.
 const START: usize = 100 + 5;
@@ -16,19 +16,21 @@ const FRAME_HEADER: usize = 24;
 
 /// Refuses what is not an empty file or one of this product. Another process may be creating the
 /// file now: a half written header, a leftover journal, or a log beside an empty or missing file
-/// has until `deadline` to be completed or go away.
+/// has until `deadline` to be completed or go away. So has a file that looks foreign but changed
+/// while it was looked at.
 pub(crate) fn wait(folder: &ControlDir, name: &str, deadline: Instant) -> Result<(), MemoryError> {
     let pause = || std::thread::sleep(Duration::from_millis(5));
-    wait_with(folder, name, deadline, pause)
+    wait_with(folder, name, deadline, first_bytes, pause)
 }
 
 fn wait_with(
     folder: &ControlDir,
     name: &str,
     deadline: Instant,
+    mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     mut pause: impl FnMut(),
 ) -> Result<(), MemoryError> {
-    while unsettled(folder, name)? {
+    while unsettled(folder, name, &mut read)? {
         if Instant::now() >= deadline {
             return Err(MemoryError::NotAMemoryFile);
         }
@@ -37,12 +39,43 @@ fn wait_with(
     Ok(())
 }
 
-fn unsettled(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
-    let (log, journal) = (format!("{name}-wal"), format!("{name}-journal"));
-    let mut bytes = Vec::new();
-    if check_file(folder, name)? {
-        bytes = first_bytes(&folder.path().join(name)).map_err(file_error)?;
+/// The start of the database, and the size and the time of its files: the database and the log.
+type Look = (Vec<u8>, [Option<(u64, SystemTime)>; 2]);
+
+fn look(
+    folder: &ControlDir,
+    name: &str,
+    read: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Look, MemoryError> {
+    let path = folder.path().join(name);
+    let stamp = |path: &Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    };
+    let log = folder.path().join(format!("{name}-wal"));
+    let stamps = [stamp(&path), stamp(&log)];
+    let bytes = match check_file(folder, name)? {
+        true => read(&path).map_err(file_error)?,
+        false => Vec::new(),
+    };
+    Ok((bytes, stamps))
+}
+
+/// Whether the files have to be looked at again: see `wait`.
+fn unsettled(
+    folder: &ControlDir,
+    name: &str,
+    read: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
+) -> Result<bool, MemoryError> {
+    let seen = look(folder, name, read)?;
+    match judge(folder, name, &seen.0) {
+        Err(MemoryError::NotAMemoryFile) if look(folder, name, read)? != seen => Ok(true),
+        judged => judged,
     }
+}
+
+fn judge(folder: &ControlDir, name: &str, bytes: &[u8]) -> Result<bool, MemoryError> {
+    let (log, journal) = (format!("{name}-wal"), format!("{name}-journal"));
     if !bytes.is_empty() {
         let start = bytes.try_into().map_err(|_| MemoryError::NotAMemoryFile)?;
         let page = page_size(&start)?;
@@ -129,17 +162,22 @@ fn fill(file: &mut impl Read, bytes: &mut [u8]) -> Result<bool, MemoryError> {
     }
 }
 
-/// Up to `START` bytes of the database.
-#[cfg(windows)]
-fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(START as u64)
-        .read_to_end(&mut bytes)?;
+/// Up to `START` bytes of the database, from one call to `read`: another process may write between
+/// two.
+fn start_of(read: impl FnOnce(&mut [u8]) -> io::Result<usize>) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; START];
+    let count = read(&mut bytes)?;
+    bytes.truncate(count);
     Ok(bytes)
 }
 
-/// Up to `START` bytes of the database. Closing any handle to it would release the locks SQLite
+#[cfg(windows)]
+fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    start_of(|bytes| file.read(bytes))
+}
+
+/// Closing any handle to it would release the locks SQLite
 /// has on it in this process, so each file is opened once and stays open while it has a name.
 #[cfg(unix)]
 fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
@@ -161,10 +199,7 @@ fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
             opened.len() - 1
         }
     };
-    let mut bytes = vec![0; START];
-    let read = opened[index].read_at(&mut bytes, 0)?;
-    bytes.truncate(read);
-    Ok(bytes)
+    start_of(|bytes| opened[index].read_at(bytes, 0))
 }
 
 #[cfg(test)]
@@ -223,7 +258,7 @@ mod tests {
             let folder = folder(&format!("half-{index}"));
             put(&folder, NAME, &header(half));
             let mut pauses = 0;
-            let waited = wait_with(&folder, NAME, far(), || {
+            let waited = wait_with(&folder, NAME, far(), first_bytes, || {
                 pauses += 1;
                 if pauses == 3 {
                     put(&folder, NAME, &header(OURS));
@@ -240,7 +275,7 @@ mod tests {
         put(&folder, NAME, &header(OURS));
         put(&folder, &log_name, &log(HALVES[1]));
         let mut pauses = 0;
-        let waited = wait_with(&folder, NAME, far(), || {
+        let waited = wait_with(&folder, NAME, far(), first_bytes, || {
             pauses += 1;
             put(&folder, &log_name, &log(OURS));
         });
@@ -253,16 +288,34 @@ mod tests {
             let folder = folder(&format!("stays-{index}"));
             put(&folder, NAME, &header(half));
             let deadline = Instant::now() + Duration::from_secs(1);
-            let mut pauses = 0;
-            let waited = wait_with(&folder, NAME, deadline, || {
-                pauses += 1;
+            let waited = wait_with(&folder, NAME, deadline, first_bytes, || {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             });
             assert_eq!(waited, Err(MemoryError::NotAMemoryFile), "{half:?}");
-            assert!(pauses > 0, "{half:?}: refused before the deadline");
+            assert!(Instant::now() >= deadline, "{half:?}: refused too early");
             let kept = std::fs::read(folder.path().join(NAME)).unwrap();
             assert_eq!(kept, header(half), "{half:?}");
         }
+    }
+
+    #[test]
+    fn a_header_that_changed_between_two_looks_is_read_again() {
+        let folder = folder("torn");
+        put(&folder, NAME, &header(OURS));
+        // One of the marks as another process was writing it.
+        let mut torn = header(OURS);
+        torn[69..72].fill(0);
+        let (mut reads, mut pauses) = (0, 0);
+        let read = |path: &Path| {
+            reads += 1;
+            if reads == 1 {
+                Ok(torn.clone())
+            } else {
+                first_bytes(path)
+            }
+        };
+        let waited = wait_with(&folder, NAME, far(), read, || pauses += 1);
+        assert_eq!((waited, pauses), (Ok(()), 1));
     }
 
     #[test]
@@ -274,7 +327,9 @@ mod tests {
         {
             let folder = folder(&format!("foreign-{index}"));
             put(&folder, NAME, &header(marks));
-            let waited = wait_with(&folder, NAME, far(), || panic!("{marks:?}: waited"));
+            let waited = wait_with(&folder, NAME, far(), first_bytes, || {
+                panic!("{marks:?}: waited")
+            });
             assert_eq!(waited, Err(MemoryError::NotAMemoryFile), "{marks:?}");
         }
     }
