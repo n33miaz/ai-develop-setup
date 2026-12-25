@@ -576,6 +576,74 @@ fn a_work_folder_is_recognized_in_every_spelling() {
     );
 }
 
+/// The folder is judged alone: the recorder and the capture list do not change the answer.
+#[test]
+fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
+    let table = [
+        ("C:\\work\\Acme\\app", true),
+        ("c:/WORK/acme", true),
+        ("C:/work/./Acme/.", true),
+        ("/c/work/Acme", true),
+        ("/c/./work//Acme", true),
+        ("/mnt/c/work/Acme/x", true),
+        ("/cygdrive/c/work/acme", true),
+        ("\\\\?\\C:\\work\\Acme", true),
+        ("/home/u/.tool/projects/C--work-Acme", true),
+        ("C--work-Acme-src", true),
+        ("D:/dev/link/../x", true),
+        ("/srv/link/../x", true),
+        ("C:/..", true),
+        ("..", true),
+        ("dev", true),
+        ("D:dev", true),
+        ("", true),
+        ("  ", true),
+        ("C:/work/Acme2", false),
+        ("C:/work/Acme-old", false),
+        ("/mnt/c/work/Acmeish", false),
+        ("/home/u/.tool/projects/C--work-Acme2", false),
+        ("D:/dev", false),
+        ("/srv/dev", false),
+    ];
+    for enabled in [true, false] {
+        let with = |work: &str| {
+            let text = replaced("enabled = false", &format!("enabled = {enabled}"))
+                .replace("directory = \"\"", "directory = \"D:/b\"")
+                .replace("work_folders = []", &format!("work_folders = {work}"));
+            parse(&text).unwrap()
+        };
+        let (listed, empty) = (with("['C:/work/Acme']"), with("[]"));
+        for (folder, inside) in table {
+            assert_eq!(listed.in_work_folder(folder), inside, "{enabled} {folder}");
+            assert!(inside || !listed.is_isolated(folder), "{folder}");
+            assert!(!empty.in_work_folder(folder), "{enabled} {folder}");
+        }
+    }
+}
+
+#[test]
+fn a_mention_is_judged_with_the_recorder_on_and_off() {
+    for enabled in [true, false] {
+        for drop_mentions in [true, false] {
+            let text = replaced("enabled = false", &format!("enabled = {enabled}"))
+                .replace("directory = \"\"", "directory = \"D:/b\"")
+                .replace("work_folders = []", "work_folders = ['C:/work/Acme']")
+                .replace(
+                    "drop_mentions = true",
+                    &format!("drop_mentions = {drop_mentions}"),
+                );
+            let policy = parse(&text).unwrap();
+            for text in CITED {
+                assert_eq!(policy.drops_mention(text), drop_mentions, "{text}");
+            }
+            for text in LOOKALIKES {
+                assert!(!policy.drops_mention(text), "{text}");
+            }
+        }
+    }
+    assert!(CITED.iter().all(|text| !defaults().drops_mention(text)));
+}
+
 #[test]
 fn case_sensitive_comparison_also_covers_the_capture_check() {
     let text = replaced("enabled = false", "enabled = true")
