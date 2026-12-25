@@ -642,7 +642,7 @@ O contrato `harness-adapter/1` é o descritor abaixo. O contrato `pty-host/1` s�
 
 ### Relé
 
-O adaptador do relé ([`crates/adapters/relay`](../crates/adapters/relay/README.md)) transporta `urn:ads:relay:envelope:1` sem abrir o texto cifrado; ainda não há transporte real.
+O adaptador do relé ([`crates/adapters/relay`](../crates/adapters/relay/README.md)) transporta `urn:ads:relay:envelope:1` sem abrir o texto cifrado, por WebSocket; ainda não há relé publicado nem ligação no daemon.
 
 | Schema | O que descreve |
 |---|---|
