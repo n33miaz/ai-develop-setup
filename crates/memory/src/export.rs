@@ -1,6 +1,6 @@
 //! Exporting records for the owner, to a file of JSON lines that is **not encrypted**.
 
-use crate::store::{Filter, MemoryError, ProjectKey, Record, Store};
+use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_private_dir::{ControlDir, Identity, is_network_path};
 use ads_storage::{StorageError, cipher::CipherError};
@@ -54,16 +54,13 @@ impl From<rusqlite::Error> for ExportError {
     }
 }
 
-/// The original text may name the path, so only its category is kept.
+/// The original text may name the path, so only its category is kept, as the store gives it.
 impl From<io::Error> for ExportError {
     fn from(error: io::Error) -> Self {
-        Self::Store(match error.kind() {
-            io::ErrorKind::AlreadyExists => return Self::TargetExists,
-            io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => {
-                MemoryError::NotPrivate
-            }
-            _ => StorageError::from(error).into(),
-        })
+        match error.kind() {
+            io::ErrorKind::AlreadyExists => Self::TargetExists,
+            _ => Self::Store(file_error(error)),
+        }
     }
 }
 
@@ -412,5 +409,38 @@ impl Partial {
 impl Drop for Partial {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_error_is_the_one_of_the_store() {
+        const ACCESS_DENIED: i32 = 5;
+        const SHARING_VIOLATION: i32 = 32;
+        const LOCK_VIOLATION: i32 = 33;
+        const DELETE_PENDING: i32 = 303;
+        let held = [
+            ACCESS_DENIED,
+            SHARING_VIOLATION,
+            LOCK_VIOLATION,
+            DELETE_PENDING,
+        ];
+        for code in held {
+            let error = || io::Error::from_raw_os_error(code);
+            let given = ExportError::from(error());
+            assert_eq!(given, ExportError::Store(file_error(error())), "{code}");
+            if cfg!(windows) {
+                assert_eq!(given, ExportError::Store(StorageError::Busy.into()));
+            }
+        }
+        // A refusal of the private folder has no code of the system.
+        let refused = io::Error::from(io::ErrorKind::PermissionDenied);
+        let not_private = ExportError::Store(MemoryError::NotPrivate);
+        assert_eq!(ExportError::from(refused), not_private);
+        let exists = io::Error::from(io::ErrorKind::AlreadyExists);
+        assert_eq!(ExportError::from(exists), ExportError::TargetExists);
     }
 }
