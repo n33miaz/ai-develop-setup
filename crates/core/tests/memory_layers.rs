@@ -413,7 +413,7 @@ fn a_folder_that_cannot_be_resolved_is_dropped() {
 }
 
 /// The same table as in `tools/test_memory_capture_guard.py`.
-const CITED: [&str; 17] = [
+const CITED: [&str; 21] = [
     "see C:\\work\\Acme\\src\\a.py",
     "C:/work/Acme/src",
     r#"{"cwd": "C:\\work\\Acme\\src"}"#,
@@ -431,9 +431,13 @@ const CITED: [&str; 17] = [
     "c:\\WORK\\acme",
     "file:///C:/work/Acme",
     "it is in C:\\work\\Acme.",
+    "C:/work./Acme/src",
+    r#"{"cwd": "C:\\work.\\Acme"}"#,
+    "/mnt/c/work./Acme",
+    "C:/work/./Acme/src",
 ];
 
-const LOOKALIKES: [&str; 9] = [
+const LOOKALIKES: [&str; 11] = [
     "C:\\work\\Acme2\\x",
     "C:/work/Acme-old/x",
     "C:\\\\work\\\\Acme_copy",
@@ -443,6 +447,8 @@ const LOOKALIKES: [&str; 9] = [
     "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
+    "C:/work.old/Acme",
+    "C:/work/../Acme",
 ];
 
 #[test]
@@ -596,7 +602,7 @@ fn a_work_folder_is_recognized_in_every_spelling() {
 }
 
 /// Spellings of one folder as an entry of a list.
-const ENTRIES: [&str; 9] = [
+const ENTRIES: [&str; 10] = [
     "C:/work/Acme",
     " c:\\WORK\\.\\acme\\ ",
     "\\\\?\\C:\\work\\Acme",
@@ -606,6 +612,7 @@ const ENTRIES: [&str; 9] = [
     "/mnt/c/work/Acme",
     "/cygdrive/c/work/Acme",
     "/mnt/host/c/work/Acme",
+    "C:\\work.\\Acme.",
 ];
 
 /// The folder is judged alone: the recorder and the capture list do not change the answer.
@@ -634,6 +641,13 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("//?/UNC/server/share", true),
         ("\\??\\UNC\\server\\share", true),
         ("/home/u/.tool/projects/C--work-Acme", true),
+        ("C:/work./Acme/x", true),
+        ("C:\\work\\Acme.\\x", true),
+        ("/mnt/c/work./Acme", true),
+        ("C:/work/Acme /x", true),
+        ("C:/work/Acme:stream", true),
+        ("/run/desktop/mnt/host/c/work/Acme", true),
+        ("D:/projects/C--work-Acme-src/x", true),
         ("C--work-Acme-src", true),
         ("D:/dev/link/../x", true),
         ("/srv/link/../x", true),
@@ -645,6 +659,11 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("  ", true),
         ("C:/work/Acme2", false),
         ("C:/work/Acme-old", false),
+        ("C:/work/Acme backup/x", false),
+        ("C:/work/Acme (old)", false),
+        ("C:/work/Acme, old/x", false),
+        ("/mnt/c/work/Acme backup", false),
+        ("C:/work.old/Acme", false),
         ("/mnt/c/work/Acmeish", false),
         ("/home/u/.tool/projects/C--work-Acme2", false),
         ("D:/dev", false),

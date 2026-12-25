@@ -306,7 +306,7 @@ impl MemoryLayersPolicy {
 
     fn listed_or_unproven(&self, list: &[String], folder: &str) -> bool {
         self.proven_parts(folder)
-            .is_none_or(|parts| cites(list, &folder_text(&parts), self.isolation.case_sensitive))
+            .is_none_or(|parts| holds(list, &parts, self.isolation.case_sensitive))
     }
 
     /// Whether an event of a session in `folder`, carrying `text`, may be recorded.
@@ -545,25 +545,77 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
     }
     folders.iter().any(|folder| {
         spellings(folder, case_sensitive).iter().any(|path| {
-            let dashed: String = path
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect();
-            // A mount folder may be inside another root, such as the one of a distribution.
-            let inner = path.starts_with("/mnt/") || path.starts_with("/cygdrive/");
+            let inner = is_mount(path);
             // "-" after the dashed form may start a sub-folder, so it still matches.
             path.is_empty()
                 || contains_name(&plain, path, inner, "_-")
-                || contains_name(&plain, &dashed, inner, "_")
+                || contains_name(&plain, &dashed(path), inner, "_")
         })
     })
+}
+
+/// Whether the folder with these components is one of the folders, or inside one, in any known
+/// spelling. Unlike a text, a folder says where each name ends.
+fn holds(folders: &[String], parts: &[String], case_sensitive: bool) -> bool {
+    let names = parts.strip_prefix(&["/".to_owned()]).unwrap_or(parts);
+    folders.iter().any(|folder| {
+        spellings(folder, case_sensitive).iter().any(|path| {
+            let inner = is_mount(path);
+            let listed: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+            // Any other path that starts at the root is only itself there.
+            let starts = if path.starts_with('/') && !inner {
+                1
+            } else {
+                names.len()
+            };
+            let dashed = dashed(path);
+            listed.is_empty()
+                || (0..starts.min(names.len())).any(|at| {
+                    let rest = &names[at..];
+                    rest.len() >= listed.len()
+                        && rest
+                            .iter()
+                            .zip(&listed)
+                            .all(|(name, own)| same_name(name, own))
+                })
+                || names
+                    .iter()
+                    .any(|name| contains_name(name, &dashed, inner, "_"))
+        })
+    })
+}
+
+/// A mount folder may be inside another root, such as the one of a distribution.
+fn is_mount(path: &str) -> bool {
+    path.starts_with("/mnt/") || path.starts_with("/cygdrive/")
+}
+
+/// The path as tools write it in the name of a folder.
+fn dashed(path: &str) -> String {
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// The name without the final dots and spaces, which Windows ignores.
+fn without_final_dots(name: &str) -> &str {
+    match name.trim_end_matches(['.', ' ']) {
+        "" => name,
+        plain => plain,
+    }
+}
+
+/// Whether Windows may open `listed` by this name; after a `:` comes a stream of the same folder.
+fn same_name(name: &str, listed: &str) -> bool {
+    let rest = without_final_dots(name).strip_prefix(listed);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
 }
 
 /// The folder as a drive path, as the mount forms of that drive and as its administrative share
 /// (`\\host\c$`), of any host. Empty for the root.
 fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let parts = split_path(folder, case_sensitive).unwrap_or_default();
-    let names: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let names: Vec<&str> = parts.iter().map(|part| without_final_dots(part)).collect();
     let letter = |name: &str| name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic();
     let (drive, rest) = match names.as_slice() {
         ["/", "mnt" | "cygdrive", drive, rest @ ..] | ["/", "mnt", "host", drive, rest @ ..]
@@ -602,14 +654,29 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
 fn contains_name(text: &str, name: &str, inner: bool, joiners: &str) -> bool {
     // Every position is tried: an overlapping match may be the one that stands alone.
     text.char_indices().any(|(at, _)| {
-        if !text[at..].starts_with(name) {
+        let Some(after) = after_name(&text[at..], name) else {
             return false;
-        }
+        };
         let before = text[..at].chars().next_back();
-        let after = text[at + name.len()..].trim_start_matches('.');
+        let after = after.trim_start_matches('.');
         (inner || !before.is_some_and(|c| c.is_ascii_alphanumeric()))
             && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || joiners.contains(c))
     })
+}
+
+/// What follows `name` at the start of the text, where each folder may end in dots.
+fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut parts = name.split('/');
+    let mut last = parts.next()?;
+    let mut rest = text.strip_prefix(last)?;
+    for part in parts {
+        if !last.is_empty() {
+            rest = rest.trim_start_matches('.');
+        }
+        rest = rest.strip_prefix('/')?.strip_prefix(part)?;
+        last = part;
+    }
+    Some(rest)
 }
 
 fn in_range<'de, D, T>(
