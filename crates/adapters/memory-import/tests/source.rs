@@ -653,6 +653,17 @@ fn work_folders_that_share_a_start_leave_out_only_what_touches_them() {
 }
 
 #[test]
+fn the_text_left_out_near_a_cut_does_not_make_a_citation() {
+    let mut fixture = Fixture::new();
+    // The 256 bytes next to each cut start or end in the middle of a word.
+    let before = format!("see /dev/corp/{}…", "x".repeat(250));
+    let after = format!("one{MIDDLE}{} /corporate", "y".repeat(250));
+    fixture.event(OPEN, "user-prompt", "", &before);
+    fixture.event(OPEN, "user-prompt", "", &after);
+    assert_eq!(records(&fixture.open(rules(&[]))).len(), 2);
+}
+
+#[test]
 fn a_long_work_folder_split_by_a_cut_is_still_cited() {
     let long = format!("/corp/{}", "long name/".repeat(60));
     let mut fixture = Fixture::new();

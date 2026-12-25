@@ -177,11 +177,15 @@ impl Rules {
             let near = (2 * longest.unwrap_or_default()).max(256);
             pieces.windows(3).step_by(2).any(|cut| {
                 let (before, after) = (cut[0], cut[2]);
-                let before =
-                    &before[before.ceil_char_boundary(before.len().saturating_sub(near))..];
-                let after = &after[..after.floor_char_boundary(near)];
+                let from = before.ceil_char_boundary(before.len().saturating_sub(near));
+                let to = after.floor_char_boundary(near);
+                // A letter in the place of the text left out, so that no path starts or ends there.
+                let first = if from > 0 { "x" } else { "" };
+                let last = if to < after.len() { "x" } else { "" };
+                let (before, after) = (&before[from..], &after[..to]);
                 let halves = folder.halves.iter();
-                let whole = halves.map(|(start, end)| format!("{before}{end}\n{start}{after}\n"));
+                let whole = halves
+                    .map(|(start, end)| format!("{first}{before}{end}\n{start}{after}{last}\n"));
                 let whole: String = whole.collect();
                 folder.policy.capture_decision(NO_FOLDER, &whole) != CaptureDecision::Keep
             })
