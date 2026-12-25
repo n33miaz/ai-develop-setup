@@ -83,9 +83,10 @@ impl<S: Read + Write> WebSocketRelay<S> {
     /// inside the machine it may return that socket as it is. One TLS read or write can take many
     /// on the socket, so the time limit has to sit below TLS.
     ///
-    /// The caller sets the read and write timeouts on this same `socket` handle (on Windows a clone
-    /// does not share them): they bound each read and write, and an expired read is how `receive`
-    /// learns that nothing is waiting.
+    /// The caller sets the read and write timeouts on this same blocking `socket` handle (on
+    /// Windows a clone does not share them): they bound each read and write, and an expired read is
+    /// how `receive` learns that nothing is waiting. Here it ends nothing: `secure` and the upgrade
+    /// read again while time remains, so the read timeout may be shorter than the relay's answer.
     ///
     /// `receive_time` bounds `secure` with the upgrade, and each `receive`. Once it has passed, no
     /// other read or write starts on the socket, so a slow relay holds the caller for that long
@@ -109,7 +110,7 @@ impl<S: Read + Write> WebSocketRelay<S> {
             .max_message_size(largest)
             .max_frame_size(largest);
         let clock = Clock::default();
-        clock.set(Some(deadline));
+        clock.open(deadline);
         let stream = secure(DeadlineSocket {
             socket,
             clock: clock.clone(),
@@ -122,6 +123,7 @@ impl<S: Read + Write> WebSocketRelay<S> {
         };
         let (socket, _) =
             client_with_config(url, stream, Some(limits)).map_err(|_| OpenError::Unreachable)?;
+        socket.get_ref().clock.set(None);
         Ok(Self {
             socket,
             receive_time,
@@ -214,6 +216,8 @@ struct Limit {
     deadline: Option<Instant>,
     /// Whether the deadline has refused a read or write since it was set.
     refused: bool,
+    /// Whether an expired read is tried again, as `open` does until the deadline.
+    opening: bool,
 }
 
 impl Clock {
@@ -224,8 +228,20 @@ impl Clock {
     fn set(&self, deadline: Option<Instant>) {
         *self.limit() = Limit {
             deadline,
-            refused: false,
+            ..Limit::default()
         };
+    }
+
+    fn open(&self, deadline: Instant) {
+        *self.limit() = Limit {
+            deadline: Some(deadline),
+            opening: true,
+            ..Limit::default()
+        };
+    }
+
+    fn opening(&self) -> bool {
+        self.limit().opening
     }
 
     /// `WouldBlock` leaves what is unread or unwritten in place, to be tried on the next call.
@@ -252,8 +268,13 @@ pub struct DeadlineSocket<T> {
 
 impl<T: Read> Read for DeadlineSocket<T> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.clock.in_time()?;
-        self.socket.read(buffer)
+        loop {
+            self.clock.in_time()?;
+            match self.socket.read(buffer) {
+                Err(error) if self.clock.opening() && nothing_waiting(&error) => {}
+                read => return read,
+            }
+        }
     }
 }
 
@@ -748,6 +769,91 @@ mod tests {
         let opened = open(stream, plain, time, &RelayConfig::default());
 
         assert_eq!(opened.as_ref().err(), Some(&OpenError::Unreachable));
+        drop(opened);
+        served.join().unwrap();
+    }
+
+    /// Reports each read of the device that expired with nothing to read.
+    struct Reporting(TcpStream, mpsc::Sender<()>);
+
+    impl Read for Reporting {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(buffer);
+            if read.as_ref().is_err_and(nothing_waiting) {
+                // The relay waits for the first report only.
+                let _ = self.1.send(());
+            }
+            read
+        }
+    }
+
+    impl Write for Reporting {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    /// A relay that runs `script` only after a read of the device has expired.
+    fn late<T: Send + 'static>(
+        script: impl FnOnce(TcpStream) -> T + Send + 'static,
+    ) -> (Reporting, JoinHandle<T>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let (report, expired) = mpsc::channel();
+        let served = thread::spawn(move || {
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(PATIENCE)).unwrap();
+            expired.recv_timeout(PATIENCE).unwrap();
+            script(peer)
+        });
+        (Reporting(stream, report), served)
+    }
+
+    #[test]
+    fn an_upgrade_slower_than_the_read_timeout_still_opens() {
+        let (stream, mailbox) = late(|peer| accept(peer).unwrap().read().unwrap());
+        let mut pc = link(stream, PC, "");
+
+        // Once open, an expired read still means that nothing is waiting.
+        assert_eq!(pc.receive().unwrap().envelopes, vec![]);
+        let sent = envelope(PC, PHONE, "AAAA");
+        pc.send(&sent).unwrap();
+        assert_eq!(mailbox.join().unwrap(), message(&sent));
+    }
+
+    #[test]
+    fn a_securing_step_slower_than_the_read_timeout_still_opens() {
+        let (stream, served) = late(|mut peer| {
+            peer.write_all(b"ready").unwrap();
+            accept(peer).is_ok()
+        });
+        let handshake =
+            |mut socket: DeadlineSocket<Reporting>| socket.read_exact(&mut [0; 5]).map(|()| socket);
+        let opened = open(stream, handshake, PATIENCE, &RelayConfig::default());
+
+        assert_eq!(opened.as_ref().err(), None);
+        assert!(served.join().unwrap());
+    }
+
+    #[test]
+    fn a_silent_relay_is_waited_for_until_the_time_limit() {
+        let (stream, served) = late(|mut peer| {
+            // Holds the connection open, without an answer, until the device leaves.
+            let _ = io::copy(&mut peer, &mut io::sink());
+        });
+        let time = Duration::from_millis(200);
+        let started = Instant::now();
+        let opened = open(stream, plain, time, &RelayConfig::default());
+
+        assert_eq!(opened.as_ref().err(), Some(&OpenError::Unreachable));
+        assert!(started.elapsed() >= time, "{:?}", started.elapsed());
         drop(opened);
         served.join().unwrap();
     }
