@@ -19,6 +19,10 @@ use crate::{Config, console, install::is_transient};
 /// so only a stop request older than this margin is taken as left over from an earlier run.
 const STALE_SIGNAL_MARGIN: Duration = Duration::from_secs(2);
 
+/// A daemon that is ending closes its pipe and socket before its process is gone, so a failed
+/// probe is a refusal only when the daemon outlives it by this long.
+const REFUSAL_GRACE: Duration = Duration::from_secs(1);
+
 #[derive(Default, Serialize)]
 struct ProcessState {
     pid: Option<u32>,
@@ -675,6 +679,7 @@ fn start_shell(command: &mut Command, bootstrap: impl Into<Stdio>) -> io::Result
 
 /// Fails with `TimedOut` when the deadline passed without an answer and with another kind when
 /// the daemon kept exiting, the probe refused its answer or the user interrupted the check.
+/// A probe that failed because its daemon was ending leaves the verdict to that exit.
 fn check_readiness(
     config: &Config,
     deadline: Instant,
@@ -687,6 +692,7 @@ fn check_readiness(
     // A probe waiting on bootstrap has no window to close.
     probe.timeout = Duration::ZERO;
     let poll = Duration::from_millis(config.poll_ms);
+    let mut refused_at: Option<Instant> = None;
     let failed = |kind| io::Error::new(kind, "daemon readiness check failed");
     while Instant::now() < deadline {
         if interrupted() {
@@ -703,15 +709,18 @@ fn check_readiness(
             if let Some(output) = child.stdout.take() {
                 probe.close(|_| {})?;
                 probe.start(shell, output)?;
+                refused_at = None;
             }
             if let Some(status) = finished_probe(&mut probe, child)? {
-                if !status.success() {
+                if status.success() {
+                    if Instant::now() < deadline {
+                        return Ok(());
+                    }
+                    return Err(failed(io::ErrorKind::TimedOut));
+                }
+                if refused_at.get_or_insert_with(Instant::now).elapsed() >= REFUSAL_GRACE {
                     return Err(failed(io::ErrorKind::Other));
                 }
-                if Instant::now() < deadline {
-                    return Ok(());
-                }
-                return Err(failed(io::ErrorKind::TimedOut));
             }
         }
         thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now())));
@@ -720,9 +729,12 @@ fn check_readiness(
     if !interrupted()
         && let Some(child) = &mut daemon.child
         && let Some(status) = finished_probe(&mut probe, child)?
-        && status.success()
     {
-        return Ok(());
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(failed(io::ErrorKind::Other))
+        };
     }
     let error = failed(io::ErrorKind::TimedOut);
     let mut waiting = [host, daemon].into_iter().filter(|it| it.child.is_none());
