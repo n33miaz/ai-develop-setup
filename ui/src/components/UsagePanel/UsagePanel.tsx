@@ -23,6 +23,15 @@ export interface UsageTool {
 
 export type UsageBudget = NonNullable<CommandUsageGetResponseV1['result']['budget']>
 
+/** `ready`: não há consulta em curso e os valores mostrados são os da última resposta. */
+export type UsageQueryState = 'ready' | 'loading' | 'failed' | 'unavailable'
+
+const NOTICE: Record<Exclude<UsageQueryState, 'ready'>, MessageKey> = {
+  loading: 'controls.loading',
+  failed: 'controls.failed',
+  unavailable: 'usage.unavailable',
+}
+
 const windows = [
   ['five_hour_pct', 'usage.fiveHour'],
   ['weekly_pct', 'usage.weekly'],
@@ -141,10 +150,12 @@ function ToolUsage({ tool }: { tool: UsageTool }) {
 export function UsagePanel({
   tools,
   budget = null,
+  state = tools === null ? 'unavailable' : 'ready',
   onOpen,
 }: {
   tools: readonly UsageTool[] | null
   budget?: UsageBudget | null
+  state?: UsageQueryState
   /** Chamado a cada abertura do painel, para a tela buscar dados novos. */
   onOpen?: () => void
 }) {
@@ -175,9 +186,10 @@ export function UsagePanel({
         {t('usage.heading')}
       </summary>
       <div className={styles.content} role="region" aria-labelledby={id} tabIndex={0}>
-        {tools === null ? (
-          <p>{t('usage.unavailable')}</p>
-        ) : (
+        {state !== 'ready' && (
+          <p role={state === 'failed' ? 'alert' : 'status'}>{t(NOTICE[state])}</p>
+        )}
+        {tools !== null && (
           <>
             {tools.length === 0 && budget === null && <p>{t('usage.empty')}</p>}
             {tools.map((tool) => (
