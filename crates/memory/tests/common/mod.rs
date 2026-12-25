@@ -49,7 +49,7 @@ pub fn private_folder() -> PathBuf {
 }
 
 fn absolute() -> Normalize {
-    Box::new(|folder| folder.starts_with('/').then(|| vec![folder.to_owned()]))
+    Box::new(|folder| folder.starts_with('/').then(|| folder.to_owned()))
 }
 
 pub fn open(path: &Path) -> Store {

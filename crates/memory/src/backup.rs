@@ -110,7 +110,9 @@ fn check_copy(path: &Path) -> Result<Contents, CopyError> {
         sound.ok_or(MemoryError::NotAMemoryFile)
     };
     open().map_err(|error| match error {
-        MemoryError::NotAMemoryFile => CopyError::Damaged,
+        MemoryError::NotAMemoryFile | MemoryError::Storage(StorageError::Corrupt) => {
+            CopyError::Damaged
+        }
         other => other.into(),
     })
 }
