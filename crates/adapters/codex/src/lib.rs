@@ -3,9 +3,6 @@
 
 pub mod capture;
 pub mod config;
-// One copy of the function without a dependency between the two adapters.
-#[path = "../../claude/src/hook_json.rs"]
-mod hook_json;
 pub mod launch;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};

@@ -6,7 +6,7 @@ use std::{
 
 use ads_contracts::CommonTimestampV1;
 use ads_core::{
-    memory_event::{MARK, MemoryEvent, cut, redact},
+    memory_event::{MARK, MemoryEvent, cut, redact, replace_halves},
     memory_layers::{Capture, CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy},
 };
 
@@ -1037,4 +1037,26 @@ fn twice_the_text_costs_less_than_three_times_the_work() {
             });
         }
     });
+}
+
+#[test]
+fn only_lone_halves_of_a_surrogate_pair_are_replaced() {
+    let cases = [
+        (r#"{"\ud83d": "\ude00"}"#, r#"{"\ufffd": "\ufffd"}"#),
+        (r"\uD83D\uD83D\uDE00", r"\ufffd\uD83D\uDE00"),
+        (r"\ude00\ud83d", r"\ufffd\ufffd"),
+        (r"\udbff\udfff \ud800\udc00", r"\udbff\udfff \ud800\udc00"),
+        (r"\\ud83d \\\ud83d", r"\\ud83d \\\ufffd"),
+        (r"\ud83d\n\ud7ff\ue000", r"\ufffd\n\ud7ff\ue000"),
+        (r"\ud83 \ud83g \ud83", r"\ud83 \ud83g \ud83"),
+        ("\\", "\\"),
+        ("", ""),
+    ];
+    for (json, expected) in cases {
+        assert_eq!(
+            replace_halves(json.as_bytes()),
+            expected.as_bytes(),
+            "{json}"
+        );
+    }
 }

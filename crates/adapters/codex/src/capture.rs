@@ -3,10 +3,13 @@
 use std::fmt;
 
 use ads_contracts::CommonTimestampV1;
-use ads_core::{memory_event::MemoryEvent, memory_layers::CaptureEvent};
+use ads_core::{
+    memory_event::{MemoryEvent, replace_halves},
+    memory_layers::CaptureEvent,
+};
 use serde_json::Value;
 
-use crate::{HARNESS_ID, hook_json};
+use crate::HARNESS_ID;
 
 /// The hook events that are captured, by the name the tool gives them. This tool
 /// has none for [`CaptureEvent::Failure`].
@@ -47,7 +50,9 @@ impl std::error::Error for CaptureError {}
 /// The event of a hook payload received at `time`, or `None` when the tool event is
 /// not captured. The text is as the tool sent it: [`MemoryEvent::clean`] comes next.
 pub fn parse(payload: &[u8], time: CommonTimestampV1) -> Result<Option<MemoryEvent>, CaptureError> {
-    let payload = hook_json::from_slice(payload).map_err(|_| CaptureError::InvalidJson)?;
+    let payload: Value = serde_json::from_slice(payload)
+        .or_else(|_| serde_json::from_slice(&replace_halves(payload)))
+        .map_err(|_| CaptureError::InvalidJson)?;
     let session_id = text(&payload, "session_id");
     if session_id.trim().is_empty() {
         return Err(CaptureError::MissingSession);
