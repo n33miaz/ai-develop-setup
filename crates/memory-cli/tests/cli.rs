@@ -3,6 +3,8 @@
 use std::io::{ErrorKind, Write};
 use std::process::{Command, Output, Stdio};
 
+const NO_HOME: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-home");
+
 const UNFINISHED: [&str; 10] = [
     "spool",
     "hooks-print",
@@ -19,6 +21,9 @@ const UNFINISHED: [&str; 10] = [
 fn run(args: &[&str], input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
         .args(args)
+        // A folder that does not exist, so that no policy of the user is read.
+        .env("LOCALAPPDATA", NO_HOME)
+        .env("XDG_DATA_HOME", NO_HOME)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
