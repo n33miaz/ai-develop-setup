@@ -1,0 +1,50 @@
+# Conferência do papel de uma sessão antes de cada comando de shell ou edição de
+# arquivo (crates/core/src/role_check/policy.rs). Os papéis são coordinator, worker,
+# audit e one_off. Chave desconhecida ou valor inválido recusa o arquivo inteiro.
+# Uma lista vazia desliga a regra correspondente.
+
+# Permissão de publicar quando quem abre a sessão não informa nenhuma. Sem ela,
+# worker não publica; audit não publica nunca.
+can_publish = false
+
+# O que fazer com um comando que não pôde ser lido por inteiro: deny ou allow.
+unparsed_command = "deny"
+
+# Comandos de junção direta, negados a todos os papéis. Cada item é o programa
+# seguido dos subcomandos; opções entre eles são ignoradas.
+merge_commands = ["gh pr merge"]
+
+# Comandos que publicam: push, pull request e release.
+publish_commands = [
+  "git push", "gh pr create", "gh pr new", "gh release create", "gh release new",
+]
+
+# Scripts que fazem commit com outra identidade, comparados pelo nome do arquivo.
+forbidden_scripts = ["commit-as-agent.sh", "commit-agente.sh"]
+
+# Opções de `git commit` negadas a todos os papéis.
+forbidden_commit_flags = ["--author"]
+
+# Trailers negados na mensagem de `git commit`, sem os dois-pontos.
+forbidden_trailers = ["co-authored-by"]
+
+# Arquivos de código do produto que o coordinator não edita. `*` vale dentro de um
+# componente, `**` atravessa pastas e `?` é um caractere. O padrão vale a partir de
+# qualquer componente do caminho e não diferencia maiúsculas de minúsculas.
+coordinator_denied_paths = [
+  "*.c", "*.cjs", "*.cpp", "*.cs", "*.css", "*.go", "*.h", "*.java", "*.js", "*.jsx",
+  "*.kt", "*.mjs", "*.php", "*.ps1", "*.py", "*.rb", "*.rs", "*.sh", "*.sql", "*.svelte",
+  "*.swift", "*.ts", "*.tsx", "*.vue",
+]
+
+# Programas que executam outro comando recebido nos argumentos.
+wrappers = [
+  "builtin", "command", "env", "exec", "nice", "nohup", "setsid", "stdbuf", "sudo", "time",
+  "timeout", "xargs",
+]
+
+# Opções globais cujo valor vem no argumento seguinte, por programa. Sem isso o
+# valor seria lido como subcomando.
+[value_options]
+git = ["-C", "-c", "--config-env", "--git-dir", "--namespace", "--work-tree"]
+gh = ["-R", "--hostname", "--repo"]
