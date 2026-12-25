@@ -6,7 +6,7 @@ O [roteiro de instalação limpa](../../docs/clean-pc-test.md#iniciar-e-consulta
 
 Execute `ads-launcher [--config <arquivo>]` com os binários do daemon e do host
 ao lado do lançador. Os programas e `control_dir` relativos partem da pasta
-do executável. Com `--config`, só os caminhos `daemon_config` e
+do executável, exceto [numa instalação](#partida-de-uma-instalação). Com `--config`, só os caminhos `daemon_config` e
 `ptyhost_config` relativos partem da pasta do TOML.
 O arquivo sobrepõe as chaves de [`defaults/launcher.toml`](../../defaults/launcher.toml).
 Use uma pasta de controle exclusiva da instalação. Se ela não existe, o lançador
@@ -129,6 +129,16 @@ dos sinais e a publicação pendente são repetidas no ciclo seguinte. Os PIDs
 são um instantâneo e podem ficar desatualizados se o lançador sair abruptamente.
 O arquivo tem duração local e só a conta atual o lê.
 
+## Partida de uma instalação
+
+Se a pasta do executável é a raiz de uma instalação (nome `product_dir_name`, com o arquivo
+`current` e a pasta `versions`), os programas relativos partem de `versions/<atual>` e
+`control_dir` relativo parte da raiz. Um lançador iniciado de dentro de `versions/<versão>` usa os
+programas dessa versão e também a pasta de controle da raiz. Assim nada é gravado na pasta da
+versão, que continua igual ao recibo. Se `current` não nomeia uma versão instalada, o lançador sai
+com erro sem criar nada; confira com `--doctor`. Qualquer outra pasta, como a de desenvolvimento ou
+a de um pacote extraído, continua com programas e controle ao lado do executável.
+
 ## Plano de primeiro uso
 
 O módulo `first_run` monta o plano do primeiro uso. Em simulação (`plan`), confere cada pasta
@@ -194,7 +204,7 @@ abre credencial (C1) e não define `CLAUDE_CONFIG_DIR`: a ferramenta usa a pasta
 `%LOCALAPPDATA%\<install_dir_relative>`: primeiro a pasta de instalação, depois cada pasta de
 `apply_folders`, na ordem do plano, e em seguida, no Windows (quando `APPDATA` e `USERPROFILE` são
 caminhos absolutos), cria os atalhos `.lnk` habilitados em `defaults/installer.toml` (por padrão só
-o do menu Iniciar, apontando para `current\ads-launcher.exe` dentro da pasta de instalação, com id
+o do menu Iniciar, apontando para `ads-launcher.exe` na raiz da instalação, com id
 `shortcut:<local>:<nome>.lnk`). Entre as pastas e a consulta de status das ferramentas roda o passo
 `powershell_check` ([Prontidão do PowerShell](#prontidão-do-powershell)). Sem `--consent` o comando
 recusa e não lê nem cria nada.
@@ -261,13 +271,25 @@ junção, lê só os caminhos do manifesto e para no teto de tamanho. Depois con
 contra o manifesto, então um arquivo trocado ou alterado entre a conferência e a cópia faz o passo
 falhar sem trocar a versão.
 
+Se o pacote traz `ads-launcher.exe`, o passo seguinte, `root_launcher`, copia esse arquivo da versão
+instalada para a raiz, conferido contra o recibo antes e depois da cópia, e grava no diário o SHA-256
+do arquivo que ficou lá. Um lançador de outra versão instalada é trocado; se não pode ser, por estar
+em uso, fica, e o comando avisa. Qualquer outro arquivo com esse nome faz o passo falhar sem ser
+tocado. Em seguida, um atalho registrado e intacto cujo destino não existe é removido e criado de
+novo, apontando para a raiz. O `--update` faz o mesmo depois de concluir, mas não troca um lançador
+que já está lá, não faz nada com `--dry-run` e só avisa se essa etapa falhar. Um atalho que a pessoa
+apagou não volta no `--update`; um que sumiu numa troca interrompida volta.
+
 O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
 `already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
 execução parou depois da troca do ponteiro e antes da linha do diário, a nova execução vê a versão
 já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
 no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
 
-Falha ou interrupção mantém a versão anterior como atual. A montagem
+Falha ou interrupção do passo `install_package` antes da troca do ponteiro mantém a versão anterior
+como atual. Depois da troca (na finalização do recibo, no `root_launcher` ou num atalho), a versão
+nova já é a atual e continua sendo: corrija a causa que a
+mensagem cita e rode o mesmo comando de novo, que retoma dali. A montagem
 `versions/.<versão>.partial` de uma cópia recusada ou interrompida fica no disco para inspeção, e a
 próxima tentativa da mesma versão recusa enquanto ela existir: faça backup dela e mova-a para fora
 da instalação antes de tentar de novo. A remoção automática dessa montagem ainda não existe.
@@ -408,8 +430,9 @@ força durante a conferência, essa pasta e o host dela podem sobrar, e a pasta 
 
 `ads-launcher --uninstall-plan` deriva uma lista JSON somente dos passos concluídos no diário
 `installer-apply.jsonl`. O comando não cria, move nem apaga nada. Cada item tem `id`, `action`,
-`target` e, quando necessário, `reason`; a ação é `remove_folder`, `preserve_folder` ou
-`not_removable`.
+`target` e, quando necessário, `reason`; a ação é `remove_folder`, `remove_file`, `preserve_folder` ou
+`not_removable`. O lançador da raiz registrado sai como `remove_file`, e a pasta de controle da raiz,
+como `control_folder`: `remove_folder` se só tem os arquivos que o produto cria, senão `preserve_folder`.
 
 Só `install_folder` e `folder:<nome>` reconhecidos em `apply_folders` entram como remoções ou
 preservação. Pastas de dados configuradas em `apply_folders` são preservadas por padrão e nunca
@@ -435,6 +458,16 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
   recibo do diário daquele destino (identidade, tamanho e SHA-256). Arquivo trocado, sem recibo,
   nome que não seja um `.lnk` simples ou variável ausente: `blocked`, sem apagar nada. Já ausente:
   `already_absent`. Fora do Windows sai `blocked`.
+- `control_folder`: apaga da pasta de controle da raiz, pelo nome exato, só `supervisor.lock`,
+  `daemon.lock`, `state.json`, `restart` e `stop`, e depois a pasta vazia. Com o lançador ou o daemon
+  em execução sai `blocked`, sem apagar nada; as travas ficam presas durante a remoção, e a do lançador
+  sai por último. Com outro arquivo dentro (por exemplo, `installer.toml`),
+  a pasta fica e sai `preserved`.
+- `root_launcher`: apaga `ads-launcher.exe` da raiz se o SHA-256 é um dos registrados no diário;
+  alterado, sai `blocked`. Também fica, `blocked`, enquanto o item das versões ou o da pasta de
+  controle estiver `blocked`, para a desinstalação poder ser repetida; uma pasta de controle
+  `preserved` não o segura. Um programa em execução não remove a
+  si mesmo no Windows: o motivo cita o arquivo a apagar depois de fechar o programa.
 - `folder:<nome>`: pastas de dados são sempre `preserved`; nunca são tocadas.
 - `install_folder`: só é removida (diário primeiro, depois a pasta vazia, sem recursão) quando não
   sobra nenhuma entrada fora do diário. Com pastas preservadas o item sai `preserved`; com entrada
@@ -669,4 +702,4 @@ aplicação da desinstalação aceitam o passo no diário sem nada a remover.
 
 ## Diagnóstico da instalação
 
-`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada, o estado do ponteiro de versão atual (inclusive quando ele nomeia uma versão que não está instalada), a versão anterior que um rollback restauraria, as pastas de instalação, de trabalho e de perfis, os atalhos registrados e se existem, o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).
+`ads-launcher --doctor` imprime, só para leitura, um JSON com a versão instalada, o estado do ponteiro de versão atual (inclusive quando ele nomeia uma versão que não está instalada), a versão anterior que um rollback restauraria, as pastas de instalação, de trabalho e de perfis, os atalhos registrados, se existem e se o destino deles existe (o destino só é lido no Windows), o resultado da conferência do PowerShell (a de `--powershell-check`) e o estado do cofre, que o lançador não sonda (`not_probed`). Sai com 0 e não grava nada em disco. Os campos estão em [docs/installer.md](../../docs/installer.md).

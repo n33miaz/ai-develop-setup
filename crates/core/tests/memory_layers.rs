@@ -721,3 +721,111 @@ fn recorder_paths_must_be_absolute_and_the_store_local() {
         assert!(parse(&text).is_err(), "{bad} must be rejected");
     }
 }
+
+fn case_sensitive() -> MemoryLayersPolicy {
+    parse(&replaced("case_sensitive = false", "case_sensitive = true")).unwrap()
+}
+
+#[test]
+fn spellings_of_one_folder_give_one_folder_name() {
+    for (name, spellings) in [
+        (
+            "c:/work/acme",
+            &[
+                "C:\\work\\Acme",
+                "c:/WORK/acme",
+                "C:/work\\Acme/",
+                "C:\\\\work\\\\Acme\\\\",
+                " C:/work/Acme ",
+                "C:/work/./Acme/.",
+                "C:/work/other/../Acme",
+                "\\\\?\\C:\\work\\Acme",
+                "\\\\?\\c:\\work\\acme\\",
+                "//?/C:/work/Acme",
+            ][..],
+        ),
+        (
+            "/srv/dev",
+            &["/srv/dev", "/SRV/Dev/", "//srv//dev", "/srv/./x/../dev"][..],
+        ),
+        ("c:/", &["C:/", "c:\\", "C:/dev/..", "\\\\?\\C:\\"][..]),
+        ("/", &["/", "\\", "/srv/.."][..]),
+    ] {
+        for folder in spellings {
+            assert_eq!(
+                defaults().folder_name(folder).as_deref(),
+                Some(name),
+                "{folder}"
+            );
+        }
+        assert_eq!(defaults().folder_name(name).as_deref(), Some(name));
+    }
+}
+
+#[test]
+fn folder_name_follows_the_case_parameter() {
+    let policy = case_sensitive();
+    assert_eq!(
+        policy.folder_name("/srv/Corp/").as_deref(),
+        Some("/srv/Corp")
+    );
+    assert_ne!(
+        policy.folder_name("/srv/Corp"),
+        policy.folder_name("/srv/corp")
+    );
+    assert_eq!(
+        policy.folder_name("\\\\?\\C:\\Corp"),
+        policy.folder_name("C:/Corp")
+    );
+}
+
+#[test]
+fn folders_that_the_policy_keeps_apart_have_different_names() {
+    let folders = [
+        "C:/",
+        "C:/corp",
+        "C:/corp2",
+        "C:/corp-old",
+        "C:/corp.old",
+        "C:/corp/app",
+        "D:/corp",
+        "/",
+        "/corp",
+        "/corp/app",
+        "/c/corp",
+        "\\\\server\\share",
+        "\\\\?\\UNC\\server\\share",
+    ];
+    let inside = |cwd: &str, folder: &str| isolated(&format!("['{folder}']")).is_isolated(cwd);
+    for (at, one) in folders.iter().enumerate() {
+        for other in &folders[at + 1..] {
+            assert!(!(inside(one, other) && inside(other, one)));
+            let names = [one, other].map(|folder| defaults().folder_name(folder).unwrap());
+            assert_ne!(names[0], names[1], "{one} and {other}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_is_empty_or_not_absolute_has_no_name() {
+    for folder in [
+        "",
+        "  ",
+        ".",
+        "..",
+        "dev",
+        "./dev",
+        "../dev",
+        "C:",
+        "C:dev",
+        "C:/..",
+        "/..",
+        "\\\\?\\C:",
+        "\\\\?\\C:dev",
+        "\\\\?\\C:\\..",
+    ] {
+        for policy in [defaults(), case_sensitive()] {
+            assert_eq!(policy.folder_name(folder), None, "{folder}");
+        }
+    }
+}

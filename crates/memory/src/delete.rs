@@ -43,6 +43,13 @@ pub struct Deleted {
     pub log_truncated: bool,
 }
 
+fn empty_log(c: &Connection) -> Result<bool, MemoryError> {
+    let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+    let (blocked, frames, moved): (i64, i64, i64) = c.query_row(sql, [], |row| row.try_into())?;
+    // Without a write-ahead log, both counts are -1.
+    Ok(blocked == 0 && frames >= 0 && moved == frames)
+}
+
 impl Store {
     /// Counts the selection and gives its code. Changes nothing.
     pub fn preview(&self, selection: &Selection) -> Result<Preview, MemoryError> {
@@ -81,11 +88,9 @@ impl Store {
     }
 
     /// Moves the write-ahead log into the file and empties it. `false` when another user of the
-    /// file held it for longer than the timeout.
+    /// file held it for longer than the timeout, or when the file has no such log now.
     pub fn truncate_log(&self) -> Result<bool, MemoryError> {
-        let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
-        let blocked: i64 = self.connection.query_row(sql, [], |row| row.get(0))?;
-        Ok(blocked == 0)
+        empty_log(&self.connection)
     }
 
     fn filter(&self, selection: &Selection) -> Result<Filter, MemoryError> {
@@ -137,5 +142,20 @@ impl Store {
             events: ids.len() as u64,
             code: digits.map(|byte| format!("{byte:02x}")).collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_without_a_log_has_none_to_empty() {
+        let c = Connection::open_in_memory().unwrap();
+        let mode: String = c
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_ne!(mode, "wal");
+        assert!(!empty_log(&c).unwrap());
     }
 }
