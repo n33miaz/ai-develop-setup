@@ -1,7 +1,8 @@
 //! Tables and versions of the memory database.
 
 use crate::store::MemoryError;
-use rusqlite::Connection;
+use ads_storage::StorageError;
+use rusqlite::{Connection, Row};
 
 /// Marks the file as a memory database ("ADSM").
 pub const APPLICATION_ID: i64 = 0x4144_534d;
@@ -38,12 +39,41 @@ CREATE TABLE tombstone (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Whether the file already holds this schema; `false` for an empty file. Only reads.
+/// Whether the file already holds this schema; `false` for an empty file. Refuses a file with any
+/// other object, or without the one row of `file` or `recovery`. Only reads.
 pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
     let integer = |name| c.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
     let version = integer("user_version")?;
     let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-    accepts(integer("application_id")?, version, objects == 0)
+    if !accepts(integer("application_id")?, version, objects == 0)? {
+        return Ok(false);
+    }
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(STATEMENTS)?;
+    let recovery = has_recovery(c)?;
+    if recovery {
+        reference.execute_batch(RECOVERY)?;
+    }
+    let filled = |table| {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM {table})");
+        c.query_row(&sql, [], |row| row.get::<_, bool>(0))
+    };
+    let known = objects_of(c)? == objects_of(&reference)?
+        && filled("file")?
+        && (!recovery || filled("recovery")?);
+    known
+        .then_some(true)
+        .ok_or(StorageError::UnsupportedSchema.into())
+}
+
+type Object = (String, String, String, Option<String>);
+
+fn objects_of(c: &Connection) -> Result<Vec<Object>, MemoryError> {
+    let sql = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name";
+    let mut query = c.prepare(sql)?;
+    let row = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+    let rows = query.query_map([], row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Whether a file with these marks holds this schema; `false` for one that holds nothing yet.
