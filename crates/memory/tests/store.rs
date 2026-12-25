@@ -634,6 +634,78 @@ fn a_journal_of_another_creator_is_waited_for() {
     });
 }
 
+/// The store is busy while `held` lives, and opens when it goes away within the time to retry.
+#[cfg(windows)]
+fn assert_waited_for(what: &str, path: &Path, held: fs::File) {
+    let refused = Store::open(path, keys(7), folder_names(), Duration::from_millis(50));
+    let busy = MemoryError::Storage(StorageError::Busy);
+    assert_eq!(refused.unwrap_err(), busy, "{what}");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        let opened = open_with(path, 7);
+        assert!(opened.is_ok(), "{what}: {opened:?}");
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_without_sharing_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for suffix in ["", "-wal"] {
+        let path = database();
+        drop(open(&path));
+        let file = sibling(&path, suffix);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).share_mode(0);
+        assert_waited_for(suffix, &path, options.open(file).unwrap());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_locked_by_another_handle_is_waited_for() {
+    let path = database();
+    drop(open(&path));
+    let held = fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    assert_waited_for("locked", &path, held);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_with_a_pending_deletion_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    for suffix in ["", "-wal", "-journal"] {
+        let path = plant(&[(suffix, b"")]);
+        let file = sibling(&path, suffix);
+        let held = fs::File::open(&file).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.access_mode(DELETE).custom_flags(DELETE_ON_CLOSE);
+        // The file goes away only when `held`, the last handle to it, is closed.
+        drop(options.open(&file).unwrap());
+        assert_waited_for(suffix, &path, held);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_held_by_another_handle_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let path = database();
+    drop(open(&path));
+    let mut options = fs::OpenOptions::new();
+    options.access_mode(DELETE).custom_flags(BACKUP_SEMANTICS);
+    let held = options.open(path.parent().unwrap()).unwrap();
+    assert_waited_for("folder", &path, held);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn opening_twice_keeps_the_locks_of_the_first() {

@@ -44,16 +44,10 @@ impl Vault for OsVault {
     }
 }
 
-/// Package name as declared in the manifest.
-pub const fn crate_name() -> &'static str {
-    env!("CARGO_PKG_NAME")
-}
-
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn unsupported_platform_has_no_fallback() {
         let name = SecretName::StorageKey;
@@ -61,10 +55,5 @@ mod tests {
         assert_eq!(OsVault.store(name, &secret), Err(VaultError::Unsupported));
         assert_eq!(OsVault.read(name).unwrap_err(), VaultError::Unsupported);
         assert_eq!(OsVault.remove(name), Err(VaultError::Unsupported));
-    }
-
-    #[test]
-    fn crate_name_matches_manifest() {
-        assert_eq!(crate_name(), "ads-adapter-vault");
     }
 }
