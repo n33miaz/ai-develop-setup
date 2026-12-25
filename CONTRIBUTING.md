@@ -156,4 +156,4 @@ Até a primeira versão estável, quando o CI de uma junção na `develop` termi
 
 ## Segredos e dados
 
-Nunca commite segredos, `.env`, chaves, bancos, logs ou dados de usuário. O CI varre segredos (gitleaks). A lista de termos proibidos, mantida fora do repo, é conferida localmente antes do push; o job `terms` do CI só roda com a variável de repositório `TERMS_CHECK = on` e o segredo `FORBIDDEN_TERMS`, e hoje está desligado (ver [AGENTS.md](AGENTS.md)).
+Nunca commite segredos, `.env`, chaves, bancos, logs ou dados de usuário. O CI varre segredos (gitleaks). A lista de termos proibidos, mantida fora do repo, é conferida pelo job `terms` do CI, que está ligado: ele roda com a variável de repositório `TERMS_CHECK = on` e reprova se achar um termo ou se o segredo `FORBIDDEN_TERMS` faltar (ver [AGENTS.md](AGENTS.md)). Confira também localmente antes do push.
