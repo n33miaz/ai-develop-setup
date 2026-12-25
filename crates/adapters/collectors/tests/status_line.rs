@@ -56,6 +56,30 @@ fn limits_follow_the_policy_and_the_role() {
 }
 
 #[test]
+fn switch_is_decided_on_exact_tokens_and_rounded_only_for_display() {
+    let uneven = POLICY.replace("switch_tokens = 120000", "switch_tokens = 120500");
+    for (args, tokens, expected) in [
+        (&[][..], 120_499, "context 120k/120k | switch in 1k"),
+        (&[], 120_500, "context 120k/120k | switch now"),
+        (
+            &["--budget-tokens", "1500"],
+            1499,
+            "context 1k/1k | switch in 1k",
+        ),
+        (
+            &["--budget-tokens", "1500"],
+            1500,
+            "context 1k/1k | switch now",
+        ),
+        // The time left rounds up, so it never reads 0k before the limit.
+        (&[], 119_999, "context 119k/120k | switch in 1k"),
+    ] {
+        let line = line_with_policy(&uneven, args, tokens);
+        assert_eq!(line.as_deref(), Some(expected), "{args:?} {tokens}");
+    }
+}
+
+#[test]
 fn role_without_switch_point_shows_the_warning_threshold_and_no_switch() {
     let role = ["--role", "short"];
     for (tokens, expected) in [(50_000, "context 50k/60k"), (70_000, "context 70k/60k")] {
