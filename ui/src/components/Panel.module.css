@@ -1,0 +1,39 @@
+/* Mesma altura e cores de `.button` em App.module.css; os `select` já vêm de `.picker`. */
+.controls button,
+.controls input {
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  color: var(--text);
+  font: inherit;
+}
+
+.controls button {
+  min-width: 2.75rem;
+  padding-inline: 0.875rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.controls :is(button, input):is(:disabled, [aria-disabled='true']) {
+  background: var(--surface);
+  border-style: dashed;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* O texto escondido guarda o lugar do aviso, para os botões abaixo não saírem do lugar. */
+.confirmation {
+  display: grid;
+}
+
+.confirmation > * {
+  grid-area: 1 / 1;
+}
+
+.confirmation > [aria-hidden] {
+  visibility: hidden;
+}

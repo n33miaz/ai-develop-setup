@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import { CommandRefusal, type queueApprovals } from '../api/queueApprovals'
+import { useId, useState } from 'react'
+import type { queueApprovals } from '../api/queueApprovals'
 import {
   APPROVAL_ALREADY_ANSWERED,
   APPROVAL_NOT_APPROVABLE,
@@ -9,7 +9,10 @@ import {
   APPROVAL_POLICY_CHANGED,
   APPROVAL_STALE,
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v4.constants'
-import { useT, type MessageKey } from '../i18n'
+import { useT } from '../i18n'
+import { Panel } from './Panel'
+import shared from './Panel.module.css'
+import { usePanelRequest, type Refusals } from './usePanelRequest'
 import styles from './UsagePanel/UsagePanel.module.css'
 
 type Api = ReturnType<typeof queueApprovals>
@@ -17,7 +20,7 @@ type Page = Awaited<ReturnType<Api['list']>>
 type Approval = Page['approvals'][number]
 type Decision = Parameters<Api['answer']>[0]['decision']
 
-const refusals: Partial<Record<number, MessageKey>> = {
+const refusals: Refusals = {
   [APPROVAL_ALREADY_ANSWERED]: 'approvals.stale',
   [APPROVAL_NOT_APPROVABLE]: 'approvals.blocked',
   [APPROVAL_NOT_CONFIGURED]: 'approvals.unconfigured',
@@ -25,6 +28,15 @@ const refusals: Partial<Record<number, MessageKey>> = {
   [APPROVAL_OUT_OF_ORDER]: 'approvals.clock',
   [APPROVAL_POLICY_CHANGED]: 'approvals.policy',
   [APPROVAL_STALE]: 'approvals.stale',
+}
+
+function canApprove({ not_approvable, effects, effects_hash, effects_error }: Approval) {
+  return (
+    not_approvable.length === 0 &&
+    effects !== null &&
+    effects_hash !== null &&
+    effects_error === null
+  )
 }
 
 function visibleName(name: string) {
@@ -109,163 +121,120 @@ function RecordedEffects({ approval }: { approval: Approval }) {
 export function ApprovalsPanel({ api }: { api: Api }) {
   const t = useT()
   const [page, setPage] = useState<Page>()
-  const [message, setMessage] = useState<MessageKey>()
-  const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<string>()
   const [returning, setReturning] = useState<string>()
-  const lock = useRef(false)
-  const opened = useRef(false)
-  const content = useRef<HTMLDivElement>(null)
-  const refresh = useRef<HTMLButtonElement>(null)
+  const ids = useId()
+  const panel = usePanelRequest()
+  const { busy } = panel
 
-  async function run(answer?: Parameters<Api['answer']>[0]) {
-    if (lock.current) return
-    lock.current = true
-    // The reload removes the focused button; Refresh is the one that stays.
-    if (content.current?.contains(document.activeElement)) refresh.current?.focus()
-    setBusy(true)
+  function ask(answer?: Parameters<Api['answer']>[0]) {
+    if (busy) return
     setConfirming(undefined)
     setReturning(undefined)
-    setMessage(undefined)
-    setPage(undefined)
-    let answered = false
-    try {
-      if (answer) {
-        await api.answer(answer)
-        answered = true
-      }
-      setPage(await api.list())
-      if (answer) setMessage('controls.saved')
-    } catch (error) {
-      setMessage(
-        answered
-          ? 'approvals.savedRefreshFailed'
-          : error instanceof CommandRefusal
-            ? (refusals[error.code] ?? 'controls.refused')
-            : 'controls.failed',
-      )
-    } finally {
-      lock.current = false
-      setBusy(false)
-    }
+    // A reload keeps the old list, marked as being updated; an answer makes it wrong.
+    if (answer) setPage(undefined)
+    void panel.run(
+      answer && (() => api.answer(answer)),
+      async () => {
+        setPage(await api.list())
+      },
+      (code, saved) => {
+        setPage(undefined)
+        return saved ? 'approvals.savedRefreshFailed' : refusals[code]
+      },
+    )
   }
 
   function respond(approval: Approval, decision: Decision) {
     const { action_id, approval_id, plan_hash } = approval
-    if (
-      decision === 'approve' &&
-      (confirming !== approval_id ||
-        approval.not_approvable.length > 0 ||
-        approval.effects === null ||
-        approval.effects_hash === null ||
-        approval.effects_error !== null)
-    )
-      return
-    void run({ action_id, approval_id, plan_hash, decision })
+    if (decision === 'approve' && (confirming !== approval_id || !canApprove(approval))) return
+    ask({ action_id, approval_id, plan_hash, decision })
   }
 
   return (
-    <details
-      className={styles.panel}
-      onToggle={(event) => {
-        if (!event.currentTarget.open || opened.current) return
-        opened.current = true
-        void run()
-      }}
+    <Panel
+      panel={panel}
+      heading={t('approvals.heading')}
+      stale={page !== undefined}
+      onOpen={ask}
+      onRefresh={ask}
     >
-      <summary>{t('approvals.heading')}</summary>
-      <div
-        ref={content}
-        className={styles.content}
-        onClickCapture={(event) => {
-          // Only the first click of a double click counts, whatever button is now under it.
-          if (event.detail > 1) event.stopPropagation()
-        }}
-        onKeyDownCapture={(event) => {
-          if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
-        }}
-      >
-        <button
-          ref={refresh}
-          aria-disabled={busy}
-          onClick={() => {
-            opened.current = true
-            void run()
-          }}
-        >
-          {t('controls.refresh')}
-        </button>
-        {busy && <p role="status">{t('controls.loading')}</p>}
-        {message && <p role={message === 'controls.saved' ? 'status' : 'alert'}>{t(message)}</p>}
-        {page?.more && <p>{t('approvals.more')}</p>}
-        {page !== undefined && page.unreadable > 0 && (
-          <p>{t('approvals.unreadable', { count: String(page.unreadable) })}</p>
-        )}
-        {page?.approvals.length === 0 && page.unreadable === 0 && <p>{t('approvals.empty')}</p>}
-        {page?.approvals.map((approval) => {
-          const confirmingThis = confirming === approval.approval_id
-          const canApprove =
-            approval.not_approvable.length === 0 &&
-            approval.effects !== null &&
-            approval.effects_hash !== null &&
-            approval.effects_error === null
-          return (
-            <article className={styles.tool} key={approval.approval_id}>
-              <h2>
-                <bdi>{visibleName(approval.summary)}</bdi>
-              </h2>
-              {canApprove && (
-                // Always takes its space, so the buttons below stay in place.
-                <p role="status" style={{ visibility: confirmingThis ? 'visible' : 'hidden' }}>
-                  {t('approvals.confirm')}
-                </p>
-              )}
-              <RecordedEffects approval={approval} />
-              {!canApprove && <p>{t('approvals.blocked')}</p>}
-              {confirmingThis ? (
-                <div key="confirm" className={styles.picker}>
-                  <button
-                    autoFocus
-                    onClick={() => {
-                      setReturning(approval.approval_id)
-                      setConfirming(undefined)
-                    }}
-                  >
-                    {t('approvals.cancel')}
-                  </button>
-                  <button
-                    onClick={() => {
-                      respond(approval, 'approve')
-                    }}
-                  >
-                    {t('approvals.confirmButton')}
-                  </button>
-                </div>
-              ) : (
-                <div key="decide" className={styles.picker}>
-                  <button
-                    autoFocus={returning === approval.approval_id}
-                    disabled={!canApprove || confirming !== undefined}
-                    onClick={() => {
-                      setConfirming(approval.approval_id)
-                    }}
-                  >
-                    {t('approvals.approve')}
-                  </button>
-                  <button
-                    disabled={confirming !== undefined}
-                    onClick={() => {
-                      respond(approval, 'deny')
-                    }}
-                  >
-                    {t('approvals.deny')}
-                  </button>
-                </div>
-              )}
-            </article>
-          )
-        })}
-      </div>
-    </details>
+      {page?.more && <p>{t('approvals.more')}</p>}
+      {page !== undefined && page.unreadable > 0 && (
+        <p>{t('approvals.unreadable', { count: String(page.unreadable) })}</p>
+      )}
+      {page?.approvals.length === 0 && page.unreadable === 0 && <p>{t('approvals.empty')}</p>}
+      {page?.approvals.map((approval, index) => {
+        const confirmingThis = confirming === approval.approval_id
+        const approvable = canApprove(approval)
+        const summaryId = `${ids}${String(index)}-summary`
+        const confirmationId = `${ids}${String(index)}-confirmation`
+        const described = confirmingThis ? `${summaryId} ${confirmationId}` : summaryId
+        return (
+          <article className={styles.tool} key={approval.approval_id} aria-labelledby={summaryId}>
+            <h2 id={summaryId}>
+              <bdi>{visibleName(approval.summary)}</bdi>
+            </h2>
+            {approvable && (
+              // Always takes its space, so the buttons below stay in place.
+              <p className={shared.confirmation}>
+                <span id={confirmationId} role="status">
+                  {confirmingThis && t('approvals.confirm')}
+                </span>
+                <span aria-hidden>{t('approvals.confirm')}</span>
+              </p>
+            )}
+            <RecordedEffects approval={approval} />
+            {!approvable && <p>{t('approvals.blocked')}</p>}
+            {confirmingThis ? (
+              <div key="confirm" className={styles.picker}>
+                <button
+                  autoFocus
+                  aria-describedby={described}
+                  onClick={() => {
+                    setReturning(approval.approval_id)
+                    setConfirming(undefined)
+                  }}
+                >
+                  {t('approvals.cancel')}
+                </button>
+                <button
+                  aria-describedby={described}
+                  onClick={() => {
+                    respond(approval, 'approve')
+                  }}
+                >
+                  {t('approvals.confirmButton')}
+                </button>
+              </div>
+            ) : (
+              <div key="decide" className={styles.picker}>
+                <button
+                  autoFocus={returning === approval.approval_id}
+                  aria-describedby={described}
+                  disabled={!approvable || confirming !== undefined}
+                  aria-disabled={busy}
+                  onClick={() => {
+                    if (!busy) setConfirming(approval.approval_id)
+                  }}
+                >
+                  {t('approvals.approve')}
+                </button>
+                <button
+                  aria-describedby={described}
+                  disabled={confirming !== undefined}
+                  aria-disabled={busy}
+                  onClick={() => {
+                    respond(approval, 'deny')
+                  }}
+                >
+                  {t('approvals.deny')}
+                </button>
+              </div>
+            )}
+          </article>
+        )
+      })}
+    </Panel>
   )
 }
