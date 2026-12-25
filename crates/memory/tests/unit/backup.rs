@@ -242,9 +242,17 @@ fn a_link_that_changes_during_the_copy_does_not_move_it() {
     let old = old.path.file_name().unwrap().to_owned();
     fs::copy(links.first.join(&old), links.second.join(&old)).unwrap();
     let made = store.backup_with(&policy, PROFILE, None, 1, |_| links.change());
-    let made = made.unwrap();
-    assert_eq!((made.removed, made.rotated), (1, true));
-    assert_eq!(names(&links.first), [copy_name(1).unwrap()]);
+    // On Windows the held folder has no other path for SQLite: the copy is refused and undone.
+    let kept = if cfg!(windows) {
+        let refused = MemoryError::Storage(StorageError::Io);
+        assert_eq!(made.unwrap_err(), refused.into());
+        copy_name(0)
+    } else {
+        let made = made.unwrap();
+        assert_eq!((made.removed, made.rotated), (1, true));
+        copy_name(1)
+    };
+    assert_eq!(names(&links.first), [kept.unwrap()]);
     assert_eq!(names(&links.second), [copy_name(0).unwrap()]);
     drop(store);
     remove(&home);

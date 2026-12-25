@@ -552,6 +552,13 @@ fn connect(
     busy_timeout: Duration,
     deadline: Instant,
 ) -> Result<(Connection, FileKey), MemoryError> {
+    // SQLite takes only a path: the one of the folder that was checked, without the links that
+    // were in the given one. Windows refuses it here, before a file is created, when a link leads to
+    // another folder by now.
+    let path = folder.real_path().map_err(access_error)?.join(name);
+    if is_network_path(&path) {
+        return Err(MemoryError::NetworkPath);
+    }
     for suffix in ["-wal", "-shm", "-journal"] {
         check_file(folder, &format!("{name}{suffix}"))?;
     }
@@ -559,12 +566,6 @@ fn connect(
     if !check_file(folder, name)? {
         // Created private here; on Unix, SQLite gives its other files the access of this one.
         drop(folder.lock_file(name).map_err(file_error)?);
-    }
-    // SQLite takes only a path: the one of the folder that was checked, without the links that
-    // were in the given one.
-    let path = folder.real_path().map_err(access_error)?.join(name);
-    if is_network_path(&path) {
-        return Err(MemoryError::NetworkPath);
     }
     let mut c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     c.busy_timeout(busy_timeout)?;
@@ -642,7 +643,17 @@ mod tests {
             }
             let held = links.hold();
             links.change();
-            let c = connect(&held).unwrap().0;
+            let opened = connect(&held);
+            if cfg!(windows) {
+                // The held folder has no other path there, so the store is refused.
+                let refused = MemoryError::Storage(StorageError::Io);
+                assert_eq!(opened.err(), Some(refused));
+                for path in [&links.first, &links.second] {
+                    assert_eq!(path.join("memory.db").exists(), existing);
+                }
+                continue;
+            }
+            let c = opened.unwrap().0;
             if existing {
                 let sql = "SELECT id FROM tombstone";
                 let mark: String = c.query_row(sql, [], |row| row.get(0)).unwrap();
