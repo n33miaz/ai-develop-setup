@@ -172,6 +172,16 @@ pub fn is_network_path(_path: &Path) -> bool {
     false
 }
 
+/// Whether another process holds the file or folder for a moment, so asking again may succeed:
+/// open without sharing, locked, or waiting for its last handle to be deleted.
+pub fn is_held(error: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    const DELETE_PENDING: i32 = 303;
+    let held = [SHARING_VIOLATION, LOCK_VIOLATION, DELETE_PENDING].map(Some);
+    cfg!(windows) && held.contains(&error.raw_os_error())
+}
+
 /// What an open entry is. A link or reparse point is `Other`, never what it points to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
