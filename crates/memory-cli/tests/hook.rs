@@ -460,21 +460,36 @@ fn told(fixture: &Fixture, args: &[&str], input: &[u8]) -> String {
     String::from_utf8(err).unwrap()
 }
 
-#[cfg(unix)]
+/// A folder refused for `fixture` has its own answer and one line that names nothing.
+#[track_caller]
+fn refused(fixture: &Fixture) {
+    let kept = prompt(FOLDER, SENTINEL);
+    assert_eq!(fixture.hook(&kept), Outcome::FolderRefused);
+    let text = told(fixture, &["--tool", "claude"], kept.as_bytes());
+    assert!(text.contains("only your account"), "{text}");
+    assert_eq!(text.lines().count(), 1);
+    assert!(!text.contains(SENTINEL) && !text.contains(fixture.home.to_str().unwrap()));
+}
+
 #[test]
 fn a_refused_folder_has_an_answer_of_its_own_and_does_not_fail_the_tool() {
+    let fixture = Fixture::empty();
+    fs::remove_dir(&fixture.home).unwrap();
+    fs::write(&fixture.home, "a file").unwrap();
+    refused(&fixture);
+    assert_eq!(fs::read(&fixture.home).unwrap(), b"a file");
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_another_account_may_reach_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new(ISOLATION);
     let allow = |mode| fs::set_permissions(&fixture.home, fs::Permissions::from_mode(mode));
     allow(0o755).unwrap();
-    let kept = prompt(FOLDER, SENTINEL);
-    let outcome = fixture.hook(&kept);
-    let text = told(&fixture, &["--tool", "claude"], kept.as_bytes());
+    refused(&fixture);
     allow(0o700).unwrap();
-    assert_eq!(outcome, Outcome::FolderRefused);
-    assert!(text.contains("only your account"), "{text}");
-    assert_eq!(text.lines().count(), 1);
-    assert!(!text.contains(SENTINEL) && !text.contains(fixture.home.to_str().unwrap()));
     nothing_stored(&fixture);
 }
 
