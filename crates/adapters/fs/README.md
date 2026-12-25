@@ -21,6 +21,7 @@ O daemon compõe este executor em biblioteca. A [licença da composição local]
 | `reason.rs`, `report.rs` | Os motivos de recusa com os códigos de `action.failed`, e o relatório. |
 | `limits.rs` | Parâmetros; os padrões ficam só em [`defaults/fs-executor.toml`](../../../defaults/fs-executor.toml). |
 | `instructions.rs` | O bloco gerenciado dos arquivos de instruções: `plan` e `apply`, fora do executor do portão, com decisão do portão de quem chama para mover ou apagar. Padrões em [`defaults/fs-instructions.toml`](../../../defaults/fs-instructions.toml). |
+| `compaction.rs` | A opção de compactação de saída num arquivo de configurações de agente: `plan_enable`, `plan_undo` e `apply`, com a cópia e a gravação de `instructions.rs`. |
 | `organize.rs` | A aplicação de um plano de organização do núcleo na pasta que ele nomeia: relê a pasta, exige que a listagem de agora planeje o mesmo registro, copia cada item consentido para o seu local de cópia antes de movê-lo e confere o resultado; nunca apaga nem substitui. |
 
 ## Entrada
@@ -333,6 +334,25 @@ targets.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Applied { chang
 | `max_block_bytes` | 8192 | Maior bloco gerenciado, do marcador de abertura ao de fechamento. Acima dele `plan` e `apply` recusam com `BlockTooLarge { bytes, cap }` e nada é gravado. |
 
 Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e chave desconhecida são recusados.
+
+## Compactação de saída
+
+`compaction::AgentSettings` liga e desfaz, num arquivo JSON de configurações de agente (chaves `hooks` e `env`), a opção que a [política do núcleo](../../core/README.md#compactação-de-saída-de-comandos) permitir. Nada no produto o chama ainda, e nenhum compactador é distribuído, instalado ou executado.
+
+```
+AgentSettings::new(Settings::defaults(), pastas_de_conta)
+settings.plan_enable(política, pedido, hook) -> Plan { change, added, reformats }   // nada é gravado
+settings.apply(&plan, "AAAA-MM-DD", |passo: Step| -> Decision) -> Option<Receipt>   // None: nada a mudar
+settings.plan_undo(&receipt) -> Plan                                                // aplicado pelo mesmo apply
+```
+
+- **Arquivo.** Caminho absoluto dado por quem chama, de um arquivo que já existe; nunca é criado nem apagado. Um arquivo com nome de login (`.claude.json`, `.credentials.json`, `auth.json` ou `oauth_creds.json`) é recusado (`LoginFile`). Um caminho com nome que começa com `.claude`, `.codex`, `.copilot`, `.gemini` ou `.qwen`, ou dentro de uma pasta de conta informada, é recusado (`ToolFolder`). Os nomes são os de [`cli_login`](../../core/src/cli_login.rs), comparados sem diferenciar maiúsculas, antes de qualquer acesso ao disco: a [ADR 0031](../../../docs/adr/0031-managed-instructions-block-exception.md) não libera as configurações dessas pastas. O uso previsto é um arquivo do próprio produto, passado à ferramenta na abertura da sessão. As pastas de conta são comparadas por texto.
+- **O que entra.** Um grupo em `hooks.PreToolUse` para `Bash`, com uma regra `if` por comando permitido, e em `env` as variáveis que desligam a telemetria do compactador, exigidas enquanto `proxy_telemetry = false`. `added` mostra exatamente isso.
+- **Entrada de outro.** Outro grupo que possa valer para `Bash` (sem `matcher`, `*`, expressão regular ou lista com `Bash`) ou variável já definida com outro valor: recusa (`Foreign`), sem gravar.
+- **Confirmação e cópia.** Como no [bloco de instruções](#bloco-de-instruções): `Decision::Allowed` para gravar e para copiar, cópia `<arquivo>.antes-AAAA-MM-DD` antes de gravar, recusa se o arquivo mudou desde o ensaio e releitura no fim. Valem `max_file_bytes` e `max_backups` da tabela acima; `plan_enable` e `apply` recusam (`TooLarge`) um texto novo acima de `max_file_bytes`, sem gravar nem pedir ao portão.
+- **Formatação.** Ligar regrava o JSON com chaves em ordem alfabética e recuo padrão; `reformats` avisa quando isso muda o resto do arquivo. Os valores não mudam.
+- **Desfazer.** Devolve byte a byte a cópia registrada no `Receipt`, que quem chama guarda. É recusado se o arquivo foi editado depois (`Changed`) ou se a cópia não é a registrada (`BadBackup`); nesses casos, restaure a cópia à mão. Não consulta a política: desligar é sempre permitido. Por isso o recibo de um desfazer é recusado (`UndoReceipt`): para ligar de novo, use `plan_enable`, que consulta a política.
+- **Limite.** A regra `if` olha só o começo do comando, e a ferramenta executa o hook quando não consegue separar a linha. Por isso o programa do hook precisa consultar `decide` a cada comando: é ele que barra `git log -p`, `git status && git diff` e argumento em pasta restrita. Esse programa ainda não existe. Também não está verificado se a ferramenta repassa `env` ao processo do hook.
 
 ## Organização de pasta
 
