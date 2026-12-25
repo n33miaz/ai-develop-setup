@@ -284,3 +284,99 @@ fn the_left_out_note_survives_the_cut() {
     assert!(event.clean(&capture) > 0);
     assert!(event.body.starts_with("[2 bytes left out]\naaa"));
 }
+
+/// The body of a prompt event whose `prompt` is this JSON text, between the quotes.
+fn prompt_body(json_text: &str) -> Result<String, CaptureError> {
+    let raw = format!(
+        r#"{{"session_id":"session-1","hook_event_name":"UserPromptSubmit","prompt":"{json_text}"}}"#
+    );
+    parse(raw.as_bytes(), time()).map(|event| event.unwrap().body)
+}
+
+#[test]
+fn half_of_a_surrogate_pair_does_not_lose_the_event() {
+    let cases = [
+        (r"cut \ud83d", "cut \u{fffd}"),
+        (r"\ude00 cut", "\u{fffd} cut"),
+        (r"\uD83D\uD83D\uDE00", "\u{fffd}\u{1f600}"),
+        (r"\ude00\ud83d", "\u{fffd}\u{fffd}"),
+        (r"\ud83d\u0041", "\u{fffd}A"),
+        // The full pair and the escaped backslash stay next to a half that is replaced.
+        (r"\ud83d\ude00 \ud83d", "\u{1f600} \u{fffd}"),
+        (r"\\ud83d \ud83d", "\\ud83d \u{fffd}"),
+        (r"\\\ud83d", "\\\u{fffd}"),
+    ];
+    for (json_text, body) in cases {
+        assert_eq!(prompt_body(json_text).as_deref(), Ok(body), "{json_text}");
+    }
+}
+
+#[test]
+fn full_pairs_and_escaped_backslashes_are_kept() {
+    assert_eq!(prompt_body(r"\ud83d\ude00").unwrap(), "\u{1f600}");
+    assert_eq!(prompt_body(r"\\ud83d").unwrap(), "\\ud83d");
+}
+
+#[test]
+fn half_of_a_surrogate_pair_in_an_ignored_field_or_key_is_accepted() {
+    let raw = br#"{"session_id":"session-1","hook_event_name":"PostToolUse","tool_name":"Bash",
+        "tool_input":{"command":"ls"},"tool_response":{"\ud83d":"x\ud83d"}}"#;
+    let event = parse(raw, time()).unwrap().unwrap();
+    assert_eq!(event.body, "[4 bytes left out]\nls");
+}
+
+#[test]
+fn text_invalid_for_another_reason_stays_invalid() {
+    for json_text in [
+        r"\ud83d \x",
+        r"\ud83",
+        r"\ud83g",
+        r"\ud83d\",
+        "\\ud83d\n",
+        r#"\ud83d" x"#,
+    ] {
+        let error = prompt_body(json_text).unwrap_err();
+        assert_eq!(error, CaptureError::InvalidJson, "{json_text}");
+    }
+}
+
+#[test]
+fn a_failed_call_reported_as_a_tool_event_is_a_failure() {
+    use CaptureEvent::{Failure, Tool};
+    let cases = [
+        (
+            json!("Exit code 1\nboom"),
+            Failure,
+            "[5 bytes left out]\nnpm test\nExit code 1",
+        ),
+        (json!("Exit code 127"), Failure, "npm test\nExit code 127"),
+        (
+            json!("Exit code 0\nok"),
+            Tool,
+            "[14 bytes left out]\nnpm test",
+        ),
+        (
+            json!("boom\nExit code 1"),
+            Tool,
+            "[16 bytes left out]\nnpm test",
+        ),
+        (
+            json!("Exit code one"),
+            Tool,
+            "[13 bytes left out]\nnpm test",
+        ),
+        (
+            json!({"stdout": "Exit code 1"}),
+            Tool,
+            "[11 bytes left out]\nnpm test",
+        ),
+    ];
+    for (response, kind, body) in cases {
+        let fields = json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": "npm test"},
+            "tool_response": response,
+        });
+        check("PostToolUse", fields, kind, "Bash", body);
+    }
+}
