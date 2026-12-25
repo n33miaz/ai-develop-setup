@@ -36,7 +36,7 @@ if [ "$ai" = "agent-author" ] && [ -n "$who" ]; then
   agent="$(cfg_str "agent.$who")"
   committer="$(git var GIT_COMMITTER_IDENT 2>/dev/null | sed -E 's/ [0-9]+ [+-][0-9]{4}$//')"
   if [ "$ident" != "$agent" ] || [ "$committer" != "$agent" ]; then
-    echo "commit-msg: autor e committer devem ser agent.$who. Use bash tools/commit-as-agent.sh $who '<assunto>'." >&2
+    echo "commit-msg: autor e committer devem ser agent.$who." >&2
     exit 1
   fi
   co="$(cfg_str coauthor.owner)"

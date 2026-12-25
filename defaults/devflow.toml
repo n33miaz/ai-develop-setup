@@ -22,7 +22,7 @@ profile = "express"
 workflow.issue_per_task = true
 
 # ---- Atribuição de IA nos commits -------------------------------------------------------------------------
-# "agent-author": o agente é autor e committer, e o mantenedor é coautor. Use tools/commit-as-agent.sh.
+# "agent-author": o agente é autor e committer, e o mantenedor é coautor.
 # "executor": o hook acrescenta o agente como coautor via ADS_AI_AUTHOR (claude ou codex).
 # "none": o hook não acrescenta coautoria e o checador recusa qualquer Co-authored-by.
 # Padrão recomendado: "none" (commits só do mantenedor, ADR 0030). "executor" e "agent-author" existem para quem
