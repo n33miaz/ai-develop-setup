@@ -226,6 +226,8 @@ fn the_key_stays_while_the_restored_file_does() {
         }
         remove(&restored);
     }
+    // Windows does not remove a folder that is held.
+    drop(private);
     remove(&home);
     remove(&copies);
 }
