@@ -115,6 +115,26 @@ def _indent(line):
     return len(line) - len(line.lstrip(" "))
 
 
+def _list_entries(lines, at, width, value):
+    """Entries of the list under a key indented by `width`, and the line after it.
+
+    `value` is the text after the key and `at` the next line. A form it cannot read raises ValueError.
+    """
+    if value:
+        while value.count("[") > value.count("]") and at < len(lines):
+            value += " " + lines[at].strip()
+            at += 1
+        return _flow_items(value), at
+    entries = []
+    while at < len(lines) and _indent(lines[at]) >= width and lines[at].lstrip().startswith("- "):
+        entries.append(_scalar(lines[at].lstrip()[2:]))
+        at += 1
+    # A line deeper than the key that is not an entry belongs to a form this reader does not know.
+    if at < len(lines) and _indent(lines[at]) > width:
+        raise ValueError(f"unsupported YAML sequence: {lines[at].strip()}")
+    return entries, at
+
+
 def trigger_paths(text):
     """`(event, key, entry)` of each `paths` and `paths-ignore` entry under `on:`, in any YAML list form.
 
@@ -140,19 +160,7 @@ def trigger_paths(text):
             if re.search(r"""[{,]\s*["']?paths""", value):
                 raise ValueError(f"unsupported YAML mapping in `{name}`")
             continue
-        if value:
-            while value.count("[") > value.count("]") and at < len(lines):
-                value += " " + lines[at].strip()
-                at += 1
-            entries = _flow_items(value)
-        else:
-            entries = []
-            while at < len(lines) and _indent(lines[at]) >= width and lines[at].lstrip().startswith("- "):
-                entries.append(_scalar(lines[at].lstrip()[2:]))
-                at += 1
-            # A line deeper than the key that is not an entry belongs to a form this reader does not know.
-            if at < len(lines) and _indent(lines[at]) > width:
-                raise ValueError(f"unsupported YAML sequence: {lines[at].strip()}")
+        entries, at = _list_entries(lines, at, width, value)
         if not entries:
             raise ValueError(f"`{name}` without entries")
         found += [(event, name, entry) for entry in entries]
@@ -185,29 +193,90 @@ def missing_trigger_paths(text, files):
     return [entry for _, _, entry in trigger_paths(text) if not any(map(path_pattern(entry).fullmatch, files))]
 
 
-def _runs_on_develop(header):
-    """Whether the workflow runs by itself on `develop`, the default branch: on a push to it or on a schedule."""
-    on = _strip_yaml_comments(header)
-    if re.search(r"(?m)^  schedule:", on):
-        return True
-    push = re.search(r"(?m)^  push:.*\n((?:    .*\n?)*)", on)
-    if not push:
+def _block(text, width, name):
+    """Value and deeper lines of a key indented by `width`, or None when the key is absent."""
+    lines = [line for line in _strip_yaml_comments(text).splitlines() if line.strip()]
+    for at, line in enumerate(lines):
+        key = re.match(rf"""{" " * width}["']?{re.escape(name)}["']?\s*:(.*)$""", line)
+        if key:
+            end = at + 1
+            while end < len(lines) and (_indent(lines[end]) > width or lines[end][width:].startswith("- ")):
+                end += 1
+            return key[1].strip(), lines[at + 1 : end]
+    return None
+
+
+def _push_reaches_develop(value, lines):
+    """Whether a `push` trigger surely fires for every push to `develop`. Path filters leave some pushes out."""
+    if value:
         return False
-    branches = re.search(r"(?m)^    branches(-ignore)?:(.*(?:\n      .*)*)", push[1])
-    if not branches:
-        return "tags" not in push[1]
+    filters, at = {}, 0
+    while at < len(lines):
+        key = re.match(r"""    ["']?([\w-]+)["']?\s*:(.*)$""", lines[at])
+        if not key or key[1] not in ("branches", "branches-ignore", "tags", "tags-ignore"):
+            return False
+        filters[key[1]], at = _list_entries(lines, at + 1, 4, key[2].strip())
+    if "branches-ignore" in filters:
+        ignored = filters["branches-ignore"]
+        # An exception with `!` is documented only for `branches`.
+        return "branches" not in filters and not any(
+            entry.startswith("!") or path_pattern(entry).fullmatch("develop") for entry in ignored
+        )
+    if "branches" not in filters:
+        return not filters
     listed = False
-    for entry in re.findall(r"[^\s\[\],\"']+", branches[2]):
-        if entry != "-" and path_pattern(entry).fullmatch("develop"):
+    for entry in filters["branches"]:
+        if path_pattern(entry).fullmatch("develop"):
             listed = not entry.startswith("!")
-    return listed != bool(branches[1])
+    return listed
+
+
+def _runs_on_develop(header):
+    """Whether the workflow surely runs by itself on `develop`, the default branch: on a push to it or on a schedule."""
+    value, lines = _block(header, 0, "on") or ("", [])
+    if value:
+        return False
+    triggers = "\n".join(lines)
+    push = _block(triggers, 2, "push")
+    try:
+        return _block(triggers, 2, "schedule") is not None or bool(push and _push_reaches_develop(*push))
+    except ValueError:
+        return False
+
+
+# Conditions of a job that hold on `develop`. The outputs of `changes` are all chosen there, and never a reuse:
+# `PathFilterTest` and `ReuseTest` prove it.
+_OPEN_PULL_REQUEST = "github.event.pull_request.state != 'closed'"
+_CHANGES_OUTPUT = re.compile(r"needs\.changes\.outputs\.(?:(reuse) != 'true'|(?!reuse )([\w-]+) == 'true')")
+
+
+def _job_runs_on_develop(jobs, name, seen=()):
+    """Whether the job, in a workflow that runs on `develop`, surely runs too: known condition, and so its `needs`."""
+    if name not in jobs or name in seen:
+        return False
+    needs, condition = _block(jobs[name], 4, "needs"), _block(jobs[name], 4, "if")
+    needed = []
+    if needs:
+        try:
+            single = needs[0] and not needs[0].startswith("[")
+            needed = [_scalar(needs[0])] if single else _list_entries(needs[1], 0, 4, needs[0])[0]
+        except ValueError:
+            return False
+    if condition and condition != (_OPEN_PULL_REQUEST, []):
+        output = _CHANGES_OUTPUT.fullmatch(condition[0])
+        if not output or condition[1] or "changes" not in needed:
+            return False
+        outputs = _block(jobs.get("changes", ""), 4, "outputs") or ("", [])
+        if not _block("\n".join(outputs[1]), 6, output[1] or output[2]):
+            return False
+    return all(_job_runs_on_develop(jobs, other, (*seen, name)) for other in needed)
 
 
 DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
 
 
 def unwritten_rust_caches(paths):
-    """`(file, job, key)` of each Rust cache that is restored but that no run on `develop` saves."""
+    """`(file, job, key)` of each Rust cache that is restored but that no run on `develop` surely saves."""
     restored, written = [], set()
     for path in paths:
         header, jobs = workflow_jobs(path)
@@ -217,11 +286,12 @@ def unwritten_rust_caches(paths):
             for step in re.split(r"(?m)^ +- ", code)[1:]:
                 if "Swatinem/rust-cache@" not in step:
                     continue
-                inputs = dict(re.findall(r"(?m)^ +([\w-]+): *(.+?) *$", step))
+                inputs = dict(re.findall(r"""(?m)^ *["']?([\w-]+)["']?: *(.*?) *$""", step))
                 key = inputs.get("shared-key") or f"{name}/{inputs.get('key', '')}"
                 cache = (runner and runner[1], key.strip("'\""))
                 restored.append((path.name, name, cache))
-                if inputs.get("save-if", "true").strip("'\"") in ("true", DEVELOP_SAVE) and _runs_on_develop(header):
+                saves = "if" not in inputs and inputs.get("save-if", "true").strip("'\"") in ("true", DEVELOP_SAVE)
+                if saves and _runs_on_develop(header) and _job_runs_on_develop(jobs, name):
                     written.add(cache)
     return [(file, job, cache[1]) for file, job, cache in restored if cache not in written]
 

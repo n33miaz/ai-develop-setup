@@ -162,14 +162,21 @@ class EveryWorkflowTest(unittest.TestCase):
         self.assertEqual(unwritten_rust_caches(workflow_files()), [])
 
     def test_a_rust_cache_nobody_writes_is_found(self):
-        def job(name, save, runner="ubuntu-latest", key="shared-key: k"):
+        def job(name, save, runner="ubuntu-latest", key="shared-key: k", extra="", step=""):
             save = f"          save-if: {save}\n" if save else ""
             return (
-                f"  {name}:\n    runs-on: {runner}\n    steps:\n      - name: Cache\n"
+                f"  {name}:\n{extra}    runs-on: {runner}\n    steps:\n      - name: Cache\n{step}"
                 f"        uses: Swatinem/rust-cache@abc # v2\n        with:\n          {key}\n{save}"
             )
 
         push = "on:\n  push:\n    branches: [develop]\n"
+        open_only = "    if: github.event.pull_request.state != 'closed'\n"
+        changes = f"  changes:\n{open_only}    outputs:\n      a: x\n      reuse: x\n    runs-on: ubuntu-latest\n"
+        selected = "    needs: changes\n    if: needs.changes.outputs.a == 'true'\n"
+
+        def after_changes(extra, needed=changes):
+            return (push, needed + job("w", None, extra=extra))
+
         reader = ("reader.yml", "on:\n  pull_request:\n", job("r", "false"))
         for label, writer, found in (
             ("no writer", (push, job("w", "false")), 2),
@@ -184,6 +191,24 @@ class EveryWorkflowTest(unittest.TestCase):
             ("every branch", ("on:\n  push:\n    branches: ['**']\n", job("w", None)), 0),
             ("develop taken out", ("on:\n  push:\n    branches: ['**', '!develop']\n", job("w", None)), 2),
             ("only tags", ("on:\n  push:\n    tags: ['v*']\n", job("w", None)), 2),
+            ("ignore list with an exception", ("on:\n  push:\n    branches-ignore: ['x', '!y']\n", job("w", None)), 2),
+            ("ignored in one line", ("on:\n  push: {branches-ignore: [develop]}\n", job("w", None)), 2),
+            ("quoted ignore key", ('on:\n  push:\n    "branches-ignore": [develop]\n', job("w", None)), 2),
+            ("alias of a list", ("on:\n  push:\n    branches: *shared\n", job("w", None)), 2),
+            ("only some paths", (f"{push}    paths: ['docs/**']\n", job("w", None)), 2),
+            ("not some paths", (f"{push}    paths-ignore: ['docs/**']\n", job("w", None)), 2),
+            ("push outside the triggers", ("on:\n  pull_request:\nenv:\n  push:\n", job("w", None)), 2),
+            ("job of pull requests", (push, job("w", None, extra="    if: github.event_name == 'pull_request'\n")), 2),
+            ("job condition in lines", (push, job("w", None, extra="    if: >-\n      false\n")), 2),
+            ("job condition below the key", (push, job("w", None, extra="    if:\n      false\n")), 2),
+            ("step with a condition", (push, job("w", None, step="        if: github.event_name == 'pull_request'\n")), 2),
+            ("open pull request or push", (push, job("w", None, extra=open_only)), 0),
+            ("output of the filter", after_changes(selected), 0),
+            ("no reuse", after_changes(selected.replace("a == 'true'", "reuse != 'true'")), 0),
+            ("output nobody writes", after_changes(selected.replace("outputs.a", "outputs.b")), 2),
+            ("output without the job", after_changes(selected.replace("    needs: changes\n", "")), 2),
+            ("needs a job that is skipped", after_changes(selected, changes.replace("!=", "==")), 2),
+            ("needs a job that does not exist", (push, job("w", None, extra="    needs: [gone]\n")), 2),
             ("other system", (push, job("w", None, runner="windows-latest")), 1),
             ("other key", (push, job("w", None, key="shared-key: z")), 1),
         ):
@@ -191,7 +216,7 @@ class EveryWorkflowTest(unittest.TestCase):
                 paths = []
                 for name, header, body in (reader, ("writer.yml", *writer)):
                     paths.append(Path(folder) / name)
-                    paths[-1].write_text(f"{header}\njobs:\n{body}", encoding="utf-8")
+                    paths[-1].write_text(f"{header}\n\njobs:\n{body}", encoding="utf-8")
                 self.assertEqual(len(unwritten_rust_caches(paths)), found)
 
 

@@ -177,20 +177,27 @@ RUN_ID = 100
 
 def ci_run(number, conclusion="success", **changes):
     run = {
-        "id": number, "event": "pull_request", "head_sha": SHA, "head_branch": "ci/x",
+        "id": number, "event": "pull_request", "head_sha": SHA, "head_branch": "ci/x", "run_attempt": 1,
         "status": "completed", "conclusion": conclusion,
     }
     run.update(changes)
     return run
 
 
-def ci_jobs(base="develop", verdict="success"):
+def ci_jobs(base="develop", verdict="success", rust="success", secrets="success", changes="success"):
     steps = [{"name": "Set up job"}, {"name": ci_reuse.STEP_NAME % base, "conclusion": "success"}]
-    return [{"name": "changes", "conclusion": "success", "steps": steps}, {"name": "ci-ok", "conclusion": verdict}]
+    results = {"rust": rust, "secrets": secrets, "ci-ok": verdict}
+    return [{"name": "changes", "conclusion": changes, "steps": steps}] + [
+        {"name": name, "conclusion": result, "steps": []} for name, result in results.items()
+    ]
+
+
+def reused_jobs(**changes):
+    return ci_jobs(rust="skipped", secrets="skipped", **changes)
 
 
 class ReuseTest(unittest.TestCase):
-    def decide(self, runs, jobs=None, edit="true", base="develop", total=None):
+    def decide(self, runs, jobs=None, edit="true", base="develop", total=None, listed=None):
         """Answer of the script, its log and the paths it asked the API for."""
         jobs = {1: ci_jobs()} if jobs is None else jobs
         asked = []
@@ -200,7 +207,7 @@ class ReuseTest(unittest.TestCase):
             if path.startswith("actions/workflows/"):
                 if isinstance(runs, Exception):
                     raise runs
-                return {"total_count": len(runs), "workflow_runs": runs}
+                return {"total_count": len(runs) if listed is None else listed, "workflow_runs": runs}
             found = jobs[int(path.split("/")[2])]
             return {"total_count": len(found) if total is None else total, "jobs": found}
 
@@ -252,6 +259,47 @@ class ReuseTest(unittest.TestCase):
         runs = [ci_run(3, "cancelled"), ci_run(2, "skipped"), ci_run(1)]
         self.assertTrue(self.decide(runs, {1: ci_jobs(), 3: []})[0])
         self.assertFalse(self.decide(runs, {1: ci_jobs(), 3: []}, total=5)[0])
+
+    def test_a_reuse_does_not_hide_the_full_run_that_failed_when_started_again(self):
+        full, first_edit = ci_run(1), ci_run(2)
+        jobs = {1: ci_jobs(), 2: reused_jobs()}
+        self.assertTrue(self.decide([full], jobs)[0])
+        reuse, log, _ = self.decide([first_edit, full], jobs)
+        self.assertTrue(reuse, log)
+        self.assertIn("execução 1 verde", log)
+        # Started again, the full run keeps its id and stays older than the edit that reused it.
+        for result in ("failure", "cancelled", "timed_out"):
+            with self.subTest(result):
+                again = ci_run(1, result, run_attempt=2)
+                self.assertFalse(self.decide([first_edit, again], jobs)[0])
+        self.assertFalse(self.decide([first_edit, ci_run(1, None, status="queued", run_attempt=2)], jobs)[0])
+        self.assertTrue(self.decide([first_edit, ci_run(1, run_attempt=2)], jobs)[0])
+
+    def test_a_failed_later_attempt_counts_wherever_the_run_is(self):
+        jobs = {1: ci_jobs(), 2: ci_jobs(), RUN_ID + 1: ci_jobs()}
+        again = ci_run(1, "failure", run_attempt=2)
+        self.assertFalse(self.decide([ci_run(2), again], jobs)[0])
+        self.assertFalse(self.decide([ci_run(2), ci_run(1, "cancelled", run_attempt=2)], {1: [], 2: ci_jobs()})[0])
+        self.assertFalse(self.decide([ci_run(RUN_ID + 1, "failure"), ci_run(2)], jobs)[0])
+        self.assertTrue(self.decide([ci_run(2), ci_run(1, "failure")], jobs)[0])
+
+    def test_only_a_full_run_is_proof(self):
+        for label, jobs in (
+            ("only a reuse", reused_jobs()),
+            ("rust skipped", ci_jobs(rust="skipped")),
+            ("secrets skipped", ci_jobs(secrets="skipped")),
+            ("nothing decided", reused_jobs(changes="failure")),
+            ("jobs missing", [job for job in ci_jobs() if job["name"] != "rust"]),
+        ):
+            with self.subTest(label):
+                self.assertFalse(self.decide([ci_run(1)], {1: jobs})[0])
+
+    def test_a_reuse_that_failed_over_the_text_does_not_hide_the_full_run(self):
+        jobs = {1: ci_jobs(), 2: reused_jobs(verdict="failure")}
+        self.assertTrue(self.decide([ci_run(2, "failure"), ci_run(1)], jobs)[0])
+
+    def test_everything_runs_when_the_list_of_runs_is_incomplete(self):
+        self.assertFalse(self.decide([ci_run(1)], listed=101)[0])
 
     def test_the_order_of_the_answer_does_not_matter(self):
         self.assertFalse(self.decide([ci_run(1), ci_run(2, "failure")])[0])
