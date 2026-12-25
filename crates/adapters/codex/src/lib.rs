@@ -1,9 +1,11 @@
 //! Adapter for the Codex command-line tool: builds the terminal host's open parameters from the
-//! user's configuration, never from the request.
+//! user's configuration, never from the request, and turns its hook payloads into memory events.
 
+pub mod capture;
 pub mod config;
 pub mod launch;
 
+pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
 pub use config::{Codex, CodexConfig, ConfigError, Mode};
 pub use launch::{DiskProbe, LaunchError, Probe, open_params, process_env};
 
