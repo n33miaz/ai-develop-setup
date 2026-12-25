@@ -33,8 +33,8 @@ O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.m
 | `isolation.drop_mentions` | `true` | Descarta o evento cujo texto cita uma pasta de `work_folders`. |
 | `capture.events` | os seis | Subconjunto de `start`, `prompt`, `tool`, `failure`, `stop`, `end`, sem repetição. |
 | `capture.assistant` | `true` | Grava o texto do assistente. |
-| `capture.redact` | `true` | Troca segredos de forma conhecida por uma marca. |
-| `capture.max_body_bytes` | `16384` | Teto do corpo de um evento. De 256 a 1048576. |
+| `capture.redact` | `true` | Troca segredos de forma conhecida por `[redacted]`, no título e no corpo ([evento](#evento-marca-de-segredos-e-corte)). |
+| `capture.max_body_bytes` | `16384` | Teto do corpo de um evento, depois da troca dos segredos. De 256 a 1048576. |
 | `capture.busy_timeout_ms` | `200` | Espera pelo banco ocupado. De 0 a 5000. |
 | `capture.spool_max_mib` | `64` | Teto da fila em disco. De 0 a 1024. |
 | `store.path` | `""` | Arquivo absoluto e local; compartilhamento de rede é recusado. Vazio: pasta privada do usuário. |
@@ -76,6 +76,24 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 5. `CitesWorkFolder`: texto que cita uma pasta de `work_folders`, se `drop_mentions`.
 
 Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), também dentro de texto JSON com escapes. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido.
+
+## Evento, marca de segredos e corte
+
+[`ads_core::memory_event`](../crates/core/src/memory_event.rs) define o que todo adaptador de ferramenta produz: ferramenta, sessão, tipo, data, pasta, título e corpo. O tipo é um dos valores de `capture.events`, da mesma lista que a política lê. `Debug` mostra só o tipo.
+
+`clean` aplica a política ao evento, nesta ordem, e devolve quantos bytes ficaram de fora:
+
+1. `redact`, no título e no corpo, se `capture.redact`;
+2. `cut`, só no corpo, em `capture.max_body_bytes`, sem partir um caractere.
+
+O corte vem depois porque metade de um segredo já não tem forma conhecida. `redact` troca por `[redacted]`:
+
+- chaves privadas em bloco `BEGIN ... PRIVATE KEY`, até o fim do texto se o bloco estiver incompleto;
+- tokens com prefixo conhecido (`PREFIXES`) e JWT;
+- valor com nome de segredo (`NAMES`): `NOME=valor`, `nome: valor`, JSON (também com escapes) e `--nome valor`;
+- cabeçalhos `Authorization` e `Cookie`, `Bearer` solto e a senha em `esquema://usuário:senha@servidor`.
+
+Na dúvida sobre o fim do segredo, a troca leva texto a mais. Um valor sem aspas depois de espaço (`senha: valor`) só é trocado com oito bytes ou mais, ou com um dígito. Segredo sem prefixo nem nome por perto não é reconhecido, e pasta e identificador da sessão não passam pela troca.
 
 ## Conferência semanal de saúde
 
