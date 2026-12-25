@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  CoreClientError,
   createFakeCoreClient,
   HarnessListError,
   type CommandRequestV1,
@@ -816,6 +817,87 @@ describe('sessions the core cannot keep', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     },
   )
+
+  it('keeps a failed setup closable when a reconnect finds its close still pending', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const send = await openWith(client, (command) =>
+      command.method === 'session.open'
+        ? refused(command, -32014)
+        : Promise.resolve(accepted(command)),
+    )
+    const id = send.mock.calls[0]?.[0].params.session_id as string
+    act(() => {
+      client.disconnect()
+    })
+    await act(async () => {
+      await client.connect()
+    })
+    // Durante o fechamento automático, uma assinatura nova recebe o mesmo código de uma sessão que já saiu.
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Failed to start/ })).toBeInTheDocument()
+    const close = screen.getByRole('button', { name: 'Close session' })
+    expect(close).toBeEnabled()
+    fireEvent.click(close)
+    expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+  })
+
+  /** Abre uma sessão cuja resposta se perde com a conexão e volta a conectar. */
+  async function openLost() {
+    const client = createFakeCoreClient(CATALOG)
+    let lose: (error: Error) => void = () => undefined
+    const send = vi.spyOn(client, 'send').mockReturnValueOnce(
+      new Promise((_, reject) => {
+        lose = reject
+      }),
+    )
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    const button = await screen.findByRole('button', { name: 'Open claude' })
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    fireEvent.click(button)
+    await act(async () => {
+      lose(new CoreClientError('not_connected', 'core disconnected'))
+      client.disconnect()
+      await Promise.resolve()
+    })
+    const id = send.mock.calls[0]?.[0].params.session_id as string
+    return { client, id }
+  }
+
+  it('follows a session whose open lost its answer with the connection', async () => {
+    const { client, id } = await openLost()
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+    await act(async () => {
+      await client.connect()
+    })
+    act(() => {
+      created(client, id, 'Opened anyway')
+    })
+    expect(screen.getByRole('button', { name: /Opened anyway/ })).toHaveTextContent('Active')
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Opened anyway/ })).toHaveTextContent('Ended')
+  })
+
+  it('offers to close a session whose open was lost and did not finish', async () => {
+    const { client, id } = await openLost()
+    await act(async () => {
+      await client.connect()
+    })
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Failed to start/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close session' })).toBeEnabled()
+  })
 
   it('removes a pending close when the session no longer exists', async () => {
     const client = createFakeCoreClient(CATALOG)

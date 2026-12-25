@@ -13,6 +13,7 @@ import {
   decodeBase64,
   newCommand,
   newUlid,
+  CoreClientError,
   HarnessListError,
   SESSION_CLOSE_PENDING,
   SESSION_SETUP_FAILED,
@@ -96,7 +97,8 @@ type SessionStatuses = Readonly<Record<string, SessionStatus>>
 
 interface OpenSubscription {
   stop: () => void
-  // Até a resposta de `session.open`; com falha na preparação, até o resultado final da assinatura.
+  // Até a resposta de `session.open` ou o primeiro evento; com falha na preparação, até o resultado
+  // final da assinatura.
   preparing: boolean
 }
 
@@ -344,14 +346,21 @@ export function App({
 
   /** Assina uma sessão aberta aqui desde o começo; `SessionReplay` descarta o que já foi visto. */
   const followOpened = useCallback(
-    (id: string, entry: OpenSubscription) => {
-      const stop = client.subscribe(SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
+    (id: string, entry: OpenSubscription, resumed = false) => {
+      const receive = (event: EventEnvelopeV1) => {
+        entry.preparing = false
+        receiveSession(event)
+      }
+      const stop = client.subscribe(SESSION_STREAM_PREFIX + id, 0, receive, (code) => {
         if (openedSubscriptions.current.get(id) !== entry) return
         releaseOpened(id)
         if (code === SESSION_CLOSE_PENDING) {
           markSession(id, 'closing')
         } else if (entry.preparing) {
-          finishSession(id)
+          // Refeita, a assinatura recebe este código também com o fechamento automático em curso:
+          // a sessão fica na lista, com o botão de fechar.
+          if (resumed) markSession(id, 'setupFailed')
+          else finishSession(id)
         } else {
           markSession(id, 'ended')
         }
@@ -367,7 +376,7 @@ export function App({
     const opened = openedSubscriptions.current
     // A conexão pode cair entre a renderização e este efeito, e assinar sem ela é um erro.
     if (connection === 'connected' && client.getState() === 'connected') {
-      for (const [id, entry] of [...opened]) followOpened(id, entry)
+      for (const [id, entry] of [...opened]) followOpened(id, entry, true)
     }
     return () => {
       for (const entry of opened.values()) entry.stop()
@@ -630,9 +639,12 @@ export function App({
         entry.preparing = false
         reportSuccess()
       }
-    } catch {
-      releaseOpened(id)
-      cancelOpening()
+    } catch (error) {
+      // Sem resposta por queda da conexão, a sessão pode ter aberto: a reconexão volta a segui-la.
+      if (!(error instanceof CoreClientError)) {
+        releaseOpened(id)
+        cancelOpening()
+      }
       reportError()
     } finally {
       setOpening(false)
