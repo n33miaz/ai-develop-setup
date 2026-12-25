@@ -139,6 +139,26 @@ fn the_decision_comes_before_the_text_is_reduced() {
     assert_eq!(fixture.stored()[0].body, "");
 }
 
+/// The cut turns a longer name into the one of the work folder, with nothing written before.
+#[test]
+fn a_cut_that_leaves_a_work_folder_drops_the_event() {
+    let policy = format!("{ISOLATION}[capture]\nmax_body_bytes = 256\nbusy_timeout_ms = 20\n");
+    let fixture = Fixture::new(&policy);
+    let text = format!("{}C:/corporal", " ".repeat(249));
+    assert_eq!(text.len(), 260);
+    dropped(&fixture, &prompt(FOLDER, &text), Reason::CitesWorkFolder);
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+
+    // With a busy store it does not wait either.
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    let other = rusqlite::Connection::open(fixture.database()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let outcome = fixture.hook(&prompt(FOLDER, &text));
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(outcome, Outcome::Dropped(Reason::CitesWorkFolder));
+    assert!(fixture.spooled().is_empty());
+}
+
 #[test]
 fn secrets_are_replaced_before_the_body_is_cut() {
     let fixture = Fixture::new(&format!("{ISOLATION}[capture]\nmax_body_bytes = 256\n"));

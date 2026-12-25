@@ -12,7 +12,7 @@ Estado: `main` distribui todos os comandos; `hook`, `search`, `export` e `delete
 | `search`, `export`, `delete` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
 | `prune`, `backup`, `restore`, `health`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
 
-O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta e só então grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
+O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta, decide de novo sobre o texto que ficou e só então cria a chave ou grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
 - `memory-layers.toml`: valores do usuário sobre os padrões, opcional; só as chaves que mudam.
 - `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte que grava um evento consulta de novo a política e guarda até 8; o que ignora ou descarta o seu não mexe na fila. Cada arquivo, mesmo vazio, conta em blocos de 4 KiB para `capture.spool_max_mib`. Processos ao mesmo tempo podem passar desse teto em um evento cada.
