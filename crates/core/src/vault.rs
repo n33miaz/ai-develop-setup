@@ -10,6 +10,7 @@ pub enum SecretName {
     StorageKey,
     AuditAnchor,
     AuditDatabase,
+    MemoryKey,
     AuditAnchorFor([u8; 32]),
     ApiKey(ApiKeyName),
 }
@@ -20,6 +21,7 @@ impl SecretName {
             Self::StorageKey => "storage-key".into(),
             Self::AuditAnchor => "audit-anchor".into(),
             Self::AuditDatabase => "audit-database".into(),
+            Self::MemoryKey => "memory-key".into(),
             Self::AuditAnchorFor(id) => {
                 use fmt::Write;
                 let mut name = String::with_capacity("audit-anchor-".len() + 64);
@@ -87,6 +89,7 @@ impl TryFrom<&str> for SecretName {
             "storage-key" => Ok(Self::StorageKey),
             "audit-anchor" => Ok(Self::AuditAnchor),
             "audit-database" => Ok(Self::AuditDatabase),
+            "memory-key" => Ok(Self::MemoryKey),
             _ if name.starts_with(API_KEY_PREFIX) => {
                 ApiKeyName::new(&name[API_KEY_PREFIX.len()..]).map(Self::ApiKey)
             }
@@ -192,6 +195,7 @@ mod tests {
             SecretName::StorageKey,
             SecretName::AuditAnchor,
             SecretName::AuditDatabase,
+            SecretName::MemoryKey,
             SecretName::AuditAnchorFor([0xab; 32]),
             SecretName::ApiKey(ApiKeyName::new("provider-a/personal").unwrap()),
             SecretName::ApiKey(
@@ -200,6 +204,7 @@ mod tests {
         ] {
             assert_eq!(SecretName::try_from(name.as_str().as_ref()), Ok(name));
         }
+        assert_eq!(SecretName::MemoryKey.as_str(), "memory-key");
         for invalid in [
             "",
             "Storage-Key",
@@ -208,6 +213,9 @@ mod tests {
             "../storage-key",
             "urn:ads:vault:storage-key:1",
             "ads-test-storage-key",
+            "Memory-Key",
+            "memory-key ",
+            "memory-key-1",
             "other",
             "api-key/",
             "api-key/provider-a",
