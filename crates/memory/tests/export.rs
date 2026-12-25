@@ -529,23 +529,27 @@ fn every_spelling_has_one_answer_with_the_recorder_on_and_off() {
     };
     let events: Vec<_> = FOLDERS.iter().enumerate().map(one).collect();
     store.write(&events).unwrap();
-    for enabled in [true, false] {
-        let policy = policy(enabled, &[r"C:\corp"]);
-        let target = folder.join(format!("{enabled}.jsonl"));
+    let entries = [r"C:\corp", r"\\?\C:\corp", "//?/c:/CORP/", "/mnt/c/corp"];
+    let cases = entries
+        .iter()
+        .flat_map(|entry| [(entry, true), (entry, false)]);
+    for (case, (entry, enabled)) in cases.enumerate() {
+        let policy = policy(enabled, &[entry]);
+        let target = folder.join(format!("{case}.jsonl"));
         export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
         let events = read_back(&target).1;
         for (at, (name, left_out)) in FOLDERS.iter().enumerate() {
             let exported = ids(&events).contains(&id(at).as_str());
-            assert_eq!(exported, !left_out, "event, {enabled}, {name}");
+            assert_eq!(exported, !left_out, "event, {entry}, {enabled}, {name}");
             // None of these folders exists, so the others are refused for that.
             let target = Path::new(name).join("ads-export-absent/out.jsonl");
             let done = export(&store, &policy, &Filter::default(), &target, PAGE);
             let network = name.replace('\\', "/").starts_with("//");
             if target.is_absolute() && !network {
                 let excluded = done == Err(ExportError::TargetExcluded);
-                assert_eq!(excluded, *left_out, "target, {enabled}, {name}");
+                assert_eq!(excluded, *left_out, "target, {entry}, {enabled}, {name}");
             }
-            assert!(done.is_err(), "target, {enabled}, {name}");
+            assert!(done.is_err(), "target, {entry}, {enabled}, {name}");
         }
     }
 }
@@ -790,6 +794,69 @@ fn a_damaged_project_is_reported_as_tampered() {
         assert_eq!(done, Err(ExportError::Store(tampered)));
         assert!(names(&folder).is_empty());
     }
+}
+
+fn partial_file(folder: &Path) -> Option<PathBuf> {
+    let name = names(folder)
+        .into_iter()
+        .find(|name| name.ends_with(".tmp"))?;
+    Some(folder.join(name))
+}
+
+/// The handle does not let others remove the file, as those of some backup and scan programs.
+#[cfg(windows)]
+#[test]
+fn a_reader_of_the_temporary_file_does_not_make_it_stay_unnoticed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for damaged in [false, true] {
+        let folder = folder();
+        let keys = Keys::default();
+        let mut store = open_with(&folder, keys.clone());
+        store.write(&many()).unwrap();
+        if damaged {
+            let raw = Connection::open(folder.join("memory.db")).unwrap();
+            let sql = "UPDATE event SET title = zeroblob(64) WHERE id = 'e00'";
+            assert_eq!(raw.execute(sql, []).unwrap(), 1);
+        }
+        let reader = Arc::new(Mutex::new(None));
+        let (kept, inside) = (reader.clone(), folder.clone());
+        let act = move || {
+            let path = partial_file(&inside).expect("the export is running");
+            let opened = fs::OpenOptions::new().read(true).share_mode(3).open(path);
+            *kept.lock().unwrap() = Some(opened);
+        };
+        *keys.0.lock().unwrap() = Some((0, Box::new(act)));
+        let target = folder.join("out.jsonl");
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert!(reader.lock().unwrap().is_some(), "the reader tried");
+        let stayed = partial_file(&folder).is_some();
+        assert_eq!(stayed, done == Err(ExportError::FileLeft), "{done:?}");
+        assert_eq!(target.exists(), done.is_ok());
+        assert_eq!(done.is_ok(), !damaged && !stayed);
+    }
+}
+
+/// A folder in the place of the temporary file can be neither published nor removed as a file.
+#[cfg(unix)]
+#[test]
+fn a_temporary_file_that_cannot_be_removed_is_reported() {
+    let folder = folder();
+    let keys = Keys::default();
+    let mut store = open_with(&folder, keys.clone());
+    store.write(&many()).unwrap();
+    let inside = folder.clone();
+    let act = move || {
+        let path = partial_file(&inside).expect("the export is running");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(path).unwrap();
+    };
+    *keys.0.lock().unwrap() = Some((0, Box::new(act)));
+    let target = folder.join("out.jsonl");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    assert_eq!(done, Err(ExportError::FileLeft));
+    assert!(partial_file(&folder).is_some() && !target.exists());
 }
 
 const LIMITED: &str = "ADS_MEMORY_TEST_EXPORT_LIMITED";

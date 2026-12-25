@@ -271,23 +271,6 @@ impl MemoryLayersPolicy {
         self.recorder.enabled && self.recorder.allow_paid_provider
     }
 
-    /// Whether a working directory is inside a work folder. A path that cannot
-    /// be resolved to an absolute one counts as inside when folders exist.
-    pub fn is_isolated(&self, cwd: &str) -> bool {
-        if self.isolation.work_folders.is_empty() {
-            return false;
-        }
-        let cs = self.isolation.case_sensitive;
-        let Some(path) = split_path(cwd, cs) else {
-            return true;
-        };
-        self.isolation
-            .work_folders
-            .iter()
-            .filter_map(|folder| split_path(folder, cs))
-            .any(|folder| path.starts_with(&folder))
-    }
-
     /// Whether `folder` is inside a work folder in any known spelling, or cannot be
     /// proven outside: empty, relative or with `..`, because a link may precede it.
     /// So is a network or device path, which may lead to a local folder, except a drive
@@ -301,7 +284,7 @@ impl MemoryLayersPolicy {
         let text = folder.trim().replace('\\', "/");
         without_long_prefix(&text).is_none_or(|plain| {
             plain.starts_with("//")
-                || plain.starts_with("/??/")
+                || is_device_path(plain)
                 || self.listed_or_unproven(work_folders, plain)
         })
     }
@@ -316,8 +299,9 @@ impl MemoryLayersPolicy {
 
     /// The components of an absolute folder without `..`.
     fn proven_parts(&self, folder: &str) -> Option<Vec<String>> {
-        split_path(folder, self.isolation.case_sensitive)
-            .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."))
+        let text = folder.trim().replace('\\', "/");
+        split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
+            .filter(|_| !text.split('/').any(|part| part.trim() == ".."))
     }
 
     fn listed_or_unproven(&self, list: &[String], folder: &str) -> bool {
@@ -369,11 +353,12 @@ impl MemoryLayersPolicy {
             .map(|parts| folder_text(&parts))
     }
 
-    /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
+    /// Ids of stored sessions inside a work folder, by `in_work_folder`. Any id here
+    /// fails the check.
     pub fn isolation_violations<'a>(&self, stored: &[SessionRecord<'a>]) -> Vec<&'a str> {
         stored
             .iter()
-            .filter(|session| self.is_isolated(session.cwd))
+            .filter(|session| self.in_work_folder(session.cwd))
             .map(|session| session.id)
             .collect()
     }
@@ -436,6 +421,13 @@ fn without_long_prefix(text: &str) -> Option<&str> {
         }
         _ => Some(text),
     }
+}
+
+/// Whether a path names a device of Windows. The separators are `/`.
+fn is_device_path(text: &str) -> bool {
+    ["//./", "//?/", "/??/"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
 /// Splits an absolute path (drive or leading slash) into its components,
@@ -565,7 +557,8 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
     })
 }
 
-/// The folder as a drive path and as the mount forms of that drive. Empty for the root.
+/// The folder as a drive path, as the mount forms of that drive and as its administrative share
+/// (`\\host\c$`), of any host. Empty for the root.
 fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let parts = split_path(folder, case_sensitive).unwrap_or_default();
     let names: Vec<&str> = parts.iter().map(String::as_str).collect();
@@ -589,6 +582,7 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
                 format!("/{d}{tail}"),
                 format!("/mnt/{d}{tail}"),
                 format!("/cygdrive/{d}{tail}"),
+                format!("{d}${tail}"),
             ]
         })
         .collect()
@@ -662,15 +656,23 @@ fn deserialize_events<'de, D: Deserializer<'de>>(
     Ok(events)
 }
 
+/// The entries keep one spelling of the prefix and of the separators, as the judged folder.
 fn deserialize_folders<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
+    let plain = |folder: String| {
+        let text = folder.trim().replace('\\', "/");
+        let plain = without_long_prefix(&text).filter(|plain| !is_device_path(plain));
+        let plain = plain.ok_or_else(|| {
+            de::Error::custom(
+                "folders must not be device paths; write C:\\folder or \\\\?\\C:\\folder",
+            )
+        })?;
+        if split_path(plain, false).is_none() {
+            return Err(de::Error::custom("folders must be absolute paths"));
+        }
+        Ok(plain.to_owned())
+    };
     let folders = Vec::<String>::deserialize(deserializer)?;
-    if folders
-        .iter()
-        .any(|folder| split_path(folder, false).is_none())
-    {
-        return Err(de::Error::custom("folders must be absolute paths"));
-    }
-    Ok(folders)
+    folders.into_iter().map(plain).collect()
 }
