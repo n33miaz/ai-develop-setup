@@ -559,20 +559,20 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
 fn holds(folders: &[String], parts: &[String], case_sensitive: bool) -> bool {
     let names = parts.strip_prefix(&["/".to_owned()]).unwrap_or(parts);
     folders.iter().any(|folder| {
-        spellings(folder, case_sensitive).iter().any(|path| {
+        let own = spellings(folder, case_sensitive);
+        // Only a folder on a drive has more than one spelling.
+        let on_any_drive = own.len() == 1;
+        own.iter().any(|path| {
             let inner = is_mount(path);
             let listed: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-            // Any other path that starts at the root is only itself there.
-            let starts = if path.starts_with('/') && !inner {
-                1
-            } else {
-                names.len()
-            };
+            // Any other path that starts at the root is only itself there, or on a drive.
+            let anywhere = !path.starts_with('/') || inner;
             let dashed = dashed(path);
             listed.is_empty()
-                || (0..starts.min(names.len())).any(|at| {
-                    let rest = &names[at..];
-                    rest.len() >= listed.len()
+                || (0..names.len()).any(|at| {
+                    let (before, rest) = names.split_at(at);
+                    (anywhere || at == 0 || on_any_drive && ends_in_drive(before))
+                        && rest.len() >= listed.len()
                         && rest
                             .iter()
                             .zip(&listed)
@@ -583,6 +583,24 @@ fn holds(folders: &[String], parts: &[String], case_sensitive: bool) -> bool {
                     .any(|name| contains_name(name, &dashed, inner, "_"))
         })
     })
+}
+
+fn is_letter(name: &str) -> bool {
+    name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic()
+}
+
+/// Whether the last of these components is a drive, in any form of `spellings`.
+fn ends_in_drive(names: &[String]) -> bool {
+    let names: Vec<&str> = names.iter().map(|name| without_final_dots(name)).collect();
+    match names.as_slice() {
+        [drive] | [.., "mnt" | "cygdrive", drive] | [.., "mnt", "host", drive]
+            if is_letter(drive) =>
+        {
+            true
+        }
+        [.., drive] => drive.strip_suffix([':', '$']).is_some_and(is_letter),
+        [] => false,
+    }
 }
 
 /// A mount folder may be inside another root, such as the one of a distribution.
@@ -616,14 +634,13 @@ fn same_name(name: &str, listed: &str) -> bool {
 fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let parts = split_path(folder, case_sensitive).unwrap_or_default();
     let names: Vec<&str> = parts.iter().map(|part| without_final_dots(part)).collect();
-    let letter = |name: &str| name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic();
     let (drive, rest) = match names.as_slice() {
         ["/", "mnt" | "cygdrive", drive, rest @ ..] | ["/", "mnt", "host", drive, rest @ ..]
-            if letter(drive) =>
+            if is_letter(drive) =>
         {
             (Some(*drive), rest)
         }
-        ["/", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
+        ["/", drive, rest @ ..] if is_letter(drive) => (Some(*drive), rest),
         ["/", rest @ ..] => (None, rest),
         [drive, rest @ ..] => (Some(&drive[..1]), rest),
         [] => (None, &[][..]),

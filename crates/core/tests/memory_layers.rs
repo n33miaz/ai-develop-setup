@@ -601,6 +601,63 @@ fn a_work_folder_is_recognized_in_every_spelling() {
     );
 }
 
+/// Folders judged with the entry `/corp`, which names no drive. The same table as in
+/// `tools/test_memory_capture_guard.py`.
+const WITHOUT_DRIVE: [(&str, bool); 11] = [
+    ("/corp", true),
+    ("/corp/app", true),
+    ("C:/corp", true),
+    ("d:\\Corp\\app", true),
+    ("C:/corp./app", true),
+    ("\\\\?\\C:\\corp\\app", true),
+    ("C:/corp2", false),
+    ("C:/corp-old/app", false),
+    ("C:/dev/corp", false),
+    ("/srv/corp", false),
+    ("/mnt/c/dev/corp", false),
+];
+
+#[test]
+fn a_listed_folder_without_a_drive_covers_that_folder_on_any_drive() {
+    let work = recording("deny", "[]", "['/corp']");
+    for (folder, inside) in WITHOUT_DRIVE {
+        assert_eq!(work.in_work_folder(folder), inside, "{folder}");
+        assert_eq!(work.drops_mention(folder), inside, "{folder}");
+    }
+    // With the entry in the list of the capture, a network path is compared by its names.
+    let listed = recording("deny", "['/corp']", "[]");
+    for (folder, inside) in [
+        ("C:/corp/app", true),
+        ("/c/corp", true),
+        ("/mnt/c/corp/app", true),
+        ("/mnt/host/c/corp", true),
+        ("/cygdrive/d/corp", true),
+        ("/run/desktop/mnt/host/c/corp", true),
+        ("\\\\host\\c$\\corp\\app", true),
+        ("/cc/corp", false),
+        ("/srv/c/corp", false),
+        ("C:/d/corp", false),
+        ("/mnt/data/corp", false),
+        ("/mnt/host/corp", false),
+    ] {
+        let expected = if inside {
+            dropped(DropReason::FolderNotAllowed)
+        } else {
+            CaptureDecision::Keep
+        };
+        assert_eq!(
+            listed.capture_decision(folder, "text"),
+            expected,
+            "{folder}"
+        );
+    }
+    // An entry on a drive stays on that drive.
+    let drive = recording("deny", "[]", "['C:/corp']");
+    for folder in ["D:/corp", "/corp", "D:/c/corp"] {
+        assert!(!drive.in_work_folder(folder), "{folder}");
+    }
+}
+
 /// Spellings of one folder as an entry of a list.
 const ENTRIES: [&str; 10] = [
     "C:/work/Acme",

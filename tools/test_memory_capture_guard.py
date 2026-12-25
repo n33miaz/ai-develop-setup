@@ -63,6 +63,21 @@ LOOKALIKES = [
     "C:/work/../Acme",
 ]
 
+# Folders judged with the entry `/corp`, which names no drive.
+WITHOUT_DRIVE = [
+    ("/corp", True),
+    ("/corp/app", True),
+    ("C:/corp", True),
+    ("d:\\Corp\\app", True),
+    ("C:/corp./app", True),
+    ("\\\\?\\C:\\corp\\app", True),
+    ("C:/corp2", False),
+    ("C:/corp-old/app", False),
+    ("C:/dev/corp", False),
+    ("/srv/corp", False),
+    ("/mnt/c/dev/corp", False),
+]
+
 # Spellings of the guarded folder itself.
 ENTRIES = [
     "C:/work/Acme",
@@ -176,6 +191,12 @@ class GuardTest(unittest.TestCase):
             for text in LOOKALIKES:
                 with self.subTest(entry=entry, text=text):
                     self.assertFalse(guard.mentions(matchers, guard.event_text(text.encode())))
+
+    def test_a_guarded_folder_without_a_drive_covers_that_folder_on_any_drive(self):
+        matchers = guard.build_matchers(["/corp"])
+        for folder, inside in WITHOUT_DRIVE:
+            with self.subTest(folder=folder):
+                self.assertEqual(guard.inside(matchers, folder), inside)
 
     def test_a_drive_root_covers_its_mount_forms(self):
         for entry in ["C:\\", "C:/", "\\\\?\\C:\\", "/c", "/mnt/c/"]:
