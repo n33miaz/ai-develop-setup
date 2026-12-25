@@ -290,8 +290,9 @@ class RepeatedRunLayoutTest(unittest.TestCase):
     def test_nothing_runs_for_a_closed_pull_request(self):
         self.assertEqual(self.field("changes", "if"), OPEN)
         self.assertTrue(self.field("fix-tests", "if").startswith(f"{OPEN} && "))
+        self.assertEqual(self.field("terms", "if"), f"{OPEN} && vars.TERMS_CHECK == 'on'")
         self.assertEqual(self.field("ci-ok", "if"), f"always() && {OPEN}")
-        for job in set(self.jobs) - {"changes", "fix-tests", "ci-ok"}:
+        for job in set(self.jobs) - {"changes", "fix-tests", "terms", "ci-ok"}:
             with self.subTest(job):
                 self.assertEqual(self.field(job, "needs"), "changes")
                 self.assertNotRegex(self.field(job, "if"), r"always\(|cancelled\(|failure\(")
@@ -313,15 +314,17 @@ class RepeatedRunLayoutTest(unittest.TestCase):
         self.assertEqual(text.count("actions: read"), 1)
         self.assertIn("    permissions:\n      contents: read\n      actions: read\n", self.jobs["changes"])
 
-    def test_the_answer_reaches_every_job_but_the_one_that_reads_the_text(self):
+    def test_the_answer_reaches_every_job_that_depends_only_on_the_commit(self):
         changes = self.jobs["changes"]
         self.assertIn("      - name: %s\n" % (ci_reuse.STEP_NAME % "${{ github.base_ref }}"), changes)
         self.assertIn("      reuse: ${{ steps.reuse.outputs.reuse }}\n", changes)
         self.assertIn("          SAME_COMMIT_EDIT: ${{ %s }}\n" % SAME_COMMIT_EDIT, changes)
         # Without the filter step every output is empty, and an empty output selects no job.
         self.assertRegex(changes, r"id: filter\n +if: steps\.reuse\.outputs\.reuse != 'true'\n")
-        self.assertNotIn("reuse", self.jobs["fix-tests"])
-        for job in set(self.jobs) - {"changes", "fix-tests", "ci-ok"}:
+        # One reads the text; the other, a list and a switch kept outside the repository.
+        for job in ("fix-tests", "terms"):
+            self.assertNotIn("outputs.reuse", self.jobs[job])
+        for job in set(self.jobs) - {"changes", "fix-tests", "terms", "ci-ok"}:
             with self.subTest(job):
                 self.assertRegex(
                     self.field(job, "if"),

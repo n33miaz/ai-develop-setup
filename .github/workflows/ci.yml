@@ -100,11 +100,11 @@ jobs:
 
   terms:
     name: terms
-    needs: changes
     # Desligado por padrão: a lista de termos é privada e, enquanto o mantenedor não decidir guardá-la como segredo
     # do repositório, a conferência roda só na máquina dele, antes de cada push. Para ligar aqui: criar o segredo
     # FORBIDDEN_TERMS e a variável de repositório TERMS_CHECK = on. Ligado, o job falha fechado.
-    if: needs.changes.outputs.reuse != 'true' && vars.TERMS_CHECK == 'on'
+    # A lista e a chave mudam sem commit novo: roda também quando os outros jobs são reaproveitados.
+    if: github.event.pull_request.state != 'closed' && vars.TERMS_CHECK == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

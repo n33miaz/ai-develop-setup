@@ -122,6 +122,11 @@ class EveryWorkflowTest(unittest.TestCase):
         text = with_paths("    paths:\n      - a\n  push:\n    branches: [develop]\n    paths-ignore: [b]")
         self.assertEqual(trigger_paths(text), [("pull_request", "paths", "a"), ("push", "paths-ignore", "b")])
 
+    def test_an_input_named_paths_is_not_a_filter(self):
+        inputs = "    inputs:\n      paths:\n        type: string\n        description: x"
+        text = with_paths("    paths: [a]").replace("  workflow_dispatch:", f"  workflow_dispatch:\n{inputs}")
+        self.assertEqual(trigger_paths(text), [("pull_request", "paths", "a")])
+
     def test_unreadable_entries_are_rejected(self):
         for block in (
             "    paths: *shared",
@@ -174,6 +179,10 @@ class EveryWorkflowTest(unittest.TestCase):
             ("schedule", ("on:\n  schedule:\n    - cron: '1 1 * * 1'\n", job("w", None)), 0),
             ("never on develop", ("on:\n  pull_request:\n", job("w", None)), 2),
             ("other branch", ("on:\n  push:\n    branches: [main]\n", job("w", None)), 2),
+            ("develop ignored", ("on:\n  push:\n    branches-ignore: [develop]\n", job("w", None)), 2),
+            ("other branch ignored", ("on:\n  push:\n    branches-ignore: ['docs/**']\n", job("w", None)), 0),
+            ("every branch", ("on:\n  push:\n    branches: ['**']\n", job("w", None)), 0),
+            ("develop taken out", ("on:\n  push:\n    branches: ['**', '!develop']\n", job("w", None)), 2),
             ("only tags", ("on:\n  push:\n    tags: ['v*']\n", job("w", None)), 2),
             ("other system", (push, job("w", None, runner="windows-latest")), 1),
             ("other key", (push, job("w", None, key="shared-key: z")), 1),

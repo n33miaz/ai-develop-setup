@@ -133,7 +133,9 @@ def trigger_paths(text):
             continue
         width, name, value = len(key[1]), key[2], key[3].strip()
         if width == _indent(lines[start + 1]):
-            event = name
+            event, filters = name, _indent(lines[at]) if at < len(lines) else 0
+        elif width != filters:
+            continue  # Deeper than the filters of the event, such as an input named `paths`.
         if name not in ("paths", "paths-ignore"):
             if re.search(r"""[{,]\s*["']?paths""", value):
                 raise ValueError(f"unsupported YAML mapping in `{name}`")
@@ -191,10 +193,14 @@ def _runs_on_develop(header):
     push = re.search(r"(?m)^  push:.*\n((?:    .*\n?)*)", on)
     if not push:
         return False
-    branches = re.search(r"(?m)^    branches:(.*(?:\n      .*)*)", push[1])
+    branches = re.search(r"(?m)^    branches(-ignore)?:(.*(?:\n      .*)*)", push[1])
     if not branches:
         return "tags" not in push[1]
-    return "develop" in re.findall(r"[^\s\[\],\"']+", branches[1])
+    listed = False
+    for entry in re.findall(r"[^\s\[\],\"']+", branches[2]):
+        if entry != "-" and path_pattern(entry).fullmatch("develop"):
+            listed = not entry.startswith("!")
+    return listed != bool(branches[1])
 
 
 DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
