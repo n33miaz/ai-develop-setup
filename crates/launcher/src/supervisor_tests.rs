@@ -158,6 +158,85 @@ fn an_interrupt_during_the_last_sleep_still_fails_readiness() {
 }
 
 #[test]
+fn readiness_daemon_fixture() {
+    if let Some(directory) = std::env::var_os("ADS_TEST_READINESS_DAEMON") {
+        let restarted = Path::new(&directory).join("restarted");
+        if restarted.is_file() {
+            println!("probe: accept");
+            wait_for_release(&restarted.with_file_name("release"));
+        } else {
+            println!("probe: refuse");
+            fs::write(restarted, []).unwrap();
+            // The probe has failed by now, while this process is still ending.
+            thread::sleep(Duration::from_millis(400));
+            std::process::exit(HOST_UNAVAILABLE.into());
+        }
+    }
+}
+
+#[test]
+fn readiness_probe_fixture() {
+    if std::env::var_os("ADS_TEST_READINESS_PROBE").is_some() {
+        let accepted = io::stdin()
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| Some(line.split_once("probe: ")?.1 == "accept"));
+        std::process::exit(i32::from(accepted != Some(true)));
+    }
+}
+
+/// Runs a readiness check whose first probe fails. With `ending`, the daemon behind it exits
+/// right after because of the host, and the next one answers; otherwise it keeps running.
+fn readiness_after_a_failed_probe(ending: bool) -> io::Result<()> {
+    let dir = TestDir::new();
+    let mut settings = config();
+    settings.readiness_deadline = Some(Instant::now() + Duration::from_secs(30));
+    let command = |name: &str, variable: &str| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", name, "--nocapture"])
+            .env(variable, &dir.0)
+            .stderr(Stdio::null());
+        command
+    };
+    let daemon = if ending {
+        command(
+            "supervisor::tests::readiness_daemon_fixture",
+            "ADS_TEST_READINESS_DAEMON",
+        )
+    } else {
+        fixture(Some(&dir.0.join("release")))
+    };
+    let probe = if ending {
+        command(
+            "supervisor::tests::readiness_probe_fixture",
+            "ADS_TEST_READINESS_PROBE",
+        )
+    } else {
+        // An unknown argument makes the test harness fail at once.
+        let mut probe = Command::new(std::env::current_exe().unwrap());
+        probe.arg("--unknown-argument").stderr(Stdio::null());
+        probe
+    };
+    let host = fixture(Some(&dir.0.join("release")));
+    run(&settings, &dir.0, daemon, host, Some(probe))
+}
+
+#[test]
+fn a_probe_that_fails_because_its_daemon_is_ending_is_not_a_refusal() {
+    let result = readiness_after_a_failed_probe(true);
+    assert!(result.is_ok(), "the next daemon answered: {result:?}");
+}
+
+#[test]
+fn a_probe_refused_by_a_running_daemon_fails_before_the_deadline() {
+    let start = Instant::now();
+    let error = readiness_after_a_failed_probe(false).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
 fn child_fixture() {
     if let Some(path) = std::env::var_os("ADS_LAUNCHER_TEST_RELEASE") {
         wait_for_release(Path::new(&path));
