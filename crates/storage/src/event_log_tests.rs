@@ -804,7 +804,7 @@ fn rotation_reads_old_rows_with_older_key() {
 
 /// Runs `change` on a raw connection with every append-only trigger dropped,
 /// then recreates them with identical text so the schema check still passes.
-fn tamper_with(path: &Path, change: impl FnOnce(&Connection)) {
+pub(crate) fn tamper_with(path: &Path, change: impl FnOnce(&Connection)) {
     let c = Connection::open(path).unwrap();
     let triggers: Vec<(String, String)> = c
         .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'")
