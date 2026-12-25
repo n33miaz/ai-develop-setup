@@ -324,8 +324,10 @@ pub struct Restored {
 ///
 /// Nothing is written before the copy and the key are checked. An existing file or another key
 /// in the vault is refused and stays as it was. After an error there is neither a new file nor a
-/// new key; `NotUndone` says when one of them could not be removed. A process that is killed may
-/// leave a `.tmp` file or the key; the same call then works.
+/// new key; `NotUndone` says when one of them could not be removed. The exception is the key when
+/// `target` was taken meanwhile: it stays, because the store that took the name may depend on it,
+/// and a new try accepts it. A process that is killed may leave a `.tmp` file or the key; the
+/// same call then works.
 ///
 /// The caller runs one restore at a time for each vault entry. The new file holds what the copy
 /// holds, so events deleted after the copy was made are there again.
@@ -374,7 +376,9 @@ pub fn restore(
         }
     };
     let result = publish(&source, &hold(folder)?, file, true, |_| {}, ready);
-    if result.is_err() && stored.get() && vault.remove(name).is_err() {
+    // When the name was taken meanwhile, the store that took it may already depend on the key.
+    let taken = matches!(result, Err(CopyError::Exists));
+    if result.is_err() && !taken && stored.get() && vault.remove(name).is_err() {
         return Err(CopyError::NotUndone);
     }
     Ok(Restored {

@@ -5,13 +5,15 @@ mod common;
 use ads_core::memory_layers::MemoryLayersPolicy;
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::backup::{CopyError, restore};
-use ads_memory::recovery::{Code, RecoveryError};
+use ads_memory::recovery::{Code, NewCode, RecoveryError};
 use ads_memory::store::{MemoryError, Store};
 use ads_storage::StorageError;
 use common::*;
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
 use zeroize::ZeroizeOnDrop;
 
 const NAME: SecretName = SecretName::StorageKey;
@@ -21,7 +23,7 @@ const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// One entry, and what the vault does when it is asked to store.
 #[derive(Default)]
 struct TestVault {
-    entry: RefCell<Option<Vec<u8>>>,
+    entry: Rc<RefCell<Option<Vec<u8>>>>,
     on_store: Option<Box<dyn Fn() -> Result<(), VaultError>>>,
     stores: Cell<u32>,
     /// Refuses to remove.
@@ -78,9 +80,18 @@ fn new_store() -> (Store, PathBuf) {
     (store, path)
 }
 
-fn new_code(store: &mut Store) -> Code {
+/// The first of the two steps: nothing is stored yet.
+fn made(store: &Store) -> NewCode {
     let vault = TestVault::with(&KEY);
     store.create_recovery_code(&vault, NAME).unwrap()
+}
+
+/// Both steps: the code is made, and typed back by its owner.
+fn new_code(store: &mut Store) -> Code {
+    let new = made(store);
+    let typed = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &typed).unwrap();
+    typed
 }
 
 /// A store with a code, one copy of it, and the code.
@@ -311,7 +322,7 @@ fn a_new_code_opens_only_the_copies_made_after_it() {
 
 #[test]
 fn a_code_is_made_only_with_the_key_of_the_store() {
-    let mut store = new_store().0;
+    let store = new_store().0;
     assert!(!store.has_recovery_code().unwrap());
     let cases = [
         (TestVault::default(), RecoveryError::NoKey),
@@ -368,7 +379,7 @@ fn a_vault_with_another_key_is_refused_and_kept() {
 }
 
 #[test]
-fn a_failure_between_the_steps_leaves_no_file_and_no_key() {
+fn a_failure_between_the_steps_leaves_no_new_file() {
     let (_, copy, code) = copied();
 
     // The vault fails after it kept the key.
@@ -393,7 +404,8 @@ fn a_failure_between_the_steps_leaves_no_file_and_no_key() {
     assert_eq!(result.unwrap_err(), CopyError::Exists);
     assert_eq!(names(&folder), ["memory.db"]);
     assert_eq!(fs::read(&target).unwrap(), b"mine");
-    assert!(vault.key().is_none());
+    // Whoever took it may depend on the key.
+    assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
 
     // The folder cannot be flushed after the file got its name.
     let (vault, folder) = (TestVault::default(), private_folder());
@@ -565,6 +577,125 @@ fn without_the_code_in_the_policy_a_copy_opens_only_with_the_vault() {
         restore(&copy, &target, &vault, NAME, None).unwrap().events,
         2
     );
+}
+
+#[test]
+fn a_second_restore_inside_the_first_keeps_the_key_it_depends_on() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    let entry = Rc::<RefCell<Option<Vec<u8>>>>::default();
+    let second = {
+        let (copy, target, entry) = (copy.clone(), target.clone(), entry.clone());
+        let code = Code::parse(&code.groups()).unwrap();
+        move || {
+            let vault = TestVault {
+                entry: entry.clone(),
+                ..TestVault::default()
+            };
+            let restored = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap();
+            assert_eq!((restored.events, restored.key_stored), (2, false));
+            Ok(())
+        }
+    };
+    let vault = TestVault {
+        entry,
+        ..TestVault::acting(second)
+    };
+    let first = restore(&copy, &target, &vault, NAME, Some(&code));
+    assert_eq!(first.unwrap_err(), CopyError::Exists);
+    assert_eq!(names(&folder), ["memory.db"]);
+    assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
+    assert_eq!(open(&target).session("session-1").unwrap().len(), 2);
+    // A new try accepts the key that stayed.
+    let again = private_folder().join("memory.db");
+    let restored = restore(&copy, &again, &vault, NAME, Some(&code)).unwrap();
+    assert!(!restored.key_stored);
+}
+
+const HELPER: &str = "ADS_MEMORY_TEST_NEW_CODE";
+
+#[test]
+#[ignore = "runs as a child of a_process_that_ends_between_the_steps_changes_nothing"]
+fn process_that_makes_a_code() {
+    let Ok(path) = std::env::var(HELPER) else {
+        return;
+    };
+    let store = open(Path::new(&path));
+    let _new = made(&store);
+    // Without closing the store.
+    std::process::exit(0);
+}
+
+fn make_in_a_process_that_ends(path: &Path) {
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "process_that_makes_a_code", "--ignored"])
+        .env(HELPER, path)
+        .status();
+    assert!(status.unwrap().success());
+}
+
+#[test]
+fn a_process_that_ends_between_the_steps_changes_nothing() {
+    let (store, path) = new_store();
+    drop(store);
+    let policy = required(&private_folder());
+    make_in_a_process_that_ends(&path);
+    let mut store = open(&path);
+    assert!(!store.has_recovery_code().unwrap());
+    let refused = store.backup(&policy, PROFILE, None, NOW).unwrap_err();
+    assert_eq!(refused, CopyError::CodeRequired);
+
+    let previous = new_code(&mut store);
+    drop(store);
+    make_in_a_process_that_ends(&path);
+    let store = open(&path);
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let target = private_folder().join("memory.db");
+    let vault = TestVault::default();
+    restore(&copy, &target, &vault, NAME, Some(&previous)).unwrap();
+}
+
+#[test]
+fn a_wrong_code_typed_back_changes_nothing() {
+    let mut store = new_store().0;
+    let policy = required(&private_folder());
+    let new = made(&store);
+    let other = Code::parse(&made(&store).groups()).unwrap();
+    let foreign = new_code(&mut new_store().0);
+    for typed in [&other, &foreign] {
+        let refused = store.confirm_recovery_code(&new, typed).unwrap_err();
+        assert_eq!(refused, RecoveryError::NotConfirmed);
+        assert!(!store.has_recovery_code().unwrap());
+        let refused = store.backup(&policy, PROFILE, None, NOW).unwrap_err();
+        assert_eq!(refused, CopyError::CodeRequired);
+    }
+    // The owner may type it again.
+    let first = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &first).unwrap();
+
+    let next = made(&store);
+    let refused = store.confirm_recovery_code(&next, &first).unwrap_err();
+    assert_eq!(refused, RecoveryError::NotConfirmed);
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let target = private_folder().join("memory.db");
+    restore(&copy, &target, &TestVault::default(), NAME, Some(&first)).unwrap();
+    self::refused(
+        &copy,
+        &Code::parse(&next.groups()).unwrap(),
+        RecoveryError::WrongCode,
+    );
+}
+
+#[test]
+fn a_new_code_is_confirmed_only_in_its_own_store() {
+    let new = made(&new_store().0);
+    let typed = Code::parse(&new.groups()).unwrap();
+    let mut other = new_store().0;
+    let refused = other.confirm_recovery_code(&new, &typed).unwrap_err();
+    assert_eq!(refused, RecoveryError::OtherStore);
+    assert!(!other.has_recovery_code().unwrap());
+    assert_eq!(format!("{new:?}"), "NewCode { .. }");
 }
 
 #[cfg(unix)]
