@@ -22,9 +22,12 @@ dump() {
     adb exec-out cat /sdcard/ui.xml >"$out/ui.xml"
 }
 drawn() { dump && grep -qF "$text" "$out/ui.xml"; }
+# Leaves in `missed` when the last look without the text began.
 wait_drawn() {
-  local deadline=$((SECONDS + limit))
-  until drawn; do
+  local deadline=$((SECONDS + limit)) look
+  missed=$(now)
+  while look=$(now) && ! drawn; do
+    missed=$look
     [ "$SECONDS" -lt "$deadline" ] || return 1
   done
 }
@@ -42,6 +45,31 @@ for node in ET.parse(sys.argv[1]).iter("node"):
     if text and node.get("package") == "local.ads.shell":
         print(" ", node.get("bounds"), text[:60])
 PY
+}
+# Locks the screen to a rotation and waits until the app has that shape: 0 is portrait, 1 is landscape.
+turn() {
+  local shape
+  adb shell wm user-rotation lock "$1"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if drawn; then
+      shape=$(python3 - "$out/ui.xml" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if node.get("package") == "local.ads.shell":
+        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+        print(int(right - left > bottom - top))
+        break
+PY
+      )
+      [ "$shape" != "$1" ] || return 0
+    fi
+    sleep 1
+  done
+  adb shell dumpsys window displays | grep -iE 'rotation|orientation' | head -n 20 || true
+  return 1
 }
 app_pid() { adb shell pidof "$app" | tr -d '\r' || true; }
 same_process() { [ "$(app_pid)" = "$pid" ] || fail "the app closed by itself ($1)"; }
@@ -76,8 +104,7 @@ until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]
 done
 report "emulator start: $(($(now) - boot)) ms"
 adb shell settings put global hide_error_dialogs 1
-adb shell settings put system accelerometer_rotation 0
-adb shell settings put system user_rotation 0
+adb shell wm user-rotation lock 0
 
 report "package: $(stat -c %s "$apk") bytes"
 adb install -r "$apk"
@@ -86,28 +113,37 @@ report "webview: $(adb shell dumpsys webviewupdate | tr -d '\r' | sed -n 's/^ *C
 start=$(now)
 adb shell am start -W -n "$app/.MainActivity" | tee "$out/am-start.txt"
 wait_drawn || { picture not-drawn; fail "the interface text did not appear in $limit s"; }
-report "start to drawn interface: at most $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
+report "start to drawn interface: between $((missed - start)) and $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
 pid=$(app_pid)
 [ -n "$pid" ] || fail "the app closed by itself (after drawing)"
 sleep 2
 picture portrait
 layout portrait
 
-adb shell settings put system user_rotation 1
-sleep 3
-wait_drawn || { picture not-drawn-landscape; fail "the interface text did not appear in landscape"; }
+turn 1 || { picture not-drawn-landscape; fail "the interface did not turn to landscape with its text"; }
 picture landscape
 layout landscape
 same_process "landscape"
 
 # Extra pictures of the menu and of the keyboard; they never decide the result.
-adb shell settings put system user_rotation 0
-sleep 3
-if dump && tap Menu; then
+turn 0 || report "portrait again: no"
+# Taps `$1` and tells whether `$2` shows up.
+try_tap() {
+  if ! dump || ! tap "$1"; then
+    report "touch on $1: not tried"
+    return
+  fi
   sleep 2
-  picture menu
-  dump && layout menu && tap Menu && sleep 1
-fi || report "menu: no picture"
+  picture "touch-$3"
+  if dump && grep -qiF "$2" "$out/ui.xml"; then
+    report "touch on $1: opens"
+  else
+    report "touch on $1: no effect"
+  fi
+}
+try_tap Menu "Task inbox" menu
+layout menu
+try_tap "Usage and accounts" "Next session" usage
 read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
 adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
 sleep 3

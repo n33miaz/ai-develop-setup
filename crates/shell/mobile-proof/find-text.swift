@@ -1,14 +1,15 @@
 // Reads the text of pictures of the screen.
-// find-text <text> <picture>...   prints the first picture that shows the text
-// find-text --layout <picture>    prints each line of text with its box, in pixels
+// find-text <text> <turns> <picture>...   prints the first picture that shows the text and the clockwise
+//                                         turn, one of the comma separated `turns`, that makes it upright
+// find-text --layout <picture>            prints each line of text with its box, in pixels
 import Foundation
 import ImageIO
 import Vision
 
-func read(_ path: String) -> [VNRecognizedTextObservation] {
+func read(_ path: String, _ turn: CGImagePropertyOrientation = .up) -> [VNRecognizedTextObservation] {
     let request = VNRecognizeTextRequest()
     request.recognitionLanguages = ["en-US"]
-    try? VNImageRequestHandler(url: URL(fileURLWithPath: path)).perform([request])
+    try? VNImageRequestHandler(url: URL(fileURLWithPath: path), orientation: turn).perform([request])
     return request.results ?? []
 }
 
@@ -32,9 +33,15 @@ if arguments[1] == "--layout" {
     }
     exit(0)
 }
-for path in arguments.dropFirst(2)
-where read(path).map(text).joined(separator: " ").lowercased().contains(arguments[1].lowercased()) {
-    print(path)
-    exit(0)
+let orientations: [String: CGImagePropertyOrientation] = ["0": .up, "90": .right, "270": .left]
+let wanted = arguments[1].lowercased()
+for path in arguments.dropFirst(3) {
+    for turn in arguments[2].split(separator: ",").map(String.init) {
+        let lines = read(path, orientations[turn]!).map(text).joined(separator: " ")
+        if lines.lowercased().contains(wanted) {
+            print(path, turn)
+            exit(0)
+        }
+    }
 }
 exit(1)

@@ -20,22 +20,14 @@ fail() {
 }
 shot() { xcrun simctl io "$device" screenshot "$1" >/dev/null 2>&1; }
 side() { sips -g "$1" "$2" | awk 'END { print $2 }'; }
-# The screenshot keeps the panel upright: a landscape picture is turned until its text reads.
-upright() {
-  local turn
-  for turn in 0 90 270; do
-    sips -r "$turn" "$1" --out "$2" >/dev/null
-    "$work/find-text" "$text" "$2" >/dev/null && return
-  done
-  return 1
-}
 layout() {
   report "layout $1:"
   "$work/find-text" --layout "$out/$1.png" | tee -a "$out/result.txt"
 }
-# Starts the app, takes a picture `$1` and leaves the time to the first one with the text in `drawn_ms`.
+# Starts the app, takes a picture `$1`, upright after one of the turns `$2`, and leaves in `drawn` when the
+# text appeared. The simulator keeps the panel of a landscape app in portrait, so its text comes sideways.
 open_and_wait() {
-  local name=$1 start deadline frames="$work/$1" found="" at
+  local name=$1 turns=$2 start deadline frames="$work/$1" found="" turned frame before="" at
   mkdir -p "$frames"
   start=$(now)
   pid=$(xcrun simctl launch "$device" "$app" | awk '{ print $NF }')
@@ -48,7 +40,7 @@ open_and_wait() {
       shot "$frames/$at.png" && batch+=("$frames/$at.png")
     done
     [ ${#batch[@]} -gt 0 ] || continue
-    found=$("$work/find-text" "$text" "${batch[@]}" || true)
+    found=$("$work/find-text" "$text" "$turns" "${batch[@]}" || true)
   done
   sleep 2
   shot "$work/$name.png"
@@ -56,7 +48,13 @@ open_and_wait() {
     cp "$work/$name.png" "$out/not-drawn-$name.png"
     fail "the interface text did not appear in $limit s ($name)"
   fi
-  drawn_ms=$((10#$(basename "$found" .png)))
+  read -r found turned <<<"$found"
+  for frame in "$frames"/*.png; do
+    [ "$frame" != "$found" ] || break
+    before=$(basename "$frame" .png)
+  done
+  drawn="between $((10#${before:-0})) and $((10#$(basename "$found" .png))) ms"
+  sips -r "$turned" "$work/$name.png" --out "$out/$name.png" >/dev/null
   kill -0 "$pid" 2>/dev/null || fail "the app closed by itself ($name)"
 }
 
@@ -92,9 +90,8 @@ ditto -c -k --keepParent "$bundle" "$work/app.zip"
 report "package: $(($(du -sk "$bundle" | cut -f 1) * 1024)) bytes, $(stat -f %z "$work/app.zip") bytes zipped"
 
 xcrun simctl install "$device" "$bundle"
-open_and_wait portrait
-report "start to drawn interface: at most $drawn_ms ms (portrait, first start)"
-cp "$work/portrait.png" "$out/portrait.png"
+open_and_wait portrait 0
+report "start to drawn interface: $drawn (portrait, first start)"
 layout portrait
 sleep 5
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (portrait)"
@@ -106,9 +103,8 @@ ditto "$bundle" "$turned"
 plutil -replace UISupportedInterfaceOrientations -json '["UIInterfaceOrientationLandscapeRight"]' "$turned/Info.plist"
 codesign --force --sign - "$turned"
 xcrun simctl install "$device" "$turned"
-open_and_wait landscape
-report "start to drawn interface: at most $drawn_ms ms (landscape, second start)"
-upright "$work/landscape.png" "$out/landscape.png" || fail "the landscape text did not read"
+open_and_wait landscape 90,270
+report "start to drawn interface: $drawn (landscape, second start)"
 [ "$(side pixelWidth "$out/landscape.png")" -gt "$(side pixelHeight "$out/landscape.png")" ] ||
   fail "the app did not turn to landscape"
 layout landscape
