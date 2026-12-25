@@ -271,7 +271,8 @@ impl Offer {
         {
             return Err(AcceptError::OtherTrigger);
         }
-        check_consent_record(record, &self.owner_id, consent).map_err(AcceptError::Record)?;
+        check_consent_record(record, &self.owner_id, consent, handoff)
+            .map_err(AcceptError::Record)?;
         if accepted != choice {
             return Err(AcceptError::OtherRoute);
         }

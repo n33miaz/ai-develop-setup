@@ -7,3 +7,8 @@ mode = "propose"
 # A partir de 80%, propõe com margem para concluir o turno atual.
 # Sem medição da janela, o tamanho do contexto não dispara proposta.
 context_threshold_pct = 80
+
+# Tolerância de relógio, em segundos inteiros de 0 a 300, entre o aceite e o
+# registro da passagem. O aceite pode ser anterior ou igual à criação do
+# registro, ou posterior a ela por no máximo este valor. Padrão: 5.
+max_consent_clock_drift_secs = 5

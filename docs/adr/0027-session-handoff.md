@@ -14,6 +14,8 @@ O padrão é `propose`, que autoriza a continuidade após o aceite. Cada passage
 
 Regra única para os dois modos ativos: nenhuma passagem segue sem consentimento confirmado para ela. Em `auto-with-consent`, só as passagens por contexto e por troca de conta podem ser iniciadas automaticamente depois desse consentimento. O gatilho `model_refusal` nunca é automático, em nenhum modo: começa sempre por uma proposta com as alternativas e só segue com um aceite específico, emitido por um aparelho do dono da linhagem, que nomeia a alternativa escolhida. Após recusa ou interrupção por filtro, o destino respeita as políticas aplicáveis a ele.
 
+O aceite antecede o registro: o instante do evento de consentimento (`event.ts`) deve ser anterior ou igual à criação do registro (`record.created_at`). Como o aparelho e o produto usam relógios próprios, o evento pode ser posterior à criação por no máximo `max_consent_clock_drift_secs`, inteiro de 0 a 300 com padrão 5 em [`defaults/handoff.toml`](../../defaults/handoff.toml). Com 0, qualquer evento posterior à criação é recusado. A comparação é entre instantes, com frações de segundo, e um instante ilegível recusa a passagem. A regra vale para todos os gatilhos, inclusive a recusa de modelo.
+
 ### Documento de estado
 
 O documento tem sete campos obrigatórios.
