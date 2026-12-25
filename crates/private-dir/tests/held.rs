@@ -3,7 +3,8 @@
 use ads_private_dir::{ControlDir, is_held, lacks_hard_links};
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// The path of a new folder of one test.
 fn folder(label: &str) -> PathBuf {
@@ -83,16 +84,91 @@ fn a_new_file_never_takes_the_name_of_another() {
     assert_eq!(read("free"), "new");
     // Only Unix, which links, keeps the first name.
     assert_eq!(folder.has_entry("part").unwrap(), cfg!(unix));
-    for name in ["", ".", "..", "a/b"] {
-        assert!(folder.create_new_file(name).is_err(), "{name:?}");
-        assert!(
-            folder.name_new_file(&file, "part", name).is_err(),
-            "{name:?}"
-        );
-    }
     folder.remove_new_file(&file, "free").unwrap();
     drop(file);
     assert!(!folder.has_entry("free").unwrap());
+}
+
+/// Every path below `root`, with the size of the files.
+fn tree(root: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let metadata = entry.metadata().unwrap();
+        if metadata.is_dir() {
+            found.push((entry.path(), 0));
+            found.extend(tree(&entry.path()));
+        } else {
+            found.push((entry.path(), metadata.len()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn every_operation_takes_only_a_plain_name() {
+    let root = folder("plain-names");
+    let outside = ControlDir::open_user_owned(&root, true).unwrap();
+    let held = ControlDir::open_user_owned(&root.join("held"), true).unwrap();
+    ControlDir::open_user_owned(&root.join("held/a"), true).unwrap();
+    drop(outside.create_new_file("x").unwrap());
+    let part = held.create_new_file("part").unwrap();
+
+    type Operation<'a> = &'a dyn Fn(&str) -> std::io::Result<()>;
+    let now = SystemTime::now();
+    let operations: &[(&str, Operation)] = &[
+        ("open_private_file", &|name| {
+            held.open_private_file(name).map(drop)
+        }),
+        ("lock_file", &|name| held.lock_file(name).map(drop)),
+        ("has_entry", &|name| held.has_entry(name).map(drop)),
+        ("create_new_file", &|name| {
+            held.create_new_file(name).map(drop)
+        }),
+        ("name_new_file from", &|name| {
+            held.name_new_file(&part, name, "final")
+        }),
+        ("name_new_file to", &|name| {
+            held.name_new_file(&part, "part", name)
+        }),
+        ("remove_new_file", &|name| held.remove_new_file(&part, name)),
+        ("publish", &|name| held.publish(name, b"new")),
+        ("signal", &|name| held.signal(name, true).map(drop)),
+        ("dated_signal", &|name| {
+            held.dated_signal(name, now, false).map(drop)
+        }),
+        #[cfg(windows)]
+        ("check_user_owned_file_if_present", &|name| {
+            held.check_user_owned_file_if_present(name)
+        }),
+        #[cfg(windows)]
+        ("try_publish_with_temp name", &|name| {
+            held.try_publish_with_temp(name, "temp", b"new", fs::File::sync_all)
+                .map(drop)
+        }),
+        #[cfg(windows)]
+        ("try_publish_with_temp temp", &|name| {
+            held.try_publish_with_temp("final", name, b"new", fs::File::sync_all)
+                .map(drop)
+        }),
+    ];
+    let absolute = ["x", "new"].map(|name| root.join(name).to_str().unwrap().to_owned());
+    let names = ["../x", "../new", "a/b", "", ".", ".."];
+    let names = names.into_iter().chain(absolute.iter().map(String::as_str));
+
+    let mut wrong = Vec::new();
+    for name in names {
+        for (operation, run) in operations {
+            let before = tree(&root);
+            // Another error is of the system, which was given the name.
+            let refused = run(name).is_err_and(|error| error.to_string().contains("file name"));
+            if !refused || tree(&root) != before {
+                wrong.push((operation, name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Unix has to go by the name, and the name may be of another file by now.

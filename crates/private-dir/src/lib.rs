@@ -416,9 +416,9 @@ impl ControlDir {
     /// unless it is a plain file that only the user can reach.
     pub fn lock_file(&self, name: &str) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
+        self.check_name(name)?;
         #[cfg(windows)]
         {
-            self.check_name(name)?;
             let file = win::open_or_create(&self.dir, name, &self.local)?;
             if win::kind(&file)? != Kind::File {
                 return Err(refuse("is not a plain file"));
@@ -485,10 +485,10 @@ impl ControlDir {
     /// Gives `file`, created here as `from`, its final name, never over another file. On Unix it
     /// keeps the first name as well, until `remove_new_file`.
     pub fn name_new_file(&self, file: &File, from: &str, to: &str) -> io::Result<()> {
+        self.check_name(from)?;
         self.check_name(to)?;
         #[cfg(windows)]
         {
-            let _ = from;
             win::rename(file, &self.dir, to, false)
         }
         #[cfg(unix)]
@@ -542,6 +542,7 @@ impl ControlDir {
     /// Replaces the file `name` with `bytes` at once: a new private file is written, then
     /// moved over it.
     pub fn publish(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.check_name(name)?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -629,9 +630,9 @@ impl ControlDir {
         consume: bool,
         classify: impl FnOnce(&File) -> io::Result<Signal>,
     ) -> io::Result<Signal> {
+        self.check_name(name)?;
         #[cfg(windows)]
         {
-            self.check_name(name)?;
             let file = match win::open_to_remove(&self.dir, name) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
