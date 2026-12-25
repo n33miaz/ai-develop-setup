@@ -138,18 +138,18 @@ fn a_store_that_changes_during_the_copy_is_copied_again() {
 }
 
 #[test]
-fn a_file_system_without_hard_links_does_not_replace_a_file_either() {
-    let folder = folder("claim");
+fn a_name_comes_only_from_a_hard_link() {
+    let folder = folder("name");
     let (part, target) = (folder.join("part"), folder.join("target"));
+    // A link that cannot be made leaves nothing under the final name.
+    assert_eq!(name_new(&part, &target), Err(CopyError::NoHardLink));
+    assert!(!target.exists());
     fs::write(&part, "new").unwrap();
     fs::write(&target, "mine").unwrap();
-    assert_eq!(claim_name(&part, &target), Err(CopyError::Exists));
+    assert_eq!(name_new(&part, &target), Err(CopyError::Exists));
     assert_eq!(fs::read(&target).unwrap(), b"mine");
     fs::remove_file(&target).unwrap();
-    claim_name(&part, &target).unwrap();
+    name_new(&part, &target).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"new");
-    // A failed move gives the name back.
-    fs::remove_file(&target).unwrap();
-    assert!(claim_name(&part, &target).is_err() && !target.exists());
     remove(&folder);
 }

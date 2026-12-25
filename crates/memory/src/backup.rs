@@ -28,6 +28,8 @@ pub enum CopyError {
     Exists,
     /// It failed, and a new file or the key in the vault could not be removed.
     NotUndone,
+    /// The new file could not get its name. Without hard links there is no safe way to give it.
+    NoHardLink,
     Memory(MemoryError),
     Recovery(RecoveryError),
 }
@@ -46,6 +48,7 @@ impl fmt::Display for CopyError {
             Self::Damaged => "the copy is damaged or is not a memory copy",
             Self::Exists => "the file already exists; it was not replaced",
             Self::NotUndone => "it failed and left a new file, or the key in the vault",
+            Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::Memory(error) => return error.fmt(f),
             Self::Recovery(error) => return error.fmt(f),
         };
@@ -206,23 +209,12 @@ impl Drop for Part {
     }
 }
 
-/// Gives `part` its final name, never over another file.
+/// Gives `part` its final name, never over another file: only a hard link does that at once.
 fn name_new(part: &Path, target: &Path) -> Result<(), CopyError> {
-    match fs::hard_link(part, target) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(CopyError::Exists),
-        // A file system without hard links.
-        Err(_) => claim_name(part, target),
-    }
-}
-
-/// Takes the name with an empty file, which fails when it exists, and moves `part` over that.
-fn claim_name(part: &Path, target: &Path) -> Result<(), CopyError> {
-    match fs::File::create_new(target) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(CopyError::Exists),
-        Err(error) => Err(io_error(error).into()),
-        Ok(_) => fs::rename(part, target).or_else(|error| undo(target, io_error(error).into())),
-    }
+    fs::hard_link(part, target).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => CopyError::Exists,
+        _ => CopyError::NoHardLink,
+    })
 }
 
 /// Removes the new file `target` after `error`.
