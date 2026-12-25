@@ -1,6 +1,6 @@
 //! Opening the memory database, writing records to it and reading them back.
 
-use crate::schema;
+use crate::{inspect, schema};
 use ads_core::memory_layers::CaptureEvent;
 use ads_private_dir::{ControlDir, Identity, is_network_path};
 use ads_storage::StorageError;
@@ -65,10 +65,7 @@ impl std::error::Error for MemoryError {}
 
 impl From<StorageError> for MemoryError {
     fn from(error: StorageError) -> Self {
-        match error {
-            StorageError::Corrupt => Self::NotAMemoryFile,
-            other => Self::Storage(other),
-        }
+        Self::Storage(error)
     }
 }
 
@@ -87,13 +84,19 @@ impl From<CipherError> for MemoryError {
 /// The original text names the path, so only its category is kept.
 fn access_error(error: io::Error) -> MemoryError {
     match error.kind() {
-        // Windows also denies, for a moment, a file that another process is removing.
-        io::ErrorKind::PermissionDenied if cfg!(windows) && error.raw_os_error().is_some() => {
-            StorageError::Busy.into()
-        }
         io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => MemoryError::NotPrivate,
         _ => StorageError::from(error).into(),
     }
+}
+
+/// `access_error` for a file of the store. Windows also denies, for a moment, a file that another
+/// process is removing.
+pub(crate) fn file_error(error: io::Error) -> MemoryError {
+    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+    if cfg!(windows) && denied && error.raw_os_error().is_some() {
+        return StorageError::Busy.into();
+    }
+    access_error(error)
 }
 
 const KINDS: [(CaptureEvent, &str); 6] = [
@@ -110,8 +113,12 @@ fn kind_name(kind: CaptureEvent) -> &'static str {
     known.expect("every kind has a name").1
 }
 
+/// The names of `Record::imported` in the column `origin`.
+const ORIGINS: [(bool, &str); 2] = [(false, "recorded"), (true, "imported")];
+
 fn origin_name(imported: bool) -> &'static str {
-    if imported { "imported" } else { "recorded" }
+    let known = ORIGINS.iter().find(|(known, _)| *known == imported);
+    known.expect("both origins have a name").1
 }
 
 /// One name for all spellings of a folder; `None` when it is not absolute. The caller gives
@@ -276,15 +283,15 @@ fn hold_folder(path: &Path) -> Result<ControlDir, MemoryError> {
 }
 
 /// Checks one file of the store and tells whether it exists.
-fn check_file(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
+pub(crate) fn check_file(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
     #[cfg(windows)]
     let checked = folder.check_user_owned_file_if_present(name);
     #[cfg(windows)]
-    checked.map_err(access_error)?;
+    checked.map_err(file_error)?;
     // Not opened: on Unix, closing a second handle releases the locks SQLite has on the file.
     let meta = match fs::symlink_metadata(folder.path().join(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        found => found.map_err(access_error)?,
+        found => found.map_err(file_error)?,
     };
     #[cfg(unix)]
     let private = {
@@ -336,9 +343,13 @@ impl Store {
         let deadline = Instant::now() + busy_timeout;
         // SQLite does not wait for every lock while a file is created or its last user leaves.
         let (connection, key) = loop {
-            match connect(&folder, name, &*keys, busy_timeout) {
+            match connect(&folder, name, &*keys, busy_timeout, deadline) {
                 Err(MemoryError::Storage(StorageError::Busy)) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5));
+                }
+                // Only here: damage found later is damage to a file already known as a memory one.
+                Err(MemoryError::Storage(StorageError::Corrupt)) => {
+                    return Err(MemoryError::NotAMemoryFile);
                 }
                 result => break result?,
             }
@@ -464,6 +475,8 @@ impl Store {
         let altered = MemoryError::Storage(StorageError::Tampered);
         let kind: String = row.get("kind")?;
         let kind = KINDS.iter().find(|(_, name)| *name == kind);
+        let origin: String = row.get("origin")?;
+        let origin = ORIGINS.iter().find(|(_, name)| *name == origin);
         let project = row.get::<_, Option<[u8; 32]>>("project");
         let project = project.map_err(|_| altered)?.map(ProjectKey);
         let mut record = Record {
@@ -472,7 +485,7 @@ impl Store {
             tool: row.get("tool")?,
             kind: kind.ok_or(altered)?.0,
             time_ms: row.get("time_ms")?,
-            imported: row.get::<_, String>("origin")? == "imported",
+            imported: origin.ok_or(altered)?.0,
             folder: None,
             title: String::new(),
             body: String::new(),
@@ -541,13 +554,15 @@ fn connect(
     name: &str,
     keys: &dyn KeyProvider,
     busy_timeout: Duration,
+    deadline: Instant,
 ) -> Result<(Connection, FileKey), MemoryError> {
     for suffix in ["-wal", "-shm", "-journal"] {
         check_file(folder, &format!("{name}{suffix}"))?;
     }
+    inspect::wait(folder, name, deadline)?;
     if !check_file(folder, name)? {
         // Created private here; on Unix, SQLite gives its other files the access of this one.
-        folder.lock_file(name).map_err(access_error)?;
+        folder.lock_file(name).map_err(file_error)?;
     }
     let path = folder.path().join(name);
     let mut c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;

@@ -2,11 +2,12 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: `schema`, `store` e `delete` implementados e testados; os outros módulos estão vazios. Nenhum comando abre o armazenamento ainda, então nada é gravado no uso normal.
+Estado: `schema`, `inspect`, `store` e `delete` implementados e testados; os outros módulos estão vazios. Nenhum comando abre o armazenamento ainda, então nada é gravado no uso normal.
 
 | Módulo | Trabalho |
 |---|---|
 | `schema` | Tabelas e versão do banco. |
+| `inspect` | Conferência dos arquivos antes de o SQLite abri-los. |
 | `store` | Abertura do banco, gravação e leitura. |
 | `delete` | Apagamento, com marca sem conteúdo. |
 | `search` | Busca nos registros cifrados, com limite de tempo. |
@@ -22,13 +23,15 @@ Estado: `schema`, `store` e `delete` implementados e testados; os outros módulo
 
 São recusados, sem alterar o arquivo: caminho relativo ou de rede, pasta ou arquivo que outra conta alcança, chave errada, arquivo de outro programa e versão mais nova que a do programa.
 
+A conferência vem antes do SQLite, que ao abrir reaplica ou apaga o que outro programa deixou pendente. O começo do arquivo, e o da primeira página no log de escrita (`-wal`), precisam ser deste produto ou de um banco ainda vazio. Um `-journal`, ou um `-wal` ao lado de um arquivo vazio ou ausente, pode ser de outro processo que está criando o banco: a abertura espera por ele até o limite do banco ocupado e depois recusa. Um banco cuja criação só chegou ao log abre normalmente.
+
 ## O que fica em claro
 
 | Em claro | Cifrado |
 |---|---|
 | identificador, sessão, ferramenta, tipo, data, tamanho, origem e chave do projeto | pasta, título e corpo |
 
-Cada valor cifrado é preso à sua linha, à sua coluna e às colunas em claro da linha; valor trocado de lugar não abre. O tamanho é conferido depois de abrir.
+Cada valor cifrado é preso à sua linha, à sua coluna e às colunas em claro da linha; valor trocado de lugar não abre. Tipo ou origem fora dos nomes conhecidos também não. O tamanho é conferido depois de abrir.
 
 A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da chave da memória. Ela permite filtrar por projeto sem guardar o caminho em claro. Registro sem pasta, ou com pasta que não é absoluta, fica sem chave de projeto e só é apagado por sessão ou por período.
 
@@ -41,10 +44,10 @@ A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da cha
 1. `preview` conta os eventos de uma sessão, de um projeto, de uma pasta ou de um período e devolve um código. Não altera nada. A pasta vale em qualquer grafia e não inclui as subpastas; o período inclui o início e não inclui o fim.
 2. `delete` só apaga com esse código. Se a seleção é outra, ou se um evento entrou nela ou saiu dela depois da contagem, o código é recusado.
 3. Na mesma transação, cada evento apagado deixa uma marca com o identificador e a data do apagamento, sem conteúdo. Uma falha no meio desfaz tudo.
-4. Depois, o log de escrita é esvaziado, para o texto cifrado não ficar nele. Se outro processo segura o log, os eventos já estão apagados, `log_truncated` volta `false` e `truncate_log` tenta de novo.
+4. Depois, o log de escrita é esvaziado, para o texto cifrado não ficar nele. Se outro processo segura o log, os eventos já estão apagados, `log_truncated` volta `false` e `truncate_log` tenta de novo. `truncate_log` só responde `true` quando o log inteiro foi para o arquivo.
 
 A remoção das marcas depois de `delete.keep_tombstones_days` ainda não existe.
 
-Os erros são categorias: nunca trazem conteúdo, caminho nem identificador.
+Os erros são categorias: nunca trazem conteúdo, caminho nem identificador. Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
 
 O crate não acessa a rede: a [matriz de dependências](../../docs/dependency-matrix.md) proíbe as bibliotecas de rede.
