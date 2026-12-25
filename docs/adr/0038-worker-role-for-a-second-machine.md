@@ -4,7 +4,7 @@ Status: proposta. Complementa a [ADR 0023](0023-remote-session-encryption.md) co
 
 ## Contexto
 
-Quem tem dois computadores só usa um deles para as tarefas da fila. O segundo pode executar tarefas com as próprias ferramentas e contas, mas isso é uma permissão nova: até aqui, um aparelho remoto só observa e conduz sessões, ou para a fila. Esta ADR fixa o contrato entre as duas máquinas. Nada dela está implementado: faltam o transporte real do relé, a inscrição de aparelhos e o executor da fila.
+Quem tem dois computadores só usa um deles para as tarefas da fila. O segundo pode executar tarefas com as próprias ferramentas e contas, mas isso é uma permissão nova: até aqui, um aparelho remoto só observa e conduz sessões, ou para a fila. Esta ADR fixa o contrato entre as duas máquinas. Nada dela está implementado: faltam o relé publicado, a ligação do transporte no daemon, a inscrição de aparelhos e o executor da fila.
 
 "Principal" é a máquina que guarda a fila e o log. "Trabalhador" é a segunda máquina, do mesmo dono.
 

@@ -42,3 +42,4 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0036](0036-memory-layers.md) | 0036. Memory layers: one source per kind of information (complementa a 0027 e a 0031) | proposta |
 | [0037](0037-queue-task-execution.md) | 0037. Queue task execution (`queue.add` e executor, em duas fatias) | proposta |
 | [0038](0038-worker-role-for-a-second-machine.md) | 0038. Worker role for a second machine (complementa a 0023 e a 0037) | proposta |
+| [0039](0039-daemon-readiness-check-after-update.md) | 0039. Daemon readiness check after an update (detalha a 0015) | proposta |

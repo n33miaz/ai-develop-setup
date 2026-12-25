@@ -16,8 +16,11 @@ pub struct ReadinessSettings {
 impl ReadinessSettings {
     pub fn parse(text: &str) -> Result<Self, String> {
         let settings: Self = toml::from_str(text).map_err(|e| format!("readiness config: {e}"))?;
-        if settings.timeout_ms == 0 || settings.poll_ms == 0 {
-            return Err("readiness config: timeout_ms and poll_ms must be positive".into());
+        if !(1..=600_000).contains(&settings.timeout_ms) {
+            return Err("readiness config: timeout_ms must be between 1 and 600000".into());
+        }
+        if !(1..=settings.timeout_ms).contains(&settings.poll_ms) {
+            return Err("readiness config: poll_ms must be between 1 and timeout_ms".into());
         }
         Ok(settings)
     }
