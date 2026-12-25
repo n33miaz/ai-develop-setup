@@ -33,3 +33,12 @@ mantém as sessões existentes. Os parâmetros da janela ficam na
 O job `shell-check` empacota a interface e abre a janela real. A opção interna
 `--smoke-test` exige a feature `desktop-smoke` e encerra a casca após encaminhar pelo IPC a resposta à consulta `harness.list` enviada pela janela, com o mesmo id e válida por `command.harness.list.response:2`.
 O teste verifica que daemon e host continuam ativos.
+
+## Android e iPhone
+
+A biblioteca `ads_shell_lib` (`src/lib.rs`) tem a janela, usada pelo binário do
+desktop e pela entrada dos celulares. A bandeja, a entrada padrão e a ponte em
+loopback ficam só no binário do desktop. No celular, `tauri.android.conf.json` e
+`tauri.ios.conf.json` desligam `withGlobalTauri`; sem a ponte, a interface abre
+com os dados de exemplo. É uma prova, não um produto: veja
+[como ela roda e o que mostrou](../../docs/mobile-proof.md).

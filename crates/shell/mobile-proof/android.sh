@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Opens the debug APK in an emulator and fails unless the interface draws `PROOF_TEXT`.
+# usage: android.sh <apk> <system image> <output folder>
+set -euo pipefail
+
+apk=$1 image=$2 out=$3
+app=local.ads.shell
+text=${PROOF_TEXT:?}
+limit=${PROOF_LIMIT_SECONDS:?}
+mkdir -p "$out"
+
+now() { date +%s%3N; }
+report() { echo "$1" | tee -a "$out/result.txt"; }
+fail() {
+  echo "::error::$1"
+  report "FAILED: $1"
+  exit 1
+}
+# The screen as text: WebView publishes the page to the accessibility tree.
+dump() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 &&
+    adb exec-out cat /sdcard/ui.xml >"$out/ui.xml"
+}
+drawn() { dump && grep -qF "$text" "$out/ui.xml"; }
+wait_drawn() {
+  local deadline=$((SECONDS + limit))
+  until drawn; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+  done
+}
+picture() { adb exec-out screencap -p >"$out/$1.png"; }
+app_pid() { adb shell pidof "$app" | tr -d '\r' || true; }
+same_process() { [ "$(app_pid)" = "$pid" ] || fail "the app closed by itself ($1)"; }
+# Taps the centre of the first node whose text or description is exactly `$1`.
+tap() {
+  local bounds
+  bounds=$(grep -oE "<node [^>]*(text|content-desc)=\"$1\"[^>]*>" "$out/ui.xml" | head -n 1 |
+    sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
+  [ -n "$bounds" ] || return 1
+  # shellcheck disable=SC2086
+  set -- $bounds
+  adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
+}
+
+export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$out/../avd}
+mkdir -p "$ANDROID_AVD_HOME"
+sdk=$ANDROID_HOME
+echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n proof -k "$image" -d pixel_7
+"$sdk/emulator/emulator" -avd proof -no-window -no-audio -no-boot-anim -no-snapshot \
+  -camera-back none -camera-front none -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
+finish() {
+  adb logcat -d >"$out/logcat.txt" 2>/dev/null || true
+  adb emu kill >/dev/null 2>&1 || true
+}
+trap finish EXIT
+
+boot=$(now)
+timeout 300 adb wait-for-device || fail "the emulator did not start"
+until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+  [ $(($(now) - boot)) -lt 300000 ] || fail "the emulator did not finish starting"
+  sleep 1
+done
+report "emulator start: $(($(now) - boot)) ms"
+adb shell settings put global hide_error_dialogs 1
+adb shell settings put system accelerometer_rotation 0
+adb shell settings put system user_rotation 0
+
+report "package: $(stat -c %s "$apk") bytes"
+adb install -r "$apk"
+report "webview: $(adb shell dumpsys webviewupdate | tr -d '\r' | sed -n 's/^ *Current WebView package[^:]*: *//p')"
+
+start=$(now)
+adb shell am start -W -n "$app/.MainActivity" | tee "$out/am-start.txt"
+wait_drawn || { picture not-drawn; fail "the interface text did not appear in $limit s"; }
+report "start to drawn interface: at most $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
+pid=$(app_pid)
+[ -n "$pid" ] || fail "the app closed by itself (after drawing)"
+sleep 2
+picture portrait
+cp "$out/ui.xml" "$out/portrait.xml"
+
+adb shell settings put system user_rotation 1
+sleep 3
+wait_drawn || { picture not-drawn-landscape; fail "the interface text did not appear in landscape"; }
+picture landscape
+cp "$out/ui.xml" "$out/landscape.xml"
+same_process "landscape"
+
+# Extra pictures of the menu and of the keyboard; they never decide the result.
+adb shell settings put system user_rotation 0
+sleep 3
+if dump && tap Menu; then
+  sleep 2
+  picture menu
+  dump && tap Menu && sleep 1
+fi || report "menu: no picture"
+read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
+adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
+sleep 3
+picture touch-terminal
+report "keyboard after touching the terminal: $(adb shell dumpsys input_method | tr -d '\r' | grep -o 'mInputShown=[a-z]*' | sort -u | xargs)"
+
+same_process "end of the run"
+report "OPENED"
