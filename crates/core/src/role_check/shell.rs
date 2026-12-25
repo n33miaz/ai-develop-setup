@@ -893,7 +893,7 @@ impl Lexer {
                         }
                         Some(next) => {
                             self.quoted = true;
-                            self.push(next);
+                            self.push(if next == 'n' { '\n' } else { next });
                             self.pos += 1;
                         }
                         None => {}
@@ -1201,7 +1201,7 @@ impl Lexer {
                 },
                 c if c == escape => {
                     if let Some(next) = self.peek(0) {
-                        self.push(next);
+                        self.push(if next == 'n' { '\n' } else { next });
                         self.pos += 1;
                     }
                 }

@@ -248,3 +248,122 @@ fn invalid_configuration_is_refused() {
         assert!(RolePolicy::from_toml(&text).is_err());
     }
 }
+
+#[test]
+fn env_split_string_fails_closed() {
+    for_every_role(
+        &[
+            "env -S 'gh pr merge'",
+            "env -iS 'gh pr merge'",
+            "env -u HOME --split-string='gh pr merge'",
+            "sudo env --split 'gh pr merge'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &["env -uSHELL ls", "env A=1 sort -S 1G x"],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn trailer_fields_are_told_from_text_that_mentions_them() {
+    for_every_role(
+        &[
+            "git commit -m 'fix: x' -m 'Co-authored-by : A'",
+            "git commit -m'Co-authored-by: A'",
+            "git commit --message='Co-authored-by: A'",
+            "git commit --trailer='Co-authored-by : A' -m x",
+            "echo 'Co-authored-by : A' | git commit -F -",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &[
+            "git commit -m \"fix: x`n`nCo-authored-by: A\"",
+            "git commit -m x`n`nCo-authored-by:A",
+        ],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["git commit -m 'docs: explain Co-authored-by: headers'"],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn cmd_carets_do_not_hide_a_command() {
+    for command in ["cmd /c git ^push", "cmd /c 'git pu^sh'", "cmd /c git push"] {
+        let denied = Some(Rule::Publish);
+        assert_eq!(
+            run(Role::Worker, false, command, Dialect::Powershell),
+            denied,
+            "{command}"
+        );
+    }
+    for_every_role(&["cmd /c echo \"a^b\""], Dialect::Powershell, None);
+}
+
+#[test]
+fn end_of_options_marker_is_skipped_by_builtins() {
+    for_every_role(
+        &["eval -- gh pr merge", "eval -- 'gh pr merge'"],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &["source -- ./commit-agente.sh", ". -- ./commit-agente.sh"],
+        Dialect::Posix,
+        Some(Rule::AgentIdentity),
+    );
+}
+
+#[test]
+fn shell_option_values_are_not_taken_for_the_script() {
+    for_every_role(
+        &[
+            "bash --rcfile /dev/null -c 'gh pr merge'",
+            "bash -o pipefail -c 'gh pr merge'",
+            "bash -eo pipefail -c 'gh pr merge'",
+            "bash -c -x 'gh pr merge'",
+            "sh -c -- 'gh pr merge'",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &[
+            "pwsh -ExecutionPolicy Bypass -Command 'gh pr merge'",
+            "powershell -ep Bypass -w Hidden -c 'gh pr merge'",
+        ],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &["pwsh -Unknown value -c ls"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(&["bash -o pipefail tools/x.sh"], Dialect::Posix, None);
+}
+
+#[test]
+fn every_path_component_is_normalized() {
+    let text = DEFAULT_POLICY.replace("\"*.c\",", "\"app/**/*.md\",");
+    let custom = RolePolicy::from_toml(&text).expect("policy");
+    let session = custom.session(Role::Coordinator, None);
+    for path in [
+        "app./a.md",
+        "app /x./a.md",
+        "app::$INDEX_ALLOCATION/a.md",
+        "C:\\repo\\app.\\a.md",
+    ] {
+        let decision = custom.evaluate_edit(session, path);
+        assert_eq!(rule(decision), Some(Rule::CoordinatorProductEdit), "{path}");
+    }
+}

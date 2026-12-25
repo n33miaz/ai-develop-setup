@@ -151,6 +151,183 @@ fn bare(mut words: &[String]) -> &[String] {
     }
 }
 
+/// The value written together with its option, as in `--trailer=x` or `-amx`.
+fn attached_value(arg: &str) -> &str {
+    let value = match arg.strip_prefix("--") {
+        Some(long) => long.split_once('=').map(|(_, value)| value),
+        None => arg
+            .strip_prefix('-')
+            .and_then(|cluster| cluster.split_once('m'))
+            .map(|(_, value)| value),
+    };
+    value.unwrap_or(arg)
+}
+
+/// The arguments of a builtin after its end-of-options marker, when it has one.
+fn after_marker(args: &[String]) -> &[String] {
+    match args {
+        [marker, rest @ ..] if marker == "--" => rest,
+        _ => args,
+    }
+}
+
+/// Whether the options of `env` ask it to split a string.
+fn env_splits(args: &[String]) -> bool {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if let Some(long) = arg.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or(long);
+            if !name.is_empty() && "split-string".starts_with(name) {
+                return true;
+            }
+            if matches!(long, "unset" | "chdir") {
+                rest.next();
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-') {
+            for (at, option) in cluster.char_indices() {
+                match option {
+                    'S' => return true,
+                    // The value is the rest of the cluster or the next argument.
+                    'u' | 'C' => {
+                        if at + 1 == cluster.len() {
+                            rest.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else if !is_assignment(arg) {
+            break;
+        }
+    }
+    false
+}
+
+/// What a shell was asked to run.
+enum Operand<'a> {
+    Text(String),
+    File(&'a str),
+    Input,
+}
+
+fn posix_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
+    const SWITCHES: [&str; 10] = [
+        "debugger",
+        "help",
+        "login",
+        "noediting",
+        "noprofile",
+        "norc",
+        "posix",
+        "restricted",
+        "verbose",
+        "version",
+    ];
+    let mut rest = args.iter();
+    let mut runs_text = false;
+    let mut operand = None;
+    while let Some(arg) = rest.next() {
+        if arg == "--" || arg == "-" {
+            operand = rest.next();
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if matches!(long, "rcfile" | "init-file") {
+                rest.next();
+            } else if !SWITCHES.contains(&long) {
+                *unread = true;
+            }
+        } else if let Some(cluster) = arg.strip_prefix(['-', '+']) {
+            runs_text |= arg.starts_with('-') && cluster.contains('c');
+            for _ in cluster.chars().filter(|&c| c == 'o' || c == 'O') {
+                rest.next();
+            }
+        } else {
+            operand = Some(arg);
+            break;
+        }
+    }
+    match operand {
+        Some(text) if runs_text => Operand::Text(text.clone()),
+        Some(file) => Operand::File(file),
+        None => Operand::Input,
+    }
+}
+
+fn powershell_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
+    // Each name with the shortest prefix PowerShell takes for it.
+    const VALUED: [(&str, usize); 15] = [
+        ("configurationfile", 14),
+        ("configurationname", 6),
+        ("custompipename", 3),
+        ("ep", 2),
+        ("executionpolicy", 2),
+        ("if", 2),
+        ("inputformat", 3),
+        ("of", 2),
+        ("outputformat", 1),
+        ("psconsolefile", 3),
+        ("settingsfile", 2),
+        ("version", 1),
+        ("wd", 2),
+        ("windowstyle", 1),
+        ("workingdirectory", 2),
+    ];
+    const SWITCHES: [(&str, usize); 10] = [
+        ("?", 1),
+        ("help", 1),
+        ("interactive", 1),
+        ("login", 1),
+        ("mta", 3),
+        ("noexit", 3),
+        ("nologo", 3),
+        ("noninteractive", 4),
+        ("noprofile", 3),
+        ("sta", 3),
+    ];
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let flag = arg.to_ascii_lowercase();
+        let Some(option) = flag.strip_prefix('-') else {
+            return Operand::File(arg);
+        };
+        let option = option.strip_prefix('-').unwrap_or(option);
+        let is = |&(name, shortest): &(&str, usize)| {
+            option.len() >= shortest && name.starts_with(option)
+        };
+        if is(&("command", 1)) {
+            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+        } else if is(&("file", 1)) {
+            return rest
+                .next()
+                .map_or(Operand::Input, |file| Operand::File(file));
+        } else if is(&("encodedcommand", 1)) || option == "ec" {
+            *unread = true;
+            rest.next();
+        } else if VALUED.iter().any(is) {
+            rest.next();
+        } else if !SWITCHES.iter().any(is) {
+            *unread = true;
+        }
+    }
+    Operand::Input
+}
+
+fn cmd_operand(args: &[String]) -> Operand<'_> {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let flag = arg.to_ascii_lowercase();
+        if matches!(flag.as_str(), "/c" | "/k" | "//c" | "//k") {
+            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+        }
+        if !flag.starts_with(['/', '-']) {
+            return Operand::File(arg);
+        }
+    }
+    Operand::Input
+}
+
 impl RolePolicy {
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
@@ -275,11 +452,16 @@ impl RolePolicy {
             .any(|s| s.eq_ignore_ascii_case(&name))
     }
 
+    /// Whether a line of `text`, or of the value attached to its option, is a forbidden trailer.
     fn has_trailer(&self, text: &str) -> bool {
-        let text = text.to_ascii_lowercase();
-        self.forbidden_trailers.iter().any(|trailer| {
-            let trailer = trailer.to_ascii_lowercase();
-            text.contains(&format!("{trailer}:")) || text.contains(&format!("{trailer}="))
+        [text, attached_value(text)].iter().any(|text| {
+            text.lines().any(|line| {
+                let line = line.trim_start().to_ascii_lowercase();
+                self.forbidden_trailers.iter().any(|trailer| {
+                    line.strip_prefix(&trailer.to_ascii_lowercase())
+                        .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
+                })
+            })
         })
     }
 
@@ -309,7 +491,12 @@ impl RolePolicy {
             }
         }
         // A message built by a substitution or a pipe is in a body or in another command.
-        let piped = from_stdin && all.iter().flatten().any(|w| self.has_trailer(w));
+        // `printf` and `echo -e` turn a written `\n` into a line break.
+        let piped = from_stdin
+            && all
+                .iter()
+                .flatten()
+                .any(|w| self.has_trailer(&w.replace("\\n", "\n")));
         (piped || args.iter().chain(bodies).any(|t| self.has_trailer(t)))
             .then_some(Rule::CoauthorTrailer)
     }
@@ -326,52 +513,47 @@ impl RolePolicy {
     ) -> Option<Rule> {
         let (first, args) = words.split_first()?;
         let name = program(first);
-        let inner = match name.as_str() {
-            "bash" | "sh" | "zsh" | "dash" => Dialect::Posix,
-            "pwsh" | "powershell" | "cmd" => Dialect::Powershell,
-            "eval" | "iex" | "invoke-expression" => {
+        let (inner, operand) = match name.as_str() {
+            "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
+            "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(args, unread)),
+            "cmd" => (Dialect::Powershell, cmd_operand(args)),
+            "eval" => {
+                let text = after_marker(args).join(" ");
+                return self.script(session, &text, dialect, depth, unread);
+            }
+            "iex" | "invoke-expression" => {
                 return self.script(session, &args.join(" "), dialect, depth, unread);
             }
             "source" | "." => {
-                let script = args.first()?;
+                let script = after_marker(args).first()?;
                 return self
                     .is_forbidden_script(script)
                     .then_some(Rule::AgentIdentity);
             }
+            // `env -S` splits one argument into a command line that is not read here.
+            "env" => {
+                *unread |= env_splits(args);
+                return None;
+            }
             _ => return None,
         };
-        let mut rest = args.iter();
-        while let Some(arg) = rest.next() {
-            let flag = arg.to_ascii_lowercase();
-            let option = flag.strip_prefix('-');
-            let runs_text = match name.as_str() {
-                "cmd" => matches!(flag.as_str(), "/c" | "/k" | "//c" | "//k"),
-                "pwsh" | "powershell" => {
-                    let option = option.unwrap_or_default();
-                    if option.starts_with('e') && "encodedcommand".starts_with(option)
-                        || option == "ec"
-                    {
-                        *unread = true;
-                    }
-                    !option.is_empty() && "command".starts_with(option)
+        match operand {
+            Operand::Text(text) => {
+                let rule = self.script(session, &text, inner, depth, unread);
+                // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
+                if rule.is_some() || name != "cmd" || !text.contains('^') {
+                    return rule;
                 }
-                _ => option.is_some_and(|o| !o.starts_with('-') && o.contains('c')),
-            };
-            if runs_text {
-                let text = match inner {
-                    Dialect::Posix => rest.next()?.clone(),
-                    Dialect::Powershell => rest.cloned().collect::<Vec<_>>().join(" "),
-                };
-                return self.script(session, &text, inner, depth, unread);
+                self.script(session, &text.replace('^', ""), inner, depth, unread)
             }
-            if option.is_none() && !(name == "cmd" && flag.starts_with('/')) {
-                return self.is_forbidden_script(arg).then_some(Rule::AgentIdentity);
-            }
+            Operand::File(file) => self
+                .is_forbidden_script(file)
+                .then_some(Rule::AgentIdentity),
+            // No script and no text: the shell reads its input.
+            Operand::Input => bodies
+                .iter()
+                .find_map(|body| self.script(session, body, inner, depth, unread)),
         }
-        // No script and no text: the shell reads its input.
-        bodies
-            .iter()
-            .find_map(|body| self.script(session, body, inner, depth, unread))
     }
 
     fn is_product_code(&self, path: &str) -> bool {
@@ -387,9 +569,12 @@ impl RolePolicy {
             }
         }
         // Windows ignores trailing dots and spaces and reads `name::$DATA` as `name`.
-        if let Some(last) = parts.last_mut() {
-            let name = last.split(':').next().unwrap_or(last);
-            *last = name.trim_end_matches(['.', ' ']);
+        for part in &mut parts {
+            // A drive such as `c:` keeps its colon.
+            if !(part.len() == 2 && part.ends_with(':')) {
+                let name = part.split(':').next().unwrap_or(part);
+                *part = name.trim_end_matches(['.', ' ']);
+            }
         }
         self.coordinator_denied_paths.iter().any(|pattern| {
             let pattern = pattern.to_lowercase();
