@@ -23,6 +23,8 @@ struct TestVault {
     entry: RefCell<Option<Vec<u8>>>,
     on_store: Option<Box<dyn Fn() -> Result<(), VaultError>>>,
     stores: Cell<u32>,
+    /// Refuses to remove.
+    stuck: bool,
 }
 
 impl TestVault {
@@ -55,6 +57,9 @@ impl Vault for TestVault {
     }
     fn remove(&self, name: SecretName) -> Result<(), VaultError> {
         assert_eq!(name, NAME);
+        if self.stuck {
+            return Err(VaultError::Unavailable);
+        }
         *self.entry.borrow_mut() = None;
         Ok(())
     }
@@ -443,5 +448,47 @@ fn a_target_that_is_not_a_local_absolute_file_is_refused() {
     assert_eq!(
         run("//server/share/memory.db"),
         MemoryError::NetworkPath.into()
+    );
+}
+
+#[test]
+fn a_key_that_could_not_be_removed_is_reported() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let vault = TestVault {
+        stuck: true,
+        ..TestVault::acting(|| Err(VaultError::Unavailable))
+    };
+    let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+    assert_eq!(result.unwrap_err(), CopyError::NotUndone);
+    assert!(names(&folder).is_empty() && vault.key().is_some());
+}
+
+#[test]
+fn without_the_code_in_the_policy_a_copy_opens_only_with_the_vault() {
+    let (mut store, _) = new_store();
+    let code = new_code(&mut store);
+    let folder = private_folder();
+    let off = policy(&[
+        ("directory = \"\"", &directory(&folder)),
+        ("recovery_code = \"required\"", "recovery_code = \"off\""),
+    ]);
+    let copy = store.backup(&off, PROFILE, None, NOW).unwrap().path;
+    assert_eq!(names(&folder).len(), 1);
+    refused(&copy, &code, RecoveryError::NoCode);
+    // The sealed key is not in the free space of the copy either.
+    let with = store.backup(&required(&private_folder()), PROFILE, None, NOW);
+    let with = rusqlite::Connection::open(with.unwrap().path).unwrap();
+    let sealed: Vec<u8> = with
+        .query_row("SELECT sealed FROM recovery", [], |row| row.get(0))
+        .unwrap();
+    let bytes = fs::read(&copy).unwrap();
+    assert!(!bytes.windows(16).any(|part| part == &sealed[..16]));
+    // The store keeps its code, and the vault still opens the copy.
+    assert!(store.has_recovery_code().unwrap());
+    let (vault, target) = (TestVault::with(&KEY), private_folder().join("memory.db"));
+    assert_eq!(
+        restore(&copy, &target, &vault, NAME, None).unwrap().events,
+        2
     );
 }

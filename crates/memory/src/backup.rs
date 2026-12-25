@@ -26,6 +26,8 @@ pub enum CopyError {
     CodeRequired,
     Damaged,
     Exists,
+    /// It failed, and a new file or the key in the vault could not be removed.
+    NotUndone,
     Memory(MemoryError),
     Recovery(RecoveryError),
 }
@@ -43,6 +45,7 @@ impl fmt::Display for CopyError {
             Self::CodeRequired => "backup.recovery_code requires a recovery code and there is none",
             Self::Damaged => "the copy is damaged or is not a memory copy",
             Self::Exists => "the file already exists; it was not replaced",
+            Self::NotUndone => "it failed and left a new file, or the key in the vault",
             Self::Memory(error) => return error.fmt(f),
             Self::Recovery(error) => return error.fmt(f),
         };
@@ -204,23 +207,45 @@ impl Drop for Part {
 }
 
 /// Gives `part` its final name, never over another file.
-fn name_new(part: &Path, target: &Path, free: impl Fn() -> bool) -> Result<(), CopyError> {
+fn name_new(part: &Path, target: &Path) -> Result<(), CopyError> {
     match fs::hard_link(part, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(CopyError::Exists),
         // A file system without hard links.
-        Err(_) if free() => Ok(fs::rename(part, target).map_err(io_error)?),
-        Err(_) => Err(CopyError::Exists),
+        Err(_) => claim_name(part, target),
     }
+}
+
+/// Takes the name with an empty file, which fails when it exists, and moves `part` over that.
+fn claim_name(part: &Path, target: &Path) -> Result<(), CopyError> {
+    match fs::File::create_new(target) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(CopyError::Exists),
+        Err(error) => Err(io_error(error).into()),
+        Ok(_) => fs::rename(part, target).or_else(|error| undo(target, io_error(error).into())),
+    }
+}
+
+/// Removes the new file `target` after `error`.
+fn undo(target: &Path, error: CopyError) -> Result<(), CopyError> {
+    Err(fs::remove_file(target).map_or(CopyError::NotUndone, |()| error))
+}
+
+/// Takes the sealed key out of a copy, also from its free space.
+fn drop_sealed_key(path: &Path) -> Result<(), MemoryError> {
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let sql = "PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON;
+        DROP TABLE IF EXISTS recovery";
+    Ok(c.execute_batch(sql)?)
 }
 
 /// Writes all of `source` to the new file `name`, which appears only after it was reopened and
 /// checked. `written` runs on each attempt, before the checks; `ready`, after them and before
-/// the file gets its name. After an error there is no new file.
+/// the file gets its name. After an error other than `NotUndone` there is no new file.
 fn publish(
     source: &Connection,
     folder: &ControlDir,
     name: &str,
+    with_sealed_key: bool,
     written: impl Fn(&Path),
     ready: impl FnOnce(&Contents) -> Result<(), CopyError>,
 ) -> Result<Contents, CopyError> {
@@ -237,16 +262,15 @@ fn publish(
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
     let part = Part(folder.path().join(&file));
-    let contents = fill(source, folder, &file, written)?;
+    let contents = fill(source, folder, &file, with_sealed_key, written)?;
     ready(&contents)?;
     if !free() {
         return Err(CopyError::Exists);
     }
-    name_new(&part.0, &target, free)?;
+    name_new(&part.0, &target)?;
     drop(part);
     if let Err(error) = folder.sync_directory() {
-        let _ = fs::remove_file(&target);
-        return Err(io_error(error).into());
+        undo(&target, io_error(error).into())?;
     }
     Ok(contents)
 }
@@ -255,6 +279,7 @@ fn fill(
     source: &Connection,
     folder: &ControlDir,
     part: &str,
+    with_sealed_key: bool,
     written: impl Fn(&Path),
 ) -> Result<Contents, CopyError> {
     let version = || source.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
@@ -264,9 +289,13 @@ fn fill(
         // Created private here; SQLite accepts an existing file when it is empty.
         drop(folder.lock_file(part).map_err(io_error)?);
         let before = version().map_err(MemoryError::from)?;
-        let expected = contents(source)?;
+        let mut expected = contents(source)?;
         let copied = source.execute("VACUUM INTO ?1", [text]);
         copied.map_err(MemoryError::from)?;
+        if !with_sealed_key {
+            drop_sealed_key(&path)?;
+            expected.sealed_key = None;
+        }
         written(&path);
         if version().map_err(MemoryError::from)? != before {
             fs::remove_file(&path).map_err(io_error)?;
@@ -299,7 +328,11 @@ pub struct Restored {
 ///
 /// Nothing is written before the copy and the key are checked. An existing file or another key
 /// in the vault is refused and stays as it was. After an error there is neither a new file nor a
-/// new key. A process that is killed may leave a `.tmp` file or the key; the same call then works.
+/// new key; `NotUndone` says when one of them could not be removed. A process that is killed may
+/// leave a `.tmp` file or the key; the same call then works.
+///
+/// The caller runs one restore at a time for each vault entry. The new file holds what the copy
+/// holds, so events deleted after the copy was made are there again.
 pub fn restore(
     copy: &Path,
     target: &Path,
@@ -353,9 +386,9 @@ pub fn restore(
             }
         }
     };
-    let result = publish(&source, &hold(folder)?, file, |_| {}, ready);
-    if result.is_err() && stored.get() {
-        let _ = vault.remove(name);
+    let result = publish(&source, &hold(folder)?, file, true, |_| {}, ready);
+    if result.is_err() && stored.get() && vault.remove(name).is_err() {
+        return Err(CopyError::NotUndone);
     }
     Ok(Restored {
         events: result?.events as u64,
@@ -393,12 +426,15 @@ impl Store {
         location.map_err(CopyError::Location)?;
         let directory = policy.backup_directory();
         let directory = directory.ok_or(CopyError::Location(BackupError::NotAbsolute))?;
-        if policy.recovery_code() == RecoveryCode::Required && !self.has_recovery_code()? {
+        let with_code = policy.recovery_code() == RecoveryCode::Required;
+        if with_code && !self.has_recovery_code()? {
             return Err(CopyError::CodeRequired);
         }
         let name = copy_name(now_ms)?;
         let folder = hold(Path::new(directory))?;
-        let copy = publish(&self.connection, &folder, &name, written, |_| Ok(()))?;
+        let copy = publish(&self.connection, &folder, &name, with_code, written, |_| {
+            Ok(())
+        })?;
         let path = folder.path().join(&name);
 
         // The new copy counts as kept even when the clock went back and its name is not the last.
