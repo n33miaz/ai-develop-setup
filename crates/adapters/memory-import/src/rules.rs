@@ -6,9 +6,11 @@ use ads_core::memory_layers::{
     CaptureDecision, CaptureEvent, DropReason, ImportWithoutFolder, MemoryLayersPolicy,
 };
 use ads_memory::store::Record;
+use regex::Regex;
 use rusqlite::Row;
 use rusqlite::types::ValueRef;
-use std::iter;
+use std::path::Path;
+use std::sync::LazyLock;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use toml::{Table, Value};
@@ -48,6 +50,8 @@ pub struct Rules {
     text_only: MemoryLayersPolicy,
     /// `text_only` with `isolation.drop_mentions` always on, for the names in the plan.
     names: MemoryLayersPolicy,
+    /// The paths of the work folders split in two at each character, for a path that was cut.
+    halves: Vec<(String, String)>,
 }
 
 /// A folder that is outside every work folder, except one that covers the whole disk.
@@ -73,10 +77,17 @@ impl Rules {
         let text_only = read(&table.to_string())?;
         table["isolation"]["drop_mentions"] = Value::Boolean(true);
         let names = read(&table.to_string())?;
+        let folders = table["isolation"]["work_folders"].as_array();
+        let folders = folders.into_iter().flatten().filter_map(Value::as_str);
+        let folders = folders.filter_map(|folder| policy.folder_name(folder));
+        let mut halves: Vec<_> = folders.flat_map(|folder| splits(&folder)).collect();
+        // The end of a mount form may be a whole work folder, which says nothing about a cut.
+        halves.retain(|(_, end)| names.capture_decision(NO_FOLDER, end) == CaptureDecision::Keep);
         Ok(Self {
             policy,
             text_only,
             names,
+            halves,
         })
     }
 
@@ -99,17 +110,31 @@ impl Rules {
         if keep && decision == CaptureDecision::Drop(DropReason::FolderMissing) {
             decision = self.text_only.capture_decision(NO_FOLDER, &all);
         }
-        // The event may have run in the folder of its project, outside the one of the session.
+        // The event may have run in the folder of its project. A session in an allowed part of
+        // that folder needs no permission for the rest of it.
         if decision == CaptureDecision::Keep && !project_folder.trim().is_empty() {
-            decision = self.policy.capture_decision(project_folder, &all);
+            let name = |folder| self.policy.folder_name(folder);
+            let names = name(folder).zip(name(project_folder));
+            let part = names.is_some_and(|(name, project)| Path::new(&name).starts_with(project));
+            let policy = if part { &self.text_only } else { &self.policy };
+            decision = policy.capture_decision(project_folder, &all);
+        }
+        // The expression is slow on a long text, so it only runs when there is a cut to find.
+        let cut = [title, body].map(|t| t.ends_with('…') || t.contains("\n...[truncated "));
+        let cites = |(text, cut): (_, bool)| cut && self.cut_folder(text);
+        if decision == CaptureDecision::Keep && [title, body].into_iter().zip(cut).any(cites) {
+            decision = CaptureDecision::Drop(DropReason::CitesWorkFolder);
         }
         if let CaptureDecision::Drop(reason) = decision {
             return Err(reason.into());
         }
         // The source may repeat the start of the assistant's text in the title.
-        let (title, body) = match kind {
-            CaptureEvent::Stop if !self.policy.capture.assistant => (String::new(), ""),
-            _ => (whole_title(title, body), body),
+        let hidden = kind == CaptureEvent::Stop && !self.policy.capture.assistant;
+        let (title, body) = if hidden { ("", "") } else { (title, body) };
+        let body = if cut[1] {
+            CUT.replace_all(body, "$1")
+        } else {
+            body.into()
         };
         let mut event = MemoryEvent {
             tool,
@@ -117,8 +142,8 @@ impl Rules {
             kind,
             time,
             folder: folder.to_owned(),
-            title,
-            body: body.to_owned(),
+            title: whole_title(title, &body),
+            body: body.into_owned(),
         };
         event.clean(&self.policy.capture);
         Ok(Record {
@@ -131,6 +156,32 @@ impl Rules {
             folder: Some(event.folder),
             title: event.title,
             body: event.body,
+        })
+    }
+
+    /// Whether a piece next to a cut is the start or the end of the path of a work folder: the
+    /// policy judges the piece completed with the other half of the path.
+    fn cut_folder(&self, text: &str) -> bool {
+        CUT.captures_iter(text).any(|cut| {
+            let cut = cut.get(1).expect("a group of every match");
+            let (before, after) = (&text[..cut.start()], &text[cut.end()..]);
+            let before = &before[before.ceil_char_boundary(before.len().saturating_sub(256))..];
+            let after = &after[..after.floor_char_boundary(256)];
+            let (last, first) = (before.chars().next_back(), after.chars().next());
+            // For speed, only the halves that go on from the same letter as the piece.
+            let same = |(a, b): (char, char)| {
+                a.eq_ignore_ascii_case(&b) || "/\\.".contains(a) || !a.is_ascii()
+            };
+            let mut whole = String::new();
+            for (start, end) in &self.halves {
+                if last.zip(start.chars().next_back()).is_some_and(same) {
+                    whole.extend([before, end, "\n"]);
+                }
+                if first.zip(end.chars().next()).is_some_and(same) {
+                    whole.extend([start, after, "\n"]);
+                }
+            }
+            self.text_only.capture_decision(NO_FOLDER, &whole) != CaptureDecision::Keep
         })
     }
 
@@ -193,32 +244,45 @@ fn kind(name: &str, body: &str) -> Option<CaptureEvent> {
 
 /// Whether the header that the source puts before the output of a tool ends in a failure.
 fn failed(body: &str) -> bool {
-    let header = body
-        .split_once("\n---\n")
-        .map_or(body, |(header, _)| header);
+    let header = body.split("\n---\n").next().unwrap_or_default();
     header.starts_with("tool_family: ") && header.ends_with("\noutcome: error")
 }
 
-/// A title that the source cut may end in half of a secret, which has no known shape. It is
-/// made again from the redacted line of the body or, without that line, loses its last word.
+/// Where the source cut a text, in group 1, and the words that touch the cut. They stay out: half
+/// of a secret has no known shape.
+static CUT: LazyLock<Regex> = LazyLock::new(|| {
+    let cut = r"[^ \t\r\n]*(…$|\n\.\.\.\[truncated [0-9]+ bytes\]\.\.\.\n)[^ \t\r\n]*";
+    Regex::new(cut).expect("a valid expression")
+});
+
+/// A cut title, made again from the redacted line of the body that it starts, if there is one.
 fn whole_title(title: &str, body: &str) -> String {
-    let Some(start) = title.strip_suffix('…') else {
-        return title.to_owned();
+    let start = title.strip_suffix('…');
+    let line = start.and_then(|start| body.lines().find(|line| line.starts_with(start)));
+    let Some(line) = line else {
+        return CUT.replace_all(title, "$1").into_owned();
     };
-    let mut lines = iter::once(0).chain(body.match_indices('\n').map(|(end, _)| end + 1));
-    let mut text: String = match lines.find(|line| body[*line..].starts_with(start)) {
-        Some(line) => {
-            let clean = redact(&body[line..]);
-            let clean = clean.lines().next().unwrap_or_default();
-            clean.chars().take(start.chars().count()).collect()
+    let length = title.chars().count() - 1;
+    redact(line).chars().take(length).chain(['…']).collect()
+}
+
+/// The ways to write a folder that the policy knows, each split in two at every character.
+fn splits(folder: &str) -> Vec<(String, String)> {
+    let drive = Regex::new("^(?:/mnt|/cygdrive)?/([A-Za-z])(/|$)").expect("a valid expression");
+    let folder = drive.replace(folder.trim_end_matches('/'), "${1}:$2");
+    let mut paths = vec![folder.to_string()];
+    if let Some((letter, rest)) = folder.split_once(':') {
+        paths.extend(["/mnt", "/cygdrive"].map(|mount| format!("{mount}/{letter}{rest}")));
+    }
+    let mut halves = Vec::new();
+    for path in paths {
+        let dashed = path.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        for path in [path, dashed] {
+            let places = path.char_indices().skip(1).map(|(at, _)| path.split_at(at));
+            halves.extend(places.map(|(start, end)| (start.to_owned(), end.to_owned())));
         }
-        None => {
-            let words = start.rsplit_once(char::is_whitespace);
-            words.map_or("", |(words, _)| words).to_owned()
-        }
-    };
-    text.push('…');
-    text
+    }
+    halves
 }
 
 /// Microseconds since 1970 as milliseconds and as text.

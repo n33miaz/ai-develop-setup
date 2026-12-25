@@ -480,8 +480,160 @@ fn a_cut_title_does_not_keep_part_of_a_secret() {
     let titles: Vec<_> = records.iter().map(|record| record.title.as_str()).collect();
     let same_length = "use the key [redacted] to sig…";
     assert_eq!(same_length.chars().count(), cut.chars().count());
-    let expected = [same_length, "use the key…", "use the key", "a plain te…"];
+    let expected = [same_length, "use the key …", "use the key", "a plain te…"];
     assert_eq!(titles, expected);
+}
+
+/// The mark that the source leaves between the two ends of a long text.
+const MIDDLE: &str = "\n...[truncated 9000 bytes]...\n";
+
+#[test]
+fn a_cut_body_loses_the_word_at_each_cut() {
+    let mut fixture = Fixture::new();
+    let token = ["gh", "p_", &"Ab1".repeat(12)].concat();
+    let (start, end) = token.split_at(17);
+    let bodies = [
+        (format!("the key {start}…"), "the key …".to_owned()),
+        (
+            format!("the key {start}{MIDDLE}{end} signs in"),
+            format!("the key {MIDDLE} signs in"),
+        ),
+        (
+            format!("a b{MIDDLE}c{MIDDLE}d e…"),
+            format!("a {MIDDLE}{MIDDLE} …"),
+        ),
+        (
+            format!("the key {token} signs in"),
+            format!("the key {MARK} signs in"),
+        ),
+        ("wait… then go".to_owned(), "wait… then go".to_owned()),
+    ];
+    for (body, _) in &bodies {
+        fixture.event(OPEN, "user-prompt", "", body);
+    }
+    let records = records(&fixture.open(rules(&[])));
+    let found: Vec<_> = records.iter().map(|record| &record.body).collect();
+    let expected: Vec<_> = bodies.iter().map(|(_, expected)| expected).collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_work_folder_split_by_a_cut_is_still_cited() {
+    let folders = (
+        "work_folders = ['/corp']",
+        "work_folders = ['/corp/big app', 'C:\\work\\app']",
+    );
+    let cited = [
+        "see /corp/bi…".to_owned(),
+        "see /corp/big a…".to_owned(),
+        "see /corp…".to_owned(),
+        "see C:\\wor…".to_owned(),
+        "{\"path\":\"c:\\\\work\\\\a…".to_owned(),
+        "line\\n/mnt/c/wo…".to_owned(),
+        "see /mn…".to_owned(),
+        "see C--work-a…".to_owned(),
+        format!("see /corp/b{MIDDLE}ig other"),
+        format!("see{MIDDLE}rp/big app/src and more"),
+        format!("see{MIDDLE}ork\\app\\src and more"),
+        format!("see{MIDDLE}rk-app and more"),
+    ];
+    let kept = [
+        "see /corporate…".to_owned(),
+        "see src/co…".to_owned(),
+        "see /dev/alpha…".to_owned(),
+        "see /corp/bi… there".to_owned(),
+        format!("see /dev{MIDDLE}rp/big apple"),
+        format!("one{MIDDLE}two"),
+    ];
+    let mut fixture = Fixture::new();
+    for text in cited.iter().chain(&kept) {
+        fixture.event(OPEN, "user-prompt", "", text);
+    }
+    fixture.event(OPEN, "user-prompt", &cited[0], "");
+    let base = policy(&[]).replace(folders.0, folders.1);
+    let source = fixture.open(Rules::from_toml(&base).unwrap());
+    let records = records(&source);
+    let found: Vec<_> = records.iter().map(|record| record.body.as_str()).collect();
+    let expected = [
+        "see …",
+        "see …",
+        "see …",
+        kept[3].as_str(),
+        &format!("see {MIDDLE} apple"),
+        MIDDLE,
+    ];
+    assert_eq!(found, expected);
+    let reasons = left_out(&source.plan().unwrap());
+    let count = cited.len() as u64 + 1;
+    assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, count)]));
+    // The choice of the policy about cited folders still applies.
+    let off = base.replace("drop_mentions = true", "drop_mentions = false");
+    let source = fixture.open(Rules::from_toml(&off).unwrap());
+    assert!(left_out(&source.plan().unwrap()).is_empty());
+}
+
+#[test]
+fn a_session_in_an_allowed_part_of_its_project_comes_in() {
+    let mut fixture = Fixture::new();
+    fixture.event(OPEN, "user-prompt", "", "text");
+    let text = |work: &str| {
+        let text = policy(&[]).replace("['/dev']", "['/dev/mono/app']");
+        text.replace("work_folders = ['/corp']", work)
+    };
+    for (session, project, work, reason) in [
+        ("/dev/mono/app", "/dev/mono", "/corp", None),
+        ("/dev/mono/app/src", "/dev/mono/", "/corp", None),
+        ("/dev/mono/app", "/dev/mono", "/dev/mono/other", None),
+        (
+            "/dev/mono/app",
+            "/dev/mon",
+            "/corp",
+            Some(LeftOut::FolderNotAllowed),
+        ),
+        (
+            "/dev/mono/app",
+            "/dev/other",
+            "/corp",
+            Some(LeftOut::FolderNotAllowed),
+        ),
+        ("/dev/mono/app", "/corp", "/corp", Some(LeftOut::WorkFolder)),
+        (
+            "/dev/mono/app",
+            "/corp/mono",
+            "/corp",
+            Some(LeftOut::WorkFolder),
+        ),
+        (
+            "/dev/mono/app",
+            "/dev/mono",
+            "/dev/mono",
+            Some(LeftOut::WorkFolder),
+        ),
+        (
+            "/dev/mono/app",
+            "/dev/mono",
+            "/dev",
+            Some(LeftOut::WorkFolder),
+        ),
+        (
+            "/dev/mono",
+            "/dev/mono",
+            "/corp",
+            Some(LeftOut::FolderNotAllowed),
+        ),
+    ] {
+        fixture.project_folder(1, project.to_owned());
+        let sql = "UPDATE sessions SET cwd = ?1";
+        fixture.connect().execute(sql, [session]).unwrap();
+        let policy = text(&format!("work_folders = ['{work}']"));
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let expected: BTreeMap<_, _> = reason.map(|reason| (reason, 1)).into_iter().collect();
+        assert_eq!(
+            left_out(&source.plan().unwrap()),
+            expected,
+            "{project} {work}"
+        );
+    }
 }
 
 #[test]

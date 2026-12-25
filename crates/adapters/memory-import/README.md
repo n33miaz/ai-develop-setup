@@ -19,13 +19,12 @@ Cada evento é contado uma vez, pelo primeiro motivo desta ordem:
 | `KindOff` | Tipo fora de `capture.events`. |
 | Os demais | [Decisão de captura](../../../docs/memory-layers.md#decisão-de-captura) do núcleo, sobre a pasta da sessão, o título e o corpo; depois, a mesma decisão sobre a pasta do projeto do evento (`projects.repo_path`), se preenchida. |
 
-- Depois vem `MemoryEvent::clean`, com a troca de segredos **sempre** ligada, mesmo com `capture.redact = false`: para algumas sessões, é o único filtro.
-- Com `capture.assistant = false`, o evento `stop` entra sem título e sem corpo.
+- Depois vem `MemoryEvent::clean`, com a troca de segredos **sempre** ligada, mesmo com `capture.redact = false`: para algumas sessões, é o único filtro. Com `capture.assistant = false`, o evento `stop` entra sem título e sem corpo.
 - Com `import.without_folder = "keep"`, o evento sem pasta entra se a política aceitar a pasta do projeto e o texto não citar uma pasta de `work_folders`.
-- O registro guarda a pasta da sessão. A do projeto é a raiz do repositório e fica vazia fora do git ou numa subpasta. Preenchida, prova a que projeto o evento pertence; vazia, um evento rodado fora da pasta da sessão só é notado se o texto citar o caminho. Com as duas vazias, não há como provar onde ele rodou. A origem grava em minúsculas a pasta de projeto do Windows: com `isolation.case_sensitive = true`, escreva também assim as pastas das listas.
+- O registro guarda a pasta da sessão e os identificadores da origem, em hexadecimal, com o prefixo `import-`.
+- A pasta do projeto é a raiz do repositório e fica vazia fora do git ou numa subpasta. Vazia ou preenchida, ela não prova onde o evento rodou: a origem pode registrar o evento no projeto da sessão, na gravação ou numa migração posterior. Um evento rodado fora dessas pastas só é notado se o texto citar o caminho. Se a pasta aceita da sessão fica dentro da do projeto, a do projeto só é comparada com `work_folders`; senão, vale a decisão inteira. A origem grava em minúsculas a pasta de projeto do Windows: com `isolation.case_sensitive = true`, escreva também assim as pastas das listas.
 - `post-tool-use` é `failure` quando o cabeçalho do corpo (começa em `tool_family: ` e vai até a primeira linha `---`, ou até o fim) termina em `outcome: error`; sem esse cabeçalho, é `tool`.
-- O título cortado (termina em `…`) é refeito com a linha do corpo que ele começa, já sem segredos e no mesmo tamanho; sem essa linha, perde a última palavra.
-- Os identificadores são os da origem, em hexadecimal, com o prefixo `import-`.
+- A origem corta textos longos: deixa `…` no fim ou `...[truncated N bytes]...` entre as duas pontas. O corpo perde a palavra que toca cada corte, e um `…` final escrito pelo usuário conta como corte. O título cortado é refeito com a linha do corpo que ele começa, já sem segredos e no mesmo tamanho; sem essa linha, perde a última palavra. O evento fica de fora, como `CitesWorkFolder`, se o pedaço ao lado de um corte é o começo ou o fim do caminho de uma pasta de `work_folders`, mesmo de uma letra só; `drop_mentions = false` desliga também isso.
 
 ## Plano
 
