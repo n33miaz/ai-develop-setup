@@ -108,10 +108,14 @@ impl CutFolder {
     }
 }
 
-/// The drive of a folder, in the forms that the policy knows.
+/// The folders where a drive may be mounted. A drive is also `D:/` and `/d/`.
+const MOUNTS: [&str; 3] = ["/mnt", "/mnt/host", "/cygdrive"];
+
+/// The drive of a folder, in the forms that the policy knows, and its letter.
 static DRIVE: LazyLock<Regex> = LazyLock::new(|| {
-    let drive = "^(?:[A-Za-z]:|(?:/mnt(?:/host)?|/cygdrive)?/[A-Za-z](?:/|$))";
-    Regex::new(drive).expect("a valid expression")
+    let mounts = MOUNTS.join("|");
+    let drive = format!("^(?:([A-Za-z]):|(?:{mounts})?/([A-Za-z])(?:/|$))");
+    Regex::new(&drive).expect("a valid expression")
 });
 
 /// A folder that is outside every work folder, except one that covers the whole disk.
@@ -515,13 +519,19 @@ fn whole_words(text: &str) -> String {
 
 /// The ways to write a folder that the policy knows, each split in two at every character.
 fn splits(folder: &str) -> Vec<(String, String)> {
-    let drive = Regex::new("^(?:/mnt|/cygdrive)?/([A-Za-z])(/|$)").expect("a valid expression");
-    let folder = drive.replace(folder.trim_end_matches('/'), "${1}:$2");
-    let mut paths = vec![folder.to_string()];
-    let letter = |name: &str| matches!(name.as_bytes(), [letter] if letter.is_ascii_alphabetic());
-    if let Some((letter, rest)) = folder.split_once(':').filter(|(name, _)| letter(name)) {
-        paths.extend(["/mnt", "/cygdrive"].map(|mount| format!("{mount}/{letter}{rest}")));
-    }
+    let folder = folder.trim_end_matches('/');
+    let drive = DRIVE.captures(folder);
+    let letter = drive.and_then(|drive| drive.get(1).or(drive.get(2)));
+    let paths = if let Some(letter) = letter {
+        let rest = folder[letter.end()..].trim_start_matches(':');
+        let letter = letter.as_str();
+        let mounted = MOUNTS.map(|mount| format!("{mount}/{letter}{rest}"));
+        iter::once(format!("{letter}:{rest}"))
+            .chain(mounted)
+            .collect()
+    } else {
+        vec![folder.to_owned()]
+    };
     let mut halves = Vec::new();
     for path in paths {
         let dashed = path.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
@@ -587,14 +597,29 @@ mod tests {
     #[test]
     fn only_a_letter_before_the_colon_makes_a_drive() {
         let mounted = |folder| {
-            let mut halves = splits(folder).into_iter();
-            halves.any(|(start, _)| start.starts_with("/mnt/"))
+            let halves = splits(folder);
+            let paths: Vec<_> = halves
+                .iter()
+                .map(|(start, end)| format!("{start}{end}").to_lowercase())
+                .collect();
+            MOUNTS.map(|mount| paths.contains(&format!("{mount}/c/work")))
         };
-        for folder in ["c:/work", "C:/work", "/c/work", "/cygdrive/c/work"] {
-            assert!(mounted(folder), "{folder}");
+        for folder in [
+            "c:/work",
+            "C:/work",
+            "/c/work",
+            "/mnt/c/work",
+            "/mnt/host/c/work",
+            "/cygdrive/c/work",
+        ] {
+            assert_eq!(mounted(folder), [true; 3], "{folder}");
         }
         for folder in ["/work/a:b", "/a:/work", "/work/c:"] {
-            assert!(!mounted(folder), "{folder}");
+            assert_eq!(
+                splits(folder).len(),
+                2 * (folder.trim_end_matches('/').len() - 1),
+                "{folder}"
+            );
         }
     }
 }
