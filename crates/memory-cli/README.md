@@ -15,7 +15,7 @@ Estado: `main` distribui todos os comandos; `hook`, `search`, `export` e `delete
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta, decide de novo sobre o texto que ficou e só então cria a chave ou grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
 - `memory-layers.toml`: valores do usuário sobre os padrões, opcional; só as chaves que mudam.
-- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte que grava um evento consulta de novo a política e guarda até 8; o que ignora ou descarta o seu não mexe na fila. Cada arquivo, mesmo vazio, conta em blocos de 4 KiB para `capture.spool_max_mib`. Processos ao mesmo tempo podem passar desse teto em um evento cada.
+- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte que grava um evento consulta de novo a política e guarda até 8; o que ignora ou descarta o seu não mexe na fila. Cada arquivo, mesmo vazio, conta em blocos de 4 KiB para `capture.spool_max_mib`. Um arquivo maior que o maior evento possível (8 MiB da entrada mais o envelope da cifra) não é lido inteiro: sai da fila e é contado como ilegível. Processos ao mesmo tempo podem passar desse teto em um evento cada.
 - `memory-drops`: contador de eventos perdidos por motivo, sem conteúdo.
 
 A chave é criada no cofre no primeiro evento, só enquanto não existe nenhum banco nem evento em espera. Sem cofre, o evento é descartado.
