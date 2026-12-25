@@ -72,6 +72,13 @@ impl CutFolder {
         let first = if from > 0 { "x" } else { "" };
         let last = if to < after.len() { "x" } else { "" };
         let (before, after) = (&before[from..], &after[..to]);
+        // The cut may split an escape, which then says nothing about its letter.
+        let before = &before[..SPLIT_ESCAPE
+            .find(before)
+            .map_or(before.len(), |found| found.start())];
+        let digits = after.bytes().enumerate().take(5);
+        let digits = digits.take_while(|(at, b)| b.is_ascii_hexdigit() || (*at, *b) == (0, b'u'));
+        let afters: Vec<_> = (0..=digits.count()).map(|at| &after[at..]).collect();
         let meets = |piece: &str, letter: Option<char>, half: Option<char>| {
             let same =
                 |(a, b): (char, char)| a == '.' || !a.is_ascii() || a.eq_ignore_ascii_case(&b);
@@ -86,8 +93,10 @@ impl CutFolder {
             ) {
                 whole.extend([first, before, end, "\n"]);
             }
-            if meets(after, after.chars().next(), end.chars().next()) {
-                whole.extend([start, after, last, "\n"]);
+            for after in &afters {
+                if meets(after, after.chars().next(), end.chars().next()) {
+                    whole.extend([start, *after, last, "\n"]);
+                }
             }
         }
         whole
@@ -302,6 +311,10 @@ fn pieces(text: &str) -> Vec<&str> {
     pieces
 }
 
+/// The start of an escape such as `\u002f` at the end of a text.
+static SPLIT_ESCAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\+(?:u[0-9A-Fa-f]{0,3})?$").expect("a valid expression"));
+
 /// The end line of a private key and all the text before it: the whole line, and one that a second
 /// cut left without its end.
 static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
@@ -394,7 +407,7 @@ mod tests {
         let lines = |before, after| folder.completed(before, after).lines().count();
         // Each letter is once in the path and once in its form with hyphens.
         assert_eq!(lines("see /work/abC", ""), 2);
-        assert_eq!(lines("", "Defgh/src"), 2);
+        assert_eq!(lines("", "Gh/src"), 2);
         assert_eq!(lines("nothing like it z", "z"), 0);
         // An escape may hide the letter.
         assert_eq!(lines("see \\u0061", ""), folder.halves.len());

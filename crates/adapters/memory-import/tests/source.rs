@@ -692,6 +692,32 @@ fn work_folders_that_share_a_start_leave_out_only_what_touches_them() {
 }
 
 #[test]
+fn an_escape_split_by_a_cut_does_not_hide_a_work_folder() {
+    let mut fixture = Fixture::new();
+    let cited = [
+        "see \\u002fcorp\\u002fbig\\u00…".to_owned(),
+        "see /corp/big\\…".to_owned(),
+        "see /corp/big\\\\u…".to_owned(),
+        format!("see{MIDDLE}u0020app and more"),
+        format!("see{MIDDLE}20app and more"),
+        format!("see{MIDDLE}fbig\\u0020app and more"),
+    ];
+    let kept = [
+        "see /dev/big\\u00…".to_owned(),
+        format!("see{MIDDLE}20 apps and more"),
+    ];
+    for text in cited.iter().chain(&kept) {
+        fixture.event(OPEN, "user-prompt", "", text);
+    }
+    let policy = policy(&[]).replace("['/corp']", "['/corp/big app']");
+    let source = fixture.open(Rules::from_toml(&policy).unwrap());
+    let reasons = left_out(&source.plan().unwrap());
+    let count = cited.len() as u64;
+    assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, count)]));
+    assert_eq!(records(&source).len(), kept.len());
+}
+
+#[test]
 fn the_text_left_out_near_a_cut_does_not_make_a_citation() {
     let mut fixture = Fixture::new();
     // The 256 bytes next to each cut start or end in the middle of a word.
