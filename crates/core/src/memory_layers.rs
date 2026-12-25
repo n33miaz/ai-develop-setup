@@ -307,7 +307,7 @@ impl MemoryLayersPolicy {
         }
         let parts = split_path(folder, *cs)
             .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."));
-        let resolved = parts.as_ref().map(|parts| parts.join("/"));
+        let resolved = parts.as_deref().map(folder_text);
         let listed_or_unproven = |list: &[String]| {
             resolved
                 .as_deref()
@@ -332,6 +332,22 @@ impl MemoryLayersPolicy {
             return CaptureDecision::Drop(DropReason::CitesWorkFolder);
         }
         CaptureDecision::Keep
+    }
+
+    /// The one text for all spellings of a folder, for callers that group or look
+    /// up by folder. It is the normalization behind the decisions of this policy,
+    /// with `isolation.case_sensitive`: `/` as separator, no trailing separator
+    /// except at a root, `.` and `..` resolved, and the long path prefix of Windows
+    /// (`\\?\`) removed before a drive. Links and mount forms are not resolved.
+    /// `None` when the folder is empty or not absolute. A name is not a permission
+    /// to record: that is `capture_decision`.
+    pub fn folder_name(&self, folder: &str) -> Option<String> {
+        let text = folder.trim().replace('\\', "/");
+        let plain = text
+            .strip_prefix("//?/")
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&text);
+        split_path(plain, self.isolation.case_sensitive).map(|parts| folder_text(&parts))
     }
 
     /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
@@ -426,6 +442,12 @@ pub(crate) fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>
             .for_each(|part| *part = part.to_lowercase());
     }
     Some(parts)
+}
+
+/// The components of `split_path` as one absolute path.
+fn folder_text(parts: &[String]) -> String {
+    let (root, names) = parts.split_first().expect("a split path has a root");
+    format!("{}/{}", root.trim_end_matches('/'), names.join("/"))
 }
 
 /// Text still escaped after this many passes cannot be proven clean and is dropped.
