@@ -61,6 +61,7 @@ export function Sidebar({
       id={id}
       className={styles.sidebar}
       data-open={open}
+      tabIndex={-1}
       aria-label={t('nav.label')}
     >
       {tasks && (

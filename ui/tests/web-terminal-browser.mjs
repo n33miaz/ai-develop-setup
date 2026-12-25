@@ -80,6 +80,7 @@ async function runBrowser(paths) {
       const page = browserPage(cdpRequests(socket))
       await openTerminal(page, link)
       await checkKeyboardShortcuts(page)
+      await checkSafeArea(page)
       await stop(daemon.child)
       await checkRecovery(page, link)
       await checkSampleMode(page)
@@ -268,6 +269,127 @@ async function checkKeyboardShortcuts({ send, evaluate, text, hasText }) {
   )
   assert.equal((await text()).match(/INPUT 03/g)?.length, 1)
   console.log('Browser keyboard shortcuts reached the substitute with the expected bytes')
+}
+
+async function checkSafeArea({ send, evaluate }) {
+  // Each part returns the elements that must be inside the free area.
+  const header = `[...document.querySelectorAll('header button')].filter((b) => b.offsetWidth)`
+  const lastLine = `[document.querySelector('.xterm-rows > div:last-child')]`
+  const menu = `[[...document.querySelectorAll('nav button')].at(-1)]`
+
+  async function check(name, [width, height], insets, parts, scrollTop = 0) {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: true,
+    })
+    await send('Emulation.setSafeAreaInsetsOverride', { insets })
+    let problems
+    // The terminal fits its lines to the new size a moment later.
+    const clear = async () => {
+      problems = await evaluate(`(() => {
+        scrollTo(0, ${scrollTop})
+        const size = [innerWidth, innerHeight, document.documentElement.scrollWidth].join()
+        if (size !== '${width},${height},${width}') return 'window size ' + size
+        return [${parts.map((part) => `...${part}`).join()}]
+          .map((element) => {
+            const box = element.getBoundingClientRect()
+            const free =
+              box.width > 0 && box.height > 0 &&
+              box.top >= ${insets.top} && box.bottom <= innerHeight - ${insets.bottom} &&
+              box.left >= ${insets.left} && box.right <= innerWidth - ${insets.right}
+            const small = element.closest('header') && Math.min(box.width, box.height) < 44
+            const middle = [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
+            const covered =
+              element.closest('header') && !element.contains(document.elementFromPoint(...middle))
+            if (free && !small && !covered) return ''
+            return (element.textContent.trim() || 'last line') + ' ' + JSON.stringify(box)
+          })
+          .filter(Boolean)
+          .join()
+      })()`)
+      return !problems
+    }
+    await until(clear, name, 30).catch((error) => {
+      throw new Error(`${error.message}: ${problems}`, { cause: error })
+    })
+  }
+  const clickMenu = () => evaluate(`document.querySelector('header button').click()`)
+  // Walks the page with Tab until the terminal takes the key; no stop may be under something else.
+  async function checkTabOrder(name, modifiers = 0) {
+    let inMenu = false
+    for (let press = 0; press < 30; press++) {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await send('Input.dispatchKeyEvent', {
+          type,
+          key: 'Tab',
+          code: 'Tab',
+          windowsVirtualKeyCode: 9,
+          modifiers,
+        })
+      }
+      const stop = await evaluate(`(() => {
+        const element = document.activeElement
+        if (!element || element === document.body) return { done: false }
+        if (element.matches('.xterm-helper-textarea')) return { done: true }
+        const box = element.getBoundingClientRect()
+        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
+        return {
+          done: Boolean(element.closest('header')) && ${modifiers !== 0},
+          menu: Boolean(element.closest('nav')),
+          hidden: element.contains(hit) ? '' : element.textContent.trim(),
+        }
+      })()`)
+      assert.ok(!stop.hidden, `${name}: focus is hidden on ${stop.hidden}`)
+      inMenu ||= Boolean(stop.menu)
+      if (stop.done) return assert.ok(inMenu || modifiers, `${name}: Tab never reached the menu`)
+    }
+    assert.fail(`${name}: Tab did not get to the end`)
+  }
+  const upright = { top: 47, right: 0, bottom: 34, left: 0 }
+  const sideways = { top: 0, right: 47, bottom: 21, left: 47 }
+
+  await check('Phone', [390, 844], upright, [header, lastLine])
+  await clickMenu()
+  await check('Phone with the menu open', [390, 844], upright, [header, menu])
+  await check('Short window with the menu open', [390, 480], upright, [header, menu])
+  await clickMenu()
+  await check('Narrow window', [360, 560], { top: 0, right: 0, bottom: 0, left: 0 }, [header])
+  await clickMenu()
+  await check(
+    'Narrow window with the menu open',
+    [360, 560],
+    {
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+    },
+    [header, menu],
+  )
+  await evaluate(`document.querySelector('header button').focus()`)
+  await checkTabOrder('Tab from the Menu button')
+  await evaluate(`[...document.querySelectorAll('nav button')].at(-1).focus()`)
+  await checkTabOrder('Shift+Tab from the open menu', 8)
+  await clickMenu()
+  await evaluate(`document.querySelector('.xterm-helper-textarea').focus({ preventScroll: true })`)
+  // 24rem: the shortest window that still pins the terminal.
+  await check('Lowest pinned window', [360, 384], { top: 0, right: 0, bottom: 0, left: 0 }, [
+    header,
+  ])
+  await check('Lowest pinned window under a status bar', [390, 384], upright, [header])
+  await check('Phone with its keyboard open', [390, 480], { ...upright, bottom: 0 }, [
+    header,
+    lastLine,
+  ])
+  await check('Phone turned sideways', [844, 390], sideways, [header])
+  await check('End of the page sideways', [844, 390], sideways, [lastLine], 9999)
+
+  await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
+  await send('Emulation.clearDeviceMetricsOverride')
+  await evaluate('scrollTo(0, 0)')
+  console.log('Header, menu and last terminal line stay clear of the system bars')
 }
 
 async function checkRecovery({ send, state, text, hasText, navigateToBlank }, link) {

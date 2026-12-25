@@ -686,3 +686,21 @@ test('a late CDP response cannot complete another request', { timeout: 2000 }, a
   ws.reply(ws.lastId, 'current')
   assert.equal(await second, 'current')
 })
+
+test('only the global stylesheet reads the distances of the system bars', async () => {
+  const source = fileURLToPath(new URL('../src/', import.meta.url))
+  const reads = []
+  for (const file of await readdir(source, { recursive: true })) {
+    if (!file.endsWith('.css')) continue
+    const css = await readFile(join(source, file), 'utf8')
+    for (const [read] of css.matchAll(/env\(\s*safe-area-inset-[^)]*\)/g)) {
+      reads.push(`${file.replaceAll(sep, '/')}: ${read}`)
+    }
+  }
+  assert.deepEqual(
+    reads.sort(),
+    ['bottom', 'left', 'right', 'top'].map(
+      (side) => `styles/global.css: env(safe-area-inset-${side}, 0px)`,
+    ),
+  )
+})
