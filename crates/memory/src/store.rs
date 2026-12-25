@@ -114,9 +114,9 @@ fn origin_name(imported: bool) -> &'static str {
     if imported { "imported" } else { "recorded" }
 }
 
-/// Splits an absolute folder into its normalized components; `None` when it is not absolute.
-/// The caller gives the normalization of the policy, so that the store has no second one.
-pub type Normalize = Box<dyn Fn(&str) -> Option<Vec<String>> + Send>;
+/// One name for all spellings of a folder; `None` when it is not absolute. The caller gives
+/// `MemoryLayersPolicy::folder_name`, so that the store has no second normalization.
+pub type Normalize = Box<dyn Fn(&str) -> Option<String> + Send>;
 
 /// Stands for a folder in the clear column `project`: a keyed hash, useless without the key.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -430,9 +430,10 @@ impl Store {
 
     /// The key of a folder; `None` when the folder is not absolute.
     pub fn project_key(&self, folder: &str) -> Option<ProjectKey> {
-        let parts = (self.normalize)(folder)?;
-        let parts: Vec<_> = parts.iter().map(|part| Some(part.as_bytes())).collect();
-        Some(ProjectKey(self.mac(PROJECT_LABEL, &parts)))
+        let name = (self.normalize)(folder)?;
+        Some(ProjectKey(
+            self.mac(PROJECT_LABEL, &[Some(name.as_bytes())]),
+        ))
     }
 
     /// Keyed hash of `fields`, with a key derived from the memory key under `label`.

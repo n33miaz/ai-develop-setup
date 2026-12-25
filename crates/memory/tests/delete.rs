@@ -1,6 +1,6 @@
 //! Deleting from the memory store, and reading it by its clear columns. Everything is synthetic.
 
-use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
+use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_memory::delete::Selection;
 use ads_memory::store::{Filter, MemoryError, Normalize, Record, Store, Written};
 use ads_private_dir::ControlDir;
@@ -33,17 +33,9 @@ impl KeyProvider for Keys {
     }
 }
 
-/// A table of answers instead of a second normalization;
-/// `the_test_table_agrees_with_the_policy` compares it with the real one.
-fn table() -> Normalize {
-    Box::new(|folder| {
-        let name = match folder {
-            HERON | HERON_AGAIN => "heron-sentinel-phrase",
-            EGRET => "egret",
-            _ => return None,
-        };
-        Some(["/", "work", name].map(str::to_owned).to_vec())
-    })
+fn folder_names() -> Normalize {
+    let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    Box::new(move |folder| policy.folder_name(folder))
 }
 
 fn database() -> PathBuf {
@@ -61,7 +53,13 @@ fn database() -> PathBuf {
 }
 
 fn open(path: &Path) -> Store {
-    Store::open(path, Box::new(Keys(7)), table(), Duration::from_secs(10)).unwrap()
+    Store::open(
+        path,
+        Box::new(Keys(7)),
+        folder_names(),
+        Duration::from_secs(10),
+    )
+    .unwrap()
 }
 
 fn record(id: &str, session: &str, time_ms: i64) -> Record {
@@ -240,24 +238,6 @@ fn a_preview_changes_nothing_in_the_files() {
     assert_eq!(files(&path)[..2], before);
 }
 
-/// Work folder of a policy: a folder is the same as another when each is inside the other.
-fn same_in_the_policy(one: &str, other: &str) -> bool {
-    let inside = |folder: &str, cwd: &str| {
-        let text = ads_core::memory_layers::DEFAULT_POLICY
-            .replace("work_folders = []", &format!("work_folders = ['{folder}']"));
-        MemoryLayersPolicy::from_toml(&text)
-            .unwrap()
-            .is_isolated(cwd)
-    };
-    inside(one, other) && inside(other, one)
-}
-
-#[test]
-fn the_test_table_agrees_with_the_policy() {
-    assert!(same_in_the_policy(HERON, HERON_AGAIN));
-    assert!(!same_in_the_policy(HERON, EGRET));
-}
-
 #[test]
 fn deleting_a_project_leaves_the_others() {
     let path = database();
@@ -296,7 +276,13 @@ fn deleting_a_project_leaves_the_others() {
 #[test]
 fn the_project_key_depends_on_the_memory_key() {
     let (one, two) = (database(), database());
-    let other = Store::open(&two, Box::new(Keys(8)), table(), Duration::from_secs(5)).unwrap();
+    let other = Store::open(
+        &two,
+        Box::new(Keys(8)),
+        folder_names(),
+        Duration::from_secs(5),
+    )
+    .unwrap();
     assert_ne!(open(&one).project_key(HERON), other.project_key(HERON));
 }
 
@@ -344,7 +330,7 @@ fn a_deletion_that_fails_in_the_middle_changes_nothing() {
 fn a_held_log_is_reported_and_can_be_truncated_later() {
     let path = database();
     let brief = Duration::from_millis(50);
-    let mut store = Store::open(&path, Box::new(Keys(7)), table(), brief).unwrap();
+    let mut store = Store::open(&path, Box::new(Keys(7)), folder_names(), brief).unwrap();
     store.write(&[record("e1", "s1", 1)]).unwrap();
     let raw = Connection::open(&path).unwrap();
     raw.execute_batch("BEGIN; SELECT count(*) FROM event;")

@@ -18,7 +18,7 @@ Estado: `schema`, `store` e `delete` implementados e testados; os outros módulo
 
 ## Abertura
 
-`Store::open` abre ou cria um arquivo SQLite. Quem chama informa o caminho, a chave, a normalização de pastas e a espera pelo banco ocupado; o crate não lê o cofre nem a política. `default_path` dá o `memory.db` da pasta privada do usuário.
+`Store::open` abre ou cria um arquivo SQLite. Quem chama informa o caminho, a chave, a normalização de pastas (`MemoryLayersPolicy::folder_name`) e a espera pelo banco ocupado; o crate não lê o cofre nem a política. `default_path` dá o `memory.db` da pasta privada do usuário.
 
 São recusados, sem alterar o arquivo: caminho relativo ou de rede, pasta ou arquivo que outra conta alcança, chave errada, arquivo de outro programa e versão mais nova que a do programa.
 
