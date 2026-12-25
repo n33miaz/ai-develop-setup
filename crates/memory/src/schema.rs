@@ -63,3 +63,26 @@ pub(crate) fn create(c: &Connection) -> Result<(), MemoryError> {
     c.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
+
+/// The memory key sealed under the recovery code: a nonce followed by the ciphertext. The table
+/// is made with the first code, so its absence says that there is none. Programs that do not
+/// know it ignore it, so the version of the file stays the same.
+const RECOVERY: &str = "
+CREATE TABLE IF NOT EXISTS recovery (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    sealed BLOB NOT NULL
+) STRICT;
+";
+
+pub(crate) fn has_recovery(c: &Connection) -> Result<bool, MemoryError> {
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'recovery')";
+    Ok(c.query_row(sql, [], |row| row.get(0))?)
+}
+
+/// Keeps `sealed` in place of the previous one, if any.
+pub(crate) fn put_recovery(c: &Connection, sealed: &[u8]) -> Result<(), MemoryError> {
+    c.execute_batch(RECOVERY)?;
+    c.execute("INSERT OR REPLACE INTO recovery VALUES (1, ?1)", [sealed])?;
+    Ok(())
+}
