@@ -1,0 +1,94 @@
+//! A synthetic store, policy and clock for the retention, health and copy tests.
+#![allow(dead_code)]
+
+use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
+use ads_memory::store::{Normalize, Record, Store};
+use ads_private_dir::ControlDir;
+use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+pub const DAY: i64 = 86_400_000;
+/// 2026-01-15T08:00:00.000Z
+pub const NOW: i64 = 1_768_464_000_000;
+pub const SENTINEL: &str = "heron-sentinel-phrase";
+/// Stands for the user profile; no test folder is inside it.
+pub const PROFILE: &str = if cfg!(windows) {
+    r"C:\no-such-profile"
+} else {
+    "/no-such-profile"
+};
+
+struct Keys;
+
+impl KeyProvider for Keys {
+    fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+        Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+    }
+    fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
+        Ok(SecretKey::new(&[7; 32]))
+    }
+}
+
+pub fn private_folder() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&root).unwrap();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let folder = root.join(format!("copy-{}-{stamp}-{next}", std::process::id()));
+    ControlDir::open_user_owned(&folder, true).unwrap();
+    folder
+}
+
+fn absolute() -> Normalize {
+    Box::new(|folder| folder.starts_with('/').then(|| vec![folder.to_owned()]))
+}
+
+pub fn open(path: &Path) -> Store {
+    Store::open(path, Box::new(Keys), absolute(), Duration::from_secs(10)).unwrap()
+}
+
+pub fn record(id: &str, time_ms: i64, imported: bool) -> Record {
+    Record {
+        id: id.into(),
+        session: "session-1".into(),
+        tool: "tool-a".into(),
+        kind: CaptureEvent::Prompt,
+        time_ms,
+        imported,
+        folder: Some("/work/heron".into()),
+        title: SENTINEL.into(),
+        body: SENTINEL.repeat(40),
+    }
+}
+
+/// The default policy with some lines replaced; each one must exist.
+pub fn policy(changes: &[(&str, &str)]) -> MemoryLayersPolicy {
+    let mut text = DEFAULT_POLICY.to_owned();
+    for (old, new) in changes {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text = text.replace(old, new);
+    }
+    MemoryLayersPolicy::from_toml(&text).unwrap()
+}
+
+/// The line that sets the backup folder.
+pub fn directory(folder: &Path) -> String {
+    format!("directory = '{}'", folder.display())
+}
+
+pub fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.unwrap().file_name();
+    let mut names: Vec<_> = entries.map(|e| name(e).into_string().unwrap()).collect();
+    names.sort();
+    names
+}
