@@ -401,6 +401,29 @@ fn the_folders_where_a_tool_keeps_its_login_are_refused() {
 }
 
 #[test]
+fn an_account_folder_is_refused_in_any_letter_case() {
+    let sandbox = Sandbox::new("compaction-account-case");
+    let file = sandbox.file("cont\u{e9}/settings.json", MINE);
+    let folder = file.parent().unwrap().to_str().unwrap();
+    for name in ["cont\u{e9}", "CONT\u{e9}", "CONT\u{c9}"] {
+        let account = AbsPath::parse(&folder.replace("cont\u{e9}", name)).unwrap();
+        let adapter = AgentSettings::new(Settings::defaults(), vec![account]).unwrap();
+        let request = SettingRequest {
+            role: Role::Executor,
+            settings_file: file.to_str().unwrap(),
+            work_folders: &["/srv/open"],
+            restricted_folders: &[],
+        };
+        let result = adapter.plan_enable(&enabled(), &request, &hook());
+        assert!(
+            matches!(result, Err(Error::ToolFolder)),
+            "{name}: {result:?}"
+        );
+    }
+    assert_untouched(&file, MINE);
+}
+
+#[test]
 fn login_files_and_the_folders_of_other_tools_are_refused() {
     let sandbox = Sandbox::new("compaction-login-files");
     for name in [

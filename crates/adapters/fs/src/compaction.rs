@@ -280,7 +280,8 @@ impl AgentSettings {
             Component::Normal(name) => name.to_str().is_some_and(cli_login::is_config_dir),
             _ => false,
         });
-        if of_tool || self.account_folders.iter().any(|f| path.is_within(f)) {
+        let mut accounts = self.account_folders.iter();
+        if of_tool || accounts.any(|folder| path.matches_denied_root(folder)) {
             return Err(Error::ToolFolder);
         }
         Ok(path)
