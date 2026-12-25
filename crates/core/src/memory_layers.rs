@@ -669,9 +669,10 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
 /// Finds `name` when no letter or digit precedes it, unless `inner`, and no letter, digit or
 /// `joiners` continues it. Dots alone end a sentence, not a longer name.
 fn contains_name(text: &str, name: &str, inner: bool, joiners: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
     // Every position is tried: an overlapping match may be the one that stands alone.
     text.char_indices().any(|(at, _)| {
-        let Some(after) = after_name(&text[at..], name) else {
+        let Some(after) = after_name(&text[at..], &parts) else {
             return false;
         };
         let before = text[..at].chars().next_back();
@@ -681,16 +682,16 @@ fn contains_name(text: &str, name: &str, inner: bool, joiners: &str) -> bool {
     })
 }
 
-/// What follows `name` at the start of the text, where each folder may end in dots and spaces.
-fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let mut parts = name.split('/');
-    let mut last = parts.next()?;
-    let mut rest = text.strip_prefix(last)?;
+/// What follows the name with these `parts` at the start of the text, where each folder may
+/// end in dots and spaces.
+fn after_name<'a>(text: &'a str, parts: &[&str]) -> Option<&'a str> {
+    let (mut last, parts) = parts.split_first()?;
+    let mut rest = text.strip_prefix(*last)?;
     for part in parts {
         if !last.is_empty() {
             rest = rest.trim_start_matches(['.', ' ']);
         }
-        rest = rest.strip_prefix('/')?.strip_prefix(part)?;
+        rest = rest.strip_prefix('/')?.strip_prefix(*part)?;
         last = part;
     }
     Some(rest)
