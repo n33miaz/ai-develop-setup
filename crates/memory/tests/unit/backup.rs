@@ -1,9 +1,11 @@
 //! What happens when a copy is damaged, or the store changes, while the copy is made.
 
 use super::*;
+use crate::links::{Links, names};
 use crate::store::Record;
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY};
 use ads_core::vault::{Secret, VaultError};
+use ads_private_dir::{BEFORE_REMOVE, HAS_ENTRY_FAILURE};
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::cell::Cell;
 use std::fs;
@@ -166,6 +168,88 @@ fn old_temporary_copies_are_removed_and_other_files_stay() {
     remove(&copies);
 }
 
+/// Another process may remove the same old file, at any moment.
+#[test]
+fn an_old_temporary_copy_that_is_already_gone_counts_as_removed() {
+    let path = folder("gone");
+    let held = ControlDir::open_user_owned(&path, false).unwrap();
+    let part = path.join("memory.db.12-345.tmp");
+    let put = || {
+        let file = fs::File::create(&part).unwrap();
+        file.set_modified(SystemTime::now() - ABANDONED * 2)
+            .unwrap();
+    };
+    // Between the list of the folder and the look at the file.
+    put();
+    assert!(remove_abandoned(&held, |_| {
+        fs::remove_file(&part).unwrap();
+        true
+    }));
+    // Between that look and the removal.
+    put();
+    let gone = part.clone();
+    BEFORE_REMOVE.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || fs::remove_file(gone).unwrap()));
+    });
+    assert!(remove_abandoned(&held, |_| true));
+    assert!(BEFORE_REMOVE.with(|next| next.borrow().is_none()));
+    assert!(!part.exists());
+    // A folder cannot be removed as a file, and is not one that was left.
+    fs::create_dir(&part).unwrap();
+    assert!(remove_abandoned(&held, |_| true) && part.exists());
+    fs::remove_dir(&part).unwrap();
+    drop(held);
+    remove(&path);
+}
+
+#[test]
+fn the_temporary_copy_is_removed_only_once() {
+    let (home, copies) = (folder("once-store"), folder("once-copies"));
+    let store = open(&home.join("memory.db"));
+    // A folder in its place cannot be removed as a file; a second try would run the next hook.
+    let replace = |path: &Path| {
+        // So that the copy is refused, and still has its temporary name.
+        fs::write(path, "").unwrap();
+        let path = path.to_owned();
+        let first = move || {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            BEFORE_REMOVE.with(|next| *next.borrow_mut() = Some(Box::new(|| ())));
+        };
+        BEFORE_REMOVE.with(|next| *next.borrow_mut() = Some(Box::new(first)));
+    };
+    let refused = store.backup_with(&policy(&copies), PROFILE, None, 0, replace);
+    assert_eq!(refused.unwrap_err(), CopyError::NotUndone);
+    let second = BEFORE_REMOVE.with(|next| next.borrow_mut().take());
+    assert!(second.is_some(), "it was removed twice");
+    drop(store);
+    for entry in fs::read_dir(&copies).unwrap() {
+        fs::remove_dir(entry.unwrap().path()).unwrap();
+    }
+    remove(&home);
+    remove(&copies);
+}
+
+/// The copy is written, checked, named and rotated in the folder that was checked.
+#[test]
+fn a_link_that_changes_during_the_copy_does_not_move_it() {
+    let home = folder("link-store");
+    let links = Links::new("link-copies");
+    let store = open(&home.join("memory.db"));
+    let policy = policy(&links.held);
+    // Kept one copy: the older one leaves the folder that is held, and the other folder keeps its.
+    let old = store.backup(&policy, PROFILE, None, 0).unwrap();
+    let old = old.path.file_name().unwrap().to_owned();
+    fs::copy(links.first.join(&old), links.second.join(&old)).unwrap();
+    let made = store.backup_with(&policy, PROFILE, None, 1, |_| links.change());
+    let made = made.unwrap();
+    assert_eq!((made.removed, made.rotated), (1, true));
+    assert_eq!(names(&links.first), [copy_name(1).unwrap()]);
+    assert_eq!(names(&links.second), [copy_name(0).unwrap()]);
+    drop(store);
+    remove(&home);
+}
+
 /// One entry for the memory key.
 #[derive(Default)]
 struct OneKey(std::cell::RefCell<Option<Vec<u8>>>);
@@ -184,9 +268,10 @@ impl Vault for OneKey {
     }
 }
 
-#[test]
-fn the_key_stays_while_the_restored_file_does() {
-    let (home, copies) = (folder("stays-store"), folder("stays-copies"));
+/// A copy, its code, and the folders of the store and of the copy.
+fn copy_with_code(label: &str) -> (PathBuf, Code, [PathBuf; 2]) {
+    let home = folder(&format!("{label}-store"));
+    let copies = folder(&format!("{label}-copies"));
     let mut store = open(&home.join("memory.db"));
     let vault = OneKey::default();
     let name = SecretName::MemoryKey;
@@ -201,9 +286,75 @@ fn the_key_stays_while_the_restored_file_does() {
         &format!("directory = '{}'", copies.display()),
     ));
     let copy = store.backup(&policy.unwrap(), PROFILE, None, 0);
-    let copy = copy.unwrap().path;
-    drop(store);
+    (copy.unwrap().path, code, [home, copies])
+}
 
+/// `restore_with` into an empty vault: its result and whether the key is there after it.
+fn restored(
+    from: &(PathBuf, Code, [PathBuf; 2]),
+    target: &Path,
+    flush: impl FnOnce(&ControlDir) -> io::Result<()>,
+) -> (Result<Restored, CopyError>, bool) {
+    let (copy, code, [home, _]) = from;
+    let private = ControlDir::open_user_owned(home, false).unwrap();
+    let vault = OneKey::default();
+    let name = SecretName::MemoryKey;
+    let result = restore_with(&private, copy, target, &vault, name, Some(code), flush);
+    let stored = vault.0.borrow().is_some();
+    (result, stored)
+}
+
+/// Only a file that is there keeps the key without a word.
+#[test]
+fn a_name_that_cannot_be_looked_at_is_reported_as_not_undone() {
+    let from = copy_with_code("look");
+    let folder = folder("look-restored");
+    let look = |failure: Option<io::ErrorKind>| {
+        restored(&from, &folder.join("memory.db"), move |_| {
+            HAS_ENTRY_FAILURE.with(|next| *next.borrow_mut() = failure.map(io::Error::from));
+            Err(io::Error::other("synthetic"))
+        })
+    };
+    for failure in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+        let (result, stored) = look(Some(failure));
+        assert_eq!(result.unwrap_err(), CopyError::NotUndone, "{failure:?}");
+        assert!(stored, "{failure:?}");
+    }
+    let (result, stored) = look(None);
+    assert_eq!(
+        result.unwrap_err(),
+        MemoryError::Storage(StorageError::Io).into()
+    );
+    assert!(!stored);
+    remove(&folder);
+    from.2.iter().for_each(|folder| remove(folder));
+}
+
+/// A file of the same name in the other folder is not the one that was restored.
+#[test]
+fn a_link_that_changes_during_the_restore_does_not_move_it() {
+    let from = copy_with_code("link");
+    for fails in [false, true] {
+        let links = Links::new("link-restored");
+        fs::write(links.second.join("memory.db"), "mine").unwrap();
+        let (result, stored) = restored(&from, &links.held.join("memory.db"), |_| {
+            links.change();
+            let failure = Err(io::Error::other("synthetic"));
+            if fails { failure } else { Ok(()) }
+        });
+        assert_eq!((result.is_err(), stored), (fails, !fails), "{result:?}");
+        let expected: &[&str] = if fails { &[] } else { &["memory.db"] };
+        assert_eq!(names(&links.first), expected);
+        let other = fs::read(links.second.join("memory.db")).unwrap();
+        assert_eq!(other, b"mine");
+    }
+    from.2.iter().for_each(|folder| remove(folder));
+}
+
+#[test]
+fn the_key_stays_while_the_restored_file_does() {
+    let (copy, code, [home, copies]) = copy_with_code("stays");
+    let name = SecretName::MemoryKey;
     let private = ControlDir::open_user_owned(&home, false).unwrap();
     for removable in [true, false] {
         let restored = folder("stays-restored");
@@ -263,35 +414,32 @@ fn a_store_that_changes_during_the_copy_is_copied_again() {
 }
 
 #[test]
-fn a_name_comes_only_from_a_hard_link() {
+fn a_name_is_never_taken_from_another_file() {
     let folder = folder("name");
+    let held = ControlDir::open_user_owned(&folder, false).unwrap();
     let (part, target) = (folder.join("part"), folder.join("target"));
+    let name_new = || name_new(&held, "part", "target");
     // A link that cannot be made keeps its cause and leaves nothing under the final name.
     let missing = MemoryError::Storage(StorageError::CantOpen);
-    assert_eq!(name_new(&part, &target), Err(missing.into()));
+    assert_eq!(name_new(), Err(missing.into()));
     assert!(!target.exists());
+    drop(held.create_new_file("part").unwrap());
     fs::write(&part, "new").unwrap();
     fs::write(&target, "mine").unwrap();
-    assert_eq!(name_new(&part, &target), Err(CopyError::Exists));
+    assert_eq!(name_new(), Err(CopyError::Exists));
     assert_eq!(fs::read(&target).unwrap(), b"mine");
     fs::remove_file(&target).unwrap();
-    name_new(&part, &target).unwrap();
+    name_new().unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"new");
+    drop(held);
     remove(&folder);
 }
 
 #[test]
 fn only_a_disk_without_hard_links_is_reported_as_one() {
     let error = |code| link_error(io::Error::from_raw_os_error(code));
-    // "Operation not permitted" on Linux; "incorrect function" and "not supported" on Windows.
+    // "Operation not permitted" on Linux.
     assert_eq!(error(1), CopyError::NoHardLink);
-    // On other systems, 50 is an error of its own.
-    let on_50 = if cfg!(windows) {
-        CopyError::NoHardLink
-    } else {
-        MemoryError::Storage(StorageError::Io).into()
-    };
-    assert_eq!(error(50), on_50);
     let unsupported = link_error(io::ErrorKind::Unsupported.into());
     assert_eq!(unsupported, CopyError::NoHardLink);
     let full = link_error(io::ErrorKind::StorageFull.into());

@@ -2,7 +2,7 @@
 
 use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, Identity, is_network_path, lacks_hard_links};
+use ads_private_dir::{ControlDir, Identity, is_network_path, is_plain_name, lacks_hard_links};
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
 use serde::Serialize;
@@ -413,8 +413,9 @@ fn hold_folder<'a>(
         return Err(ExportError::TargetExcluded);
     }
     // A store does not open beside a journal that is not its own. The held folder tells whether the
-    // file of that journal is there, so no path to the store is resolved again.
-    if let Some(file) = journal_of(name)
+    // file of that journal is there, so no path to the store is resolved again. No file can have a
+    // rest that is not a plain name.
+    if let Some(file) = journal_of(name).filter(|file| is_plain_name(file))
         && held.has_entry(file)?
     {
         return Err(MemoryError::InvalidPath.into());

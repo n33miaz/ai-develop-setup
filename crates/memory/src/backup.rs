@@ -6,7 +6,7 @@ use crate::schema;
 use crate::store::{MemoryError, Store, location};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{SecretName, Vault};
-use ads_private_dir::{ControlDir, Identity, is_held};
+use ads_private_dir::{ControlDir, Identity, is_held, lacks_hard_links};
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
 use std::cell::Cell;
@@ -195,23 +195,21 @@ fn is_part_name(name: &str, of: impl Fn(&str) -> bool) -> bool {
 /// Removes the temporary copies that a process left when it ended. A recent one may be of a
 /// process that is still writing it. `false` when the folder or one of them could not be handled.
 fn remove_abandoned(folder: &ControlDir, of: impl Fn(&str) -> bool) -> bool {
-    let Ok(entries) = entries(folder.path()) else {
+    let Ok(names) = folder.names() else {
         return false;
     };
     let mut done = true;
-    for entry in entries {
-        let name = entry.file_name();
-        if !name.to_str().is_some_and(|name| is_part_name(name, &of)) {
-            continue;
-        }
-        let old = entry.metadata().and_then(|meta| {
-            let age = meta.modified()?.elapsed().unwrap_or_default();
-            Ok(meta.is_file() && age > ABANDONED)
+    let names = names.iter().filter_map(|name| name.to_str());
+    for name in names.filter(|name| is_part_name(name, &of)) {
+        let removed = folder.entry_info(name).and_then(|info| {
+            let age = info.modified.elapsed().unwrap_or_default();
+            if info.plain && age > ABANDONED {
+                folder.remove_file(name)?;
+            }
+            Ok(())
         });
-        done &= match old {
-            Ok(true) => fs::remove_file(entry.path()).is_ok(),
-            old => old.is_ok(),
-        };
+        // Another process may have removed it first.
+        done &= removed.map_or_else(|error| error.kind() == io::ErrorKind::NotFound, |()| true);
     }
     done
 }
@@ -239,44 +237,55 @@ fn hold(folder: &Path) -> Result<ControlDir, MemoryError> {
     ControlDir::open_user_owned(folder, true).map_err(io_error)
 }
 
-/// The temporary file of one attempt. Dropping it removes it too, whatever stops the attempt.
-struct Part(PathBuf);
+/// The path of `name` in the folder that is held, for SQLite, which takes only a path. Asked again
+/// for each use, because the folder may move.
+fn path_in(folder: &ControlDir, name: &str) -> Result<PathBuf, MemoryError> {
+    Ok(folder.real_path().map_err(io_error)?.join(name))
+}
 
-impl Part {
-    fn remove(self) -> Result<(), CopyError> {
-        match fs::remove_file(&self.0) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(CopyError::NotUndone),
-            _ => Ok(()),
+/// The temporary file of one attempt. It is removed once: by `remove`, or when it is dropped,
+/// whatever stops the attempt.
+struct Part<'a> {
+    folder: &'a ControlDir,
+    name: &'a str,
+    pending: bool,
+}
+
+impl Part<'_> {
+    fn remove(&mut self) -> Result<(), CopyError> {
+        if std::mem::take(&mut self.pending) {
+            let removed = self.folder.remove_file(self.name);
+            removed.map_err(|_| CopyError::NotUndone)?;
         }
+        Ok(())
     }
 }
 
-impl Drop for Part {
+impl Drop for Part<'_> {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = self.remove();
     }
 }
 
-/// Gives `part` its final name, never over another file: only a hard link does that at once.
-fn name_new(part: &Path, target: &Path) -> Result<(), CopyError> {
-    fs::hard_link(part, target).map_err(link_error)
+/// Gives `part` its final name, never over another file. On Unix it keeps the first name as well.
+fn name_new(folder: &ControlDir, part: &str, target: &str) -> Result<(), CopyError> {
+    let file = folder.reopen_new_file(part).map_err(io_error)?;
+    let named = folder.name_new_file(&file, part, target);
+    named.map_err(link_error)
 }
 
 fn link_error(error: io::Error) -> CopyError {
     match error.kind() {
         io::ErrorKind::AlreadyExists => CopyError::Exists,
-        io::ErrorKind::Unsupported => CopyError::NoHardLink,
-        // What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
-        _ if error.raw_os_error() == Some(1) => CopyError::NoHardLink,
-        // ERROR_NOT_SUPPORTED.
-        _ if cfg!(windows) && error.raw_os_error() == Some(50) => CopyError::NoHardLink,
+        _ if lacks_hard_links(&error) => CopyError::NoHardLink,
         _ => io_error(error).into(),
     }
 }
 
 /// Removes the new file `target` after `error`.
-fn undo<T>(target: &Path, error: CopyError) -> Result<T, CopyError> {
-    Err(fs::remove_file(target).map_or(CopyError::NotUndone, |()| error))
+fn undo<T>(folder: &ControlDir, target: &str, error: CopyError) -> Result<T, CopyError> {
+    let removed = folder.remove_file(target);
+    Err(removed.map_or(CopyError::NotUndone, |_| error))
 }
 
 /// Takes the sealed key out of a copy, also from its free space.
@@ -290,10 +299,9 @@ fn drop_sealed_key(path: &Path) -> Result<(), MemoryError> {
 /// Refuses a name that is taken, also by a file that SQLite keeps beside a database.
 fn check_free(folder: &ControlDir, name: &str) -> Result<(), CopyError> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
-        match fs::symlink_metadata(folder.path().join(format!("{name}{suffix}"))) {
-            Ok(_) => return Err(CopyError::Exists),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error).into()),
+        let taken = folder.has_entry(&format!("{name}{suffix}"));
+        if taken.map_err(io_error)? {
+            return Err(CopyError::Exists);
         }
     }
     Ok(())
@@ -312,26 +320,29 @@ fn publish(
     ready: impl FnOnce(&Contents) -> Result<(), CopyError>,
     flush: impl FnOnce(&ControlDir) -> io::Result<()>,
 ) -> Result<Contents, CopyError> {
-    let target = folder.path().join(name);
     check_free(folder, name)?;
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
-    let part = Part(folder.path().join(&file));
+    let mut part = Part {
+        folder,
+        name: &file,
+        pending: true,
+    };
     let named = fill(source, folder, &file, with_sealed_key, written).and_then(|contents| {
         ready(&contents)?;
         check_free(folder, name)?;
-        name_new(&part.0, &target)?;
+        name_new(folder, &file, name)?;
         Ok(contents)
     });
     let removed = part.remove();
     let contents = match (named, removed) {
         (Ok(contents), Ok(())) => contents,
-        (Ok(_), Err(error)) => return undo(&target, error),
+        (Ok(_), Err(error)) => return undo(folder, name, error),
         (Err(error), removed) => return Err(removed.err().unwrap_or(error)),
     };
     match flush(folder) {
         Ok(()) => Ok(contents),
-        Err(error) => undo(&target, io_error(error).into()),
+        Err(error) => undo(folder, name, io_error(error).into()),
     }
 }
 
@@ -343,28 +354,28 @@ fn fill(
     written: impl Fn(&Path),
 ) -> Result<Contents, CopyError> {
     let version = || source.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
-    let path = folder.path().join(part);
-    let text = path.to_str().ok_or(MemoryError::InvalidPath)?;
     for _ in 0..ATTEMPTS {
         // Created private here; SQLite accepts an existing file when it is empty.
-        drop(folder.lock_file(part).map_err(io_error)?);
+        drop(folder.create_new_file(part).map_err(io_error)?);
         let before = version().map_err(MemoryError::from)?;
         let mut expected = contents(source)?;
+        let path = path_in(folder, part)?;
+        let text = path.to_str().ok_or(MemoryError::InvalidPath)?;
         let copied = source.execute("VACUUM INTO ?1", [text]);
         copied.map_err(MemoryError::from)?;
         if !with_sealed_key {
-            drop_sealed_key(&path)?;
+            drop_sealed_key(&path_in(folder, part)?)?;
             expected.sealed_key = None;
         }
         written(&path);
         if version().map_err(MemoryError::from)? != before {
-            fs::remove_file(&path).map_err(io_error)?;
+            folder.remove_file(part).map_err(io_error)?;
             continue;
         }
         let file = folder.lock_file(part).map_err(io_error)?;
         file.sync_all().map_err(io_error)?;
         drop(file);
-        let copy = check_copy(&path)?;
+        let copy = check_copy(&path_in(folder, part)?)?;
         return if copy == expected {
             Ok(copy)
         } else {
@@ -390,7 +401,8 @@ pub struct Restored {
 /// in the vault is refused and stays as it was. After an error there is neither a new file nor a
 /// new key; `NotUndone` says when one of them could not be removed. The exception is the key while
 /// there is a file under the name of `target`, taken meanwhile or not removed: it stays, because
-/// that store may depend on it, and a new try accepts it. A process that is killed may leave a
+/// that store may depend on it, and a new try accepts it. When that name cannot be looked at, the
+/// key stays and the answer is `NotUndone`. A process that is killed may leave a
 /// `.tmp` file, which a later restore of `target` removes when it is old, or the key; the same call
 /// then works.
 ///
@@ -465,9 +477,13 @@ fn restore_with(
     remove_abandoned(&folder, |of| of == file);
     let result = publish(&source, &folder, file, true, |_| {}, ready, flush);
     // A store under that name, of another process or not removed, may depend on the key.
-    let unused = || check_free(&folder, file).is_ok();
-    if result.is_err() && stored.get() && unused() && vault.remove(name).is_err() {
-        return Err(CopyError::NotUndone);
+    // When that cannot be told, the key stays too, and the answer says so.
+    if result.is_err() && stored.get() {
+        match check_free(&folder, file) {
+            Ok(()) if vault.remove(name).is_ok() => {}
+            Err(CopyError::Exists) => {}
+            _ => return Err(CopyError::NotUndone),
+        }
     }
     Ok(Restored {
         events: result?.events as u64,
@@ -521,21 +537,21 @@ impl Store {
             |_| Ok(()),
             ControlDir::sync_directory,
         )?;
-        let path = folder.path().join(&name);
-
         // The new copy counts as kept even when the clock went back and its name is not the last.
-        let older = copies(folder.path(), &copy);
+        let real = folder.real_path().map_err(io_error);
+        let older = real.and_then(|real| copies(&real, &copy));
         let mut rotated = cleaned && older.is_ok();
         let mut removed = 0;
-        let older = older.unwrap_or_default().into_iter();
+        let older = older.unwrap_or_default();
+        let older = older.iter().filter_map(|old| old.file_name()?.to_str());
         let kept = policy.retention.backups_kept.saturating_sub(1) as usize;
-        for old in older.filter(|old| *old != path).skip(kept) {
-            let gone = fs::remove_file(old).is_ok();
-            removed += u64::from(gone);
-            rotated &= gone;
+        for old in older.filter(|old| *old != name).skip(kept) {
+            let gone = folder.remove_file(old);
+            removed += u64::from(matches!(gone, Ok(true)));
+            rotated &= gone.is_ok();
         }
         Ok(Backup {
-            path,
+            path: folder.path().join(&name),
             events: copy.events as u64,
             removed,
             rotated,

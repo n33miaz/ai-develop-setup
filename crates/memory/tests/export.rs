@@ -1033,6 +1033,26 @@ fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
     .unwrap();
 }
 
+/// Without its suffix each name is one that no file can have.
+#[test]
+fn a_journal_name_of_a_file_that_cannot_exist_is_free() {
+    let names: &[&str] = if cfg!(windows) {
+        &["nul-wal", "com1-shm", "out.-journal", "out -wal"]
+    } else {
+        &[".-wal", "..-journal", ".-shm"]
+    };
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    for name in names {
+        let target = folder.join(name);
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert_eq!(done.map(|done| done.events), Ok(40), "{name:?}");
+        assert!(target.exists(), "{name:?}");
+    }
+}
+
 /// The store is where it was opened, whatever the link in the way becomes.
 #[test]
 fn a_link_that_changes_after_the_store_opens_does_not_free_the_name_of_a_journal() {

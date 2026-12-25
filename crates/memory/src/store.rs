@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use std::{fmt, fs, io};
+use std::{fmt, io};
 use zeroize::Zeroizing;
 
 /// Categories only: never a path, an id or any other data of the caller.
@@ -108,21 +108,6 @@ pub(crate) fn file_error(error: io::Error) -> MemoryError {
         return StorageError::Busy.into();
     }
     access_error(error)
-}
-
-/// `file_error` for a file reached through `folder`, which reports a pending deletion without its
-/// code: opening the file by its path tells.
-fn entry_error(folder: &ControlDir, name: &str, error: io::Error) -> MemoryError {
-    // Never on Unix: closing a second handle releases the locks SQLite has on the file.
-    if cfg!(windows) && error.kind() == io::ErrorKind::Other {
-        match fs::File::open(folder.path().join(name)) {
-            // Removed in the meantime.
-            Err(now) if now.kind() == io::ErrorKind::NotFound => return StorageError::Busy.into(),
-            Err(now) => return file_error(now),
-            Ok(_) => {}
-        }
-    }
-    file_error(error)
 }
 
 const KINDS: [(CaptureEvent, &str); 6] = [
@@ -315,27 +300,7 @@ pub(crate) fn location(path: &Path) -> Result<(&Path, &str), MemoryError> {
 
 /// Checks one file of the store and tells whether it exists.
 pub(crate) fn check_file(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
-    #[cfg(windows)]
-    let checked = folder.check_user_owned_file_if_present(name);
-    #[cfg(windows)]
-    checked.map_err(|error| entry_error(folder, name, error))?;
-    // Not opened: on Unix, closing a second handle releases the locks SQLite has on the file.
-    let meta = match fs::symlink_metadata(folder.path().join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        found => found.map_err(file_error)?,
-    };
-    #[cfg(unix)]
-    let private = {
-        use std::os::unix::fs::MetadataExt;
-        let owner = Identity::current().map_err(access_error)?.user;
-        meta.uid().to_string() == owner && meta.mode() & 0o077 == 0
-    };
-    #[cfg(windows)]
-    let private = true;
-    if !meta.is_file() || !private {
-        return Err(MemoryError::NotPrivate);
-    }
-    Ok(true)
+    folder.has_private_file(name).map_err(file_error)
 }
 
 /// One open at a time in this process, so a new file is closed before SQLite locks it.
@@ -593,10 +558,14 @@ fn connect(
     inspect::wait(folder, name, deadline)?;
     if !check_file(folder, name)? {
         // Created private here; on Unix, SQLite gives its other files the access of this one.
-        let created = folder.lock_file(name);
-        created.map_err(|error| entry_error(folder, name, error))?;
+        drop(folder.lock_file(name).map_err(file_error)?);
     }
-    let path = folder.path().join(name);
+    // SQLite takes only a path: the one of the folder that was checked, without the links that
+    // were in the given one.
+    let path = folder.real_path().map_err(access_error)?.join(name);
+    if is_network_path(&path) {
+        return Err(MemoryError::NetworkPath);
+    }
     let mut c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     c.busy_timeout(busy_timeout)?;
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
@@ -640,6 +609,49 @@ mod tests {
             MemoryError::NotPrivate
         };
         assert_eq!(file_error(denied()), file);
+    }
+
+    struct Keys;
+
+    impl KeyProvider for Keys {
+        fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+            Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+        }
+        fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
+            Ok(SecretKey::new(&[7; 32]))
+        }
+    }
+
+    /// The database is opened, or created, in the folder that was checked and is held.
+    #[test]
+    fn a_link_that_changes_after_the_folder_is_held_does_not_move_the_store() {
+        let connect = |folder: &ControlDir| {
+            let wait = Duration::from_secs(5);
+            connect(folder, "memory.db", &Keys, wait, Instant::now() + wait)
+        };
+        for existing in [true, false] {
+            let links = crate::links::Links::new("store-link");
+            for path in [&links.first, &links.second] {
+                let folder = ControlDir::open_user_owned(path, false).unwrap();
+                if existing {
+                    let c = connect(&folder).unwrap().0;
+                    let mark = path == &links.first;
+                    c.execute("INSERT INTO tombstone VALUES (?1, 0)", [mark.to_string()])
+                        .unwrap();
+                }
+            }
+            let held = links.hold();
+            links.change();
+            let c = connect(&held).unwrap().0;
+            if existing {
+                let sql = "SELECT id FROM tombstone";
+                let mark: String = c.query_row(sql, [], |row| row.get(0)).unwrap();
+                assert_eq!(mark, "true");
+            } else {
+                assert!(links.first.join("memory.db").exists());
+                assert!(crate::links::names(&links.second).is_empty());
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,9 @@ pub mod delete;
 pub mod export;
 pub mod health;
 mod inspect;
+#[cfg(test)]
+#[path = "../tests/unit/links.rs"]
+mod links;
 pub mod lock;
 pub mod prune;
 pub mod recovery;

@@ -449,8 +449,10 @@ pub(super) fn open_for_inspection(root: &File, name: &str) -> io::Result<File> {
     open_at(root, name, access, SHARED, FILE_OPEN, ITSELF, None)
 }
 
-pub(super) fn open_for_read(root: &File, name: &str) -> io::Result<File> {
-    open_at(root, name, FILE_GENERIC_READ, HELD, FILE_OPEN, FILE, None)
+/// With `shared`, others may also rename or delete the file while it is open.
+pub(super) fn open_for_read(root: &File, name: &str, shared: bool) -> io::Result<File> {
+    let share = if shared { SHARED } else { HELD };
+    open_at(root, name, FILE_GENERIC_READ, share, FILE_OPEN, FILE, None)
 }
 
 /// Opens the entry `name` of the folder itself, to read its owner and access list and then
