@@ -463,7 +463,9 @@ fn a_silent_relay_is_waited_for_until_the_time_limit() {
     let opened = open(stream, plain, time, &RelayConfig::default());
 
     assert_eq!(opened.as_ref().err(), Some(&OpenError::Unreachable));
-    assert!(started.elapsed() >= time, "{:?}", started.elapsed());
+    let waited = started.elapsed();
+    // The relay only gives up after `PATIENCE`, far past this bound.
+    assert!(waited >= time && waited < time * 10, "{waited:?}");
     drop(opened);
     served.join().unwrap();
 }
