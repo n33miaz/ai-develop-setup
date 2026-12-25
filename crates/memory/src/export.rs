@@ -150,7 +150,7 @@ pub fn export(
     target: &Path,
     page_events: NonZeroU32,
 ) -> Result<Exported, ExportError> {
-    let folder = hold_folder(policy, target)?;
+    let folder = hold_folder(store, policy, target)?;
     if fs::symlink_metadata(target).is_ok() {
         return Err(ExportError::TargetExists);
     }
@@ -373,15 +373,22 @@ fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
 }
 
 /// Holds the folder of `target` after the checks the store makes for its own, and refuses one
-/// that the policy excludes, by its given path or by its real one. Creates nothing.
-fn hold_folder(policy: &MemoryLayersPolicy, target: &Path) -> Result<ControlDir, ExportError> {
+/// that the policy excludes, by its given path or by its real one. Refuses the name of a journal
+/// of the store. Creates nothing.
+fn hold_folder(
+    store: &Store,
+    policy: &MemoryLayersPolicy,
+    target: &Path,
+) -> Result<ControlDir, ExportError> {
     let name = target.file_name().and_then(|name| name.to_str());
     // A colon would name a stream of another file on Windows.
     let name = name.filter(|name| !name.contains(':'));
     let folder = target.parent().filter(|_| target.is_absolute());
-    let (Some(_), Some(folder)) = (name, folder) else {
+    let (Some(name), Some(folder)) = (name, folder) else {
         return Err(MemoryError::InvalidPath.into());
     };
+    #[cfg(windows)]
+    ads_private_dir::check_child_name(name).map_err(|_| MemoryError::InvalidPath)?;
     let given = folder.to_string_lossy();
     if given.replace('\\', "/").starts_with("//") || is_network_path(target) {
         return Err(MemoryError::NetworkPath.into());
@@ -395,6 +402,14 @@ fn hold_folder(policy: &MemoryLayersPolicy, target: &Path) -> Result<ControlDir,
     }
     if policy.in_work_folder(&real.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
+    }
+    // The store does not open beside a journal that is not its own.
+    let file = Path::new(store.connection.path().unwrap_or_default()).canonicalize()?;
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    if let Some(suffix) = lower(&real.join(name)).strip_prefix(&lower(&file))
+        && matches!(suffix, "-journal" | "-wal" | "-shm")
+    {
+        return Err(MemoryError::InvalidPath.into());
     }
     if !Identity::current()?.creates_as_user() {
         return Err(MemoryError::ElevatedSession.into());

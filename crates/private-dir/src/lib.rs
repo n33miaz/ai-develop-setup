@@ -51,9 +51,27 @@ pub fn child_file_id(directory: &File, name: &str) -> io::Result<[u64; 3]> {
     win::file_id(&win::open_for_inspection(directory, name)?)
 }
 
+/// Accepts one name that reaches the same file through the ordinary path rules of Windows, which
+/// drop a final dot or space and take some names, with any extension, as devices.
 #[cfg(windows)]
-fn check_child_name(name: &str) -> io::Result<()> {
-    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+pub fn check_child_name(name: &str) -> io::Result<()> {
+    let stem = name.split('.').next().unwrap_or_default();
+    let stem = stem.trim_end().to_ascii_uppercase();
+    let numbered = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+    let device = matches!(&*stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || numbered.is_some_and(|number| {
+            // The superscript digits count as well.
+            let mut digits = number.chars();
+            matches!(
+                digits.next(),
+                Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+            ) && digits.next().is_none()
+        });
+    if name.is_empty()
+        || name.ends_with(['.', ' '])
+        || name.contains(['/', '\\', ':', '\0'])
+        || device
+    {
         return Err(io::Error::other("expected one file name"));
     }
     Ok(())
@@ -615,6 +633,54 @@ mod tests {
         Security {
             owner: owner.into(),
             dacl: Some(entries.to_vec()),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_child_name_is_one_that_ordinary_programs_can_open() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "a:b",
+            "a\0b",
+            "out.",
+            "out ",
+            "out. .",
+            "nul",
+            "NUL",
+            "Con",
+            "prn.txt",
+            "aux.tar.gz",
+            "nul .txt",
+            "com1",
+            "COM9.jsonl",
+            "lpt1",
+            "LPT9.x",
+            "com\u{b9}",
+            "CONIN$",
+            "conout$",
+        ] {
+            assert!(check_child_name(name).is_err(), "{name:?}");
+        }
+        for name in [
+            "out.jsonl",
+            ".hidden",
+            "a b",
+            "a..b",
+            "null",
+            "nul-1",
+            "console",
+            "com",
+            "com0",
+            "com10",
+            "lpt",
+            "x.nul",
+        ] {
+            assert!(check_child_name(name).is_ok(), "{name:?}");
         }
     }
 
