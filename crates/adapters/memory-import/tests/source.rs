@@ -914,7 +914,7 @@ fn the_path_of_a_file_is_judged_whole() {
         (OPEN, ANY, "/dev/alpha/a.rs", true),
     ];
     let work = "['/corp', 'D:/work', '/dev/mono/secret']";
-    let policy = policy(&[KEEP]).replace("['/corp']", work);
+    let allowed = policy(&[KEEP]).replace("['/corp']", work);
     let mut wrong = Vec::new();
     for (session, project, file, comes_in) in cases {
         let mut fixture = Fixture::new();
@@ -923,10 +923,73 @@ fn the_path_of_a_file_is_judged_whole() {
         let sql = "UPDATE observations SET file_path = ?1";
         fixture.connect().execute(sql, [file]).unwrap();
         fixture.project_folder(1, project.map(str::to_owned));
-        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let source = fixture.open(Rules::from_toml(&allowed).unwrap());
         let reason = (!comes_in).then_some((LeftOut::WorkFolder, 1));
         if left_out(&source.plan().unwrap()) != reason.into_iter().collect() {
             wrong.push((session, project, file, comes_in));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Without a drive, the path starts at the one of a known folder, in any of its forms.
+    let on_drive = [
+        "D:/dev",
+        "D:\\dev",
+        "/d/dev",
+        "/mnt/d/dev",
+        "/cygdrive/d/dev",
+    ];
+    let mut cases = Vec::new();
+    for dev in on_drive {
+        let known = [
+            (Some(dev), ANY),
+            (ANY, Some(dev)),
+            (Some("/dev"), Some(dev)),
+        ];
+        for (session, project) in known {
+            cases.extend([
+                ("D:/work", session, project, "/work/a.rs", false),
+                ("D:/work", session, project, "\\work\\a.rs", false),
+                ("D:/a", session, project, "/a/b.rs", false),
+                ("D:/dev/secret", session, project, "/secret/a.rs", false),
+                ("D:/work", session, project, "/dev/a.rs", true),
+                ("D:/work", session, project, "/workshop/a.rs", true),
+                ("D:/work", session, project, "D:/dev/a.rs", true),
+                ("C:/work", session, project, "/work/a.rs", true),
+            ]);
+        }
+    }
+    cases.extend([
+        // With no drive, only the path itself counts.
+        ("D:/work", Some("/dev"), ANY, "/work/a.rs", true),
+        ("/dev/secret", Some("/dev"), ANY, "/secret/a.rs", true),
+        // Each known folder may be on another drive.
+        (
+            "C:/work",
+            Some("D:/dev"),
+            Some("C:/dev"),
+            "/work/a.rs",
+            false,
+        ),
+    ]);
+    let any_folder = ("capture_mode = \"allow\"", "capture_mode = \"deny\"");
+    let mut wrong = Vec::new();
+    for (work, session, project, file, comes_in) in cases {
+        let policy = policy(&[KEEP, any_folder]);
+        let policy = policy.replace("['/corp']", &format!("['{work}']"));
+        let policy = policy.replace("['/dev']", "[]");
+        let mut fixture = Fixture::new();
+        fixture.event(OPEN, "post-tool-use", "shell", "text");
+        fixture.run("ALTER TABLE observations ADD COLUMN file_path TEXT");
+        let connection = fixture.connect();
+        let set = |sql, value: Option<&str>| connection.execute(sql, [value]).unwrap();
+        set("UPDATE observations SET file_path = ?1", Some(file));
+        set("UPDATE sessions SET cwd = ?1", session);
+        fixture.project_folder(1, project.map(str::to_owned));
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let reason = (!comes_in).then_some((LeftOut::WorkFolder, 1));
+        if left_out(&source.plan().unwrap()) != reason.into_iter().collect() {
+            wrong.push((work, session, project, file, comes_in));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

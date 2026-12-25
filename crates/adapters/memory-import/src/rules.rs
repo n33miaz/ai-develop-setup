@@ -108,6 +108,12 @@ impl CutFolder {
     }
 }
 
+/// The drive of a folder, in the forms that the policy knows.
+static DRIVE: LazyLock<Regex> = LazyLock::new(|| {
+    let drive = "^(?:[A-Za-z]:|(?:/mnt(?:/host)?|/cygdrive)?/[A-Za-z](?:/|$))";
+    Regex::new(drive).expect("a valid expression")
+});
+
 /// A folder that is outside every work folder, except one that covers the whole disk.
 const NO_FOLDER: &str = "/";
 
@@ -190,7 +196,8 @@ impl Rules {
             decision = policy.capture_decision(project_folder, &all);
         }
         // An absolute path of the file is judged by itself. A relative one starts at the checkout:
-        // the folder of the project, or the one of the session or any of its parents.
+        // the folder of the project, or the one of the session or any of its parents. One that
+        // starts with a slash may do so too, or start at the drive, when a known folder has one.
         let session_folder = self.policy.folder_name(folder);
         let parents = iter::successors(session_folder.as_deref(), |path| {
             path.rsplit_once('/').map(|(parent, _)| parent)
@@ -200,14 +207,20 @@ impl Rules {
         if roots.is_empty() {
             roots.push(NO_FOLDER);
         }
-        let paths = if file.is_empty() {
-            Vec::new()
-        } else if self.policy.folder_name(file).is_some() {
-            vec![file.to_owned()]
-        } else {
-            let join = |root: &&str| format!("{}/{file}", root.trim_end_matches('/'));
-            roots.iter().map(join).collect()
-        };
+        let join = |root: &str, file: &str| format!("{}/{file}", root.trim_end_matches('/'));
+        let mut paths = Vec::new();
+        if let Some(name) = self.policy.folder_name(file) {
+            paths.push(file.to_owned());
+            let drives: Vec<_> = roots.iter().filter_map(|root| DRIVE.find(root)).collect();
+            if name.starts_with('/') && !drives.is_empty() {
+                // Two slashes at the start would make a network path.
+                let file = file.trim_start().trim_start_matches(['/', '\\']);
+                roots.extend(drives.iter().map(|drive| drive.as_str()));
+                paths.extend(roots.iter().map(|root| join(root, file)));
+            }
+        } else if !file.is_empty() {
+            paths.extend(roots.iter().map(|root| join(root, file)));
+        }
         for path in paths {
             if decision == CaptureDecision::Keep {
                 decision = self.text_only.capture_decision(&path, "");
