@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -152,18 +152,24 @@ pub fn export(
     let snapshot = store.connection.unchecked_transaction()?;
     // The widest counts keep the place of the first line, which is known only at the end.
     let place = header(filter, u64::MAX, u64::MAX)?.len();
-    writeln!(out, "{:place$}", "")?;
+    write_spaces(&mut out, place)?;
+    out.write_all(b"\n")?;
     let exported = write_events(store, policy, filter, page_events.get(), &mut out)?;
     drop(snapshot);
     out.seek(SeekFrom::Start(0))?;
     let first = header(filter, exported.events, exported.left_out)?;
-    // By bytes: the width of a format counts characters.
-    write!(out, "{first}{:1$}", "", place - first.len())?;
+    out.write_all(first.as_bytes())?;
+    write_spaces(&mut out, place - first.len())?;
     let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     file.sync_all()?;
     drop(file);
     partial.publish(&folder, target)?;
     Ok(exported)
+}
+
+/// The width of a format counts characters, not bytes, and has a limit.
+fn write_spaces(out: &mut impl Write, bytes: usize) -> io::Result<()> {
+    io::copy(&mut io::repeat(b' ').take(bytes as u64), out).map(drop)
 }
 
 fn header(filter: &Filter, events: u64, left_out: u64) -> Result<String, ExportError> {
@@ -194,7 +200,7 @@ fn write_events(
     page_events: u32,
     out: &mut impl Write,
 ) -> Result<Exported, ExportError> {
-    let excluded = excluded_projects(store, policy)?;
+    let projects = Projects::judge(store, policy, page_events)?;
     let mut exported = Exported::default();
     let mut after: Option<(i64, String)> = None;
     let mut sessions = HashMap::new();
@@ -209,7 +215,7 @@ fn write_events(
             let left_out = match sessions.get(&record.session) {
                 Some(entered) => *entered,
                 None => {
-                    let entered = has_project(store, &record.session, &excluded)?;
+                    let entered = projects.entered_by(&record.session)?;
                     if sessions.len() == SESSIONS_KEPT {
                         sessions.clear();
                     }
@@ -217,11 +223,7 @@ fn write_events(
                     entered
                 }
             };
-            let folder = record.folder.as_deref().unwrap_or_default();
-            if left_out
-                || is_excluded(policy, folder)
-                || policy.drops_mention(&record.title)
-                || policy.drops_mention(&record.body)
+            if left_out || policy.drops_mention(&record.title) || policy.drops_mention(&record.body)
             {
                 exported.left_out += 1;
                 continue;
@@ -248,56 +250,99 @@ fn write_event(out: &mut impl Write, record: &Record) -> io::Result<()> {
     out.write_all(b"\n")
 }
 
-/// The values of the column `project` that the policy excludes, by one event of each. A folder
-/// that is unknown or relative has none, and is excluded when the policy lists some folder.
-fn excluded_projects(
-    store: &Store,
-    policy: &MemoryLayersPolicy,
-) -> Result<Vec<Option<[u8; 32]>>, ExportError> {
-    let mut excluded = Vec::new();
-    if !is_excluded(policy, "") {
-        return Ok(excluded);
+/// What the policy says about the folders of each project. Folders that differ only by a `..`
+/// have one project, and the policy may exclude one and not the other.
+struct Projects<'a> {
+    store: &'a Store,
+    policy: &'a MemoryLayersPolicy,
+    page_events: u32,
+    /// Values of the column `project` whose folders are all excluded. A folder that is unknown or
+    /// relative has none, and is excluded when the policy lists some folder.
+    excluded: Vec<Option<[u8; 32]>>,
+    /// Projects with folders of both answers: the events of each session tell.
+    mixed: Vec<[u8; 32]>,
+}
+
+impl<'a> Projects<'a> {
+    fn judge(
+        store: &'a Store,
+        policy: &'a MemoryLayersPolicy,
+        page_events: u32,
+    ) -> Result<Self, ExportError> {
+        let mut projects = Self {
+            store,
+            policy,
+            page_events,
+            excluded: Vec::new(),
+            mixed: Vec::new(),
+        };
+        if !is_excluded(policy, "") {
+            return Ok(projects);
+        }
+        projects.excluded.push(None);
+        let sql = "SELECT DISTINCT project FROM event WHERE project IS NOT NULL";
+        let mut query = store.connection.prepare(sql)?;
+        for key in query.query_map([], |row| row.get(0))? {
+            let key = key?;
+            match projects.answers(None, key)? {
+                (true, true) => projects.mixed.push(key),
+                (true, false) => projects.excluded.push(Some(key)),
+                (false, _) => {}
+            }
+        }
+        Ok(projects)
     }
-    excluded.push(None);
-    let sql = "SELECT DISTINCT project FROM event WHERE project IS NOT NULL";
-    let mut query = store.connection.prepare(sql)?;
-    for key in query.query_map([], |row| row.get(0))? {
-        let key = key?;
-        let of_project = Filter {
+
+    /// Whether some folder of the project, in one session or in all, is excluded, and whether
+    /// some is not.
+    fn answers(&self, session: Option<&str>, key: [u8; 32]) -> Result<(bool, bool), MemoryError> {
+        let filter = Filter {
+            session: session.map(str::to_owned),
             project: Some(ProjectKey(key)),
             ..Filter::default()
         };
-        let sample = store.page(&of_project, None, 1)?;
-        let folder = sample.first().and_then(|record| record.folder.as_deref());
-        if is_excluded(policy, folder.unwrap_or_default()) {
-            excluded.push(Some(key));
+        let (mut inside, mut outside) = (false, false);
+        let mut after: Option<(i64, String)> = None;
+        while !(inside && outside) {
+            let from = after.as_ref().map(|(time_ms, id)| (*time_ms, id.as_str()));
+            let page = self.store.page(&filter, from, self.page_events)?;
+            let Some(last) = page.last() else { break };
+            after = Some((last.time_ms, last.id.clone()));
+            for record in &page {
+                let excluded = is_excluded(self.policy, record.folder.as_deref().unwrap_or(""));
+                inside |= excluded;
+                outside |= !excluded;
+            }
         }
+        Ok((inside, outside))
     }
-    Ok(excluded)
+
+    /// Whether some event of the session is in an excluded folder.
+    fn entered_by(&self, session: &str) -> Result<bool, ExportError> {
+        if self.excluded.is_empty() {
+            return Ok(false);
+        }
+        let sql = "SELECT DISTINCT project FROM event WHERE session = ?1";
+        let mut query = self.store.connection.prepare(sql)?;
+        for project in query.query_map([session], |row| row.get(0))? {
+            let project: Option<[u8; 32]> = project?;
+            let entered = match project.filter(|key| self.mixed.contains(key)) {
+                Some(key) => self.answers(Some(session), key)?.0,
+                None => self.excluded.contains(&project),
+            };
+            if entered {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
-fn has_project(
-    store: &Store,
-    session: &str,
-    projects: &[Option<[u8; 32]>],
-) -> Result<bool, ExportError> {
-    if projects.is_empty() {
-        return Ok(false);
-    }
-    let sql = "SELECT DISTINCT project FROM event WHERE session = ?1";
-    let mut query = store.connection.prepare(sql)?;
-    for project in query.query_map([session], |row| row.get(0))? {
-        if projects.contains(&project?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether the policy excludes the folder. What follows the long path prefix of Windows is judged
-/// alone, so that a network path under it is not proven outside.
+/// Whether the policy excludes the folder. What follows the long path prefix of Windows, with
+/// either separator, is judged alone, so that a network path under it is not proven outside.
 fn is_excluded(policy: &MemoryLayersPolicy, folder: &str) -> bool {
-    policy.in_work_folder(folder.strip_prefix(r"\\?\").unwrap_or(folder))
+    let folder = folder.trim().replace('\\', "/");
+    policy.in_work_folder(folder.strip_prefix("//?/").unwrap_or(&folder))
 }
 
 /// Holds the folder of `target` after the checks the store makes for its own, and refuses one
