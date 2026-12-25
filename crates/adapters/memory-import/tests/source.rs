@@ -644,6 +644,101 @@ fn a_secret_of_many_words_split_by_a_cut_takes_the_rest_of_its_line() {
 }
 
 #[test]
+fn a_cut_before_the_value_starts_takes_the_rest_of_its_line() {
+    // `|` is the cut.
+    let bodies = [
+        // Right after the separator, and inside or right after the opening quote.
+        ("password=|\"alpha1 bravo2 charlie3 delta4\"", "|"),
+        ("password=|alpha1 bravo2\nnext line", "|\nnext line"),
+        ("password:| alpha1 bravo2", "|"),
+        ("password=\"\"|\"alpha1 bravo2\"\"\"", "|"),
+        ("password=\\|\"alpha1 bravo2\\\"", "[redacted]|"),
+        ("password=r#|\"alpha1 bravo2\"#", "[redacted]|"),
+        ("password=\"|alpha1 bravo2\"", "|"),
+        ("run --password| alpha1 bravo2", "run |"),
+        // Inside the name and right after it.
+        ("passw|ord=\"alpha1 bravo2 charlie3\"", "|"),
+        ("\"passw|ord\": \"alpha1 bravo2 charlie3\"", "|"),
+        ("password|=\"alpha1 bravo2 charlie3\"", "|"),
+        // Inside the word of a scheme and right after it.
+        (
+            "Authorization: D|igest username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: Dig|est username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: Dig| username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: AWS4-HM|AC-SHA256 Credential=a1, Signature=b2",
+            "Authorization: [redacted]|[redacted]",
+        ),
+        (
+            "Authorization: Digest| username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: [redacted]|",
+        ),
+        (
+            "Authorization: Bearer| abcdefgh12345678ijkl",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: Bea|rer abcdefgh12345678ijkl",
+            "Authorization: |",
+        ),
+        ("Authorization:| Bearer abcdefgh12345678ijkl", "|[redacted]"),
+        ("sent Bearer| abcdefgh12345678ijkl", "sent |"),
+        ("sent Bea|rer abcdefgh12345678ijkl", "sent |"),
+        // Text that is no secret stays.
+        (
+            "the steps are the following:| build the crate",
+            "the steps are the | build the crate",
+        ),
+        ("the steps are:|build the crate", "the steps | the crate"),
+        ("let total =| first + second", "let total | first + second"),
+        ("let total=|first + second", "let | + second"),
+        (
+            "the title: \"|some long text\" here",
+            "the title: | long text\" here",
+        ),
+        (
+            "the ti|tle: \"some long text\" here",
+            "the | \"some long text\" here",
+        ),
+        (
+            "this is what is to be| carried on",
+            "this is what is to | carried on",
+        ),
+        ("it was a basic| course on it", "it was a | course on it"),
+        ("the digest| of the file", "the | of the file"),
+        (
+            "the password is ask|ed at the start",
+            "the password is | at the start",
+        ),
+        // So does what follows a value that ended or that has one word.
+        ("password=\"alpha1\"| and so on", "[redacted]| and so on"),
+        ("password=d|elta4 stays", "[redacted]| stays"),
+    ];
+    let mut fixture = Fixture::new();
+    for (body, _) in &bodies {
+        fixture.event(OPEN, "user-prompt", "", &body.replace('|', MIDDLE));
+    }
+    let records = records(&fixture.open(rules(&[])));
+    assert_eq!(records.len(), bodies.len());
+    let mut wrong = Vec::new();
+    for ((body, expected), record) in bodies.iter().zip(&records) {
+        let found = record.body.replace(MIDDLE, "|");
+        if found != *expected {
+            wrong.push((body, expected, found));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn a_work_folder_split_by_a_cut_is_still_cited() {
     let folders = (
         "work_folders = ['/corp']",

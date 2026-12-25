@@ -412,6 +412,63 @@ static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
     })
 });
 
+/// The first word of the credential in an `Authorization` header, to complete one that a cut split.
+const SCHEMES: [&str; 12] = [
+    "apikey",
+    "aws4-hmac-sha256",
+    "basic",
+    "bearer",
+    "digest",
+    "dpop",
+    "hawk",
+    "negotiate",
+    "ntlm",
+    "oauth",
+    "signature",
+    "token",
+];
+
+/// The bytes before a cut that may announce a value: a name, its separator and a scheme.
+const NEAR_VALUE: usize = 256;
+
+/// Whether a secret may go on after the first word that follows a cut. The redaction judges the
+/// piece before the cut with each ending that the text left out may have had.
+fn open(before: &str, after: &str) -> bool {
+    let hidden = |text: String| redact(&text).ends_with(MARK);
+    // With two more words, a value that had not ended takes them.
+    if hidden(format!("{before} x x")) {
+        return true;
+    }
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let line = &line[line.ceil_char_boundary(line.len().saturating_sub(NEAR_VALUE))..];
+    let clean = redact(line);
+    let value = clean.trim_end_matches(['"', '\'', '`', '\\']);
+    let closed = value.len() < clean.len() && value.ends_with(MARK);
+    // The value had not started: it comes next, with a quote or without one.
+    if !closed && hidden(format!("{line}\" x x")) || hidden(format!("{line} x1x1x1x1x1x1x1x1")) {
+        return true;
+    }
+    let ends = |start: &str| {
+        let at = line.len().checked_sub(start.len());
+        let end = at.and_then(|at| line.get(at..));
+        // One letter is not enough to turn a whole value into the start of a scheme.
+        end.is_some_and(|end| end.eq_ignore_ascii_case(start))
+            && (start.len() > 1 || !clean.ends_with(MARK))
+    };
+    // With no digit, so that the word has to be in a header.
+    let split = |scheme: &str| {
+        let mut halves = (1..scheme.len()).map(|at| scheme.split_at(at));
+        halves.any(|(start, rest)| ends(start) && hidden(format!("{line}{rest} xxxxxxxx")))
+    };
+    if SCHEMES.into_iter().any(split) {
+        return true;
+    }
+    // A name or a scheme may also go on right after the cut.
+    let next = after.split('\n').next().unwrap_or_default();
+    let rest = next.trim_start_matches(|c: char| !c.is_whitespace());
+    !redact(&format!("{line}{next}")).ends_with(&*redact(rest))
+}
+
 /// The text without secrets and without the words that touch a cut: half of a secret has no known
 /// shape. A private key that lost its first or its last line goes up to the cut, and a secret that
 /// may go on after its words takes the rest of the first line after the cut.
@@ -424,8 +481,6 @@ fn whole_words(text: &str) -> String {
     let word = |c: char| !c.is_whitespace();
     // A word that goes with a secret in it leaves the mark of the secret.
     let left = |word: &str| if word.contains(MARK) { MARK } else { "" };
-    // With two more words, a value that had not ended takes them.
-    let open = |piece: &str| redact(&format!("{piece} x x")).ends_with(MARK);
     let mut goes_on = false;
     let clean = pieces.iter().enumerate().map(|(at, piece)| {
         if at % 2 == 1 {
@@ -433,7 +488,7 @@ fn whole_words(text: &str) -> String {
         }
         let is_cut = [at > 0, at + 1 < pieces.len()];
         let gone = goes_on;
-        goes_on = is_cut[1] && (gone && !piece.contains('\n') || open(piece));
+        goes_on = is_cut[1] && (gone && !piece.contains('\n') || open(piece, pieces[at + 2]));
         // Before the words go, because one of them may be part of the first line of a key.
         let mut piece = redact(piece).into_owned();
         if is_cut[0] {
