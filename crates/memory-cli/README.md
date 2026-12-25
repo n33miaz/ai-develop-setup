@@ -2,14 +2,15 @@
 
 Linha de comando da memória: o binário `ads-memory`, sobre a biblioteca [`ads-memory`](../memory/README.md).
 
-Estado: `main` distribui todos os comandos; só `hook` tem comportamento.
+Estado: `main` distribui todos os comandos; `hook`, `search`, `export` e `delete` têm comportamento.
 
 | Comando | Trabalho | Hoje |
 |---|---|---|
 | `hook` | Recebe um evento da ferramenta (`--tool claude` ou `codex`). | Implementado e testado; o cofre só existe no Windows, e nos outros sistemas o evento aceito é contado e descartado. |
 | `spool` | Leva ao banco os eventos que o `hook` deixou em espera. | Avisa e sai com 2. |
 | `hooks-print` | Mostra a configuração dos ganchos para o dono colar; nunca a instala. | Avisa e sai com 2. |
-| `search`, `export`, `delete`, `prune`, `backup`, `restore`, `health`, `import` | Comandos do dono, um módulo cada em `src/commands`. | Avisam e saem com 2. |
+| `search`, `export`, `delete` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
+| `prune`, `backup`, `restore`, `health`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
 
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta e só então grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
@@ -20,3 +21,32 @@ O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#dec
 A chave é criada no cofre no primeiro evento, só enquanto o banco não existe. Sem cofre, o evento é descartado.
 
 `hook` sai com 0 em silêncio até quando o código dele entra em pânico, para nunca atrapalhar a sessão da ferramenta. Comando ausente ou desconhecido mostra o uso na saída de erro, sem repetir o que foi digitado, e sai com 2.
+
+## Comandos do dono
+
+Funcionam com o daemon parado e com o gravador desligado, e leem a mesma política do `hook`. Os exemplos vêm de um armazenamento sintético.
+
+```
+$ ads-memory search login --limit 1
+2026-01-15T08:00:00.101Z  claude  session-1  C:/dev/app
+    fix the login test
+
+Stopped at the result limit: events before 2026-01-15T08:00:00.101Z were not examined.
+To continue, repeat the search with --after +7b+22time_ms+22:1768464000101+2c...
+
+$ ads-memory export --to D:\exports\app.jsonl --folder C:/dev/app
+2 events written, 0 left out because of the isolated folders.
+The file is not encrypted: whoever reads it reads the prompts, commands and folders.
+
+$ ads-memory delete --session session-1
+2 events would be deleted. Nothing was deleted yet.
+To delete exactly these, repeat the command with --confirm df20f261f51e3bbb
+Older backup copies still have these events until they rotate out.
+```
+
+- `search` para em `search.time_limit_ms` ou `search.limit`; `--time-limit-ms` (até 60000) e `--limit` valem por uma chamada. Uma busca inteira em 400 mil eventos leva de 11 a 15 s, mais que o padrão de 3 s.
+- `export` só grava arquivo novo, em caminho absoluto, numa pasta que existe e é só do usuário.
+- `delete` recebe `--session`, `--folder` (sem as subpastas) ou `--from` com `--until`. Antes de contar, guarda os eventos em espera; se algum não entra, recusa. Um código antigo não apaga nada.
+- `--from` inclui a data e `--until` não; valem `2026-01-15` (meia-noite UTC) e RFC 3339.
+- `--json` troca o texto por um objeto numa linha, com `version` (hoje 1) e `command`. Erros continuam em texto, na saída de erro.
+- Saídas: 0, feito, mesmo sem resultado; 1, recusado (código que não confere, destino não aceito, evento ainda em espera); 2, argumento errado; 3, nada gravado ainda, ou armazenamento, cofre ou política que não dá para usar.

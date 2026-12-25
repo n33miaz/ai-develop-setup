@@ -2,7 +2,7 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: `schema`, `inspect`, `store` e `delete` implementados e testados; os outros módulos estão vazios. Nenhum comando abre o armazenamento ainda, então nada é gravado no uso normal.
+Estado: implementado e testado, menos `recovery`, que está vazio. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, com o gravador ligado na política; `search`, `export` e `delete` têm comando, e `prune`, `health` e `backup` ainda não.
 
 | Módulo | Trabalho |
 |---|---|

@@ -75,6 +75,18 @@ fn used(folder: &ControlDir) -> io::Result<u64> {
     Ok(total)
 }
 
+/// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
+pub(crate) fn waiting(home: &ControlDir) -> Option<usize> {
+    let entries = match fs::read_dir(home.path().join(FOLDER)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
+        entries => entries.ok()?,
+    };
+    let names = entries.map(|entry| Some(entry.ok()?.file_name()));
+    let names = names.collect::<Option<Vec<_>>>()?;
+    let unfinished = |name: &OsString| name.to_string_lossy().ends_with(".tmp");
+    Some(names.iter().filter(|name| !unfinished(name)).count())
+}
+
 /// Stores up to `limit` waiting events. The store refuses the ids that were deleted and those it
 /// already has, so an event read by two hooks, or left by a crash, is stored once.
 pub(crate) fn drain(home: &ControlDir, key: &MemoryKey, store: &mut Store, limit: usize) {

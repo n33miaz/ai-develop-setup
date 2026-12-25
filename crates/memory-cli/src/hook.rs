@@ -76,11 +76,11 @@ pub fn shielded(body: impl FnOnce()) -> ExitCode {
 }
 
 pub fn run(args: &[OsString]) {
-    let Ok(store) = default_path(|name| std::env::var_os(name)) else {
+    let Some(home) = user_home() else {
         return;
     };
     let setup = Setup {
-        home: store.parent().unwrap_or(&store),
+        home: &home,
         vault: &ads_adapter_vault::OsVault,
     };
     let tool = match args {
@@ -90,6 +90,12 @@ pub fn run(args: &[OsString]) {
     record(&setup, tool, &mut io::stdin().lock());
 }
 
+/// The private folder of the user, as the environment names it.
+pub(crate) fn user_home() -> Option<PathBuf> {
+    let store = default_path(|name| std::env::var_os(name)).ok()?;
+    store.parent().map(Path::to_path_buf)
+}
+
 /// Reads one payload and records its event if the policy keeps it. A lost event is counted.
 pub fn record(setup: &Setup<'_>, tool: &str, input: &mut dyn Read) -> Outcome {
     let input = read_input(input);
@@ -97,7 +103,7 @@ pub fn record(setup: &Setup<'_>, tool: &str, input: &mut dyn Read) -> Outcome {
     let Ok(home) = ControlDir::open_user_owned(setup.home, false) else {
         return Outcome::Ignored;
     };
-    let result = policy(&home).and_then(|policy| {
+    let result = policy(&home, toml::Table::new()).and_then(|policy| {
         if policy.recorder_enabled() {
             capture(setup, &home, policy, tool, &input?)
         } else {
@@ -122,8 +128,8 @@ fn read_input(input: &mut dyn Read) -> Result<Vec<u8>, Reason> {
     Ok(bytes)
 }
 
-/// The default policy with the values of the user's file, when there is one.
-fn policy(home: &ControlDir) -> Result<MemoryLayersPolicy, Reason> {
+/// The default policy with the values of the user's file, when there is one, and then `over`.
+pub(crate) fn policy(home: &ControlDir, over: toml::Table) -> Result<MemoryLayersPolicy, Reason> {
     let invalid = |_| Reason::PolicyInvalid;
     let mut own = String::new();
     match home.open_private_file(POLICY_FILE) {
@@ -135,7 +141,7 @@ fn policy(home: &ControlDir) -> Result<MemoryLayersPolicy, Reason> {
     }
     let own: toml::Table = toml::from_str(&own).map_err(invalid)?;
     let mut policy: toml::Table = toml::from_str(DEFAULT_POLICY).map_err(invalid)?;
-    for (section, values) in own {
+    for (section, values) in own.into_iter().chain(over) {
         match (policy.get_mut(&section), values) {
             (Some(toml::Value::Table(section)), toml::Value::Table(values)) => {
                 section.extend(values);
@@ -171,8 +177,7 @@ fn capture(
     }
     event.clean(&policy.capture);
 
-    let own_path = policy.store_path().map(PathBuf::from);
-    let path = own_path.unwrap_or_else(|| home.path().join("memory.db"));
+    let path = store_path(&policy, home);
     let key = MemoryKey::load(setup.vault, home, &path)?;
     let record = to_record(event, now)?;
     let spool_max_mib = policy.capture.spool_max_mib;
@@ -195,6 +200,11 @@ fn capture(
         Err(MemoryError::InvalidField(_)) => Err(Reason::InputInvalid),
         Err(_) => Err(Reason::StoreFailed),
     }
+}
+
+pub(crate) fn store_path(policy: &MemoryLayersPolicy, home: &ControlDir) -> PathBuf {
+    let own_path = policy.store_path().map(PathBuf::from);
+    own_path.unwrap_or_else(|| home.path().join("memory.db"))
 }
 
 /// The rule of the policy as the store takes it.
@@ -270,7 +280,7 @@ impl MemoryKey {
         Ok(Self(key))
     }
 
-    fn read(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
+    pub(crate) fn read(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
         let secret = vault.read(SecretName::MemoryKey);
         let Some(secret) = secret.map_err(|_| Reason::VaultUnavailable)? else {
             return Ok(None);
