@@ -1033,6 +1033,48 @@ fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
     .unwrap();
 }
 
+/// The store is where it was opened, whatever the link in the way becomes.
+#[test]
+fn a_link_that_changes_after_the_store_opens_does_not_free_the_name_of_a_journal() {
+    for other_store in [false, true] {
+        let folder = folder();
+        let [first, second, link] = two_folders_and_a_link(&folder);
+        if other_store {
+            drop(open(&second.join("sub")));
+        }
+        let mut store = open(&link.join("sub"));
+        store.write(&many()).unwrap();
+        point(&link, &second);
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let target = first.join(format!("sub/memory.db{suffix}"));
+            let (policy, all) = (policy(true, &[]), Filter::default());
+            let done = export(&store, &policy, &all, &target, PAGE);
+            let refused = ExportError::Store(MemoryError::InvalidPath);
+            assert_eq!(done, Err(refused), "{suffix} {other_store}");
+        }
+    }
+}
+
+/// The store goes with its folder, and another one may take the old path. Windows refuses to
+/// rename a folder with open files.
+#[cfg(unix)]
+#[test]
+fn a_store_folder_that_moves_keeps_the_names_of_its_journals() {
+    let folder = folder();
+    let [first, second, _] = two_folders_and_a_link(&folder);
+    let mut store = open(&first.join("sub"));
+    store.write(&many()).unwrap();
+    let moved = folder.join("moved");
+    fs::rename(&first, &moved).unwrap();
+    fs::rename(&second, &first).unwrap();
+    drop(open(&first.join("sub")));
+    let target = moved.join("sub/memory.db-journal");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    assert_eq!(done, Err(ExportError::Store(MemoryError::InvalidPath)));
+    assert!(!target.exists());
+}
+
 const LIMITED: &str = "ADS_MEMORY_TEST_EXPORT_LIMITED";
 
 /// The process below runs with a limit on the size of a file, so a real write fails half way.

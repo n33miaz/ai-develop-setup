@@ -146,7 +146,7 @@ pub fn export(
     target: &Path,
     page_events: NonZeroU32,
 ) -> Result<Exported, ExportError> {
-    let (folder, name) = hold_folder(store, policy, target)?;
+    let (folder, name) = hold_folder(policy, target)?;
     if folder.has_entry(name)? {
         return Err(ExportError::TargetExists);
     }
@@ -368,12 +368,20 @@ fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
         .map_err(|_| StorageError::Tampered.into())
 }
 
+/// The name of the database whose journal would have this name.
+fn journal_of(name: &str) -> Option<&str> {
+    let (file, suffix) = name.rsplit_once('-')?;
+    let mut journals = ["journal", "wal", "shm"].iter();
+    let named = journals.any(|known| suffix.eq_ignore_ascii_case(known));
+    (named && !file.is_empty()).then_some(file)
+}
+
 /// Holds the folder of `target` and gives the name of the file in it, after the checks the store
 /// makes for its own. Refuses a folder that the policy excludes, by its given path or by its real
 /// one. The real one is that of the folder already held, so a link that changes meanwhile does not
-/// separate the two. Refuses the name of a journal of the store. Creates nothing.
+/// separate the two. Refuses the name of a journal of a file in that folder, such as the store.
+/// Creates nothing.
 fn hold_folder<'a>(
-    store: &Store,
     policy: &MemoryLayersPolicy,
     target: &'a Path,
 ) -> Result<(ControlDir, &'a str), ExportError> {
@@ -404,11 +412,10 @@ fn hold_folder<'a>(
     if policy.in_work_folder(&real.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
     }
-    // The store does not open beside a journal that is not its own.
-    let file = Path::new(store.connection.path().unwrap_or_default()).canonicalize()?;
-    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
-    if let Some(suffix) = lower(&real.join(name)).strip_prefix(&lower(&file))
-        && matches!(suffix, "-journal" | "-wal" | "-shm")
+    // A store does not open beside a journal that is not its own. The held folder tells whether the
+    // file of that journal is there, so no path to the store is resolved again.
+    if let Some(file) = journal_of(name)
+        && held.has_entry(file)?
     {
         return Err(MemoryError::InvalidPath.into());
     }
