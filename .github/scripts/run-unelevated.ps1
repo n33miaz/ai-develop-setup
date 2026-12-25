@@ -26,7 +26,8 @@ Set-Content -Encoding ascii -LiteralPath $command -Value @(
     '@echo off'
     "cd /d `"$root`""
     "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$target`" > `"$log`" 2>&1"
-    "echo %ERRORLEVEL%> `"$code.tmp`""
+    # O redirecionamento vem antes: em `echo 0> arquivo`, o cmd le o 0 como numero do canal.
+    "> `"$code.tmp`" echo %ERRORLEVEL%"
     "move /y `"$code.tmp`" `"$code`" > nul"
 )
 
