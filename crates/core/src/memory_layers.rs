@@ -288,47 +288,59 @@ impl MemoryLayersPolicy {
             .any(|folder| path.starts_with(&folder))
     }
 
+    /// Whether `folder` is inside a work folder in any known spelling, or cannot be
+    /// proven outside: empty, relative or with `..`, because a link may precede it.
+    /// `false` when the list is empty. The recorder may be on or off.
+    pub fn in_work_folder(&self, folder: &str) -> bool {
+        let work_folders = &self.isolation.work_folders;
+        !work_folders.is_empty() && self.listed_or_unproven(work_folders, folder)
+    }
+
+    /// Whether `isolation.drop_mentions` drops an event with this text, because it
+    /// cites a work folder. The recorder may be on or off.
+    pub fn drops_mention(&self, text: &str) -> bool {
+        let isolation = &self.isolation;
+        isolation.drop_mentions
+            && cites_escaped(&isolation.work_folders, text, isolation.case_sensitive)
+    }
+
+    /// The components of an absolute folder without `..`.
+    fn proven_parts(&self, folder: &str) -> Option<Vec<String>> {
+        split_path(folder, self.isolation.case_sensitive)
+            .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."))
+    }
+
+    fn listed_or_unproven(&self, list: &[String], folder: &str) -> bool {
+        self.proven_parts(folder)
+            .is_none_or(|parts| cites(list, &folder_text(&parts), self.isolation.case_sensitive))
+    }
+
     /// Whether an event of a session in `folder`, carrying `text`, may be recorded.
-    /// Work folders win over the capture list; a folder that is relative or has
-    /// `..` cannot be proven outside, because a link may precede the `..`.
+    /// Work folders win over the capture list.
     pub fn capture_decision(&self, folder: &str, text: &str) -> CaptureDecision {
-        let Isolation {
-            work_folders,
-            case_sensitive: cs,
-            capture_mode,
-            capture_folders,
-            drop_mentions,
-        } = &self.isolation;
         if !self.recorder.enabled {
             return CaptureDecision::Drop(DropReason::RecorderOff);
         }
         if folder.trim().is_empty() {
             return CaptureDecision::Drop(DropReason::FolderMissing);
         }
-        let parts = split_path(folder, *cs)
-            .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."));
-        let resolved = parts.as_deref().map(folder_text);
-        let listed_or_unproven = |list: &[String]| {
-            resolved
-                .as_deref()
-                .is_none_or(|path| cites(list, path, *cs))
-        };
-        if !work_folders.is_empty() && listed_or_unproven(work_folders) {
+        if self.in_work_folder(folder) {
             return CaptureDecision::Drop(DropReason::WorkFolder);
         }
-        let allowed = match capture_mode {
-            CaptureMode::Allow => parts.is_some_and(|parts| {
+        let capture_folders = &self.isolation.capture_folders;
+        let allowed = match self.isolation.capture_mode {
+            CaptureMode::Allow => self.proven_parts(folder).is_some_and(|parts| {
                 capture_folders
                     .iter()
-                    .filter_map(|allowed| split_path(allowed, *cs))
+                    .filter_map(|allowed| split_path(allowed, self.isolation.case_sensitive))
                     .any(|allowed| parts.starts_with(&allowed))
             }),
-            CaptureMode::Deny => !listed_or_unproven(capture_folders),
+            CaptureMode::Deny => !self.listed_or_unproven(capture_folders, folder),
         };
         if !allowed {
             return CaptureDecision::Drop(DropReason::FolderNotAllowed);
         }
-        if *drop_mentions && cites_escaped(work_folders, text, *cs) {
+        if self.drops_mention(text) {
             return CaptureDecision::Drop(DropReason::CitesWorkFolder);
         }
         CaptureDecision::Keep

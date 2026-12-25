@@ -77,6 +77,8 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 
 Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), com componentes `.` e com escapes de texto JSON, mesmo que o texto não seja um documento JSON inteiro. Texto com mais de sete níveis de escapes é descartado. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido, e `..` no texto não é resolvido.
 
+A exportação usa as mesmas conferências de pasta (`in_work_folder`) e de texto (`drops_mention`), com o gravador ligado ou desligado. Com `work_folders` preenchida, a sessão com algum evento numa pasta da lista, ou com pasta desconhecida ou relativa, fica de fora inteira; isso inclui a sessão importada com um único evento sem pasta. O evento cujo texto cita uma pasta da lista fica de fora sozinho.
+
 ## Evento, marca de segredos e corte
 
 [`ads_core::memory_event`](../crates/core/src/memory_event.rs) define o que todo adaptador de ferramenta produz: ferramenta, sessão, tipo, data, pasta, título e corpo. O tipo é um dos valores de `capture.events`, da mesma lista que a política lê. `Debug` mostra só o tipo.

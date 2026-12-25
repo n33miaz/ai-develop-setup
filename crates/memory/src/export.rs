@@ -1,7 +1,7 @@
 //! Exporting records for the owner, to a file of JSON lines that is **not encrypted**.
 
 use crate::store::{Filter, MemoryError, ProjectKey, Record, Store};
-use ads_core::memory_layers::{CaptureDecision, CaptureEvent, DropReason, MemoryLayersPolicy};
+use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_private_dir::{ControlDir, Identity, is_network_path};
 use ads_storage::{StorageError, cipher::CipherError};
 use serde::Serialize;
@@ -70,7 +70,7 @@ impl From<io::Error> for ExportError {
 pub struct Exported {
     /// Events in the file.
     pub events: u64,
-    /// Events that match the filter and are not in the file, because of `isolation.work_folders`.
+    /// Events that match the filter and are not in the file, because of `isolation`.
     pub left_out: u64,
 }
 
@@ -126,9 +126,15 @@ fn kind_name(kind: CaptureEvent) -> &'static str {
 /// **The file is not encrypted**: whoever reads it reads the prompts, commands and folders. Only
 /// the user has access to it, and its folder must exist and be private in the same way.
 ///
-/// Events of a session that has an event in a folder of `isolation.work_folders` are left out
-/// and counted. So are events whose folder is unknown or cannot be judged, when that list is not
-/// empty. The target appears only when it is complete, and an existing one is never replaced.
+/// With a non-empty `isolation.work_folders`, what is left out is counted, and does not depend on
+/// the recorder being on:
+/// - a session with any event in one of those folders, or in a folder that is unknown or cannot
+///   be judged, is left out whole, also when the filter does not select that event. This includes
+///   an imported session with a single event without a folder;
+/// - with `isolation.drop_mentions`, an event whose title or body cites one of those folders is
+///   left out alone, as it is not recorded either.
+///
+/// The target appears only when it is complete, and an existing one is never replaced.
 /// Everything is read in one transaction, so what others write meanwhile is not in the file.
 pub fn export(
     store: &Store,
@@ -151,7 +157,8 @@ pub fn export(
     drop(snapshot);
     out.seek(SeekFrom::Start(0))?;
     let first = header(filter, exported.events, exported.left_out)?;
-    write!(out, "{first:place$}")?;
+    // By bytes: the width of a format counts characters.
+    write!(out, "{first}{:1$}", "", place - first.len())?;
     let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     file.sync_all()?;
     drop(file);
@@ -210,7 +217,12 @@ fn write_events(
                     entered
                 }
             };
-            if left_out || is_excluded(policy, record.folder.as_deref().unwrap_or_default()) {
+            let folder = record.folder.as_deref().unwrap_or_default();
+            if left_out
+                || is_excluded(policy, folder)
+                || policy.drops_mention(&record.title)
+                || policy.drops_mention(&record.body)
+            {
                 exported.left_out += 1;
                 continue;
             }
@@ -236,75 +248,56 @@ fn write_event(out: &mut impl Write, record: &Record) -> io::Result<()> {
     out.write_all(b"\n")
 }
 
-/// The projects of the store whose folder the policy excludes, by one event of each.
+/// The values of the column `project` that the policy excludes, by one event of each. A folder
+/// that is unknown or relative has none, and is excluded when the policy lists some folder.
 fn excluded_projects(
     store: &Store,
     policy: &MemoryLayersPolicy,
-) -> Result<Vec<ProjectKey>, ExportError> {
+) -> Result<Vec<Option<[u8; 32]>>, ExportError> {
     let mut excluded = Vec::new();
-    if !has_work_folders(policy) {
+    if !is_excluded(policy, "") {
         return Ok(excluded);
     }
+    excluded.push(None);
     let sql = "SELECT DISTINCT project FROM event WHERE project IS NOT NULL";
     let mut query = store.connection.prepare(sql)?;
     for key in query.query_map([], |row| row.get(0))? {
-        let key = ProjectKey(key?);
+        let key = key?;
         let of_project = Filter {
-            project: Some(key),
+            project: Some(ProjectKey(key)),
             ..Filter::default()
         };
         let sample = store.page(&of_project, None, 1)?;
         let folder = sample.first().and_then(|record| record.folder.as_deref());
         if is_excluded(policy, folder.unwrap_or_default()) {
-            excluded.push(key);
+            excluded.push(Some(key));
         }
     }
     Ok(excluded)
 }
 
-fn has_project(store: &Store, session: &str, projects: &[ProjectKey]) -> Result<bool, MemoryError> {
-    for project in projects {
-        let filter = Filter {
-            session: Some(session.to_owned()),
-            project: Some(*project),
-            ..Filter::default()
-        };
-        if store.count(&filter)? > 0 {
+fn has_project(
+    store: &Store,
+    session: &str,
+    projects: &[Option<[u8; 32]>],
+) -> Result<bool, ExportError> {
+    if projects.is_empty() {
+        return Ok(false);
+    }
+    let sql = "SELECT DISTINCT project FROM event WHERE session = ?1";
+    let mut query = store.connection.prepare(sql)?;
+    for project in query.query_map([session], |row| row.get(0))? {
+        if projects.contains(&project?) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// An unknown folder counts as inside only when the policy lists some folder.
-fn has_work_folders(policy: &MemoryLayersPolicy) -> bool {
-    policy.is_isolated("")
-}
-
-/// Whether the policy excludes the folder, or cannot tell that it does not.
+/// Whether the policy excludes the folder. What follows the long path prefix of Windows is judged
+/// alone, so that a network path under it is not proven outside.
 fn is_excluded(policy: &MemoryLayersPolicy, folder: &str) -> bool {
-    if !has_work_folders(policy) {
-        return false;
-    }
-    let folder = folder.strip_prefix(r"\\?\").unwrap_or(folder);
-    let by_capture = match policy.capture_decision(folder, "") {
-        CaptureDecision::Drop(DropReason::WorkFolder) => true,
-        // With the recorder off, the policy does not compare the mount forms of a drive.
-        CaptureDecision::Drop(DropReason::RecorderOff) => may_name_a_drive(folder),
-        _ => false,
-    };
-    by_capture || policy.is_isolated(folder)
-}
-
-/// Whether the path may be another form of a drive path, such as `/mnt/c/folder`.
-fn may_name_a_drive(folder: &str) -> bool {
-    let folder = folder.trim().to_ascii_lowercase();
-    // `C:\folder` itself is compared by the policy.
-    folder.starts_with(['/', '\\'])
-        && folder
-            .split(['/', '\\'])
-            .find(|part| !matches!(*part, "" | "." | "?" | "mnt" | "cygdrive"))
-            .is_some_and(|part| matches!(part.as_bytes(), [b'a'..=b'z'] | [b'a'..=b'z', b':']))
+    policy.in_work_folder(folder.strip_prefix(r"\\?\").unwrap_or(folder))
 }
 
 /// Holds the folder of `target` after the checks the store makes for its own, and refuses one

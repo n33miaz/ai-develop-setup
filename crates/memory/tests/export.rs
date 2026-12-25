@@ -78,6 +78,10 @@ fn open(folder: &Path) -> Store {
 }
 
 fn policy(enabled: bool, work_folders: &[&str]) -> MemoryLayersPolicy {
+    policy_with(enabled, work_folders, true)
+}
+
+fn policy_with(enabled: bool, work_folders: &[&str], drop_mentions: bool) -> MemoryLayersPolicy {
     let list: Vec<_> = work_folders.iter().map(|f| format!("'{f}'")).collect();
     let text = DEFAULT_POLICY
         .replacen("enabled = false", &format!("enabled = {enabled}"), 1)
@@ -85,6 +89,11 @@ fn policy(enabled: bool, work_folders: &[&str]) -> MemoryLayersPolicy {
         .replacen(
             "work_folders = []",
             &format!("work_folders = [{}]", list.join(", ")),
+            1,
+        )
+        .replacen(
+            "drop_mentions = true",
+            &format!("drop_mentions = {drop_mentions}"),
             1,
         );
     MemoryLayersPolicy::from_toml(&text).unwrap()
@@ -476,6 +485,154 @@ fn other_spellings_of_an_excluded_folder_are_left_out() {
         export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
         assert_eq!(ids(&read_back(&target).1), ["kept"], "{enabled}");
     }
+}
+
+/// Every form of a folder that the policy knows, for `C:\corp`, and whether it is left out.
+const FOLDERS: [(&str, bool); 20] = [
+    (r"C:\corp\app", true),
+    ("c:/CORP", true),
+    ("C:/corp/./app/.", true),
+    ("/c/corp/app", true),
+    ("/c/.//corp", true),
+    ("/mnt/c/corp", true),
+    ("/cygdrive/c/corp", true),
+    (r"\\?\C:\corp", true),
+    (r"\\?\UNC\server\share", true),
+    ("/home/u/.tool/projects/C--corp-app", true),
+    ("C--corp-app", true),
+    ("/work/link/../x", true),
+    ("D:/work/link/../x", true),
+    ("/..", true),
+    ("..", true),
+    ("work/heron", true),
+    ("C:/corporate", false),
+    ("/mnt/c/corp-old", false),
+    ("/m/other", false),
+    ("/home/u/.tool/projects/D--corp", false),
+];
+
+#[test]
+fn every_spelling_has_one_answer_with_the_recorder_on_and_off() {
+    let folder = folder();
+    let mut store = open(&folder);
+    let id = |at: usize| format!("e{at:02}");
+    let one = |(at, (name, _)): (usize, &(&str, bool))| {
+        record(&id(at), &format!("s{at}"), Some(*name), at as i64)
+    };
+    let events: Vec<_> = FOLDERS.iter().enumerate().map(one).collect();
+    store.write(&events).unwrap();
+    for enabled in [true, false] {
+        let policy = policy(enabled, &[r"C:\corp"]);
+        let target = folder.join(format!("{enabled}.jsonl"));
+        export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
+        let events = read_back(&target).1;
+        for (at, (name, left_out)) in FOLDERS.iter().enumerate() {
+            let exported = ids(&events).contains(&id(at).as_str());
+            assert_eq!(exported, !left_out, "event, {enabled}, {name}");
+            // None of these folders exists, so the others are refused for that.
+            let target = Path::new(name).join("ads-export-absent/out.jsonl");
+            let done = export(&store, &policy, &Filter::default(), &target, PAGE);
+            let network = name.starts_with(r"\\") && cfg!(windows);
+            if target.is_absolute() && !network {
+                let excluded = done == Err(ExportError::TargetExcluded);
+                assert_eq!(excluded, *left_out, "target, {enabled}, {name}");
+            }
+            assert!(done.is_err(), "target, {enabled}, {name}");
+        }
+    }
+}
+
+/// Both have the same project, whose name resolves the `..`; the folder of each event is judged.
+#[test]
+fn an_event_is_judged_by_its_own_folder_and_not_only_by_its_project() {
+    let folder = folder();
+    let mut store = open(&folder);
+    let events = [
+        record("dotted", "s1", Some("/work/link/../heron"), 1),
+        record("plain", "s2", Some(HERON), 2),
+    ];
+    store.write(&events).unwrap();
+    let target = folder.join("out.jsonl");
+    let policy = policy(false, &[EGRET]);
+    let done = export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
+    assert_eq!((done.events, done.left_out), (1, 1));
+    assert_eq!(ids(&read_back(&target).1), ["plain"]);
+}
+
+/// An event without a known folder may have been in the excluded one, so its session is too.
+#[test]
+fn a_session_with_an_event_of_unknown_folder_is_left_out_whole() {
+    let folder = folder();
+    let mut store = open(&folder);
+    let mut events = Vec::new();
+    for (session, name) in [("dashed", Some("C--corp-app")), ("none", None)] {
+        for (at, name) in [Some(HERON), name, Some(HERON)].into_iter().enumerate() {
+            events.push(record(&format!("{session}{at}"), session, name, at as i64));
+        }
+    }
+    events.push(record("other", "clean", Some(HERON), 9));
+    store.write(&events).unwrap();
+    let project = Filter {
+        project: store.project_key(HERON),
+        ..Filter::default()
+    };
+    for enabled in [true, false] {
+        for (filter, left_out) in [(&Filter::default(), 6), (&project, 4)] {
+            let target = folder.join(format!("{enabled}-{left_out}.jsonl"));
+            let policy = policy(enabled, &[r"C:\corp"]);
+            let done = export(&store, &policy, filter, &target, PAGE).unwrap();
+            assert_eq!((done.events, done.left_out), (1, left_out));
+            assert_eq!(ids(&read_back(&target).1), ["other"]);
+        }
+    }
+    // With no listed folder there is nothing to protect.
+    let target = folder.join("all.jsonl");
+    let done = export(&store, &policy(false, &[]), &project, &target, PAGE).unwrap();
+    assert_eq!((done.events, done.left_out), (5, 0));
+}
+
+#[test]
+fn an_event_whose_text_cites_an_excluded_folder_is_left_out_alone() {
+    let folder = folder();
+    let mut store = open(&folder);
+    let mut events: Vec<_> = (0..5)
+        .map(|at| record(&format!("e{at}"), "s", Some(HERON), at))
+        .collect();
+    events[1].body = r"see C:\corp\app.txt".into();
+    events[2].title = "list /mnt/c/corp".into();
+    events[3].body = r"see C:\corporate".into();
+    store.write(&events).unwrap();
+    for enabled in [true, false] {
+        for (drop_mentions, expected) in [
+            (true, &["e4", "e3", "e0"][..]),
+            (false, &["e4", "e3", "e2", "e1", "e0"][..]),
+        ] {
+            let target = folder.join(format!("{enabled}-{drop_mentions}.jsonl"));
+            let policy = policy_with(enabled, &[r"C:\corp"], drop_mentions);
+            let done = export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
+            assert_eq!(ids(&read_back(&target).1), expected);
+            assert_eq!(done.left_out, 5 - expected.len() as u64);
+        }
+    }
+}
+
+/// The place of the first line is in bytes, and these letters have more than one.
+#[test]
+fn a_filter_outside_ascii_keeps_the_first_line_in_its_place() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let filter = Filter {
+        session: Some("sessão-é-日本語-🦩".into()),
+        tool: Some("ferramenta-ç".into()),
+        ..Filter::default()
+    };
+    let target = folder.join("out.jsonl");
+    export(&store, &policy(true, &[]), &filter, &target, PAGE).unwrap();
+    let lines = lines(&target);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["filter"]["session"], "sessão-é-日本語-🦩");
+    assert_eq!(lines[0]["filter"]["tool"], "ferramenta-ç");
 }
 
 /// A session that entered an excluded folder is left out whole, also when the filter does not
