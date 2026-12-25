@@ -404,12 +404,13 @@ fn letters(text: &str, last: bool) -> Vec<char> {
 }
 
 /// The end line of a private key and all the text before it: the whole line, and one that a second
-/// cut left without its end.
+/// cut left without its end, down to one hyphen alone in the line.
 static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
-    ["END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----", "[A-Z0-9 ]*-{0,4}$"].map(|end| {
-        let end = format!("(?s)^.*-----{end}");
-        Regex::new(&end).expect("a valid expression")
-    })
+    [
+        "-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----",
+        r"(?:-----[A-Z0-9 ]*-{0,4}|(?:\n|\\n)-{1,4})$",
+    ]
+    .map(|end| Regex::new(&format!("(?s)^.*{end}")).expect("a valid expression"))
 });
 
 /// The first word of the credential in an `Authorization` header, to complete one that a cut split.

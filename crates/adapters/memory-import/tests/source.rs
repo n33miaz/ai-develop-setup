@@ -537,8 +537,8 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
         ),
         format!("hello x{MIDDLE}good bye\n{begin}\n{lines}…"),
     ];
-    // The end line, cut at every place after its first hyphens.
-    let prefixes = (5..=end.len()).map(|at| format!("hello x{MIDDLE}{lines}\n{}…", &end[..at]));
+    // The end line, cut at every place from its first hyphen to its last.
+    let prefixes = (1..=end.len()).map(|at| format!("hello x{MIDDLE}{lines}\n{}…", &end[..at]));
     bodies.extend(prefixes.clone());
     let mut fixture = Fixture::new();
     for body in &bodies {
@@ -585,6 +585,19 @@ fn text_with_dashes_goes_only_between_two_cuts_and_leaves_a_mark() {
         (
             format!("hi x{MIDDLE}q {text}…"),
             format!("hi {MIDDLE}{MARK}…"),
+        ),
+        // Fewer hyphens are the start of an end line only when they are the whole line.
+        (
+            format!("hi x{MIDDLE}q useful text\n--…"),
+            format!("hi {MIDDLE}{MARK}…"),
+        ),
+        (
+            format!("hi x{MIDDLE}q useful text\n- one --…"),
+            format!("hi {MIDDLE} useful text\n- one …"),
+        ),
+        (
+            format!("useful text\n--{MIDDLE}q end"),
+            format!("useful text\n{MIDDLE} end"),
         ),
         // A secret that touches a cut leaves its mark too.
         (
