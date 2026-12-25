@@ -1,6 +1,7 @@
 export const ptBR = {
   'controls.refresh': 'Consultar',
   'controls.loading': 'Consultando o núcleo…',
+  'controls.updating': 'Atualizando. Abaixo está a resposta anterior.',
   'controls.saved': 'Alteração registrada.',
   'controls.failed': 'Não foi possível concluir a consulta.',
   'controls.refused': 'O núcleo recusou o pedido.',
@@ -248,6 +249,7 @@ export type MessageKey = keyof typeof ptBR
 export const en: Record<MessageKey, string> = {
   'controls.refresh': 'Refresh',
   'controls.loading': 'Contacting the core…',
+  'controls.updating': 'Updating. The previous answer is shown below.',
   'controls.saved': 'Change recorded.',
   'controls.failed': 'Could not complete the request.',
   'controls.refused': 'The core refused the request.',

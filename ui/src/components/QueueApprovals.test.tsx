@@ -41,24 +41,34 @@ function mockApi() {
   }
 }
 
-function open(name: string) {
+function toggle(details: HTMLDetailsElement, open: boolean) {
+  return act(
+    () =>
+      new Promise<void>((resolve) => {
+        details.addEventListener(
+          'toggle',
+          () => {
+            resolve()
+          },
+          { once: true },
+        )
+        details.open = open
+      }),
+  )
+}
+
+async function open(name: string) {
   const details = screen.getByText(name).closest('details')
   if (!details) throw new Error('missing panel')
-  details.open = true
+  await toggle(details, true)
   return within(details)
 }
 
-function toggleQueue(details: HTMLDetailsElement, open: boolean) {
-  return new Promise<void>((resolve) => {
-    details.addEventListener(
-      'toggle',
-      () => {
-        resolve()
-      },
-      { once: true },
-    )
-    details.open = open
-  })
+async function reopen(name: string) {
+  const details = screen.getByText(name).closest('details')
+  if (!details) throw new Error('missing panel')
+  await toggle(details, false)
+  await toggle(details, true)
 }
 
 it('creates, starts and stops a queue using the reported state', async () => {
@@ -87,7 +97,7 @@ it('creates, starts and stops a queue using the reported state', async () => {
       more_tasks: false,
     })
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   expect(panel.queryByRole('button', { name: 'Criar fila' })).toBeNull()
   fireEvent.change(panel.getByLabelText('ID da fila'), { target: { value: 'queue-01' } })
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
@@ -106,7 +116,7 @@ it('fills in the queue id the daemon reports', async () => {
   const api = mockApi()
   api.configured.mockResolvedValueOnce('local:queue.main')
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   expect(await panel.findByText('Fila configurada no daemon: local:queue.main')).toBeVisible()
   expect(panel.getByLabelText('ID da fila')).toHaveValue('local:queue.main')
 })
@@ -126,9 +136,9 @@ it('asks again once when the panel reopened while a failed discovery was pending
   render(<QueuePanel api={api} />)
   const details = screen.getByText('Fila de tarefas').closest('details')
   if (!details) throw new Error('missing panel')
-  await toggleQueue(details, true)
-  await toggleQueue(details, false)
-  await toggleQueue(details, true)
+  await toggle(details, true)
+  await toggle(details, false)
+  await toggle(details, true)
   expect(api.configured).toHaveBeenCalledTimes(1)
   fail(new Error('offline'))
   await vi.waitFor(() => {
@@ -136,8 +146,8 @@ it('asks again once when the panel reopened while a failed discovery was pending
   })
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(api.configured).toHaveBeenCalledTimes(2)
-  await toggleQueue(details, false)
-  await toggleQueue(details, true)
+  await toggle(details, false)
+  await toggle(details, true)
   expect(
     await within(details).findByText('Fila configurada no daemon: local:queue.main'),
   ).toBeVisible()
@@ -155,16 +165,16 @@ it.each([
   const details = screen.getByText('Fila de tarefas').closest('details')
   if (!details) throw new Error('missing panel')
   const panel = within(details)
-  await toggleQueue(details, true)
+  await toggle(details, true)
   expect(api.configured).toHaveBeenCalledTimes(1)
-  await toggleQueue(details, false)
+  await toggle(details, false)
   expect(api.configured).toHaveBeenCalledTimes(1)
-  await toggleQueue(details, true)
+  await toggle(details, true)
   expect(await panel.findByText('Fila configurada no daemon: local:queue.main')).toBeVisible()
   expect(panel.getByLabelText('ID da fila')).toHaveValue('local:queue.main')
   expect(panel.queryByRole('alert')).toBeNull()
-  await toggleQueue(details, false)
-  await toggleQueue(details, true)
+  await toggle(details, false)
+  await toggle(details, true)
   expect(api.configured).toHaveBeenCalledTimes(2)
 })
 
@@ -191,11 +201,11 @@ it.each([
   const details = screen.getByText('Fila de tarefas').closest('details')
   if (!details) throw new Error('missing panel')
   const panel = within(details)
-  await toggleQueue(details, true)
+  await toggle(details, true)
   expect(await panel.findByRole('alert')).toHaveTextContent(notice)
   expect(panel.getByLabelText('ID da fila')).toHaveValue('')
-  await toggleQueue(details, false)
-  await toggleQueue(details, true)
+  await toggle(details, false)
+  await toggle(details, true)
   expect(await panel.findByText('Fila configurada no daemon: local:queue.main')).toBeVisible()
   expect(panel.getByLabelText('ID da fila')).toHaveValue('local:queue.main')
   expect(panel.queryByRole('alert')).toBeNull()
@@ -218,7 +228,7 @@ it.each(['pt-BR', 'en'] as const)(
         <QueuePanel api={api} />
       </I18nContext.Provider>,
     )
-    const panel = open(t('queue.heading'))
+    const panel = await open(t('queue.heading'))
     await vi.waitFor(() => {
       expect(api.configured).toHaveBeenCalledOnce()
     })
@@ -237,7 +247,7 @@ it('tells a mistyped queue id apart and names the configured one', async () => {
   const api = mockApi()
   api.get.mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_FOUND))
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   await panel.findByText('Fila configurada no daemon: queue-01')
   fireEvent.change(panel.getByLabelText('ID da fila'), { target: { value: 'queue-1' } })
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
@@ -252,7 +262,7 @@ it('tells queue controls that did not start apart from a missing queue', async (
   api.configured.mockReset().mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CONFIGURED))
   api.get.mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CONFIGURED))
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   expect(await panel.findByRole('alert')).toHaveTextContent('Os controles da fila não subiram')
   fireEvent.change(panel.getByLabelText('ID da fila'), { target: { value: 'queue-01' } })
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
@@ -272,7 +282,7 @@ it('offers to create a queue not created yet and refuses to start it', async () 
   })
   api.start.mockRejectedValueOnce(new CommandRefusal(QUEUE_NOT_CREATED))
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   await panel.findByText('Fila configurada no daemon: queue-01')
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
   expect(await panel.findByText('A fila ainda não foi criada.')).toBeVisible()
@@ -296,7 +306,7 @@ it('shows a failed query and a specific executor refusal', async () => {
   })
   api.start.mockRejectedValueOnce(new CommandRefusal(HARNESS_NOT_CONFIGURED))
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   fireEvent.change(panel.getByLabelText('ID da fila'), { target: { value: 'queue-01' } })
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
   expect(await panel.findByRole('alert')).toHaveTextContent('Não foi possível')
@@ -315,9 +325,7 @@ it('shows the recorded effects and requires confirmation before answering', asyn
     .mockResolvedValueOnce(page)
     .mockResolvedValueOnce({ approvals: [], more: false, unreadable: 0 })
   render(<ApprovalsPanel api={api} />)
-  const panel = open('Aprovações')
-  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
-  expect(panel.getByRole('status')).toHaveTextContent('Consultando')
+  const panel = await open('Aprovações')
   fireEvent.click(await panel.findByRole('button', { name: 'Aprovar' }))
   expect(panel.getByText('items/build.log')).toBeVisible()
   expect(api.answer).not.toHaveBeenCalled()
@@ -345,8 +353,7 @@ async function openRecorded(change: (page: RecordedPage) => void = () => undefin
     .mockResolvedValueOnce(response.result)
     .mockResolvedValue({ approvals: [], more: false, unreadable: 0 })
   render(<ApprovalsPanel api={api} />)
-  const panel = open('Aprovações')
-  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  const panel = await open('Aprovações')
   return { api, panel, approve: await panel.findByRole('button', { name: 'Aprovar' }) }
 }
 
@@ -435,8 +442,7 @@ it('marks omitted and unapprovable items while allowing denial', async () => {
   api.list.mockResolvedValueOnce(refused.result)
   api.answer.mockRejectedValueOnce(new CommandRefusal(123))
   render(<ApprovalsPanel api={api} />)
-  const panel = open('Aprovações')
-  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  const panel = await open('Aprovações')
   expect(await panel.findByText(/Há mais itens pendentes/)).toBeVisible()
   expect(panel.getByText('O ensaio foi recusado.')).toBeVisible()
   expect(panel.getByRole('button', { name: 'Aprovar' })).toBeDisabled()
@@ -462,8 +468,7 @@ it.each([
       <ApprovalsPanel api={api} />
     </I18nContext.Provider>,
   )
-  const panel = open(t('approvals.heading'))
-  fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
+  const panel = await open(t('approvals.heading'))
   expect(await panel.findByText(message)).toBeVisible()
   expect(panel.getByRole('button', { name: t('approvals.approve') })).toBeDisabled()
   fireEvent.click(panel.getByRole('button', { name: t('approvals.deny') }))
@@ -481,7 +486,7 @@ it('shows the limits recorded for the queue', async () => {
   if (!isQueueGet(queued)) throw new Error('invalid queue fixture')
   api.get.mockResolvedValueOnce(queued.result)
   render(<QueuePanel api={api} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   fireEvent.change(panel.getByLabelText('ID da fila'), {
     target: { value: queued.result.queue_id },
   })
@@ -512,7 +517,7 @@ async function openTaskForm(locale: 'pt-BR' | 'en' = 'pt-BR', api = mockApi()) {
       <QueuePanel api={api} catalog={catalog} />
     </I18nContext.Provider>,
   )
-  const panel = open(t('queue.heading'))
+  const panel = await open(t('queue.heading'))
   await panel.findByText(t('queue.configured', { value: 'queue-01' }))
   expect(panel.queryByLabelText(t('queue.taskTitle'))).toBeNull()
   fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
@@ -601,7 +606,7 @@ it('keeps the focus and text typed while an add is pending', async () => {
   fill('Fix the parser')
   const button = panel.getByRole('button', { name: t('queue.add') })
   await userEvent.click(button)
-  expect(panel.getByText(t('controls.loading'))).toBeVisible()
+  expect(panel.getByText(t('controls.updating'))).toBeVisible()
   expect(button).toHaveFocus()
   fireEvent.change(panel.getByLabelText(t('queue.taskTitle')), { target: { value: 'Next task' } })
   accept?.()
@@ -707,7 +712,7 @@ it.each([
   const api = mockApi()
   api.get.mockResolvedValueOnce(stopped)
   render(<QueuePanel api={api} catalog={missing} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   await panel.findByText('Fila configurada no daemon: queue-01')
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
   expect(await panel.findByText(/precisa informar ao menos uma ferramenta/)).toBeVisible()
@@ -720,7 +725,7 @@ it('offers only the folders a queue task accepts', async () => {
   api.get.mockResolvedValue(stopped)
   const mixed = { harnesses: ['claude'], workdir_aliases: ['Docs', 'team:docs', 'repo'] }
   const { rerender } = render(<QueuePanel api={api} catalog={mixed} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   await panel.findByText('Fila configurada no daemon: queue-01')
   fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
   const folder = within(await panel.findByLabelText('Pasta de trabalho'))
@@ -740,7 +745,7 @@ it('shows the running session only while the queue reports one', async () => {
   if (!session) throw new Error('missing running session')
   api.get.mockResolvedValueOnce(running.result).mockResolvedValueOnce(stopped)
   render(<QueuePanel api={api} catalog={catalog} />)
-  const panel = open('Fila de tarefas')
+  const panel = await open('Fila de tarefas')
   fireEvent.change(panel.getByLabelText('ID da fila'), {
     target: { value: running.result.queue_id },
   })
@@ -770,7 +775,7 @@ it.each(['pt-BR', 'en'] as const)(
         <QueuePanel api={api} />
       </I18nContext.Provider>,
     )
-    const panel = open(t('queue.heading'))
+    const panel = await open(t('queue.heading'))
     await vi.waitFor(() => {
       expect(panel.getByLabelText(t('queue.id'))).toHaveValue('queue-01')
     })
@@ -803,8 +808,242 @@ it('tells the owner how many unreadable requests were left out', async () => {
   if (!isApprovalList(unreadable)) throw new Error('invalid unreadable fixture')
   api.list.mockResolvedValueOnce(unreadable.result)
   render(<ApprovalsPanel api={api} />)
-  const panel = open('Aprovações')
-  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  const panel = await open('Aprovações')
   expect(await panel.findByText(/Pedidos com histórico ilegível fora da lista: 2\./)).toBeVisible()
   expect(panel.queryByText('Nenhuma aprovação pendente.')).toBeNull()
+})
+
+function pending<Value>() {
+  let resolve: (value: Value) => void = () => undefined
+  let reject: (reason: Error) => void = () => undefined
+  const promise = new Promise<Value>((accept, refuse) => {
+    resolve = accept
+    reject = refuse
+  })
+  return { promise, resolve, reject }
+}
+
+function recordedPage(): RecordedPage {
+  const response: unknown = structuredClone(recorded)
+  if (!isApprovalList(response)) throw new Error('invalid recorded fixture')
+  return response.result
+}
+
+it.each(['pt-BR', 'en'] as const)(
+  'asks for the approvals again when reopened and marks the old ones in %s',
+  async (locale) => {
+    const t = createTranslator(locale)
+    const api = mockApi()
+    const first = pending<RecordedPage>()
+    const second = pending<RecordedPage>()
+    api.list.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    render(
+      <I18nContext.Provider value={t}>
+        <ApprovalsPanel api={api} />
+      </I18nContext.Provider>,
+    )
+    const panel = await open(t('approvals.heading'))
+    expect(panel.getByRole('status')).toHaveTextContent(t('controls.loading'))
+    first.resolve(recordedPage())
+    await panel.findByRole('article')
+    expect(panel.queryByText(t('controls.updating'))).toBeNull()
+    await reopen(t('approvals.heading'))
+    expect(api.list).toHaveBeenCalledTimes(2)
+    expect(panel.getByRole('article')).toBeVisible()
+    expect(panel.getByText(t('controls.updating'))).toBeVisible()
+    const approve = panel.getByRole('button', { name: t('approvals.approve') })
+    const deny = panel.getByRole('button', { name: t('approvals.deny') })
+    expect(approve).toHaveAttribute('aria-disabled', 'true')
+    expect(deny).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(approve)
+    fireEvent.click(deny)
+    expect(panel.queryByRole('button', { name: t('approvals.confirmButton') })).toBeNull()
+    expect(api.answer).not.toHaveBeenCalled()
+    second.resolve({ approvals: [], more: false, unreadable: 0 })
+    expect(await panel.findByText(t('approvals.empty'))).toBeVisible()
+    expect(panel.queryByText(t('controls.updating'))).toBeNull()
+  },
+)
+
+it('drops the old approvals when asking again fails', async () => {
+  const api = mockApi()
+  api.list.mockResolvedValueOnce(recordedPage()).mockRejectedValueOnce(new Error('offline'))
+  render(<ApprovalsPanel api={api} />)
+  const panel = await open('Aprovações')
+  await panel.findByRole('article')
+  await reopen('Aprovações')
+  expect(await panel.findByRole('alert')).toHaveTextContent('Não foi possível')
+  expect(panel.queryByRole('article')).toBeNull()
+})
+
+it('asks for the queue again when reopened with a state on the screen', async () => {
+  const api = mockApi()
+  const second = pending<typeof stopped>()
+  api.get.mockResolvedValueOnce(stopped).mockReturnValueOnce(second.promise)
+  render(<QueuePanel api={api} />)
+  const panel = await open('Fila de tarefas')
+  await reopen('Fila de tarefas')
+  expect(api.get).not.toHaveBeenCalled()
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  await panel.findByText('Fila parada.')
+  await reopen('Fila de tarefas')
+  expect(api.get).toHaveBeenCalledTimes(2)
+  expect(api.get).toHaveBeenLastCalledWith('queue-01')
+  expect(panel.getByText('Fila parada.')).toBeVisible()
+  expect(panel.getByText(/Atualizando/)).toBeVisible()
+  const start = panel.getByRole('button', { name: 'Ligar fila' })
+  expect(start).toHaveAttribute('aria-disabled', 'true')
+  fireEvent.click(start)
+  expect(api.start).not.toHaveBeenCalled()
+  second.resolve({ ...stopped, state: 'enabled' })
+  expect(await panel.findByText('Fila ligada.')).toBeVisible()
+  expect(panel.queryByText(/Atualizando/)).toBeNull()
+})
+
+it.each([
+  ['a lost connection', new Error('offline'), 'Não foi possível concluir a consulta.'],
+  ['a queue that is gone', new CommandRefusal(QUEUE_NOT_CREATED), 'A fila ainda não foi criada.'],
+])('drops the old queue state after %s', async (_, error, text) => {
+  const api = mockApi()
+  if (!isQueueGet(running)) throw new Error('invalid running queue fixture')
+  api.get.mockResolvedValueOnce(running.result).mockRejectedValueOnce(error)
+  render(<QueuePanel api={api} />)
+  const panel = await open('Fila de tarefas')
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  await panel.findByText(/Sessão em execução/)
+  await reopen('Fila de tarefas')
+  expect(await panel.findByText(text)).toBeVisible()
+  expect(panel.queryByText(/Sessão em execução/)).toBeNull()
+  expect(panel.queryByRole('list')).toBeNull()
+})
+
+it.each([
+  ['create', 'Criar fila', new CommandRefusal(QUEUE_NOT_CREATED)],
+  ['start', 'Ligar fila', 'stopped'],
+  ['stop', 'Parar fila', 'enabled'],
+] as const)('keeps the keyboard focus in the queue after %s', async (action, name, before) => {
+  const user = userEvent.setup()
+  const api = mockApi()
+  const query = pending<typeof stopped>()
+  api.get.mockReturnValueOnce(query.promise)
+  const answer = pending<typeof stopped>()
+  api.get.mockReturnValueOnce(answer.promise)
+  render(<QueuePanel api={api} />)
+  const panel = await open('Fila de tarefas')
+  const id = panel.getByLabelText('ID da fila')
+  id.focus()
+  await user.keyboard('{Enter}')
+  expect(panel.getByText('Consultando o núcleo…')).toBeVisible()
+  expect(id).toHaveFocus()
+  expect(id).toHaveAttribute('aria-disabled', 'true')
+  await user.keyboard('x')
+  expect(id).toHaveValue('queue-01')
+  if (typeof before === 'string') query.resolve({ ...stopped, state: before })
+  else query.reject(before)
+  const button = await panel.findByRole('button', { name })
+  expect(id).toHaveFocus()
+  await user.tab()
+  const refresh = panel.getByRole('button', { name: 'Consultar' })
+  expect(refresh).toHaveFocus()
+  await user.tab()
+  expect(button).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(api[action]).toHaveBeenCalledExactlyOnceWith('queue-01')
+  expect(button).not.toBeInTheDocument()
+  expect(refresh).toHaveFocus()
+  expect(refresh).toHaveAttribute('aria-disabled', 'true')
+  await user.keyboard('{Enter}')
+  expect(api.get).toHaveBeenCalledTimes(2)
+  answer.resolve(stopped)
+  expect(await panel.findByText('Alteração registrada.')).toBeVisible()
+  expect(refresh).toHaveFocus()
+  expect(refresh).not.toHaveAttribute('aria-disabled', 'true')
+})
+
+it('moves the focus to Refresh when a new answer removes the focused button', async () => {
+  const api = mockApi()
+  const second = pending<typeof stopped>()
+  api.get.mockResolvedValueOnce(stopped).mockReturnValueOnce(second.promise)
+  render(<QueuePanel api={api} />)
+  const panel = await open('Fila de tarefas')
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  await panel.findByText('Fila parada.')
+  await reopen('Fila de tarefas')
+  panel.getByRole('button', { name: 'Ligar fila' }).focus()
+  second.resolve({ ...stopped, state: 'enabled' })
+  expect(await panel.findByRole('button', { name: 'Parar fila' })).not.toHaveFocus()
+  expect(panel.getByRole('button', { name: 'Consultar' })).toHaveFocus()
+})
+
+it('leaves the focus outside the panel alone when an answer arrives', async () => {
+  const api = mockApi()
+  const first = pending<RecordedPage>()
+  api.list.mockReturnValueOnce(first.promise)
+  render(
+    <>
+      <button>outside</button>
+      <ApprovalsPanel api={api} />
+    </>,
+  )
+  const panel = await open('Aprovações')
+  screen.getByRole('button', { name: 'outside' }).focus()
+  first.resolve(recordedPage())
+  await panel.findByRole('article')
+  expect(screen.getByRole('button', { name: 'outside' })).toHaveFocus()
+})
+
+it('says which approval each button acts on and announces the confirmation', async () => {
+  const api = mockApi()
+  const page = recordedPage()
+  const [item] = page.approvals
+  if (!item) throw new Error('missing recorded approval')
+  const summaries = ['Delete the build log', 'Move the old report']
+  page.approvals = summaries.map((summary, index) => ({
+    ...item,
+    summary,
+    approval_id: `${item.approval_id.slice(0, -1)}${String(index)}`,
+  }))
+  api.list.mockResolvedValueOnce(page)
+  render(<ApprovalsPanel api={api} />)
+  const panel = await open('Aprovações')
+  await panel.findAllByRole('article')
+  const confirmation = 'Confira os efeitos registrados abaixo antes de confirmar.'
+  for (const summary of summaries) {
+    const article = within(panel.getByRole('article', { name: summary }))
+    for (const name of ['Aprovar', 'Negar']) {
+      expect(article.getByRole('button', { name })).toHaveAccessibleDescription(summary)
+    }
+    // The live region is already there, empty, so filling it is announced.
+    const status = article.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    await userEvent.click(article.getByRole('button', { name: 'Aprovar' }))
+    expect(article.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent(confirmation)
+    for (const name of ['Cancelar', 'Confirmar aprovação']) {
+      expect(article.getByRole('button', { name })).toHaveAccessibleDescription(
+        `${summary} ${confirmation}`,
+      )
+    }
+    await userEvent.click(article.getByRole('button', { name: 'Cancelar' }))
+    expect(status).toBeEmptyDOMElement()
+  }
+})
+
+it('ignores the second click of a double click and a held Enter on a queue button', async () => {
+  const api = mockApi()
+  api.get.mockResolvedValue(stopped)
+  render(<QueuePanel api={api} />)
+  const panel = await open('Fila de tarefas')
+  fireEvent.click(panel.getByRole('button', { name: 'Consultar' }))
+  const start = await panel.findByRole('button', { name: 'Ligar fila' })
+  fireEvent.click(start, { detail: 2 })
+  start.focus()
+  pressEnter(true)
+  expect(api.start).not.toHaveBeenCalled()
+  // Holding a key still repeats it in a text field.
+  expect(fireEvent.keyDown(panel.getByLabelText('ID da fila'), { key: ' ', repeat: true })).toBe(
+    true,
+  )
+  pressEnter(false)
+  expect(api.start).toHaveBeenCalledOnce()
 })
