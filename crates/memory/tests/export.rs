@@ -42,12 +42,9 @@ impl KeyProvider for Keys {
     }
 }
 
-/// Answers for the synthetic folders, instead of a second normalization.
-fn table() -> Normalize {
-    Box::new(|folder| {
-        let folder = folder.strip_prefix('/')?;
-        Some(folder.split('/').map(str::to_owned).collect())
-    })
+fn folder_names() -> Normalize {
+    let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    Box::new(move |folder| policy.folder_name(folder))
 }
 
 /// A new private folder, with the store and the exports of one test.
@@ -67,7 +64,13 @@ fn folder() -> PathBuf {
 
 fn open_with(folder: &Path, keys: Keys) -> Store {
     let path = folder.join("memory.db");
-    Store::open(&path, Box::new(keys), table(), Duration::from_secs(10)).unwrap()
+    Store::open(
+        &path,
+        Box::new(keys),
+        folder_names(),
+        Duration::from_secs(10),
+    )
+    .unwrap()
 }
 
 fn open(folder: &Path) -> Store {
