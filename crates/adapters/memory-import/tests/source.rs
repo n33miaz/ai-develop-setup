@@ -751,6 +751,27 @@ fn a_cut_before_the_value_starts_takes_the_rest_of_its_line() {
             "the password is ask|ed at the start",
             "the password is | at the start",
         ),
+        // So does what follows the name of a secret alone, which may be the end of a sentence.
+        (
+            "I forgot my password| and asked for help",
+            "I forgot my | and asked for help",
+        ),
+        (
+            "the page sets no cookie| on the first visit",
+            "the page sets no | on the first visit",
+        ),
+        (
+            "each call spends one token| of the budget",
+            "each call spends one | of the budget",
+        ),
+        (
+            "it is an open secret| in the team",
+            "it is an open | in the team",
+        ),
+        (
+            "Password| rules are in the guide",
+            "| rules are in the guide",
+        ),
         // So does what follows a value that ended or that has one word.
         ("password=\"alpha1\"| and so on", "[redacted]| and so on"),
         ("password=d|elta4 stays", "[redacted]| stays"),
