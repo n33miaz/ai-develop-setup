@@ -1,0 +1,25 @@
+use std::env;
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use ads_memory_cli::{commands, hook, hooks_print, spool};
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let name = args.next();
+    let args: Vec<OsString> = args.collect();
+    match name.as_ref().and_then(|name| name.to_str()) {
+        Some("hook") => hook::shielded(|| hook::run(&args)),
+        Some("spool") => spool::run(&args),
+        Some("hooks-print") => hooks_print::run(&args),
+        Some("search") => commands::search::run(&args),
+        Some("export") => commands::export::run(&args),
+        Some("delete") => commands::delete::run(&args),
+        Some("prune") => commands::prune::run(&args),
+        Some("backup") => commands::backup::run(&args),
+        Some("restore") => commands::restore::run(&args),
+        Some("health") => commands::health::run(&args),
+        Some("import") => commands::import::run(&args),
+        _ => ads_memory_cli::usage(),
+    }
+}

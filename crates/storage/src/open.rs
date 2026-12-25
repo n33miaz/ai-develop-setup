@@ -273,7 +273,7 @@ const PRAGMAS: [&str; 10] = [
 ];
 
 /// Statements the product connection may prepare once migrated: reads, appends,
-/// transactions, the listed functions and queries of the listed pragmas. Schema changes, ATTACH, VACUUM, savepoints, other functions,
+/// transactions, the listed functions, queries of the listed pragmas and the index check of `event`. Schema changes, ATTACH, VACUUM, savepoints, other functions,
 /// pragma writes, UPDATE and DELETE are denied even through the product's own
 /// connection.
 fn allowed(context: AuthContext<'_>) -> Authorization {
@@ -292,6 +292,11 @@ fn allowed(context: AuthContext<'_>) -> Authorization {
             pragma_name,
             pragma_value: None,
         } if listed(&PRAGMAS, pragma_name) => Authorization::Allow,
+        // Reads only: compares the indexes of `event` with its rows.
+        AuthAction::Pragma {
+            pragma_name: "integrity_check",
+            pragma_value: Some("event"),
+        } => Authorization::Allow,
         _ => Authorization::Deny,
     }
 }
@@ -531,6 +536,8 @@ pub(crate) mod tests {
             "SAVEPOINT s",
             "PRAGMA wal_checkpoint",
             "PRAGMA optimize",
+            "PRAGMA integrity_check",
+            "PRAGMA integrity_check(meta)",
         ] {
             let error = store.connection.execute_batch(sql).unwrap_err();
             assert_eq!(StorageError::from(error), StorageError::Denied, "{sql}");

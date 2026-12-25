@@ -112,19 +112,19 @@ pub fn render(input: &[u8], settings: &Settings) -> Option<String> {
     // PowerShell may prefix piped text with a byte order mark.
     let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
     let status: Value = serde_json::from_slice(input).ok()?;
-    let used = used_tokens(status.get("context_window")?)? / 1000;
+    let used = used_tokens(status.get("context_window")?)?;
     let (Limit::Switch(budget) | Limit::Warn(budget)) = limit;
-    let budget = budget / 1000;
     let text = &settings.text;
     let context = text
         .context
-        .replace("{used}", &used.to_string())
-        .replace("{budget}", &budget.to_string());
+        .replace("{used}", &(used / 1000).to_string())
+        .replace("{budget}", &(budget / 1000).to_string());
     let switch = match limit {
         Limit::Warn(_) => None,
+        // Rounded up, so it never reads 0k while tokens are left.
         Limit::Switch(_) if used < budget => Some(
             text.remaining
-                .replace("{left}", &(budget - used).to_string()),
+                .replace("{left}", &(budget - used).div_ceil(1000).to_string()),
         ),
         Limit::Switch(_) => Some(text.over.clone()),
     };

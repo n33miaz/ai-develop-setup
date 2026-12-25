@@ -12,9 +12,6 @@ import type { EventApprovalExpiredV2 } from '../../../contracts/generated/ts/eve
 import type { EventApprovalGrantedV2 } from '../../../contracts/generated/ts/event.approval.granted.v2'
 import type { EventApprovalRequestedV2 } from '../../../contracts/generated/ts/event.approval.requested.v2'
 import type { EventEnvelopeV1 } from '../../../contracts/generated/ts/event.envelope.v1'
-import type { EventHostAlertAckedV1 } from '../../../contracts/generated/ts/event.host.alert_acked.v1'
-import type { EventHostAlertRaisedV1 } from '../../../contracts/generated/ts/event.host.alert_raised.v1'
-import type { EventHostSampleRecordedV1 } from '../../../contracts/generated/ts/event.host.sample_recorded.v1'
 import type { EventSessionActivityChangedV1 } from '../../../contracts/generated/ts/event.session.activity_changed.v1'
 import type { EventSessionCreatedV1 } from '../../../contracts/generated/ts/event.session.created.v1'
 import type { EventSessionEndedV1 } from '../../../contracts/generated/ts/event.session.ended.v1'
@@ -26,8 +23,6 @@ import type { EventTaskCompletedV1 } from '../../../contracts/generated/ts/event
 import type { EventTaskCreatedV1 } from '../../../contracts/generated/ts/event.task.created.v1'
 import type { EventTaskFailedV1 } from '../../../contracts/generated/ts/event.task.failed.v1'
 import type { EventTaskStartedV1 } from '../../../contracts/generated/ts/event.task.started.v1'
-import type { EventUsageReconciledV1 } from '../../../contracts/generated/ts/event.usage.reconciled.v1'
-import type { EventUsageRecordedV1 } from '../../../contracts/generated/ts/event.usage.recorded.v1'
 
 import type { CommandHarnessListResponseV2 } from '../../../contracts/generated/ts/command.harness.list.response.v2'
 
@@ -44,36 +39,13 @@ export type { CommandUsageGetResponseV1 } from '../../../contracts/generated/ts/
 export type { CommandOrganizePlanResponseV1 } from '../../../contracts/generated/ts/command.organize.plan.response.v1'
 export type { CommandOrganizeApplyResponseV1 } from '../../../contracts/generated/ts/command.organize.apply.response.v1'
 export type { CommandApprovalListResponseV4 } from '../../../contracts/generated/ts/command.approval.list.response.v4'
-export type { ContractLocalApiServerMessageV2 } from '../../../contracts/generated/ts/contract.local-api.server-message.v2'
+export type { CommonActorV1, CommonUlidV1 } from '../../../contracts/generated/ts/event.envelope.v1'
 export type {
-  CommonActorV1,
-  CommonDataClassV1,
-  CommonIdV1,
-  CommonTimestampV1,
-  CommonUlidV1,
-} from '../../../contracts/generated/ts/event.envelope.v1'
-export type {
-  EventApprovalDeniedV2,
-  EventApprovalExpiredV2,
-  EventApprovalGrantedV2,
-  EventApprovalRequestedV2,
   EventEnvelopeV1,
-  EventHostAlertAckedV1,
-  EventHostAlertRaisedV1,
-  EventHostSampleRecordedV1,
   EventSessionActivityChangedV1,
-  EventSessionCreatedV1,
-  EventSessionEndedV1,
   EventSessionOutputV1,
-  EventSessionPermissionAskedV1,
   EventSessionResizedV1,
-  EventTaskCancelledV1,
-  EventTaskCompletedV1,
   EventTaskCreatedV1,
-  EventTaskFailedV1,
-  EventTaskStartedV1,
-  EventUsageReconciledV1,
-  EventUsageRecordedV1,
 }
 
 export type SessionEvent =
@@ -98,15 +70,8 @@ export type TaskEvent =
 export type ApprovalEvent =
   EventApprovalDeniedV2 | EventApprovalExpiredV2 | EventApprovalGrantedV2 | EventApprovalRequestedV2
 
-export type UsageEvent = EventUsageReconciledV1 | EventUsageRecordedV1
-
-export type HostEvent = EventHostAlertAckedV1 | EventHostAlertRaisedV1 | EventHostSampleRecordedV1
-
 /** O que o núcleo sabe abrir: só nomes de ferramenta e apelidos de pasta. */
 export type HarnessCatalog = CommandHarnessListResponseV2['result']
-
-/** Os eventos que a interface conhece hoje; os demais chegam só como envelope. */
-export type KnownEvent = SessionEvent | TaskEvent | ApprovalEvent | UsageEvent | HostEvent
 
 /**
  * O que quem produz um evento informa; `id`, `ts` e `seq` são de quem grava. Não é mensagem de

@@ -5,6 +5,8 @@ members = [
   "crates/child-env",
   "crates/core",
   "crates/storage",
+  "crates/memory",
+  "crates/memory-cli",
   "crates/ptyhost",
   "crates/daemon",
   "crates/testkit",
@@ -20,6 +22,7 @@ members = [
   "crates/adapters/collectors",
   "crates/adapters/relay",
   "crates/adapters/fs",
+  "crates/adapters/memory-import",
 ]
 # A casca Tauri fica de fora: `cargo check`, `clippy` e `test` sem `-p` nao a compilam (ela compila so no CI).
 default-members = [
@@ -27,6 +30,8 @@ default-members = [
   "crates/child-env",
   "crates/core",
   "crates/storage",
+  "crates/memory",
+  "crates/memory-cli",
   "crates/ptyhost",
   "crates/daemon",
   "crates/testkit",
@@ -41,6 +46,7 @@ default-members = [
   "crates/adapters/collectors",
   "crates/adapters/relay",
   "crates/adapters/fs",
+  "crates/adapters/memory-import",
 ]
 
 [workspace.package]
@@ -68,10 +74,12 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled
 ads-contracts = { path = "crates/contracts" }
 ads-core = { path = "crates/core" }
 ads-storage = { path = "crates/storage" }
+ads-memory = { path = "crates/memory" }
 ads-ptyhost = { path = "crates/ptyhost" }
 ads-testkit = { path = "crates/testkit" }
 ads-e2e = { path = "crates/e2e" }
 portable-pty = "0.9.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-gencat"] }
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }

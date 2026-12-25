@@ -37,7 +37,7 @@ O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.m
 | `capture.max_body_bytes` | `16384` | Teto do corpo de um evento, depois da troca dos segredos. De 256 a 1048576. |
 | `capture.busy_timeout_ms` | `200` | Espera pelo banco ocupado. De 0 a 5000. |
 | `capture.spool_max_mib` | `64` | Teto da fila em disco. De 0 a 1024. |
-| `store.path` | `""` | Arquivo absoluto e local; compartilhamento de rede é recusado. Vazio: pasta privada do usuário. |
+| `store.path` | `""` | Arquivo em caminho absoluto. Caminho que começa com dois separadores (`\\` ou `//`) é recusado; volume de rede montado não é detectado. Vazio: pasta privada do usuário. |
 | `search.engine` | `"scan"` | `scan` decifra e varre; `memory` monta o índice só em memória. |
 | `search.time_limit_ms` | `3000` | Tempo máximo da busca. De 100 a 60000. |
 | `search.limit` | `20` | Resultados por busca. De 1 a 500. |
@@ -75,7 +75,7 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 4. `FolderNotAllowed`: pasta recusada por `capture_mode`;
 5. `CitesWorkFolder`: texto que cita uma pasta de `work_folders`, se `drop_mentions`.
 
-Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), também dentro de texto JSON com escapes. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido.
+Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), com componentes `.` e com escapes de texto JSON, mesmo que o texto não seja um documento JSON inteiro. Texto com mais de sete níveis de escapes é descartado. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido, e `..` no texto não é resolvido.
 
 ## Evento, marca de segredos e corte
 
@@ -86,14 +86,27 @@ Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela f
 1. `redact`, no título e no corpo, se `capture.redact`;
 2. `cut`, só no corpo, em `capture.max_body_bytes`, sem partir um caractere.
 
-O corte vem depois porque metade de um segredo já não tem forma conhecida. `redact` troca por `[redacted]`:
+O corte vem depois porque metade de um segredo já não tem forma conhecida. `redact` sempre troca por `[redacted]`:
 
-- chaves privadas em bloco `BEGIN ... PRIVATE KEY`, até o fim do texto se o bloco estiver incompleto;
-- tokens com prefixo conhecido (`PREFIXES`) e JWT;
+- chaves privadas em bloco `BEGIN ... PRIVATE KEY`, também dentro de um valor, até o fim do texto se o bloco estiver incompleto;
+- tokens com prefixo conhecido (`PREFIXES`), cada um pelo alfabeto de quem o emite, e JWT;
 - valor com nome de segredo (`NAMES`): `NOME=valor`, `nome: valor`, JSON (também com escapes) e `--nome valor`;
-- cabeçalhos `Authorization` e `Cookie`, `Bearer` solto e a senha em `esquema://usuário:senha@servidor`.
+- `Cookie`, `Set-Cookie` e os esquemas de `Authorization` com parâmetros (`SCHEMES`, como `Digest`): o resto da linha, ou até as aspas abertas logo antes do nome do cabeçalho;
+- a credencial dos outros esquemas de `Authorization`, com ou sem aspas;
+- `Bearer` solto, seguido de 16 bytes ou mais com um dígito, e a senha em `esquema://usuário:senha@servidor`.
 
-Na dúvida sobre o fim do segredo, a troca leva texto a mais. Um valor sem aspas depois de espaço (`senha: valor`) só é trocado com oito bytes ou mais, ou com um dígito. Segredo sem prefixo nem nome por perto não é reconhecido, e pasta e identificador da sessão não passam pela troca.
+O fim de um valor segue uma regra só. Entre aspas, vai até as aspas de fechamento com o mesmo escape; sem aspas, até o fim da palavra. Se depois das aspas não vier espaço, delimitador ou o fim do texto, a troca leva o resto da linha: é o caso de `abc"def"`, de `'a'\''b'` e de uma chamada como `Secret::new("...")`. Só aspas triplas e literais com `#` depois de `r`, `br`, `cr`, `fr` ou `rf` passam da linha, até o seu fechamento ou o fim do texto. Em JSON de uma linha só, o resto da linha é o resto do documento.
+
+Limites conhecidos:
+
+- segredo sem prefixo conhecido nem nome de segredo antes dele não é reconhecido;
+- sem aspas, o valor acaba no primeiro espaço ou `&`: em `senha=duas palavras`, só a primeira é trocada;
+- sem aspas e depois de espaço (`senha: valor`), só é trocado com oito bytes ou mais, ou com um dígito;
+- em `abc" texto"`, uma palavra seguida de aspas e espaço, o valor acaba nas aspas, porque `"password=abc" next` tem a mesma forma;
+- depois de `nome: `, um objeto (`{"a": ...}`) não é um valor; cada campo dele é visto pelo próprio nome;
+- valor na linha seguinte à do nome só é visto entre aspas e depois de `(`;
+- nome a mais de 64 bytes de espaços do `=` ou do `:` não é reconhecido;
+- pasta e identificador da sessão não passam pela troca.
 
 ## Conferência semanal de saúde
 

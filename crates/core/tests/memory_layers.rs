@@ -444,6 +444,80 @@ fn text_that_cites_a_work_folder_is_dropped() {
     }
 }
 
+fn assert_cited(policy: &MemoryLayersPolicy, text: &str) {
+    assert_eq!(
+        policy.capture_decision("D:/dev", text),
+        dropped(DropReason::CitesWorkFolder),
+        "{text}"
+    );
+}
+
+#[test]
+fn escapes_are_decoded_in_text_that_is_not_one_json_document() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work']");
+    assert_cited(&policy, r#"session log: {"p":"C:\u002fwork\u002fproj"}"#);
+    assert_cited(&policy, r#"session log: {"p":"first\nC:/work/proj"}"#);
+    assert_cited(&policy, r#"log: "{\"p\":\"\\u0043:\\\\work\"}""#);
+    assert_eq!(
+        policy.capture_decision("D:/dev", r#"log: {"p":"D:\u002fwork\nnext"}"#),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn a_repeated_json_key_does_not_hide_a_mention() {
+    assert_cited(&guarded(), r#"{"cwd":"\u0043:/work/Acme","cwd":"D:/dev"}"#);
+}
+
+#[test]
+fn deep_nesting_does_not_hide_a_mention() {
+    for depth in [1, 129] {
+        let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+        assert_cited(&guarded(), &format!(r#"{open}"\u0043:/work/Acme"{close}"#));
+    }
+}
+
+#[test]
+fn text_escaped_beyond_the_limit_is_dropped() {
+    assert_cited(&guarded(), &"\\".repeat(1024));
+    assert_eq!(
+        guarded().capture_decision("D:/dev", &"\\".repeat(16)),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn escapes_outside_ascii_are_decoded() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work/\u{e9}\u{1f600}']");
+    assert_cited(&policy, r#"log: "C:/work/\u00e9\ud83d\ude00/x""#);
+}
+
+#[test]
+fn a_raw_path_that_looks_like_an_escape_is_recognized() {
+    let policy = recording("allow", "['D:/dev']", "['C:/new/uface']");
+    assert_cited(&policy, r"see C:\new\uface\x");
+}
+
+#[test]
+fn dot_components_do_not_hide_a_mention() {
+    for configured in ["C:/work/./Acme", "C:/work/Acme"] {
+        let policy = recording("allow", "['D:/dev']", &format!("['{configured}']"));
+        for text in [
+            "C:/work/./Acme/file",
+            "C:/work/Acme/file",
+            r"C:\.\work\.\.\Acme",
+            r#"{"p":"C:\\work\\.\\Acme"}"#,
+            "/mnt/c/./work/Acme",
+        ] {
+            assert_cited(&policy, text);
+        }
+        assert_eq!(
+            policy.capture_decision("D:/dev", "C:/work/.Acme"),
+            CaptureDecision::Keep
+        );
+    }
+}
+
 #[test]
 fn an_overlapping_earlier_match_does_not_hide_a_mention() {
     let policy = recording("allow", "['D:/dev']", "['/a-/a-']");
@@ -645,5 +719,113 @@ fn recorder_paths_must_be_absolute_and_the_store_local() {
     for bad in ["['dev']", "['C:dev']", "['']"] {
         let text = replaced("capture_folders = []", &format!("capture_folders = {bad}"));
         assert!(parse(&text).is_err(), "{bad} must be rejected");
+    }
+}
+
+fn case_sensitive() -> MemoryLayersPolicy {
+    parse(&replaced("case_sensitive = false", "case_sensitive = true")).unwrap()
+}
+
+#[test]
+fn spellings_of_one_folder_give_one_folder_name() {
+    for (name, spellings) in [
+        (
+            "c:/work/acme",
+            &[
+                "C:\\work\\Acme",
+                "c:/WORK/acme",
+                "C:/work\\Acme/",
+                "C:\\\\work\\\\Acme\\\\",
+                " C:/work/Acme ",
+                "C:/work/./Acme/.",
+                "C:/work/other/../Acme",
+                "\\\\?\\C:\\work\\Acme",
+                "\\\\?\\c:\\work\\acme\\",
+                "//?/C:/work/Acme",
+            ][..],
+        ),
+        (
+            "/srv/dev",
+            &["/srv/dev", "/SRV/Dev/", "//srv//dev", "/srv/./x/../dev"][..],
+        ),
+        ("c:/", &["C:/", "c:\\", "C:/dev/..", "\\\\?\\C:\\"][..]),
+        ("/", &["/", "\\", "/srv/.."][..]),
+    ] {
+        for folder in spellings {
+            assert_eq!(
+                defaults().folder_name(folder).as_deref(),
+                Some(name),
+                "{folder}"
+            );
+        }
+        assert_eq!(defaults().folder_name(name).as_deref(), Some(name));
+    }
+}
+
+#[test]
+fn folder_name_follows_the_case_parameter() {
+    let policy = case_sensitive();
+    assert_eq!(
+        policy.folder_name("/srv/Corp/").as_deref(),
+        Some("/srv/Corp")
+    );
+    assert_ne!(
+        policy.folder_name("/srv/Corp"),
+        policy.folder_name("/srv/corp")
+    );
+    assert_eq!(
+        policy.folder_name("\\\\?\\C:\\Corp"),
+        policy.folder_name("C:/Corp")
+    );
+}
+
+#[test]
+fn folders_that_the_policy_keeps_apart_have_different_names() {
+    let folders = [
+        "C:/",
+        "C:/corp",
+        "C:/corp2",
+        "C:/corp-old",
+        "C:/corp.old",
+        "C:/corp/app",
+        "D:/corp",
+        "/",
+        "/corp",
+        "/corp/app",
+        "/c/corp",
+        "\\\\server\\share",
+        "\\\\?\\UNC\\server\\share",
+    ];
+    let inside = |cwd: &str, folder: &str| isolated(&format!("['{folder}']")).is_isolated(cwd);
+    for (at, one) in folders.iter().enumerate() {
+        for other in &folders[at + 1..] {
+            assert!(!(inside(one, other) && inside(other, one)));
+            let names = [one, other].map(|folder| defaults().folder_name(folder).unwrap());
+            assert_ne!(names[0], names[1], "{one} and {other}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_is_empty_or_not_absolute_has_no_name() {
+    for folder in [
+        "",
+        "  ",
+        ".",
+        "..",
+        "dev",
+        "./dev",
+        "../dev",
+        "C:",
+        "C:dev",
+        "C:/..",
+        "/..",
+        "\\\\?\\C:",
+        "\\\\?\\C:dev",
+        "\\\\?\\C:\\..",
+    ] {
+        for policy in [defaults(), case_sensitive()] {
+            assert_eq!(policy.folder_name(folder), None, "{folder}");
+        }
     }
 }

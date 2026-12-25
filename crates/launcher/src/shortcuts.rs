@@ -122,6 +122,7 @@ pub(crate) struct ShortcutPlan {
 }
 
 impl ShortcutPlan {
+    #[cfg(test)]
     pub(crate) fn records(&self) -> Vec<ShortcutRecord> {
         self.shortcuts
             .iter()

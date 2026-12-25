@@ -307,7 +307,7 @@ impl MemoryLayersPolicy {
         }
         let parts = split_path(folder, *cs)
             .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."));
-        let resolved = parts.as_ref().map(|parts| parts.join("/"));
+        let resolved = parts.as_deref().map(folder_text);
         let listed_or_unproven = |list: &[String]| {
             resolved
                 .as_deref()
@@ -328,15 +328,26 @@ impl MemoryLayersPolicy {
         if !allowed {
             return CaptureDecision::Drop(DropReason::FolderNotAllowed);
         }
-        if *drop_mentions
-            && (cites(work_folders, text, *cs)
-                || json_strings(text)
-                    .iter()
-                    .any(|value| cites(work_folders, value, *cs)))
-        {
+        if *drop_mentions && cites_escaped(work_folders, text, *cs) {
             return CaptureDecision::Drop(DropReason::CitesWorkFolder);
         }
         CaptureDecision::Keep
+    }
+
+    /// The one text for all spellings of a folder, for callers that group or look
+    /// up by folder. It is the normalization behind the decisions of this policy,
+    /// with `isolation.case_sensitive`: `/` as separator, no trailing separator
+    /// except at a root, `.` and `..` resolved, and the long path prefix of Windows
+    /// (`\\?\`) removed before a drive. Links and mount forms are not resolved.
+    /// `None` when the folder is empty or not absolute. A name is not a permission
+    /// to record: that is `capture_decision`.
+    pub fn folder_name(&self, folder: &str) -> Option<String> {
+        let text = folder.trim().replace('\\', "/");
+        let plain = text
+            .strip_prefix("//?/")
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&text);
+        split_path(plain, self.isolation.case_sensitive).map(|parts| folder_text(&parts))
     }
 
     /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
@@ -433,6 +444,61 @@ pub(crate) fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>
     Some(parts)
 }
 
+/// The components of `split_path` as one absolute path.
+fn folder_text(parts: &[String]) -> String {
+    let (root, names) = parts.split_first().expect("a split path has a root");
+    format!("{}/{}", root.trim_end_matches('/'), names.join("/"))
+}
+
+/// Text still escaped after this many passes cannot be proven clean and is dropped.
+const MAX_ESCAPE_DEPTH: usize = 8;
+
+/// Whether the text cites a folder as written or after decoding its escapes.
+/// The raw text is scanned, so invalid, repeated or deeply nested JSON hides nothing.
+fn cites_escaped(folders: &[String], text: &str, case_sensitive: bool) -> bool {
+    if folders.is_empty() {
+        return false;
+    }
+    let mut text = text.to_owned();
+    for _ in 0..MAX_ESCAPE_DEPTH {
+        if cites(folders, &text, case_sensitive) {
+            return true;
+        }
+        let decoded = unescape(&text);
+        if decoded == text {
+            return false;
+        }
+        text = decoded;
+    }
+    true
+}
+
+/// Decodes one level of JSON string escapes; anything else stays as it is.
+fn unescape(text: &str) -> String {
+    // UTF-16 units, so that an escaped surrogate pair joins into one character.
+    let mut units = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        units.extend(rest[..at].encode_utf16());
+        let tail = &rest[at + 1..];
+        let hex = tail
+            .strip_prefix('u')
+            .and_then(|hex| hex.get(..4))
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        let (unit, used) = match (hex, tail.as_bytes().first()) {
+            (Some(unit), _) => (unit, 5),
+            (_, Some(c @ (b'"' | b'\\' | b'/'))) => (u16::from(*c), 1),
+            (_, Some(b'b' | b'f' | b'n' | b'r' | b't')) => (u16::from(b' '), 1),
+            _ => (u16::from(b'\\'), 0),
+        };
+        units.push(unit);
+        rest = &tail[used..];
+    }
+    units.extend(rest.encode_utf16());
+    String::from_utf16_lossy(&units)
+}
+
 /// Whether the text names one of the folders in any known spelling.
 fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
     if folders.is_empty() {
@@ -442,6 +508,9 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
     for c in text.chars() {
         match c {
             '/' | '\\' if plain.ends_with('/') => {}
+            '/' | '\\' if plain.ends_with("/.") => {
+                plain.pop();
+            }
             '/' | '\\' => plain.push('/'),
             _ => plain.push(c),
         }
@@ -505,26 +574,6 @@ fn contains_name(text: &str, name: &str, joiners: &str) -> bool {
         !before.is_some_and(|c| c.is_ascii_alphanumeric())
             && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || joiners.contains(c))
     })
-}
-
-/// Every string inside a JSON document, decoded. Empty when the text is not JSON.
-fn json_strings(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut stack: Vec<serde_json::Value> = serde_json::from_str(text).into_iter().collect();
-    while let Some(value) = stack.pop() {
-        match value {
-            serde_json::Value::String(text) => found.push(text),
-            serde_json::Value::Array(items) => stack.extend(items),
-            serde_json::Value::Object(fields) => {
-                for (key, value) in fields {
-                    found.push(key);
-                    stack.push(value);
-                }
-            }
-            _ => {}
-        }
-    }
-    found
 }
 
 fn in_range<'de, D, T>(
