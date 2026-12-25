@@ -720,12 +720,17 @@ fn an_escape_split_by_a_cut_does_not_hide_a_work_folder() {
 #[test]
 fn the_text_left_out_near_a_cut_does_not_make_a_citation() {
     let mut fixture = Fixture::new();
-    // The 256 bytes next to each cut start or end in the middle of a word.
-    let before = format!("see /dev/corp/{}…", "x".repeat(250));
-    let after = format!("one{MIDDLE}{} /corporate", "y".repeat(250));
-    fixture.event(OPEN, "user-prompt", "", &before);
-    fixture.event(OPEN, "user-prompt", "", &after);
-    assert_eq!(records(&fixture.open(rules(&[]))).len(), 2);
+    // For some of these lengths, what is read starts or ends in the middle of a word. The letter
+    // goes on in the name of the folder, so that the piece is read.
+    let lengths = 200..300;
+    for length in lengths.clone() {
+        let before = format!("see /dev/corp/{}…", "r".repeat(length));
+        let after = format!("one{MIDDLE}{} /corporate", "r".repeat(length));
+        fixture.event(OPEN, "user-prompt", "", &before);
+        fixture.event(OPEN, "user-prompt", "", &after);
+    }
+    let records = records(&fixture.open(rules(&[])));
+    assert_eq!(records.len(), 2 * lengths.len());
 }
 
 #[test]
@@ -744,6 +749,20 @@ fn a_long_work_folder_split_by_a_cut_is_still_cited() {
     let source = fixture.open(Rules::from_toml(&policy).unwrap());
     let reasons = left_out(&source.plan().unwrap());
     assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, 2)]));
+
+    // Letters outside ASCII take six bytes as an escape, and one more inside another text.
+    let long = format!("/corp/{}", "\u{43f}".repeat(120));
+    let policy = self::policy(&[]).replace("'/corp'", &format!("'{long}'"));
+    for escape in ["\\u043f", "\\\\u043f"] {
+        let mut fixture = Fixture::new();
+        let half = escape.repeat(119);
+        fixture.event(OPEN, "user-prompt", "", &format!("see /corp/{half}…"));
+        let end = format!("see{MIDDLE}rp/{half}{escape} and more");
+        fixture.event(OPEN, "user-prompt", "", &end);
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let reasons = left_out(&source.plan().unwrap());
+        assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, 2)]));
+    }
 }
 
 #[test]
@@ -788,7 +807,7 @@ fn a_file_without_a_column_of_any_query_is_refused_when_it_opens() {
 #[test]
 fn the_file_of_a_tool_is_judged_when_the_source_has_its_path() {
     let mut fixture = Fixture::new();
-    for body in ["corp/a.rs", "app/a.rs", "", "none"] {
+    for body in ["corp/a.rs", "app/a.rs", "", "none", "secret/a.rs"] {
         fixture.event(OPEN, "post-tool-use", "shell", body);
     }
     fixture.event_at(
@@ -800,9 +819,12 @@ fn the_file_of_a_tool_is_judged_when_the_source_has_its_path() {
         "app/secret/a.rs",
     );
     fixture.project_folder(2, "/dev".to_owned());
-    let policy = policy(&[]).replace("['/corp']", "['/dev/alpha/corp', '/dev/app/secret']");
+    let policy = policy(&[]).replace(
+        "['/corp']",
+        "['/dev/alpha/corp', '/dev/app/secret', '/dev/secret']",
+    );
     let count = || records(&fixture.open(Rules::from_toml(&policy).unwrap())).len();
-    assert_eq!(count(), 5);
+    assert_eq!(count(), 6);
     fixture.run(
         "ALTER TABLE observations ADD COLUMN file_path TEXT;
          UPDATE observations SET file_path = body WHERE body <> 'none';",
@@ -810,7 +832,7 @@ fn the_file_of_a_tool_is_judged_when_the_source_has_its_path() {
     assert_eq!(count(), 3);
     let source = fixture.open(Rules::from_toml(&policy).unwrap());
     let reasons = left_out(&source.plan().unwrap());
-    assert_eq!(reasons, BTreeMap::from([(LeftOut::WorkFolder, 2)]));
+    assert_eq!(reasons, BTreeMap::from([(LeftOut::WorkFolder, 3)]));
 }
 
 #[test]

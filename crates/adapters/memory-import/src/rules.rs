@@ -9,6 +9,7 @@ use ads_memory::store::Record;
 use regex::Regex;
 use rusqlite::Row;
 use rusqlite::types::ValueRef;
+use std::iter;
 use std::sync::LazyLock;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -58,7 +59,8 @@ pub struct Rules {
 struct CutFolder {
     policy: MemoryLayersPolicy,
     halves: Vec<(String, String)>,
-    /// The bytes read on each side of a cut: twice the path leaves room for its escapes.
+    /// The bytes read on each side of a cut: 256 and the path, with an escape such as `\\u002f`
+    /// for each character that is not an ASCII letter or digit.
     near: usize,
 }
 
@@ -130,18 +132,17 @@ impl Rules {
         let folders = table["isolation"]["work_folders"].as_array().cloned();
         let mut cut = Vec::new();
         for folder in folders.into_iter().flatten().filter(|_| mentions) {
-            let path = folder
-                .as_str()
-                .and_then(|folder| policy.folder_name(folder));
+            let path = folder.as_str().and_then(|path| policy.folder_name(path));
+            let path = path.unwrap_or_default();
             table["isolation"]["work_folders"] = Value::Array(vec![folder]);
             let policy = read(&table.to_string())?;
-            let mut halves = splits(&path.unwrap_or_default());
+            let mut halves = splits(&path);
             // The end of a mount form may be the whole folder, which says nothing about a cut.
             halves.retain(|(_, end)| {
                 policy.capture_decision(NO_FOLDER, end) == CaptureDecision::Keep
             });
-            let longest = halves.iter().map(|(start, _)| start.len()).max();
-            let near = (2 * longest.unwrap_or_default()).max(256);
+            let escaped = path.chars().filter(|c| !c.is_ascii_alphanumeric());
+            let near = 256 + path.len() + 7 * escaped.map(char::len_utf16).sum::<usize>();
             cut.push(CutFolder {
                 policy,
                 halves,
@@ -185,12 +186,17 @@ impl Rules {
             let policy = if part { &self.text_only } else { &self.policy };
             decision = policy.capture_decision(project_folder, &all);
         }
-        // The path of the file is relative to the checkout, which may be any of the two folders.
-        for folder in [folder, project_folder] {
-            let known = !file.is_empty() && !folder.trim().is_empty();
-            if known && decision == CaptureDecision::Keep {
-                let file = format!("{folder}/{file}");
-                decision = self.text_only.capture_decision(&file, &all);
+        // The path of the file is relative to the checkout: the folder of the project, or the one
+        // of the session or any of its parents.
+        let session_folder = self.policy.folder_name(folder);
+        let parents = iter::successors(session_folder.as_deref(), |path| {
+            path.rsplit_once('/').map(|(parent, _)| parent)
+        });
+        let project = Some(project_folder).filter(|folder| !folder.trim().is_empty());
+        for root in parents.chain(project).filter(|_| !file.is_empty()) {
+            if decision == CaptureDecision::Keep {
+                let path = format!("{root}/{file}");
+                decision = self.text_only.capture_decision(&path, "");
             }
         }
         if decision == CaptureDecision::Keep && (self.cut_folder(title) || self.cut_folder(body)) {
