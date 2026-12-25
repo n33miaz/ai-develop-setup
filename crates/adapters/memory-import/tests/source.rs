@@ -20,7 +20,8 @@ const TABLES: &str = "
 CREATE TABLE refinery_schema_history (version INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE workspaces (id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE);
 CREATE TABLE projects (
-    id BLOB PRIMARY KEY NOT NULL, workspace_id BLOB NOT NULL, name TEXT NOT NULL);
+    id BLOB PRIMARY KEY NOT NULL, workspace_id BLOB NOT NULL, name TEXT NOT NULL,
+    repo_path TEXT);
 CREATE TABLE sessions (
     id BLOB PRIMARY KEY NOT NULL, project_id BLOB NOT NULL, agent_kind TEXT NOT NULL,
     cwd TEXT, started_at INTEGER NOT NULL);
@@ -76,7 +77,7 @@ impl Fixture {
         .unwrap();
         for (number, name) in [(1, "alpha"), (2, "beta")] {
             let row = (id(b'p', number), id(b'w', 1), name);
-            c.execute("INSERT INTO projects VALUES (?1, ?2, ?3)", row)
+            c.execute("INSERT INTO projects VALUES (?1, ?2, ?3, NULL)", row)
                 .unwrap();
         }
         for (session, tool, folder) in [
@@ -127,6 +128,12 @@ impl Fixture {
         );
         let sql = "INSERT INTO observations VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
         self.connect().execute(sql, row).unwrap();
+    }
+
+    fn project_folder(&self, project: u32, folder: impl Into<Value>) {
+        let row = (id(b'p', project), folder.into());
+        let sql = "UPDATE projects SET repo_path = ?2 WHERE id = ?1";
+        assert_eq!(self.connect().execute(sql, row).unwrap(), 1);
     }
 
     fn open(&self, rules: Rules) -> Source {
@@ -366,6 +373,139 @@ fn a_session_without_folder_follows_the_policy_and_its_text_is_still_checked() {
 }
 
 #[test]
+fn the_folder_of_the_project_is_judged_like_the_one_of_the_session() {
+    let mut fixture = Fixture::new();
+    for project in [1, 2] {
+        fixture.event_at(project, OPEN, "user-prompt", JANUARY, "", "with");
+        fixture.event_at(project, NO_FOLDER, "user-prompt", JANUARY, "", "without");
+    }
+    let folders = |changes: &[_]| {
+        let source = fixture.open(rules(changes));
+        let plan = source.plan().unwrap();
+        let folders = records(&source).into_iter().map(|r| r.folder.unwrap());
+        (project(&plan, "beta").left_out.clone(), folders.collect())
+    };
+    for (folder, reason) in [
+        ("/corp/app", LeftOut::WorkFolder),
+        ("/other/app", LeftOut::FolderNotAllowed),
+        ("app", LeftOut::WorkFolder),
+    ] {
+        fixture.project_folder(2, folder.to_owned());
+        let (left_out, kept): (_, Vec<_>) = folders(&[]);
+        let expected = BTreeMap::from([(reason, 1), (LeftOut::FolderMissing, 1)]);
+        assert_eq!((left_out, kept), (expected, vec!["/dev/alpha".into()]));
+        // The project of the other two events has no folder.
+        let (left_out, kept): (_, Vec<_>) = folders(&[KEEP]);
+        assert_eq!(left_out, BTreeMap::from([(reason, 2)]));
+        assert_eq!(kept, ["/dev/alpha", ""]);
+    }
+    // The record keeps the folder of the session.
+    for folder in [
+        Value::Null,
+        String::new().into(),
+        " ".to_owned().into(),
+        "/dev/beta".to_owned().into(),
+    ] {
+        fixture.project_folder(2, folder);
+        let (left_out, kept): (_, Vec<_>) = folders(&[KEEP]);
+        assert!(left_out.is_empty());
+        assert_eq!(kept, ["/dev/alpha", "", "/dev/alpha", ""]);
+    }
+    fixture.project_folder(2, vec![0xff]);
+    let (left_out, _): (_, Vec<_>) = folders(&[]);
+    assert_eq!(left_out, BTreeMap::from([(LeftOut::Unreadable, 2)]));
+}
+
+#[test]
+fn a_failed_tool_call_comes_in_as_a_failure() {
+    let mut fixture = Fixture::new();
+    let bodies = [
+        ("tool_family: shell\noutcome: error\n---\nout", true),
+        ("tool_family: shell\ntool_call_id: a\noutcome: error", true),
+        (
+            "tool_family: shell\noutcome: ok\n---\nx\noutcome: error",
+            false,
+        ),
+        (
+            "tool_family: shell\noutcome: ok\n---\nx\noutcome: error\n---\n",
+            false,
+        ),
+        ("x\noutcome: error\n---\nout", false),
+        ("x\noutcome: error", false),
+    ];
+    for (body, _) in bodies {
+        fixture.event(OPEN, "post-tool-use", "shell", body);
+    }
+    fixture.event(OPEN, "user-prompt", "", bodies[0].0);
+    let kinds = |rules| {
+        let records = records(&fixture.open(rules));
+        records.iter().map(|record| record.kind).collect::<Vec<_>>()
+    };
+    let mut expected: Vec<_> = bodies
+        .iter()
+        .map(|(_, failed)| match failed {
+            true => CaptureEvent::Failure,
+            false => CaptureEvent::Tool,
+        })
+        .collect();
+    expected.push(CaptureEvent::Prompt);
+    assert_eq!(kinds(rules(&[])), expected);
+    let all = "events = [\"start\", \"prompt\", \"tool\", \"failure\", \"stop\", \"end\"]";
+    expected.retain(|kind| *kind != CaptureEvent::Failure);
+    let without = all.replace("\"failure\", ", "");
+    assert_eq!(kinds(rules(&[(all, &without)])), expected);
+    let only = kinds(rules(&[(all, "events = [\"failure\"]")]));
+    assert_eq!(only, [CaptureEvent::Failure; 2]);
+}
+
+#[test]
+fn a_cut_title_does_not_keep_part_of_a_secret() {
+    let mut fixture = Fixture::new();
+    // Made of parts, so that no scanner takes it for a token.
+    let token = ["gh", "p_", &"Ab1".repeat(12)].concat();
+    let start = format!("use the key {}", &token[..17]);
+    let cut = format!("{start}…");
+    let events = [
+        (&cut, format!("\nuse the key {token} to sign in")),
+        // The source may have replaced the secret in the body only.
+        (&cut, "use the key [REDACTED] to sign in".to_owned()),
+        // A whole title is not built again.
+        (&"use the key".to_owned(), format!("use the key {token}")),
+        (&"a plain te…".to_owned(), "a plain text é".to_owned()),
+    ];
+    for (title, body) in &events {
+        fixture.event(OPEN, "user-prompt", title, body);
+    }
+    let records = records(&fixture.open(rules(&[])));
+    let titles: Vec<_> = records.iter().map(|record| record.title.as_str()).collect();
+    let same_length = "use the key [redacted] to sig…";
+    assert_eq!(same_length.chars().count(), cut.chars().count());
+    let expected = [same_length, "use the key…", "use the key", "a plain te…"];
+    assert_eq!(titles, expected);
+}
+
+#[test]
+fn a_text_that_is_not_valid_is_the_first_reason() {
+    let mut fixture = Fixture::new();
+    for kind in ["pre-tool-use", "stop", "session-end"] {
+        fixture.event(OPEN, kind, "", "");
+        fixture.event(OPEN, kind, "", "not Unicode");
+    }
+    fixture.run("UPDATE observations SET body = CAST(x'ff' AS TEXT) WHERE body = 'not Unicode'");
+    let events = (
+        "events = [\"start\", \"prompt\", \"tool\", \"failure\", \"stop\", \"end\"]",
+        "events = [\"stop\"]",
+    );
+    let left_out = left_out(&fixture.open(rules(&[events])).plan().unwrap());
+    let expected = [
+        (LeftOut::Unreadable, 3),
+        (LeftOut::KindUnknown, 1),
+        (LeftOut::KindOff, 1),
+    ];
+    assert_eq!(left_out, BTreeMap::from(expected));
+}
+
+#[test]
 fn a_secret_never_comes_out() {
     let mut fixture = Fixture::new();
     let secret = "hunter2".repeat(3);
@@ -545,7 +685,11 @@ fn names_that_show_a_folder_and_debug_carry_no_content() {
             .connect()
             .execute("UPDATE projects SET name = ?1", [name])
             .unwrap();
-        for changes in [vec![], vec![("enabled = true", "enabled = false")]] {
+        for changes in [
+            vec![],
+            vec![("enabled = true", "enabled = false")],
+            vec![("drop_mentions = true", "drop_mentions = false")],
+        ] {
             let plan = fixture.open(rules(&changes)).plan().unwrap();
             assert_eq!(plan[0].project, None);
         }

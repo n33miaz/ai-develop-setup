@@ -8,6 +8,7 @@ use ads_core::memory_layers::{
 use ads_memory::store::Record;
 use rusqlite::Row;
 use rusqlite::types::ValueRef;
+use std::iter;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use toml::{Table, Value};
@@ -45,6 +46,8 @@ pub struct Rules {
     policy: MemoryLayersPolicy,
     /// The same policy, but on and for every folder, to check a text that has no folder.
     text_only: MemoryLayersPolicy,
+    /// `text_only` with `isolation.drop_mentions` always on, for the names in the plan.
+    names: MemoryLayersPolicy,
 }
 
 /// A folder that is outside every work folder, except one that covers the whole disk.
@@ -68,7 +71,13 @@ impl Rules {
             table[section][key] = value;
         }
         let text_only = read(&table.to_string())?;
-        Ok(Self { policy, text_only })
+        table["isolation"]["drop_mentions"] = Value::Boolean(true);
+        let names = read(&table.to_string())?;
+        Ok(Self {
+            policy,
+            text_only,
+            names,
+        })
     }
 
     /// The record of a row with the columns of `source::PAGE`, or why there is none.
@@ -77,33 +86,38 @@ impl Rules {
         let session = identifier(row, "session")?;
         let tool = tool(text(row, "agent_kind")?)?;
         let (time_ms, time) = instant(row)?;
-        let folder = value(row, "cwd")?.as_str_or_null();
-        let folder = folder.or(Err(LeftOut::Unreadable))?.unwrap_or_default();
-        let kind = kind(text(row, "kind")?).ok_or(LeftOut::KindUnknown)?;
+        let time = time.try_into().or(Err(LeftOut::Unreadable))?;
+        let (folder, project_folder) = (folder(row, "cwd")?, folder(row, "repo_path")?);
+        let (name, title, body) = (text(row, "kind")?, text(row, "title")?, text(row, "body")?);
+        let kind = kind(name, body).ok_or(LeftOut::KindUnknown)?;
         if !self.policy.capture.events.contains(&kind) {
             return Err(LeftOut::KindOff);
         }
-        let (mut title, mut body) = (text(row, "title")?, text(row, "body")?);
         let all = format!("{title}\n{body}");
         let mut decision = self.policy.capture_decision(folder, &all);
         let keep = self.policy.import.without_folder == ImportWithoutFolder::Keep;
         if keep && decision == CaptureDecision::Drop(DropReason::FolderMissing) {
             decision = self.text_only.capture_decision(NO_FOLDER, &all);
         }
+        // The event may have run in the folder of its project, outside the one of the session.
+        if decision == CaptureDecision::Keep && !project_folder.trim().is_empty() {
+            decision = self.policy.capture_decision(project_folder, &all);
+        }
         if let CaptureDecision::Drop(reason) = decision {
             return Err(reason.into());
         }
         // The source may repeat the start of the assistant's text in the title.
-        if kind == CaptureEvent::Stop && !self.policy.capture.assistant {
-            (title, body) = ("", "");
-        }
+        let (title, body) = match kind {
+            CaptureEvent::Stop if !self.policy.capture.assistant => (String::new(), ""),
+            _ => (whole_title(title, body), body),
+        };
         let mut event = MemoryEvent {
             tool,
             session_id: session,
             kind,
-            time: time.try_into().or(Err(LeftOut::Unreadable))?,
+            time,
             folder: folder.to_owned(),
-            title: title.to_owned(),
+            title,
             body: body.to_owned(),
         };
         event.clean(&self.policy.capture);
@@ -124,7 +138,7 @@ impl Rules {
     pub(crate) fn shown(&self, name: ValueRef<'_>) -> Option<String> {
         let name = name.as_str().ok()?;
         let plain = self.policy.folder_name(name).is_none()
-            && self.text_only.capture_decision(NO_FOLDER, name) == CaptureDecision::Keep;
+            && self.names.capture_decision(NO_FOLDER, name) == CaptureDecision::Keep;
         plain.then(|| redact(name).into_owned())
     }
 }
@@ -135,6 +149,12 @@ fn value<'a>(row: &'a Row<'_>, column: &str) -> Result<ValueRef<'a>, LeftOut> {
 
 fn text<'a>(row: &'a Row<'_>, column: &str) -> Result<&'a str, LeftOut> {
     value(row, column)?.as_str().or(Err(LeftOut::Unreadable))
+}
+
+/// A folder that the source recorded, or an empty text when it has none.
+fn folder<'a>(row: &'a Row<'_>, column: &str) -> Result<&'a str, LeftOut> {
+    let folder = value(row, column)?.as_str_or_null();
+    Ok(folder.or(Err(LeftOut::Unreadable))?.unwrap_or_default())
 }
 
 /// The 16 bytes of a source id, under a prefix that no recorded id has.
@@ -159,15 +179,46 @@ fn tool(agent: &str) -> Result<String, LeftOut> {
 }
 
 /// The use of a tool is recorded once, when it ends, as the hooks of this product do.
-fn kind(name: &str) -> Option<CaptureEvent> {
+fn kind(name: &str, body: &str) -> Option<CaptureEvent> {
     Some(match name {
         "session-start" => CaptureEvent::Start,
         "user-prompt" => CaptureEvent::Prompt,
+        "post-tool-use" if failed(body) => CaptureEvent::Failure,
         "post-tool-use" => CaptureEvent::Tool,
         "stop" => CaptureEvent::Stop,
         "session-end" => CaptureEvent::End,
         _ => return None,
     })
+}
+
+/// Whether the header that the source puts before the output of a tool ends in a failure.
+fn failed(body: &str) -> bool {
+    let header = body
+        .split_once("\n---\n")
+        .map_or(body, |(header, _)| header);
+    header.starts_with("tool_family: ") && header.ends_with("\noutcome: error")
+}
+
+/// A title that the source cut may end in half of a secret, which has no known shape. It is
+/// made again from the redacted line of the body or, without that line, loses its last word.
+fn whole_title(title: &str, body: &str) -> String {
+    let Some(start) = title.strip_suffix('…') else {
+        return title.to_owned();
+    };
+    let mut lines = iter::once(0).chain(body.match_indices('\n').map(|(end, _)| end + 1));
+    let mut text: String = match lines.find(|line| body[*line..].starts_with(start)) {
+        Some(line) => {
+            let clean = redact(&body[line..]);
+            let clean = clean.lines().next().unwrap_or_default();
+            clean.chars().take(start.chars().count()).collect()
+        }
+        None => {
+            let words = start.rsplit_once(char::is_whitespace);
+            words.map_or("", |(words, _)| words).to_owned()
+        }
+    };
+    text.push('…');
+    text
 }
 
 /// Microseconds since 1970 as milliseconds and as text.
