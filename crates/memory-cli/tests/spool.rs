@@ -6,7 +6,7 @@ use std::fs;
 
 use ads_core::memory_layers::CaptureEvent;
 use ads_memory::delete::Selection;
-use ads_memory_cli::hook::{Outcome, Reason, lost};
+use ads_memory_cli::hook::{Outcome, Reason};
 use ads_memory_cli::spool::{DRAINED_PER_CALL, FOLDER as SPOOL};
 use rusqlite::Connection;
 use serde_json::json;
@@ -262,4 +262,56 @@ fn waiting_events_that_the_store_refuses_do_not_hold_the_others() {
     fixture.hook(&prompt(FOLDER, "next"));
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 2);
     assert!(fixture.spooled().is_empty());
+}
+
+#[test]
+fn a_waiting_event_follows_the_capture_rules_of_the_day() {
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let stop = |text: &str| {
+        let name = "Stop";
+        json!({ "session_id": "s", "cwd": FOLDER, "hook_event_name": name, "last_assistant_message": text })
+            .to_string()
+    };
+    let end = json!({ "session_id": "s", "cwd": FOLDER, "hook_event_name": "SessionEnd" });
+    let fixture = fixture("redact = false\n");
+    while_busy(&fixture, || {
+        let text = format!("{secret} {}", "y".repeat(500));
+        for payload in [&prompt(FOLDER, &text), &stop(SENTINEL), &end.to_string()] {
+            assert_eq!(fixture.hook(payload), Outcome::Spooled);
+        }
+    });
+    let events = r#"events = ["prompt", "stop"]"#;
+    let narrow = format!("{events}\nassistant = false\nmax_body_bytes = 256\n");
+    fixture.set_policy(&format!("{ISOLATION}{QUICK}{narrow}"));
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+
+    let stored = fixture.stored();
+    let of = |kind| stored.iter().filter(move |record| record.kind == kind);
+    assert_eq!(of(CaptureEvent::End).count(), 0);
+    assert_eq!(lost(&fixture.folder(), Reason::KindNotCaptured), 1);
+    let answers: Vec<_> = of(CaptureEvent::Stop).map(|record| &record.body).collect();
+    assert_eq!(answers, [""]);
+    let long = of(CaptureEvent::Prompt).find(|record| record.body.contains("yyy"));
+    let body = &long.unwrap().body;
+    assert!(
+        body.starts_with("[redacted] y") && body.len() <= 256,
+        "{body}"
+    );
+    assert!(fixture.spooled().is_empty());
+}
+
+#[test]
+fn an_empty_file_takes_a_block_of_the_spool() {
+    let fixture = fixture("spool_max_mib = 1\n");
+    let spool = fixture.home.join(SPOOL);
+    let folder = ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    // 1 MiB has 256 blocks: 255 are taken, and one is left.
+    for index in 0..255 {
+        folder.publish(&format!("empty-{index}"), b"").unwrap();
+    }
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, "fits")), Outcome::Spooled);
+        let full = Outcome::Dropped(Reason::SpoolFull);
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), full);
+    });
 }

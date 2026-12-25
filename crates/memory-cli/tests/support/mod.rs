@@ -10,7 +10,7 @@ use std::time::Duration;
 use ads_core::memory_layers::{DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::store::{Filter, Record, Store};
-use ads_memory_cli::hook::{MemoryKey, Outcome, POLICY_FILE, Setup, folder_rule, record};
+use ads_memory_cli::hook::{MemoryKey, Outcome, POLICY_FILE, Reason, Setup, folder_rule, record};
 use ads_private_dir::ControlDir;
 
 pub const SENTINEL: &str = "heron-sentinel-phrase";
@@ -137,6 +137,11 @@ impl Fixture {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect()
     }
+}
+
+/// The counter of `reason`, which has to be readable.
+pub fn lost(home: &ControlDir, reason: Reason) -> u64 {
+    ads_memory_cli::hook::lost(home, reason).unwrap()
 }
 
 /// Files below `folder` with `needle` in their name or content.

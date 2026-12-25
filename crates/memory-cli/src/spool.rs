@@ -22,7 +22,7 @@ pub const DRAINED_PER_CALL: usize = 8;
 const LOOKED_AT_PER_CALL: usize = 256;
 
 const LABEL: &[u8] = b"urn:ads:memory:spool:1";
-/// A small file still takes a block of the disk.
+/// A small file, even an empty one, still counts as a block of the disk.
 const BLOCK: u64 = 4096;
 /// A temporary file this old was left by a process that ended while writing it.
 const ABANDONED: Duration = Duration::from_secs(3600);
@@ -65,7 +65,7 @@ pub(crate) fn add(
 }
 
 fn on_disk(bytes: u64) -> u64 {
-    bytes.next_multiple_of(BLOCK)
+    bytes.max(1).next_multiple_of(BLOCK)
 }
 
 fn used(folder: &ControlDir) -> io::Result<u64> {
