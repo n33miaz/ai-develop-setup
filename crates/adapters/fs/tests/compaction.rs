@@ -192,6 +192,20 @@ fn undo_brings_the_previous_bytes_back_from_a_stored_receipt() {
 }
 
 #[test]
+fn undoing_an_undo_does_not_turn_the_setting_back_on() {
+    let sandbox = Sandbox::new("compaction-redo");
+    let file = settings(&sandbox, MINE);
+    let undo = adapter().plan_undo(&enable(&file)).unwrap();
+    let undone = adapter().apply(&undo, DAY, |_| Decision::Allowed);
+    let stored = serde_json::to_string(&undone.unwrap().unwrap()).unwrap();
+
+    let result = adapter().plan_undo(&serde_json::from_str(&stored).unwrap());
+
+    assert!(matches!(result, Err(Error::UndoReceipt)), "{result:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), MINE);
+}
+
+#[test]
 fn undo_refuses_a_file_edited_since_and_a_copy_that_is_not_the_recorded_one() {
     let sandbox = Sandbox::new("compaction-undo-refused");
     let file = settings(&sandbox, MINE);
@@ -384,6 +398,36 @@ fn the_folders_where_a_tool_keeps_its_login_are_refused() {
         Err(Error::ToolFolder)
     ));
     assert_untouched(&file, MINE);
+}
+
+#[test]
+fn login_files_and_the_folders_of_other_tools_are_refused() {
+    let sandbox = Sandbox::new("compaction-login-files");
+    for name in [
+        "p/.credentials.json",
+        "p/auth.json",
+        "p/OAuth_Creds.JSON",
+        ".claude.json",
+    ] {
+        let file = sandbox.file(name, "{}");
+        let result = plan(&file);
+        assert!(
+            matches!(result, Err(Error::LoginFile)),
+            "{name}: {result:?}"
+        );
+    }
+    for name in [
+        ".copilot/config.json",
+        ".qwen/settings.json",
+        ".codex-work/settings.json",
+    ] {
+        let file = sandbox.file(name, "{}");
+        let result = plan(&file);
+        assert!(
+            matches!(result, Err(Error::ToolFolder)),
+            "{name}: {result:?}"
+        );
+    }
 }
 
 #[test]

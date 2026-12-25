@@ -3,13 +3,15 @@
 //! with an `Allowed` decision of the caller's gate, after a copy.
 //!
 //! Whether it may be on is decided by `ads_core::output_compaction`. The file has to exist, and
-//! is never one in the folder a tool keeps its login in (ADR 0022 and 0031): it is a file the
-//! product hands to the tool when it opens a session. No compactor is shipped, installed or run.
+//! is never a login file nor one in the folder a tool keeps its login in (ADR 0022 and 0031): it
+//! is a file the product hands to the tool when it opens a session. No compactor is shipped,
+//! installed or run.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use ads_core::cli_login;
 use ads_core::gate::{AbsPath, Decision};
 use ads_core::output_compaction::{OutputCompactionPolicy, Refusal, SettingRequest, SettingRules};
 use serde::{Deserialize, Serialize};
@@ -27,8 +29,10 @@ type Object = Map<String, Value>;
 pub enum Error {
     /// The policy of the core said no.
     Refused(Refusal),
-    /// The file is in a tool folder (`.claude`, `.codex`, `.gemini`) or in an account folder.
+    /// The file is in a tool folder (see `ads_core::cli_login`) or in an account folder.
     ToolFolder,
+    /// The file is named like the login of a tool.
+    LoginFile,
     /// The program of the hook is not an absolute path.
     BadProgram,
     /// The policy keeps the telemetry off and the hook names no variable that turns it off.
@@ -39,6 +43,8 @@ pub enum Error {
     Foreign(String),
     /// The copy is not next to the file, or does not have the content recorded for it.
     BadBackup,
+    /// The receipt is of an undo: only `plan_enable`, which asks the policy, turns it on.
+    UndoReceipt,
     /// Opening, reading, copying or writing the file, as in the instructions files.
     File(instructions::Error),
 }
@@ -136,6 +142,8 @@ pub struct Receipt {
     pub before: [u8; 32],
     /// SHA-256 of the file as written.
     pub after: [u8; 32],
+    /// The write was an undo.
+    pub undo: bool,
 }
 
 pub struct AgentSettings {
@@ -188,8 +196,12 @@ impl AgentSettings {
     }
 
     /// Puts the copy back, byte for byte. Refused when the file is not the one `apply` wrote,
-    /// so that no later edit is lost. The policy is not asked: turning it off is always allowed.
+    /// so that no later edit is lost, and for the receipt of an undo. The policy is not asked:
+    /// turning it off is always allowed.
     pub fn plan_undo(&self, receipt: &Receipt) -> Result<Plan, Error> {
+        if receipt.undo {
+            return Err(Error::UndoReceipt);
+        }
         let name = |path: &Path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         let prefix = name(&receipt.file).map(|name| format!("{name}.antes-"));
         let beside = receipt.backup.parent() == receipt.file.parent()
@@ -253,14 +265,19 @@ impl AgentSettings {
             backup,
             before: plan.before,
             after: instructions::sha(&plan.after),
+            undo: plan.change == Change::Undo,
         }))
     }
 
     /// By text, before any access to the disk; links are refused later, when it is opened.
     fn check(&self, file: &Path) -> Result<AbsPath, Error> {
         let path = instructions::parse_target(file)?;
+        let name = file.file_name().and_then(|name| name.to_str());
+        if name.is_some_and(cli_login::is_credential_file) {
+            return Err(Error::LoginFile);
+        }
         let of_tool = file.components().any(|part| match part {
-            Component::Normal(name) => name.to_str().and_then(instructions::home_of).is_some(),
+            Component::Normal(name) => name.to_str().is_some_and(cli_login::is_config_dir),
             _ => false,
         });
         if of_tool || self.account_folders.iter().any(|f| path.is_within(f)) {

@@ -2,6 +2,7 @@
 
 pub mod budget;
 pub use ads_child_env as child_env;
+pub mod cli_login;
 mod device;
 pub mod digest;
 pub mod drift;
