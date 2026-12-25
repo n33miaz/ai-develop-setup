@@ -8,18 +8,11 @@ import type { CommandQueueStartV1 } from '../../../contracts/generated/ts/comman
 import type { CommandQueueStopV1 } from '../../../contracts/generated/ts/command.queue.stop.v1'
 import { INTERNAL_ERROR } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import type { CoreClient } from './client'
-import { newCommand } from './command'
+import { CommandRefusal, newCommand, sendCommand } from './command'
 import type { CommandRequestV1 } from './contracts'
 import { isApprovalList, isLocalCommand, isQueueConfigured, isQueueGet } from './wire'
 
-export class CommandRefusal extends Error {
-  readonly code: number
-
-  constructor(code: number) {
-    super('command rejected')
-    this.code = code
-  }
-}
+export { CommandRefusal }
 
 type Request =
   | CommandQueueGetV1
@@ -47,9 +40,7 @@ export function queueApprovals(client: Pick<CoreClient, 'send'>) {
 
   async function transmit(command: CommandRequestV1) {
     const { method } = command
-    const response = await client.send(command)
-    if (response.id !== command.id) throw new Error('unexpected response id')
-    if (response.error) throw new CommandRefusal(response.error.code)
+    const response = await sendCommand(client, command)
     if (
       method !== 'queue.get' &&
       method !== 'queue.configured' &&

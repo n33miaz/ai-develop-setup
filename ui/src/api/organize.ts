@@ -1,7 +1,6 @@
 import type { RecordOrganizePlanV1 } from '../../../contracts/generated/ts/record.organize-plan.v1'
-import { newCommand } from './command'
+import { CommandRefusal, newCommand } from './command'
 import type { CommandRequestV1 } from './contracts'
-import { CommandRefusal } from './queueApprovals'
 
 export type OrganizeSkipReason = RecordOrganizePlanV1['skipped'][number]['reason']
 

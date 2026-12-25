@@ -1,7 +1,7 @@
 import Ajv2020, { type AnySchema } from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HarnessListError } from './client'
+import type { CoreClient, HarnessListError } from './client'
 import { newCommand } from './command'
 import { createFakeCoreClient } from './fake'
 import type { CommandRequestV1 } from './contracts'
@@ -749,6 +749,164 @@ describe('expired tool list ids', () => {
   })
 })
 
+describe('deadline of reads and sign-in', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const reads = [
+    {
+      method: 'harness.list',
+      read: (client: CoreClient) => client.listHarnesses(),
+      result: { harnesses: [], workdir_aliases: [] },
+    },
+    {
+      method: 'queue.get',
+      read: (client: CoreClient) => queueApprovals(client).get('queue-01'),
+      result: {
+        queue_id: 'queue-01',
+        state: 'stopped',
+        policy: null,
+        tasks: [],
+        more_tasks: false,
+      },
+    },
+    {
+      method: 'queue.configured',
+      read: (client: CoreClient) => queueApprovals(client).configured(),
+      result: { queue_id: 'queue-01' },
+    },
+    {
+      method: 'approval.list',
+      read: (client: CoreClient) => queueApprovals(client).list(),
+      result: { approvals: [], more: false, unreadable: 0 },
+    },
+    {
+      method: 'usage.get',
+      read: (client: CoreClient) => usageApi(client).get(),
+      result: { tools: [], budget: null },
+    },
+  ]
+  /** Vence o pedido sem travar o teste quando ele nunca termina. */
+  async function outcome(request: Promise<unknown>) {
+    let settled: unknown = 'pending'
+    request.then(
+      () => (settled = 'resolved'),
+      (error: unknown) => (settled = error),
+    )
+    await vi.advanceTimersByTimeAsync(50)
+    return settled
+  }
+
+  it.each(reads)('expires $method and drops its late answer', async ({ method, read, result }) => {
+    vi.useFakeTimers()
+    const { client, socket } = await connected(50)
+    const late = await outcome(read(client))
+    expect(late).toBeInstanceOf(Error)
+    expect(late).toMatchObject({ message: 'core timeout' })
+    expect(vi.getTimerCount()).toBe(0)
+    const expired = socket.sent[1]
+    expect(expired?.method).toBe(method)
+    const again = read(client)
+    // Fora do contrato de propósito: a resposta vencida é descartada antes de qualquer conferência.
+    socket.receiveRaw({ jsonrpc: '2.0', id: expired?.id, result: { unexpected: true } })
+    expect(client.getState()).toBe('connected')
+    socket.receive({ jsonrpc: '2.0', id: socket.sent[2]?.id, result })
+    await again
+    expect(client.getState()).toBe('connected')
+  })
+  it.each(reads)('leaves no timer after $method ends', async ({ read, result }) => {
+    vi.useFakeTimers()
+    const { client, socket } = await connected(50)
+    expect(vi.getTimerCount()).toBe(0)
+    const answered = read(client)
+    expect(vi.getTimerCount()).toBe(1)
+    socket.receive({ jsonrpc: '2.0', id: socket.sent[1]?.id, result })
+    await answered
+    expect(vi.getTimerCount()).toBe(0)
+    const refused = read(client)
+    expect(vi.getTimerCount()).toBe(1)
+    const error = { code: INTERNAL_ERROR, message: 'refused' }
+    socket.receive({ jsonrpc: '2.0', id: socket.sent[2]?.id, error })
+    await expect(refused).rejects.toThrow('command rejected')
+    expect(vi.getTimerCount()).toBe(0)
+    const dropped = read(client)
+    expect(vi.getTimerCount()).toBe(1)
+    client.disconnect()
+    await expect(dropped).rejects.toThrow('core disconnected')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('ends a sign-in that is never answered and lets the next attempt connect', async () => {
+    vi.useFakeTimers()
+    const silent = new FakeSocket()
+    const second = new FakeSocket()
+    const sockets = [silent, second]
+    const client = createWsCoreClient({
+      url: 'ws://127.0.0.1:12345',
+      token,
+      answerTimeoutMs: 50,
+      socketFactory: () => sockets.shift() ?? new FakeSocket(),
+    })
+    const attempt = client.connect()
+    silent.dispatchEvent(new Event('open'))
+    expect(client.getState()).toBe('connecting')
+    expect(await outcome(attempt)).toMatchObject({ message: 'core disconnected' })
+    expect(client.getState()).toBe('link_unavailable')
+    expect(vi.getTimerCount()).toBe(0)
+    const retry = client.connect()
+    second.dispatchEvent(new Event('open'))
+    silent.answer(0)
+    expect(client.getState()).toBe('connecting')
+    second.answer(0)
+    await retry
+    expect(client.getState()).toBe('connected')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it.each(['refused', 'disconnected'])('leaves no timer after a sign-in is %s', async (end) => {
+    vi.useFakeTimers()
+    const { client, socket } = setup(50)
+    const attempt = client.connect()
+    socket.dispatchEvent(new Event('open'))
+    expect(vi.getTimerCount()).toBe(1)
+    if (end === 'disconnected') client.disconnect()
+    else {
+      const error = { code: INTERNAL_ERROR, message: 'refused' }
+      socket.receive({ jsonrpc: '2.0', id: socket.sent[0]?.id, error })
+    }
+    await expect(attempt).rejects.toThrow('core disconnected')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('prefers the shared option and falls back to the list one', async () => {
+    vi.useFakeTimers()
+    const socket = new FakeSocket()
+    const client = createWsCoreClient({
+      url: 'ws://127.0.0.1:12345',
+      token,
+      listTimeoutMs: 100000,
+      answerTimeoutMs: 50,
+      socketFactory: () => socket,
+    })
+    const ready = client.connect()
+    socket.dispatchEvent(new Event('open'))
+    socket.answer(0)
+    await ready
+    expect(await outcome(usageApi(client).get())).toMatchObject({ message: 'core timeout' })
+  })
+  it('keeps waiting for a command that changes something', async () => {
+    vi.useFakeTimers()
+    const { client, socket } = await connected(50)
+    const stop = queueApprovals(client).stop('queue-01')
+    const write = client.send(
+      newCommand('session.write', { session_id: 'session-a', data: 'YQ==' }),
+    )
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await outcome(Promise.race([stop, write]))).toBe('pending')
+    socket.answer(1)
+    socket.answer(2)
+    await expect(stop).resolves.toMatchObject({ result: { accepted: true } })
+    await expect(write).resolves.toMatchObject({ result: { accepted: true } })
+  })
+})
+
 describe('one core subscription per stream', () => {
   const subscribes = (socket: FakeSocket) =>
     socket.sent.filter((command) => command.method === 'events.subscribe')
@@ -922,6 +1080,101 @@ describe('one core subscription per stream', () => {
     // A new listener after the end asks the core for the new incarnation.
     client.subscribe('session/session-a', 0, () => undefined)
     expect(subscribes(socket)).toHaveLength(2)
+    expect(client.getState()).toBe('connected')
+  })
+})
+
+describe('answer kind by request method', () => {
+  const session_id = 'session-a'
+  const queue_id = 'queue-01'
+  const results = {
+    acknowledgement: { accepted: true, replayed: false },
+    'harness.list': { harnesses: [], workdir_aliases: [] },
+    'queue.get': { queue_id, state: 'stopped', policy: null, tasks: [], more_tasks: false },
+    'queue.configured': { queue_id },
+    'usage.get': { tools: [], budget: null },
+    'approval.list': { approvals: [], more: false, unreadable: 0 },
+    'organize.plan': {
+      version: 1,
+      plan_id: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      created_at: '2026-01-01T00:00:00Z',
+      root: '/srv/example',
+      dry_run: true,
+      moves: [],
+      skipped: [],
+    },
+    'organize.apply': { moved: [], failed: null, not_attempted: [] },
+  }
+  const requests: Record<string, Record<string, unknown>> = {
+    'auth.hello': {},
+    'events.subscribe': {},
+    'harness.list': {},
+    'queue.get': { queue_id },
+    'queue.configured': {},
+    'queue.add': { queue_id, title: 'Fix it', workspace_alias: 'docs', tool: 'codex' },
+    'queue.create': { queue_id },
+    'queue.start': { queue_id },
+    'queue.stop': { queue_id },
+    'approval.list': {},
+    'approval.answer': {
+      action_id: 'action-01',
+      approval_id: 'approval-01',
+      plan_hash: 'sha256:' + 'a'.repeat(64),
+      decision: 'deny',
+    },
+    'usage.get': {},
+    'session.open': { session_id, harness: 'codex', workdir_alias: 'docs', cols: 80, rows: 24 },
+    'session.write': { session_id, data: 'YQ==' },
+    'session.resize': { session_id, cols: 80, rows: 24 },
+    'session.close': { session_id },
+  }
+  const settled = () => undefined
+  async function asked(method: string) {
+    if (method === 'auth.hello') {
+      const context = setup()
+      context.client.connect().catch(settled)
+      context.socket.dispatchEvent(new Event('open'))
+      return context
+    }
+    const context = await connected()
+    if (method === 'harness.list') context.client.listHarnesses().catch(settled)
+    else if (method === 'events.subscribe')
+      context.client.subscribe('session/session-a', 0, settled)
+    else context.client.send(newCommand(method, requests[method])).catch(settled)
+    return context
+  }
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const table = Object.keys(requests).flatMap((method) =>
+    Object.entries(results).map(([kind, result]) => ({
+      method,
+      kind,
+      result,
+      state:
+        kind === (method in results ? method : 'acknowledgement')
+          ? 'connected'
+          : 'link_unavailable',
+    })),
+  )
+
+  it.each(table)('$method answered with $kind: $state', async ({ method, result, state }) => {
+    const { client, socket } = await asked(method)
+    const request = socket.sent.at(-1)
+    expect(request?.method).toBe(method)
+    socket.receive({ jsonrpc: '2.0', id: request?.id, result })
+    await flush()
+    expect(client.getState()).toBe(state)
+  })
+  it.each(Object.keys(requests))('%s refused', async (method) => {
+    const { client, socket } = await asked(method)
+    const id = socket.sent.at(-1)?.id
+    socket.receive({ jsonrpc: '2.0', id, error: { code: -32004, message: 'refused' } })
+    await flush()
+    expect(client.getState()).toBe(method === 'auth.hello' ? 'link_unavailable' : 'connected')
+  })
+  it.each(Object.entries(results))('ignores %s for an unknown request', async (_, result) => {
+    const { client, socket } = await connected()
+    socket.receive({ jsonrpc: '2.0', id: '01ARZ3NDEKTSV4RRFFQ69G5FAD', result })
+    await flush()
     expect(client.getState()).toBe('connected')
   })
 })

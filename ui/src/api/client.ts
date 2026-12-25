@@ -49,9 +49,9 @@ export function isSubscriptionEndCode(code: number): code is SubscriptionEndCode
 
 /** Erro previsto do cliente (ex.: usar o núcleo sem estar conectado). */
 export class CoreClientError extends Error {
-  readonly code: 'not_connected'
+  readonly code: 'not_connected' | 'timeout'
 
-  constructor(code: 'not_connected', message: string) {
+  constructor(code: 'not_connected' | 'timeout', message: string) {
     super(message)
     this.name = 'CoreClientError'
     this.code = code
