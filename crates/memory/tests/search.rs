@@ -1,6 +1,8 @@
 //! Searching the memory store with both engines. Everything is synthetic.
 
-use ads_core::memory_layers::{CaptureEvent, Search, SearchEngine};
+use ads_core::memory_layers::{
+    CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy, Search, SearchEngine,
+};
 use ads_memory::search::{Cursor, Hit, Index, Query, search};
 use ads_memory::store::{Filter, MemoryError, Record, Store};
 use ads_private_dir::ControlDir;
@@ -42,7 +44,8 @@ fn database() -> PathBuf {
 }
 
 fn open(path: &Path) -> Store {
-    let normalize = Box::new(|folder: &str| Some(vec![folder.to_owned()]));
+    let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    let normalize = Box::new(move |folder: &str| policy.folder_name(folder));
     Store::open(path, Box::new(Keys), normalize, Duration::from_secs(10)).unwrap()
 }
 

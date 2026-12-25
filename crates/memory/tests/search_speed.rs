@@ -128,7 +128,8 @@ fn both_engines_on_a_large_store() {
     let folder = root.join(format!("speed-{}-{stamp}", std::process::id()));
     ControlDir::open_user_owned(&folder, true).unwrap();
     let path = folder.join("memory.db");
-    let normalize = Box::new(|folder: &str| Some(vec![folder.to_owned()]));
+    let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    let normalize = Box::new(move |folder: &str| policy.folder_name(folder));
     let mut store = Store::open(&path, Box::new(Keys), normalize, Duration::from_secs(10)).unwrap();
     let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
     let mut bytes = 0;
