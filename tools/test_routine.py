@@ -917,6 +917,23 @@ class RunsWithoutChecks(unittest.TestCase):
                                   [self._check(1, passed, "success")])
                 self.assertIn(f"CI (run: {blocked}, action_required)", out)
 
+    def test_success_of_another_event_keeps_the_check_of_each_event(self):
+        for conclusion, pending, failed in (("failure", 0, "CI / unit (id: 1)"), (None, 1, "(none)")):
+            with self.subTest(conclusion=conclusion):
+                status = "completed" if conclusion else "in_progress"
+                out, logs = self._ci([self._run(10, conclusion, status),
+                                      self._run(20, "success", event="workflow_dispatch")],
+                                     [self._check(1, 10, conclusion), self._check(2, 20, "success")])
+                self.assertIn(f"Pending checks: {pending}", out)
+                self.assertIn(failed, out)
+                self.assertEqual(logs, ["10"] if conclusion else [])
+
+    def test_unfinished_run_stays_pending_when_an_older_rerun_replaces_its_check(self):
+        out, _ = self._ci([self._run(10, "success"), self._run(20, None, "in_progress")],
+                          [self._check(2, 20, None), self._check(3, 10, "success")])
+        self.assertIn("Pending checks: 1", out)
+        self.assertIn("CI (run: 20, in_progress)", out)
+
     def test_run_replaced_by_a_newer_one_is_ignored(self):
         for conclusion, status in (("cancelled", "completed"), (None, "queued")):
             with self.subTest(conclusion=conclusion):

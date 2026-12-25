@@ -357,13 +357,14 @@ def cmd_ci(argv: list[str]) -> int:
             run = runs.get(check["run"], {})
             check["label"] = f"{run.get('name') or check.get('app') or '?'} / {check['name']}"
             # Check-run ids grow monotonically; started_at is null for runs that never started.
-            key = (run.get("workflow") or check.get("app"), check["name"])
+            key = (run.get("workflow") or check.get("app"), run.get("event"), check["name"])
             if key not in latest or (check.get("id") or 0) > (latest[key].get("id") or 0):
                 latest[key] = check
 
         failed = [check for check in latest.values() if check.get("conclusion") in FAILED_CONCLUSIONS]
         run_ids = list(dict.fromkeys(check["run"] for check in failed if check["run"]))
-        unfinished, blocked = unexplained_runs(list(runs.values()), checks)
+        # Only the checks that are reported can explain a run.
+        unfinished, blocked = unexplained_runs(list(runs.values()), list(latest.values()))
         pending = sum(check.get("conclusion") is None for check in latest.values()) + len(unfinished)
         output_lines = [f"Pending checks: {pending}"]
         output_lines.extend(f"  {run.get('name') or '?'} (run: {run['id']}, {run.get('status') or '?'})"
