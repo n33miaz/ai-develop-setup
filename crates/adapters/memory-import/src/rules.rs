@@ -302,10 +302,13 @@ fn pieces(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// The end line of a private key, whole or cut, and all the text before it.
-static KEY_END: LazyLock<Regex> = LazyLock::new(|| {
-    let end = r"(?s)^.*-----(?:END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|[A-Z0-9 ]*$)";
-    Regex::new(end).expect("a valid expression")
+/// The end line of a private key and all the text before it: the whole line, and one that a second
+/// cut left without its end.
+static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    ["END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----", "[A-Z0-9 ]*$"].map(|end| {
+        let end = format!("(?s)^.*-----{end}");
+        Regex::new(&end).expect("a valid expression")
+    })
 });
 
 /// The text without secrets and without the words that touch a cut: half of a secret has no known
@@ -317,20 +320,25 @@ fn whole_words(text: &str) -> String {
         return text.to_owned();
     }
     let word = |c: char| !c.is_whitespace();
+    // A word that goes with a secret in it leaves the mark of the secret.
+    let left = |word: &str| if word.contains(MARK) { MARK } else { "" };
     let clean = pieces.iter().enumerate().map(|(at, piece)| {
         if at % 2 == 1 {
             return (*piece).to_owned();
         }
+        let is_cut = [at > 0, at + 1 < pieces.len()];
         // Before the words go, because one of them may be part of the first line of a key.
         let mut piece = redact(piece).into_owned();
-        if at > 0 {
-            piece = KEY_END
-                .replace(&piece, MARK)
-                .trim_start_matches(word)
-                .to_owned();
+        if is_cut[0] {
+            let rest = piece.trim_start_matches(word);
+            piece = left(&piece[..piece.len() - rest.len()]).to_owned() + rest;
+            for end in &KEY_ENDS[..1 + usize::from(is_cut[1])] {
+                piece = end.replace(&piece, MARK).into_owned();
+            }
         }
-        if at + 1 < pieces.len() {
-            piece.truncate(piece.trim_end_matches(word).len());
+        if is_cut[1] {
+            let rest = piece.trim_end_matches(word);
+            piece = rest.to_owned() + left(&piece[rest.len()..]);
         }
         piece
     });

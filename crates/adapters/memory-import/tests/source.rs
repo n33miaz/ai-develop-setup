@@ -561,6 +561,45 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
 }
 
 #[test]
+fn text_with_dashes_goes_only_between_two_cuts_and_leaves_a_mark() {
+    let mut fixture = Fixture::new();
+    let text = "useful text\nname | age\n-----";
+    let bodies = [
+        // Before the text, after it and on both sides.
+        (
+            format!("hi x{MIDDLE}q {text}"),
+            format!("hi {MIDDLE} {text}"),
+        ),
+        (
+            format!("hi x{MIDDLE}q {text} 10 ROWS"),
+            format!("hi {MIDDLE} {text} 10 ROWS"),
+        ),
+        (
+            format!("{text}{MIDDLE}q end"),
+            format!("useful text\nname | age\n{MIDDLE} end"),
+        ),
+        (
+            format!("hi x{MIDDLE}q {text}…"),
+            format!("hi {MIDDLE}{MARK}…"),
+        ),
+        // A secret that touches a cut leaves its mark too.
+        (
+            format!("password=hunter2{MIDDLE}password=hunter2 end"),
+            format!("{MARK}{MIDDLE}{MARK} end"),
+        ),
+    ];
+    for (body, _) in &bodies {
+        fixture.event(OPEN, "user-prompt", "", body);
+    }
+    // With no work folder, whose form with hyphens could start at the dashes.
+    let policy = policy(&[]).replace("['/corp']", "[]");
+    let records = records(&fixture.open(Rules::from_toml(&policy).unwrap()));
+    let found: Vec<_> = records.iter().map(|record| &record.body).collect();
+    let expected: Vec<_> = bodies.iter().map(|(_, expected)| expected).collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_work_folder_split_by_a_cut_is_still_cited() {
     let folders = (
         "work_folders = ['/corp']",
