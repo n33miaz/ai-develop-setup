@@ -942,6 +942,21 @@ class RunsWithoutChecks(unittest.TestCase):
                 self.assertIn("Pending checks: 0", out)
                 self.assertIn("(none)", out)
 
+    def test_checks_of_a_replaced_run_are_ignored_while_the_newer_one_runs(self):
+        old = [self._check(1, 10, "cancelled"), self._check(2, 10, "cancelled", "late")]
+        for newer in ([], [self._check(5, 20, None)]):
+            with self.subTest(newer=len(newer)):
+                out, logs = self._ci([self._run(10, "cancelled"), self._run(20, None, "in_progress")], old + newer)
+                self.assertIn("Pending checks: 1", out)
+                self.assertIn("(none)", out)
+                self.assertEqual(logs, [])
+
+    def test_failure_of_an_older_run_repeated_later_is_kept(self):
+        out, logs = self._ci([self._run(10, "failure"), self._run(20, None, "in_progress")],
+                             [self._check(2, 20, None), self._check(3, 10, "failure")])
+        self.assertIn("CI / unit (id: 3)", out)
+        self.assertEqual(logs, ["10"])
+
     def test_run_explained_by_its_checks_is_not_repeated(self):
         out, logs = self._ci([self._run(10, "failure")], [self._check(1, 10, "failure")])
         self.assertNotIn("(run: 10", out)

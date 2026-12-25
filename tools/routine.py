@@ -303,20 +303,43 @@ def parse_failed_log(log: str, cleanup: set[str] = frozenset()) -> tuple[list[st
     return lines[max(0, real_errors[0] - 10):real_errors[0]], [lines[i] for i in real_errors]
 
 
+def newest_runs(runs: list[dict]) -> dict[tuple, dict]:
+    """Newest run of each workflow and event: a manual run does not replace a pull request run."""
+    return {(run.get("workflow"), run.get("event")): run for run in sorted(runs, key=lambda run: run["id"])}
+
+
+def current_checks(runs: dict[str, dict], checks: list[dict]) -> list[dict]:
+    """Drop the checks of a run that a newer, unfinished run is replacing.
+
+    The newer run creates its checks as its jobs start, so until then the old ones would count. A check
+    created after the newer run's first one comes from a repeated older run and stays.
+    """
+    newest = newest_runs(list(runs.values()))
+    first: dict[str, int] = {}
+    for check in checks:
+        first[check["run"]] = min(first.get(check["run"], check["id"]), check["id"])
+    kept = []
+    for check in checks:
+        run = runs.get(check["run"])
+        newer = newest[(run.get("workflow"), run.get("event"))] if run else None
+        if newer and newer is not run and newer.get("conclusion") is None:
+            start = first.get(str(newer["id"]))
+            if start is None or check["id"] < start:
+                continue
+        kept.append(check)
+    return kept
+
+
 def unexplained_runs(runs: list[dict], checks: list[dict]) -> tuple[list[dict], list[dict]]:
     """Return (unfinished, blocked) newest runs whose state none of their own checks shows.
 
-    A run waiting for approval, failed at startup or queued may have no check at all. Only a newer run
-    of the same workflow and event replaces a run: a manual run does not approve a pull request run.
+    A run waiting for approval, failed at startup or queued may have no check at all.
     """
-    newest: dict[tuple, dict] = {}
-    for run in sorted(runs, key=lambda run: run["id"]):
-        newest[(run.get("workflow"), run.get("event"))] = run
     shown: dict[str, set] = {}
     for check in checks:
         shown.setdefault(check["run"], set()).add(check.get("conclusion"))
     unfinished, blocked = [], []
-    for run in newest.values():
+    for run in newest_runs(runs).values():
         conclusions = shown.get(str(run["id"]), set())
         if run.get("conclusion") is None:
             if None not in conclusions:
@@ -371,6 +394,7 @@ def cmd_ci(argv: list[str]) -> int:
         for check in checks:
             m = RUN_URL_RE.search(check.get("url") or "")
             check["run"] = m.group(1) if m else None
+        for check in current_checks(runs, checks):
             run = runs.get(check["run"], {})
             check["label"] = f"{run.get('name') or check.get('app') or '?'} / {check['name']}"
             # Check-run ids grow monotonically; started_at is null for runs that never started.
