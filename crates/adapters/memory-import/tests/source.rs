@@ -579,6 +579,38 @@ fn a_work_folder_split_by_a_cut_is_still_cited() {
 }
 
 #[test]
+fn work_folders_that_share_a_start_leave_out_only_what_touches_them() {
+    let marks = ["…".to_owned(), format!("{MIDDLE}and more")];
+    for (folders, cited) in [
+        (
+            ["C:/work/acme", "C:/work/acme-api"],
+            ["C:\\work\\ac", "/mnt/c/work/acme-a", "C--work-acme-a"],
+        ),
+        (["/corp", "/corp/app"], ["/cor", "/corp/a", "-corp-a"]),
+    ] {
+        let mut fixture = Fixture::new();
+        for mark in &marks {
+            for text in cited {
+                fixture.event(OPEN, "user-prompt", "", &format!("see {text}{mark}"));
+            }
+            for text in ["a plain text", "see /dev/alpha", "acme and corp."] {
+                fixture.event(OPEN, "user-prompt", "", &format!("{text}{mark}"));
+            }
+        }
+        // The end of the longer folder, whose start is the other one.
+        let (short, long) = (folders[0], folders[1]);
+        let end = &long[short.len()..];
+        fixture.event(OPEN, "user-prompt", "", &format!("see{MIDDLE}{end}/src"));
+        let list = format!("['{short}', '{long}']");
+        let policy = policy(&[]).replace("['/corp']", &list);
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        assert_eq!(records(&source).len(), 6, "{list}");
+        let reasons = left_out(&source.plan().unwrap());
+        assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, 7)]));
+    }
+}
+
+#[test]
 fn a_long_work_folder_split_by_a_cut_is_still_cited() {
     let long = format!("/corp/{}", "long name/".repeat(60));
     let mut fixture = Fixture::new();

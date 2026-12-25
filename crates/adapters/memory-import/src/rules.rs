@@ -9,7 +9,6 @@ use ads_memory::store::Record;
 use regex::Regex;
 use rusqlite::Row;
 use rusqlite::types::ValueRef;
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -50,8 +49,15 @@ pub struct Rules {
     text_only: MemoryLayersPolicy,
     /// `text_only` with `isolation.drop_mentions` always on, for the names in the plan.
     names: MemoryLayersPolicy,
-    /// Each start and each end of the paths of the work folders, for a path that was cut.
-    halves: (BTreeSet<String>, BTreeSet<String>),
+    /// The work folders, to look for a path that was cut. Empty if mentions are allowed.
+    cut: Vec<CutFolder>,
+}
+
+/// One work folder: a policy with only that folder, so that no other one answers for it, and its
+/// paths split in two at each character.
+struct CutFolder {
+    policy: MemoryLayersPolicy,
+    halves: Vec<(String, String)>,
 }
 
 /// A folder that is outside every work folder, except one that covers the whole disk.
@@ -75,20 +81,29 @@ impl Rules {
             table[section][key] = value;
         }
         let text_only = read(&table.to_string())?;
+        let mentions = table["isolation"]["drop_mentions"].as_bool() == Some(true);
         table["isolation"]["drop_mentions"] = Value::Boolean(true);
         let names = read(&table.to_string())?;
-        let folders = table["isolation"]["work_folders"].as_array();
-        let folders = folders.into_iter().flatten().filter_map(Value::as_str);
-        let folders = folders.filter_map(|folder| policy.folder_name(folder));
-        let mut halves: (_, BTreeSet<_>) = folders.flat_map(|folder| splits(&folder)).unzip();
-        // The end of a mount form may be a whole work folder, which says nothing about a cut.
-        let part = |end: &String| names.capture_decision(NO_FOLDER, end) == CaptureDecision::Keep;
-        halves.1.retain(part);
+        let folders = table["isolation"]["work_folders"].as_array().cloned();
+        let mut cut = Vec::new();
+        for folder in folders.into_iter().flatten().filter(|_| mentions) {
+            let path = folder
+                .as_str()
+                .and_then(|folder| policy.folder_name(folder));
+            table["isolation"]["work_folders"] = Value::Array(vec![folder]);
+            let policy = read(&table.to_string())?;
+            let mut halves = splits(&path.unwrap_or_default());
+            // The end of a mount form may be the whole folder, which says nothing about a cut.
+            halves.retain(|(_, end)| {
+                policy.capture_decision(NO_FOLDER, end) == CaptureDecision::Keep
+            });
+            cut.push(CutFolder { policy, halves });
+        }
         Ok(Self {
             policy,
             text_only,
             names,
-            halves,
+            cut,
         })
     }
 
@@ -155,18 +170,21 @@ impl Rules {
     /// Whether a piece next to a cut is the start or the end of the path of a work folder: the
     /// policy judges the piece, escapes included, completed with the other half of the path.
     fn cut_folder(&self, text: &str) -> bool {
-        let (starts, ends) = &self.halves;
-        let longest = starts.iter().map(String::len).max().unwrap_or_default();
-        // Twice the path leaves room for its escapes.
-        let near = (2 * longest).max(256);
-        pieces(text).windows(3).step_by(2).any(|cut| {
-            let (before, after) = (cut[0], cut[2]);
-            let before = &before[before.ceil_char_boundary(before.len().saturating_sub(near))..];
-            let after = &after[..after.floor_char_boundary(near)];
-            let ends = ends.iter().map(|end| format!("{before}{end}\n"));
-            let starts = starts.iter().map(|start| format!("{start}{after}\n"));
-            let whole: String = ends.chain(starts).collect();
-            self.text_only.capture_decision(NO_FOLDER, &whole) != CaptureDecision::Keep
+        let pieces = pieces(text);
+        self.cut.iter().any(|folder| {
+            let longest = folder.halves.iter().map(|(start, _)| start.len()).max();
+            // Twice the path leaves room for its escapes.
+            let near = (2 * longest.unwrap_or_default()).max(256);
+            pieces.windows(3).step_by(2).any(|cut| {
+                let (before, after) = (cut[0], cut[2]);
+                let before =
+                    &before[before.ceil_char_boundary(before.len().saturating_sub(near))..];
+                let after = &after[..after.floor_char_boundary(near)];
+                let halves = folder.halves.iter();
+                let whole = halves.map(|(start, end)| format!("{before}{end}\n{start}{after}\n"));
+                let whole: String = whole.collect();
+                folder.policy.capture_decision(NO_FOLDER, &whole) != CaptureDecision::Keep
+            })
         })
     }
 
