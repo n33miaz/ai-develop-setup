@@ -1,11 +1,14 @@
-//! Backup copies: writing, checking and rotating them.
+//! Backup copies: writing, checking, rotating and restoring them.
 
+use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
-use crate::store::{MemoryError, Store};
+use crate::store::{MemoryError, Store, location};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
+use ads_core::vault::{SecretName, Vault};
 use ads_private_dir::{ControlDir, Identity};
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 use time::OffsetDateTime;
@@ -23,7 +26,12 @@ pub enum CopyError {
     CodeRequired,
     Damaged,
     Exists,
+    /// It failed, and a new file or the key in the vault could not be removed.
+    NotUndone,
+    /// The disk has no hard links, so there is no safe way to name the new file.
+    NoHardLink,
     Memory(MemoryError),
+    Recovery(RecoveryError),
 }
 
 impl fmt::Display for CopyError {
@@ -39,7 +47,10 @@ impl fmt::Display for CopyError {
             Self::CodeRequired => "backup.recovery_code requires a recovery code and there is none",
             Self::Damaged => "the copy is damaged or is not a memory copy",
             Self::Exists => "the file already exists; it was not replaced",
+            Self::NotUndone => "it failed and left a new file, or the key in the vault",
+            Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::Memory(error) => return error.fmt(f),
+            Self::Recovery(error) => return error.fmt(f),
         };
         write!(f, "memory: {text}")
     }
@@ -50,6 +61,15 @@ impl std::error::Error for CopyError {}
 impl From<MemoryError> for CopyError {
     fn from(error: MemoryError) -> Self {
         Self::Memory(error)
+    }
+}
+
+impl From<RecoveryError> for CopyError {
+    fn from(error: RecoveryError) -> Self {
+        match error {
+            RecoveryError::Memory(error) => Self::Memory(error),
+            other => Self::Recovery(other),
+        }
     }
 }
 
@@ -77,40 +97,44 @@ pub struct Backup {
 pub(crate) struct Contents {
     events: i64,
     tombstones: i64,
-    key_id: String,
-    /// Sealed with a random nonce when the store is created, so it also tells stores apart.
-    key_check: Vec<u8>,
+    pub(crate) key: KeyFields,
+    pub(crate) sealed_key: Option<Vec<u8>>,
 }
 
 pub(crate) fn contents(c: &Connection) -> Result<Contents, MemoryError> {
     if !schema::exists(c)? {
         return Err(MemoryError::NotAMemoryFile);
     }
-    let sql = "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM tombstone),
-        key_id, key_check FROM file";
+    let (key, sealed_key) = (recovery::key_fields(c)?, recovery::sealed_key(c)?);
+    let sql = "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM tombstone)";
     Ok(c.query_row(sql, [], |row| {
         Ok(Contents {
             events: row.get(0)?,
             tombstones: row.get(1)?,
-            key_id: row.get(2)?,
-            key_check: row.get(3)?,
+            key,
+            sealed_key,
         })
     })?)
 }
 
-/// Opens a copy for reading and checks its whole structure.
 fn check_copy(path: &Path) -> Result<Contents, CopyError> {
+    Ok(open_copy(path)?.1)
+}
+
+/// Opens a copy for reading and checks its whole structure.
+fn open_copy(path: &Path) -> Result<(Connection, Contents), CopyError> {
     let open = || -> Result<_, MemoryError> {
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         c.pragma_update(None, "trusted_schema", false)?;
         c.pragma_update(None, "cell_size_check", true)?;
         let contents = contents(&c)?;
         let state: String = c.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
-        let sound = (state == "ok").then_some(contents);
+        let sound = (state == "ok").then_some((c, contents));
         sound.ok_or(MemoryError::NotAMemoryFile)
     };
     open().map_err(|error| match error {
-        MemoryError::NotAMemoryFile | MemoryError::Storage(StorageError::Corrupt) => {
+        MemoryError::NotAMemoryFile
+        | MemoryError::Storage(StorageError::Corrupt | StorageError::UnsupportedSchema) => {
             CopyError::Damaged
         }
         other => other.into(),
@@ -161,7 +185,7 @@ pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, Me
         }
     }
     found.sort_unstable_by(|a, b| b.cmp(a));
-    found.retain(|path| check_copy(path).is_ok_and(|copy| copy.key_check == store.key_check));
+    found.retain(|path| check_copy(path).is_ok_and(|copy| copy.key.check == store.key.check));
     Ok(found)
 }
 
@@ -173,48 +197,85 @@ fn hold(folder: &Path) -> Result<ControlDir, MemoryError> {
     ControlDir::open_user_owned(folder, true).map_err(io_error)
 }
 
+/// Removes the temporary file of one attempt, whatever stops it.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Gives `part` its final name, never over another file: only a hard link does that at once.
+fn name_new(part: &Path, target: &Path) -> Result<(), CopyError> {
+    fs::hard_link(part, target).map_err(link_error)
+}
+
+fn link_error(error: io::Error) -> CopyError {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => CopyError::Exists,
+        io::ErrorKind::Unsupported => CopyError::NoHardLink,
+        // What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
+        _ if error.raw_os_error() == Some(1) => CopyError::NoHardLink,
+        _ => io_error(error).into(),
+    }
+}
+
+/// Removes the new file `target` after `error`.
+fn undo(target: &Path, error: CopyError) -> Result<(), CopyError> {
+    Err(fs::remove_file(target).map_or(CopyError::NotUndone, |()| error))
+}
+
+/// Takes the sealed key out of a copy, also from its free space.
+fn drop_sealed_key(path: &Path) -> Result<(), MemoryError> {
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let sql = "PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON;
+        DROP TABLE IF EXISTS recovery";
+    Ok(c.execute_batch(sql)?)
+}
+
 /// Writes all of `source` to the new file `name`, which appears only after it was reopened and
-/// checked. `written` runs on each attempt, before the checks.
+/// checked. `written` runs on each attempt, before the checks; `ready`, after them and before
+/// the file gets its name. After an error other than `NotUndone` there is no new file.
 fn publish(
     source: &Connection,
     folder: &ControlDir,
     name: &str,
+    with_sealed_key: bool,
     written: impl Fn(&Path),
+    ready: impl FnOnce(&Contents) -> Result<(), CopyError>,
 ) -> Result<Contents, CopyError> {
     let target = folder.path().join(name);
     let free = || {
-        ["", "-wal", "-shm", "-journal"].iter().all(|suffix| {
-            let found = fs::symlink_metadata(folder.path().join(format!("{name}{suffix}")));
-            found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        let mut suffixes = ["", "-wal", "-shm", "-journal"].iter();
+        suffixes.try_for_each(|suffix| {
+            match fs::symlink_metadata(folder.path().join(format!("{name}{suffix}"))) {
+                Ok(_) => Err(CopyError::Exists),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_error(error).into()),
+            }
         })
     };
-    if !free() {
-        return Err(CopyError::Exists);
-    }
+    free()?;
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
-    let part = format!("{name}.{}-{stamp}.tmp", std::process::id());
-    let path = folder.path().join(&part);
-    let publish = || {
-        let contents = fill(source, folder, &part, written)?;
-        if !free() {
-            return Err(CopyError::Exists);
-        }
-        fs::rename(&path, &target).map_err(io_error)?;
-        folder.sync_directory().map_err(io_error)?;
-        Ok(contents)
-    };
-    let result = publish();
-    if result.is_err() {
-        // Only the file of this attempt; after the rename the name is gone.
-        let _ = fs::remove_file(&path);
+    let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
+    let part = Part(folder.path().join(&file));
+    let contents = fill(source, folder, &file, with_sealed_key, written)?;
+    ready(&contents)?;
+    free()?;
+    name_new(&part.0, &target)?;
+    drop(part);
+    if let Err(error) = folder.sync_directory() {
+        undo(&target, io_error(error).into())?;
     }
-    result
+    Ok(contents)
 }
 
 fn fill(
     source: &Connection,
     folder: &ControlDir,
     part: &str,
+    with_sealed_key: bool,
     written: impl Fn(&Path),
 ) -> Result<Contents, CopyError> {
     let version = || source.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
@@ -224,9 +285,13 @@ fn fill(
         // Created private here; SQLite accepts an existing file when it is empty.
         drop(folder.lock_file(part).map_err(io_error)?);
         let before = version().map_err(MemoryError::from)?;
-        let expected = contents(source)?;
+        let mut expected = contents(source)?;
         let copied = source.execute("VACUUM INTO ?1", [text]);
         copied.map_err(MemoryError::from)?;
+        if !with_sealed_key {
+            drop_sealed_key(&path)?;
+            expected.sealed_key = None;
+        }
         written(&path);
         if version().map_err(MemoryError::from)? != before {
             fs::remove_file(&path).map_err(io_error)?;
@@ -243,6 +308,79 @@ fn fill(
         };
     }
     Err(MemoryError::Storage(StorageError::Busy).into())
+}
+
+/// A store that was restored, reopened and compared with its copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Restored {
+    pub events: u64,
+    /// The key was put into the vault, which had none.
+    pub key_stored: bool,
+}
+
+/// Restores `copy` to the new file `target`, in a private folder of the user. The memory key is
+/// the entry `name` of `vault` or, with `code`, the one sealed in the copy; then an empty entry
+/// receives it. `code` is the one that was current when the copy was made.
+///
+/// Nothing is written before the copy and the key are checked. An existing file or another key
+/// in the vault is refused and stays as it was. After an error there is neither a new file nor a
+/// new key; `NotUndone` says when one of them could not be removed. A process that is killed may
+/// leave a `.tmp` file or the key; the same call then works.
+///
+/// The caller runs one restore at a time for each vault entry. The new file holds what the copy
+/// holds, so events deleted after the copy was made are there again.
+pub fn restore(
+    copy: &Path,
+    target: &Path,
+    vault: &dyn Vault,
+    name: SecretName,
+    code: Option<&Code>,
+) -> Result<Restored, CopyError> {
+    let (folder, file) = location(target)?;
+    // SQLite takes the path as text; refused here, before the folder is created.
+    folder.to_str().ok_or(MemoryError::InvalidPath)?;
+    let (source, checked) = open_copy(copy)?;
+    let read = || vault.read(name).map_err(RecoveryError::Vault);
+    let held = read()?;
+    let key = match code {
+        Some(code) => {
+            let key = recovery::open_key(code, &checked)?;
+            if held.is_some_and(|held| recovery::check_key(&held, &checked.key).is_err()) {
+                return Err(RecoveryError::OtherKey.into());
+            }
+            key
+        }
+        None => {
+            let key = held.ok_or(RecoveryError::NoKey)?;
+            recovery::check_key(&key, &checked.key)?;
+            key
+        }
+    };
+
+    let stored = Cell::new(false);
+    let ready = |restored: &Contents| {
+        if *restored != checked {
+            return Err(CopyError::Damaged);
+        }
+        // Read again: another process may have put a key there meanwhile.
+        match read()? {
+            Some(held) => Ok(
+                recovery::check_key(&held, &checked.key).map_err(|_| RecoveryError::OtherKey)?
+            ),
+            None => {
+                stored.set(true);
+                Ok(vault.store(name, &key).map_err(RecoveryError::Vault)?)
+            }
+        }
+    };
+    let result = publish(&source, &hold(folder)?, file, true, |_| {}, ready);
+    if result.is_err() && stored.get() && vault.remove(name).is_err() {
+        return Err(CopyError::NotUndone);
+    }
+    Ok(Restored {
+        events: result?.events as u64,
+        key_stored: stored.get(),
+    })
 }
 
 impl Store {
@@ -275,12 +413,15 @@ impl Store {
         location.map_err(CopyError::Location)?;
         let directory = policy.backup_directory();
         let directory = directory.ok_or(CopyError::Location(BackupError::NotAbsolute))?;
-        if policy.recovery_code() == RecoveryCode::Required {
+        let with_code = policy.recovery_code() == RecoveryCode::Required;
+        if with_code && !self.has_recovery_code()? {
             return Err(CopyError::CodeRequired);
         }
         let name = copy_name(now_ms)?;
         let folder = hold(Path::new(directory))?;
-        let copy = publish(&self.connection, &folder, &name, written)?;
+        let copy = publish(&self.connection, &folder, &name, with_code, written, |_| {
+            Ok(())
+        })?;
         let path = folder.path().join(&name);
 
         // The new copy counts as kept even when the clock went back and its name is not the last.

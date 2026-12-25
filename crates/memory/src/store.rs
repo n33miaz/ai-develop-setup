@@ -286,14 +286,17 @@ pub fn default_path(variable: impl Fn(&str) -> Option<OsString>) -> Result<PathB
     Ok(data.ok_or(MemoryError::InvalidPath)?.join("ads/memory.db"))
 }
 
-/// Opens the folder of `path`, creating it private when missing, and checks where it is.
-fn hold_folder(path: &Path) -> Result<ControlDir, MemoryError> {
+/// The folder and the name of a file that may be a store. Checks where it is and creates nothing.
+pub(crate) fn location(path: &Path) -> Result<(&Path, &str), MemoryError> {
     let text = path.to_string_lossy().replace('\\', "/");
     if text.starts_with("//") || is_network_path(path) {
         return Err(MemoryError::NetworkPath);
     }
     let folder = path.parent().filter(|_| path.is_absolute());
-    let folder = folder.ok_or(MemoryError::InvalidPath)?;
+    let name = path.file_name().and_then(|name| name.to_str());
+    // A colon would name a stream of another file on Windows.
+    let name = name.filter(|name| !name.contains(':'));
+    let (folder, name) = folder.zip(name).ok_or(MemoryError::InvalidPath)?;
     if !Identity::current().map_err(access_error)?.creates_as_user() {
         return Err(MemoryError::ElevatedSession);
     }
@@ -302,7 +305,7 @@ fn hold_folder(path: &Path) -> Result<ControlDir, MemoryError> {
     if existing.is_some_and(|path| is_network_path(&path)) {
         return Err(MemoryError::NetworkPath);
     }
-    ControlDir::open_user_owned(folder, true).map_err(access_error)
+    Ok((folder, name))
 }
 
 /// Checks one file of the store and tells whether it exists.
@@ -357,15 +360,12 @@ impl Store {
         normalize: Normalize,
         busy_timeout: Duration,
     ) -> Result<Self, MemoryError> {
-        let name = path.file_name().and_then(|name| name.to_str());
-        // A colon would name a stream of another file on Windows.
-        let name = name.filter(|name| !name.contains(':'));
-        let name = name.ok_or(MemoryError::InvalidPath)?;
         let _one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + busy_timeout;
         // SQLite does not wait for every lock while a file is created or its last user leaves.
         let (folder, connection, key) = loop {
-            let opened = hold_folder(path).and_then(|folder| {
+            let opened = location(path).and_then(|(folder, name)| {
+                let folder = ControlDir::open_user_owned(folder, true).map_err(access_error)?;
                 let (connection, key) = connect(&folder, name, &*keys, busy_timeout, deadline)?;
                 Ok((folder, connection, key))
             });
