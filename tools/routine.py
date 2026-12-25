@@ -35,7 +35,7 @@ GH_CMD = ["gh"]
 FAILED_CONCLUSIONS = frozenset({
     "failure", "timed_out", "startup_failure", "action_required", "cancelled",
 })
-OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref}"
+OPEN_PRS_JQ = ".[] | {number: .number, ref: .head.ref, repo: .head.repo.full_name}"
 # A severity counts only as a label: it starts the headline or a "|" or "·" segment and is closed by
 # markup, punctuation or the segment end, so "low latency" in a title is not one.
 SEVERITY_RE = re.compile(
@@ -44,6 +44,8 @@ SEVERITY_RE = re.compile(
     r"(?=\s*(?:$|[|·:])|[\])*_]+(?!\w)|\s+[-–—]\s)|(p[0-3])\b)",
     re.IGNORECASE,
 )
+# SEVERITY_RE is quadratic on a run of separators, and anyone can write a review comment.
+SEVERITY_SCAN_CHARS = 500
 LABEL_LINE_END_RE = re.compile(r"[\s\])*_:]*(?:$|[|·])")
 # Code spans are matched first so that a tag quoted in a title survives.
 CODE_OR_TAG_RE = re.compile(r"(`[^`\n]*`)|</?(?:picture|source|img|sub|sup|br|span|strong|em|details|summary)\b[^<>]*>")
@@ -178,7 +180,7 @@ def comment_headline(body: str) -> tuple[str, str]:
     if not text:
         return "NONE", ""
     title = text.splitlines()[0]
-    match = SEVERITY_RE.search(title)
+    match = SEVERITY_RE.search(title[:SEVERITY_SCAN_CHARS])
     if not match:
         return "NONE", title
     if LABEL_LINE_END_RE.match(title, match.end()):
@@ -187,14 +189,16 @@ def comment_headline(body: str) -> tuple[str, str]:
     return (match.group(1) or match.group(2)).upper(), title
 
 
-def fetch_open_prs(token: str, repo: str = GITHUB_REPO) -> tuple[list[tuple[int, str]], str | None]:
-    """Return ([(number, head branch)], error) for all open PRs, paginated."""
+def fetch_open_prs(token: str, repo: str = GITHUB_REPO) -> tuple[list[tuple[int, str, str]], str | None]:
+    """Return ([(number, head branch, head repository)], error) for all open PRs, paginated."""
     result = run_gh(["api", f"repos/{repo}/pulls?state=open&per_page=100", "--paginate",
                      "--jq", OPEN_PRS_JQ], token=token)
     if result.returncode != 0:
         return [], result.stderr.strip() or "gh failed"
     try:
-        return [(int(item["number"]), str(item["ref"])) for item in parse_json_lines(result.stdout)], None
+        # The head repository is null when a fork was deleted.
+        return [(int(item["number"]), str(item["ref"]), str(item.get("repo") or ""))
+                for item in parse_json_lines(result.stdout)], None
     except RuntimeError as exc:
         return [], str(exc)
     except (KeyError, TypeError, ValueError):
@@ -501,8 +505,10 @@ def cmd_lanes(argv: list[str]) -> int:
         print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
         exit_code = 1
     pr_by_branch = {}
-    for number, ref in prs:
-        pr_by_branch.setdefault(ref, number)
+    for number, ref, head_repo in prs:
+        # A fork may use the same branch name as a local worktree.
+        if head_repo.lower() == args.repo.lower():
+            pr_by_branch.setdefault(ref, number)
     output_lines = []
 
     for wt in worktrees:
@@ -571,7 +577,7 @@ def cmd_issues(argv: list[str]) -> int:
         print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
         return 1
     covering: dict[int, str] = {}
-    for _, branch in prs:
+    for _, branch, _ in prs:
         num = branch_issue_number(branch)
         if num is not None:
             covering.setdefault(num, branch)
@@ -600,7 +606,7 @@ def cmd_orient(argv: list[str]) -> int:
 
     repo_path = Path(args.path).resolve()
 
-    status_result = run_git(repo_path, ["status", "--short"])
+    status_result = run_git(repo_path, ["status", "--porcelain"])
     if status_result.returncode != 0:
         print(f"git status failed for {repo_path}: {status_result.stderr.strip()}", file=sys.stderr)
         return 1

@@ -6,9 +6,11 @@ Tests parsing logic with simulated CLI input/output.
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -458,7 +460,7 @@ class IssuesCommand(unittest.TestCase):
         def responder(args):
             if "issues" in args[1]:
                 return cp("\n".join(json.dumps(i) for i in issues))
-            return cp("\n".join(json.dumps({"number": n, "ref": b}) for n, b in enumerate(branches, 1)))
+            return cp("\n".join(json.dumps({"number": n, "ref": b, "repo": routine.GITHUB_REPO}) for n, b in enumerate(branches, 1)))
         return run_cli(routine.cmd_issues, [], responder)
 
     def test_issue_number_matched_as_whole_integer(self):
@@ -486,7 +488,7 @@ class IssuesCommand(unittest.TestCase):
 
 class LanesCommand(unittest.TestCase):
     def test_pr_beyond_first_page_found_with_one_paginated_call(self):
-        prs = "\n".join(json.dumps({"number": n, "ref": f"fix/{n}-x"}) for n in range(1, 32))
+        prs = "\n".join(json.dumps({"number": n, "ref": f"fix/{n}-x", "repo": routine.GITHUB_REPO}) for n in range(1, 32))
         porcelain = "worktree C:/wt\nHEAD abc12345\nbranch refs/heads/fix/31-x\n\n"
 
         def fake_run(cmd, env=None, cwd=None):
@@ -1172,6 +1174,40 @@ class GitOutput(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(routine.cmd_orient([d]), 0)
         self.assertIn("(no commits)", out.getvalue())
+
+
+class HeadlineTime(unittest.TestCase):
+    def test_long_line_of_separators_is_matched_quickly(self):
+        start = time.perf_counter()
+        routine.comment_headline("|" * 16000 + "x")
+        self.assertLess(time.perf_counter() - start, 2.0)
+
+
+class ForkPullRequests(unittest.TestCase):
+    def test_lanes_ignores_a_fork_branch_with_the_same_name(self):
+        def fake(cmd, env=None, cwd=None):
+            if "worktree" in cmd:
+                return cp("worktree /w/a\nHEAD abc12345\nbranch refs/heads/develop\n\n")
+            return cp()
+
+        def pr(number, repo):
+            return json.dumps({"number": number, "ref": "develop", "repo": repo})
+
+        fork, deleted, own = pr(4242, "someone/fork"), pr(4243, None), pr(7, routine.GITHUB_REPO.upper())
+        for records, expected in (((fork, deleted), "PR #?"), ((fork, own), "PR #7")):
+            with self.subTest(expected=expected), mock.patch.object(routine, "_run", side_effect=fake):
+                _, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp("\n".join(records)))
+                self.assertIn(expected, out)
+
+
+class OrientStatusConfig(unittest.TestCase):
+    def test_branch_header_is_not_counted_as_a_change(self):
+        config = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "status.branch", "GIT_CONFIG_VALUE_0": "true"}
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            with mock.patch.dict(os.environ, config), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(routine.cmd_orient([d]), 0)
+        self.assertIn("Status: clean", out.getvalue())
 
 
 if __name__ == "__main__":
