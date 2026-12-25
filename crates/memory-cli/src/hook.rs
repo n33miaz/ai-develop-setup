@@ -1,7 +1,8 @@
-//! Receives one event from a tool. Never fails nor prints, so the tool's session goes on.
+//! Receives one event from a tool. Never fails, so the tool's session goes on, and prints only that
+//! the private folder is refused.
 
 use std::ffi::OsString;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,9 @@ use ads_core::memory_layers::{
     CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason, MemoryLayersPolicy,
 };
 use ads_core::vault::{Secret, SecretName, Vault};
+use ads_memory::lock::{self, KEY_LOCK, patiently};
 use ads_memory::store::{MemoryError, Normalize, Record, Store, default_path};
-use ads_private_dir::ControlDir;
+use ads_private_dir::{ControlDir, is_held};
 use ads_storage::StorageError;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -23,6 +25,8 @@ use zeroize::Zeroizing;
 
 use crate::spool;
 
+/// What to say when the private folder of the user is refused.
+pub(crate) const FOLDER_REFUSED: &str = "only your account may have access to the data folder";
 /// Largest payload read from the tool; a larger one is dropped.
 pub const MAX_INPUT_BYTES: usize = 8 << 20;
 /// What is still read of a payload that is too large, so that the tool can finish writing it.
@@ -34,7 +38,6 @@ const DROPS_FILE: &str = "memory-drops";
 const STORE_FILE: &str = "memory.db";
 /// Passes of the redaction and the cut until the text stays the same; two are usual.
 const MAX_PASSES: usize = 8;
-const KEY_LOCK: &str = "memory-key.lock";
 
 /// Why an event was lost. The order is the format of the counter file: new reasons go at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,9 @@ pub enum Reason {
 pub enum Outcome {
     /// The recorder is off, or the adapter does not know this kind of event.
     Ignored,
+    /// The private folder exists, but another account may reach it or it cannot be opened, so the
+    /// policy in it is not read and nothing is counted.
+    FolderRefused,
     Dropped(Reason),
     Stored,
     /// The store was busy; a later hook stores the event.
@@ -94,7 +100,13 @@ pub fn run(args: &[OsString]) {
         [name, tool] if name == "--tool" => tool.to_str().unwrap_or_default(),
         _ => "",
     };
-    judge(&setup, tool, input);
+    if judge(&setup, tool, input) == Outcome::FolderRefused {
+        // Never on the standard output, which a tool may give to its model.
+        let _ = writeln!(
+            io::stderr(),
+            "ads-memory: {FOLDER_REFUSED}; nothing is recorded"
+        );
+    }
 }
 
 /// The private folder of the user, as the environment names it.
@@ -103,15 +115,20 @@ pub(crate) fn user_home() -> Option<PathBuf> {
     store.parent().map(Path::to_path_buf)
 }
 
-/// Reads one payload and records its event if the policy keeps it. A lost event is counted.
+/// Reads one payload and records its event if the policy keeps it. A lost event is counted, unless
+/// another process holds the folder.
 pub fn record(setup: &Setup<'_>, tool: &str, input: &mut dyn Read) -> Outcome {
     judge(setup, tool, read_input(input))
 }
 
 fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outcome {
     // Without the folder there is no policy of the user, and the default records nothing.
-    let Ok(home) = ControlDir::open_user_owned(setup.home, false) else {
-        return Outcome::Ignored;
+    let home = match ControlDir::open_user_owned(setup.home, false) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Outcome::Ignored,
+        // Not counted: the counter is in the folder.
+        Err(error) if is_held(&error) => return Outcome::Dropped(Reason::StoreBusy),
+        Err(_) => return Outcome::FolderRefused,
+        Ok(home) => home,
     };
     let result = policy(&home, toml::Table::new()).and_then(|policy| {
         if policy.recorder_enabled() {
@@ -326,8 +343,8 @@ impl MemoryKey {
         if let Some(key) = Self::read(vault)? {
             return Ok(key);
         }
-        // Two first hooks at once must not create two keys.
-        let _lock = lock(home, KEY_LOCK).ok_or(Reason::VaultUnavailable)?;
+        // Two first hooks at once, or one beside a restore, must not create two keys.
+        let _lock = lock::hold(home, KEY_LOCK).or(Err(Reason::VaultUnavailable))?;
         if let Some(key) = Self::read(vault)? {
             return Ok(key);
         }
@@ -368,26 +385,9 @@ impl KeyProvider for MemoryKey {
     }
 }
 
-/// Holds a file of the private folder for this process alone; gives up after a short wait.
-fn lock(home: &ControlDir, name: &str) -> Option<File> {
-    let file = home.lock_file(name).ok()?;
-    patiently(|| file.try_lock()).ok()?;
-    Some(file)
-}
-
-fn patiently(attempt: impl Fn() -> Result<(), TryLockError>) -> io::Result<()> {
-    for _ in 0..40 {
-        match attempt() {
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
-            result => return result.map_err(io::Error::from),
-        }
-    }
-    Err(ErrorKind::TimedOut.into())
-}
-
 /// Counts a lost event. A counter that cannot be read or written stays as it is.
 pub(crate) fn count(home: &ControlDir, reason: Reason) {
-    let Some(mut file) = lock(home, DROPS_FILE) else {
+    let Ok(mut file) = lock::hold(home, DROPS_FILE) else {
         return;
     };
     let _ = add_one(&mut file, reason);

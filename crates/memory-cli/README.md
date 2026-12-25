@@ -15,12 +15,12 @@ Estado: `main` distribui todos os comandos; `hook`, `search`, `export` e `delete
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta e só então grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
 - `memory-layers.toml`: valores do usuário sobre os padrões, opcional; só as chaves que mudam.
-- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte consulta de novo a política e guarda até 8. Cada arquivo, mesmo vazio, conta em blocos de 4 KiB para `capture.spool_max_mib`. Processos ao mesmo tempo podem passar desse teto em um evento cada.
+- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte que grava um evento consulta de novo a política e guarda até 8; o que ignora ou descarta o seu não mexe na fila. Cada arquivo, mesmo vazio, conta em blocos de 4 KiB para `capture.spool_max_mib`. Processos ao mesmo tempo podem passar desse teto em um evento cada.
 - `memory-drops`: contador de eventos perdidos por motivo, sem conteúdo.
 
 A chave é criada no cofre no primeiro evento, só enquanto não existe nenhum banco nem evento em espera. Sem cofre, o evento é descartado.
 
-`hook` sai com 0 em silêncio até quando o código dele entra em pânico, para nunca atrapalhar a sessão da ferramenta. Comando ausente ou desconhecido mostra o uso na saída de erro, sem repetir o que foi digitado, e sai com 2.
+`hook` sai com 0 em silêncio até quando o código dele entra em pânico, para nunca atrapalhar a sessão da ferramenta. Há um só aviso, de uma linha na saída de erro e também com 0: a pasta privada existe, mas foi recusada (outra conta a alcança, por exemplo), e por isso nada é gravado nem contado. Comando ausente ou desconhecido mostra o uso na saída de erro, sem repetir o que foi digitado, e sai com 2.
 
 ## Comandos do dono
 

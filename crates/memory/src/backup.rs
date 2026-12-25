@@ -1,15 +1,17 @@
 //! Backup copies: writing, checking, rotating and restoring them.
 
+use crate::lock::{self, KEY_LOCK};
 use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
 use crate::store::{MemoryError, Store, location};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{SecretName, Vault};
-use ads_private_dir::{ControlDir, Identity};
+use ads_private_dir::{ControlDir, Identity, is_held};
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{fmt, fs, io};
 use time::OffsetDateTime;
 
@@ -17,6 +19,8 @@ const PREFIX: &str = "memory-backup-";
 const SUFFIX: &str = ".db";
 /// A copy starts again when the store changed meanwhile, up to this many times.
 const ATTEMPTS: u32 = 3;
+/// A temporary copy this old was left by a process that ended while writing it.
+const ABANDONED: Duration = Duration::from_secs(3600);
 
 /// Categories only: never a path, a code or any other data of the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +30,7 @@ pub enum CopyError {
     CodeRequired,
     Damaged,
     Exists,
-    /// It failed, and a new file or the key in the vault could not be removed.
+    /// It failed, and a new file, the temporary one or the key in the vault could not be removed.
     NotUndone,
     /// The disk has no hard links, so there is no safe way to name the new file.
     NoHardLink,
@@ -74,6 +78,9 @@ impl From<RecoveryError> for CopyError {
 }
 
 fn io_error(error: io::Error) -> MemoryError {
+    if is_held(&error) {
+        return StorageError::Busy.into();
+    }
     match error.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => MemoryError::NotPrivate,
         _ => StorageError::from(error).into(),
@@ -87,8 +94,8 @@ pub struct Backup {
     pub events: u64,
     /// Older copies removed because of `retention.backups_kept`.
     pub removed: u64,
-    /// `false` when the folder could not be listed or an older copy could not be removed. The new
-    /// copy is good anyway.
+    /// `false` when the folder could not be listed, or an older copy or an abandoned temporary one
+    /// could not be removed. The new copy is good anyway.
     pub rotated: bool,
 }
 
@@ -174,6 +181,41 @@ fn is_copy_name(name: &str) -> bool {
     })
 }
 
+/// Whether `name` is the one of a temporary copy of a file that `of` accepts: see `publish`.
+fn is_part_name(name: &str, of: impl Fn(&str) -> bool) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let stem = name.strip_suffix(".tmp");
+    let stem = stem.and_then(|stem| stem.rsplit_once('.'));
+    stem.is_some_and(|(file, tag)| {
+        let tag = tag.split_once('-');
+        tag.is_some_and(|(process, stamp)| digits(process) && digits(stamp)) && of(file)
+    })
+}
+
+/// Removes the temporary copies that a process left when it ended. A recent one may be of a
+/// process that is still writing it. `false` when the folder or one of them could not be handled.
+fn remove_abandoned(folder: &ControlDir, of: impl Fn(&str) -> bool) -> bool {
+    let Ok(entries) = entries(folder.path()) else {
+        return false;
+    };
+    let mut done = true;
+    for entry in entries {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|name| is_part_name(name, &of)) {
+            continue;
+        }
+        let old = entry.metadata().and_then(|meta| {
+            let age = meta.modified()?.elapsed().unwrap_or_default();
+            Ok(meta.is_file() && age > ABANDONED)
+        });
+        done &= match old {
+            Ok(true) => fs::remove_file(entry.path()).is_ok(),
+            old => old.is_ok(),
+        };
+    }
+    done
+}
+
 /// The valid copies of the store that has `store` as its contents, newest name first.
 pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, MemoryError> {
     let mut found = Vec::new();
@@ -197,8 +239,17 @@ fn hold(folder: &Path) -> Result<ControlDir, MemoryError> {
     ControlDir::open_user_owned(folder, true).map_err(io_error)
 }
 
-/// Removes the temporary file of one attempt, whatever stops it.
+/// The temporary file of one attempt. Dropping it removes it too, whatever stops the attempt.
 struct Part(PathBuf);
+
+impl Part {
+    fn remove(self) -> Result<(), CopyError> {
+        match fs::remove_file(&self.0) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(CopyError::NotUndone),
+            _ => Ok(()),
+        }
+    }
+}
 
 impl Drop for Part {
     fn drop(&mut self) {
@@ -217,12 +268,14 @@ fn link_error(error: io::Error) -> CopyError {
         io::ErrorKind::Unsupported => CopyError::NoHardLink,
         // What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
         _ if error.raw_os_error() == Some(1) => CopyError::NoHardLink,
+        // ERROR_NOT_SUPPORTED.
+        _ if cfg!(windows) && error.raw_os_error() == Some(50) => CopyError::NoHardLink,
         _ => io_error(error).into(),
     }
 }
 
 /// Removes the new file `target` after `error`.
-fn undo(target: &Path, error: CopyError) -> Result<(), CopyError> {
+fn undo<T>(target: &Path, error: CopyError) -> Result<T, CopyError> {
     Err(fs::remove_file(target).map_or(CopyError::NotUndone, |()| error))
 }
 
@@ -234,9 +287,22 @@ fn drop_sealed_key(path: &Path) -> Result<(), MemoryError> {
     Ok(c.execute_batch(sql)?)
 }
 
+/// Refuses a name that is taken, also by a file that SQLite keeps beside a database.
+fn check_free(folder: &ControlDir, name: &str) -> Result<(), CopyError> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        match fs::symlink_metadata(folder.path().join(format!("{name}{suffix}"))) {
+            Ok(_) => return Err(CopyError::Exists),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(error).into()),
+        }
+    }
+    Ok(())
+}
+
 /// Writes all of `source` to the new file `name`, which appears only after it was reopened and
 /// checked. `written` runs on each attempt, before the checks; `ready`, after them and before
-/// the file gets its name. After an error other than `NotUndone` there is no new file.
+/// the file gets its name; `flush`, after that. After an error other than `NotUndone` there is no
+/// new file.
 fn publish(
     source: &Connection,
     folder: &ControlDir,
@@ -244,31 +310,29 @@ fn publish(
     with_sealed_key: bool,
     written: impl Fn(&Path),
     ready: impl FnOnce(&Contents) -> Result<(), CopyError>,
+    flush: impl FnOnce(&ControlDir) -> io::Result<()>,
 ) -> Result<Contents, CopyError> {
     let target = folder.path().join(name);
-    let free = || {
-        let mut suffixes = ["", "-wal", "-shm", "-journal"].iter();
-        suffixes.try_for_each(|suffix| {
-            match fs::symlink_metadata(folder.path().join(format!("{name}{suffix}"))) {
-                Ok(_) => Err(CopyError::Exists),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(io_error(error).into()),
-            }
-        })
-    };
-    free()?;
+    check_free(folder, name)?;
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
     let part = Part(folder.path().join(&file));
-    let contents = fill(source, folder, &file, with_sealed_key, written)?;
-    ready(&contents)?;
-    free()?;
-    name_new(&part.0, &target)?;
-    drop(part);
-    if let Err(error) = folder.sync_directory() {
-        undo(&target, io_error(error).into())?;
+    let named = fill(source, folder, &file, with_sealed_key, written).and_then(|contents| {
+        ready(&contents)?;
+        check_free(folder, name)?;
+        name_new(&part.0, &target)?;
+        Ok(contents)
+    });
+    let removed = part.remove();
+    let contents = match (named, removed) {
+        (Ok(contents), Ok(())) => contents,
+        (Ok(_), Err(error)) => return undo(&target, error),
+        (Err(error), removed) => return Err(removed.err().unwrap_or(error)),
+    };
+    match flush(folder) {
+        Ok(()) => Ok(contents),
+        Err(error) => undo(&target, io_error(error).into()),
     }
-    Ok(contents)
 }
 
 fn fill(
@@ -324,24 +388,45 @@ pub struct Restored {
 ///
 /// Nothing is written before the copy and the key are checked. An existing file or another key
 /// in the vault is refused and stays as it was. After an error there is neither a new file nor a
-/// new key; `NotUndone` says when one of them could not be removed. The exception is the key when
-/// `target` was taken meanwhile: it stays, because the store that took the name may depend on it,
-/// and a new try accepts it. A process that is killed may leave a `.tmp` file or the key; the
-/// same call then works.
+/// new key; `NotUndone` says when one of them could not be removed. The exception is the key while
+/// there is a file under the name of `target`, taken meanwhile or not removed: it stays, because
+/// that store may depend on it, and a new try accepts it. A process that is killed may leave a
+/// `.tmp` file, which a later restore of `target` removes when it is old, or the key; the same call
+/// then works.
 ///
-/// The caller runs one restore at a time for each vault entry. The new file holds what the copy
-/// holds, so events deleted after the copy was made are there again.
+/// `home` is the private folder of the user. Its `KEY_LOCK` is held from the first look at the
+/// vault to the end, so another restore, or a hook that would create the key, waits for a short
+/// time and is refused: here with `Busy`. The new file holds what the copy holds, so events deleted
+/// after the copy was made are there again.
 pub fn restore(
+    home: &ControlDir,
     copy: &Path,
     target: &Path,
     vault: &dyn Vault,
     name: SecretName,
     code: Option<&Code>,
 ) -> Result<Restored, CopyError> {
+    let flush = ControlDir::sync_directory;
+    restore_with(home, copy, target, vault, name, code, flush)
+}
+
+fn restore_with(
+    home: &ControlDir,
+    copy: &Path,
+    target: &Path,
+    vault: &dyn Vault,
+    name: SecretName,
+    code: Option<&Code>,
+    flush: impl FnOnce(&ControlDir) -> io::Result<()>,
+) -> Result<Restored, CopyError> {
     let (folder, file) = location(target)?;
     // SQLite takes the path as text; refused here, before the folder is created.
     folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
+    let _lock = lock::hold(home, KEY_LOCK).map_err(|error| match error.kind() {
+        io::ErrorKind::TimedOut => StorageError::Busy.into(),
+        _ => io_error(error),
+    })?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
     let held = read()?;
     let key = match code {
@@ -375,10 +460,13 @@ pub fn restore(
             }
         }
     };
-    let result = publish(&source, &hold(folder)?, file, true, |_| {}, ready);
-    // When the name was taken meanwhile, the store that took it may already depend on the key.
-    let taken = matches!(result, Err(CopyError::Exists));
-    if result.is_err() && !taken && stored.get() && vault.remove(name).is_err() {
+    let folder = hold(folder)?;
+    // Only garbage of an earlier restore: this one does not depend on it.
+    remove_abandoned(&folder, |of| of == file);
+    let result = publish(&source, &folder, file, true, |_| {}, ready, flush);
+    // A store under that name, of another process or not removed, may depend on the key.
+    let unused = || check_free(&folder, file).is_ok();
+    if result.is_err() && stored.get() && unused() && vault.remove(name).is_err() {
         return Err(CopyError::NotUndone);
     }
     Ok(Restored {
@@ -423,14 +511,21 @@ impl Store {
         }
         let name = copy_name(now_ms)?;
         let folder = hold(Path::new(directory))?;
-        let copy = publish(&self.connection, &folder, &name, with_code, written, |_| {
-            Ok(())
-        })?;
+        let cleaned = remove_abandoned(&folder, is_copy_name);
+        let copy = publish(
+            &self.connection,
+            &folder,
+            &name,
+            with_code,
+            written,
+            |_| Ok(()),
+            ControlDir::sync_directory,
+        )?;
         let path = folder.path().join(&name);
 
         // The new copy counts as kept even when the clock went back and its name is not the last.
         let older = copies(folder.path(), &copy);
-        let mut rotated = older.is_ok();
+        let mut rotated = cleaned && older.is_ok();
         let mut removed = 0;
         let older = older.unwrap_or_default().into_iter();
         let kept = policy.retention.backups_kept.saturating_sub(1) as usize;

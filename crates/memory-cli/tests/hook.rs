@@ -4,11 +4,16 @@ mod support;
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ads_core::memory_event::MemoryEvent;
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
-use ads_memory::store::Filter;
+use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::backup::{self, CopyError};
+use ads_memory::recovery::Code;
+use ads_memory::store::{Filter, MemoryError};
 use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, POLICY_FILE, Reason, Setup, record};
 use serde_json::json;
 use support::*;
@@ -311,6 +316,101 @@ fn first_hooks_at_once_agree_on_one_key() {
     assert_eq!(fixture.stored().len(), 8);
 }
 
+/// A copy of a store of another installation, and its recovery code.
+fn copy_of_another() -> (Fixture, PathBuf, Code) {
+    let other = Fixture::new(ISOLATION);
+    assert_eq!(other.hook(&prompt(FOLDER, "copied")), Outcome::Stored);
+    let mut store = other.store();
+    let new = store
+        .create_recovery_code(&other.vault, SecretName::MemoryKey)
+        .unwrap();
+    let code = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &code).unwrap();
+    let copies = other.root.join("copies");
+    let list = format!("directory = '{}'", copies.display());
+    let policy = DEFAULT_POLICY.replace("directory = \"\"", &list);
+    let policy = MemoryLayersPolicy::from_toml(&policy).unwrap();
+    let profile = if cfg!(windows) { "C:\\none" } else { "/none" };
+    let copy = store.backup(&policy, profile, None, 0).unwrap().path;
+    drop(store);
+    (other, copy, code)
+}
+
+/// Runs `beside` once, when the vault is asked for the key for the time `at` and has none.
+struct Meanwhile<'a> {
+    vault: &'a FakeVault,
+    at: usize,
+    reads: AtomicUsize,
+    beside: &'a (dyn Fn() + Sync),
+}
+
+impl Vault for Meanwhile<'_> {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        self.vault.store(name, secret)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        let found = self.vault.read(name);
+        if self.reads.fetch_add(1, Ordering::Relaxed) == self.at {
+            assert!(self.vault.key.lock().unwrap().is_none());
+            (self.beside)();
+        }
+        found
+    }
+    fn remove(&self, name: SecretName) -> Result<(), VaultError> {
+        self.vault.remove(name)
+    }
+}
+
+#[test]
+fn a_restore_and_a_first_hook_do_not_replace_the_key_of_each_other() {
+    let (_other, copy, code) = copy_of_another();
+    let target = |fixture: &Fixture| fixture.root.join("restored/memory.db");
+    let restore = |fixture: &Fixture, vault: &dyn Vault| {
+        let name = SecretName::MemoryKey;
+        let home = fixture.folder();
+        backup::restore(&home, &copy, &target(fixture), vault, name, Some(&code))
+    };
+
+    // The hook runs between the last look of the restore at the vault and the key it stores.
+    let fixture = Fixture::new(ISOLATION);
+    let hook = || {
+        let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+        assert_eq!(outcome, Outcome::Dropped(Reason::VaultUnavailable));
+    };
+    let vault = Meanwhile {
+        vault: &fixture.vault,
+        at: 1,
+        reads: AtomicUsize::new(0),
+        beside: &hook,
+    };
+    assert!(restore(&fixture, &vault).unwrap().key_stored);
+    nothing_stored(&fixture);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "later")), Outcome::Stored);
+
+    // The restore runs between the last look of the hook and the key it stores.
+    let fixture = Fixture::new(ISOLATION);
+    let beside = || {
+        let refused = restore(&fixture, &fixture.vault).unwrap_err();
+        let busy = MemoryError::Storage(ads_storage::StorageError::Busy);
+        assert_eq!(refused, CopyError::Memory(busy));
+    };
+    let vault = Meanwhile {
+        vault: &fixture.vault,
+        at: 1,
+        reads: AtomicUsize::new(0),
+        beside: &beside,
+    };
+    let setup = Setup {
+        home: &fixture.home,
+        vault: &vault,
+    };
+    let payload = prompt(FOLDER, "first");
+    let outcome = record(&setup, "claude", &mut payload.as_bytes());
+    assert_eq!(outcome, Outcome::Stored);
+    assert!(!target(&fixture).exists());
+    assert_eq!(fixture.stored().len(), 1);
+}
+
 #[test]
 fn lost_events_are_counted_by_several_hooks_at_once() {
     let fixture = Fixture::new(ISOLATION);
@@ -331,6 +431,13 @@ fn dropped_once(fixture: &Fixture) {
 /// The program itself, with the private folder of `fixture`.
 #[track_caller]
 fn silent(fixture: &Fixture, args: &[&str], input: &[u8]) {
+    assert_eq!(told(fixture, args, input), "");
+    nothing_stored(fixture);
+}
+
+/// What the program writes on the standard error, when it exits with 0 and prints nothing else.
+#[track_caller]
+fn told(fixture: &Fixture, args: &[&str], input: &[u8]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
         .arg("hook")
         .args(args)
@@ -349,8 +456,61 @@ fn silent(fixture: &Fixture, args: &[&str], input: &[u8]) {
     child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
     child.stderr.take().unwrap().read_to_end(&mut err).unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(0));
-    assert!(out.is_empty() && err.is_empty());
-    nothing_stored(fixture);
+    assert!(out.is_empty());
+    String::from_utf8(err).unwrap()
+}
+
+/// A folder refused for `fixture` has its own answer and one line that names nothing.
+#[track_caller]
+fn refused(fixture: &Fixture) {
+    let kept = prompt(FOLDER, SENTINEL);
+    assert_eq!(fixture.hook(&kept), Outcome::FolderRefused);
+    let text = told(fixture, &["--tool", "claude"], kept.as_bytes());
+    assert!(text.contains("only your account"), "{text}");
+    assert_eq!(text.lines().count(), 1);
+    assert!(!text.contains(SENTINEL) && !text.contains(fixture.home.to_str().unwrap()));
+}
+
+#[test]
+fn a_refused_folder_has_an_answer_of_its_own_and_does_not_fail_the_tool() {
+    let fixture = Fixture::empty();
+    fs::remove_dir(&fixture.home).unwrap();
+    fs::write(&fixture.home, "a file").unwrap();
+    refused(&fixture);
+    assert_eq!(fs::read(&fixture.home).unwrap(), b"a file");
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_another_account_may_reach_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(ISOLATION);
+    let allow = |mode| fs::set_permissions(&fixture.home, fs::Permissions::from_mode(mode));
+    allow(0o755).unwrap();
+    refused(&fixture);
+    allow(0o700).unwrap();
+    nothing_stored(&fixture);
+}
+
+/// Only Windows refuses a folder because another process holds it.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_only_held_is_busy_and_not_refused() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let fixture = Fixture::new(ISOLATION);
+    let mut options = fs::OpenOptions::new();
+    options.access_mode(DELETE).custom_flags(BACKUP_SEMANTICS);
+    let holder = options.open(&fixture.home).unwrap();
+    let kept = prompt(FOLDER, SENTINEL);
+    let outcome = fixture.hook(&kept);
+    let text = told(&fixture, &["--tool", "claude"], kept.as_bytes());
+    drop(holder);
+    assert_eq!(outcome, Outcome::Dropped(Reason::StoreBusy));
+    assert_eq!(text, "");
+    nothing_stored(&fixture);
 }
 
 #[test]

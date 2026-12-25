@@ -237,18 +237,51 @@ pub fn check_session() -> Result<(), StorageError> {
     }
 }
 
-fn lock_binding(directory: &Path) -> Result<File, StorageError> {
-    // SQLite serializes a single file. The vault pin spans all configured paths.
-    let directory = ControlDir::open_user_owned(directory, true).map_err(audit_access_error)?;
-    let lock = directory
-        .lock_file("audit-binding.lock")
-        .map_err(audit_access_error)?;
+/// Why a lock of the private folder was not taken.
+#[derive(Debug, PartialEq, Eq)]
+enum LockError {
+    /// Another process of the product has it. A file that is only held is `Storage(Busy)`.
+    Locked,
+    Storage(StorageError),
+}
 
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => StorageError::Busy,
-        TryLockError::Error(error) => error.into(),
-    })?;
+impl From<std::io::Error> for LockError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Storage(audit_access_error(error))
+    }
+}
+
+impl From<TryLockError> for LockError {
+    fn from(error: TryLockError) -> Self {
+        match error {
+            TryLockError::WouldBlock => Self::Locked,
+            TryLockError::Error(error) => Self::Storage(error.into()),
+        }
+    }
+}
+
+impl From<LockError> for StorageError {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::Locked => Self::Busy,
+            LockError::Storage(error) => error,
+        }
+    }
+}
+
+fn lock_private(directory: &Path, create: bool, name: &str) -> Result<File, LockError> {
+    let lock = ControlDir::open_user_owned(directory, create)?.lock_file(name)?;
+    lock.try_lock()?;
     Ok(lock)
+}
+
+fn take_binding(directory: &Path) -> Result<File, LockError> {
+    // SQLite serializes a single file. The vault pin spans all configured paths.
+    lock_private(directory, true, "audit-binding.lock")
+}
+
+fn lock_binding(directory: &Path) -> Result<File, StorageError> {
+    Ok(take_binding(directory)?)
 }
 
 fn check_audit_location(path: &Path, workdirs: &[PathBuf]) -> Result<(), StorageError> {
@@ -529,16 +562,12 @@ pub fn open_local_log(
 }
 
 /// Takes the lock that a daemon keeps while it runs with this private folder.
+fn take_runtime(directory: &Path) -> Result<File, LockError> {
+    lock_private(directory, false, "local-runtime.lock")
+}
+
 fn lock_runtime(directory: &Path) -> Result<File, StorageError> {
-    let private = ControlDir::open_user_owned(directory, false).map_err(audit_access_error)?;
-    let runtime = private
-        .lock_file("local-runtime.lock")
-        .map_err(audit_access_error)?;
-    runtime.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => StorageError::Busy,
-        TryLockError::Error(error) => error.into(),
-    })?;
-    Ok(runtime)
+    Ok(take_runtime(directory)?)
 }
 
 fn open_local_product_in<V: Vault + Send + Sync + 'static>(
@@ -680,6 +709,15 @@ impl From<StorageError> for RecoveryError {
     }
 }
 
+impl From<LockError> for RecoveryError {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::Locked => Self::Running,
+            LockError::Storage(error) => error.into(),
+        }
+    }
+}
+
 /// A verified plan to make the anchor follow the database again. It keeps every daemon of the
 /// user out until it is applied or dropped.
 pub struct Recovery<V> {
@@ -702,10 +740,6 @@ impl<V: Vault + Send + Sync + 'static> Recovery<V> {
         vault: V,
         workdirs: &[Workdir],
     ) -> Result<Self, RecoveryError> {
-        let busy = |error| match error {
-            StorageError::Busy => RecoveryError::Running,
-            error => error.into(),
-        };
         let workdirs: Vec<_> = workdirs.iter().map(|dir| dir.path.clone()).collect();
         let vault = Arc::new(vault);
         check_session()?;
@@ -713,8 +747,8 @@ impl<V: Vault + Send + Sync + 'static> Recovery<V> {
         let configured = canonical_path(config)?;
         let (path, anchor) =
             canonical_anchor(&configured, config, false, Arc::clone(&vault), &workdirs)?;
-        let binding = lock_binding(directory).map_err(busy)?;
-        let runtime = lock_runtime(directory).map_err(busy)?;
+        let binding = take_binding(directory)?;
+        let runtime = take_runtime(directory)?;
         let keys = crate::product::VaultKeys::load(vault.as_ref(), false)?;
         let plan = EventLog::plan_reanchor(&path, config, Box::new(keys), &anchor)?;
         let summary = plan.summary();
@@ -864,6 +898,20 @@ mod access_tests {
         let denied = std::io::ErrorKind::PermissionDenied.into();
         let not_private = StorageError::AuditDirectoryNotPrivate;
         assert_eq!(audit_access_error(denied), not_private);
+    }
+
+    #[test]
+    fn a_file_that_is_only_held_does_not_mean_that_the_daemon_runs() {
+        let locked = LockError::from(TryLockError::WouldBlock);
+        assert_eq!(RecoveryError::from(locked), RecoveryError::Running);
+        let held = LockError::Storage(StorageError::Busy);
+        let busy = RecoveryError::Storage(StorageError::Busy);
+        assert_eq!(RecoveryError::from(held), busy);
+        #[cfg(windows)]
+        for code in [32, 33, 303] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert_eq!(RecoveryError::from(LockError::from(error)), busy);
+        }
     }
 }
 
