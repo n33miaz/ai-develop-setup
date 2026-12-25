@@ -25,32 +25,58 @@ ENV_DIR_VARS = "ADS_CAPTURE_GUARD_DIR_VARS"
 DEFAULT_DIR_VARS = "CLAUDE_PROJECT_DIR"
 SELF_NAME = "memory_capture_guard"
 
-_SEPARATORS = re.compile(r"[\\/]+")
-_DRIVE = re.compile(r"^([a-z]):/?(.*)$")
+# Also takes the components "." between two separators.
+_SEPARATORS = re.compile(r"[\\/]+(?:\.[\\/]+)*")
+_DRIVE = re.compile(r"^[a-z]:")
+_DEVICES = ("//./", "//?/", "/??/")
 
 
-def canonical(path):
-    """Lowercase, forward slashes, no repeated or trailing separators."""
-    return _SEPARATORS.sub("/", path.strip().lower()).rstrip("/")
+def components(folder):
+    """The parts of a guarded folder as the policy reads them, or ValueError for one it refuses."""
+    text = folder.strip().lower().replace("\\", "/")
+    if text.startswith("//?/") and _DRIVE.match(text[4:]):
+        text = text[4:]
+    if text.startswith(_DEVICES):
+        raise ValueError("a guarded folder must not be a device path")
+    parts = []
+    for part in _DRIVE.sub(lambda drive: drive.group() + "/", text).split("/"):
+        if part == "..":
+            if not parts or _DRIVE.match(parts[-1]):
+                raise ValueError("a guarded folder leaves its root")
+            parts.pop()
+        elif part not in ("", "."):
+            # Windows ignores the final dots and spaces of a name.
+            parts.append(part.rstrip(". ") or part)
+    return parts
 
 
 def split_list(value):
     return [item.strip() for item in (value or "").split(";") if item.strip()]
 
 
+def _drive(parts):
+    """The letter of the drive and the parts below it; no letter when the folder is in no drive."""
+    if parts and _DRIVE.match(parts[0]):
+        return parts[0][0], parts[1:]
+    for mount in (["mnt", "host"], ["mnt"], ["cygdrive"], []):
+        at = len(mount)
+        if parts[:at] == mount and re.fullmatch("[a-z]", "".join(parts[at:at + 1])):
+            return parts[at], parts[at + 1:]
+    return None, parts
+
+
 def shapes(folder):
     """The spellings of a guarded folder, the same as in `crates/core/src/memory_layers.rs`."""
-    path = canonical(folder)
-    if not path:
+    parts = components(folder)
+    if not parts:
         return []
-    found = [path]
-    drive = _DRIVE.match(path)
-    if drive:
-        letter, rest = drive.groups()
-        for prefix in ("/", "/mnt/", "/cygdrive/", "/mnt/host/"):
-            found.append(f"{prefix}{letter}/{rest}")
-        found.append(f"{letter}$/{rest}")
-    return found
+    letter, rest = _drive(parts)
+    tail = "".join(f"/{part}" for part in rest)
+    if letter is None:
+        return [tail if folder.strip()[0] in "\\/" else tail[1:]]
+    return [f"{start}{tail}" for start in (
+        f"{letter}:", f"/{letter}", f"/mnt/{letter}", f"/cygdrive/{letter}", f"/mnt/host/{letter}", f"{letter}$",
+    )]
 
 
 def _compile(folder):
@@ -62,8 +88,10 @@ def _compile(folder):
         # A mount folder may be inside another root, such as the one of a distribution.
         before = "" if shape.startswith(("/mnt/", "/cygdrive/")) else "(?<![a-z0-9])"
         dashed = re.sub(r"[^a-z0-9]", "-", shape)
+        # Each folder of the path may end in dots.
+        path = re.sub(r"(?<=[^/])/", lambda _: r"\.*/", re.escape(shape))
         # Dots alone end a sentence, not a longer name.
-        patterns.append(rf"{before}{re.escape(shape)}(?!\.*[a-z0-9_-])")
+        patterns.append(rf"{before}{path}(?!\.*[a-z0-9_-])")
         # The dashed form cannot tell a sub-folder from a longer name: "-" after it counts as a match.
         patterns.append(rf"{before}{re.escape(dashed)}(?!\.*[a-z0-9_])")
     return re.compile("|".join(patterns))

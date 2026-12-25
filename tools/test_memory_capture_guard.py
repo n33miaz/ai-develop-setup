@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+import memory_capture_guard as guard  # noqa: E402
+
 GUARD = Path(__file__).with_name("memory_capture_guard.py")
 
 FAKE_HOOK = """\
@@ -40,6 +43,10 @@ CITED = [
     "c:\\WORK\\acme",
     "file:///C:/work/Acme",
     "it is in C:\\work\\Acme.",
+    "C:/work./Acme/src",
+    r'{"cwd": "C:\\work.\\Acme"}',
+    "/mnt/c/work./Acme",
+    "C:/work/./Acme/src",
 ]
 
 LOOKALIKES = [
@@ -52,6 +59,22 @@ LOOKALIKES = [
     "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
+    "C:/work.old/Acme",
+    "C:/work/../Acme",
+]
+
+# Spellings of the guarded folder itself.
+ENTRIES = [
+    "C:/work/Acme",
+    " c:\\WORK\\.\\acme\\ ",
+    "\\\\?\\C:\\work\\Acme",
+    " \\\\?\\c:\\work\\acme\\",
+    "//?/C:/work/Acme",
+    "/c/work/Acme",
+    "/mnt/c/work/Acme",
+    "/cygdrive/c/work/Acme",
+    "/mnt/host/c/work/Acme",
+    "C:\\work.\\Acme.",
 ]
 
 
@@ -143,6 +166,31 @@ class GuardTest(unittest.TestCase):
                 if self.log.exists():
                     self.log.unlink()
                 self.assert_forwarded(text)
+
+    def test_every_spelling_of_the_guarded_folder_is_the_same_folder(self):
+        for entry in ENTRIES:
+            matchers = guard.build_matchers([entry])
+            for text in CITED:
+                with self.subTest(entry=entry, text=text):
+                    self.assertTrue(guard.mentions(matchers, guard.event_text(text.encode())))
+            for text in LOOKALIKES:
+                with self.subTest(entry=entry, text=text):
+                    self.assertFalse(guard.mentions(matchers, guard.event_text(text.encode())))
+
+    def test_a_drive_root_covers_its_mount_forms(self):
+        for entry in ["C:\\", "C:/", "\\\\?\\C:\\", "/c", "/mnt/c/"]:
+            matchers = guard.build_matchers([entry])
+            for text in ["C:\\dev", "/mnt/c", "/c", "/cygdrive/c/dev", "/mnt/host/c", "\\\\host\\c$"]:
+                with self.subTest(entry=entry, text=text):
+                    self.assertTrue(guard.mentions(matchers, text))
+            for text in ["D:\\dev", "/mnt/d", "/mnt/cache", "/dev/c"]:
+                with self.subTest(entry=entry, text=text):
+                    self.assertFalse(guard.mentions(matchers, text))
+
+    def test_a_guarded_folder_that_the_policy_refuses_drops_every_event(self):
+        for entry in ["\\\\.\\C:\\corp", "\\??\\C:\\corp", "\\\\?\\UNC\\server\\share", "C:/.."]:
+            with self.subTest(entry=entry):
+                self.assert_dropped(event(prompt="x"), folders=entry)
 
     def test_lookalike_current_directory_is_not_dropped(self):
         look = self.base / "work" / "Acme2"
