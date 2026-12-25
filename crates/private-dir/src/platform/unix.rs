@@ -4,11 +4,15 @@
 
 use std::fs::File;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, open, openat, renameat, statat, unlinkat,
 };
 
 use super::Kind;
@@ -18,6 +22,12 @@ const ENTRY: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
 pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     let flags = ENTRY | OFlags::RDONLY | OFlags::DIRECTORY;
     Ok(open(path, flags, Mode::empty())?)
+}
+
+/// Where the open folder is now, as the kernel tells.
+#[cfg(target_os = "linux")]
+pub(super) fn path_of(dir: &OwnedFd) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -83,6 +93,11 @@ pub(super) fn same(left: &Stat, right: &Stat) -> bool {
 
 pub(super) fn remove(dir: &OwnedFd, name: &str) -> io::Result<()> {
     Ok(unlinkat(dir, name, AtFlags::empty())?)
+}
+
+/// Gives the file `from` the second name `to`; unlike a rename, never over another file.
+pub(super) fn link(dir: &OwnedFd, from: &str, to: &str) -> io::Result<()> {
+    Ok(linkat(dir, from, dir, to, AtFlags::empty())?)
 }
 
 pub(super) fn rename(dir: &OwnedFd, from: &str, to: &str) -> io::Result<()> {

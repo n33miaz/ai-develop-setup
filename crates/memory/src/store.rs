@@ -35,6 +35,8 @@ pub enum MemoryError {
     InvalidField(&'static str),
     /// The code is of another selection, or the selection changed since.
     CodeRefused,
+    /// The disk has no hard links, so there is no safe way to name the new file.
+    NoHardLink,
     Storage(StorageError),
 }
 
@@ -54,6 +56,7 @@ impl fmt::Display for MemoryError {
                 );
             }
             Self::CodeRefused => "the code does not match what would be deleted now",
+            Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::InvalidField(field) => return write!(f, "memory: invalid {field}"),
             Self::Storage(error) => return write!(f, "memory: {error:?}"),
         };
@@ -297,6 +300,8 @@ pub(crate) fn location(path: &Path) -> Result<(&Path, &str), MemoryError> {
     // A colon would name a stream of another file on Windows.
     let name = name.filter(|name| !name.contains(':'));
     let (folder, name) = folder.zip(name).ok_or(MemoryError::InvalidPath)?;
+    #[cfg(windows)]
+    ads_private_dir::check_child_name(name).map_err(|_| MemoryError::InvalidPath)?;
     if !Identity::current().map_err(access_error)?.creates_as_user() {
         return Err(MemoryError::ElevatedSession);
     }

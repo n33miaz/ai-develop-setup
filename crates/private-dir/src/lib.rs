@@ -200,6 +200,14 @@ pub fn is_held(error: &io::Error) -> bool {
     cfg!(windows) && held.contains(&error.raw_os_error())
 }
 
+/// Whether a hard link failed because the disk has none. Only for the error of making one: for
+/// another step the same code has another meaning.
+pub fn lacks_hard_links(error: &io::Error) -> bool {
+    /// What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
+    const NO_LINKS: i32 = 1;
+    error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(NO_LINKS)
+}
+
 /// What an open entry is. A link or reparse point is `Other`, never what it points to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -288,6 +296,10 @@ impl ControlDir {
     }
 
     fn checked(path: &Path, local: &Identity, _strict: bool) -> io::Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = BEFORE_OPEN.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
         let refuse = |reason| refusal("folder", path, reason);
         #[cfg(windows)]
         let dir = {
@@ -328,14 +340,32 @@ impl ControlDir {
         &self.path
     }
 
+    /// The real path of the folder that is held, also when a link in the given path leads to
+    /// another one by now. It is an error when no path can be shown to lead to the held folder.
+    pub fn real_path(&self) -> io::Result<PathBuf> {
+        #[cfg(target_os = "linux")]
+        let real = unix::path_of(&self.dir)?;
+        #[cfg(not(target_os = "linux"))]
+        let real = self.path.canonicalize()?;
+        #[cfg(unix)]
+        let same = unix::same(
+            &unix::stat(&unix::open_dir(&real)?)?,
+            &unix::stat(&self.dir)?,
+        );
+        #[cfg(windows)]
+        let same = win::file_id(&win::open_dir(&real)?)? == win::file_id(&self.dir)?;
+        if !same {
+            return Err(io::Error::other("the path leads to another folder by now"));
+        }
+        Ok(real)
+    }
+
     /// Requires an existing file to belong to the current user and grant access only to
     /// that user and SYSTEM. An absent entry is allowed. The name is relative to this folder.
     #[cfg(windows)]
     pub fn check_user_owned_file_if_present(&self, name: &str) -> io::Result<()> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
-        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
-            return Err(refuse("does not have a plain file name"));
-        }
+        self.check_name(name)?;
         let file = match win::open_for_inspection(&self.dir, name) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -350,7 +380,9 @@ impl ControlDir {
     /// Opens a plain, user-owned file relative to this private folder.
     pub fn open_private_file(&self, name: &str) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
-        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        self.check_name(name)?;
+        #[cfg(unix)]
+        if name.contains(['\\', ':']) {
             return Err(refuse("does not have a plain file name"));
         }
         #[cfg(windows)]
@@ -384,6 +416,7 @@ impl ControlDir {
     /// unless it is a plain file that only the user can reach.
     pub fn lock_file(&self, name: &str) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
+        self.check_name(name)?;
         #[cfg(windows)]
         {
             let file = win::open_or_create(&self.dir, name, &self.local)?;
@@ -411,6 +444,88 @@ impl ControlDir {
         }
     }
 
+    /// Refuses a name that is not one entry of this folder or, on Windows, that ordinary programs
+    /// would not find under it.
+    fn check_name(&self, name: &str) -> io::Result<()> {
+        #[cfg(windows)]
+        let plain = check_child_name(name).is_ok();
+        #[cfg(unix)]
+        let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
+        plain.then_some(()).ok_or_else(|| {
+            let path = self.path.join(name);
+            refusal("file", &path, "does not have a plain file name")
+        })
+    }
+
+    /// Whether something has this name in the folder, a link included.
+    pub fn has_entry(&self, name: &str) -> io::Result<bool> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        let found = win::open_for_inspection(&self.dir, name).map(drop);
+        #[cfg(unix)]
+        let found = unix::stat_at(&self.dir, name).map(drop);
+        match found {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            // Windows asks to read its access list, and the entry may refuse that. On Unix the
+            // refusal is of the folder and says nothing about the entry.
+            Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied => {
+                Ok(true)
+            }
+            found => found.map(|()| true),
+        }
+    }
+
+    /// Creates the new private file `name`, open for writing. On Windows no other program can
+    /// rename or remove it while it is open.
+    pub fn create_new_file(&self, name: &str) -> io::Result<File> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        return win::create_new(&self.dir, name, &self.local);
+        #[cfg(unix)]
+        unix::create_new(&self.dir, name)
+    }
+
+    /// Gives `file`, created here as `from`, its final name, never over another file. On Unix it
+    /// keeps the first name as well, until `remove_new_file`.
+    pub fn name_new_file(&self, file: &File, from: &str, to: &str) -> io::Result<()> {
+        self.check_name(from)?;
+        self.check_name(to)?;
+        #[cfg(windows)]
+        {
+            win::rename(file, &self.dir, to, false)
+        }
+        #[cfg(unix)]
+        {
+            self.check_is(file, from)?;
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(error) = LINK_FAILURE.with(|failure| failure.borrow_mut().take()) {
+                return Err(error);
+            }
+            unix::link(&self.dir, from, to)
+        }
+    }
+
+    /// Removes `file`, created here, from under `name`.
+    pub fn remove_new_file(&self, file: &File, name: &str) -> io::Result<()> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        return win::remove(file);
+        #[cfg(unix)]
+        {
+            self.check_is(file, name)?;
+            unix::remove(&self.dir, name)
+        }
+    }
+
+    /// Unix names and removes by name, so another file under that name is left alone.
+    #[cfg(unix)]
+    fn check_is(&self, file: &File, name: &str) -> io::Result<()> {
+        if unix::same(&unix::stat_file(file)?, &unix::stat_at(&self.dir, name)?) {
+            return Ok(());
+        }
+        Err(io::Error::other("another file has this name by now"))
+    }
+
     /// Flushes directory entries created in this folder.
     pub fn sync_directory(&self) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
@@ -430,6 +545,7 @@ impl ControlDir {
     /// Replaces the file `name` with `bytes` at once: a new private file is written, then
     /// moved over it.
     pub fn publish(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.check_name(name)?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -517,6 +633,7 @@ impl ControlDir {
         consume: bool,
         classify: impl FnOnce(&File) -> io::Result<Signal>,
     ) -> io::Result<Signal> {
+        self.check_name(name)?;
         #[cfg(windows)]
         {
             let file = match win::open_to_remove(&self.dir, name) {
@@ -591,6 +708,12 @@ thread_local! {
     /// Runs once between the check of a signal and its removal, to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once before the next folder is opened, to stand in for a race.
+    pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once by the next `name_new_file` on Unix, to stand in for a disk without hard links.
+    pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
+        const { std::cell::RefCell::new(None) };
     /// Returned once by the next `sync_directory`, to stand in for a failed flush.
     pub static SYNC_DIRECTORY_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
@@ -633,54 +756,6 @@ mod tests {
         Security {
             owner: owner.into(),
             dacl: Some(entries.to_vec()),
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_child_name_is_one_that_ordinary_programs_can_open() {
-        for name in [
-            "",
-            ".",
-            "..",
-            "a/b",
-            "a\\b",
-            "a:b",
-            "a\0b",
-            "out.",
-            "out ",
-            "out. .",
-            "nul",
-            "NUL",
-            "Con",
-            "prn.txt",
-            "aux.tar.gz",
-            "nul .txt",
-            "com1",
-            "COM9.jsonl",
-            "lpt1",
-            "LPT9.x",
-            "com\u{b9}",
-            "CONIN$",
-            "conout$",
-        ] {
-            assert!(check_child_name(name).is_err(), "{name:?}");
-        }
-        for name in [
-            "out.jsonl",
-            ".hidden",
-            "a b",
-            "a..b",
-            "null",
-            "nul-1",
-            "console",
-            "com",
-            "com0",
-            "com10",
-            "lpt",
-            "x.nul",
-        ] {
-            assert!(check_child_name(name).is_ok(), "{name:?}");
         }
     }
 

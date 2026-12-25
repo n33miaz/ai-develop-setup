@@ -319,6 +319,23 @@ fn export_writes_the_filtered_events_and_never_replaces_a_file() {
     assert_eq!(value["encrypted"], false);
 }
 
+/// Windows gives the file its name without a hard link.
+#[cfg(unix)]
+#[test]
+fn a_target_disk_without_hard_links_is_refused() {
+    const NOT_PERMITTED: i32 = 1;
+    let fixture = fixture("");
+    let folder = exports(&fixture);
+    let target = folder.join("out.jsonl");
+    let failure = std::io::Error::from_raw_os_error(NOT_PERMITTED);
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let to = ["--to", target.to_str().unwrap()];
+    let (code, message) = call(&fixture, export::answer, &to);
+    assert_eq!(code, REFUSED, "{message}");
+    assert!(message.contains("hard links"), "{message}");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
 #[test]
 fn delete_counts_first_and_applies_only_with_the_code() {
     for selection in [
