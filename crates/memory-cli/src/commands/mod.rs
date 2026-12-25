@@ -53,9 +53,10 @@ impl From<MemoryError> for Report {
     fn from(error: MemoryError) -> Self {
         let code = match error {
             MemoryError::InvalidPath | MemoryError::InvalidField(_) => BAD_ARGUMENT,
-            MemoryError::CodeRefused | MemoryError::NotPrivate | MemoryError::NetworkPath => {
-                REFUSED
-            }
+            MemoryError::CodeRefused
+            | MemoryError::NotPrivate
+            | MemoryError::NetworkPath
+            | MemoryError::NoHardLink => REFUSED,
             _ => FAILED,
         };
         failure(code, error)
