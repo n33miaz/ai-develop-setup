@@ -58,6 +58,40 @@ pub struct Rules {
 struct CutFolder {
     policy: MemoryLayersPolicy,
     halves: Vec<(String, String)>,
+    /// The bytes read on each side of a cut: twice the path leaves room for its escapes.
+    near: usize,
+}
+
+impl CutFolder {
+    /// The pieces next to a cut, each completed with the halves that it may continue. For speed,
+    /// only with the ones that meet it in the same letter, unless an escape may hide that letter.
+    fn completed(&self, before: &str, after: &str) -> String {
+        let from = before.ceil_char_boundary(before.len().saturating_sub(self.near));
+        let to = after.floor_char_boundary(self.near);
+        // A letter in the place of the text left out, so that no path starts or ends there.
+        let first = if from > 0 { "x" } else { "" };
+        let last = if to < after.len() { "x" } else { "" };
+        let (before, after) = (&before[from..], &after[..to]);
+        let meets = |piece: &str, letter: Option<char>, half: Option<char>| {
+            let same =
+                |(a, b): (char, char)| a == '.' || !a.is_ascii() || a.eq_ignore_ascii_case(&b);
+            letter.is_some() && piece.contains('\\') || letter.zip(half).is_some_and(same)
+        };
+        let mut whole = String::new();
+        for (start, end) in &self.halves {
+            if meets(
+                before,
+                before.chars().next_back(),
+                start.chars().next_back(),
+            ) {
+                whole.extend([first, before, end, "\n"]);
+            }
+            if meets(after, after.chars().next(), end.chars().next()) {
+                whole.extend([start, after, last, "\n"]);
+            }
+        }
+        whole
+    }
 }
 
 /// A folder that is outside every work folder, except one that covers the whole disk.
@@ -97,7 +131,13 @@ impl Rules {
             halves.retain(|(_, end)| {
                 policy.capture_decision(NO_FOLDER, end) == CaptureDecision::Keep
             });
-            cut.push(CutFolder { policy, halves });
+            let longest = halves.iter().map(|(start, _)| start.len()).max();
+            let near = (2 * longest.unwrap_or_default()).max(256);
+            cut.push(CutFolder {
+                policy,
+                halves,
+                near,
+            });
         }
         Ok(Self {
             policy,
@@ -172,21 +212,8 @@ impl Rules {
     fn cut_folder(&self, text: &str) -> bool {
         let pieces = pieces(text);
         self.cut.iter().any(|folder| {
-            let longest = folder.halves.iter().map(|(start, _)| start.len()).max();
-            // Twice the path leaves room for its escapes.
-            let near = (2 * longest.unwrap_or_default()).max(256);
             pieces.windows(3).step_by(2).any(|cut| {
-                let (before, after) = (cut[0], cut[2]);
-                let from = before.ceil_char_boundary(before.len().saturating_sub(near));
-                let to = after.floor_char_boundary(near);
-                // A letter in the place of the text left out, so that no path starts or ends there.
-                let first = if from > 0 { "x" } else { "" };
-                let last = if to < after.len() { "x" } else { "" };
-                let (before, after) = (&before[from..], &after[..to]);
-                let halves = folder.halves.iter();
-                let whole = halves
-                    .map(|(start, end)| format!("{first}{before}{end}\n{start}{after}{last}\n"));
-                let whole: String = whole.collect();
+                let whole = folder.completed(cut[0], cut[2]);
                 folder.policy.capture_decision(NO_FOLDER, &whole) != CaptureDecision::Keep
             })
         })
@@ -285,6 +312,10 @@ static KEY_END: LazyLock<Regex> = LazyLock::new(|| {
 /// shape. A private key that lost its first or its last line goes up to the cut.
 fn whole_words(text: &str) -> String {
     let pieces = pieces(text);
+    // With no cut, `MemoryEvent::clean` does all the work.
+    if pieces.len() == 1 {
+        return text.to_owned();
+    }
     let word = |c: char| !c.is_whitespace();
     let clean = pieces.iter().enumerate().map(|(at, piece)| {
         if at % 2 == 1 {
@@ -339,4 +370,26 @@ pub(crate) fn month(record: &Record) -> String {
     let time = OffsetDateTime::from_unix_timestamp_nanos(i128::from(record.time_ms) * 1_000_000);
     let time = time.expect("a record has a valid time");
     format!("{:04}-{:02}", time.year(), u8::from(time.month()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ads_core::memory_layers::DEFAULT_POLICY;
+
+    #[test]
+    fn a_piece_is_completed_only_with_the_halves_that_go_on_from_it() {
+        let list = "work_folders = ['/work/abcdefgh']";
+        let policy = DEFAULT_POLICY.replace("work_folders = []", list);
+        let rules = Rules::from_toml(&policy).unwrap();
+        let folder = &rules.cut[0];
+        let lines = |before, after| folder.completed(before, after).lines().count();
+        // Each letter is once in the path and once in its form with hyphens.
+        assert_eq!(lines("see /work/abC", ""), 2);
+        assert_eq!(lines("", "Defgh/src"), 2);
+        assert_eq!(lines("nothing like it z", "z"), 0);
+        // An escape may hide the letter.
+        assert_eq!(lines("see \\u0061", ""), folder.halves.len());
+        assert_eq!(lines("", "\\u0061"), folder.halves.len());
+    }
 }
