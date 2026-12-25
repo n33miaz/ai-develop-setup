@@ -320,6 +320,132 @@ fn one_index_answers_many_questions() {
     }
 }
 
+/// Asks an index for pages until it ends, and checks that every step goes to an older place.
+/// Gives whether older events are left, which need the next index.
+fn pages_of_index(store: &Store, index: &Index, query: &mut Query, found: &mut Vec<Hit>) -> bool {
+    for _ in 0..1000 {
+        let page = index.find(store, query, 4).unwrap();
+        found.extend(page.sessions);
+        let Some(next) = page.next else {
+            return page.index_ended;
+        };
+        if let Some(after) = &query.after {
+            assert!(place(&next) < place(after), "the search goes back");
+        }
+        query.after = Some(next);
+    }
+    panic!("the search does not advance");
+}
+
+/// Time and id of a cursor, read from its written form.
+fn place(cursor: &Cursor) -> (i64, String) {
+    let written = serde_json::to_value(cursor).unwrap();
+    (cursor.time_ms, written["id"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn pages_over_a_partial_index_end_and_the_next_index_continues() {
+    let store = store(&many());
+    let filter = Filter::default();
+    for text in ["garca", "azul GARÇA", "coisa", "absent"] {
+        let mut query = Query::new(text);
+        let whole = find(&store, &query);
+
+        // Only the pages of one index: they end, and say that events are left.
+        let index = Index::build(&store, &filter, None, Duration::ZERO).unwrap();
+        let mut found = Vec::new();
+        assert!(pages_of_index(&store, &index, &mut query, &mut found));
+        assert_eq!(sessions(&found), whole[..found.len()], "{text}");
+
+        // The loop of the documentation.
+        let (mut query, mut found, mut indexes) = (Query::new(text), Vec::new(), 1);
+        let mut index = index;
+        loop {
+            let page = index.find(&store, &query, 4).unwrap();
+            found.extend(page.sessions);
+            let last = page.next.is_none();
+            query.after = page.next.or(query.after);
+            if page.index_ended {
+                index =
+                    Index::build(&store, &filter, query.after.as_ref(), Duration::ZERO).unwrap();
+                indexes += 1;
+                assert!(indexes < 100, "the search does not advance");
+            } else if last {
+                break;
+            }
+        }
+        assert!(indexes > 2);
+        assert_eq!(sessions(&found), whole, "{text}");
+    }
+}
+
+#[test]
+fn a_cursor_at_or_past_the_end_of_the_index_never_goes_back() {
+    let store = store(&many());
+    let index = Index::build(&store, &Filter::default(), None, Duration::ZERO).unwrap();
+    // The word is in no event, so each page of a scan without time ends after one batch.
+    let mut query = Query::new("absent");
+    for _ in 0..3 {
+        let limits = limits(SearchEngine::Scan, 0, 5);
+        let scanned = search(&store, &limits, &query).unwrap();
+        assert!(!scanned.index_ended);
+        query.after = scanned.next;
+        let mut other = Query::new("garca");
+        other.after = query.after.clone();
+        let found = index.find(&store, &other, 5).unwrap();
+        assert!(found.sessions.is_empty());
+        assert!(found.next.is_none());
+        assert!(found.index_ended);
+    }
+}
+
+#[test]
+fn a_search_that_builds_its_own_index_never_asks_for_another() {
+    let store = store(&many());
+    for engine in ENGINES {
+        for time_limit_ms in [0, 60_000] {
+            let limits = limits(engine, time_limit_ms, 5);
+            let found = search(&store, &limits, &Query::new("absent")).unwrap();
+            assert_eq!(found.next.is_some(), time_limit_ms == 0);
+            assert!(!found.index_ended);
+        }
+    }
+}
+
+#[test]
+fn very_long_words_that_differ_at_the_end_are_different() {
+    let long = "a".repeat(40_000);
+    let store = store(&[
+        record("e1", "same-start", 2, &format!("{long}b")),
+        record("e2", "exact", 1, &format!("{long}c")),
+    ]);
+    assert_eq!(find(&store, &Query::new(&format!("{long}c"))), ["exact"]);
+    assert!(find(&store, &Query::new(&format!("{long}d"))).is_empty());
+}
+
+#[test]
+fn the_final_sigma_is_a_sigma() {
+    let store = store(&[
+        record("e1", "final", 3, "οδος"),
+        record("e2", "capital", 2, "ΟΔΟΣ"),
+        record("e3", "accent", 1, "οδός"),
+    ]);
+    for text in ["ΟΔΟΣ", "οδος", "οδοσ", "Οδός"] {
+        let found = find(&store, &Query::new(text));
+        assert_eq!(found, ["final", "capital", "accent"], "{text}");
+    }
+}
+
+#[test]
+fn the_excerpt_has_no_direction_marks_or_invisible_characters() {
+    let body = "marker \u{202e}evil\u{2066} \u{200b}x\u{feff}\u{2028}y\u{ad} \u{e0041}end";
+    let store = store(&[record("e1", "s1", 1, body)]);
+    for engine in ENGINES {
+        let found = search(&store, &limits(engine, 60_000, 5), &Query::new("marker")).unwrap();
+        assert_eq!(found.sessions[0].excerpt, "plain title marker evil x y end");
+    }
+}
+
 #[test]
 fn an_event_deleted_after_the_index_was_built_is_not_shown() {
     use ads_memory::delete::Selection;

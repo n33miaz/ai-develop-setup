@@ -4,6 +4,7 @@
 //! matches when its title and body have every word; its session is the result.
 
 use crate::store::{Filter, MemoryError, Record, Store};
+use ads_core::instructions_manifest::is_unsafe_char;
 use ads_core::memory_layers::{Search, SearchEngine};
 use ads_storage::StorageError;
 use rusqlite::Connection;
@@ -66,6 +67,8 @@ pub struct Hit {
     pub session: String,
     pub time_ms: i64,
     pub tool: String,
+    /// As recorded, because callers compare it. Whoever shows it must first replace the line
+    /// feeds and every character that `ads_core::instructions_manifest::is_unsafe_char` refuses.
     pub folder: Option<String>,
     /// Decrypted text around the first word found, in one line.
     pub excerpt: String,
@@ -81,23 +84,32 @@ impl fmt::Debug for Hit {
 pub struct Found {
     /// Newest first.
     pub sessions: Vec<Hit>,
-    /// `None` when every event was examined. Otherwise the search stopped at a limit.
+    /// Where to continue, always older than `Query::after`. `None` when nothing is left to
+    /// examine, or nothing in this index when `index_ended`.
     pub next: Option<Cursor>,
+    /// The time limit left older events out of the index, and it has nothing more to give: the
+    /// next index must be built. Always `false` for `search`, which builds its own.
+    pub index_ended: bool,
 }
 
 /// Searches with the engine and the limits of the policy. Each call examines at least one batch,
 /// so continuing always advances.
+///
+/// The time limit is looked at between batches, never inside one, because stopping a query would
+/// lose the place to continue from. With a filter that matches almost nothing, one batch reads
+/// the whole store and can pass the limit; the result is still right.
 pub fn search(store: &Store, limits: &Search, query: &Query) -> Result<Found, MemoryError> {
     let time_limit = Duration::from_millis(limits.time_limit_ms.into());
     match limits.engine {
         SearchEngine::Scan => scan(store, query, limits.limit, time_limit),
         SearchEngine::Memory => {
             query_words(&query.text)?;
-            Index::build(store, &query.filter, query.after.as_ref(), time_limit)?.find(
-                store,
-                query,
-                limits.limit,
-            )
+            let index = Index::build(store, &query.filter, query.after.as_ref(), time_limit)?;
+            let found = index.find(store, query, limits.limit)?;
+            Ok(Found {
+                index_ended: false,
+                ..found
+            })
         }
     }
 }
@@ -203,6 +215,7 @@ impl Given {
                 id,
                 sessions,
             }),
+            index_ended: false,
         }
     }
 }
@@ -223,7 +236,8 @@ impl fmt::Debug for Index {
 }
 
 impl Index {
-    /// Indexes the events of the filter after the cursor, newest first, within the time limit.
+    /// Indexes the events of the filter after the cursor, newest first, within the time limit,
+    /// which has the same exception as in `search`. Closing the index comes after the limit.
     pub fn build(
         store: &Store,
         filter: &Filter,
@@ -270,6 +284,9 @@ impl Index {
     }
 
     /// Up to `limit` sessions after the cursor of the query. The filter is the one of the index.
+    ///
+    /// To read everything, after each page move `Query::after` to `next` if there is one, then
+    /// build the next index from `Query::after` if `index_ended`, or stop if `next` was `None`.
     pub fn find(&self, store: &Store, query: &Query, limit: u32) -> Result<Found, MemoryError> {
         let words = query_words(&query.text)?;
         let mut given = Given::new(query, limit);
@@ -293,12 +310,23 @@ impl Index {
                 continue;
             };
             let text = searched_text(&record);
-            let at = first_match(&text, &words).unwrap_or_default();
+            // The index cuts very long words, so it can give an event without the word.
+            let Some(at) = first_match(&text, &words) else {
+                continue;
+            };
             if !given.add(record, &text, at) {
-                return Ok(given.finish(Some(place.clone())));
+                return Ok(Found {
+                    index_ended: self.end.as_ref() == Some(place),
+                    ..given.finish(Some(place.clone()))
+                });
             }
         }
-        Ok(given.finish(self.end.clone()))
+        // Nothing to give when the query is already at the end of the index, or past it.
+        let end = self.end.clone().filter(|_| skipped < self.events.len());
+        Ok(Found {
+            index_ended: self.end.is_some(),
+            ..given.finish(end)
+        })
     }
 }
 
@@ -383,21 +411,23 @@ fn plain(c: char) -> char {
 }
 
 /// Groups of a letter and its accented forms: the lowercase Latin, Greek and Cyrillic letters
-/// that Unicode decomposes into a letter and accents.
+/// that Unicode decomposes into a letter and accents, and the final sigma. Polytonic Greek is
+/// not covered.
 const ACCENTED: &str = "\
     aàáâãäåāăąǎǟǡǻȁȃȧḁạảấầẩẫậắằẳẵặ bḃḅḇ cçćĉċčḉ dďḋḍḏḑḓ eèéêëēĕėęěȅȇȩḕḗḙḛḝẹẻẽếềểễệ fḟ \
     gĝğġģǧǵḡ hĥȟḣḥḧḩḫẖ iìíîïĩīĭįǐȉȋḭḯỉị jĵǰ kķǩḱḳḵ lĺļľḷḹḻḽ mḿṁṃ nñńņňǹṅṇṉṋ \
     oòóôõöōŏőơǒǫǭȍȏȫȭȯȱṍṏṑṓọỏốồổỗộớờởỡợ pṕṗ rŕŗřȑȓṙṛṝṟ sśŝşšșṡṣṥṧṩ tţťțṫṭṯṱẗ \
     uùúûüũūŭůűųưǔǖǘǚǜȕȗṳṵṷṹṻụủứừửữự vṽṿ wŵẁẃẅẇẉẘ xẋẍ yýÿŷȳẏẙỳỵỷỹ zźżžẑẓẕ æǣǽ øǿ ſẛ ʒǯ αά εέ \
-    ηή ιΐίϊ οό υΰϋύ ωώ аӑӓ гѓ еѐёӗ жӂӝ зӟ ийѝӣӥ кќ оӧ уўӯӱӳ чӵ ыӹ эӭ ії ѵѷ әӛ өӫ";
+    ηή ιΐίϊ οό υΰϋύ ωώ σς аӑӓ гѓ еѐёӗ жӂӝ зӟ ийѝӣӥ кќ оӧ уўӯӱӳ чӵ ыӹ эӭ ії ѵѷ әӛ өӫ";
 
-/// Up to `size` characters around `at`, in one line and without control characters.
+/// Up to `size` characters around `at`, in one line and without control characters, direction
+/// marks or invisible characters.
 fn excerpt(text: &str, at: usize, size: usize) -> String {
     let before = text[..at].char_indices().rev().take(size / 4).last();
     let start = before.map_or(at, |(start, _)| start);
     let end = text[start..].char_indices().nth(size);
     let end = end.map_or(text.len(), |(length, _)| start + length);
-    let line = text[start..end].replace(char::is_control, " ");
+    let line = text[start..end].replace(|c: char| c.is_control() || is_unsafe_char(c), " ");
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = |cut| if cut { "…" } else { "" };
     format!("{}{line}{}", cut(start > 0), cut(end < text.len()))
