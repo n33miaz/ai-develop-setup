@@ -15,7 +15,7 @@ import {
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import { useT, type MessageKey } from '../i18n'
 import { Panel } from './Panel'
-import styles from './UsagePanel/UsagePanel.module.css'
+import styles from './Panel.module.css'
 import { usePanelRequest, type Refusals } from './usePanelRequest'
 
 type Api = ReturnType<typeof queueApprovals>

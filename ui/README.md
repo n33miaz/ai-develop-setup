@@ -33,8 +33,7 @@ caminho que não existe, que não é uma pasta ou que não pode ser resolvido, c
 uma unidade inacessível. A fila e as aprovações continuam visíveis. Cada
 conexão autenticada tem uma geração própria: a lista, o apelido e os botões
 valem só para a geração que os recebeu, então uma reconexão volta ao aviso de
-consulta em andamento mesmo que a tela não chegue a mostrar a queda. A resposta
-que chega depois do prazo é descartada sem derrubar a conexão. `VITE_CORE_HARNESSES` (identificadores separados
+consulta em andamento mesmo que a tela não chegue a mostrar a queda. `VITE_CORE_HARNESSES` (identificadores separados
 por vírgula, padrão vazio) vale só como reserva no modo de exemplo, sem núcleo,
 onde os botões ficam desativados. `VITE_CORE_WORKDIR` escolhe o apelido de pasta,
 com padrão `default`; se o daemon não conhecer esse apelido, a interface usa o
@@ -46,6 +45,15 @@ O tamanho ajustado envia `session.resize`; `VITE_CORE_RESIZE_DEBOUNCE_MS` define
 espera após o último ajuste (padrão recomendado 150 ms, zero desliga a espera).
 Essas variáveis são lidas ao iniciar o Vite ou construir a interface; reinicie ou
 reconstrua para alterá-las. Sem callback de entrada, o componente continua só leitura.
+
+Todo pedido que só lê (`harness.list`, `queue.get`, `queue.configured`, `approval.list` e
+`usage.get`) e a autenticação (`auth.hello`) têm um prazo de resposta de 10 segundos. Quem cria o
+cliente o muda com a opção `answerTimeoutMs`, em milissegundos; `listTimeoutMs`, o nome anterior,
+vale quando ela falta, e não há variável de ambiente para isso. Vencido o prazo, a leitura falha com
+aviso e pode ser repetida; a resposta que chega depois é descartada sem derrubar a conexão. Sem
+resposta à autenticação, a tentativa de conexão falha. Comandos que mudam algo não têm esse prazo,
+porque a resposta pode chegar tarde e valer, nem `events.subscribe`, cuja confirmação espera os
+comandos enviados antes dela.
 
 O protocolo não cancela assinaturas. Por isso o cliente WebSocket mantém uma só assinatura no
 daemon por stream e conexão e reparte os eventos entre os ouvintes locais, como cada terminal

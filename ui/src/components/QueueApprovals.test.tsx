@@ -1047,3 +1047,77 @@ it('ignores the second click of a double click and a held Enter on a queue butto
   pressEnter(false)
   expect(api.start).toHaveBeenCalledOnce()
 })
+
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+
+it('does not send a form again on the second click of a double click', async () => {
+  const { api, panel, t, fill } = await openTaskForm()
+  const refresh = panel.getByRole('button', { name: t('controls.refresh') })
+  fireEvent.click(refresh, { detail: 1 })
+  await vi.waitFor(() => {
+    expect(refresh).toHaveAttribute('aria-disabled', 'false')
+  })
+  expect(api.get).toHaveBeenCalledTimes(2)
+  fireEvent.click(refresh, { detail: 2 })
+  await settle()
+  expect(api.get).toHaveBeenCalledTimes(2)
+  // The refused task stays filled in, so a second submit would be valid.
+  api.add.mockRejectedValue(new CommandRefusal(CAPACITY_EXCEEDED))
+  fill('Fix the parser')
+  const add = panel.getByRole('button', { name: t('queue.add') })
+  fireEvent.click(add, { detail: 1 })
+  await panel.findByRole('alert')
+  fireEvent.click(add, { detail: 2 })
+  await settle()
+  expect(api.add).toHaveBeenCalledOnce()
+})
+
+it('sends one request while Enter is held in a field', async () => {
+  const user = userEvent.setup()
+  const { api, panel, t, fill } = await openTaskForm()
+  api.add.mockRejectedValue(new CommandRefusal(CAPACITY_EXCEEDED))
+  fill('Fix the parser')
+  panel.getByLabelText(t('queue.taskTitle')).focus()
+  await user.keyboard('{Enter>4/}')
+  expect(await panel.findByRole('alert')).toBeVisible()
+  expect(api.add).toHaveBeenCalledOnce()
+  panel.getByLabelText(t('queue.id')).focus()
+  await user.keyboard('{Enter>4/}')
+  expect(api.get).toHaveBeenCalledTimes(2)
+  await user.keyboard('{x>3/}')
+  expect(panel.getByLabelText(t('queue.id'))).toHaveValue('queue-01xxx')
+})
+
+it('opens a panel once while Enter is held on its heading', async () => {
+  const user = userEvent.setup()
+  const api = mockApi()
+  api.list.mockResolvedValue({ approvals: [], more: false, unreadable: 0 })
+  render(<ApprovalsPanel api={api} />)
+  await user.tab()
+  await user.keyboard('{Enter>4/}')
+  expect(await screen.findByText('Nenhuma aprovação pendente.')).toBeVisible()
+  expect(api.list).toHaveBeenCalledOnce()
+})
+
+it('keeps the focus in the field while the window is in the background', async () => {
+  const { api, panel, t } = await openTaskForm()
+  const id = panel.getByLabelText(t('queue.id'))
+  id.focus()
+  // In a background window the element stays active but does not match :focus.
+  const content = id.closest('details')?.lastElementChild
+  if (!content) throw new Error('missing content')
+  const query = content.querySelector.bind(content)
+  vi.spyOn(content, 'querySelector').mockImplementation((selector: string) =>
+    selector.includes(':focus') ? null : query(selector),
+  )
+  const answer = pending<typeof stopped>()
+  api.get.mockReturnValueOnce(answer.promise)
+  await userEvent.keyboard('{Enter}')
+  expect(panel.getByText(t('controls.updating'))).toBeVisible()
+  expect(id).toHaveFocus()
+  answer.resolve(stopped)
+  await vi.waitFor(() => {
+    expect(panel.queryByText(t('controls.updating'))).toBeNull()
+  })
+  expect(id).toHaveFocus()
+})
