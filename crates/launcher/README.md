@@ -286,8 +286,9 @@ execução parou depois da troca do ponteiro e antes da linha do diário, a nova
 já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
 no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
 
-Falha ou interrupção do passo `install_package` mantém a versão anterior como atual. Se quem falha é
-o `root_launcher` ou um atalho, a versão nova já é a atual e continua sendo: corrija a causa que a
+Falha ou interrupção do passo `install_package` antes da troca do ponteiro mantém a versão anterior
+como atual. Depois da troca (na finalização do recibo, no `root_launcher` ou num atalho), a versão
+nova já é a atual e continua sendo: corrija a causa que a
 mensagem cita e rode o mesmo comando de novo, que retoma dali. A montagem
 `versions/.<versão>.partial` de uma cópia recusada ou interrompida fica no disco para inspeção, e a
 próxima tentativa da mesma versão recusa enquanto ela existir: faça backup dela e mova-a para fora
