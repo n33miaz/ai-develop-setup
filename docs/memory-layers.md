@@ -89,9 +89,13 @@ Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela f
 O corte vem depois porque metade de um segredo já não tem forma conhecida. `redact` troca por `[redacted]`:
 
 - chaves privadas em bloco `BEGIN ... PRIVATE KEY`, até o fim do texto se o bloco estiver incompleto;
-- tokens com prefixo conhecido (`PREFIXES`) e JWT;
+- tokens com prefixo conhecido (`PREFIXES`), cada um pelo alfabeto de quem o emite, e JWT;
 - valor com nome de segredo (`NAMES`): `NOME=valor`, `nome: valor`, JSON (também com escapes) e `--nome valor`;
-- cabeçalhos `Authorization` e `Cookie`, `Bearer` solto e a senha em `esquema://usuário:senha@servidor`.
+- cabeçalhos `Cookie` e `Set-Cookie`, até o fim da linha ou até as aspas que envolvem o cabeçalho inteiro;
+- credencial de `Authorization`, com ou sem aspas; nos esquemas com parâmetros (`SCHEMES`, como `Digest`), o resto do cabeçalho;
+- `Bearer` solto e a senha em `esquema://usuário:senha@servidor`.
+
+Aspas seguem uma regra só, em qualquer dessas formas: valem com escapes, com prefixo de literal (`b"`, `r#"`) e dentro de uma chamada (`Secret::new("...")`). Aspas triplas e literais com `#` podem ter várias linhas e vão até o seu fechamento, ou até o fim do texto se ele faltar. Texto colado às aspas (`abc"def"`) faz parte do valor.
 
 Na dúvida sobre o fim do segredo, a troca leva texto a mais. Um valor sem aspas depois de espaço (`senha: valor`) só é trocado com oito bytes ou mais, ou com um dígito. Segredo sem prefixo nem nome por perto não é reconhecido, e pasta e identificador da sessão não passam pela troca.
 

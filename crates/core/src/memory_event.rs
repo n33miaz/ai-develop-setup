@@ -63,42 +63,57 @@ pub fn cut(text: &str, max: usize) -> Cut<'_> {
     }
 }
 
-/// Tokens known by their prefix, with the fewest bytes that follow it. The last
-/// field asks for a word start and a digit, for prefixes found in ordinary text.
-const PREFIXES: &[(&str, usize, bool)] = &[
-    ("AGE-SECRET-KEY-1", 20, false),
-    ("AIza", 30, false),
-    ("AKIA", 16, false),
-    ("ASIA", 16, false),
-    ("GOCSPX-", 20, false),
-    ("SG.", 20, true),
-    ("dop_v1_", 20, false),
-    ("eyJ", 17, true),
-    ("gho_", 20, false),
-    ("ghp_", 20, false),
-    ("ghr_", 20, false),
-    ("ghs_", 20, false),
-    ("ghu_", 20, false),
-    ("github_pat_", 20, false),
-    ("glpat-", 16, false),
-    ("hf_", 30, true),
-    ("npm_", 30, true),
-    ("pypi-AgE", 16, false),
-    ("rk_live_", 16, false),
-    ("rk_test_", 16, false),
-    ("shpat_", 20, false),
-    ("sk-", 20, true),
-    ("sk_live_", 16, false),
-    ("sk_test_", 16, false),
-    ("whsec_", 16, false),
-    ("xapp-", 16, false),
-    ("xoxa-", 10, false),
-    ("xoxb-", 10, false),
-    ("xoxe-", 10, false),
-    ("xoxp-", 10, false),
-    ("xoxr-", 10, false),
-    ("xoxs-", 10, false),
-    ("ya29.", 20, false),
+/// What follows a prefix, by the alphabet of its issuer. `Mixed` and `Letters`
+/// belong to prefixes found in ordinary text, so they also ask for a word start.
+#[derive(Clone, Copy, PartialEq)]
+enum Tail {
+    /// Letters, digits, `_`, `-` and `.`.
+    Any,
+    /// The same, with a digit or with both cases.
+    Mixed,
+    /// Letters and digits only; a digit is not certain.
+    Letters,
+    /// Capital letters and digits only.
+    Upper,
+    /// Also `+`, `/`, `~` and `=`.
+    Base64,
+}
+
+/// Tokens known by their prefix, with the fewest bytes that follow it.
+const PREFIXES: &[(&str, usize, Tail)] = &[
+    ("AGE-SECRET-KEY-1", 20, Tail::Any),
+    ("AIza", 30, Tail::Any),
+    ("AKIA", 16, Tail::Upper),
+    ("ASIA", 16, Tail::Upper),
+    ("GOCSPX-", 20, Tail::Any),
+    ("SG.", 20, Tail::Mixed),
+    ("dop_v1_", 20, Tail::Any),
+    ("eyJ", 17, Tail::Mixed),
+    ("gho_", 20, Tail::Any),
+    ("ghp_", 20, Tail::Any),
+    ("ghr_", 20, Tail::Any),
+    ("ghs_", 20, Tail::Any),
+    ("ghu_", 20, Tail::Any),
+    ("github_pat_", 20, Tail::Any),
+    ("glpat-", 16, Tail::Any),
+    ("hf_", 30, Tail::Letters),
+    ("npm_", 30, Tail::Letters),
+    ("pypi-AgE", 16, Tail::Any),
+    ("rk_live_", 16, Tail::Any),
+    ("rk_test_", 16, Tail::Any),
+    ("shpat_", 20, Tail::Any),
+    ("sk-", 20, Tail::Mixed),
+    ("sk_live_", 16, Tail::Any),
+    ("sk_test_", 16, Tail::Any),
+    ("whsec_", 16, Tail::Base64),
+    ("xapp-", 16, Tail::Any),
+    ("xoxa-", 10, Tail::Any),
+    ("xoxb-", 10, Tail::Any),
+    ("xoxe-", 10, Tail::Any),
+    ("xoxp-", 10, Tail::Any),
+    ("xoxr-", 10, Tail::Any),
+    ("xoxs-", 10, Tail::Any),
+    ("ya29.", 20, Tail::Any),
 ];
 
 /// Whether a prefix starts with each byte; most positions of a text stop here.
@@ -130,6 +145,23 @@ const NAMES: &[&str] = &[
     "authorization",
 ];
 
+/// Schemes of an `Authorization` header, and whether the credential is a list of
+/// parameters, which takes the rest of the header.
+const SCHEMES: &[(&str, bool)] = &[
+    ("apikey", false),
+    ("aws4-hmac-sha256", true),
+    ("basic", false),
+    ("bearer", false),
+    ("digest", true),
+    ("dpop", false),
+    ("hawk", true),
+    ("negotiate", false),
+    ("ntlm", false),
+    ("oauth", true),
+    ("signature", true),
+    ("token", false),
+];
+
 /// Bytes inspected around a candidate, so that a failed match has a fixed cost.
 const WINDOW: usize = 64;
 
@@ -140,10 +172,14 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     let mut clean = String::new();
     let (mut copied, mut at) = (0, 0);
     while at < bytes.len() {
-        let Some((start, mut end)) = secret_at(bytes, at) else {
+        let Some((mut start, mut end)) = secret_at(bytes, at) else {
             at += 1;
             continue;
         };
+        // The text skipped before the value may be a token itself.
+        if let Some(token) = (at..start).find(|at| prefixed(bytes, *at).is_some()) {
+            start = token;
+        }
         // A value may hold the first line of a private key; the key ends later.
         let begin = bytes[start..end]
             .windows(10)
@@ -171,8 +207,7 @@ fn secret_at(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
             .or_else(|| flag_value(bytes, at)),
         b':' | b'=' => url_password(bytes, at).or_else(|| assigned_value(bytes, at)),
         b'b' | b'B' => bearer(bytes, at),
-        first if PREFIX_STARTS[usize::from(first)] => prefixed(bytes, at).map(|end| (at, end)),
-        _ => None,
+        _ => prefixed(bytes, at).map(|end| (at, end)),
     }
 }
 
@@ -193,31 +228,53 @@ fn private_key(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 fn prefixed(bytes: &[u8], at: usize) -> Option<usize> {
-    let rest = &bytes[at..];
-    let (prefix, min, strict) = PREFIXES
-        .iter()
-        .find(|(prefix, ..)| rest.starts_with(prefix.as_bytes()))?;
-    let tail = &rest[prefix.len()..];
-    let head = tail.get(..*min)?;
-    let upper = |b: &u8| b.is_ascii_uppercase() || b.is_ascii_digit();
-    if !head.iter().all(token_byte)
-        || (matches!(*prefix, "AKIA" | "ASIA") && !head.iter().all(upper))
-        || (*strict && !(starts_word(bytes, at) && has_digit(tail)))
-    {
+    if !PREFIX_STARTS[usize::from(bytes[at])] {
         return None;
     }
-    Some(token_end(bytes, at + prefix.len()))
+    let rest = &bytes[at..];
+    let (prefix, min, tail) = PREFIXES
+        .iter()
+        .find(|(prefix, ..)| rest.starts_with(prefix.as_bytes()))?;
+    let from = at + prefix.len();
+    let head = bytes.get(from..from + *min)?;
+    let known = match tail {
+        Tail::Any => head.iter().all(token_byte),
+        Tail::Mixed => {
+            starts_word(bytes, at) && head.iter().all(token_byte) && is_mixed(window(bytes, from))
+        }
+        Tail::Letters => starts_word(bytes, at) && head.iter().all(u8::is_ascii_alphanumeric),
+        Tail::Upper => head
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+        Tail::Base64 => head.iter().all(base64_byte),
+    };
+    if !known {
+        return None;
+    }
+    let end = if *tail == Tail::Base64 {
+        token_end(bytes, from, base64_byte)
+    } else {
+        token_end(bytes, from, token_byte)
+    };
+    (end - from >= *min).then_some(end)
 }
 
-/// `Bearer <token>` outside a header.
+/// `Bearer <token>` outside a header, with or without quotes.
 fn bearer(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     let word = bytes.get(at..at + 7)?;
     if !word.eq_ignore_ascii_case(b"bearer ") || !starts_word(bytes, at) {
         return None;
     }
-    let start = at + 7;
-    let end = token_end(bytes, start);
-    (end - start >= 16 && has_digit(&bytes[start..end])).then_some((start, end))
+    let start = skip_blanks(bytes, at + 7);
+    let open = literal(bytes, start);
+    // Before the end is searched for: it may be far, and many may be refused.
+    let near = window(bytes, open.map_or(start, |open| open.inside));
+    let digit = near.iter().position(u8::is_ascii_digit)?;
+    let (start, end) = match open {
+        Some(open) => quoted(bytes, start, open)?,
+        None => (start, token_end(bytes, start, base64_byte)),
+    };
+    (end - start >= 16 && digit < end - start).then_some((start, end))
 }
 
 /// The password of `scheme://user:password@host`.
@@ -256,15 +313,17 @@ fn assigned_value(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     if let [rest @ .., b']'] = name {
         name = rest;
     }
+    let mut quoted_name = false;
     if let [rest @ .., quote] = name
         && is_quote(*quote)
     {
         name = &rest[..rest.len() - backslashes(rest)];
+        quoted_name = true;
     }
     let ends_with = |end: &[u8]| {
         name.len() >= end.len() && name[name.len() - end.len()..].eq_ignore_ascii_case(end)
     };
-    let cookie = bytes[at] == b':' && ends_with(b"cookie");
+    let cookie = (bytes[at] == b':' || quoted_name) && ends_with(b"cookie");
     // A bare PWD is the current folder.
     if !cookie && !names_secret(name) && !ends_with(b"_pwd") && !ends_with(b";pwd") {
         return None;
@@ -275,68 +334,267 @@ fn assigned_value(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
         after += 1;
     }
     let start = skip_blanks(bytes, after);
-    if cookie && bytes.get(start).is_some_and(|b| !is_quote(*b)) {
-        let line = until(&bytes[start..], |b| b == b'\n' || is_quote(b));
-        return (!line.is_empty()).then_some((start, start + line.len()));
+    let parameters = bytes[at] == b':'
+        && ends_with(b"authorization")
+        && scheme(&bytes[start..word_end(bytes, start).0]) == Some(true);
+    if (cookie || parameters) && literal(bytes, start).is_none() {
+        let around = if quoted_name {
+            None
+        } else {
+            quote_before(name)
+        };
+        let end = header_end(bytes, start, around);
+        return (end > start).then_some((start, end));
     }
     value(bytes, start, start > after)
 }
 
+/// Whether the rest of the header belongs to the scheme, if the word is one.
+fn scheme(word: &[u8]) -> Option<bool> {
+    let known = |(name, _): &&(&str, bool)| word.eq_ignore_ascii_case(name.as_bytes());
+    SCHEMES.iter().find(known).map(|(_, rest)| *rest)
+}
+
 /// The value that starts at `start`. A loose one follows a blank, as words do in
-/// prose and types do in code, so it needs eight bytes or a digit.
+/// prose and types do in code, so it needs eight bytes, a digit or quotes.
 fn value(bytes: &[u8], start: usize, loose: bool) -> Option<(usize, usize)> {
-    let slashes = until(&bytes[start..], |b| b != b'\\').len();
-    if bytes.get(start + slashes).is_some_and(|b| is_quote(*b)) {
-        return quoted(bytes, start, slashes);
+    if let Some(open) = literal(bytes, start) {
+        return quoted(bytes, start, open);
     }
-    let word_end = |from: usize| {
-        let ends = |b: u8| b.is_ascii_whitespace() || is_quote(b) || b == b'&';
-        from + until(&bytes[from..], ends).len()
-    };
-    let mut end = word_end(start);
-    let scheme = &bytes[start..end];
-    if [&b"bearer"[..], b"basic", b"token", b"apikey"]
-        .iter()
-        .any(|name| scheme.eq_ignore_ascii_case(name))
-    {
-        end = word_end(skip_blanks(bytes, end));
-    }
-    if bytes.get(end).is_some_and(|b| is_quote(*b)) {
-        let slashes = backslashes(&bytes[start..end]);
-        end -= slashes;
-        // `b"..."` and `String::from("...")`: the secret is inside the quotes.
-        let literal = matches!(&bytes[start..end], [.., b'('] | [b'b' | b'f' | b'r' | b'u']);
-        if literal && let Some(inside) = quoted(bytes, end, slashes) {
-            return Some(inside);
+    let (mut end, mut joined) = word_end(bytes, start);
+    if scheme(&bytes[start..end]).is_some() {
+        let credential = skip_blanks(bytes, end);
+        if credential > end {
+            if let Some(open) = literal(bytes, credential)
+                && let Some(inside) = quoted(bytes, credential, open)
+            {
+                return Some(inside);
+            }
+            (end, joined) = word_end(bytes, credential);
         }
     }
     let found = &bytes[start..end];
-    let long_enough = !loose || found.len() >= 8 || found.iter().any(u8::is_ascii_digit);
-    (!found.is_empty() && long_enough).then_some((start, end))
+    let enough = !loose || joined || found.len() >= 8 || found.iter().any(u8::is_ascii_digit);
+    (!found.is_empty() && enough).then_some((start, end))
 }
 
-/// The inside of quotes opened after `slashes` backslashes at `at`, up to the
-/// quote that closes them or the end of the line.
-fn quoted(bytes: &[u8], at: usize, slashes: usize) -> Option<(usize, usize)> {
-    let quote = bytes[at + slashes];
-    let mut start = at + slashes + 1;
-    if bytes[start..].starts_with(&[quote, quote]) {
-        start += 2;
+/// An opening quote: how it is escaped and what has to close it.
+#[derive(Clone, Copy)]
+struct Quote {
+    byte: u8,
+    slashes: usize,
+    /// Number of `#` before the quote of a raw string.
+    hashes: usize,
+    triple: bool,
+    /// Where the text inside starts.
+    inside: usize,
+}
+
+/// The quote at `at`, after any `#` and backslashes.
+fn quote_at(bytes: &[u8], at: usize) -> Option<Quote> {
+    let hashes = until(&bytes[at..], |b| b != b'#').len();
+    let slashes = until(&bytes[at + hashes..], |b| b != b'\\').len();
+    let position = at + hashes + slashes;
+    let byte = *bytes.get(position).filter(|b| is_quote(**b))?;
+    let mut quote = Quote {
+        byte,
+        slashes,
+        hashes,
+        triple: false,
+        inside: position + 1,
+    };
+    if hashes == 0 && repeats(bytes, quote.inside, &quote) {
+        quote.triple = true;
+        quote.inside += 2 * (slashes + 1);
     }
-    let mut run = 0;
-    let mut end = start;
-    while let Some(&b) = bytes.get(end).filter(|b| **b != b'\n') {
-        if b == quote && slashes == 0 && run % 2 == 0 {
-            break;
+    Some(quote)
+}
+
+/// Whether the same quote, escaped the same way, comes twice more.
+fn repeats(bytes: &[u8], from: usize, quote: &Quote) -> bool {
+    let one = quote.slashes + 1;
+    (0..2).all(|index| {
+        let at = from + index * one;
+        bytes.get(at + quote.slashes) == Some(&quote.byte)
+            && bytes[at..at + quote.slashes].iter().all(|b| *b == b'\\')
+    })
+}
+
+/// The quote that opens the string at `start`: alone, with the letters of a
+/// literal (`b"`, `r#"`) or inside calls and references (`Secret::new(&b"`).
+fn literal(bytes: &[u8], start: usize) -> Option<Quote> {
+    const LETTERS: [&[u8]; 10] = [
+        b"b", b"c", b"f", b"r", b"u", b"br", b"cr", b"fr", b"rb", b"rf",
+    ];
+    let near = window(bytes, start);
+    let mut opens = true;
+    for (index, b) in near.iter().enumerate() {
+        if opens {
+            let letters = until(&near[index..], |b| !b.is_ascii_alphabetic());
+            let known = letters.is_empty()
+                || LETTERS
+                    .iter()
+                    .any(|name| letters.eq_ignore_ascii_case(name));
+            // `&'a str` is a lifetime.
+            let lifetime = *b == b'\'' && near[..index].ends_with(b"&");
+            if known
+                && !lifetime
+                && let Some(quote) = quote_at(bytes, start + index + letters.len())
+            {
+                return Some(quote);
+            }
         }
-        if b == quote && slashes > 0 && run <= slashes {
-            end -= run;
-            break;
+        opens = match b {
+            b'(' => true,
+            b'&' | b'$' | b'@' if opens => true,
+            _ if b.is_ascii_whitespace() && opens && index > 0 => true,
+            b'_' | b':' | b'.' | b'!' | b'<' | b'>' => false,
+            _ if b.is_ascii_alphabetic() => false,
+            // A digit is more common in a secret than in the name of a call.
+            _ => return None,
+        };
+    }
+    None
+}
+
+/// The inside of the quote, up to the one that closes it. When more text is
+/// joined to the closing quote, everything from `start` to the end of the word.
+fn quoted(bytes: &[u8], start: usize, open: Quote) -> Option<(usize, usize)> {
+    let (end, after) = closing(bytes, &open);
+    if joins(bytes, after) {
+        return Some((start, word_end(bytes, after).0));
+    }
+    (end > open.inside).then_some((open.inside, end))
+}
+
+/// Where the text inside the quote ends, and where the text after it starts.
+/// Triple and raw strings may have many lines; the others end with theirs.
+fn closing(bytes: &[u8], open: &Quote) -> (usize, usize) {
+    let mut run = 0;
+    let mut end = open.inside;
+    while let Some(&b) = bytes.get(end) {
+        if !open.triple && open.hashes == 0 && line_ends(bytes, end) {
+            return (end, end);
+        }
+        if b == open.byte {
+            let next = end + 1;
+            if run < open.slashes {
+                // The quote around the whole string.
+                return (end - run, next);
+            }
+            if open.hashes > 0 {
+                let hashes = bytes[next..].iter().take(open.hashes);
+                if hashes.filter(|b| **b == b'#').count() == open.hashes {
+                    return (end - open.slashes, next + open.hashes);
+                }
+            } else if closes(open, run) && !open.triple {
+                return (end - open.slashes, next);
+            } else if closes(open, run) && repeats(bytes, next, open) {
+                return (end - open.slashes, next + 2 * (open.slashes + 1));
+            }
         }
         run = if b == b'\\' { run + 1 } else { 0 };
         end += 1;
     }
-    (end > start).then_some((start, end))
+    (end, end)
+}
+
+/// Whether a quote after `run` backslashes is not part of the text inside.
+fn closes(open: &Quote, run: usize) -> bool {
+    if open.slashes == 0 {
+        run.is_multiple_of(2)
+    } else {
+        run <= open.slashes
+    }
+}
+
+/// Whether the text after a quote continues the same word, as in `a"b"c`.
+fn joins(bytes: &[u8], after: usize) -> bool {
+    let near = window(bytes, after);
+    let mut at = 0;
+    loop {
+        let slashes = until(&near[at..], |b| b != b'\\').len();
+        match near.get(at + slashes) {
+            Some(b) if is_quote(*b) => at += slashes + 1,
+            None => return near.len() == WINDOW,
+            Some(_) if slashes > 0 => return false,
+            Some(b) => return !b.is_ascii_whitespace() && !b",;:.)]}<>&|".contains(b),
+        }
+    }
+}
+
+/// End of the unquoted word at `from`, and whether it has quoted parts.
+fn word_end(bytes: &[u8], from: usize) -> (usize, bool) {
+    let mut joined = false;
+    let mut run = 0;
+    let mut end = from;
+    while let Some(&b) = bytes.get(end) {
+        if b.is_ascii_whitespace() || b == b'&' {
+            break;
+        }
+        if is_quote(b) && run == 1 && bytes.get(end + 1) == Some(&b) {
+            // `'it'\''s'` in a shell: the escaped quote is text, the next one opens.
+            (run, end) = (0, end + 1);
+            continue;
+        }
+        if is_quote(b) {
+            // `{"` starts an object, not a value.
+            let object = bytes[from..end - run] == *b"{";
+            let open = quote_at(bytes, end - run);
+            let Some(open) = open.filter(|_| !object && joins(bytes, end + 1)) else {
+                return (end - run, joined);
+            };
+            (joined, run) = (true, 0);
+            end = closing(bytes, &open).1;
+            continue;
+        }
+        run = if b == b'\\' { run + 1 } else { 0 };
+        end += 1;
+    }
+    (end, joined)
+}
+
+/// The quote right before the header whose name ends the text.
+fn quote_before(name: &[u8]) -> Option<Quote> {
+    let near = &name[name.len().saturating_sub(WINDOW)..];
+    let word = near
+        .iter()
+        .rev()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+        .count();
+    let [rest @ .., byte] = name[..name.len() - word].trim_ascii_end() else {
+        return None;
+    };
+    is_quote(*byte).then(|| Quote {
+        byte: *byte,
+        slashes: backslashes(rest),
+        hashes: 0,
+        triple: false,
+        inside: name.len() - word,
+    })
+}
+
+/// End of a header: its line, or the quote that closes the one around it.
+fn header_end(bytes: &[u8], from: usize, around: Option<Quote>) -> usize {
+    let mut run = 0;
+    let mut end = from;
+    while end < bytes.len() && !line_ends(bytes, end) {
+        if let Some(around) = around.filter(|q| q.byte == bytes[end] && closes(q, run)) {
+            let open = quote_at(bytes, end - run.min(around.slashes));
+            let Some(open) = open.filter(|_| joins(bytes, end + 1)) else {
+                return end - run.min(around.slashes);
+            };
+            (end, run) = (closing(bytes, &open).1, 0);
+            continue;
+        }
+        run = if bytes[end] == b'\\' { run + 1 } else { 0 };
+        end += 1;
+    }
+    end
+}
+
+fn line_ends(bytes: &[u8], at: usize) -> bool {
+    matches!(bytes[at..], [b'\n', ..] | [b'\r'] | [b'\r', b'\n', ..])
 }
 
 /// Whether the text ends with one of [`NAMES`].
@@ -367,17 +625,22 @@ fn token_byte(b: &u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
 }
 
+fn base64_byte(b: &u8) -> bool {
+    token_byte(b) || matches!(b, b'+' | b'/' | b'~' | b'=')
+}
+
 /// End of the token that starts at `from`, without the period of a sentence.
-fn token_end(bytes: &[u8], from: usize) -> usize {
-    let token = until(&bytes[from..], |b| !token_byte(&b));
+fn token_end(bytes: &[u8], from: usize, allowed: fn(&u8) -> bool) -> usize {
+    let token = until(&bytes[from..], |b| !allowed(&b));
     let dots = token.iter().rev().take_while(|b| **b == b'.').count();
     from + token.len() - dots
 }
 
-fn has_digit(text: &[u8]) -> bool {
-    until(window(text, 0), |b| !token_byte(&b))
-        .iter()
-        .any(u8::is_ascii_digit)
+/// Whether the token that starts the text has a digit or both cases.
+fn is_mixed(text: &[u8]) -> bool {
+    let token = until(text, |b| !token_byte(&b));
+    let has = |kind: fn(&u8) -> bool| token.iter().any(kind);
+    has(u8::is_ascii_digit) || (has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase))
 }
 
 fn is_quote(b: u8) -> bool {
