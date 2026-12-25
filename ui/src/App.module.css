@@ -24,6 +24,9 @@
 }
 
 .header {
+  /* Acima de `.body` preso, que numa janela baixa alcança o cabeçalho. */
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -146,11 +149,10 @@
   }
 }
 
-/* Com o teclado aberto a página não cabe: o terminal em uso, ou o menu aberto, fica preso ao fim da
-   parte visível, sobre os avisos. Numa janela mais baixa ele cobriria o cabeçalho; ali a página só rola. */
+/* Com o teclado aberto a página não cabe: o terminal ou o menu com o foco fica preso ao fim da parte
+   visível, sobre os avisos. Numa janela mais baixa que 24rem sobraria pouco dele; ali a página só rola. */
 @media (width < 48rem) and (height >= 24rem) {
-  .body:focus-within,
-  .body:has(> [data-open='true']) {
+  .body:focus-within {
     position: sticky;
     bottom: 0;
     background: var(--bg);

@@ -300,7 +300,10 @@ async function checkSafeArea({ send, evaluate }) {
               box.top >= ${insets.top} && box.bottom <= innerHeight - ${insets.bottom} &&
               box.left >= ${insets.left} && box.right <= innerWidth - ${insets.right}
             const small = element.closest('header') && Math.min(box.width, box.height) < 44
-            if (free && !small) return ''
+            const middle = [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
+            const covered =
+              element.closest('header') && !element.contains(document.elementFromPoint(...middle))
+            if (free && !small && !covered) return ''
             return (element.textContent.trim() || 'last line') + ' ' + JSON.stringify(box)
           })
           .filter(Boolean)
@@ -313,6 +316,37 @@ async function checkSafeArea({ send, evaluate }) {
     })
   }
   const clickMenu = () => evaluate(`document.querySelector('header button').click()`)
+  // Walks the page with Tab until the terminal takes the key; no stop may be under something else.
+  async function checkTabOrder(name, modifiers = 0) {
+    let inMenu = false
+    for (let press = 0; press < 30; press++) {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await send('Input.dispatchKeyEvent', {
+          type,
+          key: 'Tab',
+          code: 'Tab',
+          windowsVirtualKeyCode: 9,
+          modifiers,
+        })
+      }
+      const stop = await evaluate(`(() => {
+        const element = document.activeElement
+        if (!element || element === document.body) return { done: false }
+        if (element.matches('.xterm-helper-textarea')) return { done: true }
+        const box = element.getBoundingClientRect()
+        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
+        return {
+          done: Boolean(element.closest('header')) && ${modifiers !== 0},
+          menu: Boolean(element.closest('nav')),
+          hidden: element.contains(hit) ? '' : element.textContent.trim(),
+        }
+      })()`)
+      assert.ok(!stop.hidden, `${name}: focus is hidden on ${stop.hidden}`)
+      inMenu ||= Boolean(stop.menu)
+      if (stop.done) return assert.ok(inMenu || modifiers, `${name}: Tab never reached the menu`)
+    }
+    assert.fail(`${name}: Tab did not get to the end`)
+  }
   const upright = { top: 47, right: 0, bottom: 34, left: 0 }
   const sideways = { top: 0, right: 47, bottom: 21, left: 47 }
 
@@ -321,7 +355,30 @@ async function checkSafeArea({ send, evaluate }) {
   await check('Phone with the menu open', [390, 844], upright, [header, menu])
   await check('Short window with the menu open', [390, 480], upright, [header, menu])
   await clickMenu()
+  await check('Narrow window', [360, 560], { top: 0, right: 0, bottom: 0, left: 0 }, [header])
+  await clickMenu()
+  await check(
+    'Narrow window with the menu open',
+    [360, 560],
+    {
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+    },
+    [header, menu],
+  )
+  await evaluate(`document.querySelector('header button').focus()`)
+  await checkTabOrder('Tab from the Menu button')
+  await evaluate(`[...document.querySelectorAll('nav button')].at(-1).focus()`)
+  await checkTabOrder('Shift+Tab from the open menu', 8)
+  await clickMenu()
   await evaluate(`document.querySelector('.xterm-helper-textarea').focus({ preventScroll: true })`)
+  // 24rem: the shortest window that still pins the terminal.
+  await check('Lowest pinned window', [360, 384], { top: 0, right: 0, bottom: 0, left: 0 }, [
+    header,
+  ])
+  await check('Lowest pinned window under a status bar', [390, 384], upright, [header])
   await check('Phone with its keyboard open', [390, 480], { ...upright, bottom: 0 }, [
     header,
     lastLine,
