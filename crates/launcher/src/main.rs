@@ -23,7 +23,6 @@ mod journal;
 mod plan;
 mod powershell_check;
 mod rollback;
-#[allow(dead_code)]
 mod shortcuts;
 mod supervisor;
 mod tool_status;
