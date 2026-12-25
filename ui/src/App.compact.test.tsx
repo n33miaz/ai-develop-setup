@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { createFakeCoreClient } from './api'
@@ -99,5 +99,34 @@ it('closes the menu with Escape and gives focus back to its button', async () =>
     expect(menu).toHaveFocus()
   } finally {
     media.mockRestore()
+  }
+})
+
+it('leaves Escape to a focused terminal in screen reader mode', async () => {
+  const matchMedia = window.matchMedia.bind(window)
+  const media = vi
+    .spyOn(window, 'matchMedia')
+    .mockImplementation((query) =>
+      Object.assign(matchMedia(query), { matches: query === '(width < 48rem)' }),
+    )
+  try {
+    const user = userEvent.setup()
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={createFakeCoreClient()} />
+      </I18nContext>,
+    )
+    await user.click(screen.getByRole('switch', { name: 'Screen reader mode' }))
+    const menu = screen.getByRole('button', { name: 'Menu' })
+    await user.click(menu)
+    const terminal = document.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')
+    if (!terminal) throw new Error('missing terminal input')
+    terminal.focus()
+    fireEvent.keyDown(terminal, { key: 'Escape', keyCode: 27 })
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    expect(terminal).toHaveFocus()
+  } finally {
+    media.mockRestore()
+    localStorage.clear()
   }
 })

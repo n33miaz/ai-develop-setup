@@ -1372,7 +1372,7 @@ describe('session streams across connections', () => {
     expect(screen.getByText('No sessions.')).toBeInTheDocument()
   })
 
-  it('marks a session opened here whose events are gone after a reconnect', async () => {
+  it('keeps a session closable when its events are gone after a reconnect', async () => {
     const client = createFakeCoreClient(CATALOG)
     const { id } = await openSession(client)
     drop(client)
@@ -1381,6 +1381,28 @@ describe('session streams across connections', () => {
       client.end(`session/${id}`, -32004)
     })
     expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Ended')
+    const close = screen.getByRole('button', { name: 'Close session' })
+    const send = vi.spyOn(client, 'send').mockImplementationOnce((command) =>
+      Promise.resolve({
+        jsonrpc: '2.0',
+        id: command.id,
+        error: { code: -32603, message: 'service unavailable' },
+      }),
+    )
+    fireEvent.click(close)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not close Opened here.')
+
+    // O núcleo já não conhece a sessão: não há mais o que fechar.
+    send.mockImplementationOnce((command) =>
+      Promise.resolve({
+        jsonrpc: '2.0',
+        id: command.id,
+        error: { code: -32602, message: 'unknown session' },
+      }),
+    )
+    fireEvent.click(close)
+    expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('stops following the opened sessions when the screen goes away', async () => {

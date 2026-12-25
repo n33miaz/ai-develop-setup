@@ -243,6 +243,8 @@ export function App({
   } | null>(null)
 
   const [statuses, setStatuses] = useState<SessionStatuses>({})
+  // Sessões cujo fim não foi confirmado: a assinatura refeita foi recusada, mas podem ocupar uma vaga.
+  const [unconfirmedEnds, setUnconfirmedEnds] = useState<ReadonlySet<string>>(new Set())
 
   const [closingIds, setClosingIds] = useState<ReadonlySet<string>>(new Set())
 
@@ -356,6 +358,7 @@ export function App({
           if (resumed) markSession(id, 'setupFailed')
           else finishSession(id)
         } else {
+          if (resumed) setUnconfirmedEnds((previous) => new Set(previous).add(id))
           markSession(id, 'ended')
         }
       })
@@ -692,10 +695,7 @@ export function App({
   }
 
   const warningMessages = sessions
-    .filter(
-      ({ id, status }) =>
-        (status === 'closing' || status === 'setupFailed') && warnings.has('close:' + id),
-    )
+    .filter(({ id, status }) => status && warnings.has('close:' + id))
     .map(({ displayName }) =>
       t('session.closeFailed', { name: displayName ?? t('session.unnamed') }),
     )
@@ -766,6 +766,7 @@ export function App({
             {sessionNotices.join(' ')}
           </p>
           {(session?.status === 'closing' ||
+            (session?.status === 'ended' && unconfirmedEnds.has(session.id)) ||
             (session?.status === 'setupFailed' &&
               generation !== setupGenerations.get(session.id))) && (
             <button
