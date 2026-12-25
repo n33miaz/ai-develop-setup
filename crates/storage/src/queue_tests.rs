@@ -731,3 +731,45 @@ fn a_queue_tail_removed_in_the_file_stops_a_repeated_read() {
         );
     }
 }
+
+#[test]
+fn a_failed_check_of_the_whole_log_stops_the_next_queue_read() {
+    type Check = fn(&mut EventLog) -> Result<(), StorageError>;
+    let checks: [(&str, Check); 2] = [
+        ("verify_chain", |log| log.verify_chain().map(drop)),
+        ("pending_approvals", |log| {
+            log.pending_approvals(10, &mut |_| true).map(drop)
+        }),
+    ];
+    for (what, check) in checks {
+        let fixture = Fixture::new();
+        let anchor = MemoryAnchor::default();
+        drop(queue_before_others(&fixture, &anchor, 20));
+        let blob = data_ct(&fixture.db(), 10);
+        let mut log = open(&fixture.db(), &anchor, "").unwrap();
+        read_back(&log).unwrap();
+        // A row of another stream, outside SQLite: only a check of the whole log sees it.
+        flip_in_file(&fixture.db(), &blob);
+        // Drops the pages this connection still holds.
+        read_back(&log).unwrap();
+        let broken = StorageError::ChainBroken { position: 10 };
+        assert_eq!(check(&mut log), Err(broken), "{what}");
+        for _ in 0..2 {
+            assert_eq!(read_back(&log), Err(broken), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_queue_read_does_not_replace_the_check_of_the_next_append() {
+    let fixture = Fixture::new();
+    let anchor = MemoryAnchor::default();
+    let mut log = queue_before_others(&fixture, &anchor, 20);
+    let mut other = open(&fixture.db(), &anchor, "").unwrap();
+    other.append(&other_event(21)).unwrap();
+    read_back(&log).unwrap();
+    let (appended, rows) = rows_read(|| log.append(&other_event(22)));
+    appended.unwrap();
+    assert_eq!(rows, 27);
+    assert_eq!(rows_read(|| log.append(&other_event(23)).unwrap()).1, 0);
+}
