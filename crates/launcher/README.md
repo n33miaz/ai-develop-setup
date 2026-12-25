@@ -277,7 +277,8 @@ do arquivo que ficou lá. Um lançador de outra versão instalada é trocado; se
 em uso, fica, e o comando avisa. Qualquer outro arquivo com esse nome faz o passo falhar sem ser
 tocado. Em seguida, um atalho registrado e intacto cujo destino não existe é removido e criado de
 novo, apontando para a raiz. O `--update` faz o mesmo depois de concluir, mas não troca um lançador
-que já está lá e só avisa se essa etapa falhar.
+que já está lá, não faz nada com `--dry-run` e só avisa se essa etapa falhar. Um atalho que a pessoa
+apagou não volta no `--update`; um que sumiu numa troca interrompida volta.
 
 O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
 `already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
@@ -285,7 +286,9 @@ execução parou depois da troca do ponteiro e antes da linha do diário, a nova
 já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
 no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
 
-Falha ou interrupção mantém a versão anterior como atual. A montagem
+Falha ou interrupção do passo `install_package` mantém a versão anterior como atual. Se quem falha é
+o `root_launcher` ou um atalho, a versão nova já é a atual e continua sendo: corrija a causa que a
+mensagem cita e rode o mesmo comando de novo, que retoma dali. A montagem
 `versions/.<versão>.partial` de uma cópia recusada ou interrompida fica no disco para inspeção, e a
 próxima tentativa da mesma versão recusa enquanto ela existir: faça backup dela e mova-a para fora
 da instalação antes de tentar de novo. A remoção automática dessa montagem ainda não existe.
@@ -459,8 +462,9 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
   em execução sai `blocked`, sem apagar nada; com outro arquivo dentro (por exemplo, `installer.toml`),
   a pasta fica e sai `preserved`.
 - `root_launcher`: apaga `ads-launcher.exe` da raiz se o SHA-256 é um dos registrados no diário;
-  alterado, sai `blocked`. Também fica, `blocked`, enquanto as versões ou a pasta de controle não
-  puderem ser removidas, para a desinstalação poder ser repetida. Um programa em execução não remove a
+  alterado, sai `blocked`. Também fica, `blocked`, enquanto o item das versões ou o da pasta de
+  controle estiver `blocked`, para a desinstalação poder ser repetida; uma pasta de controle
+  `preserved` não o segura. Um programa em execução não remove a
   si mesmo no Windows: o motivo cita o arquivo a apagar depois de fechar o programa.
 - `folder:<nome>`: pastas de dados são sempre `preserved`; nunca são tocadas.
 - `install_folder`: só é removida (diário primeiro, depois a pasta vazia, sem recursão) quando não

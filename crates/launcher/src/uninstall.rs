@@ -9,7 +9,7 @@ use std::{
 use serde::Serialize;
 
 use crate::{
-    install::LAUNCHER_FILE,
+    install::{self, LAUNCHER_FILE},
     installer_apply::{self, LAUNCHER_STEP},
     installer_config::InstallerConfig,
     journal,
@@ -17,6 +17,7 @@ use crate::{
 
 /// Report id of the control folder that a start creates in the product root.
 pub(crate) const CONTROL_ITEM: &str = "control_folder";
+pub(crate) const LAUNCHER_CHANGED: &str = "the launcher changed since it was installed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +94,28 @@ impl ControlFiles {
     }
 }
 
+/// Whether the control folder holds only plain files with known names, which uninstall removes.
+fn only_control_files(folder: &Path, control: &ControlFiles) -> bool {
+    let names: Vec<&str> = control.names().collect();
+    has_other_entries(folder, &names) == Ok(false)
+        && names.iter().all(|name| {
+            fs::symlink_metadata(folder.join(name))
+                .map_or(true, |meta| meta.is_file() && !is_link_metadata(&meta))
+        })
+}
+
+/// The digest of the launcher in the product root; `None` when there is none.
+pub(crate) fn launcher_digest(root: &Path) -> io::Result<Option<String>> {
+    let found = ads_private_dir::ControlDir::open_user_owned(root, false)
+        .and_then(|dir| dir.open_private_file(LAUNCHER_FILE))
+        .and_then(install::digest_of);
+    match found {
+        Ok(digest) => Ok(Some(digest)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn folder_outside_root(root: &Path, path: &Path) -> bool {
     path != root
         && (!path.is_absolute()
@@ -127,7 +150,9 @@ pub(crate) fn run_command(local_app_data: Option<OsString>) -> Result<Report, St
     };
     let completed = journal::completed(&dir, &config.apply_journal_file)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
-    plan(&config, &root, &completed)
+    let launchers = journal::completion_details(&dir, &config.apply_journal_file, LAUNCHER_STEP)
+        .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
+    plan(&config, &root, &completed, &launchers)
 }
 
 /// Whether `folder` holds an entry other than `known`, compared by exact name.
@@ -149,6 +174,7 @@ pub(crate) fn plan(
     config: &InstallerConfig,
     root: &Path,
     completed: &[String],
+    launchers: &[String],
 ) -> Result<Report, String> {
     let mut items = Vec::new();
     let mut preserved = false;
@@ -159,14 +185,18 @@ pub(crate) fn plan(
     for step in completed {
         if step == LAUNCHER_STEP {
             let path = root.join(LAUNCHER_FILE);
-            if is_link(&path) {
-                unknown = true;
-                let reason = "the launcher is a link".to_owned();
-                items.push(item(step, Action::NotRemovable, &path, Some(reason)));
-            } else if fs::symlink_metadata(&path).is_ok() {
-                known.push(LAUNCHER_FILE);
-                items.push(item(step, Action::RemoveFile, &path, None));
-            }
+            let reason = match launcher_digest(root) {
+                Ok(None) => continue,
+                Ok(Some(digest)) if launchers.contains(&digest) => {
+                    known.push(LAUNCHER_FILE);
+                    items.push(item(step, Action::RemoveFile, &path, None));
+                    continue;
+                }
+                Ok(Some(_)) => LAUNCHER_CHANGED.to_owned(),
+                Err(error) => error.to_string(),
+            };
+            unknown = true;
+            items.push(item(step, Action::NotRemovable, &path, Some(reason)));
             continue;
         }
         if step == "install_folder"
@@ -241,8 +271,7 @@ pub(crate) fn plan(
     {
         let folder = root.join(&control.folder);
         if fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) && !is_link(&folder) {
-            let names: Vec<&str> = control.names().collect();
-            if has_other_entries(&folder, &names) == Ok(false) {
+            if only_control_files(&folder, &control) {
                 known.push(&control.folder);
                 items.push(item(CONTROL_ITEM, Action::RemoveFolder, &folder, None));
             } else {

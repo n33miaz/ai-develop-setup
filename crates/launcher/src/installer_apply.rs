@@ -28,6 +28,10 @@ pub(crate) const CONSENT_FLAG: &str = "--consent";
 pub(crate) const PACKAGE_STEP: &str = "install_package";
 /// Places the launcher of the package in the product root; its detail is the digest of the file.
 pub(crate) const LAUNCHER_STEP: &str = "root_launcher";
+/// Journal detail of a shortcut about to be removed and created again. Until the new one is
+/// recorded the step counts as failed, which tells an interrupted repair from a user's deletion.
+#[cfg(windows)]
+const REPLACING: &str = "replacing a shortcut whose target does not exist";
 /// Ids of the read-only status queries: `tool_status:<tool>`.
 pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
 /// Id of the read-only PowerShell readiness check.
@@ -307,6 +311,8 @@ pub(crate) struct FolderRunner {
     pub(crate) powershell: Option<PowershellProbe>,
     observed: Vec<(String, ToolState, Option<&'static str>)>,
     powershell_status: Option<PowershellStatus>,
+    /// Digest of the launcher the package step placed or found in the product root.
+    placed: Option<String>,
 }
 
 impl Runner for FolderRunner {
@@ -411,12 +417,16 @@ impl Runner for PackageRunner {
         let version = match &step.kind {
             StepKind::InstallPackage(version) => version,
             StepKind::PlaceLauncher(version) => {
-                return match package.product.place_launcher(version, true) {
-                    Ok(Some(Placed::Written(_))) => Ok(Outcome::Done),
-                    Ok(Some(Placed::Unchanged(_) | Placed::Kept(_))) => Ok(Outcome::AlreadyDone),
-                    Ok(None) => Err("the installed version has no launcher".into()),
-                    Err(error) => Err(error.to_string()),
+                let placed = package.product.place_launcher(version, true);
+                let (outcome, digest) = match placed.map_err(|error| error.to_string())? {
+                    Some(Placed::Written(digest)) => (Outcome::Done, digest),
+                    Some(Placed::Unchanged(digest) | Placed::Kept(digest)) => {
+                        (Outcome::AlreadyDone, digest)
+                    }
+                    None => return Err("the installed version has no launcher".into()),
                 };
+                self.1.placed = Some(digest);
+                return Ok(outcome);
             }
             _ => return self.1.run(step),
         };
@@ -453,7 +463,7 @@ impl Runner for PackageRunner {
     fn detail(&mut self, step: &Step) -> Option<String> {
         match &step.kind {
             StepKind::InstallPackage(version) => Some(version.clone()),
-            StepKind::PlaceLauncher(_) => self.0.product.stable_launcher_digest().ok()?,
+            StepKind::PlaceLauncher(_) => self.1.placed.clone(),
             _ => self.1.detail(step),
         }
     }
@@ -588,15 +598,13 @@ fn apply_shortcut(
     file: &str,
 ) -> Result<Outcome, crate::shortcuts::win::StepError> {
     use crate::shortcuts::win;
-    if points_nowhere(link)
-        && let Err(reason) = win::remove(link, dir, file)
-    {
-        let detail = reason.to_string();
-        let journal = journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(&detail));
-        return Err(win::StepError::Step {
+    if points_nowhere(link) {
+        journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(REPLACING))
+            .map_err(win::StepError::Journal)?;
+        win::remove(link, dir, file).map_err(|reason| win::StepError::Step {
             reason,
-            journal: journal.err(),
-        });
+            journal: None,
+        })?;
     }
     win::apply(link, dir, file)
 }
@@ -605,7 +613,24 @@ fn apply_shortcut(
 fn points_nowhere(link: &crate::shortcuts::Shortcut) -> bool {
     link.target.is_file()
         && crate::doctor::shortcut_target(&link.path)
-            .is_some_and(|target| crate::doctor::is_missing(&target))
+            .is_some_and(|target| crate::doctor::target_present(&target) == Some(false))
+}
+
+/// Whether an update repairs this shortcut: the installer created it, and it either points
+/// nowhere or is missing because an earlier replacement did not finish.
+#[cfg(windows)]
+fn needs_repair(
+    link: &crate::shortcuts::Shortcut,
+    dir: &ads_private_dir::ControlDir,
+    file: &str,
+) -> io::Result<bool> {
+    let step = link.step_id();
+    let journal = journal::Locked::open(dir, file)?;
+    let unfinished = journal.completed_detail(&step).is_none()
+        && link.target.is_file()
+        && std::fs::symlink_metadata(&link.path)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    Ok(journal.receipts(&step).next().is_some() && (unfinished || points_nowhere(link)))
 }
 
 /// What an update adds to an installation made before the launcher had its place in the product
@@ -650,14 +675,13 @@ pub(crate) fn repair_start(env: UserEnv, protected: &[PathBuf]) -> Result<Vec<St
     }
     #[cfg(windows)]
     {
-        let recorded = journal::completed(&dir, file).map_err(|error| error.to_string())?;
         let root = product.path().to_owned();
         let shortcuts = crate::plan::configured_shortcuts(root, env.app_data, env.user_profile)
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
         for link in &shortcuts.shortcuts {
             let id = link.step_id();
-            if recorded.contains(&id) && points_nowhere(link) {
+            if needs_repair(link, &dir, file).map_err(|error| error.to_string())? {
                 let outcome = apply_shortcut(link, &dir, file)
                     .map_err(|error| format!("step {id} failed: {error:?}"))?;
                 lines.push(format!("{id}: {}", outcome.label()));
@@ -727,7 +751,22 @@ pub(crate) fn run_install_with(
         launcher = package.launcher_digest().map(str::to_owned);
         steps = with_package(steps, package.manifest.build.as_str(), launcher.is_some());
     }
-    let completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
+    let mut completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
+    // Uninstall needs the digest of the launcher, so the step is done only once that is recorded.
+    if let Some(digest) = &launcher
+        && completed.iter().any(|step| step == LAUNCHER_STEP)
+    {
+        let recorded = journal::open(&root)
+            .and_then(|dir| {
+                journal::completion_details(&dir, &config.apply_journal_file, LAUNCHER_STEP)
+            })
+            .map_err(|error| {
+                format!("installation progress cannot be read, nothing was changed: {error}")
+            })?;
+        if !recorded.contains(digest) {
+            completed.retain(|step| step != LAUNCHER_STEP);
+        }
+    }
     let sources = if dry_run {
         Vec::new()
     } else {

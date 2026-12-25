@@ -412,3 +412,14 @@ fn a_shortcut_whose_target_does_not_exist_is_reported_and_unhealthy() {
     assert_eq!(sound.shortcuts[0].target_present, Some(true));
     assert!(sound.healthy);
 }
+
+#[test]
+fn a_target_that_cannot_be_judged_locally_is_not_reported_as_missing() {
+    let missing = std::env::temp_dir().join("ads-missing-target");
+    assert_eq!(target_present(&missing), Some(false));
+    for unknown in ["%LOCALAPPDATA%/app/ads-launcher.exe", "relative.exe"] {
+        assert_eq!(target_present(Path::new(unknown)), None, "{unknown}");
+    }
+    #[cfg(windows)]
+    assert_eq!(target_present(Path::new(r"\\server\share\a.exe")), None);
+}

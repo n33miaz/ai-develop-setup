@@ -220,8 +220,8 @@ pub(crate) fn installed_start(
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         };
-        let installed = holds(&product.pointer(), is_plain_file)?
-            && holds(&product.versions_dir(), is_plain_dir)?;
+        // Versions without a pointer are a damaged installation, not a loose folder.
+        let installed = holds(&product.versions_dir(), is_plain_dir)?;
         Ok(installed.then_some(product))
     };
     if let Some(product) = product(dir)? {

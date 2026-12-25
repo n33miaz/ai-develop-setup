@@ -77,7 +77,8 @@ pub(crate) struct ShortcutState {
     /// Where the file points; absent when it cannot be read, which is always so outside Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) target: Option<String>,
-    /// False when that target does not exist, so opening the shortcut does nothing.
+    /// False when that target does not exist, so opening the shortcut does nothing; absent when
+    /// `target_present` cannot tell.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) target_present: Option<bool>,
 }
@@ -138,13 +139,22 @@ fn read_journal(
 }
 
 /// Whether nothing exists at `path`. A path through a file counts as missing.
-pub(crate) fn is_missing(path: &Path) -> bool {
+fn is_missing(path: &Path) -> bool {
     fs::metadata(path).is_err_and(|error| {
         matches!(
             error.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
         )
     })
+}
+
+/// Whether the target of a shortcut exists. `None` when that cannot be told from local paths
+/// alone: a network path is never contacted and environment variables are not expanded.
+pub(crate) fn target_present(target: &Path) -> Option<bool> {
+    let local = target.is_absolute()
+        && !target.to_string_lossy().contains('%')
+        && !ads_private_dir::is_network_path(target);
+    local.then(|| !is_missing(target))
 }
 
 #[cfg(not(windows))]
@@ -255,7 +265,7 @@ fn collect_with(
                         path: shortcut.path.display().to_string(),
                         registered: completed.contains(&shortcut.step_id()),
                         present,
-                        target_present: target.as_deref().map(|target| !is_missing(target)),
+                        target_present: target.as_deref().and_then(target_present),
                         target: target.map(|target| target.display().to_string()),
                     }
                 })

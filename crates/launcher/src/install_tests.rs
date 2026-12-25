@@ -1275,3 +1275,14 @@ fn a_start_without_the_current_version_is_refused_and_creates_nothing() {
     assert!(error.to_string().contains("--doctor"), "{error}");
     assert!(!root.path().join("launcher-control").exists());
 }
+
+#[test]
+fn a_start_from_an_installation_without_its_pointer_is_refused() {
+    let root = root_in(&base());
+    root.install_version("1", with_launcher).unwrap();
+    fs::remove_file(root.pointer()).unwrap();
+
+    let error = installed_start(root.path(), &[]).unwrap_err();
+
+    assert!(error.to_string().contains("--doctor"), "{error}");
+}

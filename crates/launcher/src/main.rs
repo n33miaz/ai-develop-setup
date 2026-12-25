@@ -610,6 +610,9 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             &install::protected_folders(),
         )?;
         println!("{line}");
+        if mode.dry_run {
+            return Ok(ExitCode::SUCCESS);
+        }
         // The update itself is done and checked, so a failed repair is only a warning.
         match installer_apply::repair_start(installer_env(), &install::protected_folders()) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),

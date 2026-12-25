@@ -244,10 +244,32 @@ fn files_the_launcher_does_not_create_stay_in_the_control_folder() {
 }
 
 #[test]
+fn a_folder_under_a_control_file_name_is_planned_and_applied_as_preserved() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let odd = root.join("launcher-control/stop");
+    fs::create_dir(&odd).unwrap();
+
+    let planned = uninstall::run_command(env(&dir).local_app_data).unwrap();
+    let report = apply_to(&dir, true).unwrap();
+
+    let item = planned.items.iter().find(|item| item.id == CONTROL_ITEM);
+    assert_eq!(item.unwrap().action, Action::PreserveFolder);
+    assert_eq!(status_of(&report, CONTROL_ITEM).status, Status::Preserved);
+    assert!(odd.is_dir());
+}
+
+#[test]
 fn a_changed_launcher_is_left_in_place() {
     let dir = TestDir::new();
     let root = started(&dir);
     fs::write(root.join(LAUNCHER_FILE), b"someone else wrote this").unwrap();
+
+    let planned = uninstall::run_command(env(&dir).local_app_data).unwrap();
+    for id in [LAUNCHER_STEP, "install_folder"] {
+        let item = planned.items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(item.action, Action::NotRemovable, "{planned:?}");
+    }
 
     let report = apply_to(&dir, true).unwrap();
 

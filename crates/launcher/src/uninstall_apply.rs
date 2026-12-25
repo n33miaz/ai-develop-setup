@@ -156,7 +156,7 @@ fn apply_steps(
         .filter(|step| !own(step))
         .cloned()
         .collect();
-    let mut items: Vec<Item> = uninstall::plan(config, root, &known)?
+    let mut items: Vec<Item> = uninstall::plan(config, root, &known, &[])?
         .items
         .into_iter()
         .map(|planned| {
@@ -182,18 +182,28 @@ fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => return blocked(&error.to_string()),
     };
+    // Held until every other file is gone, so that nothing starts in between; a missing lock is
+    // created for the same reason.
+    let mut held = Vec::new();
     for name in &control.locks {
-        match dir.open_private_file(name).map(|lock| lock.try_lock()) {
-            Ok(Ok(())) => {}
-            Ok(Err(TryLockError::WouldBlock)) => {
+        let lock = match dir.lock_file(name) {
+            Ok(lock) => lock,
+            Err(error) => return blocked(&error.to_string()),
+        };
+        match lock.try_lock() {
+            Ok(()) => held.push(lock),
+            Err(TryLockError::WouldBlock) => {
                 return blocked("the installed program is running; close it and uninstall again");
             }
-            Ok(Err(TryLockError::Error(error))) => return blocked(&error.to_string()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return blocked(&error.to_string()),
+            Err(TryLockError::Error(error)) => return blocked(&error.to_string()),
         }
     }
-    for name in control.names() {
+    for (index, name) in control.others.iter().chain(&control.locks).enumerate() {
+        // Windows does not remove a file this process holds. A start that takes the lock first
+        // makes the removal fail there, and leaves its own files behind elsewhere.
+        if cfg!(windows) && index == control.others.len() {
+            held.clear();
+        }
         let path = folder.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() && !uninstall::is_link_metadata(&meta) => {
@@ -207,7 +217,7 @@ fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
             Err(error) => return blocked(&error.to_string()),
         }
     }
-    drop(dir);
+    drop((held, dir));
     match uninstall::has_other_entries(&folder, &[]) {
         Ok(false) => match fs::remove_dir(&folder) {
             Ok(()) => Some(item(CONTROL_ITEM, Status::Removed, &folder, None)),
@@ -227,18 +237,13 @@ fn remove_control(root: &Path, control: &ControlFiles) -> Option<Item> {
 fn remove_launcher(root: &Path, recorded: &[String], needed: bool) -> Item {
     let path = root.join(LAUNCHER_FILE);
     let blocked = |reason: &str| item(LAUNCHER_STEP, Status::Blocked, &path, Some(reason));
-    let found = ads_private_dir::ControlDir::open_user_owned(root, false)
-        .and_then(|dir| dir.open_private_file(LAUNCHER_FILE))
-        .and_then(install::digest_of);
-    let digest = match found {
-        Ok(digest) => digest,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return item(LAUNCHER_STEP, Status::AlreadyAbsent, &path, None);
-        }
+    let digest = match uninstall::launcher_digest(root) {
+        Ok(Some(digest)) => digest,
+        Ok(None) => return item(LAUNCHER_STEP, Status::AlreadyAbsent, &path, None),
         Err(error) => return blocked(&error.to_string()),
     };
     if !recorded.contains(&digest) {
-        return blocked("the launcher changed since it was installed");
+        return blocked(uninstall::LAUNCHER_CHANGED);
     }
     if needed {
         return blocked("kept so that the uninstall can run again after the blocked items");

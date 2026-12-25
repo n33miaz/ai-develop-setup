@@ -1345,3 +1345,63 @@ fn an_update_adds_a_missing_launcher_and_keeps_one_already_there() {
     assert!(repair_start(data_env(&data), &[]).unwrap().is_empty());
     assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher one");
 }
+
+#[test]
+fn a_run_interrupted_before_the_launcher_was_recorded_is_recorded_by_the_next_one() {
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    let newer = launcher_package(V2, b"launcher two");
+    install(&data, &newer).unwrap();
+    let journal = journal_text(&root_of(&data));
+    let last = journal.lines().last().unwrap();
+    assert!(last.contains(LAUNCHER_STEP), "{last}");
+    let interrupted = journal.strip_suffix(&format!("{last}\n")).unwrap();
+    fs::write(
+        root_of(&data).join(config().apply_journal_file),
+        interrupted,
+    )
+    .unwrap();
+    assert_eq!(launcher_records(&data).len(), 1);
+
+    install(&data, &newer).unwrap();
+
+    assert_eq!(launcher_records(&data).len(), 2);
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher two");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_finishes_an_interrupted_replacement_but_respects_a_user_deletion() {
+    let data = TestDir::new();
+    let env = || UserEnv {
+        local_app_data: Some(data_of(&data).into_os_string()),
+        app_data: Some(data_of(&data).join("roaming").into_os_string()),
+        user_profile: Some(data_of(&data).join("home").into_os_string()),
+    };
+    for folder in ["roaming", "home"] {
+        fs::create_dir(data_of(&data).join(folder)).unwrap();
+    }
+    let package = launcher_package(V1, b"launcher one");
+    let probe = Some(ready_probe());
+    let none = |_: &InstallerConfig| Ok(Vec::new());
+    run_install_with(true, false, env(), request(&package), &[], none, probe).unwrap();
+    let UserEnv {
+        app_data,
+        user_profile,
+        ..
+    } = env();
+    let plan = crate::plan::configured_shortcuts(root_of(&data), app_data, user_profile);
+    let link = plan.unwrap().unwrap().shortcuts.remove(0);
+    fs::remove_file(&link.path).unwrap();
+
+    assert!(repair_start(env(), &[]).unwrap().is_empty());
+    assert!(!link.path.exists());
+
+    // What a replacement stopped between the removal and the creation leaves.
+    let dir = journal::open(&root_of(&data)).unwrap();
+    let file = config().apply_journal_file;
+    let (step, outcome) = (link.step_id(), Outcome::Failed);
+    journal::append(&dir, &file, &step, outcome, Some(REPLACING)).unwrap();
+    assert_eq!(repair_start(env(), &[]).unwrap().len(), 1);
+    assert!(link.path.is_file());
+}

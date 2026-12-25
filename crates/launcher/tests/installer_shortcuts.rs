@@ -430,3 +430,19 @@ fn a_running_root_launcher_says_that_it_cannot_remove_itself() {
     assert!(reason.contains("ads-launcher.exe"), "{reason}");
     assert!(installed.is_file());
 }
+
+#[test]
+fn an_update_dry_run_repairs_nothing() {
+    let profile = Profile::new("dry-run");
+    profile.install(FIRST, b"launcher one");
+    let placed = profile.root().join("ads-launcher.exe");
+    fs::remove_file(&placed).unwrap();
+    let journal = profile.root().join("installer-apply.jsonl");
+    let before = fs::read(&journal).unwrap();
+
+    let output = profile.with_package(&["--update", "--dry-run"], SECOND, b"launcher two");
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(!placed.exists());
+    assert_eq!(fs::read(&journal).unwrap(), before);
+}
