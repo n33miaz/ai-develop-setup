@@ -299,10 +299,11 @@ impl MemoryLayersPolicy {
             return false;
         }
         let text = folder.trim().replace('\\', "/");
-        let plain = without_long_prefix(&text);
-        plain.starts_with("//")
-            || plain.starts_with("/??/")
-            || self.listed_or_unproven(work_folders, plain)
+        without_long_prefix(&text).is_none_or(|plain| {
+            plain.starts_with("//")
+                || plain.starts_with("/??/")
+                || self.listed_or_unproven(work_folders, plain)
+        })
     }
 
     /// Whether `isolation.drop_mentions` drops an event with this text, because it
@@ -364,7 +365,7 @@ impl MemoryLayersPolicy {
     /// to record: that is `capture_decision`.
     pub fn folder_name(&self, folder: &str) -> Option<String> {
         let text = folder.trim().replace('\\', "/");
-        split_path(without_long_prefix(&text), self.isolation.case_sensitive)
+        split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
             .map(|parts| folder_text(&parts))
     }
 
@@ -422,11 +423,19 @@ pub fn exit_code(breaches: &[Breach]) -> i32 {
     i32::from(!breaches.is_empty())
 }
 
+fn starts_with_drive(text: &str) -> bool {
+    matches!(text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+}
+
 /// Removes the long path prefix of Windows before a drive. The separators are `/`.
-fn without_long_prefix(text: &str) -> &str {
-    text.strip_prefix("//?/")
-        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
-        .unwrap_or(text)
+/// `None` when a `:` is where the one of a drive would be, but no letter precedes it.
+fn without_long_prefix(text: &str) -> Option<&str> {
+    match text.strip_prefix("//?/") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => {
+            Some(rest).filter(|rest| starts_with_drive(rest))
+        }
+        _ => Some(text),
+    }
 }
 
 /// Splits an absolute path (drive or leading slash) into its components,
@@ -434,8 +443,7 @@ fn without_long_prefix(text: &str) -> &str {
 pub(crate) fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>> {
     let text = text.trim().replace('\\', "/");
     let mut parts = Vec::new();
-    let bytes = text.as_bytes();
-    let rest = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    let rest = if starts_with_drive(&text) {
         parts.push(text[..2].to_owned());
         &text[2..]
     } else {

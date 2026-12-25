@@ -913,6 +913,20 @@ fn folders_that_the_policy_keeps_apart_have_different_names() {
 }
 
 #[test]
+fn a_long_path_prefix_is_removed_only_before_a_drive_letter() {
+    let listed = isolated("['C:/work/Acme']");
+    for folder in ["\\\\?\\/:name", "\\\\?\\\\:name", "\\\\?\\1:\\name"] {
+        assert!(listed.in_work_folder(folder), "{folder}");
+        assert_eq!(listed.folder_name(folder), None, "{folder}");
+    }
+    assert!(!listed.in_work_folder("\\\\?\\D:\\name"));
+    assert_eq!(
+        listed.folder_name("\\\\?\\D:\\name").as_deref(),
+        Some("d:/name")
+    );
+}
+
+#[test]
 fn a_folder_that_is_empty_or_not_absolute_has_no_name() {
     for folder in [
         "",
