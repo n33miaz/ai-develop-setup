@@ -404,11 +404,12 @@ fn letters(text: &str, last: bool) -> Vec<char> {
 }
 
 /// The end line of a private key and all the text before it: the whole line, and one that a second
-/// cut left without its end, down to one hyphen alone in the line.
+/// cut left without its end, down to one hyphen alone in the line or after an indent, a `+` or a `>`:
+/// any prefix with no letter or digit, and no `|`, which makes a line of a table.
 static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
     [
         "-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----",
-        r"(?:-----[A-Z0-9 ]*-{0,4}|(?:\n|\\n)-{1,4})$",
+        r"(?:-----[A-Z0-9 ]*-{0,4}|(?:\n|\\n)(?:\\t|[^\p{L}\p{N}\n|])*-)$",
     ]
     .map(|end| Regex::new(&format!("(?s)^.*{end}")).expect("a valid expression"))
 });

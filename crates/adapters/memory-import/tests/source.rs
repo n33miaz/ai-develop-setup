@@ -537,9 +537,16 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
         ),
         format!("hello x{MIDDLE}good bye\n{begin}\n{lines}…"),
     ];
-    // The end line, cut at every place from its first hyphen to its last.
-    let prefixes = (1..=end.len()).map(|at| format!("hello x{MIDDLE}{lines}\n{}…", &end[..at]));
-    bodies.extend(prefixes.clone());
+    // The end line, cut at every place from its first hyphen to its last: alone, indented, in a
+    // diff, quoted and inside a JSON text.
+    let whole = bodies.len();
+    for before in [
+        "\n", "\n    ", "\n\t", "\n+", "\n-  ", "\n> ", "\n> > ", "\\n  ", "\\n\\t",
+    ] {
+        let lines = lines.replace('\n', before);
+        let cuts = (1..=end.len()).map(|at| &end[..at]);
+        bodies.extend(cuts.map(|end| format!("hello x{MIDDLE}{lines}{before}{end}…")));
+    }
     let mut fixture = Fixture::new();
     for body in &bodies {
         fixture.event(OPEN, "user-prompt", "", body);
@@ -560,7 +567,7 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
     }
     let kept = records.iter().filter(|record| record.body.contains("bye"));
     // Neither has the body whose key is still open at the cut: its next line goes too.
-    assert_eq!(kept.count(), records.len() - prefixes.count() - 1);
+    assert_eq!(kept.count(), whole);
     assert!(records.last().unwrap().body.contains("plain word"));
 }
 
@@ -594,6 +601,19 @@ fn text_with_dashes_goes_only_between_two_cuts_and_leaves_a_mark() {
         (
             format!("hi x{MIDDLE}q useful text\n- one --…"),
             format!("hi {MIDDLE} useful text\n- one …"),
+        ),
+        // A list and a table are not a prefix.
+        (
+            format!("hi x{MIDDLE}q useful text\n  - one\n  - two --…"),
+            format!("hi {MIDDLE} useful text\n  - one\n  - two …"),
+        ),
+        (
+            format!("hi x{MIDDLE}q name | age\n| --- | --…"),
+            format!("hi {MIDDLE} name | age\n| --- | …"),
+        ),
+        (
+            format!("hi x{MIDDLE}q name | age\n|--…"),
+            format!("hi {MIDDLE} name | age\n…"),
         ),
         (
             format!("useful text\n--{MIDDLE}q end"),
