@@ -86,18 +86,27 @@ Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela f
 1. `redact`, no título e no corpo, se `capture.redact`;
 2. `cut`, só no corpo, em `capture.max_body_bytes`, sem partir um caractere.
 
-O corte vem depois porque metade de um segredo já não tem forma conhecida. `redact` troca por `[redacted]`:
+O corte vem depois porque metade de um segredo já não tem forma conhecida. `redact` sempre troca por `[redacted]`:
 
-- chaves privadas em bloco `BEGIN ... PRIVATE KEY`, até o fim do texto se o bloco estiver incompleto;
+- chaves privadas em bloco `BEGIN ... PRIVATE KEY`, também dentro de um valor, até o fim do texto se o bloco estiver incompleto;
 - tokens com prefixo conhecido (`PREFIXES`), cada um pelo alfabeto de quem o emite, e JWT;
 - valor com nome de segredo (`NAMES`): `NOME=valor`, `nome: valor`, JSON (também com escapes) e `--nome valor`;
-- cabeçalhos `Cookie` e `Set-Cookie`, até o fim da linha ou até as aspas que envolvem o cabeçalho inteiro;
-- credencial de `Authorization`, com ou sem aspas; nos esquemas com parâmetros (`SCHEMES`, como `Digest`), o resto do cabeçalho;
-- `Bearer` solto e a senha em `esquema://usuário:senha@servidor`.
+- `Cookie`, `Set-Cookie` e os esquemas de `Authorization` com parâmetros (`SCHEMES`, como `Digest`): o resto da linha, ou até as aspas abertas logo antes do nome do cabeçalho;
+- a credencial dos outros esquemas de `Authorization`, com ou sem aspas;
+- `Bearer` solto, seguido de 16 bytes ou mais com um dígito, e a senha em `esquema://usuário:senha@servidor`.
 
-Aspas seguem uma regra só, em qualquer dessas formas: valem com escapes, com prefixo de literal (`b"`, `r#"`) e dentro de uma chamada (`Secret::new("...")`). Aspas triplas e literais com `#` podem ter várias linhas e vão até o seu fechamento, ou até o fim do texto se ele faltar. Texto colado às aspas (`abc"def"`) faz parte do valor.
+O fim de um valor segue uma regra só. Entre aspas, vai até as aspas de fechamento com o mesmo escape; sem aspas, até o fim da palavra. Se depois das aspas não vier espaço, delimitador ou o fim do texto, a troca leva o resto da linha: é o caso de `abc"def"`, de `'a'\''b'` e de uma chamada como `Secret::new("...")`. Só aspas triplas e literais com `#` depois de `r`, `br`, `cr`, `fr` ou `rf` passam da linha, até o seu fechamento ou o fim do texto. Em JSON de uma linha só, o resto da linha é o resto do documento.
 
-Na dúvida sobre o fim do segredo, a troca leva texto a mais. Um valor sem aspas depois de espaço (`senha: valor`) só é trocado com oito bytes ou mais, ou com um dígito. Segredo sem prefixo nem nome por perto não é reconhecido, e pasta e identificador da sessão não passam pela troca.
+Limites conhecidos:
+
+- segredo sem prefixo conhecido nem nome de segredo antes dele não é reconhecido;
+- sem aspas, o valor acaba no primeiro espaço ou `&`: em `senha=duas palavras`, só a primeira é trocada;
+- sem aspas e depois de espaço (`senha: valor`), só é trocado com oito bytes ou mais, ou com um dígito;
+- em `abc" texto"`, uma palavra seguida de aspas e espaço, o valor acaba nas aspas, porque `"password=abc" next` tem a mesma forma;
+- depois de `nome: `, um objeto (`{"a": ...}`) não é um valor; cada campo dele é visto pelo próprio nome;
+- valor na linha seguinte à do nome só é visto entre aspas e depois de `(`;
+- nome a mais de 64 bytes de espaços do `=` ou do `:` não é reconhecido;
+- pasta e identificador da sessão não passam pela troca.
 
 ## Conferência semanal de saúde
 
