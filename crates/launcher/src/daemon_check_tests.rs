@@ -96,6 +96,20 @@ fn hold(file: &Path) -> fs::File {
 }
 
 #[test]
+fn a_control_file_held_for_a_moment_is_still_removed() {
+    let root = TestDir::new();
+    let control = ControlFolder::create(&root.0, "launcher.lock").unwrap();
+    let held = hold(&control.write_host_config().unwrap());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    drop(control);
+    release.join().unwrap();
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
+}
+
+#[test]
 fn a_file_held_for_a_moment_does_not_condemn_the_version() {
     let (root, version) = installed("");
     let held = hold(&version.join("ads-shell.exe"));

@@ -74,6 +74,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ads-adapter-memory-import"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+ "ads-memory",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "toml",
+]
+
+[[package]]
 name = "ads-adapter-relay"
 version = "0.0.0"
 dependencies = [
@@ -187,6 +202,51 @@ dependencies = [
  "sha2",
  "toml",
  "windows",
+]
+
+[[package]]
+name = "ads-memory"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+ "ads-private-dir",
+ "ads-storage",
+ "chacha20poly1305",
+ "getrandom 0.4.4",
+ "hmac",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
+name = "ads-memory-cli"
+version = "0.0.0"
+dependencies = [
+ "ads-adapter-claude",
+ "ads-adapter-codex",
+ "ads-adapter-memory-import",
+ "ads-adapter-vault",
+ "ads-core",
+ "ads-memory",
+ "ads-private-dir",
+ "ads-storage",
+ "chacha20poly1305",
+ "getrandom 0.4.4",
+ "hmac",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "toml",
+ "zeroize",
 ]
 
 [[package]]

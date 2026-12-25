@@ -306,7 +306,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `remote.transport = none` por padrão, decidido na ADR 0008; o parâmetro ainda não existe em `defaults/`.
 - **Mitigação existente (decidida, não implementada).** [ADR 0008](adr/0008-relay-worker-as-first-remote-transport.md): cifra de ponta a ponta, comandos assinados pelo aparelho, relé na conta do próprio usuário. Schemas `relay.envelope` e `relay.device`; a API local recusa `origin: "remote"` (ADR 0020).
 - **Plano B.** Trocar de transporte (condição de reversão da ADR 0008).
-- **O que falta.** O relé tem só a porta de transporte, que confere endereço e tamanho sem abrir o texto cifrado; faltam o transporte real e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
+- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
 
 ### Cliente remoto adulterado pelo Worker
 
@@ -394,7 +394,7 @@ Estado da mitigação, em cada risco:
 - **Impacto.** Custo de contexto, preferências falsas promovidas a regra, dado de trabalho no armazenamento pessoal e disco cheio. Medido numa estação de trabalho do mantenedor em 15 dias: injeção em 98,5% de 1.253 sessões, 2 leituras de volta, 11 GiB.
 - **Dono.** Núcleo ([`memory_layers`](../crates/core/src/memory_layers.rs)).
 - **Teto.** `max_store_gib`, `observation_days`, `log_days`, `backups_kept`, `max_body_bytes` e `spool_max_mib` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
-- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. [ADR 0040](adr/0040-native-session-recorder.md): só pastas listadas são gravadas, a pasta de trabalho vence a lista e o texto que a cita é descartado (`capture_decision`). Testes em `crates/core/tests/memory_layers.rs`.
+- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. [ADR 0040](adr/0040-native-session-recorder.md): com `capture_mode = "allow"` (padrão), só pastas listadas são gravadas; nos dois modos a pasta de trabalho nunca é gravada; com `drop_mentions = true` (padrão), o texto que a cita é descartado (`capture_decision`). Testes em `crates/core/tests/memory_layers.rs`.
 - **Plano B.** Manter `recorder.enabled = false`.
 - **O que falta.** A política decide, mas o gravador ainda não existe; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 

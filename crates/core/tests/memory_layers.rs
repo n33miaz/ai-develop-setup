@@ -444,6 +444,80 @@ fn text_that_cites_a_work_folder_is_dropped() {
     }
 }
 
+fn assert_cited(policy: &MemoryLayersPolicy, text: &str) {
+    assert_eq!(
+        policy.capture_decision("D:/dev", text),
+        dropped(DropReason::CitesWorkFolder),
+        "{text}"
+    );
+}
+
+#[test]
+fn escapes_are_decoded_in_text_that_is_not_one_json_document() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work']");
+    assert_cited(&policy, r#"session log: {"p":"C:\u002fwork\u002fproj"}"#);
+    assert_cited(&policy, r#"session log: {"p":"first\nC:/work/proj"}"#);
+    assert_cited(&policy, r#"log: "{\"p\":\"\\u0043:\\\\work\"}""#);
+    assert_eq!(
+        policy.capture_decision("D:/dev", r#"log: {"p":"D:\u002fwork\nnext"}"#),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn a_repeated_json_key_does_not_hide_a_mention() {
+    assert_cited(&guarded(), r#"{"cwd":"\u0043:/work/Acme","cwd":"D:/dev"}"#);
+}
+
+#[test]
+fn deep_nesting_does_not_hide_a_mention() {
+    for depth in [1, 129] {
+        let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+        assert_cited(&guarded(), &format!(r#"{open}"\u0043:/work/Acme"{close}"#));
+    }
+}
+
+#[test]
+fn text_escaped_beyond_the_limit_is_dropped() {
+    assert_cited(&guarded(), &"\\".repeat(1024));
+    assert_eq!(
+        guarded().capture_decision("D:/dev", &"\\".repeat(16)),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn escapes_outside_ascii_are_decoded() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work/\u{e9}\u{1f600}']");
+    assert_cited(&policy, r#"log: "C:/work/\u00e9\ud83d\ude00/x""#);
+}
+
+#[test]
+fn a_raw_path_that_looks_like_an_escape_is_recognized() {
+    let policy = recording("allow", "['D:/dev']", "['C:/new/uface']");
+    assert_cited(&policy, r"see C:\new\uface\x");
+}
+
+#[test]
+fn dot_components_do_not_hide_a_mention() {
+    for configured in ["C:/work/./Acme", "C:/work/Acme"] {
+        let policy = recording("allow", "['D:/dev']", &format!("['{configured}']"));
+        for text in [
+            "C:/work/./Acme/file",
+            "C:/work/Acme/file",
+            r"C:\.\work\.\.\Acme",
+            r#"{"p":"C:\\work\\.\\Acme"}"#,
+            "/mnt/c/./work/Acme",
+        ] {
+            assert_cited(&policy, text);
+        }
+        assert_eq!(
+            policy.capture_decision("D:/dev", "C:/work/.Acme"),
+            CaptureDecision::Keep
+        );
+    }
+}
+
 #[test]
 fn an_overlapping_earlier_match_does_not_hide_a_mention() {
     let policy = recording("allow", "['D:/dev']", "['/a-/a-']");

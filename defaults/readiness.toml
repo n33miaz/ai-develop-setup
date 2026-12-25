@@ -1,6 +1,6 @@
 # Prazo total, em milissegundos, para o daemon ligado responder a uma consulta autenticada. Vale também para a
-# conferência do daemon depois de uma atualização: passou disso, o lançador volta à versão anterior. Num computador
-# lento, aumente. Aceito: 1 a 600000.
+# conferência do daemon depois de uma atualização: passou disso, o lançador volta à versão anterior. Este padrão
+# é embutido no lançador na compilação: mudar o arquivo não altera um lançador já instalado. Aceito: 1 a 600000.
 timeout_ms = 60000
 
 # Intervalo, em milissegundos, entre duas consultas. Aceito: 1 a timeout_ms.

@@ -37,7 +37,7 @@ O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.m
 | `capture.max_body_bytes` | `16384` | Teto do corpo de um evento, depois da troca dos segredos. De 256 a 1048576. |
 | `capture.busy_timeout_ms` | `200` | Espera pelo banco ocupado. De 0 a 5000. |
 | `capture.spool_max_mib` | `64` | Teto da fila em disco. De 0 a 1024. |
-| `store.path` | `""` | Arquivo absoluto e local; compartilhamento de rede é recusado. Vazio: pasta privada do usuário. |
+| `store.path` | `""` | Arquivo em caminho absoluto. Caminho que começa com dois separadores (`\\` ou `//`) é recusado; volume de rede montado não é detectado. Vazio: pasta privada do usuário. |
 | `search.engine` | `"scan"` | `scan` decifra e varre; `memory` monta o índice só em memória. |
 | `search.time_limit_ms` | `3000` | Tempo máximo da busca. De 100 a 60000. |
 | `search.limit` | `20` | Resultados por busca. De 1 a 500. |
@@ -75,7 +75,7 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 4. `FolderNotAllowed`: pasta recusada por `capture_mode`;
 5. `CitesWorkFolder`: texto que cita uma pasta de `work_folders`, se `drop_mentions`.
 
-Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), também dentro de texto JSON com escapes. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido.
+Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), com componentes `.` e com escapes de texto JSON, mesmo que o texto não seja um documento JSON inteiro. Texto com mais de sete níveis de escapes é descartado. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido, e `..` no texto não é resolvido.
 
 ## Evento, marca de segredos e corte
 

@@ -1,0 +1,21 @@
+[package]
+name = "ads-adapter-memory-import"
+description = "Adapter that turns the records of another recorder into memory records."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ads-core.workspace = true
+ads-memory.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time = { workspace = true, features = ["parsing"] }
+toml.workspace = true

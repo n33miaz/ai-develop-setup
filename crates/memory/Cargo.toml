@@ -1,0 +1,29 @@
+[package]
+name = "ads-memory"
+description = "Store of the optional session recorder: records the owner can search, export and delete."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ads-core.workspace = true
+ads-private-dir.workspace = true
+ads-storage.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { workspace = true, features = ["zeroize"] }
+time = { workspace = true, features = ["parsing"] }
+toml.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+ads-private-dir = { workspace = true, features = ["test-support"] }
