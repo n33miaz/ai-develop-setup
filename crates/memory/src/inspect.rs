@@ -16,8 +16,8 @@ const FRAME_HEADER: usize = 24;
 
 /// Refuses what is not an empty file or one of this product. Another process may be creating the
 /// file now: a half written header, a leftover journal, or a log beside an empty or missing file
-/// has until `deadline` to be completed or go away. So has a file that looks foreign but changed
-/// while it was looked at.
+/// has until `deadline` to be completed or go away. What looks foreign, in the file or in its log,
+/// is refused only when a second look, after one pause, finds the same.
 pub(crate) fn wait(folder: &ControlDir, name: &str, deadline: Instant) -> Result<(), MemoryError> {
     let pause = || std::thread::sleep(Duration::from_millis(5));
     wait_with(folder, name, deadline, first_bytes, pause)
@@ -30,17 +30,35 @@ fn wait_with(
     mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     mut pause: impl FnMut(),
 ) -> Result<(), MemoryError> {
-    while unsettled(folder, name, &mut read)? {
+    let mut refused = None;
+    loop {
+        let seen = look(folder, name, &mut read)?;
+        match judge(folder, name, &seen) {
+            Ok(false) => return Ok(()),
+            Ok(true) => refused = None,
+            Err(MemoryError::NotAMemoryFile) if refused.as_ref() != Some(&seen) => {
+                refused = Some(seen);
+            }
+            Err(error) => return Err(error),
+        }
         if Instant::now() >= deadline {
             return Err(MemoryError::NotAMemoryFile);
         }
         pause();
     }
-    Ok(())
 }
 
-/// The start of the database, and the size and the time of its files: the database and the log.
-type Look = (Vec<u8>, [Option<(u64, SystemTime)>; 2]);
+/// What one look finds. The size and the time alone do not tell two writes in the same tick of the
+/// clock apart, nor a frame written over an old one.
+#[derive(PartialEq)]
+struct Look {
+    /// The start of the database.
+    bytes: Vec<u8>,
+    /// What the log says of that start.
+    logged: Result<Option<Start>, MemoryError>,
+    /// The size and the time of the database and of the log.
+    stamps: [Option<(u64, SystemTime)>; 2],
+}
 
 fn look(
     folder: &ControlDir,
@@ -58,39 +76,40 @@ fn look(
         true => read(&path).map_err(file_error)?,
         false => Vec::new(),
     };
-    Ok((bytes, stamps))
+    let logged = match database_start(&bytes) {
+        Ok((_, page)) => logged_start(&log, page),
+        // Judged by its own start, whatever the log says.
+        Err(_) => Ok(None),
+    };
+    Ok(Look {
+        bytes,
+        logged,
+        stamps,
+    })
 }
 
-/// Whether the files have to be looked at again: see `wait`.
-fn unsettled(
-    folder: &ControlDir,
-    name: &str,
-    read: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
-) -> Result<bool, MemoryError> {
-    let seen = look(folder, name, read)?;
-    match judge(folder, name, &seen.0) {
-        Err(MemoryError::NotAMemoryFile) if look(folder, name, read)? != seen => Ok(true),
-        judged => judged,
-    }
-}
-
-fn judge(folder: &ControlDir, name: &str, bytes: &[u8]) -> Result<bool, MemoryError> {
+/// Whether another process may still be writing the files: see `wait`.
+fn judge(folder: &ControlDir, name: &str, seen: &Look) -> Result<bool, MemoryError> {
     let (log, journal) = (format!("{name}-wal"), format!("{name}-journal"));
-    if !bytes.is_empty() {
-        let start = bytes.try_into().map_err(|_| MemoryError::NotAMemoryFile)?;
-        let page = page_size(&start)?;
-        if half_written(&start)? {
-            return Ok(true);
-        }
-        // A file that was never checkpointed has its mark only in the log.
-        if let Some(start) = logged_start(&folder.path().join(&log), page)?
-            && half_written(&start)?
-        {
-            return Ok(true);
-        }
-        return check_file(folder, &journal);
+    if seen.bytes.is_empty() {
+        return Ok(check_file(folder, &journal)? || check_file(folder, &log)?);
     }
-    Ok(check_file(folder, &journal)? || check_file(folder, &log)?)
+    if half_written(&database_start(&seen.bytes)?.0)? {
+        return Ok(true);
+    }
+    // A file that was never checkpointed has its mark only in the log.
+    if let Some(start) = seen.logged?
+        && half_written(&start)?
+    {
+        return Ok(true);
+    }
+    check_file(folder, &journal)
+}
+
+/// The start of a database and the size of its pages.
+fn database_start(bytes: &[u8]) -> Result<(Start, usize), MemoryError> {
+    let start = bytes.try_into().map_err(|_| MemoryError::NotAMemoryFile)?;
+    Ok((start, page_size(&start)?))
 }
 
 fn word(bytes: &[u8], at: usize) -> u32 {
@@ -282,6 +301,47 @@ mod tests {
         assert_eq!((waited, pauses), (Ok(()), 1));
     }
 
+    /// Writes the log with the time of a first write, as a second one in the same tick leaves it.
+    fn put_log(folder: &ControlDir, bytes: &[u8]) {
+        let mut file = folder.lock_file(&format!("{NAME}-wal")).unwrap();
+        file.write_all(bytes).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+    }
+
+    /// The header of a new commit over the page of an old frame.
+    fn half_written_frame() -> Vec<u8> {
+        let mut bytes = log(OURS);
+        bytes[32 + FRAME_HEADER..].fill(b'x');
+        bytes
+    }
+
+    #[test]
+    fn a_log_frame_that_is_completed_in_the_same_tick_is_accepted() {
+        let folder = folder("frame");
+        put(&folder, NAME, &header(OURS));
+        put_log(&folder, &half_written_frame());
+        let mut pauses = 0;
+        let waited = wait_with(&folder, NAME, far(), first_bytes, || {
+            pauses += 1;
+            put_log(&folder, &log(OURS));
+        });
+        assert_eq!((waited, pauses), (Ok(()), 1));
+    }
+
+    #[test]
+    fn a_log_frame_that_stays_foreign_is_refused_after_one_pause() {
+        let folder = folder("frame-stays");
+        put(&folder, NAME, &header(OURS));
+        put_log(&folder, &half_written_frame());
+        let mut pauses = 0;
+        let waited = wait_with(&folder, NAME, far(), first_bytes, || {
+            pauses += 1;
+            assert_eq!(pauses, 1, "waited for more than one look");
+        });
+        assert_eq!((waited, pauses), (Err(MemoryError::NotAMemoryFile), 1));
+    }
+
     #[test]
     fn a_header_that_stays_half_written_is_refused_after_the_deadline() {
         for (index, half) in HALVES.into_iter().enumerate() {
@@ -319,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn a_header_of_another_program_is_refused_at_once() {
+    fn a_header_of_another_program_is_refused_after_one_pause() {
         // Another program's mark beside our number of the version is not a write in progress.
         for (index, marks) in [[0, 0], [7, 0], [0, 7], [OURS[0], 7]]
             .into_iter()
@@ -327,10 +387,13 @@ mod tests {
         {
             let folder = folder(&format!("foreign-{index}"));
             put(&folder, NAME, &header(marks));
+            let mut pauses = 0;
             let waited = wait_with(&folder, NAME, far(), first_bytes, || {
-                panic!("{marks:?}: waited")
+                pauses += 1;
+                assert_eq!(pauses, 1, "{marks:?}: waited for more than one look");
             });
-            assert_eq!(waited, Err(MemoryError::NotAMemoryFile), "{marks:?}");
+            let refused = Err(MemoryError::NotAMemoryFile);
+            assert_eq!((waited, pauses), (refused, 1), "{marks:?}");
         }
     }
 }
