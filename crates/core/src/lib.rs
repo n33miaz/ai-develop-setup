@@ -22,6 +22,7 @@ pub mod organize;
 pub mod output_compaction;
 pub mod queue;
 pub mod refusal;
+pub mod role_check;
 pub mod routing;
 pub mod spend;
 mod timestamp;
