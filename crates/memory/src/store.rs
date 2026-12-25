@@ -81,8 +81,16 @@ impl From<CipherError> for MemoryError {
     }
 }
 
-/// The original text names the path, so only its category is kept.
+/// The original text names the path, so only its category is kept. What another process holds for
+/// a moment is busy.
 fn access_error(error: io::Error) -> MemoryError {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    const DELETE_PENDING: i32 = 303;
+    let held = [SHARING_VIOLATION, LOCK_VIOLATION, DELETE_PENDING].map(Some);
+    if cfg!(windows) && held.contains(&error.raw_os_error()) {
+        return StorageError::Busy.into();
+    }
     match error.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => MemoryError::NotPrivate,
         _ => StorageError::from(error).into(),
@@ -97,6 +105,21 @@ pub(crate) fn file_error(error: io::Error) -> MemoryError {
         return StorageError::Busy.into();
     }
     access_error(error)
+}
+
+/// `file_error` for a file reached through `folder`, which reports a pending deletion without its
+/// code: opening the file by its path tells.
+fn entry_error(folder: &ControlDir, name: &str, error: io::Error) -> MemoryError {
+    // Never on Unix: closing a second handle releases the locks SQLite has on the file.
+    if cfg!(windows) && error.kind() == io::ErrorKind::Other {
+        match fs::File::open(folder.path().join(name)) {
+            // Removed in the meantime.
+            Err(now) if now.kind() == io::ErrorKind::NotFound => return StorageError::Busy.into(),
+            Err(now) => return file_error(now),
+            Ok(_) => {}
+        }
+    }
+    file_error(error)
 }
 
 const KINDS: [(CaptureEvent, &str); 6] = [
@@ -287,7 +310,7 @@ pub(crate) fn check_file(folder: &ControlDir, name: &str) -> Result<bool, Memory
     #[cfg(windows)]
     let checked = folder.check_user_owned_file_if_present(name);
     #[cfg(windows)]
-    checked.map_err(file_error)?;
+    checked.map_err(|error| entry_error(folder, name, error))?;
     // Not opened: on Unix, closing a second handle releases the locks SQLite has on the file.
     let meta = match fs::symlink_metadata(folder.path().join(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -339,11 +362,14 @@ impl Store {
         let name = name.filter(|name| !name.contains(':'));
         let name = name.ok_or(MemoryError::InvalidPath)?;
         let _one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = hold_folder(path)?;
         let deadline = Instant::now() + busy_timeout;
         // SQLite does not wait for every lock while a file is created or its last user leaves.
-        let (connection, key) = loop {
-            match connect(&folder, name, &*keys, busy_timeout, deadline) {
+        let (folder, connection, key) = loop {
+            let opened = hold_folder(path).and_then(|folder| {
+                let (connection, key) = connect(&folder, name, &*keys, busy_timeout, deadline)?;
+                Ok((folder, connection, key))
+            });
+            match opened {
                 Err(MemoryError::Storage(StorageError::Busy)) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -562,7 +588,8 @@ fn connect(
     inspect::wait(folder, name, deadline)?;
     if !check_file(folder, name)? {
         // Created private here; on Unix, SQLite gives its other files the access of this one.
-        folder.lock_file(name).map_err(file_error)?;
+        let created = folder.lock_file(name);
+        created.map_err(|error| entry_error(folder, name, error))?;
     }
     let path = folder.path().join(name);
     let mut c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -608,5 +635,22 @@ mod tests {
             MemoryError::NotPrivate
         };
         assert_eq!(file_error(denied()), file);
+    }
+
+    #[test]
+    fn a_file_held_by_another_process_is_busy() {
+        let expected = if cfg!(windows) {
+            StorageError::Busy
+        } else {
+            StorageError::Io
+        };
+        for code in [32, 33, 303] {
+            let error = || io::Error::from_raw_os_error(code);
+            assert_eq!(file_error(error()), expected.into(), "{code}");
+            assert_eq!(access_error(error()), expected.into(), "{code}");
+        }
+        // A failure of the device, on Windows.
+        let failed = io::Error::from_raw_os_error(1117);
+        assert_eq!(file_error(failed), StorageError::Io.into());
     }
 }
