@@ -23,12 +23,73 @@ pub struct Recorder {
     allow_paid_provider: bool,
 }
 
+/// How `capture_folders` is read: only those folders, or all but those.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum CaptureMode {
+    Allow,
+    Deny,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Isolation {
-    #[serde(deserialize_with = "deserialize_work_folders")]
+    #[serde(deserialize_with = "deserialize_folders")]
     work_folders: Vec<String>,
     case_sensitive: bool,
+    capture_mode: CaptureMode,
+    #[serde(deserialize_with = "deserialize_folders")]
+    capture_folders: Vec<String>,
+    drop_mentions: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptureEvent {
+    Start,
+    Prompt,
+    Tool,
+    Failure,
+    Stop,
+    End,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    #[serde(deserialize_with = "deserialize_events")]
+    pub events: Vec<CaptureEvent>,
+    pub assistant: bool,
+    pub redact: bool,
+    #[serde(deserialize_with = "ranged::<_, 256, 1_048_576>")]
+    pub max_body_bytes: u32,
+    #[serde(deserialize_with = "ranged::<_, 0, 5000>")]
+    pub busy_timeout_ms: u32,
+    #[serde(deserialize_with = "ranged::<_, 0, 1024>")]
+    pub spool_max_mib: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Store {
+    path: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SearchEngine {
+    Scan,
+    Memory,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Search {
+    pub engine: SearchEngine,
+    #[serde(deserialize_with = "ranged::<_, 100, 60_000>")]
+    pub time_limit_ms: u32,
+    #[serde(deserialize_with = "ranged::<_, 1, 500>")]
+    pub limit: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,12 +105,50 @@ pub struct Retention {
     pub max_store_gib: u64,
     #[serde(deserialize_with = "deserialize_check_days")]
     pub health_check_days: u32,
+    #[serde(deserialize_with = "deserialize_days")]
+    pub imported_days: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecoveryCode {
+    Required,
+    Off,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backup {
     directory: String,
+    recovery_code: RecoveryCode,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delete {
+    #[serde(deserialize_with = "ranged::<_, 7, 3650>")]
+    pub keep_tombstones_days: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportWithoutFolder {
+    Skip,
+    Keep,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportPages {
+    Archive,
+    Skip,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    pub without_folder: ImportWithoutFolder,
+    pub pages: ImportPages,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,8 +156,29 @@ pub struct Backup {
 pub struct MemoryLayersPolicy {
     recorder: Recorder,
     isolation: Isolation,
+    pub capture: Capture,
+    store: Store,
+    pub search: Search,
     pub retention: Retention,
     backup: Backup,
+    pub delete: Delete,
+    pub import: Import,
+}
+
+/// Why an event is not recorded, in the order the checks run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    RecorderOff,
+    FolderMissing,
+    WorkFolder,
+    FolderNotAllowed,
+    CitesWorkFolder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureDecision {
+    Keep,
+    Drop(DropReason),
 }
 
 /// A recorded session, reduced to what the isolation check needs.
@@ -106,6 +226,13 @@ impl MemoryLayersPolicy {
                 "backup.directory must be an absolute path",
             ));
         }
+        let store = policy.store.path.trim();
+        let remote = store.replace('\\', "/").starts_with("//");
+        if !store.is_empty() && (remote || split_path(store, false).is_none()) {
+            return Err(de::Error::custom(
+                "store.path must be an absolute local path",
+            ));
+        }
         Ok(policy)
     }
 
@@ -115,6 +242,15 @@ impl MemoryLayersPolicy {
 
     pub fn backup_directory(&self) -> Option<&str> {
         Some(self.backup.directory.trim()).filter(|dir| !dir.is_empty())
+    }
+
+    pub fn recovery_code(&self) -> RecoveryCode {
+        self.backup.recovery_code
+    }
+
+    /// The configured store file; `None` means the private folder of the user.
+    pub fn store_path(&self) -> Option<&str> {
+        Some(self.store.path.trim()).filter(|path| !path.is_empty())
     }
 
     /// Whether the recorder may inject context when a session opens.
@@ -150,6 +286,52 @@ impl MemoryLayersPolicy {
             .iter()
             .filter_map(|folder| split_path(folder, cs))
             .any(|folder| path.starts_with(&folder))
+    }
+
+    /// Whether an event of a session in `folder`, carrying `text`, may be recorded.
+    /// Work folders win over the capture list; a folder that is relative or has
+    /// `..` cannot be proven outside, because a link may precede the `..`.
+    pub fn capture_decision(&self, folder: &str, text: &str) -> CaptureDecision {
+        let Isolation {
+            work_folders,
+            case_sensitive: cs,
+            capture_mode,
+            capture_folders,
+            drop_mentions,
+        } = &self.isolation;
+        if !self.recorder.enabled {
+            return CaptureDecision::Drop(DropReason::RecorderOff);
+        }
+        if folder.trim().is_empty() {
+            return CaptureDecision::Drop(DropReason::FolderMissing);
+        }
+        let parts = split_path(folder, *cs)
+            .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."));
+        let resolved = parts.as_ref().map(|parts| parts.join("/"));
+        let listed_or_unproven = |list: &[String]| {
+            resolved
+                .as_deref()
+                .is_none_or(|path| cites(list, path, *cs))
+        };
+        if !work_folders.is_empty() && listed_or_unproven(work_folders) {
+            return CaptureDecision::Drop(DropReason::WorkFolder);
+        }
+        let allowed = match capture_mode {
+            CaptureMode::Allow => parts.is_some_and(|parts| {
+                capture_folders
+                    .iter()
+                    .filter_map(|allowed| split_path(allowed, *cs))
+                    .any(|allowed| parts.starts_with(&allowed))
+            }),
+            CaptureMode::Deny => !listed_or_unproven(capture_folders),
+        };
+        if !allowed {
+            return CaptureDecision::Drop(DropReason::FolderNotAllowed);
+        }
+        if *drop_mentions && cites_escaped(work_folders, text, *cs) {
+            return CaptureDecision::Drop(DropReason::CitesWorkFolder);
+        }
+        CaptureDecision::Keep
     }
 
     /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
@@ -246,6 +428,132 @@ pub(crate) fn split_path(text: &str, case_sensitive: bool) -> Option<Vec<String>
     Some(parts)
 }
 
+/// Text still escaped after this many passes cannot be proven clean and is dropped.
+const MAX_ESCAPE_DEPTH: usize = 8;
+
+/// Whether the text cites a folder as written or after decoding its escapes.
+/// The raw text is scanned, so invalid, repeated or deeply nested JSON hides nothing.
+fn cites_escaped(folders: &[String], text: &str, case_sensitive: bool) -> bool {
+    if folders.is_empty() {
+        return false;
+    }
+    let mut text = text.to_owned();
+    for _ in 0..MAX_ESCAPE_DEPTH {
+        if cites(folders, &text, case_sensitive) {
+            return true;
+        }
+        let decoded = unescape(&text);
+        if decoded == text {
+            return false;
+        }
+        text = decoded;
+    }
+    true
+}
+
+/// Decodes one level of JSON string escapes; anything else stays as it is.
+fn unescape(text: &str) -> String {
+    // UTF-16 units, so that an escaped surrogate pair joins into one character.
+    let mut units = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        units.extend(rest[..at].encode_utf16());
+        let tail = &rest[at + 1..];
+        let hex = tail
+            .strip_prefix('u')
+            .and_then(|hex| hex.get(..4))
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        let (unit, used) = match (hex, tail.as_bytes().first()) {
+            (Some(unit), _) => (unit, 5),
+            (_, Some(c @ (b'"' | b'\\' | b'/'))) => (u16::from(*c), 1),
+            (_, Some(b'b' | b'f' | b'n' | b'r' | b't')) => (u16::from(b' '), 1),
+            _ => (u16::from(b'\\'), 0),
+        };
+        units.push(unit);
+        rest = &tail[used..];
+    }
+    units.extend(rest.encode_utf16());
+    String::from_utf16_lossy(&units)
+}
+
+/// Whether the text names one of the folders in any known spelling.
+fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
+    if folders.is_empty() {
+        return false;
+    }
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '/' | '\\' if plain.ends_with('/') => {}
+            '/' | '\\' if plain.ends_with("/.") => {
+                plain.pop();
+            }
+            '/' | '\\' => plain.push('/'),
+            _ => plain.push(c),
+        }
+    }
+    if !case_sensitive {
+        plain = plain.to_lowercase();
+    }
+    folders.iter().any(|folder| {
+        spellings(folder, case_sensitive).iter().any(|path| {
+            let dashed: String = path
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            // "-" after the dashed form may start a sub-folder, so it still matches.
+            path.is_empty()
+                || contains_name(&plain, path, "_-")
+                || contains_name(&plain, &dashed, "_")
+        })
+    })
+}
+
+/// The folder as a drive path and as the mount forms of that drive. Empty for the root.
+fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
+    let parts = split_path(folder, case_sensitive).unwrap_or_default();
+    let names: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let letter = |name: &str| name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic();
+    let (drive, rest) = match names.as_slice() {
+        ["/", "mnt" | "cygdrive", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
+        ["/", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
+        ["/", rest @ ..] => (None, rest),
+        [drive, rest @ ..] => (Some(&drive[..1]), rest),
+        [] => (None, &[][..]),
+    };
+    let tail: String = rest.iter().map(|part| format!("/{part}")).collect();
+    let Some(drive) = drive else {
+        return vec![tail];
+    };
+    [drive.to_ascii_lowercase(), drive.to_ascii_uppercase()]
+        .iter()
+        .flat_map(|d| {
+            [
+                format!("{d}:{tail}"),
+                format!("/{d}{tail}"),
+                format!("/mnt/{d}{tail}"),
+                format!("/cygdrive/{d}{tail}"),
+            ]
+        })
+        .collect()
+}
+
+/// Finds `name` when no letter or digit precedes it and no letter, digit or
+/// `joiners` continues it. Dots alone end a sentence, not a longer name.
+fn contains_name(text: &str, name: &str, joiners: &str) -> bool {
+    // Every position is tried: an overlapping match may be the one that stands alone.
+    text.char_indices().any(|(at, _)| {
+        if !text[at..].starts_with(name) {
+            return false;
+        }
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].trim_start_matches('.');
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || joiners.contains(c))
+    })
+}
+
 fn in_range<'de, D, T>(
     deserializer: D,
     range: std::ops::RangeInclusive<T>,
@@ -283,7 +591,23 @@ fn deserialize_check_days<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
     in_range(deserializer, 1..=90, "health_check_days")
 }
 
-fn deserialize_work_folders<'de, D: Deserializer<'de>>(
+fn ranged<'de, D: Deserializer<'de>, const MIN: u32, const MAX: u32>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    in_range(deserializer, MIN..=MAX, "the value")
+}
+
+fn deserialize_events<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<CaptureEvent>, D::Error> {
+    let events = Vec::<CaptureEvent>::deserialize(deserializer)?;
+    if (1..events.len()).any(|i| events[..i].contains(&events[i])) {
+        return Err(de::Error::custom("capture.events must not repeat an event"));
+    }
+    Ok(events)
+}
+
+fn deserialize_folders<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
     let folders = Vec::<String>::deserialize(deserializer)?;
@@ -291,7 +615,7 @@ fn deserialize_work_folders<'de, D: Deserializer<'de>>(
         .iter()
         .any(|folder| split_path(folder, false).is_none())
     {
-        return Err(de::Error::custom("work_folders must be absolute paths"));
+        return Err(de::Error::custom("folders must be absolute paths"));
     }
     Ok(folders)
 }

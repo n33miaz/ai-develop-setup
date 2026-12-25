@@ -1,5 +1,5 @@
-# Camadas de memória e gravador de sessões opcional (ADR 0036). Só decide e
-# confere contagens; nenhum código fala com um gravador nesta entrega.
+# Camadas de memória e gravador de sessões opcional (ADR 0036 e
+# ADR 0040). Só decide e confere contagens; nenhum código grava ainda.
 
 [recorder]
 # false deixa o gravador desligado: nada é capturado nem injetado.
@@ -25,6 +25,51 @@ work_folders = []
 # false: caminhos comparados sem diferença de maiúsculas (padrão do Windows).
 case_sensitive = false
 
+# Como ler capture_folders. allow: só elas são gravadas. deny: todas, menos elas.
+# work_folders vale antes, nos dois modos.
+capture_mode = "allow"
+
+# Pastas absolutas da lista acima. Vazia com allow: nada é gravado.
+capture_folders = []
+
+# true: descarta o evento cujo texto cita uma pasta de work_folders.
+drop_mentions = true
+
+[capture]
+# Eventos gravados: qualquer subconjunto, sem repetição. Vazia: nenhum.
+events = ["start", "prompt", "tool", "failure", "stop", "end"]
+
+# false: o texto do assistente não é gravado.
+assistant = true
+
+# true: troca segredos de forma conhecida por uma marca antes de gravar.
+redact = true
+
+# Bytes guardados do corpo de cada evento; o resto é cortado. De 256 a 1048576.
+max_body_bytes = 16384
+
+# Espera pelo banco ocupado, em milissegundos. De 0 a 5000.
+busy_timeout_ms = 200
+
+# Teto da fila em disco dos eventos que não entraram no banco, em MiB.
+# De 0 (sem fila) a 1024.
+spool_max_mib = 64
+
+[store]
+# Arquivo do armazenamento: caminho absoluto e local. Vazio: memory.db na pasta
+# privada do usuário.
+path = ""
+
+[search]
+# scan: decifra e varre o arquivo a cada busca. memory: índice só em memória.
+engine = "scan"
+
+# Tempo máximo de uma busca, em milissegundos. De 100 a 60000.
+time_limit_ms = 3000
+
+# Resultados por busca. De 1 a 500.
+limit = 20
+
 [retention]
 # Dias de observações guardadas no armazenamento. De 1 a 3650.
 observation_days = 90
@@ -41,8 +86,27 @@ max_store_gib = 4
 # Dias entre duas conferências de saúde. De 1 a 90.
 health_check_days = 7
 
+# Dias dos registros importados de outro gravador. De 1 a 3650.
+imported_days = 3650
+
 [backup]
 # Pasta absoluta das cópias. Fora da pasta de perfil do usuário e fora do
 # volume de contêiner que guarda o armazenamento. Obrigatória com
 # recorder.enabled = true.
 directory = ""
+
+# required: a cópia leva a chave da memória embrulhada por um código de
+# recuperação. off: sem o cofre deste perfil, a cópia não abre.
+recovery_code = "required"
+
+[delete]
+# Dias que a marca de um registro apagado fica, para uma importação ou uma cópia
+# não o trazer de volta. De 7 a 3650.
+keep_tombstones_days = 3650
+
+[import]
+# Registro importado sem pasta conhecida: skip (descarta) ou keep (guarda).
+without_folder = "skip"
+
+# Páginas geradas pelo gravador de origem: archive (guarda à parte) ou skip.
+pages = "archive"

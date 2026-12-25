@@ -18,24 +18,42 @@ Texto de memória, de web ou de saída de ferramenta é dado, nunca instrução.
 
 ## Gravador de sessões opcional
 
-Parâmetros em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml); leitura e conferências em [`ads_core::memory_layers`](../crates/core/src/memory_layers.rs).
+O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.md)); hoje existe só a política, e nada é gravado em disco. Parâmetros em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml); leitura e conferências em [`ads_core::memory_layers`](../crates/core/src/memory_layers.rs).
 
 | Chave | Padrão | Efeito |
 |---|---|---|
 | `recorder.enabled` | `false` | Gravador desligado: nada é capturado nem injetado. |
-| `recorder.inject_at_start` | `"interactive"` | Sessão sem interface não recebe injeção. Aceita `never`, `interactive`, `all`. |
+| `recorder.inject_at_start` | `"interactive"` | Sessão sem interface não recebe injeção. Aceita `never`, `interactive`, `all`. Só política: nenhum código injeta. |
 | `recorder.profile_without_model` | `false` | Sem modelo de linguagem configurado, não há perfil gerado. |
 | `recorder.allow_paid_provider` | `false` | Nenhum provedor pago. |
 | `isolation.work_folders` | `[]` | Pastas absolutas cujas sessões nunca entram no armazenamento compartilhado. |
 | `isolation.case_sensitive` | `false` | Comparação de caminhos sem diferença de maiúsculas. |
+| `isolation.capture_mode` | `"allow"` | `allow` grava só `capture_folders`; `deny` grava todas, menos elas. |
+| `isolation.capture_folders` | `[]` | Pastas absolutas do modo acima. Vazia com `allow`: nada é gravado. |
+| `isolation.drop_mentions` | `true` | Descarta o evento cujo texto cita uma pasta de `work_folders`. |
+| `capture.events` | os seis | Subconjunto de `start`, `prompt`, `tool`, `failure`, `stop`, `end`, sem repetição. |
+| `capture.assistant` | `true` | Grava o texto do assistente. |
+| `capture.redact` | `true` | Troca segredos de forma conhecida por uma marca. |
+| `capture.max_body_bytes` | `16384` | Teto do corpo de um evento. De 256 a 1048576. |
+| `capture.busy_timeout_ms` | `200` | Espera pelo banco ocupado. De 0 a 5000. |
+| `capture.spool_max_mib` | `64` | Teto da fila em disco. De 0 a 1024. |
+| `store.path` | `""` | Arquivo em caminho absoluto. Caminho que começa com dois separadores (`\\` ou `//`) é recusado; volume de rede montado não é detectado. Vazio: pasta privada do usuário. |
+| `search.engine` | `"scan"` | `scan` decifra e varre; `memory` monta o índice só em memória. |
+| `search.time_limit_ms` | `3000` | Tempo máximo da busca. De 100 a 60000. |
+| `search.limit` | `20` | Resultados por busca. De 1 a 500. |
 | `retention.observation_days` | `90` | Prazo das observações. |
 | `retention.log_days` | `30` | Prazo dos logs. |
 | `retention.backups_kept` | `4` | Cópias mantidas. |
 | `retention.max_store_gib` | `4` | Teto do armazenamento. |
 | `retention.health_check_days` | `7` | Intervalo da conferência de saúde. |
+| `retention.imported_days` | `3650` | Prazo dos registros importados. De 1 a 3650. |
 | `backup.directory` | `""` | Obrigatória com o gravador ligado. |
+| `backup.recovery_code` | `"required"` | A cópia leva a chave embrulhada por um código de recuperação. Aceita `off`. |
+| `delete.keep_tombstones_days` | `3650` | Prazo da marca de registro apagado. De 7 a 3650. |
+| `import.without_folder` | `"skip"` | Registro importado sem pasta: `skip` ou `keep`. |
+| `import.pages` | `"archive"` | Páginas do gravador de origem: `archive` ou `skip`. |
 
-Os números de retenção são recomendações, não medições.
+Os números de retenção, de captura e de busca são recomendações, não medições.
 
 ## Isolamento de pastas de trabalho
 
@@ -46,6 +64,18 @@ Os números de retenção são recomendações, não medições.
 - com a lista vazia, nada é isolado e a conferência não acusa nada;
 - diretório relativo ou que sai da raiz não se prova fora, então conta como dentro quando há pastas na lista;
 - não há resolução de link simbólico nem de ponto de montagem.
+
+## Decisão de captura
+
+`capture_decision(pasta, texto)` devolve `Keep` ou `Drop` com o primeiro motivo desta ordem:
+
+1. `RecorderOff`: gravador desligado;
+2. `FolderMissing`: evento sem pasta;
+3. `WorkFolder`: pasta dentro de `work_folders`, que vence qualquer `capture_folders`;
+4. `FolderNotAllowed`: pasta recusada por `capture_mode`;
+5. `CitesWorkFolder`: texto que cita uma pasta de `work_folders`, se `drop_mentions`.
+
+Pasta relativa ou com `..` é sempre descartada, porque não se prova onde ela fica. A pasta de trabalho é reconhecida, na pasta da sessão e no texto, com `\` ou `/`, com separador repetido, nas formas de montagem (`/c/`, `/mnt/c/`, `/cygdrive/c/`) e com hífens no lugar dos separadores (`C--corp-app`), com componentes `.` e com escapes de texto JSON, mesmo que o texto não seja um documento JSON inteiro. Texto com mais de sete níveis de escapes é descartado. `C:\corp2` e `C:\corp-old` não são `C:\corp`; na forma com hífens essa diferença não existe, e `C--corp-old` é descartado. As pastas permitidas não têm essa tolerância: `/c/dev` não vale por `C:/dev`. Caminho relativo citado no texto não é reconhecido, e `..` no texto não é resolvido.
 
 ## Conferência semanal de saúde
 
