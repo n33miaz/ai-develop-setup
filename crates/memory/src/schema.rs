@@ -2,6 +2,7 @@
 
 use crate::store::MemoryError;
 use rusqlite::Connection;
+use std::sync::OnceLock;
 
 /// Marks the file as a memory database ("ADSM").
 pub const APPLICATION_ID: i64 = 0x4144_534d;
@@ -38,12 +39,44 @@ CREATE TABLE tombstone (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Whether the file already holds this schema; `false` for an empty file. Only reads.
+/// Type, name, table and text of one entry of `sqlite_schema`.
+type Object = [Option<String>; 4];
+
+fn objects(c: &Connection) -> Result<Vec<Object>, MemoryError> {
+    let sql = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name";
+    let mut query = c.prepare(sql)?;
+    let rows = query.query_map([], |row| {
+        Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What the statements of this version create, without and with a recovery code. SQLite itself
+/// lists it, from an empty database in memory, once in each process.
+fn expected() -> Result<&'static [Vec<Object>; 2], MemoryError> {
+    static EXPECTED: OnceLock<[Vec<Object>; 2]> = OnceLock::new();
+    if let Some(known) = EXPECTED.get() {
+        return Ok(known);
+    }
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(STATEMENTS)?;
+    let without = objects(&c)?;
+    c.execute_batch(RECOVERY)?;
+    let with = objects(&c)?;
+    Ok(EXPECTED.get_or_init(|| [without, with]))
+}
+
+/// Whether the file already holds this schema, with no object missing, changed or added; `false`
+/// for an empty file. Only reads.
 pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
     let integer = |name| c.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
     let version = integer("user_version")?;
-    let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-    accepts(integer("application_id")?, version, objects == 0)
+    let found = objects(c)?;
+    let ours = accepts(integer("application_id")?, version, found.is_empty())?;
+    if ours && !expected()?.contains(&found) {
+        return Err(MemoryError::NotAMemoryFile);
+    }
+    Ok(ours)
 }
 
 /// Whether a file with these marks holds this schema; `false` for one that holds nothing yet.

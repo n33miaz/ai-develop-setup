@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
-use ads_memory::store::{Normalize, Record, Store};
+use ads_memory::store::{MemoryError, Normalize, Record, Store};
 use ads_private_dir::ControlDir;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::{
@@ -52,8 +52,12 @@ fn absolute() -> Normalize {
     Box::new(|folder| folder.starts_with('/').then(|| folder.to_owned()))
 }
 
+pub fn try_open(path: &Path) -> Result<Store, MemoryError> {
+    Store::open(path, Box::new(Keys), absolute(), Duration::from_secs(10))
+}
+
 pub fn open(path: &Path) -> Store {
-    Store::open(path, Box::new(Keys), absolute(), Duration::from_secs(10)).unwrap()
+    try_open(path).unwrap()
 }
 
 pub fn record(id: &str, time_ms: i64, imported: bool) -> Record {

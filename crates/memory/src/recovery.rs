@@ -45,6 +45,8 @@ pub enum RecoveryError {
     NoKey,
     /// The vault has another key; it was not replaced.
     OtherKey,
+    /// The code typed back is not the new one.
+    NotConfirmed,
     Vault(VaultError),
     Memory(MemoryError),
 }
@@ -58,6 +60,7 @@ impl fmt::Display for RecoveryError {
             Self::NoCode => "the copy has no recovery code; use the key of the vault",
             Self::NoKey => "the vault has no memory key",
             Self::OtherKey => "the vault has another memory key; it was not replaced",
+            Self::NotConfirmed => "the typed code is not the new one; nothing was changed",
             Self::Vault(error) => return write!(f, "memory: {error}"),
             Self::Memory(error) => return error.fmt(f),
         };
@@ -93,7 +96,7 @@ impl Code {
         Ok(Self(bytes))
     }
 
-    /// The code to show to the owner, once: groups of characters separated by hyphens.
+    /// The code as text: groups of characters separated by hyphens.
     pub fn groups(&self) -> Zeroizing<String> {
         // Full size from the start, so that no copy is left behind by growing.
         let mut text = Zeroizing::new(String::with_capacity(CHARS + CHARS / GROUP));
@@ -161,6 +164,27 @@ impl Code {
             .expect("the code starts with the secret");
         let derived = ChainKey::derive(&SecretKey::new(secret)).mac(&[Some(WRAP_LABEL)]);
         SecretKey::new(&Zeroizing::new(derived))
+    }
+}
+
+/// A code that its owner did not confirm yet. The store does not know it, and cannot show it
+/// again. Dropping it leaves everything as it was.
+pub struct NewCode {
+    code: Code,
+    /// The memory key under this code.
+    sealed: Vec<u8>,
+}
+
+impl fmt::Debug for NewCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NewCode { .. }")
+    }
+}
+
+impl NewCode {
+    /// The text to show to the owner: groups of characters separated by hyphens.
+    pub fn groups(&self) -> Zeroizing<String> {
+        self.code.groups()
     }
 }
 
@@ -233,32 +257,49 @@ impl Store {
         Ok(sealed_key(&self.connection)?.is_some())
     }
 
-    /// Creates a recovery code and keeps the memory key sealed under it, so that each later
-    /// backup carries it. The memory key is read from the entry `name` of `vault`. The code is
-    /// given only here: the store cannot show it again.
-    ///
-    /// It replaces the previous code for this store and its next copies. Copies made before
-    /// still open only with the code that was current then, so the owner keeps that one for as
-    /// long as those copies.
+    /// Makes a recovery code and stores nothing: the previous code, if any, stays valid until
+    /// `confirm_recovery_code`. The memory key is read from the entry `name` of `vault`.
     pub fn create_recovery_code(
-        &mut self,
+        &self,
         vault: &dyn Vault,
         name: SecretName,
-    ) -> Result<Code, RecoveryError> {
+    ) -> Result<NewCode, RecoveryError> {
         let key = vault.read(name).map_err(RecoveryError::Vault)?;
         let key = key.ok_or(RecoveryError::NoKey)?;
-        let behavior = TransactionBehavior::Immediate;
-        let tx = Transaction::new_unchecked(&self.connection, behavior)?;
-        let store = contents(&tx)?;
+        let store = contents(&self.connection)?;
         check_key(&key, &store)?;
         let code = Code::generate(&store.key_check)?;
         let data = AssociatedData(&[Some(WRAP_LABEL), Some(&store.key_check)]);
         let id = KeyId::new(&store.key_id)?;
         let sealed = encrypt_with(&id, &code.wrapping_key(), &data, key.expose())?;
-        schema::put_recovery(&tx, &[&sealed.nonce[..], &sealed.bytes].concat())?;
+        let sealed = [&sealed.nonce[..], &sealed.bytes].concat();
+        Ok(NewCode { code, sealed })
+    }
+
+    /// Keeps the memory key sealed under `new`, so that each later backup carries it, when its
+    /// owner gave the same code back as `typed`. After an error nothing is changed, and the code
+    /// can be typed again.
+    ///
+    /// It replaces the previous code for this store and its next copies. Copies made before
+    /// still open only with the code that was current then, so the owner keeps that one for as
+    /// long as those copies.
+    pub fn confirm_recovery_code(
+        &mut self,
+        new: &NewCode,
+        typed: &Code,
+    ) -> Result<(), RecoveryError> {
+        if *typed.0 != *new.code.0 {
+            return Err(RecoveryError::NotConfirmed);
+        }
+        let behavior = TransactionBehavior::Immediate;
+        let tx = Transaction::new_unchecked(&self.connection, behavior)?;
+        if new.code.0[SECRET_BYTES..] != store_mark(&contents(&tx)?.key_check) {
+            return Err(RecoveryError::OtherStore);
+        }
+        schema::put_recovery(&tx, &new.sealed)?;
         tx.commit()?;
         // The code is good even when another process holds the log.
         let _ = self.truncate_log();
-        Ok(code)
+        Ok(())
     }
 }

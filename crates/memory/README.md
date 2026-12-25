@@ -2,7 +2,7 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: `schema`, `inspect`, `store` e `delete` implementados e testados; os outros módulos estão vazios. Nenhum comando abre o armazenamento ainda, então nada é gravado no uso normal.
+Estado: `search` e `export` estão vazios; os outros módulos estão implementados e testados. Nenhum comando abre o armazenamento ainda, então nada é gravado no uso normal.
 
 | Módulo | Trabalho |
 |---|---|
@@ -21,7 +21,9 @@ Estado: `schema`, `inspect`, `store` e `delete` implementados e testados; os out
 
 `Store::open` abre ou cria um arquivo SQLite. Quem chama informa o caminho, a chave, a normalização de pastas (`MemoryLayersPolicy::folder_name`) e a espera pelo banco ocupado; o crate não lê o cofre nem a política. `default_path` dá o `memory.db` da pasta privada do usuário.
 
-São recusados, sem alterar o arquivo: caminho relativo ou de rede, pasta ou arquivo que outra conta alcança, chave errada, arquivo de outro programa e versão mais nova que a do programa.
+São recusados, sem alterar o arquivo: caminho relativo ou de rede, pasta ou arquivo que outra conta alcança, chave errada, arquivo de outro programa, versão mais nova que a do programa e arquivo com objeto a mais, a menos ou diferente.
+
+Os objetos (tabelas, índices, gatilhos e visões) são comparados com os que o esquema daquela versão cria. A lista esperada vem do próprio esquema, montado uma vez por processo num banco vazio em memória. A tabela `recovery` só existe depois do primeiro código de recuperação. Uma cópia passa pela mesma conferência antes de ser restaurada.
 
 A conferência vem antes do SQLite, que ao abrir reaplica ou apaga o que outro programa deixou pendente. O começo do arquivo, e o da primeira página no log de escrita (`-wal`), precisam ser deste produto ou de um banco ainda vazio. Um `-journal`, ou um `-wal` ao lado de um arquivo vazio ou ausente, pode ser de outro processo que está criando o banco: a abertura espera por ele até o limite do banco ocupado e depois recusa. Um banco cuja criação só chegou ao log abre normalmente.
 
@@ -47,6 +49,15 @@ A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da cha
 4. Depois, o log de escrita é esvaziado, para o texto cifrado não ficar nele. Se outro processo segura o log, os eventos já estão apagados, `log_truncated` volta `false` e `truncate_log` tenta de novo. `truncate_log` só responde `true` quando o log inteiro foi para o arquivo.
 
 A remoção das marcas depois de `delete.keep_tombstones_days` ainda não existe.
+
+## Código de recuperação
+
+1. `create_recovery_code` cria um código e não grava nada: o código anterior continua valendo.
+2. `confirm_recovery_code` recebe o código digitado de volta pelo dono e só então guarda a chave selada por ele. Um código errado não altera nada e pode ser digitado de novo.
+
+Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia. Cada cópia abre com o código que valia quando ela foi feita.
+
+`restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é o nome ocupado nesse intervalo: a chave fica, porque o outro armazenamento pode depender dela, e uma nova tentativa a aceita.
 
 Os erros são categorias: nunca trazem conteúdo, caminho nem identificador. Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
 
