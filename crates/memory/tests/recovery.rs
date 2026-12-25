@@ -566,3 +566,22 @@ fn without_the_code_in_the_policy_a_copy_opens_only_with_the_vault() {
         2
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_target_folder_that_is_not_text_is_refused_and_not_created() {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = private_folder();
+    let target = folder.join(std::ffi::OsStr::from_bytes(b"new-\xff"));
+    let target = target.join("memory.db");
+    let no_copy = folder.join("absent.db");
+    let refused = restore(&no_copy, &target, &Untouched, NAME, None);
+    assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+    let (_, copy, code) = copied();
+    let vault = TestVault::default();
+    let refused = restore(&copy, &target, &vault, NAME, Some(&code));
+    assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}

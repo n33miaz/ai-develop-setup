@@ -337,6 +337,8 @@ pub fn restore(
     code: Option<&Code>,
 ) -> Result<Restored, CopyError> {
     let (folder, file) = location(target)?;
+    // SQLite takes the path as text; refused here, before the folder is created.
+    folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
     let held = read()?;
