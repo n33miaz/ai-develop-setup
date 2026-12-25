@@ -1508,6 +1508,54 @@ describe('session streams across connections', () => {
     expect(followed).toEqual(streams)
   })
 
+  /** Uma sessão aberta aqui com fim não confirmado, cujo fluxo passa a ser também configurado. */
+  async function configureUnconfirmed(closeFirst: boolean) {
+    const client = createFakeCoreClient(CATALOG)
+    const { id, rerender } = await openSession(client)
+    drop(client)
+    await comeBack(client)
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    const close = screen.getByRole('button', { name: 'Close session' })
+    if (closeFirst) {
+      fireEvent.click(close)
+      expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+    }
+    rerender(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live sessionStreams={[`session/${id}`]} />
+      </I18nContext>,
+    )
+    return { client, id }
+  }
+
+  it('forgets an unconfirmed end once its session is closed', async () => {
+    const { client, id } = await configureUnconfirmed(true)
+    act(() => {
+      client.emit({
+        type: 'urn:ads:event:session.created:1',
+        stream: `session/${id}`,
+        data: { session_id: id, harness: 'claude', display_name: 'Same id' },
+      })
+    })
+    expect(screen.getByRole('button', { name: /Same id/ })).toHaveTextContent('Active')
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Same id/ })).toHaveTextContent('Ended')
+    expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument()
+  })
+
+  it('keeps an unconfirmed end closable when another subscription of it ends', async () => {
+    const { client, id } = await configureUnconfirmed(false)
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Ended')
+    expect(screen.getByRole('button', { name: 'Close session' })).toBeEnabled()
+  })
+
   it('stops following the opened sessions when the screen goes away', async () => {
     const client = createFakeCoreClient(CATALOG)
     const { id, unmount } = await openSession(client)

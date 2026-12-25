@@ -92,7 +92,13 @@ const SESSION_NOTICE: Record<SessionStatus, MessageKey> = {
   setupFailed: 'session.notice.setupFailed',
 }
 
-type SessionStatuses = Readonly<Record<string, SessionStatus>>
+/**
+ * `endUnconfirmed` aparece como `ended`, com o botão de fechar: a assinatura refeita foi recusada,
+ * mas a sessão ainda pode ocupar uma vaga.
+ */
+type LocalStatus = SessionStatus | 'endUnconfirmed'
+
+type SessionStatuses = Readonly<Record<string, LocalStatus>>
 
 interface OpenSubscription {
   stop: () => void
@@ -116,19 +122,16 @@ function without(statuses: SessionStatuses, id: string): SessionStatuses {
 }
 
 /** Junta o estado local às sessões dos eventos; sem `session.created`, só um fim confirmado não aparece. */
-function withStatuses(
-  sessions: SessionView[],
-  statuses: SessionStatuses,
-  unconfirmedEnds: ReadonlySet<string>,
-): SessionView[] {
+function withStatuses(sessions: SessionView[], statuses: SessionStatuses): SessionView[] {
   const views: SessionView[] = []
+  const shown = (status: LocalStatus) => (status === 'endUnconfirmed' ? 'ended' : status)
   for (const session of sessions) {
     const status = statuses[session.id]
-    views.push(status ? { ...session, status } : session)
+    views.push(status ? { ...session, status: shown(status) } : session)
   }
   for (const [id, status] of Object.entries(statuses)) {
-    if (status === 'ended' && !unconfirmedEnds.has(id)) continue
-    if (!sessions.some((session) => session.id === id)) views.push({ id, activity: 'idle', status })
+    if (status === 'ended' || sessions.some((session) => session.id === id)) continue
+    views.push({ id, activity: 'idle', status: shown(status) })
   }
   return views
 }
@@ -258,8 +261,6 @@ export function App({
   } | null>(null)
 
   const [statuses, setStatuses] = useState<SessionStatuses>({})
-  // Sessões cujo fim não foi confirmado: a assinatura refeita foi recusada, mas podem ocupar uma vaga.
-  const [unconfirmedEnds, setUnconfirmedEnds] = useState<ReadonlySet<string>>(new Set())
 
   const [closingIds, setClosingIds] = useState<ReadonlySet<string>>(new Set())
 
@@ -269,11 +270,12 @@ export function App({
     setClosingIds(new Set(closeLocks.current.keys()))
   }, [])
 
-  const markSession = useCallback((id: string, status: SessionStatus) => {
+  const markSession = useCallback((id: string, status: LocalStatus) => {
     if (replay.current.isFinished(id)) return
     setStatuses((previous) => {
       // Um resultado de outra assinatura não remove a ação de fechamento já disponível.
       if (previous[id] === 'closing' || previous[id] === status) return previous
+      if (previous[id] === 'endUnconfirmed' && status === 'ended') return previous
       return { ...previous, [id]: status }
     })
   }, [])
@@ -373,8 +375,7 @@ export function App({
           if (resumed) markSession(id, 'setupFailed')
           else finishSession(id)
         } else {
-          if (resumed) setUnconfirmedEnds((previous) => new Set(previous).add(id))
-          markSession(id, 'ended')
+          markSession(id, resumed ? 'endUnconfirmed' : 'ended')
         }
       })
       // O fim da sessão pode chegar dentro de `subscribe`, antes de haver o que desligar.
@@ -528,11 +529,11 @@ export function App({
   const { tasks, sessions } = useMemo(() => {
     if (live)
       return {
-        sessions: withStatuses([...liveSessions.values()], statuses, unconfirmedEnds),
+        sessions: withStatuses([...liveSessions.values()], statuses),
       }
     const replayed = events(t)
     return { tasks: tasksFrom(replayed.tasks), sessions: sessionsFrom(replayed.sessions) }
-  }, [events, t, live, liveSessions, statuses, unconfirmedEnds])
+  }, [events, t, live, liveSessions, statuses])
 
   const menuCovers = compact && menuOpen
   useEffect(() => {
@@ -781,7 +782,7 @@ export function App({
             {sessionNotices.join(' ')}
           </p>
           {(session?.status === 'closing' ||
-            (session?.status === 'ended' && unconfirmedEnds.has(session.id)) ||
+            (session !== undefined && statuses[session.id] === 'endUnconfirmed') ||
             (session?.status === 'setupFailed' &&
               generation !== setupGenerations.get(session.id))) && (
             <button
