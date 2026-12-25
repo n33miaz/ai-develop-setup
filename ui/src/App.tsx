@@ -100,6 +100,17 @@ interface OpenSubscription {
   preparing: boolean
 }
 
+/**
+ * Assina só com a conexão ativa: ela pode cair entre a renderização e o efeito, ou dentro da
+ * assinatura anterior do mesmo laço, e assinar sem ela é um erro. A reconexão refaz as que faltaram.
+ */
+function subscribeLive(
+  client: CoreClient,
+  ...subscription: Parameters<CoreClient['subscribe']>
+): ReturnType<CoreClient['subscribe']> {
+  return client.getState() === 'connected' ? client.subscribe(...subscription) : () => undefined
+}
+
 function without(statuses: SessionStatuses, id: string): SessionStatuses {
   return Object.fromEntries(Object.entries(statuses).filter(([key]) => key !== id))
 }
@@ -347,7 +358,7 @@ export function App({
   /** Assina uma sessão aberta aqui desde o começo; `SessionReplay` descarta o que já foi visto. */
   const followOpened = useCallback(
     (id: string, entry: OpenSubscription, resumed = false) => {
-      const stop = client.subscribe(SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
+      const stop = subscribeLive(client, SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
         if (openedSubscriptions.current.get(id) !== entry) return
         releaseOpened(id)
         if (code === SESSION_CLOSE_PENDING) {
@@ -371,8 +382,7 @@ export function App({
 
   useEffect(() => {
     const opened = openedSubscriptions.current
-    // A conexão pode cair entre a renderização e este efeito, e assinar sem ela é um erro.
-    if (connection === 'connected' && client.getState() === 'connected') {
+    if (connection === 'connected') {
       for (const [id, entry] of [...opened]) followOpened(id, entry, true)
     }
     return () => {
@@ -488,7 +498,8 @@ export function App({
     const unsubscribe = sessionStreams.map((stream) => {
       const id = stream.slice(SESSION_STREAM_PREFIX.length)
       let creation: string | undefined
-      return client.subscribe(
+      return subscribeLive(
+        client,
         stream,
         0,
         (event) => {

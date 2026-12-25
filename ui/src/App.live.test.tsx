@@ -1405,6 +1405,71 @@ describe('session streams across connections', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  /** Como o cliente real diante de um buraco na sequência: a próxima assinatura de sessão encerra a conexão. */
+  function dropOnNextSubscription(client: FakeCoreClient) {
+    const original = client.subscribe.bind(client)
+    const followed: string[] = []
+    let armed = true
+    vi.spyOn(client, 'subscribe').mockImplementation((stream, afterSeq, onEvent, onEnd) => {
+      const stop = original(stream, afterSeq, onEvent, onEnd)
+      // Só a lista de sessões informa `onEnd`; o terminal confere a conexão por conta própria.
+      if (!onEnd) return stop
+      followed.push(stream)
+      if (armed) {
+        armed = false
+        client.disconnect()
+      }
+      return stop
+    })
+    return followed
+  }
+
+  it('follows every opened session again after a subscription ends the connection', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const { id: first } = await openSession(client)
+    const send = vi.spyOn(client, 'send')
+    const button = screen.getByRole('button', { name: 'Open claude' })
+    fireEvent.click(button)
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    const opened = send.mock.calls.filter(([command]) => command.method === 'session.open')
+    const streams = opened.map(([command]) => `session/${command.params.session_id as string}`)
+    expect(streams).toHaveLength(2)
+    expect(streams[0]).toBe(`session/${first}`)
+    drop(client)
+    const followed = dropOnNextSubscription(client)
+    await comeBack(client)
+    expect(client.getState()).toBe('disconnected')
+    expect(followed).toEqual([streams[0]])
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('No connection')
+
+    followed.length = 0
+    await comeBack(client)
+    expect(followed).toEqual(streams)
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Active')
+  })
+
+  it('follows every configured stream again after a subscription ends the connection', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const streams = ['session/session-a', 'session/session-b']
+    const followed = dropOnNextSubscription(client)
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live sessionStreams={streams} />
+      </I18nContext>,
+    )
+    await waitFor(() => {
+      expect(followed).toEqual([streams[0]])
+    })
+    expect(client.getState()).toBe('disconnected')
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+
+    followed.length = 0
+    await comeBack(client)
+    expect(followed).toEqual(streams)
+  })
+
   it('stops following the opened sessions when the screen goes away', async () => {
     const client = createFakeCoreClient(CATALOG)
     const { id, unmount } = await openSession(client)
