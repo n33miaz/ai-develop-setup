@@ -1,5 +1,5 @@
 //! Queue streams: the events of each task queue in the anchored log, one stream per queue.
-use crate::{EventLog, StorageConfig, StorageError, StoredEvent, log::head_in};
+use crate::{EventLog, StorageConfig, StorageError, StoredEvent, log::StreamRows};
 use ads_contracts::{CommonIdV1, EventEnvelopeV1Stream};
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
@@ -71,31 +71,30 @@ pub fn queue_stream(queue_id: &CommonIdV1) -> EventEnvelopeV1Stream {
 
 impl EventLog {
     /// Every event of the queue, from `seq` 1 up to its head, for a caller that decides on
-    /// them. It runs under the write lock and first checks the vault anchor and the whole chain
+    /// them. It runs under the write lock and first checks the vault anchor and the chain
     /// (`AnchorMismatch` for a cut tail or an older copy, `ChainBroken` for a broken link,
-    /// `AnchorUnavailable` without an anchor), with a cost proportional to the log like the
-    /// anchored open. Then it reads pages of `read_page_limit`, each authenticated like
-    /// `read_stream`, the next starting at the `seq` after the last one received. It never
-    /// refuses a stream for its length: lowering `queue_max_events` only stops new appends.
+    /// `AnchorUnavailable` without an anchor). The first read, and each read after another
+    /// connection committed, checks the whole chain, with a cost proportional to the log like
+    /// the anchored open; the others check the rows of this queue. Then it reads pages of
+    /// `read_page_limit`, each authenticated like `read_stream`, the next starting at the `seq`
+    /// after the last one received. The events returned are the rows the check saw in the table,
+    /// or the read is `Corrupt`. It never refuses a stream for its length: lowering
+    /// `queue_max_events` only stops new appends.
     pub fn read_queue(&self, queue_id: &CommonIdV1) -> Result<Vec<StoredEvent>, StorageError> {
         let stream = queue_stream(queue_id);
-        self.read_anchored(|log, tx| {
-            let head =
-                u64::try_from(head_in(tx, stream.as_str())?).map_err(|_| StorageError::Corrupt)?;
+        self.read_anchored_stream(&stream, |log, tx, checked| {
             let mut events: Vec<StoredEvent> = Vec::new();
-            let mut next = 1u64;
-            while next <= head {
-                let page = log.read_stream_in(tx, &stream, next, u32::MAX)?;
+            let mut read = StreamRows::default();
+            while read.head < checked.head {
+                let next = u64::try_from(read.head + 1).map_err(|_| StorageError::Corrupt)?;
+                let page = log.read_page_in(tx, &stream, next, u32::MAX, &mut read)?;
                 if page.is_empty() {
-                    return Err(StorageError::Corrupt);
+                    break;
                 }
-                for stored in page {
-                    if stored.event.seq.get() > head {
-                        return Ok(events);
-                    }
-                    next = stored.event.seq.get() + 1;
-                    events.push(stored);
-                }
+                events.extend(page);
+            }
+            if read != checked {
+                return Err(StorageError::Corrupt);
             }
             Ok(events)
         })
