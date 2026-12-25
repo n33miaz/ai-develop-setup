@@ -1,26 +1,29 @@
 //! Events that found the store busy: one encrypted file each, until a later hook stores them.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ads_core::memory_layers::CaptureEvent;
+use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_memory::store::{MemoryError, Record, Store};
 use ads_private_dir::ControlDir;
 use ads_storage::cipher::{AssociatedData, Ciphertext, KeyProvider, decrypt, encrypt};
 use zeroize::Zeroizing;
 
-use crate::hook::{MemoryKey, Reason, count};
+use crate::hook::{MemoryKey, Reason, count, write_kept};
 
 /// Folder of the waiting events, inside the private folder of the user.
 pub const FOLDER: &str = "memory-spool";
 /// Waiting events that one hook stores, so that no call pays for a long queue.
 pub const DRAINED_PER_CALL: usize = 8;
+/// Entries of the folder that one hook looks at to find them; some may not be events.
+const LOOKED_AT_PER_CALL: usize = 256;
 
 const LABEL: &[u8] = b"urn:ads:memory:spool:1";
-/// A small file still takes a block of the disk.
+/// A small file, even an empty one, still counts as a block of the disk.
 const BLOCK: u64 = 4096;
 /// A temporary file this old was left by a process that ended while writing it.
 const ABANDONED: Duration = Duration::from_secs(3600);
@@ -63,7 +66,7 @@ pub(crate) fn add(
 }
 
 fn on_disk(bytes: u64) -> u64 {
-    bytes.next_multiple_of(BLOCK)
+    bytes.max(1).next_multiple_of(BLOCK)
 }
 
 fn used(folder: &ControlDir) -> io::Result<u64> {
@@ -76,7 +79,7 @@ fn used(folder: &ControlDir) -> io::Result<u64> {
 }
 
 /// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
-pub(crate) fn waiting(home: &ControlDir) -> Option<usize> {
+pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
     let entries = match fs::read_dir(home.path().join(FOLDER)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
         entries => entries.ok()?,
@@ -87,48 +90,86 @@ pub(crate) fn waiting(home: &ControlDir) -> Option<usize> {
     Some(names.iter().filter(|name| !unfinished(name)).count())
 }
 
-/// Stores up to `limit` waiting events. The store refuses the ids that were deleted and those it
-/// already has, so an event read by two hooks, or left by a crash, is stored once.
-pub(crate) fn drain(home: &ControlDir, key: &MemoryKey, store: &mut Store, limit: usize) {
+/// Whether an event may wait here; also when the folder cannot be read.
+pub(crate) fn may_have_events(home: &ControlDir) -> bool {
+    match fs::read_dir(home.path().join(FOLDER)) {
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+        Ok(mut entries) => entries.next().is_some(),
+    }
+}
+
+/// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
+/// call waits for the store once. The store refuses the ids that were deleted and those it already
+/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many events
+/// were dropped instead.
+pub(crate) fn drain(
+    home: &ControlDir,
+    key: &MemoryKey,
+    policy: &MemoryLayersPolicy,
+    store: &mut Store,
+) -> usize {
     let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
-        return;
+        return 0;
     };
-    let Ok(entries) = fs::read_dir(folder.path()) else {
-        return;
+    let dropped = Cell::new(0);
+    let remove = |id: &str, lost: Option<Reason>| {
+        let removed = fs::remove_file(folder.path().join(id)).is_ok();
+        if let Some(reason) = lost.filter(|_| removed) {
+            count(home, reason);
+            dropped.set(dropped.get() + 1);
+        }
     };
-    let remove = |name: &str| fs::remove_file(folder.path().join(name));
-    let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-    for name in names.take(limit) {
-        if name.ends_with(".tmp") {
-            let modified = fs::symlink_metadata(folder.path().join(&name));
-            let modified = modified.and_then(|meta| meta.modified()).ok();
-            let age = modified.and_then(|time| time.elapsed().ok());
-            if age.is_some_and(|age| age > ABANDONED) {
-                let _ = remove(&name);
-            }
-            continue;
-        }
-        let mut sealed = Vec::new();
-        let file = folder.open_private_file(&name);
-        // Another hook may be storing it; a later one tries again.
-        if file.and_then(|mut f| f.read_to_end(&mut sealed)).is_err() {
-            continue;
-        }
-        let stored = match open(key, &name, &sealed) {
-            Some(record) => store.write(&[record]).map(drop),
-            None => Err(MemoryError::InvalidField("spool")),
-        };
-        match stored {
-            Ok(()) => drop(remove(&name)),
-            // It would never be accepted, and must not hold the others.
-            Err(MemoryError::InvalidField(_)) => {
-                if remove(&name).is_ok() {
-                    count(home, Reason::SpoolUnreadable);
-                }
-            }
-            Err(_) => return,
+    let mut records = Vec::new();
+    for (name, sealed) in waiting(&folder).take(DRAINED_PER_CALL) {
+        match open(key, &name, &sealed) {
+            Some(record) => records.push(record),
+            None => remove(&name, Some(Reason::SpoolUnreadable)),
         }
     }
+    let mut batches = vec![records];
+    while let Some(mut batch) = batches.pop() {
+        let (refused, written) = write_kept(policy, store, &mut batch);
+        refused.iter().for_each(|(id, why)| remove(id, Some(*why)));
+        match (written, batch.as_slice()) {
+            (Ok(()), []) => {}
+            // The other batches would wait for the store again; a later hook takes them.
+            (Ok(()), stored) => {
+                stored.iter().for_each(|record| remove(&record.id, None));
+                break;
+            }
+            // The store refuses a name before it waits, but does not tell of which record.
+            (Err(MemoryError::InvalidField(_)), [record]) => {
+                remove(&record.id, Some(Reason::SpoolUnreadable));
+            }
+            (Err(MemoryError::InvalidField(_)), _) => {
+                batches.extend(batch.into_iter().map(|record| vec![record]));
+            }
+            (Err(_), _) => break,
+        }
+    }
+    dropped.get()
+}
+
+/// The files that hold an event, with their content. An abandoned temporary file is removed.
+fn waiting(folder: &ControlDir) -> impl Iterator<Item = (String, Vec<u8>)> {
+    let entries = fs::read_dir(folder.path()).into_iter().flatten();
+    let looked_at = entries.take(LOOKED_AT_PER_CALL);
+    looked_at.filter_map(|entry| {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        if name.ends_with(".tmp") {
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            if modified.elapsed().is_ok_and(|age| age > ABANDONED) {
+                let _ = fs::remove_file(entry.path());
+            }
+            return None;
+        }
+        let mut sealed = Vec::new();
+        // Another hook may be storing it; a later one tries again.
+        let mut file = folder.open_private_file(&name).ok()?;
+        file.read_to_end(&mut sealed).ok()?;
+        Some((name, sealed))
+    })
 }
 
 /// The nonce followed by the ciphertext of every field, bound to the name of the file.
@@ -161,7 +202,8 @@ fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
     let text = decrypt(key, &data, &sealed).ok()?;
     let (id, session, tool, kind, time_ms, folder, title, body) =
         serde_json::from_slice(&text).ok()?;
-    Some(Record {
+    // The name is what the drain removes and counts.
+    (id == name).then_some(Record {
         id,
         session,
         tool,
@@ -172,4 +214,23 @@ fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
         title,
         body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_with_the_id_of_another_event_is_refused() {
+        let key = MemoryKey::new([7; 32]);
+        let opened = |name: &str, id: &str| {
+            let fields = (id, "session", "claude", "prompt", 1, "C:/dev", "", "text");
+            let text = serde_json::to_vec(&fields).unwrap();
+            let data = AssociatedData(&[Some(LABEL), Some(name.as_bytes())]);
+            let sealed = encrypt(&key, &data, &text).unwrap();
+            open(&key, name, &[&sealed.nonce[..], &sealed.bytes].concat())
+        };
+        assert_eq!(opened("event-1", "event-1").unwrap().id, "event-1");
+        assert!(opened("event-1", "event-2").is_none());
+    }
 }

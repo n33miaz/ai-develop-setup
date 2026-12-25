@@ -6,9 +6,10 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
 
-use ads_core::memory_layers::CaptureEvent;
+use ads_core::memory_event::MemoryEvent;
+use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_memory::store::Filter;
-use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, POLICY_FILE, Reason, Setup, lost, record};
+use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, POLICY_FILE, Reason, Setup, record};
 use serde_json::json;
 use support::*;
 
@@ -147,7 +148,7 @@ fn secrets_are_replaced_before_the_body_is_cut() {
 #[test]
 fn only_the_events_of_the_policy_are_recorded() {
     let fixture = Fixture::new(&format!("{ISOLATION}[capture]\nevents = [\"stop\"]\n"));
-    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+    dropped(&fixture, &prompt(FOLDER, SENTINEL), Reason::KindNotCaptured);
     let unknown = prompt(FOLDER, SENTINEL).replace("UserPromptSubmit", "Notification");
     assert_eq!(fixture.hook(&unknown), Outcome::Ignored);
     nothing_stored(&fixture);
@@ -232,6 +233,37 @@ fn without_the_key_nothing_is_written() {
     fixture.vault = FakeVault::default();
     *fixture.vault.key.lock().unwrap() = key;
     assert_eq!(fixture.stored().len(), 1);
+}
+
+/// A new key would leave what the lost one encrypted out of reach, wherever it is.
+#[test]
+fn a_lost_key_is_not_replaced_while_anything_may_need_it() {
+    let refused = |fixture: &Fixture| {
+        let reason = Reason::VaultUnavailable;
+        let outcome = fixture.hook(&prompt(FOLDER, "x"));
+        assert_eq!(outcome, Outcome::Dropped(reason));
+        assert!(fixture.vault.key.lock().unwrap().is_none());
+    };
+    // The policy names another store now, and the default one is still there.
+    let mut fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    let moved = fixture.root.join("moved").join("memory.db");
+    fixture.set_policy(&format!(
+        "{ISOLATION}[store]\npath = '{}'\n",
+        moved.display()
+    ));
+    fixture.vault = FakeVault::default();
+    refused(&fixture);
+
+    // No store at all, but an event that waits for one.
+    let fixture = Fixture::new(ISOLATION);
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    let spool = ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    spool
+        .publish("waiting", b"encrypted with the lost key")
+        .unwrap();
+    refused(&fixture);
+    assert_eq!(fixture.spooled(), ["waiting"]);
 }
 
 #[test]
@@ -360,5 +392,81 @@ fn the_program_is_silent_in_every_case() {
     {
         silent(&fixture, tool, kept.as_bytes());
         assert_eq!(lost(&fixture.folder(), Reason::VaultUnavailable), 1);
+    }
+}
+
+#[test]
+fn the_program_reads_the_input_even_without_a_data_folder() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
+        .args(["hook", "--tool", "claude"])
+        .env_remove("LOCALAPPDATA")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let large = vec![b'x'; 4 << 20];
+    let written = child.stdin.take().unwrap().write_all(&large);
+    written.expect("the hook reads the whole payload");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+}
+
+/// On Windows nobody reads a part of a file that another handle has locked.
+#[test]
+fn a_counter_being_written_is_waited_for_and_never_read_as_zero() {
+    let fixture = Fixture::new(ISOLATION);
+    let reason = Reason::InputInvalid;
+    dropped_once(&fixture);
+    let folder = fixture.folder();
+    let writer = folder.lock_file("memory-drops").unwrap();
+    writer.lock().unwrap();
+    assert!(ads_memory_cli::hook::lost(&folder, reason).is_err());
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| lost(&fixture.folder(), reason));
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        writer.unlock().unwrap();
+        assert_eq!(reader.join().unwrap(), 1);
+    });
+    // A counter that does not exist yet, or was cut short, is zero.
+    assert_eq!(lost(&folder, Reason::KindNotCaptured), 0);
+    assert_eq!(lost(&Fixture::empty().folder(), reason), 0);
+}
+
+/// Each of these texts changes again when it is cleaned only once.
+#[test]
+fn the_stored_text_does_not_change_when_it_is_cleaned_again() {
+    let policy = format!("{ISOLATION}[capture]\nmax_body_bytes = 256\n");
+    let fixture = Fixture::new(&policy);
+    let key = "-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----";
+    let near_the_cut = format!("{} --password=Bearer", "x".repeat(238));
+    for text in [
+        near_the_cut.as_str(),
+        "eyJ, authorization: _pwd=abc",
+        &format!("--password: {key}longervalue12345678&next"),
+        &format!("_pwd://{key}cookie"),
+    ] {
+        assert_eq!(fixture.hook(&prompt(FOLDER, text)), Outcome::Stored);
+    }
+    let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    let mut capture = policy.capture;
+    capture.max_body_bytes = 256;
+    let stored = fixture.stored();
+    assert_eq!(stored.len(), 4);
+    for record in stored {
+        let mut again = MemoryEvent {
+            tool: record.tool,
+            session_id: record.session,
+            kind: record.kind,
+            time: "2026-01-02T03:04:05Z".to_owned().try_into().unwrap(),
+            folder: String::new(),
+            title: record.title,
+            body: record.body.clone(),
+        };
+        again.clean(&capture);
+        assert_eq!(again.body, record.body);
     }
 }

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use ads_memory::delete::Selection;
 use serde_json::json;
 
-use super::{Args, REFUSED, Report, failure, open};
+use super::{Args, Memory, REFUSED, Report, failure, open};
 use crate::hook::Setup;
 use crate::spool;
 
@@ -19,31 +19,50 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     let mut memory = open(setup)?;
     args.read("--folder", |folder| memory.store.project_key(folder))?;
     // An event stored after the deletion would bring back what the owner deleted.
-    spool::drain(&memory.home, &memory.key, &mut memory.store, usize::MAX);
-    if spool::waiting(&memory.home) != Some(0) {
+    let dropped = store_waiting(&mut memory);
+    if spool::pending(&memory.home) != Some(0) {
         let reason = "events still wait to be stored, so nothing was deleted; try again";
         return Err(failure(REFUSED, reason));
     }
-    let Some(code) = args.get("--confirm") else {
+    let (mut text, mut fields) = if let Some(code) = args.get("--confirm") {
+        let deleted = memory.store.delete(&selection, &code, now_ms)?;
+        let (events, emptied) = (deleted.events, deleted.log_truncated);
+        let mut text = format!("{events} events deleted.\n{BACKUPS}");
+        if !emptied {
+            text += "\nAnother program holds the log of the store: their encrypted bytes may stay \
+                in it until that program closes the store.";
+        }
+        let fields = json!({ "deleted": true, "events": events, "log_emptied": emptied });
+        (text, fields)
+    } else {
         let preview = memory.store.preview(&selection)?;
         let (events, code) = (preview.events, preview.code);
         let text = format!(
             "{events} events would be deleted. Nothing was deleted yet.\n\
              To delete exactly these, repeat the command with --confirm {code}\n{BACKUPS}"
         );
-        let fields = json!({ "deleted": false, "events": events, "code": code, "notice": BACKUPS });
-        return Ok(args.done(text, fields));
+        (
+            text,
+            json!({ "deleted": false, "events": events, "code": code }),
+        )
     };
-    let deleted = memory.store.delete(&selection, &code, now_ms)?;
-    let (events, emptied) = (deleted.events, deleted.log_truncated);
-    let mut text = format!("{events} events deleted.\n{BACKUPS}");
-    if !emptied {
-        text += "\nAnother program holds the log of the store: their encrypted bytes may stay in \
-            it until that program closes the store.";
+    if dropped > 0 {
+        text += &format!("\n{dropped} waiting events were dropped: the policy refuses them now.");
     }
-    let fields =
-        json!({ "deleted": true, "events": events, "log_emptied": emptied, "notice": BACKUPS });
+    fields["waiting_dropped"] = dropped.into();
+    fields["notice"] = BACKUPS.into();
     Ok(args.done(text, fields))
+}
+
+/// Stores the waiting events, a few at a time, while their number falls. Returns how many the
+/// policy of now dropped.
+fn store_waiting(memory: &mut Memory) -> usize {
+    let (mut dropped, mut before) = (0, usize::MAX);
+    while let Some(left) = spool::pending(&memory.home).filter(|left| (1..before).contains(left)) {
+        before = left;
+        dropped += spool::drain(&memory.home, &memory.key, &memory.policy, &mut memory.store);
+    }
+    dropped
 }
 
 /// Exactly one of a session, a folder and a whole period.

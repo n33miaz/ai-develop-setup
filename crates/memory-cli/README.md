@@ -15,10 +15,10 @@ Estado: `main` distribui todos os comandos; `hook`, `search`, `export` e `delete
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta e só então grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
 - `memory-layers.toml`: valores do usuário sobre os padrões, opcional; só as chaves que mudam.
-- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte guarda até 8. Cada arquivo conta em blocos de 4 KiB para `capture.spool_max_mib`.
+- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte consulta de novo a política e guarda até 8. Cada arquivo, mesmo vazio, conta em blocos de 4 KiB para `capture.spool_max_mib`. Processos ao mesmo tempo podem passar desse teto em um evento cada.
 - `memory-drops`: contador de eventos perdidos por motivo, sem conteúdo.
 
-A chave é criada no cofre no primeiro evento, só enquanto o banco não existe. Sem cofre, o evento é descartado.
+A chave é criada no cofre no primeiro evento, só enquanto não existe nenhum banco nem evento em espera. Sem cofre, o evento é descartado.
 
 `hook` sai com 0 em silêncio até quando o código dele entra em pânico, para nunca atrapalhar a sessão da ferramenta. Comando ausente ou desconhecido mostra o uso na saída de erro, sem repetir o que foi digitado, e sai com 2.
 
@@ -46,7 +46,7 @@ Older backup copies still have these events until they rotate out.
 
 - `search` para em `search.time_limit_ms` ou `search.limit`; `--time-limit-ms` (até 60000) e `--limit` valem por uma chamada. Uma busca inteira em 400 mil eventos leva de 11 a 15 s, mais que o padrão de 3 s.
 - `export` só grava arquivo novo, em caminho absoluto, numa pasta que existe e é só do usuário.
-- `delete` recebe `--session`, `--folder` (sem as subpastas) ou `--from` com `--until`. Antes de contar, guarda os eventos em espera; se algum não entra, recusa. Um código antigo não apaga nada.
+- `delete` recebe `--session`, `--folder` (sem as subpastas) ou `--from` com `--until`. Antes de contar, guarda os eventos em espera; se algum não entra, recusa. Os que a política de agora não aceita, todos com o gravador desligado, são descartados, e a saída diz quantos. Um código antigo não apaga nada.
 - `--from` inclui a data e `--until` não; valem `2026-01-15` (meia-noite UTC) e RFC 3339.
 - `--json` troca o texto por um objeto numa linha, com `version` (hoje 1) e `command`. Erros continuam em texto, na saída de erro.
 - Saídas: 0, feito, mesmo sem resultado; 1, recusado (código que não confere, destino não aceito, evento ainda em espera); 2, argumento errado; 3, nada gravado ainda, ou armazenamento, cofre ou política que não dá para usar.

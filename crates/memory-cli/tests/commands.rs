@@ -395,6 +395,25 @@ fn a_waiting_event_is_counted_and_does_not_come_back() {
 }
 
 #[test]
+fn waiting_events_that_the_policy_refuses_now_are_dropped_and_reported() {
+    let fixture = fixture("");
+    for _ in 0..10 {
+        wait_with(&fixture, "waiting");
+    }
+    let file = fixture.home.join(ads_memory_cli::hook::POLICY_FILE);
+    let on = fs::read_to_string(&file).unwrap();
+    fs::write(&file, on.replace("enabled = true", "enabled = false")).unwrap();
+    let selection = ["--session", "session-1"];
+    let (code, text) = call(&fixture, delete::answer, &selection);
+    assert_eq!(code, DONE);
+    assert!(text.contains("1 events would"), "{text}");
+    assert!(text.contains("10 waiting events were dropped"), "{text}");
+    assert!(fixture.spooled().is_empty());
+    let (_, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!(preview["waiting_dropped"], 0);
+}
+
+#[test]
 fn delete_is_refused_while_an_event_cannot_be_stored() {
     let fixture = fixture("");
     wait_with(&fixture, "waiting");

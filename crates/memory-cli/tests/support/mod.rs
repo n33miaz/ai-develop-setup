@@ -10,7 +10,7 @@ use std::time::Duration;
 use ads_core::memory_layers::{DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::store::{Filter, Record, Store};
-use ads_memory_cli::hook::{MemoryKey, Outcome, POLICY_FILE, Setup, folder_rule, record};
+use ads_memory_cli::hook::{MemoryKey, Outcome, POLICY_FILE, Reason, Setup, folder_rule, record};
 use ads_private_dir::ControlDir;
 
 pub const SENTINEL: &str = "heron-sentinel-phrase";
@@ -61,9 +61,13 @@ impl Fixture {
     /// A private folder with the recorder on and `policy` after it.
     pub fn new(policy: &str) -> Self {
         let fixture = Self::empty();
-        let backup = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n";
-        fixture.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
+        fixture.set_policy(policy);
         fixture
+    }
+
+    pub fn set_policy(&self, policy: &str) {
+        let backup = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n";
+        self.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
     }
 
     pub fn empty() -> Self {
@@ -112,7 +116,11 @@ impl Fixture {
     pub fn store(&self) -> Store {
         let key = self.vault.key.lock().unwrap().clone().unwrap();
         let key = MemoryKey::new(key.try_into().unwrap());
-        let normalize = folder_rule(MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap());
+        let normalize = folder_rule(
+            MemoryLayersPolicy::from_toml(DEFAULT_POLICY)
+                .unwrap()
+                .into(),
+        );
         let wait = Duration::from_secs(5);
         Store::open(&self.database(), Box::new(key), normalize, wait).unwrap()
     }
@@ -129,6 +137,11 @@ impl Fixture {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect()
     }
+}
+
+/// The counter of `reason`, which has to be readable.
+pub fn lost(home: &ControlDir, reason: Reason) -> u64 {
+    ads_memory_cli::hook::lost(home, reason).unwrap()
 }
 
 /// Files below `folder` with `needle` in their name or content.

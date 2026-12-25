@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
@@ -171,7 +172,7 @@ fn parse_time(text: &str) -> Option<i64> {
 struct Memory {
     home: ControlDir,
     key: MemoryKey,
-    policy: MemoryLayersPolicy,
+    policy: Arc<MemoryLayersPolicy>,
     store: Store,
 }
 
@@ -188,13 +189,11 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
             "only your account may have access to the data folder",
         ),
     })?;
-    let read = || policy(&home, toml::Table::new()).ok();
-    let read = || read().ok_or_else(fail("memory-layers.toml is not valid"));
-    // The rule keeps a policy of its own.
-    let (policy, rule) = (read()?, folder_rule(read()?));
+    let policy = policy(&home, toml::Table::new()).ok();
+    let policy = Arc::new(policy.ok_or_else(fail("memory-layers.toml is not valid"))?);
     let path = store_path(&policy, &home);
     let exists = path.try_exists().ok();
-    if !exists.ok_or_else(fail("the store cannot be reached"))? && spool::waiting(&home) == Some(0)
+    if !exists.ok_or_else(fail("the store cannot be reached"))? && spool::pending(&home) == Some(0)
     {
         return Err(nothing());
     }
@@ -202,7 +201,12 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
     let key = key.ok_or_else(fail("the vault has no memory key"))?;
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());
-    let store = Store::open(&path, Box::new(key.clone()), rule, wait);
+    let store = Store::open(
+        &path,
+        Box::new(key.clone()),
+        folder_rule(policy.clone()),
+        wait,
+    );
     let store = store.map_err(|error| failure(FAILED, error))?;
     Ok(Memory {
         home,

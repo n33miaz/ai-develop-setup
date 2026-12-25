@@ -1,5 +1,6 @@
 # Camadas de memória e gravador de sessões opcional (ADR 0036 e
-# ADR 0040). Só decide e confere contagens; nenhum código grava ainda.
+# ADR 0040). O comando `ads-memory hook` grava os eventos que esta política aceita,
+# só com recorder.enabled = true.
 
 [recorder]
 # false deixa o gravador desligado: nada é capturado nem injetado.
