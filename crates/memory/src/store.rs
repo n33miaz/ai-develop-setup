@@ -592,3 +592,21 @@ fn connect(
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     Ok((c, key.ok_or(MemoryError::NotAMemoryFile)?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_denied_file_can_be_busy() {
+        // What the system answers when access is denied.
+        let denied = || io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+        assert_eq!(access_error(denied()), MemoryError::NotPrivate);
+        let file = if cfg!(windows) {
+            StorageError::Busy.into()
+        } else {
+            MemoryError::NotPrivate
+        };
+        assert_eq!(file_error(denied()), file);
+    }
+}

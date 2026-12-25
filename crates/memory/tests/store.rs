@@ -672,20 +672,3 @@ fn damage_found_after_opening_is_reported_as_damage() {
         MemoryError::Storage(StorageError::Corrupt)
     );
 }
-
-#[cfg(windows)]
-#[test]
-fn a_folder_that_denies_access_is_not_private_instead_of_busy() {
-    let path = database();
-    let folder = path.parent().unwrap();
-    let icacls = |arguments: &[&str]| {
-        let mut command = Command::new("icacls");
-        let changed = command.arg(folder).args(arguments).output().unwrap();
-        assert!(changed.status.success(), "{changed:?}");
-    };
-    // S-1-1-0 is every account of the machine; RD is listing the folder.
-    icacls(&["/deny", "*S-1-1-0:(RD)"]);
-    let refused = Store::open(&path, keys(7), folder_names(), Duration::from_millis(50));
-    icacls(&["/remove:d", "*S-1-1-0"]);
-    assert_eq!(refused.unwrap_err(), MemoryError::NotPrivate);
-}
