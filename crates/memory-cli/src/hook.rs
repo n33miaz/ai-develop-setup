@@ -178,8 +178,11 @@ fn capture(
     let busy_timeout = Duration::from_millis(policy.capture.busy_timeout_ms.into());
     let policy = Arc::new(policy);
     let rule = folder_rule(policy.clone());
-    let written = Store::open(&path, Box::new(key.clone()), rule, busy_timeout)
-        .and_then(|mut store| Ok((write_kept(&policy, &mut store, &mut records)?, store)));
+    let written =
+        Store::open(&path, Box::new(key.clone()), rule, busy_timeout).and_then(|mut store| {
+            let (refused, written) = write_kept(&policy, &mut store, &mut records);
+            written.map(|()| (refused, store))
+        });
     match written {
         Ok((refused, mut store)) => {
             if let Some((_, reason)) = refused.first() {
@@ -250,22 +253,24 @@ fn decide(policy: &MemoryLayersPolicy, folder: &str, text: &str) -> Result<(), R
 }
 
 /// The only way into the store: the policy of now applies to each record, the refused ones leave
-/// `records` and are returned by id, and the others are written in one transaction.
+/// `records` and are returned by id, whatever the store answers, and the others are written in one
+/// transaction.
 pub(crate) fn write_kept(
     policy: &MemoryLayersPolicy,
     store: &mut Store,
     records: &mut Vec<Record>,
-) -> Result<Vec<(String, Reason)>, MemoryError> {
+) -> (Vec<(String, Reason)>, Result<(), MemoryError>) {
     let mut refused = Vec::new();
     records.retain_mut(|record| {
         let decision = apply(policy, record);
         refused.extend(decision.err().map(|reason| (record.id.clone(), reason)));
         decision.is_ok()
     });
-    if !records.is_empty() {
-        store.write(records)?;
-    }
-    Ok(refused)
+    let written = match records.as_slice() {
+        [] => Ok(()),
+        kept => store.write(kept).map(drop),
+    };
+    (refused, written)
 }
 
 fn parse(tool: &str, input: &[u8], now: SystemTime) -> Result<Option<MemoryEvent>, Reason> {

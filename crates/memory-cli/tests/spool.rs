@@ -315,3 +315,25 @@ fn an_empty_file_takes_a_block_of_the_spool() {
         assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), full);
     });
 }
+
+#[test]
+fn a_refused_event_leaves_in_the_same_drain_as_an_invalid_one() {
+    let fixture = fixture("");
+    let other = Connection::open(fixture.database()).unwrap();
+    let exclusive = "PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT; BEGIN EXCLUSIVE";
+    other.execute_batch(exclusive).unwrap();
+    let invalid = prompt("C:/dev/other", "x").replace("session-1", "free text");
+    for payload in [&prompt(FOLDER, SENTINEL), &invalid] {
+        assert_eq!(fixture.hook(payload), Outcome::Spooled);
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    let excluded = ISOLATION.replace(r#"["C:/corp"]"#, r#"["C:/corp", "C:/dev/app"]"#);
+    fixture.set_policy(&format!("{excluded}{QUICK}"));
+    let next = prompt("C:/dev/other", "next");
+    assert_eq!(fixture.hook(&next), Outcome::Stored);
+    assert!(fixture.spooled().is_empty());
+    assert_eq!(lost(&fixture.folder(), Reason::WorkFolder), 1);
+    assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 1);
+    assert_eq!(bodies(&fixture, SENTINEL), 0);
+}

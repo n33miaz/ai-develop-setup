@@ -112,26 +112,22 @@ pub(crate) fn drain(
     }
     let mut batches = vec![records];
     while let Some(mut batch) = batches.pop() {
-        let ids: Vec<String> = batch.iter().map(|record| record.id.clone()).collect();
-        match write_kept(policy, store, &mut batch) {
-            Ok(refused) => {
-                for id in &ids {
-                    let lost = refused.iter().find(|(refused, _)| refused == id);
-                    remove(id, lost.map(|(_, reason)| *reason));
-                }
-                // The other batches would wait for the store again; a later hook takes them.
-                if !batch.is_empty() {
-                    return;
-                }
+        let (refused, written) = write_kept(policy, store, &mut batch);
+        refused.iter().for_each(|(id, why)| remove(id, Some(*why)));
+        match (written, batch.as_slice()) {
+            (Ok(()), []) => {}
+            // The other batches would wait for the store again; a later hook takes them.
+            (Ok(()), stored) => {
+                return stored.iter().for_each(|record| remove(&record.id, None));
             }
             // The store refuses a name before it waits, but does not tell of which record.
-            Err(MemoryError::InvalidField(_)) if ids.len() == 1 => {
-                remove(&ids[0], Some(Reason::SpoolUnreadable));
+            (Err(MemoryError::InvalidField(_)), [record]) => {
+                remove(&record.id, Some(Reason::SpoolUnreadable));
             }
-            Err(MemoryError::InvalidField(_)) => {
+            (Err(MemoryError::InvalidField(_)), _) => {
                 batches.extend(batch.into_iter().map(|record| vec![record]));
             }
-            Err(_) => return,
+            (Err(_), _) => return,
         }
     }
 }
@@ -188,7 +184,8 @@ fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
     let text = decrypt(key, &data, &sealed).ok()?;
     let (id, session, tool, kind, time_ms, folder, title, body) =
         serde_json::from_slice(&text).ok()?;
-    Some(Record {
+    // The name is what the drain removes and counts.
+    (id == name).then_some(Record {
         id,
         session,
         tool,
@@ -199,4 +196,23 @@ fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
         title,
         body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_with_the_id_of_another_event_is_refused() {
+        let key = MemoryKey::new([7; 32]);
+        let opened = |name: &str, id: &str| {
+            let fields = (id, "session", "claude", "prompt", 1, "C:/dev", "", "text");
+            let text = serde_json::to_vec(&fields).unwrap();
+            let data = AssociatedData(&[Some(LABEL), Some(name.as_bytes())]);
+            let sealed = encrypt(&key, &data, &text).unwrap();
+            open(&key, name, &[&sealed.nonce[..], &sealed.bytes].concat())
+        };
+        assert_eq!(opened("event-1", "event-1").unwrap().id, "event-1");
+        assert!(opened("event-1", "event-2").is_none());
+    }
 }
