@@ -544,13 +544,13 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
         plain = plain.to_lowercase();
     }
     folders.iter().any(|folder| {
-        spellings(folder, case_sensitive).iter().any(|path| {
-            let inner = is_mount(path);
-            // "-" after the dashed form may start a sub-folder, so it still matches.
-            path.is_empty()
-                || contains_name(&plain, path, inner, "_-")
-                || contains_name(&plain, &dashed(path), inner, "_")
-        })
+        spellings(folder, case_sensitive)
+            .iter()
+            .any(|path| path.is_empty() || contains_name(&plain, path, is_mount(path), "_-"))
+            || dashed_names(folder, case_sensitive)
+                .iter()
+                // "-" after the dashed form may start a sub-folder, so it still matches.
+                .any(|(dashed, inner)| contains_name(&plain, dashed, *inner, "_"))
     })
 }
 
@@ -563,11 +563,9 @@ fn holds(folders: &[String], parts: &[String], case_sensitive: bool) -> bool {
         // Only a folder on a drive has more than one spelling.
         let on_any_drive = own.len() == 1;
         own.iter().any(|path| {
-            let inner = is_mount(path);
             let listed: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
             // Any other path that starts at the root is only itself there, or on a drive.
-            let anywhere = !path.starts_with('/') || inner;
-            let dashed = dashed(path);
+            let anywhere = !path.starts_with('/') || is_mount(path);
             listed.is_empty()
                 || (0..names.len()).any(|at| {
                     let (before, rest) = names.split_at(at);
@@ -578,10 +576,13 @@ fn holds(folders: &[String], parts: &[String], case_sensitive: bool) -> bool {
                             .zip(&listed)
                             .all(|(name, own)| same_name(name, own))
                 })
-                || names
+        }) || dashed_names(folder, case_sensitive)
+            .iter()
+            .any(|(dashed, inner)| {
+                names
                     .iter()
-                    .any(|name| contains_name(name, &dashed, inner, "_"))
-        })
+                    .any(|name| contains_name(name, dashed, *inner, "_"))
+            })
     })
 }
 
@@ -608,10 +609,19 @@ fn is_mount(path: &str) -> bool {
     path.starts_with("/mnt/") || path.starts_with("/cygdrive/")
 }
 
-/// The path as tools write it in the name of a folder.
-fn dashed(path: &str) -> String {
-    path.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+/// The spellings of the folder as tools write them in the name of a folder, and whether each is a
+/// mount folder. A tool may keep the final dots and spaces of a name, each as one more "-".
+fn dashed_names(folder: &str, case_sensitive: bool) -> Vec<(String, bool)> {
+    let parts = split_path(folder, case_sensitive).unwrap_or_default();
+    let written: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let mut paths = spellings(folder, case_sensitive);
+    if written.iter().any(|name| without_final_dots(name) != *name) {
+        paths.extend(spellings_of(&written, case_sensitive));
+    }
+    let dash = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    paths
+        .iter()
+        .map(|path| (path.chars().map(dash).collect(), is_mount(path)))
         .collect()
 }
 
@@ -629,12 +639,17 @@ fn same_name(name: &str, listed: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
 }
 
-/// The folder as a drive path, as the mount forms of that drive and as its administrative share
-/// (`\\host\c$`), of any host. Empty for the root.
+/// The spellings of the folder without the final dots and spaces of its names.
 fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let parts = split_path(folder, case_sensitive).unwrap_or_default();
     let names: Vec<&str> = parts.iter().map(|part| without_final_dots(part)).collect();
-    let (drive, rest) = match names.as_slice() {
+    spellings_of(&names, case_sensitive)
+}
+
+/// The folder as a drive path, as the mount forms of that drive and as its administrative share
+/// (`\\host\c$`), of any host. Empty for the root.
+fn spellings_of(names: &[&str], case_sensitive: bool) -> Vec<String> {
+    let (drive, rest) = match names {
         ["/", "mnt" | "cygdrive", drive, rest @ ..] | ["/", "mnt", "host", drive, rest @ ..]
             if is_letter(drive) =>
         {

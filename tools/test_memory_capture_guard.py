@@ -82,6 +82,20 @@ WITHOUT_DRIVE = [
     ("/mnt/c/dev/corp", False),
 ]
 
+# A folder, a text and whether the text has the dashed name of the folder, as written or without
+# the final dots and spaces.
+DASHED = [
+    ("/home/u/Acme Inc./app", "/home/u/.tool/projects/-home-u-Acme-Inc--app", True),
+    ("/home/u/Acme Inc./app", "/home/u/.tool/projects/-home-u-Acme-Inc-app", True),
+    ("/srv/a /corp", "-srv-a--corp", True),
+    ("/srv/a /corp", "-srv-a-corp", True),
+    ("/srv/a /corp", "-srv-a--corp-src", True),
+    ("C:/work./Acme", "D:/projects/C--work--Acme", True),
+    ("/srv/a /corp", "-srv-a--corp2", False),
+    ("/srv/a /corp", "-srv-a---corp", False),
+    ("/srv/a/corp", "-srv-a--corp", False),
+]
+
 # Spellings of the guarded folder itself.
 ENTRIES = [
     "C:/work/Acme",
@@ -210,6 +224,11 @@ class GuardTest(unittest.TestCase):
                 with self.subTest(folder=folder, text=text):
                     self.assertTrue(guard.mentions(matchers, text))
             self.assertFalse(guard.mentions(matchers, "/srv/a b/corp"))
+
+    def test_the_dashed_name_of_a_folder_is_read_as_written_and_without_final_dots(self):
+        for folder, text, cited in DASHED:
+            with self.subTest(folder=folder, text=text):
+                self.assertEqual(guard.mentions(guard.build_matchers([folder]), text), cited)
 
     def test_a_drive_root_covers_its_mount_forms(self):
         for entry in ["C:\\", "C:/", "\\\\?\\C:\\", "/c", "/mnt/c/"]:

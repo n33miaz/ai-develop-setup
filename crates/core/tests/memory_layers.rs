@@ -689,6 +689,50 @@ fn a_folder_name_that_ends_in_a_space_matches_itself() {
     }
 }
 
+/// A folder, a text and whether the text has the dashed name of the folder, as written or without
+/// the final dots and spaces. The same table as in `tools/test_memory_capture_guard.py`.
+const DASHED: [(&str, &str, bool); 9] = [
+    (
+        "/home/u/Acme Inc./app",
+        "/home/u/.tool/projects/-home-u-Acme-Inc--app",
+        true,
+    ),
+    (
+        "/home/u/Acme Inc./app",
+        "/home/u/.tool/projects/-home-u-Acme-Inc-app",
+        true,
+    ),
+    ("/srv/a /corp", "-srv-a--corp", true),
+    ("/srv/a /corp", "-srv-a-corp", true),
+    ("/srv/a /corp", "-srv-a--corp-src", true),
+    ("C:/work./Acme", "D:/projects/C--work--Acme", true),
+    ("/srv/a /corp", "-srv-a--corp2", false),
+    ("/srv/a /corp", "-srv-a---corp", false),
+    ("/srv/a/corp", "-srv-a--corp", false),
+];
+
+#[test]
+fn the_dashed_name_of_a_folder_is_read_as_written_and_without_final_dots() {
+    for (folder, text, cited) in DASHED {
+        let work = recording("deny", "[]", &format!("['{folder}']"));
+        assert_eq!(work.drops_mention(text), cited, "{folder} {text}");
+        // A session folder is absolute.
+        let session = format!("/projects/{}", text.rsplit('/').next().unwrap());
+        assert_eq!(work.in_work_folder(&session), cited, "{folder} {session}");
+        let listed = recording("deny", &format!("['{folder}']"), "[]");
+        let expected = if cited {
+            dropped(DropReason::FolderNotAllowed)
+        } else {
+            CaptureDecision::Keep
+        };
+        assert_eq!(
+            listed.capture_decision(&session, "text"),
+            expected,
+            "{folder} {session}"
+        );
+    }
+}
+
 /// The folder is judged alone: the recorder and the capture list do not change the answer.
 #[test]
 fn a_work_folder_is_judged_with_the_recorder_on_and_off() {

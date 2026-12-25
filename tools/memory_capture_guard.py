@@ -31,8 +31,11 @@ _DRIVE = re.compile(r"^[a-z]:")
 _DEVICES = ("//./", "//?/", "/??/")
 
 
-def components(folder):
-    """The parts of a guarded folder as the policy reads them, or ValueError for one it refuses."""
+def components(folder, as_written=False):
+    """The parts of a guarded folder as the policy reads them, or ValueError for one it refuses.
+
+    Windows ignores the final dots and spaces of a name; `as_written` keeps them.
+    """
     text = folder.strip().lower().replace("\\", "/")
     if text.startswith("//?/") and _DRIVE.match(text[4:]):
         text = text[4:]
@@ -45,8 +48,7 @@ def components(folder):
                 raise ValueError("a guarded folder leaves its root")
             parts.pop()
         elif part not in ("", "."):
-            # Windows ignores the final dots and spaces of a name.
-            parts.append(part.rstrip(". ") or part)
+            parts.append(part if as_written else part.rstrip(". ") or part)
     return parts
 
 
@@ -65,9 +67,9 @@ def _drive(parts):
     return None, parts
 
 
-def shapes(folder):
+def shapes(folder, as_written=False):
     """The spellings of a guarded folder, the same as in `crates/core/src/memory_layers.rs`."""
-    parts = components(folder)
+    parts = components(folder, as_written)
     if not parts:
         return []
     letter, rest = _drive(parts)
@@ -79,21 +81,26 @@ def shapes(folder):
     )]
 
 
+def _before(shape):
+    # A mount folder may be inside another root, such as the one of a distribution.
+    return "" if shape.startswith(("/mnt/", "/cygdrive/")) else "(?<![a-z0-9])"
+
+
 def _compile(folder):
     found = shapes(folder)
     if not found:
         raise ValueError("empty guarded folder")
     patterns = []
     for shape in found:
-        # A mount folder may be inside another root, such as the one of a distribution.
-        before = "" if shape.startswith(("/mnt/", "/cygdrive/")) else "(?<![a-z0-9])"
-        dashed = re.sub(r"[^a-z0-9]", "-", shape)
         # Each folder of the path may end in dots and spaces.
         path = re.sub(r"(?<=[^/])/", lambda _: "[. ]*/", re.escape(shape))
         # Dots alone end a sentence, not a longer name.
-        patterns.append(rf"{before}{path}(?!\.*[a-z0-9_-])")
+        patterns.append(rf"{_before(shape)}{path}(?!\.*[a-z0-9_-])")
+    # A tool may keep the final dots and spaces of a name in the dashed form, each as one more "-".
+    for shape in dict.fromkeys(found + shapes(folder, as_written=True)):
+        dashed = re.sub(r"[^a-z0-9]", "-", shape)
         # The dashed form cannot tell a sub-folder from a longer name: "-" after it counts as a match.
-        patterns.append(rf"{before}{re.escape(dashed)}(?!\.*[a-z0-9_])")
+        patterns.append(rf"{_before(shape)}{re.escape(dashed)}(?!\.*[a-z0-9_])")
     return re.compile("|".join(patterns))
 
 
