@@ -335,13 +335,13 @@ class RepeatedRunLayoutTest(unittest.TestCase):
 
 @unittest.skipUnless(bash_path(), "requires bash")
 class VerdictTest(unittest.TestCase):
-    ALWAYS = ("changes", "secrets", "rust", "rust-checks")
+    ALWAYS = ("changes", "secrets", "rust")
 
     def verdict(self, reuse="false", edit="false", others="success skipped", **results):
         job = workflow_jobs(WORKFLOWS / "ci.yml")[1]["ci-ok"]
         for name in self.ALWAYS:
             self.assertIn("${{ needs.%s.result }}" % name, job)
-        always = " ".join(results.get(name.replace("-", "_"), "success") for name in self.ALWAYS)
+        always = " ".join(results.get(name, "success") for name in self.ALWAYS)
         env = dict(
             os.environ, RESULTS=f"{always} {others}", ALWAYS=always, REUSE=reuse, SAME_COMMIT_EDIT=edit,
         )
@@ -351,7 +351,7 @@ class VerdictTest(unittest.TestCase):
     def test_green_runs_pass(self):
         self.assertEqual(self.verdict(), 0)
         self.assertEqual(self.verdict(edit="true"), 0)
-        skipped = dict.fromkeys(("secrets", "rust", "rust_checks"), "skipped")
+        skipped = dict.fromkeys(("secrets", "rust"), "skipped")
         self.assertEqual(self.verdict(reuse="true", edit="true", **skipped), 0)
 
     def test_a_failed_or_cancelled_job_fails(self):
@@ -361,7 +361,7 @@ class VerdictTest(unittest.TestCase):
                     self.assertNotEqual(self.verdict(reuse=reuse, edit=edit, others=result), 0)
 
     def test_a_skipped_job_needs_the_answer(self):
-        for job in ("changes", "secrets", "rust", "rust_checks"):
+        for job in ("changes", "secrets", "rust"):
             for reuse in ("false", ""):
                 with self.subTest(job=job, reuse=reuse):
                     self.assertNotEqual(self.verdict(reuse=reuse, edit="true", **{job: "skipped"}), 0)

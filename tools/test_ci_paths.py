@@ -6,7 +6,7 @@ import textwrap
 import unittest
 
 from check_deps import ROOT, load_metadata, relative_dir
-from workflow_testkit import DEVELOP_SAVE, WORKFLOWS, workflow_jobs
+from workflow_testkit import DEVELOP_SAVE
 
 
 WINDOWS_MODULE = re.compile(r"(?:^|/)(?:win|windows)(?:\.rs$|/)")
@@ -176,23 +176,6 @@ class WindowsJobLayoutTest(unittest.TestCase):
         job = job_named(self.workflow, "shell-check")
         self.assertIn("tools/test-start-web-terminal.ps1", job.replace("\\", "/"))
         self.assertLess(job.index("npm ci"), job.index("test-start-web-terminal.ps1"))
-
-    def test_linux_checks_run_beside_the_tests_and_leave_the_cache_to_them(self):
-        jobs = workflow_jobs(WORKFLOWS / "ci.yml")[1]
-        checks = [
-            "cargo fmt --all --check",
-            "cargo clippy --locked --all-targets -- -D warnings",
-            "python3 -m unittest discover -s tools -p 'test_*.py'",
-            "python3 tools/check_deps.py check",
-            "cargo deny --locked check",
-            "cargo deny --locked --target x86_64-unknown-linux-gnu --exclude ads-shell check",
-        ]
-        for command in checks:
-            self.assertRegex(jobs["rust-checks"], rf"(?m)^ +(run: )?{re.escape(command)}$")
-            self.assertNotIn(command, jobs["rust"])
-        self.assertIn("        run: cargo test --locked\n", jobs["rust"])
-        for name, save in (("rust", DEVELOP_SAVE), ("rust-checks", "false")):
-            self.assertIn(f"          shared-key: linux\n          save-if: {save}\n", jobs[name])
 
 
 class WindowsPathFiltersTest(unittest.TestCase):

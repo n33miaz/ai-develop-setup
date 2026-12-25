@@ -352,37 +352,12 @@ jobs:
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
       # Sem --workspace de propósito: a casca Tauri fica de fora (default-members) e compila no job shell-check.
-      - name: Testes
-        run: cargo test --locked
-
-  # O que não precisa dos testes compilados roda ao lado deles.
-  rust-checks:
-    name: rust-checks
-    needs: changes
-    if: needs.changes.outputs.reuse != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Instalar a versão fixada em rust-toolchain.toml
-        run: |
-          rustup toolchain install
-          rustc --version
-          cargo --version
-      # Só restaura o cache do Linux: quem salva é o job `rust`.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
       - name: Formatação
         run: cargo fmt --all --check
       - name: Lint (avisos como erro)
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Testes
+        run: cargo test --locked
       - name: Regra de dependência (testes da ferramenta e conferência do grafo)
         run: |
           python3 -m unittest discover -s tools -p 'test_*.py'
@@ -695,7 +670,7 @@ jobs:
         run: cargo clippy --locked -p ads-launcher -p ads-private-dir --all-targets -j 2 -- -D warnings
       - name: Testes do lançador e das pastas privadas
         run: cargo test --locked -p ads-launcher -p ads-private-dir -j 2
-      # O Windows PowerShell 5.1 só existe aqui: no job `rust-checks` estes testes são pulados.
+      # O Windows PowerShell 5.1 só existe aqui: no job `rust` estes testes são pulados.
       - name: Testes das ferramentas exclusivos do Windows
         run: python -B -m unittest discover -s tools -p 'test_check_script.py' -v
 
@@ -703,15 +678,15 @@ jobs:
     # Num PR fechado este job é pulado, e um check exigido que foi pulado conta como verde: por isso ele troca de nome.
     name: ${{ github.event.pull_request.state == 'closed' && 'closed' || 'ci-ok' }}
     if: always() && github.event.pull_request.state != 'closed'
-    needs: [commits, fix-tests, secrets, terms, changes, contracts, rust, rust-checks, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
+    needs: [commits, fix-tests, secrets, terms, changes, contracts, rust, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Resumir
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          # Jobs que rodam em todo evento: só a resposta do `changes`, numa edição de texto, permite pular os três últimos.
-          ALWAYS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.rust-checks.result }}
+          # Jobs que rodam em todo evento: só a resposta do `changes`, numa edição de texto, permite pular os dois últimos.
+          ALWAYS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }}
           REUSE: ${{ needs.changes.outputs.reuse }}
           SAME_COMMIT_EDIT: ${{ github.event.action == 'edited' && !github.event.changes.base }}
         run: |
@@ -723,7 +698,7 @@ jobs:
               ;;
           esac
           case "$REUSE/$SAME_COMMIT_EDIT/$ALWAYS" in
-            "false/"*"/success success success success") ;;
+            "false/"*"/success success success") ;;
             "true/true/success "*) echo "Mesmo commit e mesma base: vale a execução verde anterior (job changes)." ;;
             *)
               echo "::error::job obrigatório pulado sem uma execução verde do mesmo commit."

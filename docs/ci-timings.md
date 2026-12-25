@@ -2,6 +2,21 @@
 
 Tempos medidos na API do GitHub a partir de `startedAt` e `completedAt` de cada job. Os jobs atuais estão no [workflow de CI](../.github/workflows/ci.yml); o alvo do modo expresso é chegar ao `ci-ok` em até 5 minutos.
 
+## Execuções repetidas do mesmo commit, em 25/12/2026
+
+Antes: os 3 pushes verdes mais novos da `develop` (51806666326, 51810740854 e 51812525255). Depois: 2 execuções completas de PR (51815585206 e 51818215829) e uma edição só do texto (51820846108). Mediana, em segundos.
+
+| Medida | Antes | Depois |
+|---|---|---|
+| `pty-windows`, job inteiro | 243 (220 a 278) | 192 (183 e 202) |
+| `pty-windows`, passos de compilação e teste | 161 (144 a 182) | 103 (92 e 114) |
+| `shell-check`, teste do iniciador do terminal web | não rodava | 8 |
+| Edição só do texto de um commit verde | todos os jobs | `changes`, `fix-tests` e `ci-ok` |
+
+- Em 175 execuções de PR sobre 67 commits, 561 dos 1.421 minutos de runner (39%) repetiam um commit já conferido.
+- Separar do `rust` a formatação, o lint, os testes Python e o `cargo-deny` foi medido e ficou de fora: o `rust` levou 236 e 337 s, contra 256 a 345 s antes, uma diferença menor que a variação dos testes, e o job novo levou de 65 a 81 s de mais um runner.
+- O fim do `ci-ok` não se compara entre as amostras: nas execuções de PR, os jobs esperaram até 15 minutos por um runner.
+
 ## Trabalho repetido nas ferramentas e no PC limpo, em 25/12/2026
 
 Base: as 6 últimas execuções verdes do `clean-pc` (25/12, da 51748133821 à 51797866424), as 5 últimas do `package-windows` (20 a 23/12, da 50663769076 à 51459691507) e 5 do `rust` (25/12, da 51786210287 à 51798110584). Mediana e faixa, em segundos.
@@ -142,9 +157,9 @@ Os crates estavam em fase inicial, por isso os números refletem sobretudo a ins
 - Só execuções do mesmo PR se substituem. Cada push na `develop` tem seu próprio grupo de concorrência.
 - Editar o título ou o texto de um PR aberto, sem trocar a base, não cancela a execução em curso: a nova espera por ela. Depois o `changes` pergunta à API (`tools/ci_reuse.py`) se a execução anterior mais nova do mesmo commit, da mesma branch e da mesma base terminou verde. Se sim, só rodam `changes`, `fix-tests` e `ci-ok`; em qualquer dúvida, roda tudo. O `ci-ok` só aceita jobs obrigatórios pulados com essa resposta. Uma execução verde vale mesmo que a `develop` tenha andado depois dela.
 - Editar um PR já fechado não roda nenhum job. O job final aparece pulado com outro nome, porque um check exigido que foi pulado conta como verde.
-- O cache Rust usa uma chave por sistema no Linux, salva só pelo job `rust`; o `rust-checks` (formatação, lint, testes Python e `cargo-deny`) e o `browser-terminal` apenas restauram. No Windows, `shell-check`, `pty-windows` e `launcher-windows` têm uma chave cada; `fs-windows`, `storage-windows` e `vault-windows` dividem a `windows-small`, que só o `vault-windows` salva. As dependências que só os outros dois usam (o SQLite e a cifra do armazenamento, os recursos do crate `windows` do executor) ficam fora dela e são compiladas a cada execução. As variáveis `CARGO_*` entram no hash da chave, por isso são iguais nos três. A casca mantém seu hash próprio por causa de `RUSTFLAGS`. Só a `develop` salva cache. PRs apenas restauram.
+- O cache Rust usa uma chave por sistema no Linux. No Windows, `shell-check`, `pty-windows` e `launcher-windows` têm uma chave cada; `fs-windows`, `storage-windows` e `vault-windows` dividem a `windows-small`, que só o `vault-windows` salva. As dependências que só os outros dois usam (o SQLite e a cifra do armazenamento, os recursos do crate `windows` do executor) ficam fora dela e são compiladas a cada execução. As variáveis `CARGO_*` entram no hash da chave, por isso são iguais nos três. A casca mantém seu hash próprio por causa de `RUSTFLAGS`. Só a `develop` salva cache. PRs apenas restauram.
 - O `vault-windows` testa também a biblioteca do núcleo, o ambiente do processo filho e os adaptadores de ferramenta. O `launcher-windows` roda os testes de `tools/test_check_script.py`, que pedem o Windows PowerShell 5.1 e são pulados no Linux. O `shell-check` roda o teste do iniciador do terminal web, que pede a interface instalada e um processo sem elevação. Os testes de propriedade do portão rodam no Linux.
-- O workflow semanal verifica avisos do RustSec com `cargo deny` nos mesmos alvos do CI e roda `npm audit --audit-level=high` em `ui/` e `contracts/`, incluindo as dependências de desenvolvimento. Os checks completos do `cargo deny` rodam no job `rust-checks`.
+- O workflow semanal verifica avisos do RustSec com `cargo deny` nos mesmos alvos do CI e roda `npm audit --audit-level=high` em `ui/` e `contracts/`, incluindo as dependências de desenvolvimento. Os checks completos do `cargo deny` continuam no job `rust`.
 
 Ao medir de novo, registre a data, quantas execuções entraram, o caminho até o `ci-ok` e os acertos de cache. A revisão de dependências por PR, quando existir, só entra no `ci-ok` se levar menos de um minuto.
 
