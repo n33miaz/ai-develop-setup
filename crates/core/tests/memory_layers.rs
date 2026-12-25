@@ -413,7 +413,7 @@ fn a_folder_that_cannot_be_resolved_is_dropped() {
 }
 
 /// The path forms of `tools/test_memory_capture_guard.py`.
-const CITED: [&str; 12] = [
+const CITED: [&str; 13] = [
     "see C:\\work\\Acme\\src\\a.py",
     "C:/work/Acme/src",
     r#"{"cwd": "C:\\work\\Acme\\src"}"#,
@@ -421,6 +421,7 @@ const CITED: [&str; 12] = [
     "/c/work/Acme/x",
     "/mnt/c/work/Acme",
     "/cygdrive/c/work/acme/x",
+    "\\\\host\\c$\\work\\Acme\\x",
     "/home/u/.tool/projects/C--work-Acme/s.jsonl",
     "/home/u/.tool/projects/C--work-Acme-src/s.jsonl",
     "c:\\WORK\\acme",
@@ -428,11 +429,12 @@ const CITED: [&str; 12] = [
     "it is in C:\\work\\Acme.",
 ];
 
-const LOOKALIKES: [&str; 7] = [
+const LOOKALIKES: [&str; 8] = [
     "C:\\work\\Acme2\\x",
     "C:/work/Acme-old/x",
     "C:\\\\work\\\\Acme_copy",
     "/mnt/c/work/Acmeish",
+    "\\\\host\\c$\\work\\Acmeish",
     "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
     "XC:\\work\\Acme",
     "C:/work/Acme.old",

@@ -557,7 +557,8 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
     })
 }
 
-/// The folder as a drive path and as the mount forms of that drive. Empty for the root.
+/// The folder as a drive path, as the mount forms of that drive and as its administrative share
+/// (`\\host\c$`), of any host. Empty for the root.
 fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let parts = split_path(folder, case_sensitive).unwrap_or_default();
     let names: Vec<&str> = parts.iter().map(String::as_str).collect();
@@ -581,6 +582,7 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
                 format!("/{d}{tail}"),
                 format!("/mnt/{d}{tail}"),
                 format!("/cygdrive/{d}{tail}"),
+                format!("{d}${tail}"),
             ]
         })
         .collect()
