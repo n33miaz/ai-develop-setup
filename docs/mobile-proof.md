@@ -25,10 +25,22 @@ Com a interface como está hoje, no Pixel 7 (Android 16) e no iPhone 17 (iOS 26.
 |---|---|---|
 | Abre e desenha, nas duas orientações | Sim | Sim |
 | Área segura em retrato | O cabeçalho fica atrás da barra de status, que cobre quase todo o botão **Menu** | O cabeçalho começa abaixo da barra |
-| Área segura em paisagem | A barra de status cobre o título; a de navegação, o fim do terminal | O recorte da câmera cobre o começo das linhas: "Sample data" aparece como "ple data" |
+| Área segura em paisagem | A barra de status cobre o título; a de navegação, o fim do terminal | O recorte da câmera cobre as primeiras letras das linhas, como em "Sample data" |
 | Menu | O toque em **Menu** não chega à interface; em **Uso e contas**, fora da barra, chega | Não testado: o `simctl` não toca na tela |
 | Teclado | Não aparece: os dados de exemplo não têm campo de texto e o terminal é só leitura | Não testado |
 
 Nos dois, a paisagem usa a disposição do desktop, com a lista ao lado do terminal, e a dica "Press Ctrl+Shift+X" não serve sem teclado físico. O estado da conexão aparece em retrato só como um ícone.
 
 A interface não usa `viewport-fit=cover` nem `env(safe-area-inset-*)`; tratar a área segura é o primeiro passo antes de desenhar uma tela de celular.
+
+## Medidas
+
+Medidas em 25/12/2026, em runners do GitHub, com o pacote de depuração. O tempo até desenhar é um intervalo: a última conferência sem o texto e a primeira com ele.
+
+| Medida | Android | iPhone |
+|---|---|---|
+| Job sem cache | 5 min 48 s | 9 min 33 s |
+| Pacote | 32,8 MB (APK) | 56,7 MB (pasta), 14,4 MB em zip |
+| Do início à interface desenhada | 3,6 a 7,8 s na execução mais rápida; 3,9 a 11,8 s em outra | 2,8 a 16,7 s na mais rápida; 77 a 102 s na mais lenta |
+
+O tempo do iPhone varia com a carga do runner logo depois de ligar o simulador e não prevê o de um aparelho.

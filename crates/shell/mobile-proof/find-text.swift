@@ -43,7 +43,8 @@ let landscape = arguments[2] == "landscape"
 for path in arguments.dropFirst(3) {
     let (width, height) = size(path)
     var turns: [(CGImagePropertyOrientation, Int)] = [(.up, 0)]
-    if landscape && height > width { turns = [(.right, 90), (.left, 270)] }
+    // Vision also reads upside down text: the turn that fits "Rotate Left" goes first.
+    if landscape && height > width { turns = [(.left, 270), (.right, 90)] }
     if !landscape && width > height { turns = [] }
     for (orientation, degrees) in turns {
         let (across, down) = degrees == 0 ? (width, height) : (height, width)
