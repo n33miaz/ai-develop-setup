@@ -8,3 +8,226 @@ pub mod import;
 pub mod prune;
 pub mod restore;
 pub mod search;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{self, ErrorKind, Write};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
+use ads_memory::store::{Filter, MemoryError, Store};
+use ads_private_dir::ControlDir;
+use serde::Deserialize;
+use serde::de::value::{Error, StrDeserializer};
+use serde_json::Value;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+use crate::hook::{MemoryKey, Setup, folder_rule, policy, store_path, user_home};
+use crate::spool;
+
+/// Version of the `--json` output. It changes when a field is removed or changes its meaning.
+pub const JSON_VERSION: u32 = 1;
+
+pub const DONE: u8 = 0;
+pub const REFUSED: u8 = 1;
+pub const BAD_ARGUMENT: u8 = 2;
+/// The store, the vault or the policy cannot be used.
+pub const FAILED: u8 = 3;
+
+/// The exit code and the text: on the standard output, or on the standard error for an `Err`,
+/// which never repeats what was typed or stored.
+#[derive(Debug)]
+pub struct Report {
+    pub code: u8,
+    pub text: String,
+}
+
+fn failure(code: u8, text: impl ToString) -> Report {
+    let text = text.to_string();
+    Report { code, text }
+}
+
+impl From<MemoryError> for Report {
+    fn from(error: MemoryError) -> Self {
+        let code = match error {
+            MemoryError::InvalidPath | MemoryError::InvalidField(_) => BAD_ARGUMENT,
+            MemoryError::CodeRefused | MemoryError::NotPrivate | MemoryError::NetworkPath => {
+                REFUSED
+            }
+            _ => FAILED,
+        };
+        failure(code, error)
+    }
+}
+
+/// A command with its arguments and the time, in milliseconds since 1970.
+type Command = fn(&Setup<'_>, &[OsString], i64) -> Result<Report, Report>;
+
+/// Runs a command for the current user and prints its report.
+pub fn run(command: Command, args: &[OsString]) -> ExitCode {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now_ms = since.unwrap_or_default().as_millis() as i64;
+    let vault = &ads_adapter_vault::OsVault;
+    let report = user_home()
+        .ok_or_else(|| failure(FAILED, "the environment names no data folder"))
+        .and_then(|home| command(&Setup { home: &home, vault }, args, now_ms));
+    let (printed, code) = match report {
+        Ok(Report { code, text }) => (writeln!(io::stdout(), "{text}"), code),
+        Err(Report { code, text }) => (writeln!(io::stderr(), "ads-memory: {text}"), code),
+    };
+    // Whoever reads the output may close it early.
+    ExitCode::from(if printed.is_ok() { code } else { FAILED })
+}
+
+struct Args {
+    /// The name of the command and every argument it takes.
+    usage: &'static str,
+    words: Vec<String>,
+    values: BTreeMap<String, String>,
+    json: bool,
+}
+
+impl Args {
+    /// Accepts what `usage` names: options with a value, `--json` and, with `<word>`, words.
+    fn parse(usage: &'static str, args: &[OsString]) -> Result<Self, Report> {
+        let mut parsed = Self {
+            usage,
+            words: Vec::new(),
+            values: BTreeMap::new(),
+            json: false,
+        };
+        let mut args = args.iter().map(|arg| arg.to_str().unwrap_or("--"));
+        let named = |arg| {
+            usage
+                .split([' ', '[', ']', '(', ')'])
+                .any(|name| name == arg)
+        };
+        while let Some(arg) = args.next() {
+            match arg {
+                "--json" => parsed.json = true,
+                _ if !arg.starts_with("--") && named("<word>...") => parsed.words.push(arg.into()),
+                _ if !arg.starts_with("--") || !named(arg) => {
+                    return Err(parsed.bad("unknown argument"));
+                }
+                _ => {
+                    let value = args.next().filter(|value| !value.starts_with("--"));
+                    let value = value.ok_or_else(|| parsed.bad("an option has no value"))?;
+                    if parsed.values.insert(arg.into(), value.into()).is_some() {
+                        return Err(parsed.bad("an option is repeated"));
+                    }
+                }
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn bad(&self, reason: &str) -> Report {
+        let usage = self.usage;
+        failure(BAD_ARGUMENT, format!("{reason}\nusage: ads-memory {usage}"))
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        self.values.get(name).cloned()
+    }
+
+    /// The value of an option after `read`, which gives `None` for one it does not accept.
+    fn read<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<Option<T>, Report> {
+        let invalid = || self.bad(&format!("invalid {name}"));
+        let value = self.values.get(name);
+        value.map(|text| read(text).ok_or_else(invalid)).transpose()
+    }
+
+    /// The filter of the options, but the folder: only the store knows its project.
+    fn filter(&self) -> Result<Filter, Report> {
+        let kind = |text: &str| CaptureEvent::deserialize(StrDeserializer::<Error>::new(text)).ok();
+        Ok(Filter {
+            session: self.get("--session"),
+            tool: self.get("--tool"),
+            kind: self.read("--kind", kind)?,
+            from_ms: self.read("--from", parse_time)?,
+            until_ms: self.read("--until", parse_time)?,
+            ..Filter::default()
+        })
+    }
+
+    /// The text or, with `--json`, the fields; both with the events that still wait.
+    fn done(&self, mut text: String, mut fields: Value, waiting: Option<usize>) -> Report {
+        text += &waiting_note(waiting);
+        fields["waiting"] = waiting.into();
+        fields["version"] = JSON_VERSION.into();
+        fields["command"] = self.usage.split(' ').next().into();
+        let text = if self.json { fields.to_string() } else { text };
+        Report { code: DONE, text }
+    }
+}
+
+/// What to say of events that no command sees yet. `None`: their folder cannot be read.
+fn waiting_note(waiting: Option<usize>) -> String {
+    match waiting {
+        Some(0) => String::new(),
+        Some(events) => format!("\n{events} events wait to be stored and are not included."),
+        None => "\nEvents may wait to be stored; they are not included.".to_owned(),
+    }
+}
+
+/// Milliseconds of a date, which starts at midnight UTC, or of an RFC 3339 time.
+fn parse_time(text: &str) -> Option<i64> {
+    let parse = |text: &str| OffsetDateTime::parse(text, &Rfc3339).ok();
+    let time = parse(text).or_else(|| parse(&format!("{text}T00:00:00Z")))?;
+    i64::try_from(time.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
+}
+
+/// The open store with what else a command needs.
+struct Memory {
+    home: ControlDir,
+    key: MemoryKey,
+    policy: Arc<MemoryLayersPolicy>,
+    store: Store,
+    /// Counted before the store was read.
+    waiting: Option<usize>,
+}
+
+/// The only place where a command opens the store, with the folder rule of the hook. Creates
+/// neither a key nor, unless events wait for it and the recorder is on, a store.
+fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
+    let fail = |text| move || failure(FAILED, text);
+    let nothing = fail("nothing is recorded yet");
+    let home = ControlDir::open_user_owned(setup.home, false);
+    let home = home.map_err(|error| match error.kind() {
+        ErrorKind::NotFound => nothing(),
+        _ => failure(
+            FAILED,
+            "only your account may have access to the data folder",
+        ),
+    })?;
+    let policy = policy(&home, toml::Table::new()).ok();
+    let policy = Arc::new(policy.ok_or_else(fail("memory-layers.toml is not valid"))?);
+    let path = store_path(&policy, &home);
+    let exists = path.try_exists().ok();
+    let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
+    let waiting = spool::pending(&home);
+    if !exists && (waiting == Some(0) || !policy.recorder_enabled()) {
+        let Report { code, text } = nothing();
+        return Err(failure(code, text + &waiting_note(waiting)));
+    }
+    let key = MemoryKey::read(setup.vault).ok();
+    let key = key.ok_or_else(fail("the vault of the system is not available"))?;
+    let key = key.ok_or_else(fail("the vault has no memory key"))?;
+    let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());
+    let store = Store::open(
+        &path,
+        Box::new(key.clone()),
+        folder_rule(policy.clone()),
+        wait,
+    );
+    let store = store.map_err(|error| failure(FAILED, error))?;
+    Ok(Memory {
+        home,
+        key,
+        policy,
+        store,
+        waiting,
+    })
+}

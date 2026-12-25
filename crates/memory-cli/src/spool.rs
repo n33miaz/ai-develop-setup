@@ -1,5 +1,6 @@
 //! Events that found the store busy: one encrypted file each, until a later hook stores them.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
@@ -77,6 +78,18 @@ fn used(folder: &ControlDir) -> io::Result<u64> {
     Ok(total)
 }
 
+/// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
+pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
+    let entries = match fs::read_dir(home.path().join(FOLDER)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
+        entries => entries.ok()?,
+    };
+    let names = entries.map(|entry| Some(entry.ok()?.file_name()));
+    let names = names.collect::<Option<Vec<_>>>()?;
+    let unfinished = |name: &OsString| name.to_string_lossy().ends_with(".tmp");
+    Some(names.iter().filter(|name| !unfinished(name)).count())
+}
+
 /// Whether an event may wait here; also when the folder cannot be read.
 pub(crate) fn may_have_events(home: &ControlDir) -> bool {
     match fs::read_dir(home.path().join(FOLDER)) {
@@ -87,20 +100,26 @@ pub(crate) fn may_have_events(home: &ControlDir) -> bool {
 
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
 /// call waits for the store once. The store refuses the ids that were deleted and those it already
-/// has, so an event read by two hooks, or left by a crash, is stored once.
+/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many events
+/// were dropped instead. With the recorder off the policy keeps nothing, so every event waits on.
 pub(crate) fn drain(
     home: &ControlDir,
     key: &MemoryKey,
     policy: &MemoryLayersPolicy,
     store: &mut Store,
-) {
+) -> usize {
+    if !policy.recorder_enabled() {
+        return 0;
+    }
     let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
-        return;
+        return 0;
     };
+    let dropped = Cell::new(0);
     let remove = |id: &str, lost: Option<Reason>| {
         let removed = fs::remove_file(folder.path().join(id)).is_ok();
         if let Some(reason) = lost.filter(|_| removed) {
             count(home, reason);
+            dropped.set(dropped.get() + 1);
         }
     };
     let mut records = Vec::new();
@@ -118,7 +137,8 @@ pub(crate) fn drain(
             (Ok(()), []) => {}
             // The other batches would wait for the store again; a later hook takes them.
             (Ok(()), stored) => {
-                return stored.iter().for_each(|record| remove(&record.id, None));
+                stored.iter().for_each(|record| remove(&record.id, None));
+                break;
             }
             // The store refuses a name before it waits, but does not tell of which record.
             (Err(MemoryError::InvalidField(_)), [record]) => {
@@ -127,9 +147,10 @@ pub(crate) fn drain(
             (Err(MemoryError::InvalidField(_)), _) => {
                 batches.extend(batch.into_iter().map(|record| vec![record]));
             }
-            (Err(_), _) => return,
+            (Err(_), _) => break,
         }
     }
+    dropped.get()
 }
 
 /// The files that hold an event, with their content. An abandoned temporary file is removed.
