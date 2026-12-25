@@ -3,7 +3,10 @@
 use std::fmt;
 
 use ads_contracts::CommonTimestampV1;
-use ads_core::{memory_event::MemoryEvent, memory_layers::CaptureEvent};
+use ads_core::{
+    memory_event::{MemoryEvent, replace_halves},
+    memory_layers::CaptureEvent,
+};
 use serde_json::Value;
 
 use crate::HARNESS_ID;
@@ -47,7 +50,9 @@ impl std::error::Error for CaptureError {}
 /// The event of a hook payload received at `time`, or `None` when the tool event is
 /// not captured. The text is as the tool sent it: [`MemoryEvent::clean`] comes next.
 pub fn parse(payload: &[u8], time: CommonTimestampV1) -> Result<Option<MemoryEvent>, CaptureError> {
-    let payload: Value = serde_json::from_slice(payload).map_err(|_| CaptureError::InvalidJson)?;
+    let payload: Value = serde_json::from_slice(payload)
+        .or_else(|_| serde_json::from_slice(&replace_halves(payload)))
+        .map_err(|_| CaptureError::InvalidJson)?;
     let session_id = text(&payload, "session_id");
     if session_id.trim().is_empty() {
         return Err(CaptureError::MissingSession);
@@ -90,7 +95,7 @@ fn tool_body(payload: &Value) -> String {
     let command = text(input, "command");
     let kept: Vec<&str> = match text(payload, "tool_name") {
         "Bash" => vec![command],
-        "apply_patch" => command.lines().filter_map(patch_file).collect(),
+        "apply_patch" => patch_files(command),
         _ => Vec::new(),
     };
     let all = size(input) + size(&payload["tool_response"]);
@@ -98,6 +103,21 @@ fn tool_body(payload: &Value) -> String {
         all - kept.iter().map(|line| line.len()).sum::<usize>(),
         &kept,
     )
+}
+
+/// The file headers of a patch. As in the tool, spaces may come before a header,
+/// except inside an update section, where such a line is file content.
+fn patch_files(patch: &str) -> Vec<&str> {
+    let mut in_update = false;
+    let mut files = Vec::new();
+    for line in patch.lines() {
+        let line = if in_update { line } else { line.trim_start() };
+        if let Some(header) = patch_file(line) {
+            in_update = !header.starts_with("Add ") && !header.starts_with("Delete ");
+            files.push(header);
+        }
+    }
+    files
 }
 
 /// `Add File: <path>` and the like. Lines of file content start with another mark.

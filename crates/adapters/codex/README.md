@@ -38,11 +38,14 @@ if let Some(mut evento) = parse(&carga, hora)? {
 
 - Campo desconhecido é ignorado; evento fora da tabela dá `None`. JSON inválido ou
   carga sem `session_id` dá um erro que não mostra a carga.
+- Metade de um par substituto (`\ud83d` sozinho, de um texto cortado no meio de um
+  emoji) vira `U+FFFD`, e o evento é mantido.
 - A pasta é o `cwd` da carga. Sem ele, fica vazia, e a política descarta o evento.
 - O texto do assistente só aparece no corpo de `stop`.
 - De `Bash` fica `command`. Em `apply_patch`, `command` é o patch inteiro, com o
   conteúdo dos arquivos: ficam só as linhas `Add File`, `Update File`, `Delete File`
-  e `Move to`. Das demais ferramentas, só o nome. O corpo começa com
+  e `Move to`, com ou sem espaços antes, menos dentro de uma seção de atualização,
+  em que a linha com espaço é conteúdo. Das demais ferramentas, só o nome. O corpo começa com
   `[N bytes left out]` quando algo ficou de fora: a soma dos textos e, para outros
   valores, do JSON deles.
 
