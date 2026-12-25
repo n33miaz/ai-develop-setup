@@ -11,4 +11,4 @@ Estado: transporte por WebSocket, sem relé publicado nem ligação no daemon. D
 - O adaptador mede só endereço e tamanho: nunca decodifica, decifra nem registra o texto cifrado. Cifra, assinatura e validade ficam com a sessão cifrada ([`crates/e2e`](../../e2e/README.md)).
 - Parâmetros em [`defaults/relay.toml`](../../../defaults/relay.toml): `max_ciphertext_bytes`, `oversized_room_bytes` e `max_frames_per_receive`. Chave desconhecida ou fora da faixa é recusada.
 
-Falta: o Worker publicado, a inscrição do aparelho, a ligação no daemon e o parâmetro `remote.transport` (desligado por padrão). Os testes usam um relé falso em memória (`tests/link.rs`) e um relé local em loopback (`src/lib.rs`).
+Falta: o Worker publicado, a inscrição do aparelho, a ligação no daemon e o parâmetro `remote.transport` (desligado por padrão). Os testes usam um relé falso em memória (`tests/link.rs`) e um relé local em loopback (`src/tests.rs`).

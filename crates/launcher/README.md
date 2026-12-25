@@ -411,7 +411,9 @@ encerrados antes de o comando terminar.
 
 Um arquivo ou programa segurado por outro processo (uma varredura de antivírus, por exemplo) e um host
 que demora a responder só fazem a conferência tentar de novo até o prazo, sem contar para
-`crash_window_limit`; o mesmo vale para o daemon e o host em `--check-ready`. A causa sai no stderr, na
+`crash_window_limit`; o mesmo vale para o daemon e o host em `--check-ready`. Uma falha da casca só
+conta como recusa se o daemon continuar rodando por mais 1 segundo; se ele terminar antes, vale o código
+de saída dele. A causa sai no stderr, na
 linha `ads-launcher: daemon readiness check: <causa>`.
 
 | Chave de `defaults/readiness.toml` | Padrão | Uso |

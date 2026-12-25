@@ -412,8 +412,8 @@ fn a_folder_that_cannot_be_resolved_is_dropped() {
     }
 }
 
-/// The path forms of `tools/test_memory_capture_guard.py`.
-const CITED: [&str; 13] = [
+/// The same table as in `tools/test_memory_capture_guard.py`.
+const CITED: [&str; 17] = [
     "see C:\\work\\Acme\\src\\a.py",
     "C:/work/Acme/src",
     r#"{"cwd": "C:\\work\\Acme\\src"}"#,
@@ -422,6 +422,10 @@ const CITED: [&str; 13] = [
     "/mnt/c/work/Acme",
     "/cygdrive/c/work/acme/x",
     "\\\\host\\c$\\work\\Acme\\x",
+    "\\\\wsl$\\Ubuntu\\mnt\\c\\work\\Acme",
+    "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\work\\Acme",
+    "/run/desktop/mnt/host/c/work/Acme",
+    "/home/u/.tool/projects/-mnt-c-work-Acme/s.jsonl",
     "/home/u/.tool/projects/C--work-Acme/s.jsonl",
     "/home/u/.tool/projects/C--work-Acme-src/s.jsonl",
     "c:\\WORK\\acme",
@@ -429,12 +433,13 @@ const CITED: [&str; 13] = [
     "it is in C:\\work\\Acme.",
 ];
 
-const LOOKALIKES: [&str; 8] = [
+const LOOKALIKES: [&str; 9] = [
     "C:\\work\\Acme2\\x",
     "C:/work/Acme-old/x",
     "C:\\\\work\\\\Acme_copy",
     "/mnt/c/work/Acmeish",
     "\\\\host\\c$\\work\\Acmeish",
+    "/srv/c/work/Acme",
     "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
@@ -591,7 +596,7 @@ fn a_work_folder_is_recognized_in_every_spelling() {
 }
 
 /// Spellings of one folder as an entry of a list.
-const ENTRIES: [&str; 8] = [
+const ENTRIES: [&str; 9] = [
     "C:/work/Acme",
     " c:\\WORK\\.\\acme\\ ",
     "\\\\?\\C:\\work\\Acme",
@@ -600,6 +605,7 @@ const ENTRIES: [&str; 8] = [
     "/c/work/Acme",
     "/mnt/c/work/Acme",
     "/cygdrive/c/work/Acme",
+    "/mnt/host/c/work/Acme",
 ];
 
 /// The folder is judged alone: the recorder and the capture list do not change the answer.

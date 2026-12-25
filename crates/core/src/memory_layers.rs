@@ -549,10 +549,12 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect();
+            // A mount folder may be inside another root, such as the one of a distribution.
+            let inner = path.starts_with("/mnt/") || path.starts_with("/cygdrive/");
             // "-" after the dashed form may start a sub-folder, so it still matches.
             path.is_empty()
-                || contains_name(&plain, path, "_-")
-                || contains_name(&plain, &dashed, "_")
+                || contains_name(&plain, path, inner, "_-")
+                || contains_name(&plain, &dashed, inner, "_")
         })
     })
 }
@@ -564,7 +566,11 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     let names: Vec<&str> = parts.iter().map(String::as_str).collect();
     let letter = |name: &str| name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic();
     let (drive, rest) = match names.as_slice() {
-        ["/", "mnt" | "cygdrive", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
+        ["/", "mnt" | "cygdrive", drive, rest @ ..] | ["/", "mnt", "host", drive, rest @ ..]
+            if letter(drive) =>
+        {
+            (Some(*drive), rest)
+        }
         ["/", drive, rest @ ..] if letter(drive) => (Some(*drive), rest),
         ["/", rest @ ..] => (None, rest),
         [drive, rest @ ..] => (Some(&drive[..1]), rest),
@@ -576,21 +582,24 @@ fn spellings(folder: &str, case_sensitive: bool) -> Vec<String> {
     };
     [drive.to_ascii_lowercase(), drive.to_ascii_uppercase()]
         .iter()
+        // Without case, the text is in lower case and the second letter would never match.
+        .take(if case_sensitive { 2 } else { 1 })
         .flat_map(|d| {
             [
                 format!("{d}:{tail}"),
                 format!("/{d}{tail}"),
                 format!("/mnt/{d}{tail}"),
                 format!("/cygdrive/{d}{tail}"),
+                format!("/mnt/host/{d}{tail}"),
                 format!("{d}${tail}"),
             ]
         })
         .collect()
 }
 
-/// Finds `name` when no letter or digit precedes it and no letter, digit or
+/// Finds `name` when no letter or digit precedes it, unless `inner`, and no letter, digit or
 /// `joiners` continues it. Dots alone end a sentence, not a longer name.
-fn contains_name(text: &str, name: &str, joiners: &str) -> bool {
+fn contains_name(text: &str, name: &str, inner: bool, joiners: &str) -> bool {
     // Every position is tried: an overlapping match may be the one that stands alone.
     text.char_indices().any(|(at, _)| {
         if !text[at..].starts_with(name) {
@@ -598,7 +607,7 @@ fn contains_name(text: &str, name: &str, joiners: &str) -> bool {
         }
         let before = text[..at].chars().next_back();
         let after = text[at + name.len()..].trim_start_matches('.');
-        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+        (inner || !before.is_some_and(|c| c.is_ascii_alphanumeric()))
             && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || joiners.contains(c))
     })
 }

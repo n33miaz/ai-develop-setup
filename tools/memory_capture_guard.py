@@ -25,7 +25,6 @@ ENV_DIR_VARS = "ADS_CAPTURE_GUARD_DIR_VARS"
 DEFAULT_DIR_VARS = "CLAUDE_PROJECT_DIR"
 SELF_NAME = "memory_capture_guard"
 
-NAME_CHARS = "a-z0-9_.-"
 _SEPARATORS = re.compile(r"[\\/]+")
 _DRIVE = re.compile(r"^([a-z]):/?(.*)$")
 
@@ -40,27 +39,33 @@ def split_list(value):
 
 
 def shapes(folder):
-    """Return (path_shapes, dashed_shape) for a guarded folder."""
+    """The spellings of a guarded folder, the same as in `crates/core/src/memory_layers.rs`."""
     path = canonical(folder)
     if not path:
-        return [], None
-    dashed = re.sub(r"[^a-z0-9]", "-", folder.strip().lower().rstrip("\\/"))
+        return []
     found = [path]
     drive = _DRIVE.match(path)
     if drive:
         letter, rest = drive.groups()
-        for prefix in ("/", "/mnt/", "/cygdrive/"):
+        for prefix in ("/", "/mnt/", "/cygdrive/", "/mnt/host/"):
             found.append(f"{prefix}{letter}/{rest}")
-    return found, dashed
+        found.append(f"{letter}$/{rest}")
+    return found
 
 
 def _compile(folder):
-    path_shapes, dashed = shapes(folder)
-    if not path_shapes:
+    found = shapes(folder)
+    if not found:
         raise ValueError("empty guarded folder")
-    patterns = [rf"(?<![a-z0-9]){re.escape(shape)}(?![{NAME_CHARS}])" for shape in path_shapes]
-    # The dashed form cannot tell a sub-folder from a longer name: "-" after it counts as a match.
-    patterns.append(rf"(?<![a-z0-9]){re.escape(dashed)}(?![a-z0-9_.])")
+    patterns = []
+    for shape in found:
+        # A mount folder may be inside another root, such as the one of a distribution.
+        before = "" if shape.startswith(("/mnt/", "/cygdrive/")) else "(?<![a-z0-9])"
+        dashed = re.sub(r"[^a-z0-9]", "-", shape)
+        # Dots alone end a sentence, not a longer name.
+        patterns.append(rf"{before}{re.escape(shape)}(?!\.*[a-z0-9_-])")
+        # The dashed form cannot tell a sub-folder from a longer name: "-" after it counts as a match.
+        patterns.append(rf"{before}{re.escape(dashed)}(?!\.*[a-z0-9_])")
     return re.compile("|".join(patterns))
 
 

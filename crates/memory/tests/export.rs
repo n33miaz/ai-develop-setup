@@ -859,6 +859,68 @@ fn a_temporary_file_that_cannot_be_removed_is_reported() {
     assert!(partial_file(&folder).is_some() && !target.exists());
 }
 
+/// Windows drops a final dot or space from a path, and takes some names as devices, so the file
+/// would not be at the path that was given.
+#[cfg(windows)]
+#[test]
+fn a_target_name_that_windows_reads_as_another_is_refused() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    for name in ["out.jsonl.", "out.jsonl ", "nul", "NUL.jsonl", "com1"] {
+        let target = folder.join(name);
+        let done = export(
+            &store,
+            &policy(true, &[]),
+            &Filter::default(),
+            &target,
+            PAGE,
+        );
+        assert_eq!(
+            done,
+            Err(ExportError::Store(MemoryError::InvalidPath)),
+            "{name:?}"
+        );
+        assert!(names(&folder).is_empty(), "{name:?}");
+    }
+}
+
+#[test]
+fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let target = folder.join(format!("memory.db{suffix}"));
+        let done = export(
+            &store,
+            &policy(true, &[]),
+            &Filter::default(),
+            &target,
+            PAGE,
+        );
+        assert_eq!(
+            done,
+            Err(ExportError::Store(MemoryError::InvalidPath)),
+            "{suffix}"
+        );
+    }
+    drop(store);
+    assert_eq!(open(&folder).count(&Filter::default()).unwrap(), 40);
+    // In another folder the name means nothing.
+    let other = folder.join("other");
+    ControlDir::open_user_owned(&other, true).unwrap();
+    let target = other.join("memory.db-journal");
+    export(
+        &open(&folder),
+        &policy(true, &[]),
+        &Filter::default(),
+        &target,
+        PAGE,
+    )
+    .unwrap();
+}
+
 const LIMITED: &str = "ADS_MEMORY_TEST_EXPORT_LIMITED";
 
 /// The process below runs with a limit on the size of a file, so a real write fails half way.
