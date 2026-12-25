@@ -1,16 +1,40 @@
-// Prints the first picture that shows the text. usage: find-text <text> <picture>...
+// Reads the text of pictures of the screen.
+// find-text <text> <picture>...   prints the first picture that shows the text
+// find-text --layout <picture>    prints each line of text with its box, in pixels
 import Foundation
+import ImageIO
 import Vision
 
-let wanted = CommandLine.arguments[1].lowercased()
-for path in CommandLine.arguments.dropFirst(2) {
+func read(_ path: String) -> [VNRecognizedTextObservation] {
     let request = VNRecognizeTextRequest()
     request.recognitionLanguages = ["en-US"]
     try? VNImageRequestHandler(url: URL(fileURLWithPath: path)).perform([request])
-    let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-    if lines.joined(separator: " ").lowercased().contains(wanted) {
-        print(path)
-        exit(0)
+    return request.results ?? []
+}
+
+func text(_ observation: VNRecognizedTextObservation) -> String {
+    observation.topCandidates(1).first?.string ?? ""
+}
+
+let arguments = CommandLine.arguments
+if arguments[1] == "--layout" {
+    let url = URL(fileURLWithPath: arguments[2]) as CFURL
+    guard let source = CGImageSourceCreateWithURL(url, nil),
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { exit(1) }
+    print("  picture \(image.width)x\(image.height)")
+    for observation in read(arguments[2]) {
+        // Vision counts from the bottom left corner.
+        let box = VNImageRectForNormalizedRect(observation.boundingBox, image.width, image.height)
+        let top = image.height - Int(box.maxY)
+        let bottom = image.height - Int(box.minY)
+        print("  [\(Int(box.minX)),\(top)][\(Int(box.maxX)),\(bottom)] \(text(observation))")
     }
+    exit(0)
+}
+for path in arguments.dropFirst(2)
+where read(path).map(text).joined(separator: " ").lowercased().contains(arguments[1].lowercased()) {
+    print(path)
+    exit(0)
 }
 exit(1)

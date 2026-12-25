@@ -29,6 +29,20 @@ wait_drawn() {
   done
 }
 picture() { adb exec-out screencap -p >"$out/$1.png"; }
+# Where each text of the last dump sits, and the areas the system covers, in pixels.
+layout() {
+  report "layout $1: $(adb shell dumpsys window displays | tr -d '\r' |
+    grep -oE 'type=(statusBars|navigationBars|displayCutout)[^]]*\]\[[0-9,]*\]' | sort -u | xargs)"
+  python3 - "$out/ui.xml" <<'PY' | tee -a "$out/result.txt"
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    text = node.get("text") or node.get("content-desc")
+    if text and node.get("package") == "local.ads.shell":
+        print(" ", node.get("bounds"), text[:60])
+PY
+}
 app_pid() { adb shell pidof "$app" | tr -d '\r' || true; }
 same_process() { [ "$(app_pid)" = "$pid" ] || fail "the app closed by itself ($1)"; }
 # Taps the centre of the first node whose text or description is exactly `$1`.
@@ -77,13 +91,13 @@ pid=$(app_pid)
 [ -n "$pid" ] || fail "the app closed by itself (after drawing)"
 sleep 2
 picture portrait
-cp "$out/ui.xml" "$out/portrait.xml"
+layout portrait
 
 adb shell settings put system user_rotation 1
 sleep 3
 wait_drawn || { picture not-drawn-landscape; fail "the interface text did not appear in landscape"; }
 picture landscape
-cp "$out/ui.xml" "$out/landscape.xml"
+layout landscape
 same_process "landscape"
 
 # Extra pictures of the menu and of the keyboard; they never decide the result.
@@ -92,7 +106,7 @@ sleep 3
 if dump && tap Menu; then
   sleep 2
   picture menu
-  dump && tap Menu && sleep 1
+  dump && layout menu && tap Menu && sleep 1
 fi || report "menu: no picture"
 read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
 adb shell input tap $((width / 2)) $((height * 7 / 10)) || true

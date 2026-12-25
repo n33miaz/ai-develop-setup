@@ -29,6 +29,10 @@ upright() {
   done
   return 1
 }
+layout() {
+  report "layout $1:"
+  "$work/find-text" --layout "$out/$1.png" | tee -a "$out/result.txt"
+}
 # Starts the app, takes a picture `$1` and leaves the time to the first one with the text in `drawn_ms`.
 open_and_wait() {
   local name=$1 start deadline frames="$work/$1" found="" at
@@ -91,6 +95,7 @@ xcrun simctl install "$device" "$bundle"
 open_and_wait portrait
 report "start to drawn interface: at most $drawn_ms ms (portrait, first start)"
 cp "$work/portrait.png" "$out/portrait.png"
+layout portrait
 sleep 5
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (portrait)"
 
@@ -106,5 +111,6 @@ report "start to drawn interface: at most $drawn_ms ms (landscape, second start)
 upright "$work/landscape.png" "$out/landscape.png" || fail "the landscape text did not read"
 [ "$(side pixelWidth "$out/landscape.png")" -gt "$(side pixelHeight "$out/landscape.png")" ] ||
   fail "the app did not turn to landscape"
+layout landscape
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (end of the run)"
 report "OPENED"
