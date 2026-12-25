@@ -51,9 +51,16 @@ fn apply(
     now_ms: i64,
 ) -> Result<(String, Value), Report> {
     if waiting != Some(0) && memory.policy.recorder_enabled() {
-        let reason = "not all waiting events could be stored, so no stored event was deleted; \
-            try again";
-        return Err(failure(REFUSED, reason));
+        let reason = "not all waiting events could be stored, so no stored event was deleted";
+        let advice = match spool::blocked(&memory.home) {
+            None => "try again".to_owned(),
+            Some(folder) => format!(
+                "the folder {} or something in it is not a private file of your account and can \
+                 never be opened: look at it, correct or remove it, and repeat",
+                folder.display()
+            ),
+        };
+        return Err(failure(REFUSED, format!("{reason}; {advice}")));
     }
     let Some(code) = confirm else {
         let preview = memory.store.preview(selection)?;

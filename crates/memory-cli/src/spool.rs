@@ -1,15 +1,16 @@
 //! Events that found the store busy: one encrypted file each, until a later hook stores them.
 
 use std::cell::Cell;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_memory::store::{MemoryError, Record, Store};
-use ads_private_dir::ControlDir;
+use ads_private_dir::{ControlDir, is_held};
 use ads_storage::cipher::{AssociatedData, Ciphertext, KeyProvider, decrypt, encrypt};
 use zeroize::Zeroizing;
 
@@ -86,8 +87,27 @@ pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
     };
     let names = entries.map(|entry| Some(entry.ok()?.file_name()));
     let names = names.collect::<Option<Vec<_>>>()?;
-    let unfinished = |name: &OsString| name.to_string_lossy().ends_with(".tmp");
     Some(names.iter().filter(|name| !unfinished(name)).count())
+}
+
+/// The folder of the waiting events, when it or an entry in it cannot be opened now nor later: a
+/// subfolder, for example, or a file that another account may reach.
+pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
+    let path = home.path().join(FOLDER);
+    let never = |error: &io::Error| error.kind() != io::ErrorKind::NotFound && !is_held(error);
+    let blocked = match ControlDir::open_user_owned(&path, false) {
+        Err(error) => never(&error),
+        Ok(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
+            let name = entry.file_name();
+            let opened = name.to_str().map(|name| folder.open_private_file(name));
+            !unfinished(&name) && opened.is_none_or(|file| file.is_err_and(|error| never(&error)))
+        }),
+    };
+    blocked.then_some(path)
+}
+
+fn unfinished(name: &OsStr) -> bool {
+    name.to_string_lossy().ends_with(".tmp")
 }
 
 /// Whether an event may wait here; also when the folder cannot be read.
