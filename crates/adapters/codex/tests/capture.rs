@@ -266,3 +266,91 @@ fn the_left_out_note_survives_the_cut() {
     assert!(event.clean(&capture) > 0);
     assert!(event.body.starts_with("[2 bytes left out]\naaa"));
 }
+
+/// The body of a prompt event whose `prompt` is this JSON text, between the quotes.
+fn prompt_body(json_text: &str) -> Result<String, CaptureError> {
+    let raw = format!(
+        r#"{{"session_id":"session-1","hook_event_name":"UserPromptSubmit","prompt":"{json_text}"}}"#
+    );
+    parse(raw.as_bytes(), time()).map(|event| event.unwrap().body)
+}
+
+#[test]
+fn half_of_a_surrogate_pair_does_not_lose_the_event() {
+    let cases = [
+        (r"cut \ud83d", "cut \u{fffd}"),
+        (r"\ude00 cut", "\u{fffd} cut"),
+        (r"\uD83D\uD83D\uDE00", "\u{fffd}\u{1f600}"),
+        (r"\ude00\ud83d", "\u{fffd}\u{fffd}"),
+        (r"\ud83d\u0041", "\u{fffd}A"),
+        // The full pair and the escaped backslash stay next to a half that is replaced.
+        (r"\ud83d\ude00 \ud83d", "\u{1f600} \u{fffd}"),
+        (r"\\ud83d \ud83d", "\\ud83d \u{fffd}"),
+        (r"\\\ud83d", "\\\u{fffd}"),
+    ];
+    for (json_text, body) in cases {
+        assert_eq!(prompt_body(json_text).as_deref(), Ok(body), "{json_text}");
+    }
+}
+
+#[test]
+fn full_pairs_and_escaped_backslashes_are_kept() {
+    assert_eq!(prompt_body(r"\ud83d\ude00").unwrap(), "\u{1f600}");
+    assert_eq!(prompt_body(r"\\ud83d").unwrap(), "\\ud83d");
+}
+
+#[test]
+fn half_of_a_surrogate_pair_in_an_ignored_field_or_key_is_accepted() {
+    let raw = br#"{"session_id":"session-1","hook_event_name":"PostToolUse","tool_name":"Bash",
+        "tool_input":{"command":"ls"},"tool_response":{"\ud83d":"x\ud83d"}}"#;
+    let event = parse(raw, time()).unwrap().unwrap();
+    assert_eq!(event.body, "[4 bytes left out]\nls");
+}
+
+#[test]
+fn text_invalid_for_another_reason_stays_invalid() {
+    for json_text in [
+        r"\ud83d \x",
+        r"\ud83",
+        r"\ud83g",
+        r"\ud83d\",
+        "\\ud83d\n",
+        r#"\ud83d" x"#,
+    ] {
+        let error = prompt_body(json_text).unwrap_err();
+        assert_eq!(error, CaptureError::InvalidJson, "{json_text}");
+    }
+}
+
+#[test]
+fn indented_patch_headers_are_read_outside_an_update_section() {
+    let patch = "*** Begin Patch\n\
+        \u{20} *** Delete File: gone.rs\n\
+        \t*** Add File: new.rs\n\
+        +sentinel-9f3a\n\
+        \u{20} *** Update File: old.rs\n\
+        *** Move to: moved.rs\n\
+        @@\n\
+        \u{20}*** Add File: sentinel-9f3a\n\
+        -sentinel-9f3a\n\
+        *** Add File: last.rs\n\
+        +sentinel-9f3a\n\
+        \u{20}*** Delete File: old2.rs\n\
+        *** End Patch\n";
+    let kept = "Delete File: gone.rs\n\
+        Add File: new.rs\n\
+        Update File: old.rs\n\
+        Move to: moved.rs\n\
+        Add File: last.rs\n\
+        Delete File: old2.rs";
+    let left_out = patch.len() - (kept.len() - 5);
+    let fields = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
+    let body = format!("[{left_out} bytes left out]\n{kept}");
+    check(
+        "PostToolUse",
+        fields,
+        CaptureEvent::Tool,
+        "apply_patch",
+        &body,
+    );
+}

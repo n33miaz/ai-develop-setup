@@ -2,7 +2,7 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: `search` e `export` estão vazios; os outros módulos estão implementados e testados. Nenhum comando abre o armazenamento ainda, então nada é gravado no uso normal.
+Estado: `export` está vazio; os outros módulos estão implementados e testados. Só o comando `hook` abre o armazenamento, e o gravador vem desligado, então nada é gravado no uso normal.
 
 | Módulo | Trabalho |
 |---|---|
@@ -23,7 +23,7 @@ Estado: `search` e `export` estão vazios; os outros módulos estão implementad
 
 São recusados, sem alterar o arquivo: caminho relativo ou de rede, pasta ou arquivo que outra conta alcança, chave errada, arquivo de outro programa, versão mais nova que a do programa e arquivo com objeto a mais, a menos ou diferente.
 
-Os objetos (tabelas, índices, gatilhos e visões) são comparados com os que o esquema daquela versão cria. A lista esperada vem do próprio esquema, montado uma vez por processo num banco vazio em memória. A tabela `recovery` só existe depois do primeiro código de recuperação. Uma cópia passa pela mesma conferência antes de ser restaurada.
+Os objetos (tabelas, índices, gatilhos e visões) são comparados com os que o esquema daquela versão cria. A lista esperada vem do próprio esquema, montado num banco vazio em memória. A tabela `recovery` só existe depois do primeiro código de recuperação. Uma cópia passa pela mesma conferência antes de ser restaurada.
 
 A conferência vem antes do SQLite, que ao abrir reaplica ou apaga o que outro programa deixou pendente. O começo do arquivo, e o da primeira página no log de escrita (`-wal`), precisam ser deste produto ou de um banco ainda vazio. Um `-journal`, ou um `-wal` ao lado de um arquivo vazio ou ausente, pode ser de outro processo que está criando o banco: a abertura espera por ele até o limite do banco ocupado e depois recusa. Um banco cuja criação só chegou ao log abre normalmente.
 

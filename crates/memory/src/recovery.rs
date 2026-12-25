@@ -1,6 +1,6 @@
 //! Wrapping the memory key with a recovery code.
 
-use crate::backup::{Contents, contents};
+use crate::backup::Contents;
 use crate::schema;
 use crate::store::{MemoryError, Store};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
@@ -162,8 +162,8 @@ impl Code {
             .0
             .first_chunk()
             .expect("the code starts with the secret");
-        let derived = ChainKey::derive(&SecretKey::new(secret)).mac(&[Some(WRAP_LABEL)]);
-        SecretKey::new(&Zeroizing::new(derived))
+        let chain = ChainKey::derive(&SecretKey::new(secret));
+        SecretKey::new(&Zeroizing::new(chain.mac(&[Some(WRAP_LABEL)])))
     }
 }
 
@@ -226,27 +226,46 @@ pub(crate) fn sealed_key(c: &Connection) -> Result<Option<Vec<u8>>, MemoryError>
     Ok(c.query_row("SELECT sealed FROM recovery", [], |row| row.get(0))?)
 }
 
-/// Refuses a key that is not the one of the store with this `key_check`.
-pub(crate) fn check_key(key: &Secret, contents: &Contents) -> Result<(), MemoryError> {
+/// How a store names its key and recognizes it.
+#[derive(PartialEq, Eq)]
+pub(crate) struct KeyFields {
+    pub(crate) id: String,
+    /// Sealed with a random nonce when the store is created, so it also tells stores apart.
+    pub(crate) check: Vec<u8>,
+}
+
+pub(crate) fn key_fields(c: &Connection) -> Result<KeyFields, MemoryError> {
+    Ok(
+        c.query_row("SELECT key_id, key_check FROM file", [], |row| {
+            Ok(KeyFields {
+                id: row.get(0)?,
+                check: row.get(1)?,
+            })
+        })?,
+    )
+}
+
+/// Refuses a key that is not the one of the store with these fields.
+pub(crate) fn check_key(key: &Secret, fields: &KeyFields) -> Result<(), MemoryError> {
     let bytes = key.expose().try_into().map_err(|_| MemoryError::WrongKey)?;
-    let check = split(&contents.key_id, &contents.key_check)?;
+    let check = split(&fields.id, &fields.check)?;
     verify_key_check_with(&SecretKey::new(bytes), &check).map_err(|_| MemoryError::WrongKey)
 }
 
 /// The memory key of a copy, opened with the code.
 pub(crate) fn open_key(code: &Code, contents: &Contents) -> Result<Secret, RecoveryError> {
     let sealed = contents.sealed_key.as_ref().ok_or(RecoveryError::NoCode)?;
-    if code.0[SECRET_BYTES..] != store_mark(&contents.key_check) {
+    if code.0[SECRET_BYTES..] != store_mark(&contents.key.check) {
         return Err(RecoveryError::OtherStore);
     }
-    let sealed = split(&contents.key_id, sealed)?;
-    let data = AssociatedData(&[Some(WRAP_LABEL), Some(&contents.key_check)]);
+    let sealed = split(&contents.key.id, sealed)?;
+    let data = AssociatedData(&[Some(WRAP_LABEL), Some(&contents.key.check)]);
     let mut key = decrypt(&Wrapping(code), &data, &sealed).map_err(|error| match error {
         CipherError::Authentication => RecoveryError::WrongCode,
         other => other.into(),
     })?;
     let key = Secret::new(std::mem::take(&mut *key)).map_err(RecoveryError::Vault)?;
-    check_key(&key, contents)?;
+    check_key(&key, &contents.key)?;
     Ok(key)
 }
 
@@ -266,11 +285,11 @@ impl Store {
     ) -> Result<NewCode, RecoveryError> {
         let key = vault.read(name).map_err(RecoveryError::Vault)?;
         let key = key.ok_or(RecoveryError::NoKey)?;
-        let store = contents(&self.connection)?;
+        let store = key_fields(&self.connection)?;
         check_key(&key, &store)?;
-        let code = Code::generate(&store.key_check)?;
-        let data = AssociatedData(&[Some(WRAP_LABEL), Some(&store.key_check)]);
-        let id = KeyId::new(&store.key_id)?;
+        let code = Code::generate(&store.check)?;
+        let data = AssociatedData(&[Some(WRAP_LABEL), Some(&store.check)]);
+        let id = KeyId::new(&store.id)?;
         let sealed = encrypt_with(&id, &code.wrapping_key(), &data, key.expose())?;
         let sealed = [&sealed.nonce[..], &sealed.bytes].concat();
         Ok(NewCode { code, sealed })
@@ -293,7 +312,7 @@ impl Store {
         }
         let behavior = TransactionBehavior::Immediate;
         let tx = Transaction::new_unchecked(&self.connection, behavior)?;
-        if new.code.0[SECRET_BYTES..] != store_mark(&contents(&tx)?.key_check) {
+        if new.code.0[SECRET_BYTES..] != store_mark(&key_fields(&tx)?.check) {
             return Err(RecoveryError::OtherStore);
         }
         schema::put_recovery(&tx, &new.sealed)?;

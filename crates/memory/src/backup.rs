@@ -1,11 +1,11 @@
 //! Backup copies: writing, checking, rotating and restoring them.
 
-use crate::recovery::{self, Code, RecoveryError};
+use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
-use crate::store::{MemoryError, Store};
+use crate::store::{MemoryError, Store, location};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{SecretName, Vault};
-use ads_private_dir::{ControlDir, Identity, is_network_path};
+use ads_private_dir::{ControlDir, Identity};
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
 use std::cell::Cell;
@@ -28,7 +28,7 @@ pub enum CopyError {
     Exists,
     /// It failed, and a new file or the key in the vault could not be removed.
     NotUndone,
-    /// The new file could not get its name. Without hard links there is no safe way to give it.
+    /// The disk has no hard links, so there is no safe way to name the new file.
     NoHardLink,
     Memory(MemoryError),
     Recovery(RecoveryError),
@@ -97,9 +97,7 @@ pub struct Backup {
 pub(crate) struct Contents {
     events: i64,
     tombstones: i64,
-    pub(crate) key_id: String,
-    /// Sealed with a random nonce when the store is created, so it also tells stores apart.
-    pub(crate) key_check: Vec<u8>,
+    pub(crate) key: KeyFields,
     pub(crate) sealed_key: Option<Vec<u8>>,
 }
 
@@ -107,15 +105,13 @@ pub(crate) fn contents(c: &Connection) -> Result<Contents, MemoryError> {
     if !schema::exists(c)? {
         return Err(MemoryError::NotAMemoryFile);
     }
-    let sealed_key = recovery::sealed_key(c)?;
-    let sql = "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM tombstone),
-        key_id, key_check FROM file";
+    let (key, sealed_key) = (recovery::key_fields(c)?, recovery::sealed_key(c)?);
+    let sql = "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM tombstone)";
     Ok(c.query_row(sql, [], |row| {
         Ok(Contents {
             events: row.get(0)?,
             tombstones: row.get(1)?,
-            key_id: row.get(2)?,
-            key_check: row.get(3)?,
+            key,
             sealed_key,
         })
     })?)
@@ -137,7 +133,8 @@ fn open_copy(path: &Path) -> Result<(Connection, Contents), CopyError> {
         sound.ok_or(MemoryError::NotAMemoryFile)
     };
     open().map_err(|error| match error {
-        MemoryError::NotAMemoryFile | MemoryError::Storage(StorageError::Corrupt) => {
+        MemoryError::NotAMemoryFile
+        | MemoryError::Storage(StorageError::Corrupt | StorageError::UnsupportedSchema) => {
             CopyError::Damaged
         }
         other => other.into(),
@@ -188,7 +185,7 @@ pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, Me
         }
     }
     found.sort_unstable_by(|a, b| b.cmp(a));
-    found.retain(|path| check_copy(path).is_ok_and(|copy| copy.key_check == store.key_check));
+    found.retain(|path| check_copy(path).is_ok_and(|copy| copy.key.check == store.key.check));
     Ok(found)
 }
 
@@ -211,10 +208,17 @@ impl Drop for Part {
 
 /// Gives `part` its final name, never over another file: only a hard link does that at once.
 fn name_new(part: &Path, target: &Path) -> Result<(), CopyError> {
-    fs::hard_link(part, target).map_err(|error| match error.kind() {
+    fs::hard_link(part, target).map_err(link_error)
+}
+
+fn link_error(error: io::Error) -> CopyError {
+    match error.kind() {
         io::ErrorKind::AlreadyExists => CopyError::Exists,
-        _ => CopyError::NoHardLink,
-    })
+        io::ErrorKind::Unsupported => CopyError::NoHardLink,
+        // What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
+        _ if error.raw_os_error() == Some(1) => CopyError::NoHardLink,
+        _ => io_error(error).into(),
+    }
 }
 
 /// Removes the new file `target` after `error`.
@@ -243,22 +247,22 @@ fn publish(
 ) -> Result<Contents, CopyError> {
     let target = folder.path().join(name);
     let free = || {
-        ["", "-wal", "-shm", "-journal"].iter().all(|suffix| {
-            let found = fs::symlink_metadata(folder.path().join(format!("{name}{suffix}")));
-            found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        let mut suffixes = ["", "-wal", "-shm", "-journal"].iter();
+        suffixes.try_for_each(|suffix| {
+            match fs::symlink_metadata(folder.path().join(format!("{name}{suffix}"))) {
+                Ok(_) => Err(CopyError::Exists),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_error(error).into()),
+            }
         })
     };
-    if !free() {
-        return Err(CopyError::Exists);
-    }
+    free()?;
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
     let part = Part(folder.path().join(&file));
     let contents = fill(source, folder, &file, with_sealed_key, written)?;
     ready(&contents)?;
-    if !free() {
-        return Err(CopyError::Exists);
-    }
+    free()?;
     name_new(&part.0, &target)?;
     drop(part);
     if let Err(error) = folder.sync_directory() {
@@ -334,32 +338,23 @@ pub fn restore(
     name: SecretName,
     code: Option<&Code>,
 ) -> Result<Restored, CopyError> {
-    let folder = target.parent().filter(|_| target.is_absolute());
-    let file = target.file_name().and_then(|file| file.to_str());
-    // A colon would name a stream of another file on Windows.
-    let file = file.filter(|file| !file.contains(':'));
-    let (folder, file) = folder.zip(file).ok_or(MemoryError::InvalidPath)?;
-    let text = target.to_string_lossy().replace('\\', "/");
-    // The nearest folder that exists tells the real drive before anything is created.
-    let existing = || folder.ancestors().find_map(|path| path.canonicalize().ok());
-    if text.starts_with("//") || existing().is_some_and(|path| is_network_path(&path)) {
-        return Err(MemoryError::NetworkPath.into());
-    }
-
+    let (folder, file) = location(target)?;
+    // SQLite takes the path as text; refused here, before the folder is created.
+    folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
     let held = read()?;
     let key = match code {
         Some(code) => {
             let key = recovery::open_key(code, &checked)?;
-            if held.is_some_and(|held| recovery::check_key(&held, &checked).is_err()) {
+            if held.is_some_and(|held| recovery::check_key(&held, &checked.key).is_err()) {
                 return Err(RecoveryError::OtherKey.into());
             }
             key
         }
         None => {
             let key = held.ok_or(RecoveryError::NoKey)?;
-            recovery::check_key(&key, &checked)?;
+            recovery::check_key(&key, &checked.key)?;
             key
         }
     };
@@ -371,9 +366,9 @@ pub fn restore(
         }
         // Read again: another process may have put a key there meanwhile.
         match read()? {
-            Some(held) => {
-                Ok(recovery::check_key(&held, &checked).map_err(|_| RecoveryError::OtherKey)?)
-            }
+            Some(held) => Ok(
+                recovery::check_key(&held, &checked.key).map_err(|_| RecoveryError::OtherKey)?
+            ),
             None => {
                 stored.set(true);
                 Ok(vault.store(name, &key).map_err(RecoveryError::Vault)?)

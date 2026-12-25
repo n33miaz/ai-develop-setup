@@ -33,12 +33,15 @@ if let Some(mut evento) = parse(&carga, hora)? {
 | `prompt` | `UserPromptSubmit` | vazio | `prompt` |
 | `tool` | `PostToolUse` | `tool_name` | comando ou caminho do arquivo |
 | `failure` | `PostToolUseFailure` | `tool_name` | comando ou caminho e a linha `Exit code N` |
+| `failure` | `PostToolUse` com `tool_response` em texto que começa por `Exit code N`, N diferente de zero | `tool_name` | comando ou caminho e a linha `Exit code N` |
 | `failure` | `StopFailure` | `error` (tipo do erro) | só os bytes deixados de fora |
 | `stop` | `Stop` | vazio | `last_assistant_message` |
 | `end` | `SessionEnd` | `reason` | vazio |
 
 - Campo desconhecido é ignorado; evento fora da tabela dá `None`. JSON inválido ou
   carga sem `session_id` dá um erro que não mostra a carga.
+- Metade de um par substituto (`\ud83d` sozinho, de um texto cortado no meio de um
+  emoji) vira `U+FFFD`, e o evento é mantido.
 - A pasta é o `cwd` da carga. Sem ele, fica vazia, e a política descarta o evento.
 - O texto do assistente só aparece no corpo de `stop`.
 - De uma ferramenta ficam `command` (`Bash`, `PowerShell`) ou `file_path` (`Read`,

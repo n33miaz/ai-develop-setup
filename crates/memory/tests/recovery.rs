@@ -7,6 +7,7 @@ use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::backup::{CopyError, restore};
 use ads_memory::recovery::{Code, NewCode, RecoveryError};
 use ads_memory::store::{MemoryError, Store};
+use ads_storage::StorageError;
 use common::*;
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -447,20 +448,93 @@ fn a_damaged_copy_is_refused_before_anything_is_written() {
     }
 }
 
+/// A vault that must not be used.
+struct Untouched;
+
+impl Vault for Untouched {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        panic!("stored")
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        panic!("read")
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        panic!("removed")
+    }
+}
+
 #[test]
-fn a_target_that_is_not_a_local_absolute_file_is_refused() {
-    let (_, copy, code) = copied();
+fn a_target_is_refused_like_the_file_of_a_store_and_before_the_copy_is_read() {
+    let no_copy = private_folder().join("absent.db");
     let run = |target: &str| {
-        let vault = TestVault::default();
-        let result = restore(&copy, Path::new(target), &vault, NAME, Some(&code));
-        assert_eq!(vault.stores.get(), 0);
-        result.unwrap_err()
+        let target = Path::new(target);
+        let refused = restore(&no_copy, target, &Untouched, NAME, None).unwrap_err();
+        assert_eq!(refused, try_open(target).unwrap_err().into(), "{target:?}");
+        refused
     };
-    assert_eq!(run("memory.db"), MemoryError::InvalidPath.into());
-    assert_eq!(
-        run("//server/share/memory.db"),
-        MemoryError::NetworkPath.into()
+    for target in ["memory.db", "folder/memory.db", ""] {
+        assert_eq!(run(target), MemoryError::InvalidPath.into());
+    }
+    for target in ["//server/share/memory.db", r"\\server\share\memory.db"] {
+        assert_eq!(run(target), MemoryError::NetworkPath.into());
+    }
+}
+
+/// Changes to the objects of a file, or an empty table that must have one row.
+const FOREIGN: [&str; 6] = [
+    "CREATE TRIGGER extra AFTER INSERT ON event BEGIN DELETE FROM tombstone; END",
+    "CREATE VIEW extra AS SELECT id FROM event",
+    "CREATE TABLE extra (text)",
+    "DROP INDEX event_time",
+    "DELETE FROM file",
+    "DELETE FROM recovery",
+];
+
+fn change(path: &Path, sql: &str) {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    raw.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_copy_with_other_objects_is_damaged() {
+    let (_, copy, code) = copied();
+    let whole = fs::read(&copy).unwrap();
+    for sql in FOREIGN {
+        fs::write(&copy, &whole).unwrap();
+        change(&copy, sql);
+        let folder = private_folder();
+        let target = folder.join("new").join("memory.db");
+        let refused = restore(&copy, &target, &Untouched, NAME, Some(&code));
+        assert_eq!(refused.unwrap_err(), CopyError::Damaged, "{sql}");
+        assert!(names(&folder).is_empty());
+    }
+}
+
+#[test]
+fn a_store_with_other_objects_is_not_opened() {
+    for sql in FOREIGN {
+        let (mut store, path) = new_store();
+        new_code(&mut store);
+        drop(store);
+        change(&path, sql);
+        let before = fs::read(&path).unwrap();
+        let expected = MemoryError::Storage(StorageError::UnsupportedSchema);
+        assert_eq!(try_open(&path).unwrap_err(), expected, "{sql}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_target_that_cannot_be_looked_at_is_not_called_existing() {
+    let (_, copy, code) = copied();
+    let (vault, folder) = (TestVault::default(), private_folder());
+    let target = folder.join("n".repeat(300));
+    let refused = restore(&copy, &target, &vault, NAME, Some(&code)).unwrap_err();
+    assert!(
+        matches!(refused, CopyError::Memory(MemoryError::Storage(_))),
+        "{refused:?}"
     );
+    assert!(names(&folder).is_empty() && vault.key().is_none());
 }
 
 #[test]
@@ -624,50 +698,21 @@ fn a_new_code_is_confirmed_only_in_its_own_store() {
     assert_eq!(format!("{new:?}"), "NewCode { .. }");
 }
 
-/// Changes to the list of objects that leave every record and the file structure as they were.
-const OTHER_OBJECTS: [&str; 6] = [
-    "CREATE TRIGGER extra BEFORE INSERT ON event BEGIN SELECT RAISE(IGNORE); END",
-    "CREATE VIEW extra AS SELECT id FROM event",
-    "CREATE TABLE extra (one INTEGER)",
-    "CREATE INDEX extra ON event (tool)",
-    "DROP INDEX event_time",
-    // The same name on other columns.
-    "DROP INDEX event_time; CREATE INDEX event_time ON event (id)",
-];
-
+#[cfg(unix)]
 #[test]
-fn a_file_with_other_objects_than_the_schema_is_refused_unchanged() {
-    for with_code in [false, true] {
-        for change in OTHER_OBJECTS {
-            let (mut store, path) = new_store();
-            let copies = private_folder();
-            let code = new_code(&mut store);
-            let copy = store.backup(&required(&copies), PROFILE, None, NOW);
-            let copy = copy.unwrap().path;
-            drop(store);
-            let path = if with_code { path } else { plain_store() };
-            for file in [&path, &copy] {
-                let raw = rusqlite::Connection::open(file).unwrap();
-                raw.execute_batch(change).unwrap();
-            }
-            let bytes = || [&path, &copy].map(|file| fs::read(file).unwrap());
-            let before = bytes();
+fn a_target_folder_that_is_not_text_is_refused_and_not_created() {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = private_folder();
+    let target = folder.join(std::ffi::OsStr::from_bytes(b"new-\xff"));
+    let target = target.join("memory.db");
+    let no_copy = folder.join("absent.db");
+    let refused = restore(&no_copy, &target, &Untouched, NAME, None);
+    assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
 
-            let refused = try_open(&path).unwrap_err();
-            assert_eq!(refused, MemoryError::NotAMemoryFile, "{change}");
-            let (vault, folder) = (TestVault::default(), private_folder());
-            let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
-            assert_eq!(result.unwrap_err(), CopyError::Damaged, "{change}");
-            assert!(names(&folder).is_empty() && vault.stores.get() == 0);
-            assert!(bytes() == before, "{change}: a refused file changed");
-            assert_eq!(names(&copies).len(), 1);
-        }
-    }
-}
-
-/// The path of a closed store that never had a code.
-fn plain_store() -> PathBuf {
-    let (store, path) = new_store();
-    drop(store);
-    path
+    let (_, copy, code) = copied();
+    let vault = TestVault::default();
+    let refused = restore(&copy, &target, &vault, NAME, Some(&code));
+    assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
 }
