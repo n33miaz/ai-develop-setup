@@ -17,6 +17,9 @@ use crate::{
 };
 
 const HOST_CONFIG_FILE: &str = "ptyhost.toml";
+/// Longest that dropping the control folder waits, in all, for what another process holds.
+const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
+const CLEANUP_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Private control folder of one check. Dropping it removes only the files the check creates.
 struct ControlFolder {
@@ -51,15 +54,28 @@ impl ControlFolder {
 
 impl Drop for ControlFolder {
     fn drop(&mut self) {
+        let deadline = Instant::now() + CLEANUP_LIMIT;
         for file in &self.files {
             // A file that stays makes the folder removal below fail, which is reported.
-            let _ = fs::remove_file(self.path.join(file));
+            let _ = remove_until(deadline, || fs::remove_file(self.path.join(file)));
         }
-        if let Err(error) = fs::remove_dir(&self.path) {
+        if let Err(error) = remove_until(deadline, || fs::remove_dir(&self.path)) {
             eprintln!(
                 "ads-launcher: temporary folder {} was not removed: {error}",
                 self.path.display()
             );
+        }
+    }
+}
+
+/// Repeats `remove` while it fails with a transient error and `deadline` has not passed.
+fn remove_until(deadline: Instant, mut remove: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match remove() {
+            Err(error) if is_transient(&error) && Instant::now() < deadline => {
+                thread::sleep(CLEANUP_INTERVAL);
+            }
+            result => return result,
         }
     }
 }
