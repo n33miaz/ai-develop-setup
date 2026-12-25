@@ -4,6 +4,7 @@ use crate::store::{Filter, MemoryError, ProjectKey, Record, Store};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_private_dir::{ControlDir, Identity, is_network_path};
 use ads_storage::{StorageError, cipher::CipherError};
+use rusqlite::Row;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
@@ -276,45 +277,53 @@ impl<'a> Projects<'a> {
             excluded: Vec::new(),
             mixed: Vec::new(),
         };
-        if !is_excluded(policy, "") {
+        if !policy.in_work_folder("") {
             return Ok(projects);
         }
         projects.excluded.push(None);
-        let sql = "SELECT DISTINCT project FROM event WHERE project IS NOT NULL";
+        let sql = "SELECT DISTINCT project FROM event";
         let mut query = store.connection.prepare(sql)?;
-        for key in query.query_map([], |row| row.get(0))? {
-            let key = key?;
-            match projects.answers(None, key)? {
-                (true, true) => projects.mixed.push(key),
-                (true, false) => projects.excluded.push(Some(key)),
-                (false, _) => {}
+        for key in query.query_and_then([], project_of)? {
+            let Some(key) = key? else { continue };
+            if !projects.has_folder(None, key, true)? {
+                continue;
+            }
+            if projects.has_folder(None, key, false)? {
+                projects.mixed.push(key);
+            } else {
+                projects.excluded.push(Some(key));
             }
         }
         Ok(projects)
     }
 
-    /// Whether some folder of the project, in one session or in all, is excluded, and whether
-    /// some is not.
-    fn answers(&self, session: Option<&str>, key: [u8; 32]) -> Result<(bool, bool), MemoryError> {
+    /// Whether the project, in one session or in all, has a folder that is excluded, or one that
+    /// is not. Reads until it finds one.
+    fn has_folder(
+        &self,
+        session: Option<&str>,
+        key: [u8; 32],
+        excluded: bool,
+    ) -> Result<bool, MemoryError> {
         let filter = Filter {
             session: session.map(str::to_owned),
             project: Some(ProjectKey(key)),
             ..Filter::default()
         };
-        let (mut inside, mut outside) = (false, false);
         let mut after: Option<(i64, String)> = None;
-        while !(inside && outside) {
+        loop {
             let from = after.as_ref().map(|(time_ms, id)| (*time_ms, id.as_str()));
             let page = self.store.page(&filter, from, self.page_events)?;
-            let Some(last) = page.last() else { break };
+            let Some(last) = page.last() else {
+                return Ok(false);
+            };
             after = Some((last.time_ms, last.id.clone()));
-            for record in &page {
-                let excluded = is_excluded(self.policy, record.folder.as_deref().unwrap_or(""));
-                inside |= excluded;
-                outside |= !excluded;
+            let folders = page.iter().map(|record| record.folder.as_deref());
+            let mut answers = folders.map(|f| self.policy.in_work_folder(f.unwrap_or_default()));
+            if answers.any(|answer| answer == excluded) {
+                return Ok(true);
             }
         }
-        Ok((inside, outside))
     }
 
     /// Whether some event of the session is in an excluded folder.
@@ -324,10 +333,10 @@ impl<'a> Projects<'a> {
         }
         let sql = "SELECT DISTINCT project FROM event WHERE session = ?1";
         let mut query = self.store.connection.prepare(sql)?;
-        for project in query.query_map([session], |row| row.get(0))? {
-            let project: Option<[u8; 32]> = project?;
+        for project in query.query_and_then([session], project_of)? {
+            let project = project?;
             let entered = match project.filter(|key| self.mixed.contains(key)) {
-                Some(key) => self.answers(Some(session), key)?.0,
+                Some(key) => self.has_folder(Some(session), key, true)?,
                 None => self.excluded.contains(&project),
             };
             if entered {
@@ -338,11 +347,10 @@ impl<'a> Projects<'a> {
     }
 }
 
-/// Whether the policy excludes the folder. What follows the long path prefix of Windows, with
-/// either separator, is judged alone, so that a network path under it is not proven outside.
-fn is_excluded(policy: &MemoryLayersPolicy, folder: &str) -> bool {
-    let folder = folder.trim().replace('\\', "/");
-    policy.in_work_folder(folder.strip_prefix("//?/").unwrap_or(&folder))
+/// The column `project`, with the error of the store for a value of another size.
+fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
+    row.get("project")
+        .map_err(|_| StorageError::Tampered.into())
 }
 
 /// Holds the folder of `target` after the checks the store makes for its own, and refuses one
@@ -359,14 +367,14 @@ fn hold_folder(policy: &MemoryLayersPolicy, target: &Path) -> Result<ControlDir,
     if given.replace('\\', "/").starts_with("//") || is_network_path(target) {
         return Err(MemoryError::NetworkPath.into());
     }
-    if is_excluded(policy, &given) {
+    if policy.in_work_folder(&given) {
         return Err(ExportError::TargetExcluded);
     }
     let real = folder.canonicalize()?;
     if is_network_path(&real) {
         return Err(MemoryError::NetworkPath.into());
     }
-    if is_excluded(policy, &real.to_string_lossy()) {
+    if policy.in_work_folder(&real.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
     }
     if !Identity::current()?.creates_as_user() {

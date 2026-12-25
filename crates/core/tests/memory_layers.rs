@@ -588,6 +588,19 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("/mnt/c/work/Acme/x", true),
         ("/cygdrive/c/work/acme", true),
         ("\\\\?\\C:\\work\\Acme", true),
+        ("//?/C:/work/Acme", true),
+        ("\\\\?\\D:\\link\\..\\x", true),
+        ("\\\\?\\D:dev", true),
+        ("\\\\localhost\\c$\\work\\Acme", true),
+        ("\\\\server\\share", true),
+        ("//server/share/dev", true),
+        (" \\\\server\\share", true),
+        ("\\\\.\\D:\\dev", true),
+        ("\\\\.\\Volume{0}\\dev", true),
+        ("\\\\?\\Volume{0}\\dev", true),
+        ("\\\\?\\UNC\\server\\share", true),
+        ("//?/UNC/server/share", true),
+        ("\\??\\UNC\\server\\share", true),
         ("/home/u/.tool/projects/C--work-Acme", true),
         ("C--work-Acme-src", true),
         ("D:/dev/link/../x", true),
@@ -603,8 +616,20 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("/mnt/c/work/Acmeish", false),
         ("/home/u/.tool/projects/C--work-Acme2", false),
         ("D:/dev", false),
+        ("\\\\?\\D:\\dev", false),
+        ("//?/D:/dev", false),
+        ("\\\\?\\C:\\work\\Acme2", false),
         ("/srv/dev", false),
     ];
+    let deny = recording("deny", "[]", "['C:/work/Acme']");
+    for (folder, inside) in table {
+        let expected = match (folder.trim(), inside) {
+            ("", _) => dropped(DropReason::FolderMissing),
+            (_, true) => dropped(DropReason::WorkFolder),
+            (_, false) => CaptureDecision::Keep,
+        };
+        assert_eq!(deny.capture_decision(folder, "text"), expected, "{folder}");
+    }
     for enabled in [true, false] {
         let with = |work: &str| {
             let text = replaced("enabled = false", &format!("enabled = {enabled}"))
@@ -619,6 +644,19 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
             assert!(!empty.in_work_folder(folder), "{enabled} {folder}");
         }
     }
+}
+
+#[test]
+fn a_work_folder_may_be_a_network_path() {
+    let policy = recording("deny", "[]", "['\\\\server\\share']");
+    for folder in ["\\\\server\\share", "//server/share/app"] {
+        assert!(policy.in_work_folder(folder), "{folder}");
+    }
+    assert!(policy.drops_mention("see \\\\server\\share\\a.txt"));
+    assert_eq!(
+        policy.capture_decision("D:/dev", "text"),
+        CaptureDecision::Keep
+    );
 }
 
 #[test]

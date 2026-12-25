@@ -488,7 +488,7 @@ fn other_spellings_of_an_excluded_folder_are_left_out() {
 }
 
 /// Every form of a folder that the policy knows, for `C:\corp`, and whether it is left out.
-const FOLDERS: [(&str, bool); 21] = [
+const FOLDERS: [(&str, bool); 28] = [
     (r"C:\corp\app", true),
     ("c:/CORP", true),
     ("C:/corp/./app/.", true),
@@ -499,6 +499,12 @@ const FOLDERS: [(&str, bool); 21] = [
     (r"\\?\C:\corp", true),
     (r"\\?\UNC\server\share", true),
     ("//?/UNC/server/share", true),
+    (r"\\localhost\c$\corp", true),
+    (r"\\server\share", true),
+    ("//server/share", true),
+    (r"\\.\Volume{0}\corp", true),
+    (r"\\?\Volume{0}\corp", true),
+    (r"\??\UNC\server\share", true),
     ("/home/u/.tool/projects/C--corp-app", true),
     ("C--corp-app", true),
     ("/work/link/../x", true),
@@ -507,6 +513,7 @@ const FOLDERS: [(&str, bool); 21] = [
     ("..", true),
     ("work/heron", true),
     ("C:/corporate", false),
+    (r"\\?\C:\corporate", false),
     ("/mnt/c/corp-old", false),
     ("/m/other", false),
     ("/home/u/.tool/projects/D--corp", false),
@@ -594,6 +601,36 @@ fn a_session_is_judged_by_every_folder_when_the_dotted_one_is_newer() {
 #[test]
 fn a_session_is_judged_by_every_folder_when_the_plain_one_is_newer() {
     export_two_folders_of_a_project(1, 3);
+}
+
+/// The session shows its answer in the first page, so its other events are not read for it.
+#[test]
+fn a_session_is_read_only_until_its_answer_is_known() {
+    let folder = folder();
+    let keys = Keys::default();
+    let mut store = open_with(&folder, keys.clone());
+    let dotted = Some("/work/link/../heron");
+    let mut events: Vec<_> = (1..=50)
+        .map(|at| record(&format!("e{at}"), "long", dotted, at))
+        .collect();
+    events.push(record("plain", "other", Some(HERON), 0));
+    store.write(&events).unwrap();
+    let values_read = |session: &str| {
+        const MANY: u32 = 1_000_000;
+        *keys.0.lock().unwrap() = Some((MANY, Box::new(|| ())));
+        let filter = Filter {
+            session: Some(session.into()),
+            from_ms: Some(50),
+            ..Filter::default()
+        };
+        let target = folder.join(session);
+        let done = export(&store, &policy(true, &[EGRET]), &filter, &target, PAGE).unwrap();
+        assert_eq!(done.events, 0);
+        MANY - keys.0.lock().unwrap().take().unwrap().0
+    };
+    // Three values to an event: the one that the filter selects and one page of the session.
+    let judging = values_read("absent");
+    assert_eq!(values_read("long") - judging, 3 * (1 + PAGE.get()));
 }
 
 /// An event without a known folder may have been in the excluded one, so its session is too.
@@ -735,6 +772,24 @@ fn a_record_that_does_not_open_leaves_no_file() {
     let tampered = MemoryError::Storage(StorageError::Tampered);
     assert_eq!(done, Err(ExportError::Store(tampered)));
     assert!(names(&folder).is_empty());
+}
+
+#[test]
+fn a_damaged_project_is_reported_as_tampered() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let raw = Connection::open(folder.join("memory.db")).unwrap();
+    let sql = "UPDATE event SET project = x'00' WHERE id = 'e00'";
+    assert_eq!(raw.execute(sql, []).unwrap(), 1);
+    for work_folders in [&[][..], &[EGRET]] {
+        let policy = policy(true, work_folders);
+        let target = folder.join("out.jsonl");
+        let done = export(&store, &policy, &Filter::default(), &target, PAGE);
+        let tampered = MemoryError::Storage(StorageError::Tampered);
+        assert_eq!(done, Err(ExportError::Store(tampered)));
+        assert!(names(&folder).is_empty());
+    }
 }
 
 const LIMITED: &str = "ADS_MEMORY_TEST_EXPORT_LIMITED";

@@ -290,10 +290,19 @@ impl MemoryLayersPolicy {
 
     /// Whether `folder` is inside a work folder in any known spelling, or cannot be
     /// proven outside: empty, relative or with `..`, because a link may precede it.
+    /// So is a network or device path, which may lead to a local folder, except a drive
+    /// after the long path prefix of Windows (`\\?\`), judged as that drive.
     /// `false` when the list is empty. The recorder may be on or off.
     pub fn in_work_folder(&self, folder: &str) -> bool {
         let work_folders = &self.isolation.work_folders;
-        !work_folders.is_empty() && self.listed_or_unproven(work_folders, folder)
+        if work_folders.is_empty() {
+            return false;
+        }
+        let text = folder.trim().replace('\\', "/");
+        let plain = without_long_prefix(&text);
+        plain.starts_with("//")
+            || plain.starts_with("/??/")
+            || self.listed_or_unproven(work_folders, plain)
     }
 
     /// Whether `isolation.drop_mentions` drops an event with this text, because it
@@ -355,11 +364,8 @@ impl MemoryLayersPolicy {
     /// to record: that is `capture_decision`.
     pub fn folder_name(&self, folder: &str) -> Option<String> {
         let text = folder.trim().replace('\\', "/");
-        let plain = text
-            .strip_prefix("//?/")
-            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
-            .unwrap_or(&text);
-        split_path(plain, self.isolation.case_sensitive).map(|parts| folder_text(&parts))
+        split_path(without_long_prefix(&text), self.isolation.case_sensitive)
+            .map(|parts| folder_text(&parts))
     }
 
     /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
@@ -414,6 +420,13 @@ impl MemoryLayersPolicy {
 /// Process exit code of the weekly health check: 0 when healthy, 1 otherwise.
 pub fn exit_code(breaches: &[Breach]) -> i32 {
     i32::from(!breaches.is_empty())
+}
+
+/// Removes the long path prefix of Windows before a drive. The separators are `/`.
+fn without_long_prefix(text: &str) -> &str {
+    text.strip_prefix("//?/")
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+        .unwrap_or(text)
 }
 
 /// Splits an absolute path (drive or leading slash) into its components,
