@@ -589,6 +589,40 @@ class SignStepTest(unittest.TestCase):
             with self.subTest(field=name):
                 self.assert_refused(change, "does not follow the update-manifest contract")
 
+    def test_manifests_holding_more_than_one_document_sign_nothing(self):
+        def prefixed(name, document):
+            def change(folder):
+                path = folder / "package" / name
+                path.write_bytes(document + b"\n" + path.read_bytes())
+            return change
+
+        for name, message in ((MANIFEST, "does not follow the update-manifest contract"),
+                              (f"ads-{VERSION}.manifest.json", "does not describe this archive and version")):
+            with self.subTest(file=name):
+                self.assert_refused(prefixed(name, b'{"files":[]}'), message)
+
+    def test_created_at_that_is_not_a_real_time_signs_nothing(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for value in ("2026-02-29T00:00:00Z", "2100-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
+                      "2026-00-01T00:00:00Z", "2026-13-01T00:00:00Z", "2026-01-00T00:00:00Z",
+                      "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z", "2026-01-01T22:59:60Z"):
+            with self.subTest(created_at=value):
+                self.assert_refused(repack(files, created_at=value), "does not follow the update-manifest contract")
+
+    def test_created_at_the_launcher_accepts_is_signed(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for value in ("2028-02-29T00:00:00Z", "2000-02-29T00:00:00Z", "2026-12-31T23:59:60.5Z"):
+            with self.subTest(created_at=value):
+                result, _ = self.sign(self.key("ed25519.pem"), tamper=repack(files, created_at=value))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_archive_directory_entries_sign_nothing(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for entry in ("bin/", "../escape/"):
+            with self.subTest(entry=entry):
+                self.assert_refused(repack(files, files + [(entry, b"")]),
+                                    "the archive entries do not match the update manifest")
+
     def test_paths_the_launcher_refuses_sign_nothing(self):
         cases = [[path] for path in LAUNCHER_REFUSED]
         cases += [["bin/../daemon"], ["/daemon"], ["a b"], ["ads-[d]aemon.exe"], ["a" * 261], ["bin/DAEMON", "bin/daemon"]]
