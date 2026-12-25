@@ -234,6 +234,37 @@ fn without_the_key_nothing_is_written() {
     assert_eq!(fixture.stored().len(), 1);
 }
 
+/// A new key would leave what the lost one encrypted out of reach, wherever it is.
+#[test]
+fn a_lost_key_is_not_replaced_while_anything_may_need_it() {
+    let refused = |fixture: &Fixture| {
+        let reason = Reason::VaultUnavailable;
+        let outcome = fixture.hook(&prompt(FOLDER, "x"));
+        assert_eq!(outcome, Outcome::Dropped(reason));
+        assert!(fixture.vault.key.lock().unwrap().is_none());
+    };
+    // The policy names another store now, and the default one is still there.
+    let mut fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    let moved = fixture.root.join("moved").join("memory.db");
+    fixture.set_policy(&format!(
+        "{ISOLATION}[store]\npath = '{}'\n",
+        moved.display()
+    ));
+    fixture.vault = FakeVault::default();
+    refused(&fixture);
+
+    // No store at all, but an event that waits for one.
+    let fixture = Fixture::new(ISOLATION);
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    let spool = ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    spool
+        .publish("waiting", b"encrypted with the lost key")
+        .unwrap();
+    refused(&fixture);
+    assert_eq!(fixture.spooled(), ["waiting"]);
+}
+
 #[test]
 fn spellings_of_a_folder_share_one_project() {
     let fixture = Fixture::new(ISOLATION);
@@ -361,4 +392,24 @@ fn the_program_is_silent_in_every_case() {
         silent(&fixture, tool, kept.as_bytes());
         assert_eq!(lost(&fixture.folder(), Reason::VaultUnavailable), 1);
     }
+}
+
+#[test]
+fn the_program_reads_the_input_even_without_a_data_folder() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
+        .args(["hook", "--tool", "claude"])
+        .env_remove("LOCALAPPDATA")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let large = vec![b'x'; 4 << 20];
+    let written = child.stdin.take().unwrap().write_all(&large);
+    written.expect("the hook reads the whole payload");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
 }

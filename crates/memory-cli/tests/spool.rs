@@ -179,3 +179,87 @@ fn an_unfinished_file_is_removed_only_when_it_is_old() {
     assert_eq!(fixture.spooled(), ["new.tmp"]);
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 0);
 }
+
+#[test]
+fn a_waiting_event_is_judged_again_by_the_policy_of_the_day() {
+    let fixture = fixture("");
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Spooled);
+    });
+    let excluded = ISOLATION.replace(r#"["C:/corp"]"#, r#"["C:/corp", "C:/dev/app"]"#);
+    assert_ne!(excluded, ISOLATION);
+    fixture.set_policy(&format!("{excluded}{QUICK}"));
+    let other = prompt("C:/dev/other", "second");
+    assert_eq!(fixture.hook(&other), Outcome::Stored);
+    assert_eq!(bodies(&fixture, "second"), 1);
+    assert_eq!(bodies(&fixture, SENTINEL), 0);
+    assert!(fixture.spooled().is_empty());
+    assert_eq!(lost(&fixture.folder(), Reason::WorkFolder), 1);
+}
+
+#[test]
+fn entries_that_cannot_be_opened_do_not_hold_the_others() {
+    let fixture = fixture("");
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Spooled);
+    });
+    // The names sort first; there are many because not every system lists them in that order.
+    for index in 0..100 {
+        fs::create_dir(fixture.home.join(SPOOL).join(format!("!{index:03}"))).unwrap();
+    }
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(bodies(&fixture, SENTINEL), 1);
+    assert_eq!(fixture.spooled().len(), 100);
+}
+
+/// Commits in the log of the store, which another open connection keeps from being removed.
+fn commits(fixture: &Fixture) -> usize {
+    let log = fs::read(fixture.home.join("memory.db-wal")).unwrap();
+    let word = |at: usize| u32::from_be_bytes(log[at..at + 4].try_into().unwrap());
+    let frame = 24 + word(8) as usize;
+    let starts = (32..log.len()).step_by(frame);
+    starts.filter(|at| word(at + 4) != 0).count()
+}
+
+/// Each transaction may wait for the whole `busy_timeout_ms`, so the drain has only one.
+#[test]
+fn the_waiting_events_are_stored_in_one_transaction() {
+    let fixture = fixture("");
+    while_busy(&fixture, || {
+        for _ in 0..DRAINED_PER_CALL {
+            assert_eq!(fixture.hook(&prompt(FOLDER, "waiting")), Outcome::Spooled);
+        }
+    });
+    let other = Connection::open(fixture.database()).unwrap();
+    let count = "SELECT count(*) FROM event";
+    let events: i64 = other.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(events, 1);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(commits(&fixture), 2);
+    drop(other);
+    assert_eq!(bodies(&fixture, "waiting"), DRAINED_PER_CALL);
+}
+
+#[test]
+fn waiting_events_that_the_store_refuses_do_not_hold_the_others() {
+    let fixture = fixture("");
+    // Nobody else can even open the store, so nothing checks the session name yet.
+    let other = Connection::open(fixture.database()).unwrap();
+    let exclusive = "PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT; BEGIN EXCLUSIVE";
+    other.execute_batch(exclusive).unwrap();
+    for text in ["one", "two"] {
+        let refused = prompt(FOLDER, text).replace("session-1", "free text");
+        assert_eq!(fixture.hook(&refused), Outcome::Spooled);
+        assert_eq!(fixture.hook(&prompt(FOLDER, "waiting")), Outcome::Spooled);
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    // One transaction for each hook, even when the events have to be told apart.
+    for stored in 1..=2 {
+        assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+        assert_eq!(bodies(&fixture, "waiting"), stored);
+    }
+    fixture.hook(&prompt(FOLDER, "next"));
+    assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 2);
+    assert!(fixture.spooled().is_empty());
+}

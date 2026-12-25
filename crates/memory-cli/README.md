@@ -14,9 +14,9 @@ Estado: `main` distribui todos os comandos; só `hook` tem comportamento.
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta e só então grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
 - `memory-layers.toml`: valores do usuário sobre os padrões, opcional; só as chaves que mudam.
-- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte guarda até 8. Cada arquivo conta em blocos de 4 KiB para `capture.spool_max_mib`.
+- `memory-spool/`: eventos cifrados que acharam o banco ocupado; cada `hook` seguinte consulta de novo a política e guarda até 8. Cada arquivo conta em blocos de 4 KiB para `capture.spool_max_mib`.
 - `memory-drops`: contador de eventos perdidos por motivo, sem conteúdo.
 
-A chave é criada no cofre no primeiro evento, só enquanto o banco não existe. Sem cofre, o evento é descartado.
+A chave é criada no cofre no primeiro evento, só enquanto não existe nenhum banco nem evento em espera. Sem cofre, o evento é descartado.
 
 `hook` sai com 0 em silêncio até quando o código dele entra em pânico, para nunca atrapalhar a sessão da ferramenta. Comando ausente ou desconhecido mostra o uso na saída de erro, sem repetir o que foi digitado, e sai com 2.

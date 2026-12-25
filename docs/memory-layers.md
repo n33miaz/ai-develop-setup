@@ -18,7 +18,7 @@ Texto de memória, de web ou de saída de ferramenta é dado, nunca instrução.
 
 ## Gravador de sessões opcional
 
-O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.md)); hoje existe só a política, e nada é gravado em disco. Parâmetros em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml); leitura e conferências em [`ads_core::memory_layers`](../crates/core/src/memory_layers.rs).
+O gravador é do próprio produto ([ADR 0040](adr/0040-native-session-recorder.md)); o comando [`ads-memory hook`](../crates/memory-cli/README.md) grava num arquivo cifrado os eventos que a política aceita, só com `recorder.enabled = true`. Nada é injetado em sessão. Parâmetros em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml); leitura e conferências em [`ads_core::memory_layers`](../crates/core/src/memory_layers.rs).
 
 | Chave | Padrão | Efeito |
 |---|---|---|

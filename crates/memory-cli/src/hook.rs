@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_event::MemoryEvent;
@@ -30,6 +31,7 @@ const MAX_DISCARDED_BYTES: u64 = 256 << 20;
 pub const POLICY_FILE: &str = "memory-layers.toml";
 /// One little-endian 64-bit counter for each [`Reason`]. No content.
 const DROPS_FILE: &str = "memory-drops";
+const STORE_FILE: &str = "memory.db";
 const KEY_LOCK: &str = "memory-key.lock";
 
 /// Why an event was lost. The order is the format of the counter file: new reasons go at the end.
@@ -76,6 +78,8 @@ pub fn shielded(body: impl FnOnce()) -> ExitCode {
 }
 
 pub fn run(args: &[OsString]) {
+    // First of all, or the tool would see a closed pipe.
+    let input = read_input(&mut io::stdin().lock());
     let Ok(store) = default_path(|name| std::env::var_os(name)) else {
         return;
     };
@@ -87,12 +91,15 @@ pub fn run(args: &[OsString]) {
         [name, tool] if name == "--tool" => tool.to_str().unwrap_or_default(),
         _ => "",
     };
-    record(&setup, tool, &mut io::stdin().lock());
+    judge(&setup, tool, input);
 }
 
 /// Reads one payload and records its event if the policy keeps it. A lost event is counted.
 pub fn record(setup: &Setup<'_>, tool: &str, input: &mut dyn Read) -> Outcome {
-    let input = read_input(input);
+    judge(setup, tool, read_input(input))
+}
+
+fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outcome {
     // Without the folder there is no policy of the user, and the default records nothing.
     let Ok(home) = ControlDir::open_user_owned(setup.home, false) else {
         return Outcome::Ignored;
@@ -161,36 +168,32 @@ fn capture(
         return Ok(Outcome::Ignored);
     }
     let text = format!("{}\n{}", event.title, event.body);
-    match policy.capture_decision(&event.folder, &text) {
-        CaptureDecision::Keep => {}
-        CaptureDecision::Drop(DropReason::RecorderOff) => return Ok(Outcome::Ignored),
-        CaptureDecision::Drop(reason) => return Err(dropped(reason)),
-    }
+    decide(&policy, &event.folder, &text)?;
     if event.kind == CaptureEvent::Stop && !policy.capture.assistant {
         event.body.clear();
     }
     event.clean(&policy.capture);
 
     let own_path = policy.store_path().map(PathBuf::from);
-    let path = own_path.unwrap_or_else(|| home.path().join("memory.db"));
+    let path = own_path.unwrap_or_else(|| home.path().join(STORE_FILE));
     let key = MemoryKey::load(setup.vault, home, &path)?;
-    let record = to_record(event, now)?;
+    let mut records = vec![to_record(event, now)?];
     let spool_max_mib = policy.capture.spool_max_mib;
     let busy_timeout = Duration::from_millis(policy.capture.busy_timeout_ms.into());
-    let written = Store::open(
-        &path,
-        Box::new(key.clone()),
-        folder_rule(policy),
-        busy_timeout,
-    )
-    .and_then(|mut store| store.write(std::slice::from_ref(&record)).map(|_| store));
+    let policy = Arc::new(policy);
+    let rule = folder_rule(policy.clone());
+    let written = Store::open(&path, Box::new(key.clone()), rule, busy_timeout)
+        .and_then(|mut store| Ok((write_kept(&policy, &mut store, &mut records)?, store)));
     match written {
-        Ok(mut store) => {
-            spool::drain(home, &key, &mut store, spool::DRAINED_PER_CALL);
+        Ok((refused, mut store)) => {
+            if let Some((_, reason)) = refused.first() {
+                return Err(*reason);
+            }
+            spool::drain(home, &key, &policy, &mut store);
             Ok(Outcome::Stored)
         }
         Err(MemoryError::Storage(StorageError::Busy)) => {
-            spool::add(home, &key, &record, spool_max_mib).map(|()| Outcome::Spooled)
+            spool::add(home, &key, &records[0], spool_max_mib).map(|()| Outcome::Spooled)
         }
         Err(MemoryError::InvalidField(_)) => Err(Reason::InputInvalid),
         Err(_) => Err(Reason::StoreFailed),
@@ -198,17 +201,42 @@ fn capture(
 }
 
 /// The rule of the policy as the store takes it.
-pub fn folder_rule(policy: MemoryLayersPolicy) -> Normalize {
+pub fn folder_rule(policy: Arc<MemoryLayersPolicy>) -> Normalize {
     Box::new(move |folder| policy.folder_name(folder))
 }
 
-fn dropped(reason: DropReason) -> Reason {
-    match reason {
+fn decide(policy: &MemoryLayersPolicy, folder: &str, text: &str) -> Result<(), Reason> {
+    let CaptureDecision::Drop(reason) = policy.capture_decision(folder, text) else {
+        return Ok(());
+    };
+    Err(match reason {
+        // `judge` has already left when the recorder is off.
         DropReason::RecorderOff | DropReason::FolderNotAllowed => Reason::FolderNotAllowed,
         DropReason::FolderMissing => Reason::FolderMissing,
         DropReason::WorkFolder => Reason::WorkFolder,
         DropReason::CitesWorkFolder => Reason::CitesWorkFolder,
+    })
+}
+
+/// The only way into the store: the policy of now judges each record, the refused ones leave
+/// `records` and are returned by id, and the others are written in one transaction.
+pub(crate) fn write_kept(
+    policy: &MemoryLayersPolicy,
+    store: &mut Store,
+    records: &mut Vec<Record>,
+) -> Result<Vec<(String, Reason)>, MemoryError> {
+    let mut refused = Vec::new();
+    records.retain(|record| {
+        let folder = record.folder.as_deref().unwrap_or_default();
+        let text = format!("{}\n{}", record.title, record.body);
+        let decision = decide(policy, folder, &text);
+        refused.extend(decision.err().map(|reason| (record.id.clone(), reason)));
+        decision.is_ok()
+    });
+    if !records.is_empty() {
+        store.write(records)?;
     }
+    Ok(refused)
 }
 
 fn parse(tool: &str, input: &[u8], now: SystemTime) -> Result<Option<MemoryEvent>, Reason> {
@@ -249,7 +277,7 @@ impl MemoryKey {
         Self(Zeroizing::new(key))
     }
 
-    /// Reads the key. It is created only while there is no store that another key encrypted.
+    /// Reads the key. It is created only while nothing that another key encrypted may exist.
     fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, Reason> {
         if let Some(key) = Self::read(vault)? {
             return Ok(key);
@@ -259,7 +287,9 @@ impl MemoryKey {
         if let Some(key) = Self::read(vault)? {
             return Ok(key);
         }
-        if !store.try_exists().is_ok_and(|exists| !exists) {
+        let absent = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
+        let default_store = home.path().join(STORE_FILE);
+        if !absent(store) || !absent(&default_store) || spool::may_have_events(home) {
             return Err(Reason::VaultUnavailable);
         }
         let mut key = Zeroizing::new([0; 32]);

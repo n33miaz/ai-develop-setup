@@ -61,9 +61,13 @@ impl Fixture {
     /// A private folder with the recorder on and `policy` after it.
     pub fn new(policy: &str) -> Self {
         let fixture = Self::empty();
-        let backup = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n";
-        fixture.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
+        fixture.set_policy(policy);
         fixture
+    }
+
+    pub fn set_policy(&self, policy: &str) {
+        let backup = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n";
+        self.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
     }
 
     pub fn empty() -> Self {
@@ -112,7 +116,11 @@ impl Fixture {
     pub fn store(&self) -> Store {
         let key = self.vault.key.lock().unwrap().clone().unwrap();
         let key = MemoryKey::new(key.try_into().unwrap());
-        let normalize = folder_rule(MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap());
+        let normalize = folder_rule(
+            MemoryLayersPolicy::from_toml(DEFAULT_POLICY)
+                .unwrap()
+                .into(),
+        );
         let wait = Duration::from_secs(5);
         Store::open(&self.database(), Box::new(key), normalize, wait).unwrap()
     }
