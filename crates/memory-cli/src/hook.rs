@@ -17,7 +17,7 @@ use ads_core::memory_layers::{
 use ads_core::vault::{Secret, SecretName, Vault};
 use ads_memory::lock::{self, KEY_LOCK, patiently};
 use ads_memory::store::{MemoryError, Normalize, Record, Store, default_path};
-use ads_private_dir::ControlDir;
+use ads_private_dir::{ControlDir, is_held};
 use ads_storage::StorageError;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -115,7 +115,8 @@ pub(crate) fn user_home() -> Option<PathBuf> {
     store.parent().map(Path::to_path_buf)
 }
 
-/// Reads one payload and records its event if the policy keeps it. A lost event is counted.
+/// Reads one payload and records its event if the policy keeps it. A lost event is counted, unless
+/// another process holds the folder.
 pub fn record(setup: &Setup<'_>, tool: &str, input: &mut dyn Read) -> Outcome {
     judge(setup, tool, read_input(input))
 }
@@ -124,6 +125,8 @@ fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outco
     // Without the folder there is no policy of the user, and the default records nothing.
     let home = match ControlDir::open_user_owned(setup.home, false) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Outcome::Ignored,
+        // Not counted: the counter is in the folder.
+        Err(error) if is_held(&error) => return Outcome::Dropped(Reason::StoreBusy),
         Err(_) => return Outcome::FolderRefused,
         Ok(home) => home,
     };

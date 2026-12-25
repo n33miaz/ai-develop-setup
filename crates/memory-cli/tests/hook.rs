@@ -478,6 +478,26 @@ fn a_refused_folder_has_an_answer_of_its_own_and_does_not_fail_the_tool() {
     nothing_stored(&fixture);
 }
 
+/// Only Windows refuses a folder because another process holds it.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_only_held_is_busy_and_not_refused() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let fixture = Fixture::new(ISOLATION);
+    let mut options = fs::OpenOptions::new();
+    options.access_mode(DELETE).custom_flags(BACKUP_SEMANTICS);
+    let holder = options.open(&fixture.home).unwrap();
+    let kept = prompt(FOLDER, SENTINEL);
+    let outcome = fixture.hook(&kept);
+    let text = told(&fixture, &["--tool", "claude"], kept.as_bytes());
+    drop(holder);
+    assert_eq!(outcome, Outcome::Dropped(Reason::StoreBusy));
+    assert_eq!(text, "");
+    nothing_stored(&fixture);
+}
+
 #[test]
 fn the_program_is_silent_in_every_case() {
     let tool = &["--tool", "claude"][..];

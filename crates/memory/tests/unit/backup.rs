@@ -293,3 +293,19 @@ fn only_a_disk_without_hard_links_is_reported_as_one() {
     let denied = link_error(io::ErrorKind::PermissionDenied.into());
     assert_eq!(denied, MemoryError::NotPrivate.into());
 }
+
+#[test]
+fn what_another_process_holds_for_a_moment_is_busy() {
+    let held = if cfg!(windows) {
+        StorageError::Busy
+    } else {
+        StorageError::Io
+    };
+    // Sharing violation, lock violation and pending deletion.
+    for code in [32, 33, 303] {
+        let error = io_error(io::Error::from_raw_os_error(code));
+        assert_eq!(error, held.into(), "{code}");
+    }
+    let denied = io_error(io::ErrorKind::PermissionDenied.into());
+    assert_eq!(denied, MemoryError::NotPrivate);
+}

@@ -6,7 +6,7 @@ use crate::schema;
 use crate::store::{MemoryError, Store, location};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{SecretName, Vault};
-use ads_private_dir::{ControlDir, Identity};
+use ads_private_dir::{ControlDir, Identity, is_held};
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
 use std::cell::Cell;
@@ -78,6 +78,9 @@ impl From<RecoveryError> for CopyError {
 }
 
 fn io_error(error: io::Error) -> MemoryError {
+    if is_held(&error) {
+        return StorageError::Busy.into();
+    }
     match error.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => MemoryError::NotPrivate,
         _ => StorageError::from(error).into(),
