@@ -519,6 +519,48 @@ fn a_cut_body_loses_the_word_at_each_cut() {
 }
 
 #[test]
+fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
+    // Made of parts, so that no scanner takes them for a key.
+    let line =
+        |side: &str, label: &str| ["-----", side, " ", label, "PRIVATE ", "KEY-----"].concat();
+    let (begin, end) = (line("BEGIN", "RSA "), line("END", "RSA "));
+    let lines = "keyline1\nkeyline2\nkeyline3";
+    let bodies = [
+        format!("hello x{MIDDLE}{lines}\n{end}\ngood bye"),
+        format!("hello x{MIDDLE}{}\n{lines}\n{end}\ngood bye", &begin[9..]),
+        format!("hello x{MIDDLE}{begin}\n{lines}\n{end}\ngood bye"),
+        format!("hello\n{begin}\n{lines}{MIDDLE}x good bye"),
+        format!("hello x{MIDDLE}{lines}\n{}\ngood bye", line("END", "")),
+        format!(
+            "hello x{MIDDLE}{}\\n{end}\ngood bye",
+            lines.replace('\n', "\\n")
+        ),
+        format!("hello x{MIDDLE}good bye\n{begin}\n{lines}…"),
+        format!("hello x{MIDDLE}{lines}\n{}…", &end[..18]),
+        format!("hello x{MIDDLE}{lines}\n{}…", &end[..7]),
+    ];
+    let mut fixture = Fixture::new();
+    for body in &bodies {
+        fixture.event(OPEN, "user-prompt", "", body);
+    }
+    // The end line of something else is only text.
+    let other = format!("hello x{MIDDLE}a plain word\n-----END CERTIFICATE-----\ngood bye");
+    fixture.event(OPEN, "user-prompt", "", &other);
+    let records = records(&fixture.open(rules(&[])));
+    assert_eq!(records.len(), bodies.len() + 1);
+    for record in &records {
+        let body = &record.body;
+        assert!(
+            body.contains("hello") && !body.contains("keyline"),
+            "{body}"
+        );
+    }
+    let kept = records.iter().filter(|record| record.body.contains("bye"));
+    assert_eq!(kept.count(), records.len() - 2);
+    assert!(records.last().unwrap().body.contains("plain word"));
+}
+
+#[test]
 fn a_work_folder_split_by_a_cut_is_still_cited() {
     let folders = (
         "work_folders = ['/corp']",

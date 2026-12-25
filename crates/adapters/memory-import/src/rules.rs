@@ -1,7 +1,7 @@
 //! Deciding which rows of the source become records.
 
 use crate::source::ImportError;
-use ads_core::memory_event::{MemoryEvent, redact};
+use ads_core::memory_event::{MARK, MemoryEvent, redact};
 use ads_core::memory_layers::{
     CaptureDecision, CaptureEvent, DropReason, ImportWithoutFolder, MemoryLayersPolicy,
 };
@@ -271,15 +271,35 @@ fn pieces(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// The text without the words that touch a cut: half of a secret has no known shape.
+/// The end line of a private key, whole or cut, and all the text before it.
+static KEY_END: LazyLock<Regex> = LazyLock::new(|| {
+    let end = r"(?s)^.*-----(?:END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|[A-Z0-9 ]*$)";
+    Regex::new(end).expect("a valid expression")
+});
+
+/// The text without secrets and without the words that touch a cut: half of a secret has no known
+/// shape. A private key that lost its first or its last line goes up to the cut.
 fn whole_words(text: &str) -> String {
-    let mut pieces = pieces(text);
+    let pieces = pieces(text);
     let word = |c: char| !c.is_whitespace();
-    for at in (1..pieces.len()).step_by(2) {
-        pieces[at - 1] = pieces[at - 1].trim_end_matches(word);
-        pieces[at + 1] = pieces[at + 1].trim_start_matches(word);
-    }
-    pieces.concat()
+    let clean = pieces.iter().enumerate().map(|(at, piece)| {
+        if at % 2 == 1 {
+            return (*piece).to_owned();
+        }
+        // Before the words go, because one of them may be part of the first line of a key.
+        let mut piece = redact(piece).into_owned();
+        if at > 0 {
+            piece = KEY_END
+                .replace(&piece, MARK)
+                .trim_start_matches(word)
+                .to_owned();
+        }
+        if at + 1 < pieces.len() {
+            piece.truncate(piece.trim_end_matches(word).len());
+        }
+        piece
+    });
+    clean.collect()
 }
 
 /// The ways to write a folder that the policy knows, each split in two at every character.
