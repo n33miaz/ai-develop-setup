@@ -74,6 +74,12 @@ pub(crate) struct ShortcutState {
     pub(crate) path: String,
     pub(crate) registered: bool,
     pub(crate) present: bool,
+    /// Where the file points; absent when it cannot be read, which is always so outside Windows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target: Option<String>,
+    /// False when that target does not exist, so opening the shortcut does nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_present: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,7 +96,7 @@ pub(crate) struct Report {
     pub(crate) powershell: powershell_check::Report,
     pub(crate) vault: Vault,
     /// True when a version is current, every folder exists, every registered shortcut is present
-    /// and PowerShell is ready. The vault is not part of it.
+    /// and points to something that exists, and PowerShell is ready. The vault is not part of it.
     pub(crate) healthy: bool,
 }
 
@@ -131,10 +137,76 @@ fn read_journal(
     read().map_err(|error| format!("installation journal cannot be trusted: {error}"))
 }
 
+/// Whether nothing exists at `path`. A path through a file counts as missing.
+pub(crate) fn is_missing(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn shortcut_target(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// The target stored in the shortcut at `path`, read without resolving or running it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize, IPersistFile, STGM_READ,
+            },
+            UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink},
+        },
+        core::{HSTRING, Interface},
+    };
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balances the successful `CoInitializeEx` call on the same thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // SAFETY: initializes COM on the current thread; balanced by `Apartment`.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .ok()?;
+    let _apartment = Apartment;
+    // SAFETY: COM is initialized on this thread; creates an in-process `ShellLink` instance.
+    let link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let persist = link.cast::<IPersistFile>().ok()?;
+    // SAFETY: `HSTRING` owns a valid NUL-terminated string; the file is only read.
+    unsafe { persist.Load(&HSTRING::from(path.as_os_str()), STGM_READ) }.ok()?;
+    let mut raw = vec![0u16; 32768];
+    // SAFETY: `raw` is writable for its whole length and the find data pointer is optional.
+    unsafe { link.GetPath(&mut raw, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32) }.ok()?;
+    let length = raw.iter().position(|&unit| unit == 0)?;
+    (length > 0).then(|| OsString::from_wide(&raw[..length]).into())
+}
+
 pub(crate) fn collect(
     env: plan::UserEnv,
     protected: &[PathBuf],
     powershell: powershell_check::Report,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    collect_with(env, protected, powershell, shortcut_target)
+}
+
+fn collect_with(
+    env: plan::UserEnv,
+    protected: &[PathBuf],
+    powershell: powershell_check::Report,
+    target_of: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Result<Report, Box<dyn std::error::Error>> {
     let config = InstallerConfig::defaults()?;
     let local = env.local_app_data.clone();
@@ -175,11 +247,17 @@ pub(crate) fn collect(
             shortcuts = planned
                 .shortcuts
                 .iter()
-                .map(|shortcut| ShortcutState {
-                    location: location_label(shortcut.location),
-                    path: shortcut.path.display().to_string(),
-                    registered: completed.contains(&shortcut.step_id()),
-                    present: fs::symlink_metadata(&shortcut.path).is_ok(),
+                .map(|shortcut| {
+                    let present = fs::symlink_metadata(&shortcut.path).is_ok();
+                    let target = present.then(|| target_of(&shortcut.path)).flatten();
+                    ShortcutState {
+                        location: location_label(shortcut.location),
+                        path: shortcut.path.display().to_string(),
+                        registered: completed.contains(&shortcut.step_id()),
+                        present,
+                        target_present: target.as_deref().map(|target| !is_missing(target)),
+                        target: target.map(|target| target.display().to_string()),
+                    }
                 })
                 .collect();
         }
@@ -192,7 +270,8 @@ pub(crate) fn collect(
         && folders.iter().all(|folder| folder.state == State::Present)
         && shortcuts
             .iter()
-            .all(|shortcut| !shortcut.registered || shortcut.present)
+            .filter(|shortcut| shortcut.registered)
+            .all(|shortcut| shortcut.present && shortcut.target_present != Some(false))
         && powershell.status == powershell_check::Status::Ready;
     Ok(Report {
         install,

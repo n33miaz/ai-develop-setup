@@ -31,6 +31,8 @@ use receipt::digest;
 
 const INSTALLER_TOML: &str = include_str!("../../../defaults/installer.toml");
 const MAX_VERSION_LEN: usize = 64;
+/// The launcher in a package and, under the same name, the stable copy in the product root.
+pub(crate) const LAUNCHER_FILE: &str = "ads-launcher.exe";
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +177,80 @@ pub(crate) enum PointerTarget {
     Missing,
     Named(String),
     Invalid,
+}
+
+/// The folders of a start that belongs to an installation.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct InstalledStart {
+    /// The product root, which also holds the control folder.
+    pub(crate) root: PathBuf,
+    /// The version folder the programs come from.
+    pub(crate) programs: PathBuf,
+}
+
+/// The digest of `file` as a manifest writes it.
+pub(crate) fn digest_of(file: fs::File) -> io::Result<String> {
+    digest(file).map(|digest| crate::verify::digest_text(&digest))
+}
+
+/// What `place_launcher` left in the product root, with the digest of the file there.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Placed {
+    Written(String),
+    Unchanged(String),
+    /// An earlier launcher could not be replaced, for example because it is running.
+    Kept(String),
+}
+
+/// The installation a launcher in `dir` belongs to: `dir` is the product root, or one of its
+/// version folders. `None` for a loose or development folder. An installation without a usable
+/// current version is an error, so that nothing is created for it.
+pub(crate) fn installed_start(
+    dir: &Path,
+    protected: &[PathBuf],
+) -> io::Result<Option<InstalledStart>> {
+    let layout = Layout::load()?;
+    let product = |path: &Path| -> io::Result<Option<ProductRoot>> {
+        let Ok(product) = layout.root(path, protected) else {
+            return Ok(None);
+        };
+        let holds = |path: &Path, plain: fn(&fs::Metadata) -> bool| match fs::symlink_metadata(path)
+        {
+            Ok(meta) => Ok(plain(&meta)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+        let installed = holds(&product.pointer(), is_plain_file)?
+            && holds(&product.versions_dir(), is_plain_dir)?;
+        Ok(installed.then_some(product))
+    };
+    if let Some(product) = product(dir)? {
+        let version = product.current_version()?.ok_or_else(|| {
+            io::Error::other("the current version is not installed; run --doctor for details")
+        })?;
+        return Ok(Some(InstalledStart {
+            programs: product.version_dir(&version),
+            root: product.path,
+        }));
+    }
+    let (Some(name), Some(versions)) = (dir.file_name().and_then(|n| n.to_str()), dir.parent())
+    else {
+        return Ok(None);
+    };
+    let Some(product) = versions.parent().map(product).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    let in_versions = versions
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| same_name(name, &layout.versions_dir_name));
+    if !in_versions || !product.has_receipt(name)? {
+        return Ok(None);
+    }
+    Ok(Some(InstalledStart {
+        programs: dir.to_owned(),
+        root: product.path,
+    }))
 }
 
 /// The user's local data folder.
@@ -583,6 +659,99 @@ impl ProductRoot {
         Ok(self.is_finalized(version)?
             || (safe_name(version, MAX_VERSION_LEN)
                 && exists(&self.versions_dir().join(format!(".{version}.pending")))?))
+    }
+
+    /// The digest the install receipt of `version` records for the launcher; `None` when the
+    /// version has no receipt or came without a launcher.
+    fn receipt_launcher(&self, version: &str) -> io::Result<Option<[u8; 32]>> {
+        for suffix in ["receipt", "pending"] {
+            let record = self.versions_dir().join(format!(".{version}.{suffix}"));
+            if exists(&record)? {
+                let receipt = self.read_receipt(&record)?;
+                return Ok(receipt.files.get(Path::new(LAUNCHER_FILE)).copied());
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `digest` is the launcher of any version installed here.
+    fn is_installed_launcher(&self, digest: &[u8; 32]) -> io::Result<bool> {
+        for entry in fs::read_dir(self.versions_dir())? {
+            let name = entry?.file_name();
+            if let Some(version) = name.to_str()
+                && safe_name(version, MAX_VERSION_LEN)
+                && self.receipt_launcher(version)?.as_ref() == Some(digest)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn stable_launcher(&self, root: &ControlDir) -> io::Result<Option<[u8; 32]>> {
+        match root.open_private_file(LAUNCHER_FILE) {
+            Ok(file) => digest(file).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The digest of the launcher in the product root, as a manifest writes it.
+    pub(crate) fn stable_launcher_digest(&self) -> io::Result<Option<String>> {
+        let root = ControlDir::open_user_owned(&self.path, false)?;
+        let found = self.stable_launcher(&root)?;
+        Ok(found.map(|digest| crate::verify::digest_text(&digest)))
+    }
+
+    /// Copies the launcher of the installed `version` to the product root, outside the folders a
+    /// version switch swaps, after checking it against the install receipt. `None` when the
+    /// version has no launcher. An earlier launcher is replaced only with `replace`; a file that
+    /// is not the launcher of an installed version is refused and left in place.
+    pub(crate) fn place_launcher(
+        &self,
+        version: &str,
+        replace: bool,
+    ) -> io::Result<Option<Placed>> {
+        let text = |digest: &[u8; 32]| crate::verify::digest_text(digest);
+        let root = ControlDir::open_user_owned(&self.path, false)?;
+        let Some(wanted) = self.receipt_launcher(version)? else {
+            return Ok(None);
+        };
+        let found = self.stable_launcher(&root)?;
+        if let Some(found) = &found {
+            if *found == wanted {
+                return Ok(Some(Placed::Unchanged(text(found))));
+            }
+            if !self.is_installed_launcher(found)? {
+                return Err(io::Error::other(format!(
+                    "{} is not a launcher this installation placed; move it elsewhere and run \
+                     the command again",
+                    self.path.join(LAUNCHER_FILE).display()
+                )));
+            }
+            if !replace {
+                return Ok(Some(Placed::Unchanged(text(found))));
+            }
+        }
+        let mut bytes = Vec::new();
+        self.check_planned_file(&self.version_dir(version).join(LAUNCHER_FILE))?
+            .read()?
+            .read_to_end(&mut bytes)?;
+        if digest(bytes.as_slice())? != wanted {
+            return Err(io::Error::other(
+                "the launcher differs from its install receipt",
+            ));
+        }
+        if let Err(error) = root.publish(LAUNCHER_FILE, &bytes) {
+            return match found {
+                Some(found) => Ok(Some(Placed::Kept(text(&found)))),
+                None => Err(error),
+            };
+        }
+        if self.stable_launcher(&root)? != Some(wanted) {
+            return Err(io::Error::other("the copied launcher does not match"));
+        }
+        Ok(Some(Placed::Written(text(&wanted))))
     }
 
     /// Makes a finalized version current again without copying the package, which must list exactly

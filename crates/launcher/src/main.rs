@@ -218,6 +218,18 @@ fn add_config(command: &mut Command, flag: &str, base: &Path, path: Option<&Path
     }
 }
 
+/// Sends the control folder of an installed launcher to the product root and returns the folder
+/// its programs come from. A loose or development launcher keeps both beside itself.
+fn resolve_start(config: &mut Config, launcher_dir: &Path) -> io::Result<PathBuf> {
+    let start = install::installed_start(launcher_dir, &install::protected_folders())?;
+    let (root, programs) = match start {
+        Some(start) => (start.root, start.programs),
+        None => (launcher_dir.to_owned(), launcher_dir.to_owned()),
+    };
+    config.control_dir = root.join(&config.control_dir);
+    Ok(programs)
+}
+
 fn installation_commands(
     config: &Config,
     install: &Path,
@@ -397,7 +409,7 @@ fn print_installer_plan(
     mut package: Option<PackageArgs>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
-    let config = Config::load(None)?;
+    let mut config = Config::load(None)?;
     let package_limits = match package
         .as_ref()
         .and_then(|package| package.config.as_deref())
@@ -405,7 +417,8 @@ fn print_installer_plan(
         Some(path) => Config::load(Some(path))?.package_limits(),
         None => config.package_limits(),
     };
-    let control = exe.parent().unwrap().join(&config.control_dir);
+    resolve_start(&mut config, exe.parent().unwrap())?;
+    let control = config.control_dir;
     let overlay = read_plan_overlay(&control)?;
     let settings = plan::Settings::parse_with_overlay(
         installer_config::INSTALLER_DEFAULTS,
@@ -597,6 +610,11 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
             &install::protected_folders(),
         )?;
         println!("{line}");
+        // The update itself is done and checked, so a failed repair is only a warning.
+        match installer_apply::repair_start(installer_env(), &install::protected_folders()) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(error) => eprintln!("ads-launcher: warning: start not repaired: {error}"),
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let (deadline, args) = match args.as_slice() {
@@ -628,17 +646,17 @@ fn run(started: std::time::SystemTime) -> Result<ExitCode, Box<dyn std::error::E
         }
     };
     let exe = env::current_exe()?;
-    let install = exe.parent().unwrap();
     let config_base = config_path.as_deref().unwrap_or(&exe).parent().unwrap();
     let mut config = Config::load(config_path.as_deref())?;
     config.readiness_deadline = deadline;
     if deadline.is_some() && !config.desktop_enabled() {
         return Err("readiness requires desktop mode".into());
     }
-    let (control, daemon, host) = installation_commands(&config, install, config_base);
+    let programs = resolve_start(&mut config, exe.parent().unwrap())?;
+    let (control, daemon, host) = installation_commands(&config, &programs, config_base);
     let shell = config
         .desktop_enabled()
-        .then(|| shell_command(&config, install));
+        .then(|| shell_command(&config, &programs));
     console::install_console_handler()?;
     supervisor::run(&config, &control, daemon, host, shell, started)?;
     Ok(ExitCode::SUCCESS)

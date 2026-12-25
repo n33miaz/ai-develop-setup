@@ -182,6 +182,103 @@ fn a_damaged_journal_is_refused_before_removing_anything() {
     assert!(root.join(config().apply_journal_file).exists());
 }
 
+/// An installation without versions whose launcher and control files were created by a start.
+fn started(dir: &TestDir) -> PathBuf {
+    let root = create_root(dir);
+    write_step(dir, "install_folder");
+    let folder = ads_private_dir::ControlDir::open_user_owned(&root, false).unwrap();
+    folder.publish(LAUNCHER_FILE, b"launcher").unwrap();
+    let digest = install::digest_of(folder.open_private_file(LAUNCHER_FILE).unwrap()).unwrap();
+    journal::append(
+        &folder,
+        &config().apply_journal_file,
+        LAUNCHER_STEP,
+        journal::Outcome::Done,
+        Some(&digest),
+    )
+    .unwrap();
+    let control = root.join("launcher-control");
+    let control = ads_private_dir::ControlDir::open_user_owned(&control, true).unwrap();
+    for name in ["supervisor.lock", "daemon.lock", "state.json"] {
+        control.publish(name, b"").unwrap();
+    }
+    root
+}
+
+#[test]
+fn removes_the_root_launcher_and_the_control_files() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let planned = uninstall::run_command(env(&dir).local_app_data).unwrap();
+    assert!(
+        planned
+            .items
+            .iter()
+            .all(|item| matches!(item.action, Action::RemoveFile | Action::RemoveFolder)),
+        "{planned:?}"
+    );
+    assert_eq!(planned.items.len(), 3);
+
+    let report = apply_to(&dir, true).unwrap();
+
+    for id in [LAUNCHER_STEP, CONTROL_ITEM, "install_folder"] {
+        assert_eq!(status_of(&report, id).status, Status::Removed, "{report:?}");
+    }
+    assert!(!root.exists());
+}
+
+#[test]
+fn files_the_launcher_does_not_create_stay_in_the_control_folder() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let own = root.join("launcher-control/installer.toml");
+    fs::write(&own, b"dry_run = true").unwrap();
+
+    let report = apply_to(&dir, true).unwrap();
+
+    assert_eq!(status_of(&report, CONTROL_ITEM).status, Status::Preserved);
+    assert_eq!(fs::read(&own).unwrap(), b"dry_run = true");
+    assert!(!root.join("launcher-control/state.json").exists());
+    assert!(!root.join(LAUNCHER_FILE).exists());
+    assert!(!report.has_blocked());
+}
+
+#[test]
+fn a_changed_launcher_is_left_in_place() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    fs::write(root.join(LAUNCHER_FILE), b"someone else wrote this").unwrap();
+
+    let report = apply_to(&dir, true).unwrap();
+
+    assert_eq!(status_of(&report, LAUNCHER_STEP).status, Status::Blocked);
+    assert_eq!(status_of(&report, "install_folder").status, Status::Blocked);
+    assert_eq!(
+        fs::read(root.join(LAUNCHER_FILE)).unwrap(),
+        b"someone else wrote this"
+    );
+}
+
+#[test]
+fn a_running_program_blocks_the_uninstall_and_keeps_its_launcher() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let control =
+        ads_private_dir::ControlDir::open_user_owned(&root.join("launcher-control"), false)
+            .unwrap();
+    let lock = control.lock_file("supervisor.lock").unwrap();
+    lock.try_lock().unwrap();
+
+    let report = apply_to(&dir, true).unwrap();
+
+    let item = status_of(&report, CONTROL_ITEM);
+    assert_eq!(item.status, Status::Blocked);
+    assert!(item.reason.as_deref().unwrap().contains("is running"));
+    assert_eq!(status_of(&report, LAUNCHER_STEP).status, Status::Blocked);
+    assert!(root.join(LAUNCHER_FILE).exists());
+    assert!(root.join("launcher-control/state.json").exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn removes_recorded_versions_and_the_pointer() {

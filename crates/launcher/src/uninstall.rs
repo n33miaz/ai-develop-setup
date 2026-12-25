@@ -8,12 +8,21 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{installer_apply, installer_config::InstallerConfig, journal};
+use crate::{
+    install::LAUNCHER_FILE,
+    installer_apply::{self, LAUNCHER_STEP},
+    installer_config::InstallerConfig,
+    journal,
+};
+
+/// Report id of the control folder that a start creates in the product root.
+pub(crate) const CONTROL_ITEM: &str = "control_folder";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     RemoveFolder,
+    RemoveFile,
     PreserveFolder,
     NotRemovable,
 }
@@ -60,6 +69,30 @@ pub(crate) fn is_link_metadata(metadata: &fs::Metadata) -> bool {
     false
 }
 
+/// The control folder a start creates in the product root and every file the launcher and the
+/// daemon make in it.
+pub(crate) struct ControlFiles {
+    pub(crate) folder: String,
+    /// Held for as long as the launcher or the daemon runs.
+    pub(crate) locks: [String; 2],
+    pub(crate) others: [String; 3],
+}
+
+impl ControlFiles {
+    pub(crate) fn defaults() -> Result<Self, String> {
+        let config = crate::Config::load(None).map_err(|error| error.to_string())?;
+        Ok(Self {
+            folder: config.control_dir.display().to_string(),
+            locks: [config.lock_file, crate::DAEMON_LOCK_FILE.to_owned()],
+            others: [config.state_file, config.restart_file, config.stop_file],
+        })
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.locks.iter().chain(&self.others).map(String::as_str)
+    }
+}
+
 fn folder_outside_root(root: &Path, path: &Path) -> bool {
     path != root
         && (!path.is_absolute()
@@ -97,11 +130,15 @@ pub(crate) fn run_command(local_app_data: Option<OsString>) -> Result<Report, St
     plan(&config, &root, &completed)
 }
 
-pub(crate) fn root_has_unrecorded_entries(root: &Path, journal_file: &str) -> Result<bool, ()> {
-    let entries = fs::read_dir(root).map_err(|_| ())?;
+/// Whether `folder` holds an entry other than `known`, compared by exact name.
+pub(crate) fn has_other_entries(folder: &Path, known: &[&str]) -> Result<bool, ()> {
+    let entries = fs::read_dir(folder).map_err(|_| ())?;
     for entry in entries {
         let entry = entry.map_err(|_| ())?;
-        if entry.file_name() != OsStr::new(journal_file) {
+        if known
+            .iter()
+            .all(|name| entry.file_name() != OsStr::new(name))
+        {
             return Ok(true);
         }
     }
@@ -116,8 +153,22 @@ pub(crate) fn plan(
     let mut items = Vec::new();
     let mut preserved = false;
     let mut unknown = false;
+    let control = ControlFiles::defaults()?;
+    let mut known = vec![config.apply_journal_file.as_str()];
 
     for step in completed {
+        if step == LAUNCHER_STEP {
+            let path = root.join(LAUNCHER_FILE);
+            if is_link(&path) {
+                unknown = true;
+                let reason = "the launcher is a link".to_owned();
+                items.push(item(step, Action::NotRemovable, &path, Some(reason)));
+            } else if fs::symlink_metadata(&path).is_ok() {
+                known.push(LAUNCHER_FILE);
+                items.push(item(step, Action::RemoveFile, &path, None));
+            }
+            continue;
+        }
         if step == "install_folder"
             || step == installer_apply::POWERSHELL_STEP
             || step.starts_with(installer_apply::TOOL_STEP_PREFIX)
@@ -188,6 +239,19 @@ pub(crate) fn plan(
         .iter()
         .find(|step| step.as_str() == "install_folder")
     {
+        let folder = root.join(&control.folder);
+        if fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) && !is_link(&folder) {
+            let names: Vec<&str> = control.names().collect();
+            if has_other_entries(&folder, &names) == Ok(false) {
+                known.push(&control.folder);
+                items.push(item(CONTROL_ITEM, Action::RemoveFolder, &folder, None));
+            } else {
+                preserved = true;
+                let reason = "the control folder holds files the launcher does not create";
+                let reason = Some(reason.to_owned());
+                items.push(item(CONTROL_ITEM, Action::PreserveFolder, &folder, reason));
+            }
+        }
         if is_link(root) {
             items.push(item(
                 step,
@@ -211,7 +275,7 @@ pub(crate) fn plan(
                     Some("the report contains an unrecognized or unsafe step".to_owned()),
                 ));
             } else {
-                match root_has_unrecorded_entries(root, &config.apply_journal_file) {
+                match has_other_entries(root, &known) {
                     Ok(false) => items.push(item(step, Action::RemoveFolder, root, None)),
                     Ok(true) => items.push(item(
                         step,

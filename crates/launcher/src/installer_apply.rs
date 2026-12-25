@@ -13,7 +13,7 @@ use ads_contracts::RecordUpdateManifestV1;
 pub(crate) use crate::journal::Outcome;
 use crate::{
     first_run::{self, Ensured, StatusSource, ToolState},
-    install::{self, ProductRoot},
+    install::{self, Placed, ProductRoot},
     installer_config::InstallerConfig,
     journal,
     plan::UserEnv,
@@ -26,6 +26,8 @@ use crate::{
 pub(crate) const CONSENT_FLAG: &str = "--consent";
 /// One id for every version, so a later version or a run without a package resumes this journal.
 pub(crate) const PACKAGE_STEP: &str = "install_package";
+/// Places the launcher of the package in the product root; its detail is the digest of the file.
+pub(crate) const LAUNCHER_STEP: &str = "root_launcher";
 /// Ids of the read-only status queries: `tool_status:<tool>`.
 pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
 /// Id of the read-only PowerShell readiness check.
@@ -49,6 +51,9 @@ pub(crate) enum StepKind {
     PowershellCheck,
     /// Copies the checked package into the folder of this version and makes it current.
     InstallPackage(String),
+    /// Copies the launcher of this installed version to the product root, where the shortcuts
+    /// point.
+    PlaceLauncher(String),
     /// Moves user files. Needs a backup first, so this command never runs it.
     OrganizeFiles,
 }
@@ -129,19 +134,22 @@ pub(crate) fn plan(config: &InstallerConfig, root: &Path) -> Vec<Step> {
     steps
 }
 
-/// Adds the package step after the folders it needs and before any step that needs a backup.
-fn with_package(mut steps: Vec<Step>, version: &str) -> Vec<Step> {
+/// Adds the package step after the folders it needs and before any step that needs a backup, and
+/// the step of its launcher, when it has one, right after it.
+fn with_package(mut steps: Vec<Step>, version: &str, launcher: bool) -> Vec<Step> {
     let at = steps
         .iter()
         .position(Step::needs_backup)
         .unwrap_or(steps.len());
-    steps.insert(
-        at,
-        Step {
-            id: PACKAGE_STEP.into(),
-            kind: StepKind::InstallPackage(version.into()),
-        },
-    );
+    let package = Step {
+        id: PACKAGE_STEP.into(),
+        kind: StepKind::InstallPackage(version.into()),
+    };
+    let launcher = launcher.then(|| Step {
+        id: LAUNCHER_STEP.into(),
+        kind: StepKind::PlaceLauncher(version.into()),
+    });
+    steps.splice(at..at, std::iter::once(package).chain(launcher));
     steps
 }
 
@@ -205,6 +213,7 @@ fn recorded_progress(
     })?;
     if let Some(unknown) = completed.iter().find(|done| {
         *done != PACKAGE_STEP
+            && *done != LAUNCHER_STEP
             && steps.iter().all(|step| step.id != **done)
             && shortcuts
                 .shortcuts
@@ -328,7 +337,9 @@ impl Runner for FolderRunner {
                 self.powershell_status = Some(report.status);
                 Ok(Outcome::Done)
             }
-            StepKind::InstallPackage(_) => Err("no package was given".into()),
+            StepKind::InstallPackage(_) | StepKind::PlaceLauncher(_) => {
+                Err("no package was given".into())
+            }
             StepKind::OrganizeFiles => Err("step needs a backup".into()),
         }
     }
@@ -338,7 +349,9 @@ impl Runner for FolderRunner {
         match &step.kind {
             StepKind::PrivateFolder(path) => first_run::is_private_folder(path),
             StepKind::ToolStatus(_) | StepKind::PowershellCheck => true,
-            StepKind::InstallPackage(_) | StepKind::OrganizeFiles => false,
+            StepKind::InstallPackage(_) | StepKind::PlaceLauncher(_) | StepKind::OrganizeFiles => {
+                false
+            }
         }
     }
 
@@ -372,6 +385,15 @@ pub(crate) struct CheckedPackage {
 }
 
 impl CheckedPackage {
+    /// The digest the manifest lists for the launcher, when the package has one.
+    fn launcher_digest(&self) -> Option<&str> {
+        let listed = self.manifest.files.as_slice().iter();
+        listed
+            .filter(|file| file.path.as_str() == install::LAUNCHER_FILE)
+            .map(|file| file.sha256.as_str())
+            .next()
+    }
+
     pub(crate) fn install(&self) -> io::Result<()> {
         self.product
             .install_version(self.manifest.build.as_str(), |staging| {
@@ -385,10 +407,19 @@ pub(crate) struct PackageRunner(pub(crate) CheckedPackage, pub(crate) FolderRunn
 
 impl Runner for PackageRunner {
     fn run(&mut self, step: &Step) -> Result<Outcome, String> {
-        let StepKind::InstallPackage(version) = &step.kind else {
-            return self.1.run(step);
-        };
         let package = &self.0;
+        let version = match &step.kind {
+            StepKind::InstallPackage(version) => version,
+            StepKind::PlaceLauncher(version) => {
+                return match package.product.place_launcher(version, true) {
+                    Ok(Some(Placed::Written(_))) => Ok(Outcome::Done),
+                    Ok(Some(Placed::Unchanged(_) | Placed::Kept(_))) => Ok(Outcome::AlreadyDone),
+                    Ok(None) => Err("the installed version has no launcher".into()),
+                    Err(error) => Err(error.to_string()),
+                };
+            }
+            _ => return self.1.run(step),
+        };
         // Interrupted after the switch but before the journal line: nothing is left to do.
         if package
             .product
@@ -410,6 +441,10 @@ impl Runner for PackageRunner {
                 .product
                 .is_installed_current(version)
                 .unwrap_or(false),
+            StepKind::PlaceLauncher(_) => {
+                let found = self.0.product.stable_launcher_digest();
+                found.is_ok_and(|found| found.as_deref() == self.0.launcher_digest())
+            }
             _ => self.1.still_valid(step),
         }
     }
@@ -418,6 +453,7 @@ impl Runner for PackageRunner {
     fn detail(&mut self, step: &Step) -> Option<String> {
         match &step.kind {
             StepKind::InstallPackage(version) => Some(version.clone()),
+            StepKind::PlaceLauncher(_) => self.0.product.stable_launcher_digest().ok()?,
             _ => self.1.detail(step),
         }
     }
@@ -543,6 +579,94 @@ fn dry_run_lines(
     lines
 }
 
+/// Creates or confirms one shortcut. One the installer recorded whose target does not exist is
+/// replaced once the planned target does.
+#[cfg(windows)]
+fn apply_shortcut(
+    link: &crate::shortcuts::Shortcut,
+    dir: &ads_private_dir::ControlDir,
+    file: &str,
+) -> Result<Outcome, crate::shortcuts::win::StepError> {
+    use crate::shortcuts::win;
+    if points_nowhere(link)
+        && let Err(reason) = win::remove(link, dir, file)
+    {
+        let detail = reason.to_string();
+        let journal = journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(&detail));
+        return Err(win::StepError::Step {
+            reason,
+            journal: journal.err(),
+        });
+    }
+    win::apply(link, dir, file)
+}
+
+#[cfg(windows)]
+fn points_nowhere(link: &crate::shortcuts::Shortcut) -> bool {
+    link.target.is_file()
+        && crate::doctor::shortcut_target(&link.path)
+            .is_some_and(|target| crate::doctor::is_missing(&target))
+}
+
+/// What an update adds to an installation made before the launcher had its place in the product
+/// root: the missing launcher and the recorded shortcuts whose target does not exist. A launcher
+/// already there stays, and a shortcut the user deleted is not created again. Returns one line
+/// per change.
+pub(crate) fn repair_start(env: UserEnv, protected: &[PathBuf]) -> Result<Vec<String>, String> {
+    let config = InstallerConfig::defaults().map_err(|error| error.to_string())?;
+    let data =
+        data_dir(env.local_app_data).ok_or("LOCALAPPDATA must be set to an absolute path")?;
+    let product = install::Layout::from_settings(
+        &config.product_dir_name,
+        &config.versions_dir_name,
+        &config.current_file_name,
+        config.uninstall_max_depth,
+    )
+    .and_then(|layout| layout.root_in(&data, protected))
+    .map_err(|error| error.to_string())?;
+    let file = &config.apply_journal_file;
+    let version = product
+        .current_version()
+        .map_err(|error| error.to_string())?
+        .ok_or("no version is current")?;
+    let placed = product
+        .place_launcher(&version, false)
+        .map_err(|error| error.to_string())?;
+    let mut lines = Vec::new();
+    let dir = journal::open(product.path()).map_err(|error| error.to_string())?;
+    let record = match placed {
+        Some(Placed::Written(digest)) => Some((Outcome::Done, digest)),
+        Some(Placed::Unchanged(digest) | Placed::Kept(digest)) => {
+            let recorded = journal::completion_details(&dir, file, LAUNCHER_STEP)
+                .map_err(|error| error.to_string())?;
+            (!recorded.contains(&digest)).then_some((Outcome::AlreadyDone, digest))
+        }
+        None => None,
+    };
+    if let Some((outcome, digest)) = record {
+        journal::append(&dir, file, LAUNCHER_STEP, outcome, Some(&digest))
+            .map_err(|error| journal_error_message(&error))?;
+        lines.push(format!("{LAUNCHER_STEP}: {}", outcome.label()));
+    }
+    #[cfg(windows)]
+    {
+        let recorded = journal::completed(&dir, file).map_err(|error| error.to_string())?;
+        let root = product.path().to_owned();
+        let shortcuts = crate::plan::configured_shortcuts(root, env.app_data, env.user_profile)
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+        for link in &shortcuts.shortcuts {
+            let id = link.step_id();
+            if recorded.contains(&id) && points_nowhere(link) {
+                let outcome = apply_shortcut(link, &dir, file)
+                    .map_err(|error| format!("step {id} failed: {error:?}"))?;
+                lines.push(format!("{id}: {}", outcome.label()));
+            }
+        }
+    }
+    Ok(lines)
+}
+
 /// Entry point of the command. Returns the printable report lines. A package is checked before
 /// the journal is read or any step runs; a blocked package changes nothing. Folders in
 /// `protected` can neither be nor sit inside the product root. With `dry_run` nothing is
@@ -598,8 +722,10 @@ pub(crate) fn run_install_with(
         .map(|request| check_package(&config, &data, request, protected))
         .transpose()?;
     let mut steps = plan(&config, &root);
+    let mut launcher = None;
     if let Some(package) = &package {
-        steps = with_package(steps, package.manifest.build.as_str());
+        launcher = package.launcher_digest().map(str::to_owned);
+        steps = with_package(steps, package.manifest.build.as_str(), launcher.is_some());
     }
     let completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
     let sources = if dry_run {
@@ -632,12 +758,22 @@ pub(crate) fn run_install_with(
         Ok(results) => {
             #[cfg_attr(not(windows), allow(unused_mut))]
             let mut lines = report_lines(&results);
+            let kept = results.iter().any(|result| {
+                result.id == LAUNCHER_STEP && result.detail.is_some() && result.detail != launcher
+            });
+            if kept {
+                lines.push(format!(
+                    "warning: {LAUNCHER_STEP}: the earlier {} was kept because it could not be \
+                     replaced; close the program and run the command again.",
+                    journal.folder.join(install::LAUNCHER_FILE).display()
+                ));
+            }
             #[cfg(windows)]
             for link in &shortcuts.shortcuts {
                 let id = link.step_id();
                 let outcome = journal::open(&journal.folder)
                     .map_err(crate::shortcuts::win::StepError::Journal)
-                    .and_then(|dir| crate::shortcuts::win::apply(link, &dir, &journal.file));
+                    .and_then(|dir| apply_shortcut(link, &dir, &journal.file));
                 match outcome {
                     Ok(outcome) => lines.push(format!("{id}: {}", outcome.label())),
                     Err(crate::shortcuts::win::StepError::Journal(error)) => {
