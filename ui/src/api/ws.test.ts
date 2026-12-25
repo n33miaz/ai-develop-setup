@@ -12,6 +12,7 @@ import {
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import { queueApprovals } from './queueApprovals'
 import { usageApi } from './usage'
+import { LOCAL_METHODS } from './wire'
 import { createWsCoreClient } from './ws'
 
 const schemas = import.meta.glob<AnySchema>('../../../contracts/schemas/*.schema.json', {
@@ -891,6 +892,17 @@ describe('deadline of reads and sign-in', () => {
     await ready
     expect(await outcome(usageApi(client).get())).toMatchObject({ message: 'core timeout' })
   })
+  it('takes the answer of an id sent again after its deadline', async () => {
+    vi.useFakeTimers()
+    const { client, socket } = await connected(50)
+    const command = newCommand('usage.get')
+    expect(await outcome(client.send(command))).toMatchObject({ message: 'core timeout' })
+    const again = outcome(client.send(command))
+    const result = { tools: [], budget: null }
+    socket.receive({ jsonrpc: '2.0', id: command.id, result })
+    expect(await again).toBe('resolved')
+    expect(vi.getTimerCount()).toBe(0)
+  })
   it('keeps waiting for a command that changes something', async () => {
     vi.useFakeTimers()
     const { client, socket } = await connected(50)
@@ -1163,6 +1175,32 @@ describe('answer kind by request method', () => {
     socket.receive({ jsonrpc: '2.0', id: request?.id, result })
     await flush()
     expect(client.getState()).toBe(state)
+  })
+  const late = 'the answer may come late and still be true'
+  const withoutDeadline: Record<string, string> = {
+    'events.subscribe': 'the core answers in order, so a slow command before it delays it',
+    'queue.add': late,
+    'queue.create': late,
+    'queue.start': late,
+    'queue.stop': late,
+    'approval.answer': late,
+    'session.open': late,
+    'session.write': late,
+    'session.resize': late,
+    'session.close': late,
+  }
+  it('covers every method the interface may send', () => {
+    expect(Object.keys(requests).sort()).toEqual([...LOCAL_METHODS].sort())
+  })
+  it.each(LOCAL_METHODS)('%s has a deadline or a reason not to', async (method) => {
+    vi.useFakeTimers()
+    try {
+      const { client } = await asked(method)
+      expect(vi.getTimerCount()).toBe(method in withoutDeadline ? 0 : 1)
+      client.disconnect()
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it.each(Object.keys(requests))('%s refused', async (method) => {
     const { client, socket } = await asked(method)

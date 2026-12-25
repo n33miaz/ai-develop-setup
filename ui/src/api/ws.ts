@@ -59,7 +59,9 @@ function accepted(response: Reply): boolean {
 
 /**
  * Pedidos com prazo. Um comando que muda algo fica fora: a resposta pode chegar tarde e valer, e a
- * tela esconderia, por exemplo, uma sessão aberta.
+ * tela esconderia, por exemplo, uma sessão aberta. `events.subscribe` também: o núcleo responde na
+ * ordem, então a confirmação espera um comando lento à frente dela; vencê-la daria por encerrada uma
+ * sessão viva, e a assinatura, que o protocolo não cancela, continuaria no núcleo.
  */
 const EXPIRING = new Set([
   'auth.hello',
@@ -202,6 +204,8 @@ export function createCoreClient(
   function transmit(command: CommandRequestV1): Promise<Reply> {
     if (!isLocalCommand(command)) return Promise.reject(new Error('invalid local command'))
     if (pending.has(command.id)) return Promise.reject(new Error('duplicate request id'))
+    // Enviado de novo, o id volta a ter quem espere a resposta.
+    expired.delete(command.id)
     return new Promise((resolve, reject) => {
       const timer = EXPIRING.has(command.method)
         ? setTimeout(() => {

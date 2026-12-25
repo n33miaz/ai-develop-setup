@@ -35,6 +35,8 @@ import { CommandRefusal, queueApprovals } from './api/queueApprovals'
 import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
+import panel from './components/Panel.module.css'
+import { ignoreHeldPress } from './components/usePanelRequest'
 import { UsagePanel, type UsageQueryState } from './components/UsagePanel/UsagePanel'
 import { servedUsage } from './components/UsagePanel/served'
 import { eventByteSource, staticByteSource } from './components/Terminal/byteSource'
@@ -70,6 +72,9 @@ function QueueAndApprovals({
     </>
   )
 }
+
+/** Um botão que espera resposta mantém o foco: usa `aria-disabled`, não `disabled`. */
+const WAITING_BUTTON = [styles.button, panel.action].join(' ')
 
 const NO_STREAMS: readonly string[] = []
 
@@ -608,7 +613,7 @@ export function App({
 
   const open = async (harness: string) => {
     // A lista e o apelido são da conexão em que o botão apareceu.
-    if (workdirAlias === undefined || client.getGeneration() !== generation) return
+    if (opening || workdirAlias === undefined || client.getGeneration() !== generation) return
     setOpening(true)
 
     clearWarning('command')
@@ -748,13 +753,14 @@ export function App({
       </header>
 
       {available.length > 0 && (
-        <div className={styles.actions}>
+        <div className={styles.actions} onKeyDownCapture={ignoreHeldPress}>
           {available.map((harness) => (
             <button
               key={harness}
               type="button"
-              className={styles.button}
-              disabled={connection !== 'connected' || opening || workdirAlias === undefined}
+              className={WAITING_BUTTON}
+              disabled={connection !== 'connected' || workdirAlias === undefined}
+              aria-disabled={opening}
               onClick={() => {
                 void open(harness)
               }}
@@ -788,9 +794,11 @@ export function App({
             <button
               ref={closeButtonRef}
               type="button"
-              className={styles.button}
+              className={WAITING_BUTTON}
               data-session={session.id}
-              disabled={connection !== 'connected' || closingIds.has(session.id)}
+              disabled={connection !== 'connected'}
+              aria-disabled={closingIds.has(session.id)}
+              onKeyDown={ignoreHeldPress}
               onClick={() => {
                 close(session.id)
               }}

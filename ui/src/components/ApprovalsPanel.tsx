@@ -11,9 +11,8 @@ import {
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v4.constants'
 import { useT } from '../i18n'
 import { Panel } from './Panel'
-import shared from './Panel.module.css'
+import styles from './Panel.module.css'
 import { usePanelRequest, type Refusals } from './usePanelRequest'
-import styles from './UsagePanel/UsagePanel.module.css'
 
 type Api = ReturnType<typeof queueApprovals>
 type Page = Awaited<ReturnType<Api['list']>>
@@ -177,7 +176,7 @@ export function ApprovalsPanel({ api }: { api: Api }) {
             </h2>
             {approvable && (
               // Always takes its space, so the buttons below stay in place.
-              <p className={shared.confirmation}>
+              <p className={styles.confirmation}>
                 <span id={confirmationId} role="status">
                   {confirmingThis && t('approvals.confirm')}
                 </span>

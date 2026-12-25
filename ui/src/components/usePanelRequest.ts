@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { CommandRefusal } from '../api/queueApprovals'
 import type { MessageKey } from '../i18n'
 
@@ -6,6 +6,13 @@ export type Refusals = Partial<Record<number, MessageKey>>
 
 /** `code` é 0 se o núcleo não respondeu; `null` não mostra aviso e `undefined` mostra o geral. */
 type Explain = (code: number, saved: boolean) => MessageKey | null | undefined
+
+/** Tecla mantida apertada não repete clique nem envio: só a digitação se repete. */
+export function ignoreHeldPress(event: KeyboardEvent) {
+  const press =
+    event.key === 'Enter' || (event.key === ' ' && event.target instanceof HTMLButtonElement)
+  if (event.repeat && press) event.preventDefault()
+}
 
 /** Um pedido por vez: trava, aviso do resultado e foco, que não se perde com o que sai da tela. */
 export function usePanelRequest() {
@@ -18,7 +25,9 @@ export function usePanelRequest() {
 
   // The request or its answer can remove the focused button; Refresh is the one that stays.
   useLayoutEffect(() => {
-    if (focused.current && !content.current?.querySelector(':focus:not(:disabled)'))
+    // Not :focus, which matches nothing while the window is in the background.
+    const active = document.activeElement
+    if (focused.current && (!content.current?.contains(active) || active?.matches(':disabled')))
       refresh.current?.focus()
   }, [busy])
 

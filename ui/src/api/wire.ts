@@ -84,29 +84,29 @@ export function isResponseTo(method: string, response: { result?: object }): boo
   return response.result !== undefined && 'accepted' in response.result
 }
 
+/** Tudo o que a interface pode enviar. */
+export const LOCAL_METHODS: readonly string[] = [
+  'auth.hello',
+  'events.subscribe',
+  'harness.list',
+  'queue.get',
+  'queue.configured',
+  'queue.add',
+  'queue.create',
+  'queue.start',
+  'queue.stop',
+  'approval.list',
+  'approval.answer',
+  'usage.get',
+  'session.open',
+  'session.write',
+  'session.resize',
+  'session.close',
+]
+
 export function isLocalCommand(command: CommandRequestV1): boolean {
-  if (
-    ![
-      'auth.hello',
-      'events.subscribe',
-      'harness.list',
-      'queue.get',
-      'queue.configured',
-      'queue.add',
-      'queue.create',
-      'queue.start',
-      'queue.stop',
-      'approval.list',
-      'approval.answer',
-      'usage.get',
-      'session.open',
-      'session.write',
-      'session.resize',
-      'session.close',
-    ].includes(command.method)
-  )
-    return false
   return (
+    LOCAL_METHODS.includes(command.method) &&
     command.params._meta.origin === 'local' &&
     validate(`urn:ads:command:${command.method}:1`, command)
   )

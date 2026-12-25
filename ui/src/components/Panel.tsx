@@ -1,8 +1,53 @@
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { useT } from '../i18n'
 import styles from './Panel.module.css'
-import layout from './UsagePanel/UsagePanel.module.css'
-import type { usePanelRequest } from './usePanelRequest'
+import { ignoreHeldPress, type usePanelRequest } from './usePanelRequest'
+
+interface FrameProps extends ComponentProps<'div'> {
+  heading: string
+  /** Chamado a cada abertura do painel. */
+  onOpen?: (() => void) | undefined
+}
+
+/** A moldura de todo painel; as outras propriedades vão para o conteúdo. */
+export function PanelFrame({ heading, onOpen, ...content }: FrameProps) {
+  return (
+    <details
+      className={styles.panel}
+      onToggle={(event) => {
+        if (event.currentTarget.open) onOpen?.()
+      }}
+    >
+      <summary
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            if (event.key === 'Enter' && !event.repeat) event.currentTarget.click()
+          }
+        }}
+        onKeyUp={(event) => {
+          if (event.key === ' ') {
+            event.preventDefault()
+            event.currentTarget.click()
+          }
+        }}
+      >
+        {heading}
+      </summary>
+      <div
+        {...content}
+        className={styles.content}
+        onClickCapture={(event) => {
+          // Only the first click of a double click counts, whatever button is now under it.
+          if (event.detail < 2) return
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+        onKeyDownCapture={ignoreHeldPress}
+      />
+    </details>
+  )
+}
 
 interface PanelProps {
   panel: ReturnType<typeof usePanelRequest>
@@ -22,45 +67,24 @@ export function Panel({ panel, ...props }: PanelProps) {
   const t = useT()
   const { busy, message, content, refresh } = panel
   return (
-    <details
-      className={layout.panel}
-      onToggle={(event) => {
-        if (event.currentTarget.open) props.onOpen()
-      }}
-    >
-      <summary>{props.heading}</summary>
-      <div
-        ref={content}
-        className={`${layout.content ?? ''} ${styles.controls ?? ''}`}
-        onClickCapture={(event) => {
-          // Only the first click of a double click counts, whatever button is now under it.
-          if (event.detail > 1) event.stopPropagation()
-        }}
-        onKeyDownCapture={(event) => {
-          const held = event.repeat && event.target instanceof HTMLButtonElement
-          if (held && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+    <PanelFrame heading={props.heading} onOpen={props.onOpen} ref={content}>
+      <form
+        className={styles.picker}
+        onSubmit={(event) => {
+          event.preventDefault()
+          props.onRefresh()
         }}
       >
-        <form
-          className={layout.picker}
-          onSubmit={(event) => {
-            event.preventDefault()
-            props.onRefresh()
-          }}
-        >
-          {props.field}
-          <button ref={refresh} aria-disabled={busy}>
-            {t('controls.refresh')}
-          </button>
-        </form>
-        {busy && <p role="status">{t(props.stale ? 'controls.updating' : 'controls.loading')}</p>}
-        {message && (
-          <p role={message === 'controls.saved' ? 'status' : 'alert'}>
-            {props.notice ?? t(message)}
-          </p>
-        )}
-        {props.children}
-      </div>
-    </details>
+        {props.field}
+        <button ref={refresh} aria-disabled={busy}>
+          {t('controls.refresh')}
+        </button>
+      </form>
+      {busy && <p role="status">{t(props.stale ? 'controls.updating' : 'controls.loading')}</p>}
+      {message && (
+        <p role={message === 'controls.saved' ? 'status' : 'alert'}>{props.notice ?? t(message)}</p>
+      )}
+      {props.children}
+    </PanelFrame>
   )
 }

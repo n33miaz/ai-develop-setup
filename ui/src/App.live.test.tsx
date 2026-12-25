@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -79,7 +80,7 @@ describe('opening sessions', () => {
     })
     fireEvent.click(button)
     await waitFor(() => {
-      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('aria-disabled', 'false')
     })
     // A conexão que abre só entrega eventos da sessão depois da resposta.
     const id = send.mock.calls[0]?.[0].params.session_id as string
@@ -123,6 +124,39 @@ describe('opening sessions', () => {
     fireEvent.click(button)
     expect(await screen.findByRole('alert')).toHaveTextContent(t('session.commandFailed'))
     expect(screen.queryByText('private server details')).not.toBeInTheDocument()
+  })
+  it('keeps the button of a pending open focusable and opens once', async () => {
+    const user = userEvent.setup()
+    const client = createFakeCoreClient(CATALOG)
+    let refuse: () => void = () => undefined
+    const send = vi.spyOn(client, 'send').mockImplementation(
+      (command) =>
+        new Promise((resolve) => {
+          refuse = () => {
+            resolve({ jsonrpc: '2.0', id: command.id, error: { code: -1, message: 'no' } })
+          }
+        }),
+    )
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    const button = await screen.findByRole('button', { name: 'Open claude' })
+    button.focus()
+    await user.keyboard('{Enter}')
+    expect(button).toBeEnabled()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(button)
+    expect(send).toHaveBeenCalledOnce()
+    refuse()
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(button).toHaveFocus()
+    send.mockImplementation((command) =>
+      Promise.resolve({ jsonrpc: '2.0', id: command.id, error: { code: -1, message: 'no' } }),
+    )
+    await user.keyboard('{Enter>4/}')
+    expect(send).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -696,7 +730,7 @@ describe('sessions the core cannot keep', () => {
     })
     fireEvent.click(button)
     await waitFor(() => {
-      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('aria-disabled', 'false')
     })
     return send
   }
@@ -1132,7 +1166,8 @@ describe('sessions the core cannot keep', () => {
         await firstAnswer.promise
       })
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-      expect(close).toBeDisabled()
+      expect(close).toBeEnabled()
+      expect(close).toHaveAttribute('aria-disabled', 'true')
       await act(async () => {
         retryAnswer.resolve(accepted(retry))
         await retryAnswer.promise
@@ -1322,7 +1357,7 @@ describe('session streams across connections', () => {
     })
     fireEvent.click(button)
     await waitFor(() => {
-      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('aria-disabled', 'false')
     })
     const opened = send.mock.calls.find(([command]) => command.method === 'session.open')
     const id = opened?.[0].params.session_id as string
@@ -1469,7 +1504,7 @@ describe('session streams across connections', () => {
     const button = screen.getByRole('button', { name: 'Open claude' })
     fireEvent.click(button)
     await waitFor(() => {
-      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('aria-disabled', 'false')
     })
     const opened = send.mock.calls.filter(([command]) => command.method === 'session.open')
     const streams = opened.map(([command]) => `session/${command.params.session_id as string}`)
