@@ -171,6 +171,25 @@ fn every_operation_takes_only_a_plain_name() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Without search permission the folder tells nothing about its entries.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_searched_does_not_say_an_entry_exists() {
+    use std::os::unix::fs::PermissionsExt;
+    if ads_private_dir::Identity::current().unwrap().user == "0" {
+        return; // The permission does not bind this user.
+    }
+    let folder = ControlDir::open_user_owned(&folder("no-search"), true).unwrap();
+    drop(folder.create_new_file("taken").unwrap());
+    let set_mode = |mode| fs::set_permissions(folder.path(), fs::Permissions::from_mode(mode));
+    set_mode(0o600).unwrap();
+    let answers = ["taken", "free"].map(|name| folder.has_entry(name));
+    set_mode(0o700).unwrap();
+    for answer in answers {
+        assert_eq!(answer.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
+}
+
 /// Unix has to go by the name, and the name may be of another file by now.
 #[cfg(unix)]
 #[test]

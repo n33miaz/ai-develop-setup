@@ -466,8 +466,11 @@ impl ControlDir {
         let found = unix::stat_at(&self.dir, name).map(drop);
         match found {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            // Windows asks to read its access list, and the entry may refuse that.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+            // Windows asks to read its access list, and the entry may refuse that. On Unix the
+            // refusal is of the folder and says nothing about the entry.
+            Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied => {
+                Ok(true)
+            }
             found => found.map(|()| true),
         }
     }
