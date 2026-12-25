@@ -525,7 +525,7 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
         |side: &str, label: &str| ["-----", side, " ", label, "PRIVATE ", "KEY-----"].concat();
     let (begin, end) = (line("BEGIN", "RSA "), line("END", "RSA "));
     let lines = "keyline1\nkeyline2\nkeyline3";
-    let bodies = [
+    let mut bodies = vec![
         format!("hello x{MIDDLE}{lines}\n{end}\ngood bye"),
         format!("hello x{MIDDLE}{}\n{lines}\n{end}\ngood bye", &begin[9..]),
         format!("hello x{MIDDLE}{begin}\n{lines}\n{end}\ngood bye"),
@@ -536,9 +536,17 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
             lines.replace('\n', "\\n")
         ),
         format!("hello x{MIDDLE}good bye\n{begin}\n{lines}…"),
-        format!("hello x{MIDDLE}{lines}\n{}…", &end[..18]),
-        format!("hello x{MIDDLE}{lines}\n{}…", &end[..7]),
     ];
+    // The end line, cut at every place from its first hyphen to its last: alone, indented, in a
+    // diff, quoted and inside a JSON text.
+    let whole = bodies.len();
+    for before in [
+        "\n", "\n    ", "\n\t", "\n+", "\n-  ", "\n> ", "\n> > ", "\\n  ", "\\n\\t",
+    ] {
+        let lines = lines.replace('\n', before);
+        let cuts = (1..=end.len()).map(|at| &end[..at]);
+        bodies.extend(cuts.map(|end| format!("hello x{MIDDLE}{lines}{before}{end}…")));
+    }
     let mut fixture = Fixture::new();
     for body in &bodies {
         fixture.event(OPEN, "user-prompt", "", body);
@@ -546,7 +554,9 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
     // The end line of something else is only text.
     let other = format!("hello x{MIDDLE}a plain word\n-----END CERTIFICATE-----\ngood bye");
     fixture.event(OPEN, "user-prompt", "", &other);
-    let records = records(&fixture.open(rules(&[])));
+    // With no work folder, whose form with hyphens could start at the ones of the key.
+    let policy = policy(&[]).replace("['/corp']", "[]");
+    let records = records(&fixture.open(Rules::from_toml(&policy).unwrap()));
     assert_eq!(records.len(), bodies.len() + 1);
     for record in &records {
         let body = &record.body;
@@ -556,7 +566,8 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
         );
     }
     let kept = records.iter().filter(|record| record.body.contains("bye"));
-    assert_eq!(kept.count(), records.len() - 2);
+    // Neither has the body whose key is still open at the cut: its next line goes too.
+    assert_eq!(kept.count(), whole);
     assert!(records.last().unwrap().body.contains("plain word"));
 }
 
@@ -582,6 +593,32 @@ fn text_with_dashes_goes_only_between_two_cuts_and_leaves_a_mark() {
             format!("hi x{MIDDLE}q {text}…"),
             format!("hi {MIDDLE}{MARK}…"),
         ),
+        // Fewer hyphens are the start of an end line only when they are the whole line.
+        (
+            format!("hi x{MIDDLE}q useful text\n--…"),
+            format!("hi {MIDDLE}{MARK}…"),
+        ),
+        (
+            format!("hi x{MIDDLE}q useful text\n- one --…"),
+            format!("hi {MIDDLE} useful text\n- one …"),
+        ),
+        // A list and a table are not a prefix.
+        (
+            format!("hi x{MIDDLE}q useful text\n  - one\n  - two --…"),
+            format!("hi {MIDDLE} useful text\n  - one\n  - two …"),
+        ),
+        (
+            format!("hi x{MIDDLE}q name | age\n| --- | --…"),
+            format!("hi {MIDDLE} name | age\n| --- | …"),
+        ),
+        (
+            format!("hi x{MIDDLE}q name | age\n|--…"),
+            format!("hi {MIDDLE} name | age\n…"),
+        ),
+        (
+            format!("useful text\n--{MIDDLE}q end"),
+            format!("useful text\n{MIDDLE} end"),
+        ),
         // A secret that touches a cut leaves its mark too.
         (
             format!("password=hunter2{MIDDLE}password=hunter2 end"),
@@ -600,6 +637,162 @@ fn text_with_dashes_goes_only_between_two_cuts_and_leaves_a_mark() {
 }
 
 #[test]
+fn a_secret_of_many_words_split_by_a_cut_takes_the_rest_of_its_line() {
+    let mut fixture = Fixture::new();
+    let bodies = [
+        (
+            format!("password=\"alpha1 bravo2{MIDDLE}harlie3 delta4 echo5\" bye"),
+            format!("{MARK}{MIDDLE}"),
+        ),
+        (
+            format!("Cookie: a=alpha1; b=bra{MIDDLE}vo2; sid=delta4; t=echo5"),
+            format!("Cookie: {MARK}{MIDDLE}"),
+        ),
+        // Only the first line, and the line may have another cut.
+        (
+            format!("password=\"alpha1 bravo2{MIDDLE}harlie3 delta4\"\nnext line"),
+            format!("{MARK}{MIDDLE}\nnext line"),
+        ),
+        (
+            format!("password=\"alpha1 b{MIDDLE}c delta4 e{MIDDLE}f golf7\"\nnext line"),
+            format!("{MARK}{MIDDLE}{MIDDLE}\nnext line"),
+        ),
+        // The value ended before the cut, or has one word.
+        (
+            format!("password=\"alpha1 bravo2\" and{MIDDLE}so on it goes"),
+            format!("password=\"{MARK}\" {MIDDLE} on it goes"),
+        ),
+        (
+            format!("password=alpha1{MIDDLE}bravo2 stays"),
+            format!("{MARK}{MIDDLE} stays"),
+        ),
+    ];
+    for (body, _) in &bodies {
+        fixture.event(OPEN, "user-prompt", "", body);
+    }
+    let records = records(&fixture.open(rules(&[])));
+    let found: Vec<_> = records.iter().map(|record| &record.body).collect();
+    let expected: Vec<_> = bodies.iter().map(|(_, expected)| expected).collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_cut_before_the_value_starts_takes_the_rest_of_its_line() {
+    // `|` is the cut.
+    let bodies = [
+        // Right after the separator, and inside or right after the opening quote.
+        ("password=|\"alpha1 bravo2 charlie3 delta4\"", "|"),
+        ("password=|alpha1 bravo2\nnext line", "|\nnext line"),
+        ("password:| alpha1 bravo2", "|"),
+        ("password=\"\"|\"alpha1 bravo2\"\"\"", "|"),
+        ("password=\\|\"alpha1 bravo2\\\"", "[redacted]|"),
+        ("password=r#|\"alpha1 bravo2\"#", "[redacted]|"),
+        ("password=\"|alpha1 bravo2\"", "|"),
+        ("run --password| alpha1 bravo2", "run |"),
+        // Inside the name and right after it.
+        ("passw|ord=\"alpha1 bravo2 charlie3\"", "|"),
+        ("\"passw|ord\": \"alpha1 bravo2 charlie3\"", "|"),
+        ("password|=\"alpha1 bravo2 charlie3\"", "|"),
+        // Inside the word of a scheme and right after it.
+        (
+            "Authorization: D|igest username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: Dig|est username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: Dig| username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: AWS4-HM|AC-SHA256 Credential=a1, Signature=b2",
+            "Authorization: [redacted]|[redacted]",
+        ),
+        (
+            "Authorization: Digest| username=\"u1\", response=\"feedbeef99\"",
+            "Authorization: [redacted]|",
+        ),
+        (
+            "Authorization: Bearer| abcdefgh12345678ijkl",
+            "Authorization: |",
+        ),
+        (
+            "Authorization: Bea|rer abcdefgh12345678ijkl",
+            "Authorization: |",
+        ),
+        ("Authorization:| Bearer abcdefgh12345678ijkl", "|[redacted]"),
+        ("sent Bearer| abcdefgh12345678ijkl", "sent |"),
+        ("sent Bea|rer abcdefgh12345678ijkl", "sent |"),
+        // Text that is no secret stays.
+        (
+            "the steps are the following:| build the crate",
+            "the steps are the | build the crate",
+        ),
+        ("the steps are:|build the crate", "the steps | the crate"),
+        ("let total =| first + second", "let total | first + second"),
+        ("let total=|first + second", "let | + second"),
+        (
+            "the title: \"|some long text\" here",
+            "the title: | long text\" here",
+        ),
+        (
+            "the ti|tle: \"some long text\" here",
+            "the | \"some long text\" here",
+        ),
+        (
+            "this is what is to be| carried on",
+            "this is what is to | carried on",
+        ),
+        ("it was a basic| course on it", "it was a | course on it"),
+        ("the digest| of the file", "the | of the file"),
+        (
+            "the password is ask|ed at the start",
+            "the password is | at the start",
+        ),
+        // So does what follows the name of a secret alone, which may be the end of a sentence.
+        (
+            "I forgot my password| and asked for help",
+            "I forgot my | and asked for help",
+        ),
+        (
+            "the page sets no cookie| on the first visit",
+            "the page sets no | on the first visit",
+        ),
+        (
+            "each call spends one token| of the budget",
+            "each call spends one | of the budget",
+        ),
+        (
+            "it is an open secret| in the team",
+            "it is an open | in the team",
+        ),
+        (
+            "Password| rules are in the guide",
+            "| rules are in the guide",
+        ),
+        // So does what follows a value that ended or that has one word.
+        ("password=\"alpha1\"| and so on", "[redacted]| and so on"),
+        ("password=d|elta4 stays", "[redacted]| stays"),
+    ];
+    let mut fixture = Fixture::new();
+    for (body, _) in &bodies {
+        fixture.event(OPEN, "user-prompt", "", &body.replace('|', MIDDLE));
+    }
+    let records = records(&fixture.open(rules(&[])));
+    assert_eq!(records.len(), bodies.len());
+    let mut wrong = Vec::new();
+    for ((body, expected), record) in bodies.iter().zip(&records) {
+        let found = record.body.replace(MIDDLE, "|");
+        if found != *expected {
+            wrong.push((body, expected, found));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn a_work_folder_split_by_a_cut_is_still_cited() {
     let folders = (
         "work_folders = ['/corp']",
@@ -614,6 +807,11 @@ fn a_work_folder_split_by_a_cut_is_still_cited() {
         "line\\n/mnt/c/wo…".to_owned(),
         "see /mn…".to_owned(),
         "see C--work-a…".to_owned(),
+        "see /mnt/ho…".to_owned(),
+        "see /mnt/host/…".to_owned(),
+        "see -mnt-hos…".to_owned(),
+        "see /mnt/host/c/wo…".to_owned(),
+        format!("see{MIDDLE}st/c/work/app/src and more"),
         format!("see /corp/b{MIDDLE}ig other"),
         format!("see{MIDDLE}rp/big app/src and more"),
         format!("see{MIDDLE}ork\\app\\src and more"),
@@ -627,6 +825,7 @@ fn a_work_folder_split_by_a_cut_is_still_cited() {
     let kept = [
         "see /corporate…".to_owned(),
         "see src/co…".to_owned(),
+        "see /mnt/hosting…".to_owned(),
         "see /dev/alpha…".to_owned(),
         "see /corp/bi… there".to_owned(),
         format!("see /dev{MIDDLE}rp/big apple"),
@@ -645,7 +844,8 @@ fn a_work_folder_split_by_a_cut_is_still_cited() {
         "see …",
         "see …",
         "see …",
-        kept[3].as_str(),
+        "see …",
+        kept[4].as_str(),
         &format!("see {MIDDLE} apple"),
         MIDDLE,
     ];
@@ -833,6 +1033,122 @@ fn the_file_of_a_tool_is_judged_when_the_source_has_its_path() {
     let source = fixture.open(Rules::from_toml(&policy).unwrap());
     let reasons = left_out(&source.plan().unwrap());
     assert_eq!(reasons, BTreeMap::from([(LeftOut::WorkFolder, 3)]));
+}
+
+#[test]
+fn the_path_of_a_file_is_judged_whole() {
+    const ANY: Option<&str> = None;
+    let beta = Some("/dev/beta");
+    let cases = [
+        // An absolute path needs no folder.
+        (NO_FOLDER, ANY, "/corp/a.rs", false),
+        (NO_FOLDER, ANY, "D:\\work\\a.rs", false),
+        (NO_FOLDER, ANY, "d:/work/a.rs", false),
+        (NO_FOLDER, ANY, "/d/work/a.rs", false),
+        (NO_FOLDER, ANY, "/mnt/d/work/a.rs", false),
+        (NO_FOLDER, ANY, "/cygdrive/d/work/a.rs", false),
+        (NO_FOLDER, beta, "/corp/a.rs", false),
+        (NO_FOLDER, beta, "D:\\work\\a.rs", false),
+        (NO_FOLDER, beta, "/d/work/a.rs", false),
+        (NO_FOLDER, beta, "/mnt/d/work/a.rs", false),
+        (NO_FOLDER, beta, "/cygdrive/d/work/a.rs", false),
+        (OPEN, ANY, "D:\\work\\a.rs", false),
+        // A relative one is never proven outside with `..`.
+        (NO_FOLDER, ANY, "../a.rs", false),
+        (NO_FOLDER, ANY, "src/../a.rs", false),
+        (NO_FOLDER, beta, "src/../a.rs", false),
+        // The folder of the project is compared without its last space.
+        (NO_FOLDER, Some("/dev/mono "), "secret/a.rs", false),
+        (NO_FOLDER, Some("/dev/mono "), "src/a.rs", true),
+        (NO_FOLDER, ANY, "", true),
+        (NO_FOLDER, ANY, "src/a.rs", true),
+        (NO_FOLDER, ANY, "/dev/a.rs", true),
+        (NO_FOLDER, ANY, "/corporate/a.rs", true),
+        (NO_FOLDER, ANY, "D:\\dev\\a.rs", true),
+        (NO_FOLDER, beta, "src/a.rs", true),
+        (NO_FOLDER, beta, "/dev/beta/a.rs", true),
+        (OPEN, ANY, "/dev/alpha/a.rs", true),
+    ];
+    let work = "['/corp', 'D:/work', '/dev/mono/secret']";
+    let allowed = policy(&[KEEP]).replace("['/corp']", work);
+    let mut wrong = Vec::new();
+    for (session, project, file, comes_in) in cases {
+        let mut fixture = Fixture::new();
+        fixture.event(session, "post-tool-use", "shell", "text");
+        fixture.run("ALTER TABLE observations ADD COLUMN file_path TEXT");
+        let sql = "UPDATE observations SET file_path = ?1";
+        fixture.connect().execute(sql, [file]).unwrap();
+        fixture.project_folder(1, project.map(str::to_owned));
+        let source = fixture.open(Rules::from_toml(&allowed).unwrap());
+        let reason = (!comes_in).then_some((LeftOut::WorkFolder, 1));
+        if left_out(&source.plan().unwrap()) != reason.into_iter().collect() {
+            wrong.push((session, project, file, comes_in));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Without a drive, the path starts at the one of a known folder, in any of its forms.
+    let on_drive = [
+        "D:/dev",
+        "D:\\dev",
+        "/d/dev",
+        "/mnt/d/dev",
+        "/cygdrive/d/dev",
+    ];
+    let mut cases = Vec::new();
+    for dev in on_drive {
+        let known = [
+            (Some(dev), ANY),
+            (ANY, Some(dev)),
+            (Some("/dev"), Some(dev)),
+        ];
+        for (session, project) in known {
+            cases.extend([
+                ("D:/work", session, project, "/work/a.rs", false),
+                ("D:/work", session, project, "\\work\\a.rs", false),
+                ("D:/a", session, project, "/a/b.rs", false),
+                ("D:/dev/secret", session, project, "/secret/a.rs", false),
+                ("D:/work", session, project, "/dev/a.rs", true),
+                ("D:/work", session, project, "/workshop/a.rs", true),
+                ("D:/work", session, project, "D:/dev/a.rs", true),
+                ("C:/work", session, project, "/work/a.rs", true),
+            ]);
+        }
+    }
+    cases.extend([
+        // With no drive, only the path itself counts.
+        ("D:/work", Some("/dev"), ANY, "/work/a.rs", true),
+        ("/dev/secret", Some("/dev"), ANY, "/secret/a.rs", true),
+        // Each known folder may be on another drive.
+        (
+            "C:/work",
+            Some("D:/dev"),
+            Some("C:/dev"),
+            "/work/a.rs",
+            false,
+        ),
+    ]);
+    let any_folder = ("capture_mode = \"allow\"", "capture_mode = \"deny\"");
+    let mut wrong = Vec::new();
+    for (work, session, project, file, comes_in) in cases {
+        let policy = policy(&[KEEP, any_folder]);
+        let policy = policy.replace("['/corp']", &format!("['{work}']"));
+        let policy = policy.replace("['/dev']", "[]");
+        let mut fixture = Fixture::new();
+        fixture.event(OPEN, "post-tool-use", "shell", "text");
+        fixture.run("ALTER TABLE observations ADD COLUMN file_path TEXT");
+        let connection = fixture.connect();
+        let set = |sql, value: Option<&str>| connection.execute(sql, [value]).unwrap();
+        set("UPDATE observations SET file_path = ?1", Some(file));
+        set("UPDATE sessions SET cwd = ?1", session);
+        fixture.project_folder(1, project.map(str::to_owned));
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let reason = (!comes_in).then_some((LeftOut::WorkFolder, 1));
+        if left_out(&source.plan().unwrap()) != reason.into_iter().collect() {
+            wrong.push((work, session, project, file, comes_in));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

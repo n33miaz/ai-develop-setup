@@ -6,9 +6,10 @@ use ads_core::memory_layers::{
     CaptureDecision, CaptureEvent, DropReason, ImportWithoutFolder, MemoryLayersPolicy,
 };
 use ads_memory::store::Record;
-use regex::Regex;
+use regex::{Captures, Regex};
 use rusqlite::Row;
 use rusqlite::types::ValueRef;
+use std::borrow::Cow;
 use std::iter;
 use std::sync::LazyLock;
 use time::OffsetDateTime;
@@ -66,7 +67,7 @@ struct CutFolder {
 
 impl CutFolder {
     /// The pieces next to a cut, each completed with the halves that it may continue. For speed,
-    /// only with the ones that meet it in the same letter, unless an escape may hide that letter.
+    /// only with the ones that meet it in the same letter, escaped or not.
     fn completed(&self, before: &str, after: &str) -> String {
         let from = before.ceil_char_boundary(before.len().saturating_sub(self.near));
         let to = after.floor_char_boundary(self.near);
@@ -81,29 +82,41 @@ impl CutFolder {
         let digits = after.bytes().enumerate().take(5);
         let digits = digits.take_while(|(at, b)| b.is_ascii_hexdigit() || (*at, *b) == (0, b'u'));
         let afters: Vec<_> = (0..=digits.count()).map(|at| &after[at..]).collect();
-        let meets = |piece: &str, letter: Option<char>, half: Option<char>| {
-            let same =
-                |(a, b): (char, char)| a == '.' || !a.is_ascii() || a.eq_ignore_ascii_case(&b);
-            letter.is_some() && piece.contains('\\') || letter.zip(half).is_some_and(same)
+        let afters: Vec<_> = afters
+            .iter()
+            .map(|after| (after, letters(after, false)))
+            .collect();
+        let last_letters = letters(before, true);
+        let meets = |letters: &[char], half: Option<char>| {
+            let same = |a: &char| {
+                *a == '.' || !a.is_ascii() || half.is_some_and(|b| a.eq_ignore_ascii_case(&b))
+            };
+            letters.iter().any(same)
         };
         let mut whole = String::new();
         for (start, end) in &self.halves {
-            if meets(
-                before,
-                before.chars().next_back(),
-                start.chars().next_back(),
-            ) {
+            if meets(&last_letters, start.chars().next_back()) {
                 whole.extend([first, before, end, "\n"]);
             }
-            for after in &afters {
-                if meets(after, after.chars().next(), end.chars().next()) {
-                    whole.extend([start, *after, last, "\n"]);
+            for (after, letters) in &afters {
+                if meets(letters, end.chars().next()) {
+                    whole.extend([start, **after, last, "\n"]);
                 }
             }
         }
         whole
     }
 }
+
+/// The folders where a drive may be mounted. A drive is also `D:/` and `/d/`.
+const MOUNTS: [&str; 3] = ["/mnt", "/mnt/host", "/cygdrive"];
+
+/// The drive of a folder, in the forms that the policy knows, and its letter.
+static DRIVE: LazyLock<Regex> = LazyLock::new(|| {
+    let mounts = MOUNTS.join("|");
+    let drive = format!("^(?:([A-Za-z]):|(?:{mounts})?/([A-Za-z])(?:/|$))");
+    Regex::new(&drive).expect("a valid expression")
+});
 
 /// A folder that is outside every work folder, except one that covers the whole disk.
 const NO_FOLDER: &str = "/";
@@ -186,16 +199,34 @@ impl Rules {
             let policy = if part { &self.text_only } else { &self.policy };
             decision = policy.capture_decision(project_folder, &all);
         }
-        // The path of the file is relative to the checkout: the folder of the project, or the one
-        // of the session or any of its parents.
+        // An absolute path of the file is judged by itself. A relative one starts at the checkout:
+        // the folder of the project, or the one of the session or any of its parents. One that
+        // starts with a slash may do so too, or start at the drive, when a known folder has one.
         let session_folder = self.policy.folder_name(folder);
         let parents = iter::successors(session_folder.as_deref(), |path| {
             path.rsplit_once('/').map(|(parent, _)| parent)
         });
-        let project = Some(project_folder).filter(|folder| !folder.trim().is_empty());
-        for root in parents.chain(project).filter(|_| !file.is_empty()) {
+        let project = self.policy.folder_name(project_folder);
+        let mut roots: Vec<_> = parents.chain(project.as_deref()).collect();
+        if roots.is_empty() {
+            roots.push(NO_FOLDER);
+        }
+        let join = |root: &str, file: &str| format!("{}/{file}", root.trim_end_matches('/'));
+        let mut paths = Vec::new();
+        if let Some(name) = self.policy.folder_name(file) {
+            paths.push(file.to_owned());
+            let drives: Vec<_> = roots.iter().filter_map(|root| DRIVE.find(root)).collect();
+            if name.starts_with('/') && !drives.is_empty() {
+                // Two slashes at the start would make a network path.
+                let file = file.trim_start().trim_start_matches(['/', '\\']);
+                roots.extend(drives.iter().map(|drive| drive.as_str()));
+                paths.extend(roots.iter().map(|root| join(root, file)));
+            }
+        } else if !file.is_empty() {
+            paths.extend(roots.iter().map(|root| join(root, file)));
+        }
+        for path in paths {
             if decision == CaptureDecision::Keep {
-                let path = format!("{root}/{file}");
                 decision = self.text_only.capture_decision(&path, "");
             }
         }
@@ -330,17 +361,123 @@ fn pieces(text: &str) -> Vec<&str> {
 static SPLIT_ESCAPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\+(?:u[0-9A-Fa-f]{0,3})?$").expect("a valid expression"));
 
-/// The end line of a private key and all the text before it: the whole line, and one that a second
-/// cut left without its end.
-static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
-    ["END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----", "[A-Z0-9 ]*$"].map(|end| {
-        let end = format!("(?s)^.*-----{end}");
-        Regex::new(&end).expect("a valid expression")
-    })
+/// One escape of a JSON text.
+static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+    let escape = r#"\\(?:u([0-9A-Fa-f]{4})|["\\/bfnrt])"#;
+    Regex::new(escape).expect("a valid expression")
 });
 
+/// The last or the first letter of the text, as it is and after each level of escapes. A backslash
+/// counts as `/`, and half of a surrogate pair as a letter outside ASCII. The policy reads
+/// separators in a row as one, so the letter next to them is there too.
+fn letters(text: &str, last: bool) -> Vec<char> {
+    let end = |text: &str| {
+        let mut letters = text.chars();
+        if last {
+            letters.next_back()
+        } else {
+            letters.next()
+        }
+    };
+    let (mut text, mut letters) = (text.to_owned(), Vec::new());
+    // The policy refuses a text with more levels than these.
+    for _ in 0..8 {
+        let found = [end(&text), end(text.trim_matches(['/', '\\', '.']))];
+        let found = found.into_iter().flatten();
+        letters.extend(found.map(|letter| if letter == '\\' { '/' } else { letter }));
+        // An escape that starts here may go on in the path: a dot meets every letter.
+        if last && SPLIT_ESCAPE.is_match(&text) {
+            letters.push('.');
+        }
+        let decoded = ESCAPE.replace_all(&text, |escape: &Captures<'_>| {
+            if let Some(code) = escape.get(1) {
+                let code = u32::from_str_radix(code.as_str(), 16).ok();
+                let letter = code.and_then(char::from_u32);
+                return letter.unwrap_or(char::REPLACEMENT_CHARACTER).to_string();
+            }
+            let letter = &escape[0][1..];
+            let kept = ["\"", "\\", "/"].contains(&letter);
+            (if kept { letter } else { " " }).to_owned()
+        });
+        let Cow::Owned(decoded) = decoded else {
+            break;
+        };
+        text = decoded;
+    }
+    letters
+}
+
+/// The end line of a private key and all the text before it: the whole line, and one that a second
+/// cut left without its end, down to one hyphen alone in the line or after an indent, a `+` or a `>`:
+/// any prefix with no letter or digit, and no `|`, which makes a line of a table.
+static KEY_ENDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        "-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----",
+        r"(?:-----[A-Z0-9 ]*-{0,4}|(?:\n|\\n)(?:\\t|[^\p{L}\p{N}\n|])*-)$",
+    ]
+    .map(|end| Regex::new(&format!("(?s)^.*{end}")).expect("a valid expression"))
+});
+
+/// The first word of the credential in an `Authorization` header, to complete one that a cut split.
+const SCHEMES: [&str; 12] = [
+    "apikey",
+    "aws4-hmac-sha256",
+    "basic",
+    "bearer",
+    "digest",
+    "dpop",
+    "hawk",
+    "negotiate",
+    "ntlm",
+    "oauth",
+    "signature",
+    "token",
+];
+
+/// The bytes before a cut that may announce a value: a name, its separator and a scheme.
+const NEAR_VALUE: usize = 256;
+
+/// Whether a secret may go on after the first word that follows a cut. The redaction judges the
+/// piece before the cut with each ending that the text left out may have had.
+fn open(before: &str, after: &str) -> bool {
+    let hidden = |text: String| redact(&text).ends_with(MARK);
+    // With two more words, a value that had not ended takes them.
+    if hidden(format!("{before} x x")) {
+        return true;
+    }
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let line = &line[line.ceil_char_boundary(line.len().saturating_sub(NEAR_VALUE))..];
+    let clean = redact(line);
+    let value = clean.trim_end_matches(['"', '\'', '`', '\\']);
+    let closed = value.len() < clean.len() && value.ends_with(MARK);
+    // The value had not started: it comes next, with a quote or without one.
+    if !closed && hidden(format!("{line}\" x x")) || hidden(format!("{line} x1x1x1x1x1x1x1x1")) {
+        return true;
+    }
+    let ends = |start: &str| {
+        let at = line.len().checked_sub(start.len());
+        let end = at.and_then(|at| line.get(at..));
+        // One letter is not enough to turn a whole value into the start of a scheme.
+        end.is_some_and(|end| end.eq_ignore_ascii_case(start))
+            && (start.len() > 1 || !clean.ends_with(MARK))
+    };
+    // With no digit, so that the word has to be in a header.
+    let split = |scheme: &str| {
+        let mut halves = (1..scheme.len()).map(|at| scheme.split_at(at));
+        halves.any(|(start, rest)| ends(start) && hidden(format!("{line}{rest} xxxxxxxx")))
+    };
+    if SCHEMES.into_iter().any(split) {
+        return true;
+    }
+    // A name or a scheme may also go on right after the cut.
+    let next = after.split('\n').next().unwrap_or_default();
+    let rest = next.trim_start_matches(|c: char| !c.is_whitespace());
+    !redact(&format!("{line}{next}")).ends_with(&*redact(rest))
+}
+
 /// The text without secrets and without the words that touch a cut: half of a secret has no known
-/// shape. A private key that lost its first or its last line goes up to the cut.
+/// shape. A private key that lost its first or its last line goes up to the cut, and a secret that
+/// may go on after its words takes the rest of the first line after the cut.
 fn whole_words(text: &str) -> String {
     let pieces = pieces(text);
     // With no cut, `MemoryEvent::clean` does all the work.
@@ -350,15 +487,22 @@ fn whole_words(text: &str) -> String {
     let word = |c: char| !c.is_whitespace();
     // A word that goes with a secret in it leaves the mark of the secret.
     let left = |word: &str| if word.contains(MARK) { MARK } else { "" };
+    let mut goes_on = false;
     let clean = pieces.iter().enumerate().map(|(at, piece)| {
         if at % 2 == 1 {
             return (*piece).to_owned();
         }
         let is_cut = [at > 0, at + 1 < pieces.len()];
+        let gone = goes_on;
+        goes_on = is_cut[1] && (gone && !piece.contains('\n') || open(piece, pieces[at + 2]));
         // Before the words go, because one of them may be part of the first line of a key.
         let mut piece = redact(piece).into_owned();
         if is_cut[0] {
-            let rest = piece.trim_start_matches(word);
+            let rest = if gone {
+                piece.trim_start_matches(|c| c != '\n')
+            } else {
+                piece.trim_start_matches(word)
+            };
             piece = left(&piece[..piece.len() - rest.len()]).to_owned() + rest;
             for end in &KEY_ENDS[..1 + usize::from(is_cut[1])] {
                 piece = end.replace(&piece, MARK).into_owned();
@@ -375,12 +519,19 @@ fn whole_words(text: &str) -> String {
 
 /// The ways to write a folder that the policy knows, each split in two at every character.
 fn splits(folder: &str) -> Vec<(String, String)> {
-    let drive = Regex::new("^(?:/mnt|/cygdrive)?/([A-Za-z])(/|$)").expect("a valid expression");
-    let folder = drive.replace(folder.trim_end_matches('/'), "${1}:$2");
-    let mut paths = vec![folder.to_string()];
-    if let Some((letter, rest)) = folder.split_once(':') {
-        paths.extend(["/mnt", "/cygdrive"].map(|mount| format!("{mount}/{letter}{rest}")));
-    }
+    let folder = folder.trim_end_matches('/');
+    let drive = DRIVE.captures(folder);
+    let letter = drive.and_then(|drive| drive.get(1).or(drive.get(2)));
+    let paths = if let Some(letter) = letter {
+        let rest = folder[letter.end()..].trim_start_matches(':');
+        let letter = letter.as_str();
+        let mounted = MOUNTS.map(|mount| format!("{mount}/{letter}{rest}"));
+        iter::once(format!("{letter}:{rest}"))
+            .chain(mounted)
+            .collect()
+    } else {
+        vec![folder.to_owned()]
+    };
     let mut halves = Vec::new();
     for path in paths {
         let dashed = path.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
@@ -424,8 +575,51 @@ mod tests {
         assert_eq!(lines("see /work/abC", ""), 2);
         assert_eq!(lines("", "Gh/src"), 2);
         assert_eq!(lines("nothing like it z", "z"), 0);
-        // An escape may hide the letter.
-        assert_eq!(lines("see \\u0061", ""), folder.halves.len());
-        assert_eq!(lines("", "\\u0061"), folder.halves.len());
+        // An escape may hide the letter, and its first backslash may be a separator.
+        assert_eq!(lines("see \\u0061", ""), 2);
+        assert_eq!(lines("see \\\\u0061", ""), 2);
+        assert_eq!(lines("see \\u005cu0061", ""), 2);
+        assert_eq!(lines("", "\\u0061"), 3);
+        assert_eq!(lines("", "\\\\u0061"), 3);
+    }
+
+    #[test]
+    fn a_cut_near_a_backslash_gives_little_text_to_the_policy() {
+        let path = format!("C:/work/{}", "abcdefghi/".repeat(6));
+        let list = format!("work_folders = ['{path}']");
+        let policy = DEFAULT_POLICY.replace("work_folders = []", &list);
+        let rules = Rules::from_toml(&policy).unwrap();
+        let text = "C:\\\\dev\\\\src ".repeat(40);
+        let bytes = rules.cut[0].completed(&text, &text).len();
+        assert!(bytes <= 64 * 1024, "{bytes}");
+    }
+
+    #[test]
+    fn only_a_letter_before_the_colon_makes_a_drive() {
+        let mounted = |folder| {
+            let halves = splits(folder);
+            let paths: Vec<_> = halves
+                .iter()
+                .map(|(start, end)| format!("{start}{end}").to_lowercase())
+                .collect();
+            MOUNTS.map(|mount| paths.contains(&format!("{mount}/c/work")))
+        };
+        for folder in [
+            "c:/work",
+            "C:/work",
+            "/c/work",
+            "/mnt/c/work",
+            "/mnt/host/c/work",
+            "/cygdrive/c/work",
+        ] {
+            assert_eq!(mounted(folder), [true; 3], "{folder}");
+        }
+        for folder in ["/work/a:b", "/a:/work", "/work/c:"] {
+            assert_eq!(
+                splits(folder).len(),
+                2 * (folder.trim_end_matches('/').len() - 1),
+                "{folder}"
+            );
+        }
     }
 }
