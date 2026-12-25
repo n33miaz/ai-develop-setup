@@ -105,6 +105,24 @@ digitado durante a queda é descartado e precisa ser digitado novamente
 depois que o terminal voltar a aceitar entrada. O service worker fica
 desativado nessa janela. O bundle é o mesmo da interface web.
 
+## Partes sob demanda
+
+O primeiro script traz só o que a tela conectada usa. Duas partes chegam depois, uma vez por carga
+da página:
+
+- os exemplos e o cliente falso (`src/sample/`), só quando a página abre sem conexão;
+- o xterm.js e sua folha de estilo (`src/components/Terminal/engine.ts`), assim que há uma sessão na
+  tela ou, sem sessão, quando o navegador fica livre depois da primeira tela, no mais tardar no prazo
+  da propriedade `preloadTimeoutMs` do terminal (padrão 1000 ms). A moldura do terminal já está na
+  tela, então nada muda de lugar quando ele chega.
+
+Se uma parte não chega, um aviso traz o botão **Tentar de novo**. Se ela continua faltando e a página
+responde, o arquivo é de uma versão que saiu do servidor, e a página recarrega. Sem rede, o aviso fica.
+
+O build falha quando o primeiro script, com o que ele importa de saída, passa de 900 kB antes da
+compressão. `UI_FIRST_SCRIPT_LIMIT_KB` troca o limite, em kB de 1000 bytes; vazio, zero, negativo ou
+inválido, vale o padrão.
+
 ## Teste de fumaça do terminal no navegador
 
 O teste `tests/web-terminal-browser.mjs` roda separadamente de `npm test`. No
@@ -271,7 +289,10 @@ HTTPS, incluindo o manifesto, os ícones e o service worker.
   adicionar à tela inicial. No iPhone, abra no Safari e toque em
   **Compartilhar** e **Adicionar à Tela de Início**.
 
-Ao receber o aviso de atualização, recarregue a página. O acesso remoto ao
+Ao receber o aviso de atualização, recarregue a página. O aviso continua ao trocar de
+conexão, e a versão nova só passa a valer quando uma página é aberta ou recarregada. Os arquivos da
+versão anterior ficam guardados enquanto houver outra janela aberta, que ainda pode pedi-los, e saem
+na próxima abertura com uma janela só. O acesso remoto ao
 núcleo ainda não existe. No celular, uma interface servida por HTTPS pode
 ser instalada e aberta no modo de exemplo.
 

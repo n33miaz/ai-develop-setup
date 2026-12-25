@@ -1,0 +1,125 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { createTranslator, I18nContext } from '../../i18n'
+import { createPiece, type Piece } from '../../pwa/piece'
+import { staticByteSource } from './byteSource'
+import type * as Xterm from './xterm'
+
+type Engine = typeof Xterm
+
+const engine = vi.hoisted((): { current: unknown } => ({ current: undefined }))
+
+vi.mock('./engine', () => ({
+  get terminalEngine() {
+    return engine.current
+  },
+}))
+
+const { Terminal } = await import('./Terminal')
+const source = staticByteSource('')
+const onInput = () => undefined
+
+let answer: { resolve: (value: Engine) => void; reject: (reason: Error) => void }
+const fetchEngine = vi.fn(
+  () =>
+    new Promise<Engine>((resolve, reject) => {
+      answer = { resolve, reject }
+    }),
+)
+
+beforeEach(() => {
+  fetchEngine.mockClear()
+  engine.current = createPiece(fetchEngine) satisfies Piece<Engine>
+})
+
+function tree(sessionId?: string) {
+  return (
+    <I18nContext value={createTranslator('en')}>
+      <button>elsewhere</button>
+      <Terminal
+        source={source}
+        label="terminal"
+        sessionId={sessionId}
+        onInput={onInput}
+        preloadTimeoutMs={50}
+      />
+    </I18nContext>
+  )
+}
+
+const arrive = async () => {
+  const module = await import('./xterm')
+  await act(async () => {
+    answer.resolve(module)
+    await Promise.resolve()
+  })
+}
+const input = () => document.querySelector('.xterm-helper-textarea')
+
+it('asks for the engine in advance only after the first screen', () => {
+  vi.useFakeTimers()
+  try {
+    render(tree())
+    expect(fetchEngine).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(50)
+    expect(fetchEngine).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the same frame while the engine arrives and then takes the focus', async () => {
+  render(tree('session-a'))
+  expect(fetchEngine).toHaveBeenCalledOnce()
+  const region = screen.getByRole('region', { name: 'terminal' })
+  expect(region).toHaveAttribute('aria-busy', 'true')
+  expect(screen.getByRole('switch')).toBeInTheDocument()
+
+  await arrive()
+  expect(screen.getByRole('region', { name: 'terminal' })).toBe(region)
+  expect(region).toHaveAttribute('aria-busy', 'false')
+  expect(input()).toHaveFocus()
+})
+
+it('does not take the focus from a control the user moved to meanwhile', async () => {
+  render(tree('session-a'))
+  const elsewhere = screen.getByRole('button', { name: 'elsewhere' })
+  elsewhere.focus()
+  await arrive()
+  expect(input()).toBeInTheDocument()
+  expect(elsewhere).toHaveFocus()
+})
+
+it('offers a new attempt when the engine does not arrive', async () => {
+  render(tree('session-a'))
+  await act(async () => {
+    answer.reject(new Error('missing file'))
+    await Promise.resolve()
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Part of the screen did not load')
+  const again = screen.getByRole('button', { name: 'Try again' })
+  again.focus()
+  fireEvent.click(again)
+  expect(fetchEngine).toHaveBeenCalledTimes(2)
+  expect(again).toHaveFocus()
+
+  await arrive()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(input()).toHaveFocus()
+})
+
+it('tries again by itself when a session opens after a failed request in advance', async () => {
+  vi.useFakeTimers()
+  const { rerender } = render(tree())
+  vi.advanceTimersByTime(50)
+  vi.useRealTimers()
+  await act(async () => {
+    answer.reject(new Error('missing file'))
+    await Promise.resolve()
+  })
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  rerender(tree('session-a'))
+  expect(fetchEngine).toHaveBeenCalledTimes(2)
+  await arrive()
+  expect(input()).toBeInTheDocument()
+})
