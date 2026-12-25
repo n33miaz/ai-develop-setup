@@ -356,7 +356,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** USD faturável, percentual de cota, turnos e tempo definidos no pacote de cada tarefa. Para chamadas diretas, o teto mensal de custo estimado é compartilhado pelo adaptador de API e configurado em `monthly_cap_usd` ([`defaults/api-adapter.toml`](../defaults/api-adapter.toml)). O padrão é `enabled = false` e teto sem valor.
 - **Mitigação existente.** O núcleo avalia o consumo observado por tarefa e calcula uma rota alternativa quando há cota ([orçamento e roteamento](../crates/core/README.md#orçamento-e-roteamento)). No fluxo de chamadas diretas, o adaptador calcula o pior caso pela tarifa do provedor e consulta a [guarda mensal do núcleo](../crates/core/src/spend.rs) antes de enviar. A guarda recusa se estiver desligada, se faltar teto, se o teto já tiver sido atingido ou se a estimativa exceder o saldo após descontar gasto e reservas em aberto. Após o envio, o adaptador liquida com o custo calculado a partir do uso informado quando válido, ou com a estimativa reservada. Se o transporte confirmar que nada saiu, devolve a reserva.
 - **Plano B.** Manter a rota manual em observação. Sem alternativa elegível, a proposta fica vazia. Manter as chamadas diretas desligadas com `enabled = false` e conferir o gasto na fatura do provedor.
-- **O que falta.** Na execução de tarefas, coletar o uso e aplicar a decisão de parada entre tentativas. O daemon ainda não usa o adaptador de API nem aplica o teto mensal. Faltam o transporte de rede, a leitura da chave no cofre e a integração com o livro-caixa para persistir os registros de uso e reconstruir a guarda com o total do mês.
+- **O que falta.** Na execução de tarefas, coletar o uso e aplicar a decisão de parada entre tentativas. Com `enabled = true`, o daemon monta na partida o adaptador de API, com transporte HTTPS, leitura da chave no cofre a cada envio e a guarda do teto mensal, mas nenhum comando da API local faz a chamada. Falta a integração com o livro-caixa para persistir os registros de uso e reconstruir a guarda com o total do mês.
 
 ### Reserva de gasto presa por falha no transporte
 
@@ -474,9 +474,9 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Exposição permanente (todo commit é público).
 - **Dono.** Mantenedor e CI.
 - **Teto.** Não se aplica.
-- **Mitigação existente.** Job `secrets` (gitleaks, configuração em `.gitleaks.toml`) bloqueia no CI; `.gitignore` exclui `.env*`, chaves, bancos e logs; [ADR 0016](adr/0016-sanitized-public-issue-per-delivery.md) para issues.
+- **Mitigação existente.** Job `secrets` (gitleaks, configuração em `.gitleaks.toml`) bloqueia no CI; job `terms` (termos proibidos) ligado no CI; `.gitignore` exclui `.env*`, chaves, bancos e logs; [ADR 0016](adr/0016-sanitized-public-issue-per-delivery.md) para issues.
 - **Plano B.** Mover issues para rastreador privado (condição de reversão da ADR 0016).
-- **O que falta.** O job `terms` (termos proibidos) só roda com a variável de repositório `TERMS_CHECK = on` e o segredo `FORBIDDEN_TERMS`; hoje a variável não está configurada e a conferência roda só localmente, antes do push.
+- **O que falta.** O job `terms` depende da variável de repositório `TERMS_CHECK = on` e do segredo `FORBIDDEN_TERMS`, configurados fora do git; com a variável desligada, a conferência roda só localmente, antes do push.
 
 ### Dependência com licença incompatível
 

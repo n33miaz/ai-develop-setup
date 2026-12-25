@@ -373,3 +373,53 @@ fn a_current_version_missing_from_the_journal_needs_a_receipt_to_offer_the_previ
     let local = Some(data_of(&data).into_os_string());
     assert!(rollback::run_command(false, true, local, &[]).is_err());
 }
+
+#[test]
+fn a_shortcut_whose_target_does_not_exist_is_reported_and_unhealthy() {
+    let data = TestDir::new();
+    let profile = TestDir::new();
+    install(&data, V1, b"one");
+    let config = InstallerConfig::defaults().unwrap();
+    let root = data_of(&data).join("ai-develop-setup");
+    let step = format!("shortcut:start_menu:{}.lnk", config.shortcut_name);
+    journal::append(
+        &journal::open(&root).unwrap(),
+        &config.apply_journal_file,
+        &step,
+        journal::Outcome::Done,
+        None,
+    )
+    .unwrap();
+    let link = PathBuf::from(&doctor(&data, &profile, ready()).shortcuts[0].path);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    fs::write(&link, b"link").unwrap();
+    let report = |target: PathBuf| {
+        let env = plan::UserEnv {
+            local_app_data: Some(data_of(&data).into_os_string()),
+            app_data: Some(data_of(&profile).join("roaming").into_os_string()),
+            user_profile: Some(data_of(&profile).join("home").into_os_string()),
+        };
+        collect_with(env, &[], ready(), move |_| Some(target.clone())).unwrap()
+    };
+
+    // `current` is a file, so nothing can exist below it.
+    let broken = report(root.join("current").join("ads-launcher.exe"));
+
+    assert!(broken.shortcuts[0].present);
+    assert_eq!(broken.shortcuts[0].target_present, Some(false));
+    assert!(!broken.healthy);
+    let sound = report(root.join("current"));
+    assert_eq!(sound.shortcuts[0].target_present, Some(true));
+    assert!(sound.healthy);
+}
+
+#[test]
+fn a_target_that_cannot_be_judged_locally_is_not_reported_as_missing() {
+    let missing = std::env::temp_dir().join("ads-missing-target");
+    assert_eq!(target_present(&missing), Some(false));
+    for unknown in ["%LOCALAPPDATA%/app/ads-launcher.exe", "relative.exe"] {
+        assert_eq!(target_present(Path::new(unknown)), None, "{unknown}");
+    }
+    #[cfg(windows)]
+    assert_eq!(target_present(Path::new(r"\\server\share\a.exe")), None);
+}

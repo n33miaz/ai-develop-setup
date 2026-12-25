@@ -2,7 +2,8 @@ name: Clean PC
 
 # Instala numa raiz temporária por usuário, inicia o lançador, confere a saúde do daemon,
 # desinstala e falha se sobrar arquivo do produto ou se algo fora das pastas do produto mudar
-# (ADR 0029). Também ensaia instalar e atualizar com pacotes sintéticos, sem rede.
+# (ADR 0029). Também ensaia instalar e atualizar com pacotes sintéticos, sem rede, e confere que o
+# atalho criado por um pacote de teste abre um arquivo que existe.
 # Fora do ci-ok até o instalador entrar na develop.
 on:
   workflow_dispatch:
@@ -46,7 +47,7 @@ jobs:
       CLEAN_PC_UNINSTALL: ""
       # Caminhos relativos ao LOCALAPPDATA do perfil de teste.
       CLEAN_PC_PRODUCT: "ai-develop-setup"
-      CLEAN_PC_LAUNCHER: "ai-develop-setup/current/ads-launcher.exe"
+      CLEAN_PC_LAUNCHER: "ai-develop-setup/ads-launcher.exe"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +87,48 @@ jobs:
           $e2e check-uninstall --base "$profile" --report "$RUNNER_TEMP/e2e-report.json" --exit-code "$code" --seeds "$RUNNER_TEMP/e2e-seeds.json" --snapshot "$RUNNER_TEMP/e2e-before.json"
       - name: Ensaio de instalação e atualização com pacotes sintéticos
         run: python -B tools/update_rehearsal.py --launcher "$GITHUB_WORKSPACE/target/release/ads-launcher.exe"
+      # Pacote de teste só com o lançador, assinado com uma chave descartável de bytes conhecidos.
+      - name: Instalar um pacote de teste
+        env:
+          E2E_LAUNCHER: ${{ github.workspace }}/target/release/ads-launcher.exe
+        run: |
+          work="$RUNNER_TEMP/clean-pc-start"
+          package="$work/out/ads-0.0.1-dev.1"
+          mkdir -p "$work/source" "$work/profile/Local" "$work/profile/Roaming" "$work/profile/User"
+          cp "$E2E_LAUNCHER" "$work/source/ads-launcher.exe"
+          python -c "import base64; print(base64.b64encode(bytes(range(32))).decode())" > "$work/test.key"
+          chmod 600 "$work/test.key"
+          python -B tools/package/build_package.py public-key --private-key "$work/test.key" > "$work/test.pub"
+          python -B tools/package/build_package.py build --source "$work/source" --version 0.0.1-dev.1 --out "$work/out" \
+            --commit 1111111111111111111111111111111111111111 --created-at 2030-01-03T10:00:00Z --private-key "$work/test.key"
+          python -m zipfile -e "$package.zip" "$package"
+          export LOCALAPPDATA="$work/profile/Local" APPDATA="$work/profile/Roaming" USERPROFILE="$work/profile/User"
+          "$E2E_LAUNCHER" --installer-apply --consent --package "$package" --public-key "$work/test.pub"
+          "$E2E_LAUNCHER" --doctor > "$work/doctor.json"
+      - name: Conferir que o atalho aponta para um arquivo que existe
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'clean-pc-start'
+          $link = Join-Path $work 'profile/Roaming/Microsoft/Windows/Start Menu/Programs/ai-develop-setup.lnk'
+          if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw 'atalho ausente' }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+          if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw "o destino do atalho não existe: $target" }
+          $expected = Join-Path $work "profile/Local/$env:CLEAN_PC_LAUNCHER"
+          if ((Get-Item -LiteralPath $target).FullName -ne (Get-Item -LiteralPath $expected).FullName) { throw "destino inesperado: $target" }
+          & $target --version
+          if ($LASTEXITCODE -ne 0) { throw 'o destino do atalho não executa' }
+          $shortcut = (Get-Content -LiteralPath (Join-Path $work 'doctor.json') -Raw | ConvertFrom-Json).shortcuts[0]
+          if (-not ($shortcut.registered -and $shortcut.target_present)) { throw 'o diagnóstico não reconhece o destino do atalho' }
+      - name: Desinstalar o pacote de teste
+        env:
+          E2E_LAUNCHER: ${{ github.workspace }}/target/release/ads-launcher.exe
+        run: |
+          profile="$RUNNER_TEMP/clean-pc-start/profile"
+          export LOCALAPPDATA="$profile/Local" APPDATA="$profile/Roaming" USERPROFILE="$profile/User"
+          "$E2E_LAUNCHER" --uninstall-apply --consent
+          for left in ads-launcher.exe current versions; do
+            if [ -e "$LOCALAPPDATA/$CLEAN_PC_PRODUCT/$left" ]; then echo "sobrou: $left" >&2; exit 1; fi
+          done
       - name: Perfil falso e foto do estado inicial
         if: env.CLEAN_PC_INSTALL != ''
         run: |

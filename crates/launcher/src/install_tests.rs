@@ -1216,3 +1216,73 @@ fn file_digest_gives_up_between_reads_once_the_deadline_passes() {
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(Instant::now() < deadline + pause * 10);
 }
+
+fn with_launcher(dir: &Path) -> io::Result<()> {
+    fs::write(dir.join(LAUNCHER_FILE), "launcher")
+}
+
+/// Creates the control folder where a launcher in `launcher_dir` puts it.
+fn start_from(launcher_dir: &Path) -> InstalledStart {
+    let mut config = crate::Config::load(None).unwrap();
+    let programs = crate::resolve_start(&mut config, launcher_dir).unwrap();
+    let control = ControlDir::open(&config.control_dir, &Identity::current().unwrap()).unwrap();
+    control.publish("state.json", b"{}").unwrap();
+    InstalledStart {
+        root: config.control_dir.parent().unwrap().to_owned(),
+        programs,
+    }
+}
+
+#[test]
+fn a_start_leaves_the_installed_version_verifiable_and_uninstallable() {
+    for from_root in [true, false] {
+        let root = root_in(&base());
+        root.install_version("1", with_launcher).unwrap();
+        root.install_version("2", with_launcher).unwrap();
+        let version = root.version_dir("2");
+
+        let start = start_from(if from_root { root.path() } else { &version });
+
+        assert_eq!(start.programs, version);
+        assert_eq!(start.root, root.path());
+        root.check_installed("2").unwrap();
+        root.inventory().unwrap();
+        #[cfg(windows)]
+        root.plan_uninstall().unwrap();
+        assert!(!version.join("launcher-control").exists());
+    }
+}
+
+#[test]
+fn a_loose_launcher_keeps_its_programs_and_control_folder_beside_it() {
+    let base = base();
+    let loose = base.join("ai-develop-setup");
+    fs::create_dir(&loose).unwrap();
+
+    let start = start_from(&loose);
+
+    assert_eq!((start.programs, start.root), (loose.clone(), loose));
+}
+
+#[test]
+fn a_start_without_the_current_version_is_refused_and_creates_nothing() {
+    let root = root_in(&base());
+    root.install_version("1", with_launcher).unwrap();
+    fs::write(root.pointer(), "2").unwrap();
+
+    let error = installed_start(root.path(), &[]).unwrap_err();
+
+    assert!(error.to_string().contains("--doctor"), "{error}");
+    assert!(!root.path().join("launcher-control").exists());
+}
+
+#[test]
+fn a_start_from_an_installation_without_its_pointer_is_refused() {
+    let root = root_in(&base());
+    root.install_version("1", with_launcher).unwrap();
+    fs::remove_file(root.pointer()).unwrap();
+
+    let error = installed_start(root.path(), &[]).unwrap_err();
+
+    assert!(error.to_string().contains("--doctor"), "{error}");
+}

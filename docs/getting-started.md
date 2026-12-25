@@ -18,7 +18,7 @@ Para fixar uma versão, use uma tag de pré-lançamento (`git tag --list "v0.1.0
 
 ## 2. Conferir
 
-A conferência do pacote (manifesto assinado e SHA-256 de cada arquivo) existe no lançador, mas o CI ainda não assina o manifesto e a lista de chaves embutidas está vazia ([Conferência do pacote](installer.md#conferência-do-pacote)). Hoje, confira o código pelo próprio Git e rode os testes:
+A conferência do pacote (manifesto assinado e SHA-256 de cada arquivo) existe no lançador ([Conferência do pacote](installer.md#conferência-do-pacote)), que traz embutida a chave pública de lançamento. O workflow `release-draft.yml` assina o manifesto, mas nenhuma versão assinada foi publicada. Quando houver uma, não pule a conferência da assinatura: siga [Verificação de uma publicação](release-verification.md). Hoje, confira o código pelo próprio Git e rode os testes:
 
 ```powershell
 cargo test --locked

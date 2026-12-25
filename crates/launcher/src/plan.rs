@@ -205,7 +205,8 @@ pub(crate) fn configured_shortcuts(
     Ok(Some(plan_shortcuts(&settings, &folders, SHORTCUT_TARGET)?))
 }
 
-const SHORTCUT_TARGET: &str = "current/ads-launcher.exe";
+/// The launcher in the product root: `current` is a file, so no path goes through it.
+const SHORTCUT_TARGET: &str = crate::install::LAUNCHER_FILE;
 
 fn folder_steps(steps: &mut Vec<Step>, prefix: &str, plan: &first_run::Plan, settings: &Settings) {
     for (index, folder) in plan.folders.iter().enumerate() {

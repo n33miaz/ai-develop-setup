@@ -43,8 +43,13 @@ pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
     let integer = |name| c.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
     let version = integer("user_version")?;
     let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-    match integer("application_id")? {
-        0 if version == 0 && objects == 0 => return Ok(false),
+    accepts(integer("application_id")?, version, objects == 0)
+}
+
+/// Whether a file with these marks holds this schema; `false` for one that holds nothing yet.
+pub(crate) fn accepts(id: i64, version: i64, no_objects: bool) -> Result<bool, MemoryError> {
+    match id {
+        0 if version == 0 && no_objects => return Ok(false),
         APPLICATION_ID if version > 0 => {}
         _ => return Err(MemoryError::NotAMemoryFile),
     }

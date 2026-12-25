@@ -2,7 +2,7 @@
 
 ## Como relatar uma vulnerabilidade
 
-Use o canal privado do GitHub: na aba **Security** deste repositório, escolha **Report a vulnerability** (relato privado de vulnerabilidade). O relato fica visível só para o mantenedor.
+Use o canal privado do GitHub: na aba **Security** deste repositório, escolha **Report a vulnerability**, ou abra direto o [formulário de relato privado](https://github.com/n33miaz/ai-develop-setup/security/advisories/new). O relato fica visível só para o mantenedor.
 
 **Não abra issue pública** para vulnerabilidade e não cole segredos, tokens, dados pessoais ou dados de terceiros em nenhum relato.
 
@@ -24,7 +24,7 @@ No Windows, o pipe é restrito ao usuário e o cliente confere quem serve o cana
 Na janela desktop, a porta e o token chegam à casca por um pipe anônimo herdado do lançador; a casca exige que o daemon prove conhecer o token antes de enviá-lo e repassa mensagens por IPC só à janela principal ([arquitetura](docs/architecture.md)).
 A pasta de controle do lançador e a pasta da auditoria são privadas da conta, e sinais de outra conta são ignorados.
 A abertura de ferramentas filtra o ambiente do processo filho.
-O log de eventos usa cifra autenticada e encadeamento por HMAC. A chave ainda não vem do cofre.
+O log de eventos usa cifra autenticada e encadeamento por HMAC. No Windows, o daemon cria a chave no cofre do sistema no primeiro uso e a lê de lá nas partidas seguintes; sem cofre disponível, a fila e as aprovações não abrem.
 O administrador da máquina fica fora do modelo. O que já existe e o que falta contra programas da mesma conta do usuário está nos riscos.
 Veja as mitigações e limites em [Riscos e mitigações](docs/risks.md).
 
