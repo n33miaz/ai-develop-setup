@@ -57,12 +57,12 @@ Os números de retenção, de captura e de busca são recomendações, não medi
 
 ## Isolamento de pastas de trabalho
 
-`isolation_violations` recebe o identificador e o diretório de trabalho de cada sessão que está no armazenamento compartilhado e devolve as que rodaram dentro de uma pasta da lista. Qualquer resultado reprova a conferência. Detalhes:
+`isolation_violations` recebe o identificador e o diretório de trabalho de cada sessão que está no armazenamento compartilhado e devolve as que rodaram dentro de uma pasta da lista, pela mesma conferência da captura e da exportação (`in_work_folder`). Qualquer resultado reprova a conferência. Detalhes:
 
-- a comparação é por componente do caminho: `C:\corp` não cobre `C:\corporate`; `..` e `.` são resolvidos antes;
+- a comparação é por componente do caminho: `C:\corp` não cobre `C:\corporate`; `.` é ignorado, e as grafias reconhecidas estão em "Decisão de captura";
 - `\` e `/` valem igual; só caminhos absolutos (unidade ou barra inicial) entram na lista; o prefixo `\\?\` antes de uma unidade é retirado, e outro caminho de dispositivo (`\\.\`, `\??\`, `\\?\UNC\`) é recusado na leitura, também em `capture_folders`;
 - com a lista vazia, nada é isolado e a conferência não acusa nada;
-- diretório relativo ou que sai da raiz não se prova fora, então conta como dentro quando há pastas na lista;
+- diretório relativo, com `..`, de rede ou de dispositivo não se prova fora, então conta como dentro quando há pastas na lista;
 - não há resolução de link simbólico nem de ponto de montagem.
 
 ## Decisão de captura

@@ -271,23 +271,6 @@ impl MemoryLayersPolicy {
         self.recorder.enabled && self.recorder.allow_paid_provider
     }
 
-    /// Whether a working directory is inside a work folder. A path that cannot
-    /// be resolved to an absolute one counts as inside when folders exist.
-    pub fn is_isolated(&self, cwd: &str) -> bool {
-        if self.isolation.work_folders.is_empty() {
-            return false;
-        }
-        let cs = self.isolation.case_sensitive;
-        let Some(path) = split_path(cwd, cs) else {
-            return true;
-        };
-        self.isolation
-            .work_folders
-            .iter()
-            .filter_map(|folder| split_path(folder, cs))
-            .any(|folder| path.starts_with(&folder))
-    }
-
     /// Whether `folder` is inside a work folder in any known spelling, or cannot be
     /// proven outside: empty, relative or with `..`, because a link may precede it.
     /// So is a network or device path, which may lead to a local folder, except a drive
@@ -370,11 +353,12 @@ impl MemoryLayersPolicy {
             .map(|parts| folder_text(&parts))
     }
 
-    /// Ids of stored sessions that ran inside a work folder. Any id here fails the check.
+    /// Ids of stored sessions inside a work folder, by `in_work_folder`. Any id here
+    /// fails the check.
     pub fn isolation_violations<'a>(&self, stored: &[SessionRecord<'a>]) -> Vec<&'a str> {
         stored
             .iter()
-            .filter(|session| self.is_isolated(session.cwd))
+            .filter(|session| self.in_work_folder(session.cwd))
             .map(|session| session.id)
             .collect()
     }

@@ -137,7 +137,7 @@ fn isolated(folders: &str) -> MemoryLayersPolicy {
 #[test]
 fn empty_work_folder_list_isolates_nothing() {
     let policy = defaults();
-    assert!(!policy.is_isolated("C:/work/a"));
+    assert!(!policy.in_work_folder("C:/work/a"));
     assert!(
         policy
             .isolation_violations(&[SessionRecord {
@@ -169,26 +169,38 @@ fn sessions_inside_a_work_folder_are_violations() {
             cwd: "C:/corporate",
         },
         SessionRecord {
-            id: "out-2",
+            id: "in-4",
             cwd: "C:/corp/../personal",
         },
         SessionRecord {
-            id: "out-3",
+            id: "in-5",
+            cwd: "\\\\?\\C:\\corp\\app",
+        },
+        SessionRecord {
+            id: "in-6",
+            cwd: "/c/corp",
+        },
+        SessionRecord {
+            id: "in-7",
+            cwd: "\\\\localhost\\c$\\corp",
+        },
+        SessionRecord {
+            id: "out-2",
             cwd: "D:/clients/y",
         },
     ];
     assert_eq!(
         policy.isolation_violations(&stored),
-        ["in-1", "in-2", "in-3"]
+        ["in-1", "in-2", "in-3", "in-4", "in-5", "in-6", "in-7"]
     );
 }
 
 #[test]
 fn unresolvable_cwd_fails_closed_only_when_folders_exist() {
     let policy = isolated("['C:/corp']");
-    assert!(policy.is_isolated("relative/dir"));
-    assert!(policy.is_isolated(""));
-    assert!(!defaults().is_isolated("relative/dir"));
+    assert!(policy.in_work_folder("relative/dir"));
+    assert!(policy.in_work_folder(""));
+    assert!(!defaults().in_work_folder("relative/dir"));
 }
 
 #[test]
@@ -196,8 +208,8 @@ fn case_sensitivity_is_a_parameter() {
     let text = replaced("work_folders = []", "work_folders = ['/srv/Corp']")
         .replace("case_sensitive = false", "case_sensitive = true");
     let policy = parse(&text).unwrap();
-    assert!(policy.is_isolated("/srv/Corp/a"));
-    assert!(!policy.is_isolated("/srv/corp/a"));
+    assert!(policy.in_work_folder("/srv/Corp/a"));
+    assert!(!policy.in_work_folder("/srv/corp/a"));
 }
 
 #[test]
@@ -658,6 +670,12 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
             for (folder, inside) in table {
                 let answer = listed.in_work_folder(folder);
                 assert_eq!(answer, inside, "{enabled} {entry} {folder}");
+                let stored = [SessionRecord {
+                    id: "s1",
+                    cwd: folder,
+                }];
+                let violation = !listed.isolation_violations(&stored).is_empty();
+                assert_eq!(violation, inside, "{enabled} {entry} {folder}");
             }
         }
         let empty = with("[]");
