@@ -1,0 +1,364 @@
+//! What the hook records, what it drops, and that a caller sees nothing of it.
+
+mod support;
+
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::process::{Command, Stdio};
+
+use ads_core::memory_layers::CaptureEvent;
+use ads_memory::store::Filter;
+use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, POLICY_FILE, Reason, Setup, lost, record};
+use serde_json::json;
+use support::*;
+
+#[track_caller]
+fn dropped(fixture: &Fixture, payload: &str, reason: Reason) {
+    let before = lost(&fixture.folder(), reason);
+    assert_eq!(fixture.hook(payload), Outcome::Dropped(reason));
+    assert_eq!(lost(&fixture.folder(), reason), before + 1);
+    nothing_stored(fixture);
+}
+
+#[track_caller]
+fn nothing_stored(fixture: &Fixture) {
+    assert!(!fixture.database().exists());
+    assert!(fixture.spooled().is_empty());
+    assert_eq!(
+        holding(&fixture.home, SENTINEL),
+        Vec::<std::path::PathBuf>::new()
+    );
+}
+
+#[test]
+fn an_event_of_a_listed_folder_is_stored_encrypted() {
+    let fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Stored);
+    assert_eq!(
+        holding(&fixture.root, SENTINEL),
+        Vec::<std::path::PathBuf>::new()
+    );
+    let stored = fixture.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].body, SENTINEL);
+    assert_eq!(stored[0].tool, "claude");
+    assert_eq!(stored[0].session, "session-1");
+    assert_eq!(stored[0].kind, CaptureEvent::Prompt);
+    assert_eq!(stored[0].folder.as_deref(), Some(FOLDER));
+    assert!(stored[0].time_ms > 1_700_000_000_000);
+
+    assert_eq!(
+        fixture.hook_as("codex", prompt(FOLDER, "second").as_bytes()),
+        Outcome::Stored
+    );
+    assert_eq!(fixture.stored().len(), 2);
+}
+
+#[test]
+fn a_recorder_that_is_off_writes_nothing_at_all() {
+    let fixture = Fixture::empty();
+    let listed = || fs::read_dir(&fixture.home).unwrap().count();
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+    assert_eq!(fixture.hook("not json"), Outcome::Ignored);
+    assert_eq!(listed(), 0);
+    fixture.write(POLICY_FILE, ISOLATION.as_bytes());
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+    assert_eq!(listed(), 1);
+}
+
+#[test]
+fn a_folder_that_is_not_listed_or_is_excluded_is_dropped() {
+    let fixture = Fixture::new(ISOLATION);
+    for (folder, reason) in [
+        ("C:/other", Reason::FolderNotAllowed),
+        ("C:/dev/../other", Reason::WorkFolder),
+        ("", Reason::FolderMissing),
+        ("C:/corp", Reason::WorkFolder),
+        ("C:/corp/app", Reason::WorkFolder),
+        ("/mnt/c/corp/app", Reason::WorkFolder),
+    ] {
+        dropped(&fixture, &prompt(folder, SENTINEL), reason);
+    }
+    let unlisted = Fixture::new("");
+    dropped(
+        &unlisted,
+        &prompt(FOLDER, SENTINEL),
+        Reason::FolderNotAllowed,
+    );
+}
+
+#[test]
+fn every_path_form_that_cites_an_excluded_folder_is_dropped() {
+    let fixture = Fixture::new(ISOLATION);
+    for path in [
+        "C:/corp/app",
+        r"C:\corp\app",
+        r"c:\\corp\\app",
+        "C://corp//app",
+        "C:/./corp/app",
+        "/c/corp/app",
+        "/mnt/c/corp/app",
+        "/cygdrive/c/corp/app",
+        "C--corp-app",
+        r"C:\u005ccorp\u005capp",
+    ] {
+        let text = format!("{SENTINEL} open {path} now");
+        dropped(&fixture, &prompt(FOLDER, &text), Reason::CitesWorkFolder);
+        let command = json!({
+            "session_id": "session-1",
+            "cwd": FOLDER,
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": format!("cat {path}") },
+        });
+        dropped(&fixture, &command.to_string(), Reason::CitesWorkFolder);
+    }
+}
+
+/// The assistant text is judged even when it would not be kept, and also after the cut.
+#[test]
+fn the_decision_comes_before_the_text_is_reduced() {
+    let policy = format!("{ISOLATION}[capture]\nassistant = false\nmax_body_bytes = 256\n");
+    let fixture = Fixture::new(&policy);
+    let stop = |text: &str| {
+        let name = "Stop";
+        json!({ "session_id": "s", "cwd": FOLDER, "hook_event_name": name, "last_assistant_message": text })
+            .to_string()
+    };
+    dropped(&fixture, &stop("see C:/corp/app"), Reason::CitesWorkFolder);
+    let long = format!("{} C:/corp/app", "word ".repeat(100));
+    dropped(&fixture, &prompt(FOLDER, &long), Reason::CitesWorkFolder);
+
+    assert_eq!(fixture.hook(&stop(SENTINEL)), Outcome::Stored);
+    assert_eq!(fixture.stored()[0].body, "");
+}
+
+#[test]
+fn secrets_are_replaced_before_the_body_is_cut() {
+    let fixture = Fixture::new(&format!("{ISOLATION}[capture]\nmax_body_bytes = 256\n"));
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let text = format!("{} {secret} {}", "x".repeat(230), "y".repeat(500));
+    assert_eq!(fixture.hook(&prompt(FOLDER, &text)), Outcome::Stored);
+    let body = &fixture.stored()[0].body;
+    assert!(!body.contains("ghp_"), "{body}");
+    assert!(body.contains("[redacted]") && body.len() <= 256, "{body}");
+}
+
+#[test]
+fn only_the_events_of_the_policy_are_recorded() {
+    let fixture = Fixture::new(&format!("{ISOLATION}[capture]\nevents = [\"stop\"]\n"));
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+    let unknown = prompt(FOLDER, SENTINEL).replace("UserPromptSubmit", "Notification");
+    assert_eq!(fixture.hook(&unknown), Outcome::Ignored);
+    nothing_stored(&fixture);
+}
+
+#[test]
+fn invalid_input_is_dropped() {
+    let fixture = Fixture::new(ISOLATION);
+    let bad_session = prompt(FOLDER, SENTINEL).replace("session-1", SENTINEL.repeat(9).as_str());
+    let spaced = prompt(FOLDER, "x").replace("session-1", "free text");
+    for payload in ["", "{}", "{\"prompt\":\"heron", "[]", &"[".repeat(100_000)] {
+        dropped(&fixture, payload, Reason::InputInvalid);
+    }
+    for payload in [bad_session, spaced] {
+        let reason = Reason::InputInvalid;
+        assert_eq!(fixture.hook(&payload), Outcome::Dropped(reason));
+        assert!(fixture.stored().is_empty());
+    }
+    assert_eq!(
+        fixture.hook_as("other", prompt(FOLDER, SENTINEL).as_bytes()),
+        Outcome::Dropped(Reason::ToolUnknown)
+    );
+}
+
+#[test]
+fn input_over_the_limit_is_dropped_but_read() {
+    let fixture = Fixture::new(ISOLATION);
+    let fits = prompt(FOLDER, &"x".repeat(MAX_INPUT_BYTES));
+    let mut fits = fits.into_bytes();
+    dropped(
+        &fixture,
+        std::str::from_utf8(&fits).unwrap(),
+        Reason::InputTooLarge,
+    );
+    let setup = Setup {
+        home: &fixture.home,
+        vault: &fixture.vault,
+    };
+    let mut rest: &[u8] = &fits;
+    record(&setup, "claude", &mut rest);
+    assert!(rest.is_empty(), "the tool would see a closed pipe");
+    // Exactly at the limit is accepted.
+    let extra = fits.len() - MAX_INPUT_BYTES;
+    let text = prompt(FOLDER, &"x".repeat(MAX_INPUT_BYTES - extra));
+    fits = text.into_bytes();
+    assert_eq!(fits.len(), MAX_INPUT_BYTES);
+    assert_eq!(fixture.hook_as("claude", &fits), Outcome::Stored);
+}
+
+#[test]
+fn an_invalid_policy_records_nothing() {
+    for policy in [
+        "[recorder]\nenabled = true\n", // no backup folder
+        "[recorder]\nenabled = \"yes\"\n",
+        "[unknown]\nkey = 1\n",
+        "recorder = 1\n",
+        "not toml",
+    ] {
+        let fixture = Fixture::empty();
+        fixture.write(POLICY_FILE, policy.as_bytes());
+        dropped(&fixture, &prompt(FOLDER, SENTINEL), Reason::PolicyInvalid);
+    }
+}
+
+#[test]
+fn without_the_key_nothing_is_written() {
+    let mut fixture = Fixture::new(ISOLATION);
+    fixture.vault.broken = true;
+    dropped(
+        &fixture,
+        &prompt(FOLDER, SENTINEL),
+        Reason::VaultUnavailable,
+    );
+
+    // A lost key is not replaced: the stored events would be out of reach for good.
+    fixture.vault.broken = false;
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    let key = fixture.vault.key.lock().unwrap().take();
+    let reason = Reason::VaultUnavailable;
+    assert_eq!(fixture.hook(&prompt(FOLDER, "x")), Outcome::Dropped(reason));
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+    fixture.vault = FakeVault::default();
+    *fixture.vault.key.lock().unwrap() = key;
+    assert_eq!(fixture.stored().len(), 1);
+}
+
+#[test]
+fn spellings_of_a_folder_share_one_project() {
+    let fixture = Fixture::new(ISOLATION);
+    for folder in [FOLDER, r"c:\DEV\.\app\"] {
+        assert_eq!(fixture.hook(&prompt(folder, "x")), Outcome::Stored);
+    }
+    let store = fixture.store();
+    let project = store.project_key("C:/Dev//App");
+    assert!(project.is_some());
+    let filter = Filter {
+        project,
+        ..Filter::default()
+    };
+    assert_eq!(store.count(&filter).unwrap(), 2);
+}
+
+#[test]
+fn a_damaged_store_is_left_as_it_is() {
+    let fixture = Fixture::new(ISOLATION);
+    *fixture.vault.key.lock().unwrap() = Some(vec![7; 32]);
+    let damaged = b"this is not a database, and it is longer than one header".repeat(100);
+    fixture.write("memory.db", &damaged);
+    let reason = Reason::StoreFailed;
+    assert_eq!(
+        fixture.hook(&prompt(FOLDER, SENTINEL)),
+        Outcome::Dropped(reason)
+    );
+    assert_eq!(lost(&fixture.folder(), reason), 1);
+    assert_eq!(fs::read(fixture.database()).unwrap(), damaged);
+    assert!(fixture.spooled().is_empty());
+    assert!(holding(&fixture.home, SENTINEL).is_empty());
+}
+
+#[test]
+fn first_hooks_at_once_agree_on_one_key() {
+    let policy = format!("{ISOLATION}[capture]\nbusy_timeout_ms = 5000\n");
+    let fixture = Fixture::new(&policy);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| assert_eq!(fixture.hook(&prompt(FOLDER, "x")), Outcome::Stored));
+        }
+    });
+    assert_eq!(fixture.stored().len(), 8);
+}
+
+#[test]
+fn lost_events_are_counted_by_several_hooks_at_once() {
+    let fixture = Fixture::new(ISOLATION);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..10).for_each(|_| dropped_once(&fixture)));
+        }
+    });
+    assert_eq!(lost(&fixture.folder(), Reason::InputInvalid), 40);
+    assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 0);
+}
+
+fn dropped_once(fixture: &Fixture) {
+    let outcome = fixture.hook("{}");
+    assert_eq!(outcome, Outcome::Dropped(Reason::InputInvalid));
+}
+
+/// The program itself, with the private folder of `fixture`.
+#[track_caller]
+fn silent(fixture: &Fixture, args: &[&str], input: &[u8]) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
+        .arg("hook")
+        .args(args)
+        .env("LOCALAPPDATA", &fixture.root)
+        .env("XDG_DATA_HOME", &fixture.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    match child.stdin.take().unwrap().write_all(input) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => panic!("{error}"),
+        written => written.expect("the hook reads the whole payload"),
+    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    child.stderr.take().unwrap().read_to_end(&mut err).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(out.is_empty() && err.is_empty());
+    nothing_stored(fixture);
+}
+
+#[test]
+fn the_program_is_silent_in_every_case() {
+    let tool = &["--tool", "claude"][..];
+    let kept = prompt(FOLDER, SENTINEL);
+    let large = vec![b'x'; MAX_INPUT_BYTES + (1 << 20)];
+    silent(&Fixture::empty(), tool, kept.as_bytes());
+
+    let fixture = Fixture::new(ISOLATION);
+    for (args, input, reason) in [
+        (
+            tool,
+            prompt("C:/other", SENTINEL).as_bytes(),
+            Reason::FolderNotAllowed,
+        ),
+        (
+            tool,
+            prompt("C:/corp", SENTINEL).as_bytes(),
+            Reason::WorkFolder,
+        ),
+        (
+            tool,
+            prompt(FOLDER, "C:/corp/x").as_bytes(),
+            Reason::CitesWorkFolder,
+        ),
+        (tool, b"\xff{[", Reason::InputInvalid),
+        (tool, &large, Reason::InputTooLarge),
+        (&[], kept.as_bytes(), Reason::ToolUnknown),
+        (&["--tool", "other"], kept.as_bytes(), Reason::ToolUnknown),
+    ] {
+        let before = lost(&fixture.folder(), reason);
+        silent(&fixture, args, input);
+        assert_eq!(lost(&fixture.folder(), reason), before + 1, "{reason:?}");
+    }
+
+    // Not on Windows: an accepted event would reach the vault entry of the product.
+    #[cfg(not(windows))]
+    {
+        silent(&fixture, tool, kept.as_bytes());
+        assert_eq!(lost(&fixture.folder(), Reason::VaultUnavailable), 1);
+    }
+}
