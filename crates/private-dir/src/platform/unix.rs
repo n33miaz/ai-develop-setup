@@ -4,8 +4,12 @@
 
 use std::fs::File;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, renameat, statat, unlinkat,
@@ -18,6 +22,12 @@ const ENTRY: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
 pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     let flags = ENTRY | OFlags::RDONLY | OFlags::DIRECTORY;
     Ok(open(path, flags, Mode::empty())?)
+}
+
+/// Where the open folder is now, as the kernel tells.
+#[cfg(target_os = "linux")]
+pub(super) fn path_of(dir: &OwnedFd) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
 #[cfg(any(test, feature = "test-support"))]

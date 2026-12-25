@@ -288,6 +288,10 @@ impl ControlDir {
     }
 
     fn checked(path: &Path, local: &Identity, _strict: bool) -> io::Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = BEFORE_OPEN.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
         let refuse = |reason| refusal("folder", path, reason);
         #[cfg(windows)]
         let dir = {
@@ -326,6 +330,26 @@ impl ControlDir {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The real path of the folder that is held, also when a link in the given path leads to
+    /// another one by now. It is an error when no path can be shown to lead to the held folder.
+    pub fn real_path(&self) -> io::Result<PathBuf> {
+        #[cfg(target_os = "linux")]
+        let real = unix::path_of(&self.dir)?;
+        #[cfg(not(target_os = "linux"))]
+        let real = self.path.canonicalize()?;
+        #[cfg(unix)]
+        let same = unix::same(
+            &unix::stat(&unix::open_dir(&real)?)?,
+            &unix::stat(&self.dir)?,
+        );
+        #[cfg(windows)]
+        let same = win::file_id(&win::open_dir(&real)?)? == win::file_id(&self.dir)?;
+        if !same {
+            return Err(io::Error::other("the path leads to another folder by now"));
+        }
+        Ok(real)
     }
 
     /// Requires an existing file to belong to the current user and grant access only to
@@ -590,6 +614,9 @@ impl ControlDir {
 thread_local! {
     /// Runs once between the check of a signal and its removal, to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once before the next folder is opened, to stand in for a race.
+    pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `sync_directory`, to stand in for a failed flush.
     pub static SYNC_DIRECTORY_FAILURE: std::cell::RefCell<Option<io::Error>> =

@@ -379,6 +379,56 @@ fn a_link_does_not_hide_an_excluded_target() {
     assert!(names(&real.join("sub")).is_empty());
 }
 
+/// Makes `link` lead to the folder `to`. On Windows it is a junction, which needs no privilege.
+fn point(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(link);
+        std::os::unix::fs::symlink(to, link).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(link);
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, to])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Two private folders, each with a private `sub`, and a link that leads to the first one.
+fn two_folders_and_a_link(folder: &Path) -> [PathBuf; 3] {
+    let [first, second, link] = ["first", "second", "link"].map(|name| folder.join(name));
+    for path in [&first, &second] {
+        ControlDir::open_user_owned(path, true).unwrap();
+        ControlDir::open_user_owned(&path.join("sub"), true).unwrap();
+    }
+    point(&link, &first);
+    [first, second, link]
+}
+
+/// The checks and the file are of one folder, whatever the link in the way becomes.
+#[test]
+fn a_link_that_changes_before_the_folder_is_opened_does_not_hide_an_excluded_one() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let [first, second, link] = two_folders_and_a_link(&folder);
+    let policy = policy(true, &[second.to_str().unwrap()]);
+    let target = link.join("sub/out.jsonl");
+    let to = second.clone();
+    ads_private_dir::BEFORE_OPEN.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || point(&link, &to)));
+    });
+    let done = export(&store, &policy, &Filter::default(), &target, PAGE);
+    assert_eq!(done, Err(ExportError::TargetExcluded));
+    for path in [first, second] {
+        assert!(names(&path.join("sub")).is_empty(), "{path:?}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_folder_must_be_private_and_the_file_is() {

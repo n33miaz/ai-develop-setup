@@ -18,6 +18,37 @@ fn only_the_codes_of_a_held_file_are_held() {
     assert!(!is_held(&ErrorKind::PermissionDenied.into()));
 }
 
+#[cfg(unix)]
+#[test]
+fn the_real_path_is_of_the_folder_that_is_held() {
+    use ads_private_dir::ControlDir;
+    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let root = root.join(format!("real-{}-{stamp}", std::process::id()));
+    for name in ["", "first", "first/sub", "second", "second/sub"] {
+        ControlDir::open_user_owned(&root.join(name), true).unwrap();
+    }
+    let (link, sub) = (root.join("link"), root.join("first/sub"));
+    symlink(root.join("first"), &link).unwrap();
+    let held = ControlDir::open_user_owned(&link.join("sub"), false).unwrap();
+    assert_eq!(held.real_path().unwrap(), sub.canonicalize().unwrap());
+
+    fs::remove_file(&link).unwrap();
+    symlink(root.join("second"), &link).unwrap();
+    match held.real_path() {
+        Ok(real) => assert_eq!(real, sub.canonicalize().unwrap()),
+        Err(error) if cfg!(target_os = "linux") => panic!("{error}"),
+        // Elsewhere the system is not asked where the folder is, and the changed path is refused.
+        Err(_) => {}
+    }
+    fs::remove_dir(&sub).unwrap();
+    assert!(held.real_path().is_err(), "the folder is gone");
+}
+
 #[cfg(windows)]
 mod windows {
     use super::is_held;

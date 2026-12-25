@@ -373,8 +373,9 @@ fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
 }
 
 /// Holds the folder of `target` after the checks the store makes for its own, and refuses one
-/// that the policy excludes, by its given path or by its real one. Refuses the name of a journal
-/// of the store. Creates nothing.
+/// that the policy excludes, by its given path or by its real one. The real one is that of the
+/// folder already held, so a link that changes meanwhile does not separate the two. Refuses the
+/// name of a journal of the store. Creates nothing.
 fn hold_folder(
     store: &Store,
     policy: &MemoryLayersPolicy,
@@ -396,7 +397,11 @@ fn hold_folder(
     if policy.in_work_folder(&given) {
         return Err(ExportError::TargetExcluded);
     }
-    let real = folder.canonicalize()?;
+    if !Identity::current()?.creates_as_user() {
+        return Err(MemoryError::ElevatedSession.into());
+    }
+    let held = ControlDir::open_user_owned(folder, false)?;
+    let real = held.real_path()?;
     if is_network_path(&real) {
         return Err(MemoryError::NetworkPath.into());
     }
@@ -411,10 +416,7 @@ fn hold_folder(
     {
         return Err(MemoryError::InvalidPath.into());
     }
-    if !Identity::current()?.creates_as_user() {
-        return Err(MemoryError::ElevatedSession.into());
-    }
-    Ok(ControlDir::open_user_owned(folder, false)?)
+    Ok(held)
 }
 
 /// The file while it is written, under a name of its own. Removed when dropped, unless published.
