@@ -133,6 +133,30 @@ fn object_current_usage_ignores_output_tokens() {
 }
 
 #[test]
+fn null_usage_fields_count_as_absent() {
+    for (window, expected) in [
+        (
+            r#"{"current_usage":{"input_tokens":173400,
+                "cache_creation_input_tokens":null,"cache_read_input_tokens":null}}"#,
+            "context 173k/250k | switch in 77k",
+        ),
+        (
+            r#"{"current_usage":{"input_tokens":3000,
+                "cache_creation_input_tokens":null,"cache_read_input_tokens":170400}}"#,
+            "context 173k/250k | switch in 77k",
+        ),
+        (
+            r#"{"current_usage":{"input_tokens":null},"used_percentage":25.5,
+                "context_window_size":200000}"#,
+            "context 51k/250k | switch in 199k",
+        ),
+    ] {
+        let input = format!(r#"{{"context_window":{window}}}"#);
+        assert_eq!(line(&input).as_deref(), Some(expected), "{input}");
+    }
+}
+
+#[test]
 fn percentage_of_window_size() {
     let input = r#"{"context_window":{"current_usage":null,"used_percentage":25.5,
         "context_window_size":200000}}"#;
@@ -164,6 +188,8 @@ fn unknown_shapes_print_nothing() {
         r#"{"context_window":{"current_usage":-1}}"#,
         r#"{"context_window":{"current_usage":{"output_tokens":5}}}"#,
         r#"{"context_window":{"current_usage":{"input_tokens":"5"}}}"#,
+        r#"{"context_window":{"current_usage":{"input_tokens":null}}}"#,
+        r#"{"context_window":{"current_usage":{"input_tokens":5,"cache_read_input_tokens":"5"}}}"#,
         r#"{"context_window":{"used_percentage":50}}"#,
         r#"{"context_window":{"used_percentage":101,"context_window_size":200000}}"#,
         r#"{"context_window":{"used_percentage":50,"context_window_size":0}}"#,
