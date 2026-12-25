@@ -369,6 +369,19 @@ fn network_and_relative_paths_are_refused() {
     }
 }
 
+/// SQLite would open another file than the one that was checked.
+#[cfg(windows)]
+#[test]
+fn a_name_that_windows_reads_as_another_is_refused() {
+    for name in ["memory.db.", "memory.db ", "nul", "NUL.db", "com1"] {
+        let folder = private_folder();
+        let refused = open_with(&folder.join(name), 7).map(drop);
+        assert_eq!(refused, Err(MemoryError::InvalidPath), "{name:?}");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "{name:?}");
+    }
+    drop(open(&private_folder().join("memory .db")));
+}
+
 #[test]
 fn a_folder_or_file_that_is_not_private_is_refused() {
     // A folder made without a private access list, as any program would.

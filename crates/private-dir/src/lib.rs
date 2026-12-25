@@ -357,9 +357,7 @@ impl ControlDir {
     #[cfg(windows)]
     pub fn check_user_owned_file_if_present(&self, name: &str) -> io::Result<()> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
-        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
-            return Err(refuse("does not have a plain file name"));
-        }
+        self.check_name(name)?;
         let file = match win::open_for_inspection(&self.dir, name) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -374,7 +372,9 @@ impl ControlDir {
     /// Opens a plain, user-owned file relative to this private folder.
     pub fn open_private_file(&self, name: &str) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
-        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        self.check_name(name)?;
+        #[cfg(unix)]
+        if name.contains(['\\', ':']) {
             return Err(refuse("does not have a plain file name"));
         }
         #[cfg(windows)]
@@ -410,6 +410,7 @@ impl ControlDir {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
         #[cfg(windows)]
         {
+            self.check_name(name)?;
             let file = win::open_or_create(&self.dir, name, &self.local)?;
             if win::kind(&file)? != Kind::File {
                 return Err(refuse("is not a plain file"));
@@ -618,6 +619,7 @@ impl ControlDir {
     ) -> io::Result<Signal> {
         #[cfg(windows)]
         {
+            self.check_name(name)?;
             let file = match win::open_to_remove(&self.dir, name) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -735,54 +737,6 @@ mod tests {
         Security {
             owner: owner.into(),
             dacl: Some(entries.to_vec()),
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_child_name_is_one_that_ordinary_programs_can_open() {
-        for name in [
-            "",
-            ".",
-            "..",
-            "a/b",
-            "a\\b",
-            "a:b",
-            "a\0b",
-            "out.",
-            "out ",
-            "out. .",
-            "nul",
-            "NUL",
-            "Con",
-            "prn.txt",
-            "aux.tar.gz",
-            "nul .txt",
-            "com1",
-            "COM9.jsonl",
-            "lpt1",
-            "LPT9.x",
-            "com\u{b9}",
-            "CONIN$",
-            "conout$",
-        ] {
-            assert!(check_child_name(name).is_err(), "{name:?}");
-        }
-        for name in [
-            "out.jsonl",
-            ".hidden",
-            "a b",
-            "a..b",
-            "null",
-            "nul-1",
-            "console",
-            "com",
-            "com0",
-            "com10",
-            "lpt",
-            "x.nul",
-        ] {
-            assert!(check_child_name(name).is_ok(), "{name:?}");
         }
     }
 

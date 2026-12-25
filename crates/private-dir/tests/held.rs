@@ -104,7 +104,7 @@ fn a_file_that_replaced_the_new_one_is_left_alone() {
 #[cfg(windows)]
 mod windows {
     use super::{folder, is_held};
-    use ads_private_dir::ControlDir;
+    use ads_private_dir::{ControlDir, check_child_name};
     use std::fs::{File, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -165,5 +165,79 @@ mod windows {
         drop(last);
         folder.check_user_owned_file_if_present("listed").unwrap();
         folder.lock_file("listed").unwrap();
+    }
+
+    /// Names that ordinary programs do not open, or that they take for another file.
+    const REFUSED: &[&str] = &[
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a\0b",
+        "out.",
+        "out ",
+        "out. .",
+        "nul",
+        "NUL",
+        "Con",
+        "prn.txt",
+        "aux.tar.gz",
+        "nul .txt",
+        "com1",
+        "COM9.jsonl",
+        "lpt1",
+        "LPT9.x",
+        "com\u{b9}",
+        "CONIN$",
+        "conout$",
+    ];
+
+    const ACCEPTED: &[&str] = &[
+        "out.jsonl",
+        ".hidden",
+        "a b",
+        "a..b",
+        "null",
+        "nul-1",
+        "console",
+        "com",
+        "com0",
+        "com10",
+        "lpt",
+        "x.nul",
+    ];
+
+    #[test]
+    fn every_entry_takes_only_a_name_that_ordinary_programs_can_open() {
+        let folder = ControlDir::open_user_owned(&folder("names"), true).unwrap();
+        type Entry = fn(&ControlDir, &str) -> std::io::Result<()>;
+        // In this order an accepted name is created, looked at and, by the signal, removed.
+        let entries: [(&str, Entry); 6] = [
+            ("check", |_, name| check_child_name(name)),
+            ("lock", |dir, name| dir.lock_file(name).map(drop)),
+            ("open", |dir, name| dir.open_private_file(name).map(drop)),
+            ("owned", ControlDir::check_user_owned_file_if_present),
+            ("exists", |dir, name| dir.has_entry(name).map(drop)),
+            ("signal", |dir, name| dir.signal(name, true).map(drop)),
+        ];
+        for name in ACCEPTED {
+            for (entry, run) in entries {
+                run(&folder, name).unwrap_or_else(|error| panic!("{entry} {name:?}: {error}"));
+            }
+            assert!(!folder.has_entry(name).unwrap(), "{name:?}");
+        }
+        let mut accepted = Vec::new();
+        for name in REFUSED {
+            for (entry, run) in entries {
+                // Another error is of the system, which was given the name.
+                let refused = run(&folder, name).err();
+                if !refused.is_some_and(|error| error.to_string().contains("file name")) {
+                    accepted.push((entry, name));
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:?}");
     }
 }

@@ -297,6 +297,8 @@ pub(crate) fn location(path: &Path) -> Result<(&Path, &str), MemoryError> {
     // A colon would name a stream of another file on Windows.
     let name = name.filter(|name| !name.contains(':'));
     let (folder, name) = folder.zip(name).ok_or(MemoryError::InvalidPath)?;
+    #[cfg(windows)]
+    ads_private_dir::check_child_name(name).map_err(|_| MemoryError::InvalidPath)?;
     if !Identity::current().map_err(access_error)?.creates_as_user() {
         return Err(MemoryError::ElevatedSession);
     }
