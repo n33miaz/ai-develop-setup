@@ -2,7 +2,7 @@
 
 use ads_core::memory_layers::CaptureEvent;
 use ads_memory::schema::{APPLICATION_ID, SCHEMA_VERSION};
-use ads_memory::store::{MemoryError, Record, Store, Written, default_path};
+use ads_memory::store::{MemoryError, Normalize, Record, Store, Written, default_path};
 use ads_private_dir::ControlDir;
 use ads_storage::StorageError;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
@@ -58,10 +58,15 @@ fn database() -> PathBuf {
     private_folder().join("memory.db")
 }
 
+/// Stands in for the normalization of the policy, which these tests do not depend on.
+fn absolute() -> Normalize {
+    Box::new(|folder| folder.starts_with('/').then(|| vec![folder.to_owned()]))
+}
+
 const PATIENT: Duration = Duration::from_secs(5);
 
 fn open_with(path: &Path, key: u8) -> Result<Store, MemoryError> {
-    Store::open(path, keys(key), PATIENT)
+    Store::open(path, keys(key), absolute(), PATIENT)
 }
 
 fn open(path: &Path) -> Store {
@@ -143,7 +148,7 @@ fn a_wrong_key_is_refused_and_the_file_stays_unchanged() {
     assert_eq!(open_with(&path, 8).unwrap_err(), MemoryError::WrongKey);
     let renamed = Box::new(Keys("memory-2", [7; 32]));
     assert_eq!(
-        Store::open(&path, renamed, PATIENT).unwrap_err(),
+        Store::open(&path, renamed, absolute(), PATIENT).unwrap_err(),
         MemoryError::Storage(StorageError::KeyUnavailable)
     );
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -177,6 +182,9 @@ fn a_value_moved_to_another_row_or_column_does_not_open() {
         "UPDATE event SET title = body WHERE id = 'e1'",
         "UPDATE event SET origin = 'imported' WHERE id = 'e1'",
         "UPDATE event SET kind = 'heron' WHERE id = 'e1'",
+        "UPDATE event SET project = zeroblob(32) WHERE id = 'e1'",
+        "UPDATE event SET project = NULL WHERE id = 'e1'",
+        "UPDATE event SET project = x'00' WHERE id = 'e1'",
         "UPDATE event SET size = size + 1 WHERE id = 'e1'",
     ] {
         let path = database();
@@ -279,7 +287,7 @@ fn stores_opened_at_once_in_one_process_lose_nothing() {
 #[test]
 fn a_locked_file_reports_busy_after_the_timeout() {
     let path = database();
-    let mut store = Store::open(&path, keys(7), Duration::from_millis(50)).unwrap();
+    let mut store = Store::open(&path, keys(7), absolute(), Duration::from_millis(50)).unwrap();
     let raw = Connection::open(&path).unwrap();
     raw.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = std::time::Instant::now();

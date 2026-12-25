@@ -8,6 +8,8 @@ pub const APPLICATION_ID: i64 = 0x4144_534d;
 pub const SCHEMA_VERSION: i64 = 1;
 
 /// `folder`, `title` and `body` hold a nonce followed by the ciphertext. Everything else is clear.
+/// `project` is a keyed hash of the folder, null when the folder is unknown or not absolute.
+/// `tombstone` keeps the id of a deleted event and when it was deleted, never its content.
 const STATEMENTS: &str = "
 CREATE TABLE file (
     one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -22,11 +24,18 @@ CREATE TABLE event (
     time_ms INTEGER NOT NULL,
     size INTEGER NOT NULL,
     origin TEXT NOT NULL,
+    project BLOB,
     folder BLOB NOT NULL,
     title BLOB NOT NULL,
     body BLOB NOT NULL
 ) STRICT;
 CREATE INDEX event_session ON event (session, time_ms);
+CREATE INDEX event_project ON event (project, time_ms, id);
+CREATE INDEX event_time ON event (time_ms, id);
+CREATE TABLE tombstone (
+    id TEXT NOT NULL PRIMARY KEY,
+    time_ms INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
 ";
 
 /// Whether the file already holds this schema; `false` for an empty file. Only reads.

@@ -1,19 +1,23 @@
-//! Opening the memory database and writing records to it.
+//! Opening the memory database, writing records to it and reading them back.
 
 use crate::schema;
 use ads_core::memory_layers::CaptureEvent;
 use ads_private_dir::{ControlDir, Identity, is_network_path};
 use ads_storage::StorageError;
 use ads_storage::cipher::{
-    AssociatedData, CipherError, Ciphertext, KeyId, KeyProvider, SecretKey, decrypt, encrypt_with,
-    key_check_with, provider_is_consistent, verify_key_check_with,
+    AssociatedData, ChainKey, CipherError, Ciphertext, KeyId, KeyProvider, SecretKey, decrypt,
+    encrypt_with, key_check_with, provider_is_consistent, verify_key_check_with,
 };
-use rusqlite::{Connection, OpenFlags, Row, TransactionBehavior, config::DbConfig};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, OpenFlags, Row, TransactionBehavior, config::DbConfig, params_from_iter,
+};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
+use zeroize::Zeroizing;
 
 /// Categories only: never a path, an id or any other data of the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +28,13 @@ pub enum MemoryError {
     ElevatedSession,
     WrongKey,
     NotAMemoryFile,
-    SchemaTooNew { found: i64, supported: i64 },
+    SchemaTooNew {
+        found: i64,
+        supported: i64,
+    },
     InvalidField(&'static str),
+    /// The code is of another selection, or the selection changed since.
+    CodeRefused,
     Storage(StorageError),
 }
 
@@ -44,6 +53,7 @@ impl fmt::Display for MemoryError {
                     "memory: update the program: the file has version {found}, newer than {supported}"
                 );
             }
+            Self::CodeRefused => "the code does not match what would be deleted now",
             Self::InvalidField(field) => return write!(f, "memory: invalid {field}"),
             Self::Storage(error) => return write!(f, "memory: {error:?}"),
         };
@@ -95,6 +105,81 @@ const KINDS: [(CaptureEvent, &str); 6] = [
     (CaptureEvent::End, "end"),
 ];
 
+fn kind_name(kind: CaptureEvent) -> &'static str {
+    let known = KINDS.iter().find(|(known, _)| *known == kind);
+    known.expect("every kind has a name").1
+}
+
+fn origin_name(imported: bool) -> &'static str {
+    if imported { "imported" } else { "recorded" }
+}
+
+/// Splits an absolute folder into its normalized components; `None` when it is not absolute.
+/// The caller gives the normalization of the policy, so that the store has no second one.
+pub type Normalize = Box<dyn Fn(&str) -> Option<Vec<String>> + Send>;
+
+/// Stands for a folder in the clear column `project`: a keyed hash, useless without the key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ProjectKey(pub [u8; 32]);
+
+impl fmt::Debug for ProjectKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProjectKey { .. }")
+    }
+}
+
+const PROJECT_LABEL: &[u8] = b"urn:ads:memory:project-key:1";
+
+/// Events by their clear columns. An absent field does not restrict.
+#[derive(Clone, Default)]
+pub struct Filter {
+    pub session: Option<String>,
+    pub project: Option<ProjectKey>,
+    pub tool: Option<String>,
+    pub kind: Option<CaptureEvent>,
+    /// First millisecond of the period.
+    pub from_ms: Option<i64>,
+    /// First millisecond after the period.
+    pub until_ms: Option<i64>,
+    pub imported: Option<bool>,
+}
+
+impl fmt::Debug for Filter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Filter { .. }")
+    }
+}
+
+impl Filter {
+    /// The condition after `WHERE` and the values of its parameters.
+    pub(crate) fn condition(&self) -> (String, Vec<Value>) {
+        let text = |text: &str| Value::Text(text.to_owned());
+        let parts = [
+            ("session =", self.session.as_deref().map(text)),
+            (
+                "project =",
+                self.project.map(|key| Value::Blob(key.0.into())),
+            ),
+            ("tool =", self.tool.as_deref().map(text)),
+            ("kind =", self.kind.map(|kind| text(kind_name(kind)))),
+            ("time_ms >=", self.from_ms.map(Value::Integer)),
+            ("time_ms <", self.until_ms.map(Value::Integer)),
+            (
+                "origin =",
+                self.imported.map(|imported| text(origin_name(imported))),
+            ),
+        ];
+        let (mut condition, mut values) = ("true".to_owned(), Vec::new());
+        for (part, value) in parts {
+            if let Some(value) = value {
+                condition += &format!(" AND {part} ?");
+                values.push(value);
+            }
+        }
+        (condition, values)
+    }
+}
+
 /// One event of a session. `folder`, `title` and `body` are encrypted; the rest stays clear.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Record {
@@ -120,23 +205,12 @@ impl fmt::Debug for Record {
 }
 
 impl Record {
-    fn kind_name(&self) -> &'static str {
-        let known = KINDS.iter().find(|(kind, _)| *kind == self.kind);
-        known.expect("every kind has a name").1
-    }
-
-    fn origin(&self) -> &'static str {
-        if self.imported {
-            "imported"
-        } else {
-            "recorded"
-        }
-    }
-
     /// Ties the value of `column` to its table, row, column and the clear columns of the row.
-    fn associated_data(&self, column: &str) -> Vec<u8> {
+    fn associated_data(&self, column: &str, project: Option<ProjectKey>) -> Vec<u8> {
         let row = (&self.id, &self.session, &self.tool, self.time_ms);
-        serde_json::json!(["event", column, row, self.kind_name(), self.origin()])
+        let (kind, origin) = (kind_name(self.kind), origin_name(self.imported));
+        let project = project.map(|key| key.0);
+        serde_json::json!(["event", column, row, kind, origin, project])
             .to_string()
             .into_bytes()
     }
@@ -162,6 +236,8 @@ pub struct Written {
     pub added: u64,
     /// The id was already stored; the stored record stays as it was.
     pub repeated: u64,
+    /// The id was deleted before, so the record was not stored again.
+    pub deleted_before: u64,
 }
 
 /// `memory.db` in the private folder of the user, inside the data folder that the environment
@@ -229,9 +305,10 @@ static OPENING: Mutex<()> = Mutex::new(());
 
 /// The open memory database of one user.
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     keys: Box<dyn KeyProvider + Send>,
     key: FileKey,
+    normalize: Normalize,
     /// Held so that the folder is not replaced while the file is open.
     _folder: ControlDir,
 }
@@ -247,6 +324,7 @@ impl Store {
     pub fn open(
         path: &Path,
         keys: Box<dyn KeyProvider + Send>,
+        normalize: Normalize,
         busy_timeout: Duration,
     ) -> Result<Self, MemoryError> {
         let name = path.file_name().and_then(|name| name.to_str());
@@ -269,6 +347,7 @@ impl Store {
             connection,
             keys,
             key,
+            normalize,
             _folder: folder,
         })
     }
@@ -281,18 +360,24 @@ impl Store {
         let behavior = TransactionBehavior::Immediate;
         let tx = self.connection.transaction_with_behavior(behavior)?;
         let mut written = Written::default();
-        for (record, [folder, title, body]) in records.iter().zip(&sealed) {
+        for (record, (project, [folder, title, body])) in records.iter().zip(&sealed) {
+            let sql = "SELECT EXISTS (SELECT 1 FROM tombstone WHERE id = ?1)";
+            if tx.query_row(sql, [&record.id], |row| row.get(0))? {
+                written.deleted_before += 1;
+                continue;
+            }
             let added = tx.execute(
-                "INSERT INTO event VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO event VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (id) DO NOTHING",
                 (
                     &record.id,
                     &record.session,
                     &record.tool,
-                    record.kind_name(),
+                    kind_name(record.kind),
                     record.time_ms,
                     record.body.len() as i64,
-                    record.origin(),
+                    origin_name(record.imported),
+                    project.map(|key| key.0),
                     folder,
                     title,
                     body,
@@ -313,25 +398,73 @@ impl Store {
         rows.collect()
     }
 
-    fn seal(&self, record: &Record) -> Result<[Vec<u8>; 3], MemoryError> {
+    /// How many events match.
+    pub fn count(&self, filter: &Filter) -> Result<u64, MemoryError> {
+        let (condition, values) = filter.condition();
+        let sql = format!("SELECT count(*) FROM event WHERE {condition}");
+        let mut query = self.connection.prepare(&sql)?;
+        let count: i64 = query.query_row(params_from_iter(values), |row| row.get(0))?;
+        Ok(count as u64)
+    }
+
+    /// Up to `limit` matching events, newest first. The next page starts after the time and id
+    /// of the last event of this one.
+    pub fn page(
+        &self,
+        filter: &Filter,
+        after: Option<(i64, &str)>,
+        limit: u32,
+    ) -> Result<Vec<Record>, MemoryError> {
+        let (mut condition, mut values) = filter.condition();
+        if let Some((time_ms, id)) = after {
+            condition += " AND (time_ms, id) < (?, ?)";
+            values.extend([Value::Integer(time_ms), Value::Text(id.to_owned())]);
+        }
+        values.push(Value::Integer(limit.into()));
+        let sql =
+            format!("SELECT * FROM event WHERE {condition} ORDER BY time_ms DESC, id DESC LIMIT ?");
+        let mut query = self.connection.prepare(&sql)?;
+        let rows = query.query_and_then(params_from_iter(values), |row| self.unseal(row))?;
+        rows.collect()
+    }
+
+    /// The key of a folder; `None` when the folder is not absolute.
+    pub fn project_key(&self, folder: &str) -> Option<ProjectKey> {
+        let parts = (self.normalize)(folder)?;
+        let parts: Vec<_> = parts.iter().map(|part| Some(part.as_bytes())).collect();
+        Some(ProjectKey(self.mac(PROJECT_LABEL, &parts)))
+    }
+
+    /// Keyed hash of `fields`, with a key derived from the memory key under `label`.
+    pub(crate) fn mac(&self, label: &[u8], fields: &[Option<&[u8]>]) -> [u8; 32] {
+        let derived = Zeroizing::new(ChainKey::derive(&self.key.1).mac(&[Some(label)]));
+        ChainKey::derive(&SecretKey::new(&derived)).mac(fields)
+    }
+
+    fn seal(&self, record: &Record) -> Result<(Option<ProjectKey>, [Vec<u8>; 3]), MemoryError> {
         record.check_names()?;
+        let folder = record.folder.as_deref().unwrap_or_default();
+        let project = self.project_key(folder);
         let seal = |column, text: &str| -> Result<Vec<u8>, MemoryError> {
-            let data = record.associated_data(column);
+            let data = record.associated_data(column, project);
             let data = AssociatedData(&[Some(&data)]);
             let (id, key) = &self.key;
             Ok(join(&encrypt_with(id, key, &data, text.as_bytes())?))
         };
-        Ok([
-            seal("folder", record.folder.as_deref().unwrap_or_default())?,
+        let sealed = [
+            seal("folder", folder)?,
             seal("title", &record.title)?,
             seal("body", &record.body)?,
-        ])
+        ];
+        Ok((project, sealed))
     }
 
     fn unseal(&self, row: &Row<'_>) -> Result<Record, MemoryError> {
         let altered = MemoryError::Storage(StorageError::Tampered);
         let kind: String = row.get("kind")?;
         let kind = KINDS.iter().find(|(_, name)| *name == kind);
+        let project = row.get::<_, Option<[u8; 32]>>("project");
+        let project = project.map_err(|_| altered)?.map(ProjectKey);
         let mut record = Record {
             id: row.get("id")?,
             session: row.get("session")?,
@@ -345,7 +478,7 @@ impl Store {
         };
         let open = |column| -> Result<String, MemoryError> {
             let sealed = split(&self.key.0, &row.get::<_, Vec<u8>>(column)?)?;
-            let data = record.associated_data(column);
+            let data = record.associated_data(column, project);
             let text = decrypt(&*self.keys, &AssociatedData(&[Some(&data)]), &sealed)?;
             String::from_utf8(text.to_vec()).map_err(|_| altered)
         };
