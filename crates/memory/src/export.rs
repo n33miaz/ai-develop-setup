@@ -11,7 +11,11 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
 
 /// The format of the file, with its version; the first line has it.
 pub const FORMAT: &str = "urn:ads:memory:export:1";
@@ -27,6 +31,9 @@ pub enum ExportError {
     TargetExists,
     /// The target is in a folder of `isolation.work_folders`.
     TargetExcluded,
+    /// The export failed, and a file of it could not be removed from the target folder. That file
+    /// is not encrypted.
+    FileLeft,
     Store(MemoryError),
 }
 
@@ -35,6 +42,7 @@ impl fmt::Display for ExportError {
         match self {
             Self::TargetExists => f.write_str("export: the target already exists"),
             Self::TargetExcluded => f.write_str("export: the policy excludes the target folder"),
+            Self::FileLeft => f.write_str("export: failed, and left a file that is not encrypted"),
             Self::Store(error) => write!(f, "export: {error}"),
         }
     }
@@ -132,7 +140,8 @@ fn kind_name(kind: CaptureEvent) -> &'static str {
 /// - with `isolation.drop_mentions`, an event whose title or body cites one of those folders is
 ///   left out alone, as it is not recorded either.
 ///
-/// The target appears only when it is complete, and an existing one is never replaced.
+/// The target appears only when it is complete, and an existing one is never replaced. A failure
+/// leaves no file, or is `FileLeft`.
 /// Everything is read in one transaction, so what others write meanwhile is not in the file.
 pub fn export(
     store: &Store,
@@ -145,7 +154,22 @@ pub fn export(
     if fs::symlink_metadata(target).is_ok() {
         return Err(ExportError::TargetExists);
     }
-    let (partial, file) = Partial::create(&folder)?;
+    let mut partial = Partial::create(&folder)?;
+    let done = write_file(store, policy, filter, page_events, &partial.file)
+        .and_then(|exported| partial.publish(&folder, target).map(|()| exported));
+    if done.is_err() {
+        partial.remove().map_err(|_| ExportError::FileLeft)?;
+    }
+    done
+}
+
+fn write_file(
+    store: &Store,
+    policy: &MemoryLayersPolicy,
+    filter: &Filter,
+    page_events: NonZeroU32,
+    file: &File,
+) -> Result<Exported, ExportError> {
     let mut out = BufWriter::new(file);
     let snapshot = store.connection.unchecked_transaction()?;
     // The widest counts keep the place of the first line, which is known only at the end.
@@ -160,8 +184,6 @@ pub fn export(
     write_spaces(&mut out, place - first.len())?;
     let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     file.sync_all()?;
-    drop(file);
-    partial.publish(&folder, target)?;
     Ok(exported)
 }
 
@@ -380,35 +402,89 @@ fn hold_folder(policy: &MemoryLayersPolicy, target: &Path) -> Result<ControlDir,
     Ok(ControlDir::open_user_owned(folder, false)?)
 }
 
-/// The file while it is written, under a name of its own. Removed when dropped.
-struct Partial(PathBuf);
+/// The file while it is written, under a name of its own. Removed when dropped, unless published.
+struct Partial {
+    /// On Windows, the one handle that can rename or remove the file. Another program cannot open
+    /// it in a way that refuses the removal.
+    file: File,
+    #[cfg(unix)]
+    path: PathBuf,
+    exists: bool,
+}
 
 impl Partial {
-    fn create(folder: &ControlDir) -> Result<(Self, File), ExportError> {
+    fn create(folder: &ControlDir) -> Result<Self, ExportError> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| MemoryError::from(CipherError::Random))?;
         let name = format!(".ads-export-{:032x}.tmp", u128::from_ne_bytes(random));
-        let partial = Self(folder.path().join(&name));
+        let path = folder.path().join(&name);
         // Created private; the name is random, so the file is new.
         let file = folder.lock_file(&name)?;
-        Ok((partial, file))
+        #[cfg(windows)]
+        let file = {
+            const GENERIC_WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
+            const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+            let held = OpenOptions::new()
+                .access_mode(GENERIC_WRITE_AND_DELETE)
+                .share_mode(SHARE_READ_AND_WRITE)
+                .open(&path);
+            drop(file);
+            if held.is_err() {
+                fs::remove_file(&path).map_err(|_| ExportError::FileLeft)?;
+            }
+            held?
+        };
+        Ok(Self {
+            file,
+            #[cfg(unix)]
+            path,
+            exists: true,
+        })
+    }
+
+    /// Gives the complete file its name, and never replaces a file that appeared under that name
+    /// meanwhile.
+    #[cfg(windows)]
+    fn publish(&mut self, folder: &ControlDir, target: &Path) -> Result<(), ExportError> {
+        const BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT: u32 = 0x0200_0000 | 0x0020_0000;
+        let name = target.file_name().and_then(|name| name.to_str());
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT)
+            .open(folder.path())?;
+        let name = name.ok_or(MemoryError::InvalidPath)?;
+        ads_private_dir::publish_new(&self.file, &directory, name)?;
+        self.exists = false;
+        Ok(())
     }
 
     /// Gives the complete file its name. A link, unlike a rename, never replaces a file that
     /// appeared under that name meanwhile.
-    fn publish(self, folder: &ControlDir, target: &Path) -> Result<(), ExportError> {
-        fs::hard_link(&self.0, target)?;
-        let finished = fs::remove_file(&self.0).and_then(|()| folder.sync_directory());
+    #[cfg(unix)]
+    fn publish(&mut self, folder: &ControlDir, target: &Path) -> Result<(), ExportError> {
+        fs::hard_link(&self.path, target)?;
+        let finished = self.remove().and_then(|()| folder.sync_directory());
         if finished.is_err() {
-            let _ = fs::remove_file(target);
+            fs::remove_file(target).map_err(|_| ExportError::FileLeft)?;
         }
         Ok(finished?)
+    }
+
+    fn remove(&mut self) -> io::Result<()> {
+        if self.exists {
+            #[cfg(windows)]
+            ads_private_dir::remove_open(&self.file)?;
+            #[cfg(unix)]
+            fs::remove_file(&self.path)?;
+            self.exists = false;
+        }
+        Ok(())
     }
 }
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = self.remove();
     }
 }
 

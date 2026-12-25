@@ -796,6 +796,69 @@ fn a_damaged_project_is_reported_as_tampered() {
     }
 }
 
+fn partial_file(folder: &Path) -> Option<PathBuf> {
+    let name = names(folder)
+        .into_iter()
+        .find(|name| name.ends_with(".tmp"))?;
+    Some(folder.join(name))
+}
+
+/// The handle does not let others remove the file, as those of some backup and scan programs.
+#[cfg(windows)]
+#[test]
+fn a_reader_of_the_temporary_file_does_not_make_it_stay_unnoticed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for damaged in [false, true] {
+        let folder = folder();
+        let keys = Keys::default();
+        let mut store = open_with(&folder, keys.clone());
+        store.write(&many()).unwrap();
+        if damaged {
+            let raw = Connection::open(folder.join("memory.db")).unwrap();
+            let sql = "UPDATE event SET title = zeroblob(64) WHERE id = 'e00'";
+            assert_eq!(raw.execute(sql, []).unwrap(), 1);
+        }
+        let reader = Arc::new(Mutex::new(None));
+        let (kept, inside) = (reader.clone(), folder.clone());
+        let act = move || {
+            let path = partial_file(&inside).expect("the export is running");
+            let opened = fs::OpenOptions::new().read(true).share_mode(3).open(path);
+            *kept.lock().unwrap() = Some(opened);
+        };
+        *keys.0.lock().unwrap() = Some((0, Box::new(act)));
+        let target = folder.join("out.jsonl");
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert!(reader.lock().unwrap().is_some(), "the reader tried");
+        let stayed = partial_file(&folder).is_some();
+        assert_eq!(stayed, done == Err(ExportError::FileLeft), "{done:?}");
+        assert_eq!(target.exists(), done.is_ok());
+        assert_eq!(done.is_ok(), !damaged && !stayed);
+    }
+}
+
+/// A folder in the place of the temporary file can be neither published nor removed as a file.
+#[cfg(unix)]
+#[test]
+fn a_temporary_file_that_cannot_be_removed_is_reported() {
+    let folder = folder();
+    let keys = Keys::default();
+    let mut store = open_with(&folder, keys.clone());
+    store.write(&many()).unwrap();
+    let inside = folder.clone();
+    let act = move || {
+        let path = partial_file(&inside).expect("the export is running");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(path).unwrap();
+    };
+    *keys.0.lock().unwrap() = Some((0, Box::new(act)));
+    let target = folder.join("out.jsonl");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    assert_eq!(done, Err(ExportError::FileLeft));
+    assert!(partial_file(&folder).is_some() && !target.exists());
+}
+
 const LIMITED: &str = "ADS_MEMORY_TEST_EXPORT_LIMITED";
 
 /// The process below runs with a limit on the size of a file, so a real write fails half way.
