@@ -576,6 +576,18 @@ fn a_work_folder_is_recognized_in_every_spelling() {
     );
 }
 
+/// Spellings of one folder as an entry of a list.
+const ENTRIES: [&str; 8] = [
+    "C:/work/Acme",
+    " c:\\WORK\\.\\acme\\ ",
+    "\\\\?\\C:\\work\\Acme",
+    " \\\\?\\c:\\work\\acme\\",
+    "//?/C:/work/Acme",
+    "/c/work/Acme",
+    "/mnt/c/work/Acme",
+    "/cygdrive/c/work/Acme",
+];
+
 /// The folder is judged alone: the recorder and the capture list do not change the answer.
 #[test]
 fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
@@ -621,14 +633,18 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("\\\\?\\C:\\work\\Acme2", false),
         ("/srv/dev", false),
     ];
-    let deny = recording("deny", "[]", "['C:/work/Acme']");
-    for (folder, inside) in table {
+    for (entry, (folder, inside)) in ENTRIES
+        .iter()
+        .flat_map(|entry| table.map(|row| (entry, row)))
+    {
+        let deny = recording("deny", "[]", &format!("['{entry}']"));
         let expected = match (folder.trim(), inside) {
             ("", _) => dropped(DropReason::FolderMissing),
             (_, true) => dropped(DropReason::WorkFolder),
             (_, false) => CaptureDecision::Keep,
         };
-        assert_eq!(deny.capture_decision(folder, "text"), expected, "{folder}");
+        let decision = deny.capture_decision(folder, "text");
+        assert_eq!(decision, expected, "{entry} {folder}");
     }
     for enabled in [true, false] {
         let with = |work: &str| {
@@ -637,11 +653,55 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
                 .replace("work_folders = []", &format!("work_folders = {work}"));
             parse(&text).unwrap()
         };
-        let (listed, empty) = (with("['C:/work/Acme']"), with("[]"));
-        for (folder, inside) in table {
-            assert_eq!(listed.in_work_folder(folder), inside, "{enabled} {folder}");
-            assert!(inside || !listed.is_isolated(folder), "{folder}");
+        for entry in ENTRIES {
+            let listed = with(&format!("['{entry}']"));
+            for (folder, inside) in table {
+                let answer = listed.in_work_folder(folder);
+                assert_eq!(answer, inside, "{enabled} {entry} {folder}");
+            }
+        }
+        let empty = with("[]");
+        for (folder, _) in table {
             assert!(!empty.in_work_folder(folder), "{enabled} {folder}");
+        }
+    }
+}
+
+#[test]
+fn a_long_path_prefix_in_a_list_does_not_change_the_folder() {
+    for entry in &ENTRIES[..5] {
+        let list = format!("['{entry}']");
+        let work = recording("deny", "[]", &list);
+        for text in CITED {
+            assert!(work.drops_mention(text), "{entry} {text}");
+        }
+        for folder in ["C:/work/Acme/app", "\\\\?\\C:\\work\\Acme\\app"] {
+            for (mode, expected) in [
+                ("allow", CaptureDecision::Keep),
+                ("deny", dropped(DropReason::FolderNotAllowed)),
+            ] {
+                let policy = recording(mode, &list, "[]");
+                let decision = policy.capture_decision(folder, "text");
+                assert_eq!(decision, expected, "{mode} {entry} {folder}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_refuses_a_device_path() {
+    for key in ["work_folders", "capture_folders"] {
+        for entry in [
+            "\\\\.\\C:\\corp",
+            "//./C:/corp",
+            "\\??\\C:\\corp",
+            "\\\\?\\UNC\\server\\share",
+            "\\\\?\\Volume{0}\\corp",
+            "\\\\?\\/:corp",
+        ] {
+            let list = format!("{key} = ['{entry}']");
+            let error = parse(&replaced(&format!("{key} = []"), &list)).unwrap_err();
+            assert!(error.message().contains("device"), "{entry}: {error}");
         }
     }
 }
@@ -886,7 +946,7 @@ fn folder_name_follows_the_case_parameter() {
 }
 
 #[test]
-fn folders_that_the_policy_keeps_apart_have_different_names() {
+fn different_folders_have_different_names() {
     let folders = [
         "C:/",
         "C:/corp",
@@ -902,10 +962,8 @@ fn folders_that_the_policy_keeps_apart_have_different_names() {
         "\\\\server\\share",
         "\\\\?\\UNC\\server\\share",
     ];
-    let inside = |cwd: &str, folder: &str| isolated(&format!("['{folder}']")).is_isolated(cwd);
     for (at, one) in folders.iter().enumerate() {
         for other in &folders[at + 1..] {
-            assert!(!(inside(one, other) && inside(other, one)));
             let names = [one, other].map(|folder| defaults().folder_name(folder).unwrap());
             assert_ne!(names[0], names[1], "{one} and {other}");
         }

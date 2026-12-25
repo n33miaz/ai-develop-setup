@@ -529,23 +529,27 @@ fn every_spelling_has_one_answer_with_the_recorder_on_and_off() {
     };
     let events: Vec<_> = FOLDERS.iter().enumerate().map(one).collect();
     store.write(&events).unwrap();
-    for enabled in [true, false] {
-        let policy = policy(enabled, &[r"C:\corp"]);
-        let target = folder.join(format!("{enabled}.jsonl"));
+    let entries = [r"C:\corp", r"\\?\C:\corp", "//?/c:/CORP/", "/mnt/c/corp"];
+    let cases = entries
+        .iter()
+        .flat_map(|entry| [(entry, true), (entry, false)]);
+    for (case, (entry, enabled)) in cases.enumerate() {
+        let policy = policy(enabled, &[entry]);
+        let target = folder.join(format!("{case}.jsonl"));
         export(&store, &policy, &Filter::default(), &target, PAGE).unwrap();
         let events = read_back(&target).1;
         for (at, (name, left_out)) in FOLDERS.iter().enumerate() {
             let exported = ids(&events).contains(&id(at).as_str());
-            assert_eq!(exported, !left_out, "event, {enabled}, {name}");
+            assert_eq!(exported, !left_out, "event, {entry}, {enabled}, {name}");
             // None of these folders exists, so the others are refused for that.
             let target = Path::new(name).join("ads-export-absent/out.jsonl");
             let done = export(&store, &policy, &Filter::default(), &target, PAGE);
             let network = name.replace('\\', "/").starts_with("//");
             if target.is_absolute() && !network {
                 let excluded = done == Err(ExportError::TargetExcluded);
-                assert_eq!(excluded, *left_out, "target, {enabled}, {name}");
+                assert_eq!(excluded, *left_out, "target, {entry}, {enabled}, {name}");
             }
-            assert!(done.is_err(), "target, {enabled}, {name}");
+            assert!(done.is_err(), "target, {entry}, {enabled}, {name}");
         }
     }
 }

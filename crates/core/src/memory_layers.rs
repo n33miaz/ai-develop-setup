@@ -301,7 +301,7 @@ impl MemoryLayersPolicy {
         let text = folder.trim().replace('\\', "/");
         without_long_prefix(&text).is_none_or(|plain| {
             plain.starts_with("//")
-                || plain.starts_with("/??/")
+                || is_device_path(plain)
                 || self.listed_or_unproven(work_folders, plain)
         })
     }
@@ -316,8 +316,9 @@ impl MemoryLayersPolicy {
 
     /// The components of an absolute folder without `..`.
     fn proven_parts(&self, folder: &str) -> Option<Vec<String>> {
-        split_path(folder, self.isolation.case_sensitive)
-            .filter(|_| !folder.split(['/', '\\']).any(|part| part.trim() == ".."))
+        let text = folder.trim().replace('\\', "/");
+        split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
+            .filter(|_| !text.split('/').any(|part| part.trim() == ".."))
     }
 
     fn listed_or_unproven(&self, list: &[String], folder: &str) -> bool {
@@ -436,6 +437,13 @@ fn without_long_prefix(text: &str) -> Option<&str> {
         }
         _ => Some(text),
     }
+}
+
+/// Whether a path names a device of Windows. The separators are `/`.
+fn is_device_path(text: &str) -> bool {
+    ["//./", "//?/", "/??/"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
 /// Splits an absolute path (drive or leading slash) into its components,
@@ -662,15 +670,23 @@ fn deserialize_events<'de, D: Deserializer<'de>>(
     Ok(events)
 }
 
+/// The entries keep one spelling of the prefix and of the separators, as the judged folder.
 fn deserialize_folders<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
+    let plain = |folder: String| {
+        let text = folder.trim().replace('\\', "/");
+        let plain = without_long_prefix(&text).filter(|plain| !is_device_path(plain));
+        let plain = plain.ok_or_else(|| {
+            de::Error::custom(
+                "folders must not be device paths; write C:\\folder or \\\\?\\C:\\folder",
+            )
+        })?;
+        if split_path(plain, false).is_none() {
+            return Err(de::Error::custom("folders must be absolute paths"));
+        }
+        Ok(plain.to_owned())
+    };
     let folders = Vec::<String>::deserialize(deserializer)?;
-    if folders
-        .iter()
-        .any(|folder| split_path(folder, false).is_none())
-    {
-        return Err(de::Error::custom("folders must be absolute paths"));
-    }
-    Ok(folders)
+    folders.into_iter().map(plain).collect()
 }
