@@ -12,7 +12,7 @@ use ads_memory::store::Record;
 use ads_memory_cli::commands::{
     BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, export, search,
 };
-use ads_memory_cli::hook::{Outcome, Setup};
+use ads_memory_cli::hook::{Outcome, Reason, Setup};
 use ads_private_dir::ControlDir;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -80,12 +80,19 @@ fn old(id: &str, days: i64) -> Record {
     }
 }
 
-/// Leaves an event of `session-1` waiting, as a hook does while the store is busy.
-fn wait_with(fixture: &Fixture, text: &str) {
+/// Runs `body` while another connection holds the store for writing.
+fn while_busy(fixture: &Fixture, body: impl FnOnce()) {
     let other = Connection::open(fixture.database()).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert_eq!(fixture.hook(&prompt(FOLDER, text)), Outcome::Spooled);
+    body();
     other.execute_batch("ROLLBACK").unwrap();
+}
+
+/// Leaves an event of `session-1` waiting, as a hook does while the store is busy.
+fn wait_with(fixture: &Fixture, text: &str) {
+    while_busy(fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, text)), Outcome::Spooled);
+    });
 }
 
 fn exports(fixture: &Fixture) -> PathBuf {
@@ -394,23 +401,153 @@ fn a_waiting_event_is_counted_and_does_not_come_back() {
     assert_eq!(left, ["session-2"]);
 }
 
-#[test]
-fn waiting_events_that_the_policy_refuses_now_are_dropped_and_reported() {
-    let fixture = fixture("");
-    for _ in 0..10 {
-        wait_with(&fixture, "waiting");
-    }
+fn turn_recorder(fixture: &Fixture, from: &str, to: &str) {
     let file = fixture.home.join(ads_memory_cli::hook::POLICY_FILE);
-    let on = fs::read_to_string(&file).unwrap();
-    fs::write(&file, on.replace("enabled = true", "enabled = false")).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(from));
+    fs::write(&file, text.replace(from, to)).unwrap();
+}
+
+const ON: &str = "enabled = true";
+const OFF: &str = "enabled = false";
+
+#[test]
+fn delete_with_the_recorder_off_keeps_every_waiting_event() {
+    let fixture = fixture("");
+    let other = prompt(FOLDER, "other").replace("session-1", "session-2");
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&other), Outcome::Spooled);
+    });
+    turn_recorder(&fixture, ON, OFF);
     let selection = ["--session", "session-1"];
-    let (code, text) = call(&fixture, delete::answer, &selection);
-    assert_eq!(code, DONE);
-    assert!(text.contains("1 events would"), "{text}");
-    assert!(text.contains("10 waiting events were dropped"), "{text}");
-    assert!(fixture.spooled().is_empty());
-    let (_, preview) = json(&fixture, delete::answer, &selection);
-    assert_eq!(preview["waiting_dropped"], 0);
+    let (code, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!((code, &preview["events"]), (DONE, &1.into()));
+    assert_eq!(
+        (&preview["waiting"], &preview["waiting_dropped"]),
+        (&1.into(), &0.into())
+    );
+    let (_, text) = call(&fixture, delete::answer, &selection);
+    assert!(text.contains("1 events wait"), "{text}");
+    assert_eq!(fixture.spooled().len(), 1);
+
+    // The waiting event may be of the selection, so the deletion is refused.
+    let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+    let confirmed = [&selection[..], &confirm].concat();
+    let (code, message) = call(&fixture, delete::answer, &confirmed);
+    assert_eq!(code, REFUSED);
+    assert!(message.contains("recorder is off"), "{message}");
+    let (code, refused) = json(&fixture, delete::answer, &confirmed);
+    assert_eq!((code, &refused["waiting"]), (REFUSED, &1.into()));
+    assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 1));
+    assert_eq!(lost(&fixture.folder(), Reason::FolderNotAllowed), 0);
+
+    turn_recorder(&fixture, OFF, ON);
+    assert_eq!(call(&fixture, delete::answer, &confirmed).0, DONE);
+    let left: Vec<_> = fixture.stored().into_iter().map(|r| r.session).collect();
+    assert_eq!(left, ["session-2"]);
+}
+
+#[test]
+fn delete_with_the_recorder_off_and_no_store_creates_none() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    for name in ["memory.db", "memory.db-wal", "memory.db-shm"] {
+        let _ = fs::remove_file(fixture.home.join(name));
+    }
+    turn_recorder(&fixture, ON, OFF);
+    let (code, message) = call(&fixture, delete::answer, &["--session", "session-1"]);
+    assert_eq!(code, FAILED);
+    assert!(message.contains("1 events wait"), "{message}");
+    assert!(!fixture.database().exists());
+    assert_eq!(fixture.spooled().len(), 1);
+}
+
+/// One event waits that the policy refuses now, and one that it keeps.
+fn with_a_refused_event() -> Fixture {
+    let fixture = fixture("");
+    let tool = serde_json::json!({
+        "session_id": "session-1", "cwd": FOLDER, "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+    });
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, "refused")), Outcome::Spooled);
+        assert_eq!(fixture.hook(&tool.to_string()), Outcome::Spooled);
+    });
+    fixture.set_policy(&format!("{ISOLATION}{QUICK}events = [\"tool\"]\n"));
+    fixture
+}
+
+#[test]
+fn every_answer_of_delete_has_the_waiting_events_it_dropped() {
+    let selection = ["--session", "session-1"];
+    let old = {
+        let fixture = fixture("");
+        let (_, preview) = json(&fixture, delete::answer, &selection);
+        preview["code"].as_str().unwrap().to_owned()
+    };
+    let wrong = [&selection[..], &["--confirm", "0000000000000000"]].concat();
+    let old = [&selection[..], &["--confirm", &old]].concat();
+    for (args, busy, expected) in [
+        (&selection[..], false, DONE),
+        (&selection, true, REFUSED),
+        (&wrong, false, REFUSED),
+        (&old, false, REFUSED),
+    ] {
+        for as_json in [false, true] {
+            let fixture = with_a_refused_event();
+            let mut code = 0;
+            let mut run = || {
+                if as_json {
+                    let (exit, value) = json(&fixture, delete::answer, args);
+                    code = exit;
+                    assert_eq!(value["waiting_dropped"], 1, "{value}");
+                    assert_eq!(value["waiting"], u8::from(busy), "{value}");
+                    assert_eq!(value["error"].is_string(), expected == REFUSED, "{value}");
+                } else {
+                    let (exit, text) = call(&fixture, delete::answer, args);
+                    code = exit;
+                    assert!(text.contains("1 waiting events were dropped"), "{text}");
+                }
+            };
+            if busy {
+                while_busy(&fixture, &mut run);
+            } else {
+                run();
+            }
+            assert_eq!(code, expected);
+            assert_eq!(lost(&fixture.folder(), Reason::KindNotCaptured), 1);
+        }
+    }
+}
+
+#[test]
+fn search_and_export_tell_that_events_wait() {
+    let fixture = fixture("");
+    wait_with(&fixture, "unseen");
+    let (_, found) = json(&fixture, search::answer, &["unseen"]);
+    assert_eq!(
+        (&found["complete"], &found["waiting"]),
+        (&true.into(), &1.into())
+    );
+    let (_, text) = call(&fixture, search::answer, &["unseen"]);
+    assert!(text.contains("1 events wait"), "{text}");
+    let folder = exports(&fixture);
+    let (first, second) = (folder.join("1.jsonl"), folder.join("2.jsonl"));
+    let (_, value) = json(&fixture, export::answer, &["--to", first.to_str().unwrap()]);
+    assert_eq!(value["waiting"], 1);
+    let (_, text) = call(
+        &fixture,
+        export::answer,
+        &["--to", second.to_str().unwrap()],
+    );
+    assert!(text.contains("1 events wait"), "{text}");
+    assert_eq!(fixture.spooled().len(), 1);
+
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    let (_, found) = json(&fixture, search::answer, &["unseen"]);
+    assert_eq!(found["waiting"], 0);
+    let (_, text) = call(&fixture, search::answer, &["unseen"]);
+    assert!(!text.contains("events wait"), "{text}");
 }
 
 #[test]

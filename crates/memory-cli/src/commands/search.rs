@@ -37,10 +37,10 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Re
     let limits = limits.search;
     let found = search(&memory.store, &limits, &query)?;
     let full = found.sessions.len() >= limits.limit as usize;
-    Ok(shown(&args, &found, full))
+    Ok(shown(&args, &found, full, memory.waiting))
 }
 
-fn shown(args: &Args, found: &Found, full: bool) -> Report {
+fn shown(args: &Args, found: &Found, full: bool, waiting: Option<usize>) -> Report {
     let after = found.next.as_ref().map(place);
     let mut text = String::new();
     for hit in &found.sessions {
@@ -76,7 +76,7 @@ fn shown(args: &Args, found: &Found, full: bool) -> Report {
         "complete": after.is_none(),
         "after": after,
     });
-    args.done(text.trim_end().to_owned(), fields)
+    args.done(text.trim_end().to_owned(), fields, waiting)
 }
 
 fn show_time(time_ms: i64) -> String {
@@ -128,7 +128,7 @@ mod tests {
             index_ended: false,
         };
         let args = Args::parse(USAGE, &["word".into()]).unwrap();
-        let text = shown(&args, &found, false).text;
+        let text = shown(&args, &found, false, Some(0)).text;
         for part in ["time limit", "2026-01-15", "--after ", "--time-limit-ms"] {
             assert!(text.contains(part), "{part}: {text}");
         }

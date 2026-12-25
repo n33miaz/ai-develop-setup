@@ -46,7 +46,8 @@ Older backup copies still have these events until they rotate out.
 
 - `search` para em `search.time_limit_ms` ou `search.limit`; `--time-limit-ms` (até 60000) e `--limit` valem por uma chamada. Uma busca inteira em 400 mil eventos leva de 11 a 15 s, mais que o padrão de 3 s.
 - `export` só grava arquivo novo, em caminho absoluto, numa pasta que existe e é só do usuário.
-- `delete` recebe `--session`, `--folder` (sem as subpastas) ou `--from` com `--until`. Antes de contar, guarda os eventos em espera; se algum não entra, recusa. Os que a política de agora não aceita, todos com o gravador desligado, são descartados, e a saída diz quantos. Um código antigo não apaga nada.
+- `delete` recebe `--session`, `--folder` (sem as subpastas) ou `--from` com `--until`. Antes de contar, guarda os eventos em espera; se algum não entra, recusa. Os que a política de agora não aceita, ou que não abrem, são descartados, e toda resposta depois disso diz quantos (`waiting_dropped`). Com o gravador desligado, nenhum evento em espera é guardado nem descartado: a contagem funciona, e `--confirm` é recusado enquanto houver algum, porque ele poderia voltar; ligue o gravador e repita. Um código antigo não apaga nada.
+- Os três dizem quantos eventos ainda esperam e por isso não entraram na resposta (`waiting`; `null` se não der para contar).
 - `--from` inclui a data e `--until` não; valem `2026-01-15` (meia-noite UTC) e RFC 3339.
-- `--json` troca o texto por um objeto numa linha, com `version` (hoje 1) e `command`. Erros continuam em texto, na saída de erro.
+- `--json` troca o texto por um objeto numa linha, com `version` (hoje 1) e `command`. Erros continuam em texto, na saída de erro, menos no `delete` depois de tratar os eventos em espera: a recusa também é um objeto na saída padrão, com `error`.
 - Saídas: 0, feito, mesmo sem resultado; 1, recusado (código que não confere, destino não aceito, evento ainda em espera); 2, argumento errado; 3, nada gravado ainda, ou armazenamento, cofre ou política que não dá para usar.

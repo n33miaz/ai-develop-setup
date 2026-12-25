@@ -254,7 +254,7 @@ fn decide(policy: &MemoryLayersPolicy, folder: &str, text: &str) -> Result<(), R
         return Ok(());
     };
     Err(match reason {
-        // `judge` has already left when the recorder is off.
+        // `judge` and `spool::drain` have already left when the recorder is off.
         DropReason::RecorderOff | DropReason::FolderNotAllowed => Reason::FolderNotAllowed,
         DropReason::FolderMissing => Reason::FolderMissing,
         DropReason::WorkFolder => Reason::WorkFolder,

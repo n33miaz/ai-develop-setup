@@ -3,9 +3,9 @@
 use std::ffi::OsString;
 
 use ads_memory::delete::Selection;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{Args, Memory, REFUSED, Report, failure, open};
+use super::{Args, DONE, Memory, REFUSED, Report, failure, open};
 use crate::hook::Setup;
 use crate::spool;
 
@@ -20,38 +20,66 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     args.read("--folder", |folder| memory.store.project_key(folder))?;
     // An event stored after the deletion would bring back what the owner deleted.
     let dropped = store_waiting(&mut memory);
-    if spool::pending(&memory.home) != Some(0) {
-        let reason = "events still wait to be stored, so nothing was deleted; try again";
+    let waiting = spool::pending(&memory.home);
+    let confirm = args.get("--confirm");
+    let applied = apply(&mut memory, &selection, confirm.as_deref(), waiting, now_ms);
+    let (code, mut text, mut fields) = match applied {
+        Ok((text, fields)) => (DONE, text, fields),
+        Err(Report { code, text }) => (code, text.clone(), json!({ "error": text })),
+    };
+    if dropped > 0 {
+        text += &format!(
+            "\n{dropped} waiting events were dropped: the policy refuses them now, or they cannot \
+             be read."
+        );
+    }
+    fields["waiting_dropped"] = dropped.into();
+    let report = args.done(text, fields, waiting);
+    // An object goes to the standard output also when it tells of a refusal.
+    if code == DONE || args.json {
+        Ok(Report { code, ..report })
+    } else {
+        Err(Report { code, ..report })
+    }
+}
+
+fn apply(
+    memory: &mut Memory,
+    selection: &Selection,
+    confirm: Option<&str>,
+    waiting: Option<usize>,
+    now_ms: i64,
+) -> Result<(String, Value), Report> {
+    if waiting != Some(0) && memory.policy.recorder_enabled() {
+        let reason = "not all waiting events could be stored, so no stored event was deleted; \
+            try again";
         return Err(failure(REFUSED, reason));
     }
-    let (mut text, mut fields) = if let Some(code) = args.get("--confirm") {
-        let deleted = memory.store.delete(&selection, &code, now_ms)?;
-        let (events, emptied) = (deleted.events, deleted.log_truncated);
-        let mut text = format!("{events} events deleted.\n{BACKUPS}");
-        if !emptied {
-            text += "\nAnother program holds the log of the store: their encrypted bytes may stay \
-                in it until that program closes the store.";
-        }
-        let fields = json!({ "deleted": true, "events": events, "log_emptied": emptied });
-        (text, fields)
-    } else {
-        let preview = memory.store.preview(&selection)?;
+    let Some(code) = confirm else {
+        let preview = memory.store.preview(selection)?;
         let (events, code) = (preview.events, preview.code);
         let text = format!(
             "{events} events would be deleted. Nothing was deleted yet.\n\
              To delete exactly these, repeat the command with --confirm {code}\n{BACKUPS}"
         );
-        (
-            text,
-            json!({ "deleted": false, "events": events, "code": code }),
-        )
+        let fields = json!({ "deleted": false, "events": events, "code": code, "notice": BACKUPS });
+        return Ok((text, fields));
     };
-    if dropped > 0 {
-        text += &format!("\n{dropped} waiting events were dropped: the policy refuses them now.");
+    if waiting != Some(0) {
+        let reason = "the recorder is off, and a waiting event of this selection would come back \
+            when it is on again, so nothing was deleted; turn the recorder on and repeat";
+        return Err(failure(REFUSED, reason));
     }
-    fields["waiting_dropped"] = dropped.into();
-    fields["notice"] = BACKUPS.into();
-    Ok(args.done(text, fields))
+    let deleted = memory.store.delete(selection, code, now_ms)?;
+    let (events, emptied) = (deleted.events, deleted.log_truncated);
+    let mut text = format!("{events} events deleted.\n{BACKUPS}");
+    if !emptied {
+        text += "\nAnother program holds the log of the store: their encrypted bytes may stay in \
+            it until that program closes the store.";
+    }
+    let fields =
+        json!({ "deleted": true, "events": events, "log_emptied": emptied, "notice": BACKUPS });
+    Ok((text, fields))
 }
 
 /// Stores the waiting events, a few at a time, while their number falls. Returns how many the

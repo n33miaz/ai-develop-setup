@@ -30,7 +30,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Re
          The file is not encrypted: whoever reads it reads the prompts, commands and folders."
     );
     let fields = json!({ "events": events, "left_out": left_out, "encrypted": false });
-    Ok(args.done(text, fields))
+    Ok(args.done(text, fields, memory.waiting))
 }
 
 fn report(error: ExportError) -> Report {

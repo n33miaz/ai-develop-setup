@@ -152,12 +152,23 @@ impl Args {
         })
     }
 
-    /// The text or, with `--json`, the fields.
-    fn done(&self, text: String, mut fields: Value) -> Report {
+    /// The text or, with `--json`, the fields; both with the events that still wait.
+    fn done(&self, mut text: String, mut fields: Value, waiting: Option<usize>) -> Report {
+        text += &waiting_note(waiting);
+        fields["waiting"] = waiting.into();
         fields["version"] = JSON_VERSION.into();
         fields["command"] = self.usage.split(' ').next().into();
         let text = if self.json { fields.to_string() } else { text };
         Report { code: DONE, text }
+    }
+}
+
+/// What to say of events that no command sees yet. `None`: their folder cannot be read.
+fn waiting_note(waiting: Option<usize>) -> String {
+    match waiting {
+        Some(0) => String::new(),
+        Some(events) => format!("\n{events} events wait to be stored and are not included."),
+        None => "\nEvents may wait to be stored; they are not included.".to_owned(),
     }
 }
 
@@ -174,10 +185,12 @@ struct Memory {
     key: MemoryKey,
     policy: Arc<MemoryLayersPolicy>,
     store: Store,
+    /// Counted before the store was read.
+    waiting: Option<usize>,
 }
 
 /// The only place where a command opens the store, with the folder rule of the hook. Creates
-/// neither a key nor, unless events wait for it, a store.
+/// neither a key nor, unless events wait for it and the recorder is on, a store.
 fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let fail = |text| move || failure(FAILED, text);
     let nothing = fail("nothing is recorded yet");
@@ -193,9 +206,11 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let policy = Arc::new(policy.ok_or_else(fail("memory-layers.toml is not valid"))?);
     let path = store_path(&policy, &home);
     let exists = path.try_exists().ok();
-    if !exists.ok_or_else(fail("the store cannot be reached"))? && spool::pending(&home) == Some(0)
-    {
-        return Err(nothing());
+    let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
+    let waiting = spool::pending(&home);
+    if !exists && (waiting == Some(0) || !policy.recorder_enabled()) {
+        let Report { code, text } = nothing();
+        return Err(failure(code, text + &waiting_note(waiting)));
     }
     let key = MemoryKey::read(setup.vault).ok();
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
@@ -213,5 +228,6 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
         key,
         policy,
         store,
+        waiting,
     })
 }

@@ -101,13 +101,16 @@ pub(crate) fn may_have_events(home: &ControlDir) -> bool {
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
 /// call waits for the store once. The store refuses the ids that were deleted and those it already
 /// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many events
-/// were dropped instead.
+/// were dropped instead. With the recorder off the policy keeps nothing, so every event waits on.
 pub(crate) fn drain(
     home: &ControlDir,
     key: &MemoryKey,
     policy: &MemoryLayersPolicy,
     store: &mut Store,
 ) -> usize {
+    if !policy.recorder_enabled() {
+        return 0;
+    }
     let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
         return 0;
     };
