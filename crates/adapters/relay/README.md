@@ -4,7 +4,7 @@ Adapta o transporte do relé remoto ao contrato do núcleo.
 
 Estado: transporte por WebSocket, sem relé publicado nem ligação no daemon. Decisão do transporte na [ADR 0008](../../../docs/adr/0008-relay-worker-as-first-remote-transport.md); Schemas em [contracts/](../../../contracts/README.md#relé).
 
-- `RelayTransport` é a porta que uma conexão com o relé implementa: entrega um envelope (`urn:ads:relay:envelope:1`) e busca os que esperam por um aparelho, até um limite. Erros não levam endereço nem texto cifrado.
+- `RelayTransport` é a porta que uma conexão com o relé implementa: entrega um envelope (`urn:ads:relay:envelope:1`) e busca os que esperam por um aparelho, até um limite. Erros não levam endereço nem texto cifrado. Quando o relé entrega por conta própria, um envelope pode sair da caixa sem ser lido; a porta não garante a entrega.
 - `WebSocketRelay` implementa essa porta sobre uma conexão que o chamador abre, com um envelope por mensagem de texto. Fora da máquina, o chamador faz o TLS. A primeira falha encerra a conexão.
 - `remote_queue_command` lista os comandos de fila que um aparelho remoto pode pedir (`queue.create` e `queue.stop`). Não autoriza nada: assinatura, `nonce`, `counter`, `expires_at`, parâmetros e dono da fila são conferidos pelo núcleo.
 - `RelayLink` liga um aparelho local ao transporte. No envio, recusa envelope com outro remetente, endereçado a si mesmo ou com texto cifrado acima do teto, antes de chegar ao transporte. No recebimento, descarta e conta o que veio para outro aparelho, o que ele mesmo mandou, o que passa do teto e o que excede o limite pedido.
