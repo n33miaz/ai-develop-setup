@@ -88,8 +88,8 @@ def _compile(folder):
         # A mount folder may be inside another root, such as the one of a distribution.
         before = "" if shape.startswith(("/mnt/", "/cygdrive/")) else "(?<![a-z0-9])"
         dashed = re.sub(r"[^a-z0-9]", "-", shape)
-        # Each folder of the path may end in dots.
-        path = re.sub(r"(?<=[^/])/", lambda _: r"\.*/", re.escape(shape))
+        # Each folder of the path may end in dots and spaces.
+        path = re.sub(r"(?<=[^/])/", lambda _: "[. ]*/", re.escape(shape))
         # Dots alone end a sentence, not a longer name.
         patterns.append(rf"{before}{path}(?!\.*[a-z0-9_-])")
         # The dashed form cannot tell a sub-folder from a longer name: "-" after it counts as a match.

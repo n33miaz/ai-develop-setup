@@ -47,6 +47,9 @@ CITED = [
     r'{"cwd": "C:\\work.\\Acme"}',
     "/mnt/c/work./Acme",
     "C:/work/./Acme/src",
+    "C:/work /Acme/src",
+    r'{"cwd": "C:\\work . \\Acme"}',
+    "/mnt/c/work /Acme",
 ]
 
 LOOKALIKES = [
@@ -60,6 +63,7 @@ LOOKALIKES = [
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
     "C:/work.old/Acme",
+    "C:/work old/Acme",
     "C:/work/../Acme",
 ]
 
@@ -90,6 +94,7 @@ ENTRIES = [
     "/cygdrive/c/work/Acme",
     "/mnt/host/c/work/Acme",
     "C:\\work.\\Acme.",
+    "C:\\work \\Acme",
 ]
 
 
@@ -197,6 +202,14 @@ class GuardTest(unittest.TestCase):
         for folder, inside in WITHOUT_DRIVE:
             with self.subTest(folder=folder):
                 self.assertEqual(guard.inside(matchers, folder), inside)
+
+    def test_a_folder_name_that_ends_in_a_space_matches_itself(self):
+        for folder in ["/srv/a /corp", "/srv/a . /corp"]:
+            matchers = guard.build_matchers([folder])
+            for text in [folder, "/srv/a /corp/app", "/srv/a/corp"]:
+                with self.subTest(folder=folder, text=text):
+                    self.assertTrue(guard.mentions(matchers, text))
+            self.assertFalse(guard.mentions(matchers, "/srv/a b/corp"))
 
     def test_a_drive_root_covers_its_mount_forms(self):
         for entry in ["C:\\", "C:/", "\\\\?\\C:\\", "/c", "/mnt/c/"]:

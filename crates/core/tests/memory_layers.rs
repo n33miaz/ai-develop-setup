@@ -413,7 +413,7 @@ fn a_folder_that_cannot_be_resolved_is_dropped() {
 }
 
 /// The same table as in `tools/test_memory_capture_guard.py`.
-const CITED: [&str; 21] = [
+const CITED: [&str; 24] = [
     "see C:\\work\\Acme\\src\\a.py",
     "C:/work/Acme/src",
     r#"{"cwd": "C:\\work\\Acme\\src"}"#,
@@ -435,9 +435,12 @@ const CITED: [&str; 21] = [
     r#"{"cwd": "C:\\work.\\Acme"}"#,
     "/mnt/c/work./Acme",
     "C:/work/./Acme/src",
+    "C:/work /Acme/src",
+    r#"{"cwd": "C:\\work . \\Acme"}"#,
+    "/mnt/c/work /Acme",
 ];
 
-const LOOKALIKES: [&str; 11] = [
+const LOOKALIKES: [&str; 12] = [
     "C:\\work\\Acme2\\x",
     "C:/work/Acme-old/x",
     "C:\\\\work\\\\Acme_copy",
@@ -448,6 +451,7 @@ const LOOKALIKES: [&str; 11] = [
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
     "C:/work.old/Acme",
+    "C:/work old/Acme",
     "C:/work/../Acme",
 ];
 
@@ -659,7 +663,7 @@ fn a_listed_folder_without_a_drive_covers_that_folder_on_any_drive() {
 }
 
 /// Spellings of one folder as an entry of a list.
-const ENTRIES: [&str; 10] = [
+const ENTRIES: [&str; 11] = [
     "C:/work/Acme",
     " c:\\WORK\\.\\acme\\ ",
     "\\\\?\\C:\\work\\Acme",
@@ -670,7 +674,20 @@ const ENTRIES: [&str; 10] = [
     "/cygdrive/c/work/Acme",
     "/mnt/host/c/work/Acme",
     "C:\\work.\\Acme.",
+    "C:\\work \\Acme",
 ];
+
+#[test]
+fn a_folder_name_that_ends_in_a_space_matches_itself() {
+    for folder in ["/srv/a /corp", "/srv/a . /corp"] {
+        let policy = recording("deny", "[]", &format!("['{folder}']"));
+        for text in [folder, "/srv/a /corp/app", "/srv/a/corp"] {
+            assert!(policy.in_work_folder(text), "{folder} {text}");
+            assert!(policy.drops_mention(text), "{folder} {text}");
+        }
+        assert!(!policy.drops_mention("/srv/a b/corp"), "{folder}");
+    }
+}
 
 /// The folder is judged alone: the recorder and the capture list do not change the answer.
 #[test]

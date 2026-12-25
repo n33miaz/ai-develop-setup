@@ -681,14 +681,14 @@ fn contains_name(text: &str, name: &str, inner: bool, joiners: &str) -> bool {
     })
 }
 
-/// What follows `name` at the start of the text, where each folder may end in dots.
+/// What follows `name` at the start of the text, where each folder may end in dots and spaces.
 fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let mut parts = name.split('/');
     let mut last = parts.next()?;
     let mut rest = text.strip_prefix(last)?;
     for part in parts {
         if !last.is_empty() {
-            rest = rest.trim_start_matches('.');
+            rest = rest.trim_start_matches(['.', ' ']);
         }
         rest = rest.strip_prefix('/')?.strip_prefix(part)?;
         last = part;
