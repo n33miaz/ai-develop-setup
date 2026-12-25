@@ -180,7 +180,12 @@ fn every_captured_kind_has_a_native_event() {
         assert!(native_events(kind).next().is_some(), "{kind:?}");
     }
     let failure: Vec<_> = native_events(CaptureEvent::Failure).collect();
-    assert_eq!(failure, ["PostToolUseFailure", "StopFailure"]);
+    assert_eq!(
+        failure,
+        ["PostToolUse", "PostToolUseFailure", "StopFailure"]
+    );
+    let tool: Vec<_> = native_events(CaptureEvent::Tool).collect();
+    assert_eq!(tool, ["PostToolUse"]);
 }
 
 #[test]
@@ -355,6 +360,13 @@ fn a_failed_call_reported_as_a_tool_event_is_a_failure() {
             Tool,
             "[14 bytes left out]\nnpm test",
         ),
+        (
+            json!("Exit code 00\nok"),
+            Tool,
+            "[15 bytes left out]\nnpm test",
+        ),
+        (json!("Exit code +0"), Tool, "[12 bytes left out]\nnpm test"),
+        (json!("Exit code -1"), Failure, "npm test\nExit code -1"),
         (
             json!("boom\nExit code 1"),
             Tool,

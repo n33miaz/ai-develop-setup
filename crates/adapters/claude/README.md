@@ -38,6 +38,8 @@ if let Some(mut evento) = parse(&carga, hora)? {
 | `stop` | `Stop` | vazio | `last_assistant_message` |
 | `end` | `SessionEnd` | `reason` | vazio |
 
+- `native_events` dá `PostToolUse` para `tool` e para `failure`: quem registra os
+  ganchos dos dois tipos registra cada nome uma vez só.
 - Campo desconhecido é ignorado; evento fora da tabela dá `None`. JSON inválido ou
   carga sem `session_id` dá um erro que não mostra a carga.
 - Metade de um par substituto (`\ud83d` sozinho, de um texto cortado no meio de um

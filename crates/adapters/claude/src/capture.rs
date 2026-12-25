@@ -25,11 +25,14 @@ pub const NATIVE_EVENTS: &[(&str, CaptureEvent)] = &[
     ("SessionEnd", CaptureEvent::End),
 ];
 
-/// The names of [`NATIVE_EVENTS`] that produce `kind`.
+/// The names of [`NATIVE_EVENTS`] that may produce `kind`. The event of a tool that ended may
+/// also be a failure, so it comes for both kinds: a caller with many kinds registers it once.
 pub fn native_events(kind: CaptureEvent) -> impl Iterator<Item = &'static str> {
     NATIVE_EVENTS
         .iter()
-        .filter(move |(_, of)| *of == kind)
+        .filter(move |(_, of)| {
+            *of == kind || (*of, kind) == (CaptureEvent::Tool, CaptureEvent::Failure)
+        })
         .map(|(name, _)| *name)
 }
 
@@ -116,16 +119,17 @@ fn tool_body(payload: &Value, error: &str) -> String {
 
 /// Whether the text starts with an exit code other than zero.
 fn is_failure(response: &str) -> bool {
-    !matches!(exit_line(response), "" | "Exit code 0")
+    exit_code(exit_line(response)).is_some_and(|code| code != 0)
 }
 
 /// The first line of a tool error when it is `Exit code N`; the output follows it.
 fn exit_line(error: &str) -> &str {
     let line = error.lines().next().unwrap_or_default();
-    match line.strip_prefix("Exit code ").map(str::parse::<i64>) {
-        Some(Ok(_)) => line,
-        _ => "",
-    }
+    exit_code(line).map_or("", |_| line)
+}
+
+fn exit_code(line: &str) -> Option<i64> {
+    line.strip_prefix("Exit code ")?.parse().ok()
 }
 
 /// The kept lines, after the number of bytes left out: in front, neither the cut

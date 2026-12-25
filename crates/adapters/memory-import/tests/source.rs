@@ -525,7 +525,7 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
         |side: &str, label: &str| ["-----", side, " ", label, "PRIVATE ", "KEY-----"].concat();
     let (begin, end) = (line("BEGIN", "RSA "), line("END", "RSA "));
     let lines = "keyline1\nkeyline2\nkeyline3";
-    let bodies = [
+    let mut bodies = vec![
         format!("hello x{MIDDLE}{lines}\n{end}\ngood bye"),
         format!("hello x{MIDDLE}{}\n{lines}\n{end}\ngood bye", &begin[9..]),
         format!("hello x{MIDDLE}{begin}\n{lines}\n{end}\ngood bye"),
@@ -536,9 +536,10 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
             lines.replace('\n', "\\n")
         ),
         format!("hello x{MIDDLE}good bye\n{begin}\n{lines}…"),
-        format!("hello x{MIDDLE}{lines}\n{}…", &end[..18]),
-        format!("hello x{MIDDLE}{lines}\n{}…", &end[..7]),
     ];
+    // The end line, cut at every place after its first hyphens.
+    let prefixes = (5..=end.len()).map(|at| format!("hello x{MIDDLE}{lines}\n{}…", &end[..at]));
+    bodies.extend(prefixes.clone());
     let mut fixture = Fixture::new();
     for body in &bodies {
         fixture.event(OPEN, "user-prompt", "", body);
@@ -546,7 +547,9 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
     // The end line of something else is only text.
     let other = format!("hello x{MIDDLE}a plain word\n-----END CERTIFICATE-----\ngood bye");
     fixture.event(OPEN, "user-prompt", "", &other);
-    let records = records(&fixture.open(rules(&[])));
+    // With no work folder, whose form with hyphens could start at the ones of the key.
+    let policy = policy(&[]).replace("['/corp']", "[]");
+    let records = records(&fixture.open(Rules::from_toml(&policy).unwrap()));
     assert_eq!(records.len(), bodies.len() + 1);
     for record in &records {
         let body = &record.body;
@@ -556,7 +559,8 @@ fn a_private_key_does_not_pass_when_a_cut_hides_part_of_it() {
         );
     }
     let kept = records.iter().filter(|record| record.body.contains("bye"));
-    assert_eq!(kept.count(), records.len() - 2);
+    // Neither has the body whose key is still open at the cut: its next line goes too.
+    assert_eq!(kept.count(), records.len() - prefixes.count() - 1);
     assert!(records.last().unwrap().body.contains("plain word"));
 }
 
@@ -594,6 +598,46 @@ fn text_with_dashes_goes_only_between_two_cuts_and_leaves_a_mark() {
     // With no work folder, whose form with hyphens could start at the dashes.
     let policy = policy(&[]).replace("['/corp']", "[]");
     let records = records(&fixture.open(Rules::from_toml(&policy).unwrap()));
+    let found: Vec<_> = records.iter().map(|record| &record.body).collect();
+    let expected: Vec<_> = bodies.iter().map(|(_, expected)| expected).collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_secret_of_many_words_split_by_a_cut_takes_the_rest_of_its_line() {
+    let mut fixture = Fixture::new();
+    let bodies = [
+        (
+            format!("password=\"alpha1 bravo2{MIDDLE}harlie3 delta4 echo5\" bye"),
+            format!("{MARK}{MIDDLE}"),
+        ),
+        (
+            format!("Cookie: a=alpha1; b=bra{MIDDLE}vo2; sid=delta4; t=echo5"),
+            format!("Cookie: {MARK}{MIDDLE}"),
+        ),
+        // Only the first line, and the line may have another cut.
+        (
+            format!("password=\"alpha1 bravo2{MIDDLE}harlie3 delta4\"\nnext line"),
+            format!("{MARK}{MIDDLE}\nnext line"),
+        ),
+        (
+            format!("password=\"alpha1 b{MIDDLE}c delta4 e{MIDDLE}f golf7\"\nnext line"),
+            format!("{MARK}{MIDDLE}{MIDDLE}\nnext line"),
+        ),
+        // The value ended before the cut, or has one word.
+        (
+            format!("password=\"alpha1 bravo2\" and{MIDDLE}so on it goes"),
+            format!("password=\"{MARK}\" {MIDDLE} on it goes"),
+        ),
+        (
+            format!("password=alpha1{MIDDLE}bravo2 stays"),
+            format!("{MARK}{MIDDLE} stays"),
+        ),
+    ];
+    for (body, _) in &bodies {
+        fixture.event(OPEN, "user-prompt", "", body);
+    }
+    let records = records(&fixture.open(rules(&[])));
     let found: Vec<_> = records.iter().map(|record| &record.body).collect();
     let expected: Vec<_> = bodies.iter().map(|(_, expected)| expected).collect();
     assert_eq!(found, expected);
@@ -833,6 +877,59 @@ fn the_file_of_a_tool_is_judged_when_the_source_has_its_path() {
     let source = fixture.open(Rules::from_toml(&policy).unwrap());
     let reasons = left_out(&source.plan().unwrap());
     assert_eq!(reasons, BTreeMap::from([(LeftOut::WorkFolder, 3)]));
+}
+
+#[test]
+fn the_path_of_a_file_is_judged_whole() {
+    const ANY: Option<&str> = None;
+    let beta = Some("/dev/beta");
+    let cases = [
+        // An absolute path needs no folder.
+        (NO_FOLDER, ANY, "/corp/a.rs", false),
+        (NO_FOLDER, ANY, "D:\\work\\a.rs", false),
+        (NO_FOLDER, ANY, "d:/work/a.rs", false),
+        (NO_FOLDER, ANY, "/d/work/a.rs", false),
+        (NO_FOLDER, ANY, "/mnt/d/work/a.rs", false),
+        (NO_FOLDER, ANY, "/cygdrive/d/work/a.rs", false),
+        (NO_FOLDER, beta, "/corp/a.rs", false),
+        (NO_FOLDER, beta, "D:\\work\\a.rs", false),
+        (NO_FOLDER, beta, "/d/work/a.rs", false),
+        (NO_FOLDER, beta, "/mnt/d/work/a.rs", false),
+        (NO_FOLDER, beta, "/cygdrive/d/work/a.rs", false),
+        (OPEN, ANY, "D:\\work\\a.rs", false),
+        // A relative one is never proven outside with `..`.
+        (NO_FOLDER, ANY, "../a.rs", false),
+        (NO_FOLDER, ANY, "src/../a.rs", false),
+        (NO_FOLDER, beta, "src/../a.rs", false),
+        // The folder of the project is compared without its last space.
+        (NO_FOLDER, Some("/dev/mono "), "secret/a.rs", false),
+        (NO_FOLDER, Some("/dev/mono "), "src/a.rs", true),
+        (NO_FOLDER, ANY, "", true),
+        (NO_FOLDER, ANY, "src/a.rs", true),
+        (NO_FOLDER, ANY, "/dev/a.rs", true),
+        (NO_FOLDER, ANY, "/corporate/a.rs", true),
+        (NO_FOLDER, ANY, "D:\\dev\\a.rs", true),
+        (NO_FOLDER, beta, "src/a.rs", true),
+        (NO_FOLDER, beta, "/dev/beta/a.rs", true),
+        (OPEN, ANY, "/dev/alpha/a.rs", true),
+    ];
+    let work = "['/corp', 'D:/work', '/dev/mono/secret']";
+    let policy = policy(&[KEEP]).replace("['/corp']", work);
+    let mut wrong = Vec::new();
+    for (session, project, file, comes_in) in cases {
+        let mut fixture = Fixture::new();
+        fixture.event(session, "post-tool-use", "shell", "text");
+        fixture.run("ALTER TABLE observations ADD COLUMN file_path TEXT");
+        let sql = "UPDATE observations SET file_path = ?1";
+        fixture.connect().execute(sql, [file]).unwrap();
+        fixture.project_folder(1, project.map(str::to_owned));
+        let source = fixture.open(Rules::from_toml(&policy).unwrap());
+        let reason = (!comes_in).then_some((LeftOut::WorkFolder, 1));
+        if left_out(&source.plan().unwrap()) != reason.into_iter().collect() {
+            wrong.push((session, project, file, comes_in));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

@@ -155,6 +155,23 @@ fn only_the_events_of_the_policy_are_recorded() {
 }
 
 #[test]
+fn with_only_failures_captured_a_tool_that_works_leaves_nothing() {
+    let fixture = Fixture::new(&format!("{ISOLATION}[capture]\nevents = [\"failure\"]\n"));
+    let used = |response: &str| {
+        let payload = json!({
+            "session_id": "session-1", "cwd": FOLDER, "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", "tool_input": {"command": SENTINEL}, "tool_response": response,
+        });
+        payload.to_string()
+    };
+    for response in ["", "ok", "Exit code 0\nok", "Exit code 00"] {
+        dropped(&fixture, &used(response), Reason::KindNotCaptured);
+    }
+    assert_eq!(fixture.hook(&used("Exit code 1\nno")), Outcome::Stored);
+    assert_eq!(fixture.stored()[0].kind, CaptureEvent::Failure);
+}
+
+#[test]
 fn invalid_input_is_dropped() {
     let fixture = Fixture::new(ISOLATION);
     let bad_session = prompt(FOLDER, SENTINEL).replace("session-1", SENTINEL.repeat(9).as_str());
