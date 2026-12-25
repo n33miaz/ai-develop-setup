@@ -843,60 +843,71 @@ describe('sessions the core cannot keep', () => {
     expect(await screen.findByText('No sessions.')).toBeInTheDocument()
   })
 
-  /** Abre uma sessão cuja resposta se perde com a conexão e volta a conectar. */
-  async function openLost() {
+  it('does not lose the connection again after an open above the session limit', async () => {
     const client = createFakeCoreClient(CATALOG)
+    const original = client.subscribe.bind(client)
+    const refusedStreams: string[] = []
+    const subscribed = new Set<string>()
+    let connections = 0
+    client.onStateChange((state) => {
+      if (state === 'connected') connections += 1
+      else subscribed.clear()
+    })
+    // Como o cliente real: a assinatura acima do limite do núcleo derruba a conexão e o que está pendente.
     let lose: (error: Error) => void = () => undefined
-    const send = vi.spyOn(client, 'send').mockReturnValueOnce(
-      new Promise((_, reject) => {
-        lose = reject
-      }),
-    )
+    vi.spyOn(client, 'subscribe').mockImplementation((stream, ...rest) => {
+      const stop = original(stream, ...rest)
+      subscribed.add(stream)
+      if (subscribed.size > 1) {
+        refusedStreams.push(stream)
+        queueMicrotask(() => {
+          client.disconnect()
+          lose(new CoreClientError('not_connected', 'core disconnected'))
+        })
+      }
+      return stop
+    })
+    vi.spyOn(client, 'send')
+      .mockImplementationOnce((command) => Promise.resolve(accepted(command)))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            lose = reject
+          }),
+      )
     render(
       <I18nContext value={createTranslator('en')}>
         <App client={client} live />
       </I18nContext>,
     )
-    const button = await screen.findByRole('button', { name: 'Open claude' })
+    const openOne = async () => {
+      const button = await screen.findByRole('button', { name: 'Open claude' })
+      await waitFor(() => {
+        expect(button).toBeEnabled()
+      })
+      await act(async () => {
+        fireEvent.click(button)
+        await Promise.resolve()
+      })
+    }
+    await openOne()
+    const [first = ''] = subscribed
+    act(() => {
+      created(client, first.slice('session/'.length), 'Kept')
+    })
+    await openOne()
     await waitFor(() => {
-      expect(button).toBeEnabled()
+      expect(client.getState()).toBe('disconnected')
     })
-    fireEvent.click(button)
-    await act(async () => {
-      lose(new CoreClientError('not_connected', 'core disconnected'))
-      client.disconnect()
-      await Promise.resolve()
-    })
-    const id = send.mock.calls[0]?.[0].params.session_id as string
-    return { client, id }
-  }
-
-  it('follows a session whose open lost its answer with the connection', async () => {
-    const { client, id } = await openLost()
-    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+    expect(refusedStreams).toHaveLength(1)
     await act(async () => {
       await client.connect()
     })
-    act(() => {
-      created(client, id, 'Opened anyway')
-    })
-    expect(screen.getByRole('button', { name: /Opened anyway/ })).toHaveTextContent('Active')
-    act(() => {
-      client.end(`session/${id}`, -32004)
-    })
-    expect(screen.getByRole('button', { name: /Opened anyway/ })).toHaveTextContent('Ended')
-  })
-
-  it('offers to close a session whose open was lost and did not finish', async () => {
-    const { client, id } = await openLost()
-    await act(async () => {
-      await client.connect()
-    })
-    act(() => {
-      client.end(`session/${id}`, -32004)
-    })
-    expect(screen.getByRole('button', { name: /Failed to start/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Close session' })).toBeEnabled()
+    expect(client.getState()).toBe('connected')
+    expect(connections).toBe(2)
+    expect(refusedStreams).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /Kept/ })).toHaveTextContent('Active')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not execute the session command.')
   })
 
   it('removes a pending close when the session no longer exists', async () => {

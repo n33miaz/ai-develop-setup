@@ -13,7 +13,6 @@ import {
   decodeBase64,
   newCommand,
   newUlid,
-  CoreClientError,
   HarnessListError,
   SESSION_CLOSE_PENDING,
   SESSION_SETUP_FAILED,
@@ -97,8 +96,7 @@ type SessionStatuses = Readonly<Record<string, SessionStatus>>
 
 interface OpenSubscription {
   stop: () => void
-  // Até a resposta de `session.open` ou o primeiro evento; com falha na preparação, até o resultado
-  // final da assinatura.
+  // Até a resposta de `session.open`; com falha na preparação, até o resultado final da assinatura.
   preparing: boolean
 }
 
@@ -347,11 +345,7 @@ export function App({
   /** Assina uma sessão aberta aqui desde o começo; `SessionReplay` descarta o que já foi visto. */
   const followOpened = useCallback(
     (id: string, entry: OpenSubscription, resumed = false) => {
-      const receive = (event: EventEnvelopeV1) => {
-        entry.preparing = false
-        receiveSession(event)
-      }
-      const stop = client.subscribe(SESSION_STREAM_PREFIX + id, 0, receive, (code) => {
+      const stop = client.subscribe(SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
         if (openedSubscriptions.current.get(id) !== entry) return
         releaseOpened(id)
         if (code === SESSION_CLOSE_PENDING) {
@@ -639,12 +633,11 @@ export function App({
         entry.preparing = false
         reportSuccess()
       }
-    } catch (error) {
-      // Sem resposta por queda da conexão, a sessão pode ter aberto: a reconexão volta a segui-la.
-      if (!(error instanceof CoreClientError)) {
-        releaseOpened(id)
-        cancelOpening()
-      }
+    } catch {
+      // Não a segue após a queda: acima do limite de sessões, a própria assinatura derruba a conexão,
+      // e repeti-la derrubaria todas as seguintes.
+      releaseOpened(id)
+      cancelOpening()
       reportError()
     } finally {
       setOpening(false)
