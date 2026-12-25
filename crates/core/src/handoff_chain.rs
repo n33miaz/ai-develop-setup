@@ -113,7 +113,7 @@ pub fn append_handoff(
     event: &EventSessionHandoffV4,
     owner_at: impl Fn(&CommonIdV1, &CommonTimestampV1) -> Option<CommonIdV1>,
 ) -> Result<(), AppendError> {
-    verify_consent(&record, owner_id, event, owner_at).map_err(AppendError::Consent)?;
+    verify_consent(&record, owner_id, event, policy, owner_at).map_err(AppendError::Consent)?;
     // The context threshold gates the proposal, not an accepted handoff: full usage clears it.
     let full = ContextUsage {
         used: 1,

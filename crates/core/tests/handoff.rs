@@ -474,7 +474,15 @@ fn verify(
     record: &RecordSessionHandoffV2,
     event: &EventSessionHandoffV4,
 ) -> Result<(), ConsentError> {
-    verify_consent(record, &id(OWNER), event, registry)
+    verify_with(&policy("propose", 80), record, event)
+}
+
+fn verify_with(
+    policy: &HandoffPolicy,
+    record: &RecordSessionHandoffV2,
+    event: &EventSessionHandoffV4,
+) -> Result<(), ConsentError> {
+    verify_consent(record, &id(OWNER), event, policy, registry)
 }
 
 #[test]
@@ -546,7 +554,7 @@ fn an_agent_or_the_daemon_cannot_confirm() {
             event["actor"]["kind"] = json!(kind);
         });
         assert_eq!(
-            verify_consent(&record, &id(OWNER), &event, anyone),
+            verify_consent(&record, &id(OWNER), &event, &policy("propose", 80), anyone),
             Err(ConsentError::NotDevice),
             "{kind}"
         );
@@ -644,4 +652,93 @@ fn rejects_a_consent_that_names_another_user() {
         verify(&record, &accept_event(|_| {})),
         Err(ConsentError::OtherUser)
     );
+}
+
+fn drift_policy(secs: u16) -> HandoffPolicy {
+    HandoffPolicy::from_toml(&format!(
+        "mode = \"propose\"\ncontext_threshold_pct = 80\nmax_consent_clock_drift_secs = {secs}"
+    ))
+    .unwrap()
+}
+
+/// Verifies the first golden record, created at 2030-01-02T03:04:05Z, against an event at `ts`.
+fn verify_event_at(policy: &HandoffPolicy, ts: &str) -> Result<(), ConsentError> {
+    let [record, _] = chain();
+    let event = accept_event(|event| event["ts"] = json!(ts));
+    verify_with(policy, &record, &event)
+}
+
+#[test]
+fn accepts_consent_up_to_the_record_creation() {
+    for ts in [
+        "2030-01-01T00:00:00Z",
+        "2030-01-02T03:04:04.999999Z",
+        "2030-01-02T03:04:05Z",
+    ] {
+        assert_eq!(verify_event_at(&drift_policy(0), ts), Ok(()), "{ts}");
+    }
+}
+
+#[test]
+fn accepts_consent_after_the_record_within_the_drift() {
+    for ts in ["2030-01-02T03:04:05.000001Z", "2030-01-02T03:04:10Z"] {
+        assert_eq!(verify_event_at(&drift_policy(5), ts), Ok(()), "{ts}");
+    }
+}
+
+#[test]
+fn rejects_consent_after_the_record_beyond_the_drift() {
+    for ts in ["2030-01-02T03:04:10.000001Z", "2030-01-03T00:00:00Z"] {
+        assert_eq!(
+            verify_event_at(&drift_policy(5), ts),
+            Err(ConsentError::AfterRecord),
+            "{ts}"
+        );
+    }
+}
+
+#[test]
+fn zero_drift_rejects_any_later_consent() {
+    assert_eq!(
+        verify_event_at(&drift_policy(0), "2030-01-02T03:04:05.000001Z"),
+        Err(ConsentError::AfterRecord)
+    );
+}
+
+#[test]
+fn append_rejects_consent_later_than_the_record() {
+    let [first, _] = chain();
+    let event = accept_event(|event| event["ts"] = json!("2030-01-02T03:04:11Z"));
+    let mut records = Vec::new();
+
+    let result = append_handoff(
+        &mut records,
+        first,
+        &id(OWNER),
+        &drift_policy(5),
+        &event,
+        registry,
+    );
+
+    assert!(records.is_empty());
+    assert_eq!(result, Err(AppendError::Consent(ConsentError::AfterRecord)));
+}
+
+#[test]
+fn loads_the_clock_drift_within_its_bounds() {
+    let default = HandoffPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    assert_eq!(default.max_consent_clock_drift_secs(), 5);
+    assert_eq!(policy("propose", 80).max_consent_clock_drift_secs(), 5);
+    for secs in [0, 300] {
+        assert_eq!(drift_policy(secs).max_consent_clock_drift_secs(), secs);
+    }
+    for secs in ["-1", "301", "70000", "1.5"] {
+        assert!(
+            HandoffPolicy::from_toml(&format!(
+                "mode = \"propose\"\ncontext_threshold_pct = 80\nmax_consent_clock_drift_secs = {secs}"
+            ))
+            .is_err(),
+            "{secs}"
+        );
+    }
 }
