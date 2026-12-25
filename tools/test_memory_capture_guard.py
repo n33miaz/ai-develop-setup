@@ -21,6 +21,39 @@ sys.exit(int(os.environ.get("FAKE_HOOK_EXIT", "0")))
 WORK = "C:\\work\\Acme"
 OTHER = "D:\\clients\\Beta"
 
+# The same tables as in `crates/core/tests/memory_layers.rs`.
+CITED = [
+    "see C:\\work\\Acme\\src\\a.py",
+    "C:/work/Acme/src",
+    r'{"cwd": "C:\\work\\Acme\\src"}',
+    r'{"cwd": "\u0043:/work/Acme"}',
+    "/c/work/Acme/x",
+    "/mnt/c/work/Acme",
+    "/cygdrive/c/work/acme/x",
+    "\\\\host\\c$\\work\\Acme\\x",
+    "\\\\wsl$\\Ubuntu\\mnt\\c\\work\\Acme",
+    "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\work\\Acme",
+    "/run/desktop/mnt/host/c/work/Acme",
+    "/home/u/.tool/projects/-mnt-c-work-Acme/s.jsonl",
+    "/home/u/.tool/projects/C--work-Acme/s.jsonl",
+    "/home/u/.tool/projects/C--work-Acme-src/s.jsonl",
+    "c:\\WORK\\acme",
+    "file:///C:/work/Acme",
+    "it is in C:\\work\\Acme.",
+]
+
+LOOKALIKES = [
+    "C:\\work\\Acme2\\x",
+    "C:/work/Acme-old/x",
+    "C:\\\\work\\\\Acme_copy",
+    "/mnt/c/work/Acmeish",
+    "\\\\host\\c$\\work\\Acmeish",
+    "/srv/c/work/Acme",
+    "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
+    "XC:\\work\\Acme",
+    "C:/work/Acme.old",
+]
+
 
 def event(**fields):
     return json.dumps({"hook_event_name": "UserPromptSubmit", **fields})
@@ -99,45 +132,17 @@ class GuardTest(unittest.TestCase):
             extra_env={"MY_DIR": "C:/work/Acme", "ADS_CAPTURE_GUARD_DIR_VARS": "OTHER;MY_DIR"},
         )
 
-    def test_drop_drive_path_backslash(self):
-        self.assert_dropped(event(prompt="see C:\\work\\Acme\\src\\a.py"))
-
-    def test_drop_drive_path_forward_slash(self):
-        self.assert_dropped(event(cwd="C:/work/Acme/src"))
-
-    def test_drop_escaped_backslashes_in_raw_json(self):
-        payload = '{"cwd": "C:\\\\work\\\\Acme\\\\src"}'
-        self.assertIn("C:\\\\work", payload)
-        self.assert_dropped(payload)
-
-    def test_drop_unicode_escaped_path(self):
-        self.assert_dropped('{"cwd": "\\u0043:/work/Acme"}')
-
-    def test_drop_posix_mount_paths(self):
-        for text in ("/c/work/Acme/x", "/mnt/c/work/Acme", "/cygdrive/c/work/acme/x"):
+    def test_every_spelling_is_dropped(self):
+        for text in CITED:
             with self.subTest(text=text):
-                self.assert_dropped(event(cwd=text))
-
-    def test_drop_dashed_folder_name(self):
-        self.assert_dropped(event(transcript_path="/home/u/.tool/projects/C--work-Acme/s.jsonl"))
-        self.assert_dropped(event(transcript_path="/home/u/.tool/projects/C--work-Acme-src/s.jsonl"))
-
-    def test_case_insensitive(self):
-        self.assert_dropped(event(cwd="c:\\WORK\\acme"))
+                self.assert_dropped(text)
 
     def test_lookalike_folder_is_not_dropped(self):
-        for text in (
-            "C:\\work\\Acme2\\x",
-            "C:/work/Acme-old/x",
-            "C:\\\\work\\\\Acme_copy",
-            "/mnt/c/work/Acmeish",
-            "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
-            "XC:\\work\\Acme",
-        ):
+        for text in LOOKALIKES:
             with self.subTest(text=text):
                 if self.log.exists():
                     self.log.unlink()
-                self.assert_forwarded(event(cwd=text))
+                self.assert_forwarded(text)
 
     def test_lookalike_current_directory_is_not_dropped(self):
         look = self.base / "work" / "Acme2"
