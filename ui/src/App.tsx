@@ -115,15 +115,19 @@ function without(statuses: SessionStatuses, id: string): SessionStatuses {
   return Object.fromEntries(Object.entries(statuses).filter(([key]) => key !== id))
 }
 
-/** Junta o estado local às sessões dos eventos; fechamento pendente ou falha aparecem mesmo sem `session.created`. */
-function withStatuses(sessions: SessionView[], statuses: SessionStatuses): SessionView[] {
+/** Junta o estado local às sessões dos eventos; sem `session.created`, só um fim confirmado não aparece. */
+function withStatuses(
+  sessions: SessionView[],
+  statuses: SessionStatuses,
+  unconfirmedEnds: ReadonlySet<string>,
+): SessionView[] {
   const views: SessionView[] = []
   for (const session of sessions) {
     const status = statuses[session.id]
     views.push(status ? { ...session, status } : session)
   }
   for (const [id, status] of Object.entries(statuses)) {
-    if (status !== 'closing' && status !== 'setupFailed') continue
+    if (status === 'ended' && !unconfirmedEnds.has(id)) continue
     if (!sessions.some((session) => session.id === id)) views.push({ id, activity: 'idle', status })
   }
   return views
@@ -524,11 +528,11 @@ export function App({
   const { tasks, sessions } = useMemo(() => {
     if (live)
       return {
-        sessions: withStatuses([...liveSessions.values()], statuses),
+        sessions: withStatuses([...liveSessions.values()], statuses, unconfirmedEnds),
       }
     const replayed = events(t)
     return { tasks: tasksFrom(replayed.tasks), sessions: sessionsFrom(replayed.sessions) }
-  }, [events, t, live, liveSessions, statuses])
+  }, [events, t, live, liveSessions, statuses, unconfirmedEnds])
 
   const menuCovers = compact && menuOpen
   useEffect(() => {

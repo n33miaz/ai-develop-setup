@@ -843,6 +843,44 @@ describe('sessions the core cannot keep', () => {
     expect(await screen.findByText('No sessions.')).toBeInTheDocument()
   })
 
+  /** Uma abertura aceita cuja conexão cai antes de `session.created`, já reconectada. */
+  async function openWithoutCreation(whileDown?: (client: FakeCoreClient, id: string) => void) {
+    const client = createFakeCoreClient(CATALOG)
+    const send = await openWith(client, (command) => Promise.resolve(accepted(command)))
+    const id = send.mock.calls[0]?.[0].params.session_id as string
+    act(() => {
+      client.disconnect()
+    })
+    whileDown?.(client, id)
+    await act(async () => {
+      await client.connect()
+    })
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    return { send, id }
+  }
+
+  it('keeps an accepted open closable when its creation was lost in a drop', async () => {
+    const { send, id } = await openWithoutCreation()
+    expect(screen.getByRole('button', { name: /Unnamed session/ })).toHaveTextContent('Ended')
+    const close = screen.getByRole('button', { name: 'Close session' })
+    expect(close).toBeEnabled()
+    fireEvent.click(close)
+    expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      method: 'session.close',
+      params: { session_id: id },
+    })
+    expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument()
+  })
+
+  it('does not list a session without creation whose end is confirmed', async () => {
+    await openWithoutCreation(exited)
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument()
+  })
+
   it('does not lose the connection again after an open above the session limit', async () => {
     const client = createFakeCoreClient(CATALOG)
     const original = client.subscribe.bind(client)
