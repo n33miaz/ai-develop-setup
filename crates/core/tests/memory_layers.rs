@@ -1,5 +1,7 @@
 use ads_core::memory_layers::{
-    BackupError, Breach, DEFAULT_POLICY, MemoryLayersPolicy, SessionRecord, StoreCounts, exit_code,
+    BackupError, Breach, CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason, ImportPages,
+    ImportWithoutFolder, MemoryLayersPolicy, RecoveryCode, SearchEngine, SessionRecord,
+    StoreCounts, exit_code,
 };
 
 fn parse(text: &str) -> Result<MemoryLayersPolicy, toml::de::Error> {
@@ -280,4 +282,550 @@ fn backup_directory_must_be_absolute() {
         defaults().check_backup_location("C:/Users/a", "D:/v"),
         Err(BackupError::NotAbsolute)
     );
+}
+
+const WORK: &str = "C:\\work\\Acme";
+
+/// Recorder on, with the given `isolation` values in TOML.
+fn recording(mode: &str, capture: &str, work: &str) -> MemoryLayersPolicy {
+    on(&[
+        ("directory = \"\"", "directory = \"D:/b\""),
+        (
+            "capture_mode = \"allow\"",
+            &format!("capture_mode = \"{mode}\""),
+        ),
+        (
+            "capture_folders = []",
+            &format!("capture_folders = {capture}"),
+        ),
+        ("work_folders = []", &format!("work_folders = {work}")),
+    ])
+}
+
+fn guarded() -> MemoryLayersPolicy {
+    recording("allow", "['D:/dev']", "['C:\\work\\Acme']")
+}
+
+fn dropped(reason: DropReason) -> CaptureDecision {
+    CaptureDecision::Drop(reason)
+}
+
+#[test]
+fn the_default_file_records_nothing() {
+    for folder in ["C:/dev", "/srv/dev", "relative", ""] {
+        assert_eq!(
+            defaults().capture_decision(folder, "text"),
+            dropped(DropReason::RecorderOff)
+        );
+    }
+    let enabled = on(&[("directory = \"\"", "directory = \"D:/b\"")]);
+    assert_eq!(
+        enabled.capture_decision("C:/dev", "text"),
+        dropped(DropReason::FolderNotAllowed)
+    );
+}
+
+#[test]
+fn allow_mode_records_only_listed_folders() {
+    let policy = guarded();
+    for folder in ["D:/dev", "d:\\DEV\\app", "D:/dev/./app/"] {
+        assert_eq!(
+            policy.capture_decision(folder, "text"),
+            CaptureDecision::Keep,
+            "{folder}"
+        );
+    }
+    for folder in ["D:/development", "D:/", "E:/dev"] {
+        assert_eq!(
+            policy.capture_decision(folder, "text"),
+            dropped(DropReason::FolderNotAllowed),
+            "{folder}"
+        );
+    }
+}
+
+#[test]
+fn deny_mode_records_everything_but_the_listed_folders() {
+    let policy = recording("deny", "['D:/private']", "[]");
+    assert_eq!(
+        policy.capture_decision("D:/dev", "text"),
+        CaptureDecision::Keep
+    );
+    for folder in ["D:/private/x", "/mnt/d/private", "relative", "D:/dev/.."] {
+        assert_eq!(
+            policy.capture_decision(folder, "text"),
+            dropped(DropReason::FolderNotAllowed),
+            "{folder}"
+        );
+    }
+    assert!(parse(&replaced("\"allow\"", "\"ask\"")).is_err());
+}
+
+#[test]
+fn a_folder_in_both_lists_is_dropped() {
+    for mode in ["allow", "deny"] {
+        let policy = recording(mode, "['C:/work']", "['C:/work/Acme']");
+        assert_eq!(
+            policy.capture_decision("C:/work/Acme/src", "text"),
+            dropped(DropReason::WorkFolder)
+        );
+    }
+    let same = recording("allow", "['C:/work']", "['C:/work']");
+    assert_eq!(
+        same.capture_decision("C:/work", "text"),
+        dropped(DropReason::WorkFolder)
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_resolved_is_dropped() {
+    for folder in ["", "  "] {
+        assert_eq!(
+            guarded().capture_decision(folder, "text"),
+            dropped(DropReason::FolderMissing)
+        );
+    }
+    let open = recording("allow", "['D:/dev']", "[]");
+    for folder in ["dev", "D:dev", "..", "../dev", "D:/dev/../dev", "D:/.."] {
+        assert_eq!(
+            guarded().capture_decision(folder, "text"),
+            dropped(DropReason::WorkFolder),
+            "{folder}"
+        );
+        assert_eq!(
+            open.capture_decision(folder, "text"),
+            dropped(DropReason::FolderNotAllowed),
+            "{folder}"
+        );
+    }
+}
+
+/// The path forms of `tools/test_memory_capture_guard.py`.
+const CITED: [&str; 12] = [
+    "see C:\\work\\Acme\\src\\a.py",
+    "C:/work/Acme/src",
+    r#"{"cwd": "C:\\work\\Acme\\src"}"#,
+    r#"{"cwd": "\u0043:/work/Acme"}"#,
+    "/c/work/Acme/x",
+    "/mnt/c/work/Acme",
+    "/cygdrive/c/work/acme/x",
+    "/home/u/.tool/projects/C--work-Acme/s.jsonl",
+    "/home/u/.tool/projects/C--work-Acme-src/s.jsonl",
+    "c:\\WORK\\acme",
+    "file:///C:/work/Acme",
+    "it is in C:\\work\\Acme.",
+];
+
+const LOOKALIKES: [&str; 7] = [
+    "C:\\work\\Acme2\\x",
+    "C:/work/Acme-old/x",
+    "C:\\\\work\\\\Acme_copy",
+    "/mnt/c/work/Acmeish",
+    "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
+    "XC:\\work\\Acme",
+    "C:/work/Acme.old",
+];
+
+#[test]
+fn text_that_cites_a_work_folder_is_dropped() {
+    for text in CITED {
+        assert_eq!(
+            guarded().capture_decision("D:/dev", text),
+            dropped(DropReason::CitesWorkFolder),
+            "{text}"
+        );
+    }
+    for text in LOOKALIKES {
+        assert_eq!(
+            guarded().capture_decision("D:/dev", text),
+            CaptureDecision::Keep,
+            "{text}"
+        );
+    }
+}
+
+fn assert_cited(policy: &MemoryLayersPolicy, text: &str) {
+    assert_eq!(
+        policy.capture_decision("D:/dev", text),
+        dropped(DropReason::CitesWorkFolder),
+        "{text}"
+    );
+}
+
+#[test]
+fn escapes_are_decoded_in_text_that_is_not_one_json_document() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work']");
+    assert_cited(&policy, r#"session log: {"p":"C:\u002fwork\u002fproj"}"#);
+    assert_cited(&policy, r#"session log: {"p":"first\nC:/work/proj"}"#);
+    assert_cited(&policy, r#"log: "{\"p\":\"\\u0043:\\\\work\"}""#);
+    assert_eq!(
+        policy.capture_decision("D:/dev", r#"log: {"p":"D:\u002fwork\nnext"}"#),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn a_repeated_json_key_does_not_hide_a_mention() {
+    assert_cited(&guarded(), r#"{"cwd":"\u0043:/work/Acme","cwd":"D:/dev"}"#);
+}
+
+#[test]
+fn deep_nesting_does_not_hide_a_mention() {
+    for depth in [1, 129] {
+        let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+        assert_cited(&guarded(), &format!(r#"{open}"\u0043:/work/Acme"{close}"#));
+    }
+}
+
+#[test]
+fn text_escaped_beyond_the_limit_is_dropped() {
+    assert_cited(&guarded(), &"\\".repeat(1024));
+    assert_eq!(
+        guarded().capture_decision("D:/dev", &"\\".repeat(16)),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn escapes_outside_ascii_are_decoded() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work/\u{e9}\u{1f600}']");
+    assert_cited(&policy, r#"log: "C:/work/\u00e9\ud83d\ude00/x""#);
+}
+
+#[test]
+fn a_raw_path_that_looks_like_an_escape_is_recognized() {
+    let policy = recording("allow", "['D:/dev']", "['C:/new/uface']");
+    assert_cited(&policy, r"see C:\new\uface\x");
+}
+
+#[test]
+fn dot_components_do_not_hide_a_mention() {
+    for configured in ["C:/work/./Acme", "C:/work/Acme"] {
+        let policy = recording("allow", "['D:/dev']", &format!("['{configured}']"));
+        for text in [
+            "C:/work/./Acme/file",
+            "C:/work/Acme/file",
+            r"C:\.\work\.\.\Acme",
+            r#"{"p":"C:\\work\\.\\Acme"}"#,
+            "/mnt/c/./work/Acme",
+        ] {
+            assert_cited(&policy, text);
+        }
+        assert_eq!(
+            policy.capture_decision("D:/dev", "C:/work/.Acme"),
+            CaptureDecision::Keep
+        );
+    }
+}
+
+#[test]
+fn an_overlapping_earlier_match_does_not_hide_a_mention() {
+    let policy = recording("allow", "['D:/dev']", "['/a-/a-']");
+    assert_eq!(
+        policy.capture_decision("D:/dev", "x/a-/a-/a-"),
+        dropped(DropReason::CitesWorkFolder)
+    );
+}
+
+#[test]
+fn every_work_folder_is_checked() {
+    let policy = recording("allow", "['D:/dev']", "['C:/work/Acme', 'D:/clients/Beta']");
+    for text in [WORK, "D:/clients/Beta/x", "/d/clients/Beta"] {
+        assert_eq!(
+            policy.capture_decision("D:/dev", text),
+            dropped(DropReason::CitesWorkFolder)
+        );
+    }
+    assert_eq!(
+        policy.capture_decision("D:/dev", "E:\\other"),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn a_work_folder_is_recognized_in_every_spelling() {
+    let deny = recording("deny", "[]", "['C:/work/Acme']");
+    for folder in [
+        "C:\\work\\Acme\\app",
+        "/c/work/Acme",
+        "/c/./work//Acme",
+        "/mnt/c/work/Acme/x",
+        "/cygdrive/c/work/acme",
+        "\\\\?\\C:\\work\\Acme",
+        "/home/u/.tool/projects/C--work-Acme",
+    ] {
+        assert_eq!(
+            deny.capture_decision(folder, "text"),
+            dropped(DropReason::WorkFolder),
+            "{folder}"
+        );
+    }
+    assert_eq!(
+        deny.capture_decision("C:/work/Acme2", "text"),
+        CaptureDecision::Keep
+    );
+    let mounted = recording("deny", "[]", "['/mnt/c/work/Acme']");
+    assert_eq!(
+        mounted.capture_decision(WORK, "text"),
+        dropped(DropReason::WorkFolder)
+    );
+    let root = recording("deny", "[]", "['/']");
+    assert_eq!(
+        root.capture_decision("D:/dev", "text"),
+        dropped(DropReason::WorkFolder)
+    );
+}
+
+#[test]
+fn case_sensitive_comparison_also_covers_the_capture_check() {
+    let text = replaced("enabled = false", "enabled = true")
+        .replace("directory = \"\"", "directory = \"D:/b\"")
+        .replace("capture_mode = \"allow\"", "capture_mode = \"deny\"")
+        .replace("work_folders = []", "work_folders = ['C:/Corp']")
+        .replace("case_sensitive = false", "case_sensitive = true");
+    let policy = parse(&text).unwrap();
+    for folder in ["C:/Corp/a", "c:/Corp/a", "/mnt/c/Corp"] {
+        assert_eq!(
+            policy.capture_decision(folder, "text"),
+            dropped(DropReason::WorkFolder),
+            "{folder}"
+        );
+    }
+    assert_eq!(
+        policy.capture_decision("C:/corp", "text"),
+        CaptureDecision::Keep
+    );
+}
+
+#[test]
+fn the_mention_check_can_be_turned_off_but_not_the_folder_check() {
+    let text = replaced("enabled = false", "enabled = true")
+        .replace("directory = \"\"", "directory = \"D:/b\"")
+        .replace("capture_folders = []", "capture_folders = ['D:/dev']")
+        .replace("work_folders = []", "work_folders = ['C:/work/Acme']")
+        .replace("drop_mentions = true", "drop_mentions = false");
+    let policy = parse(&text).unwrap();
+    assert_eq!(
+        policy.capture_decision("D:/dev", WORK),
+        CaptureDecision::Keep
+    );
+    assert_eq!(
+        policy.capture_decision(WORK, "text"),
+        dropped(DropReason::WorkFolder)
+    );
+}
+
+#[test]
+fn recorder_defaults() {
+    use CaptureEvent::*;
+    let policy = defaults();
+    assert_eq!(
+        policy.capture.events,
+        [Start, Prompt, Tool, Failure, Stop, End]
+    );
+    assert!(policy.capture.assistant);
+    assert!(policy.capture.redact);
+    assert_eq!(policy.capture.max_body_bytes, 16384);
+    assert_eq!(policy.capture.busy_timeout_ms, 200);
+    assert_eq!(policy.capture.spool_max_mib, 64);
+    assert_eq!(policy.store_path(), None);
+    assert_eq!(policy.search.engine, SearchEngine::Scan);
+    assert_eq!(policy.search.time_limit_ms, 3000);
+    assert_eq!(policy.search.limit, 20);
+    assert_eq!(policy.retention.imported_days, 3650);
+    assert_eq!(policy.recovery_code(), RecoveryCode::Required);
+    assert_eq!(policy.delete.keep_tombstones_days, 3650);
+    assert_eq!(policy.import.without_folder, ImportWithoutFolder::Skip);
+    assert_eq!(policy.import.pages, ImportPages::Archive);
+}
+
+#[test]
+fn recorder_ranges_are_enforced() {
+    for (key, default, min, max) in [
+        ("max_body_bytes", 16384, 256, 1_048_576),
+        ("busy_timeout_ms", 200, 0, 5000),
+        ("spool_max_mib", 64, 0, 1024),
+        ("time_limit_ms", 3000, 100, 60000),
+        ("\nlimit", 20, 1, 500),
+        ("imported_days", 3650, 1, 3650),
+        ("keep_tombstones_days", 3650, 7, 3650),
+    ] {
+        let with = |value: i64| {
+            parse(&replaced(
+                &format!("{key} = {default}"),
+                &format!("{key} = {value}"),
+            ))
+        };
+        for value in [min, max] {
+            assert!(with(value).is_ok(), "{key} = {value} must be accepted");
+        }
+        for value in [min - 1, max + 1] {
+            assert!(with(value).is_err(), "{key} = {value} must be rejected");
+        }
+    }
+}
+
+#[test]
+fn recorder_choices_accept_only_the_listed_values() {
+    for (key, default, other) in [
+        ("capture_mode", "allow", "deny"),
+        ("engine", "scan", "memory"),
+        ("recovery_code", "required", "off"),
+        ("without_folder", "skip", "keep"),
+        ("pages", "archive", "skip"),
+    ] {
+        let from = format!("{key} = \"{default}\"");
+        assert!(parse(&replaced(&from, &format!("{key} = \"{other}\""))).is_ok());
+        assert!(parse(&replaced(&from, &format!("{key} = \"other\""))).is_err());
+    }
+    for key in ["drop_mentions", "assistant", "redact"] {
+        let from = format!("{key} = true");
+        assert!(parse(&replaced(&from, &format!("{key} = false"))).is_ok());
+        assert!(parse(&replaced(&from, &format!("{key} = 1"))).is_err());
+    }
+}
+
+#[test]
+fn capture_events_are_a_subset_without_repeats() {
+    let all = r#"["start", "prompt", "tool", "failure", "stop", "end"]"#;
+    let with = |events: &str| parse(&replaced(all, events));
+    assert!(with("[]").unwrap().capture.events.is_empty());
+    assert_eq!(
+        with(r#"["stop", "prompt"]"#).unwrap().capture.events,
+        [CaptureEvent::Stop, CaptureEvent::Prompt]
+    );
+    assert!(with(r#"["stop", "stop"]"#).is_err());
+    assert!(with(r#"["compact"]"#).is_err());
+}
+
+#[test]
+fn recorder_paths_must_be_absolute_and_the_store_local() {
+    let store = |path: &str| parse(&replaced("path = \"\"", &format!("path = '{path}'")));
+    assert_eq!(
+        store("D:/data/memory.db").unwrap().store_path(),
+        Some("D:/data/memory.db")
+    );
+    assert!(store("/srv/memory.db").is_ok());
+    for bad in [
+        "memory.db",
+        "D:memory.db",
+        "//server/share/memory.db",
+        "\\\\server\\share\\memory.db",
+        "\\\\?\\UNC\\server\\share",
+        "\\/server/share",
+    ] {
+        assert!(store(bad).is_err(), "{bad} must be rejected");
+    }
+    for bad in ["['dev']", "['C:dev']", "['']"] {
+        let text = replaced("capture_folders = []", &format!("capture_folders = {bad}"));
+        assert!(parse(&text).is_err(), "{bad} must be rejected");
+    }
+}
+
+fn case_sensitive() -> MemoryLayersPolicy {
+    parse(&replaced("case_sensitive = false", "case_sensitive = true")).unwrap()
+}
+
+#[test]
+fn spellings_of_one_folder_give_one_folder_name() {
+    for (name, spellings) in [
+        (
+            "c:/work/acme",
+            &[
+                "C:\\work\\Acme",
+                "c:/WORK/acme",
+                "C:/work\\Acme/",
+                "C:\\\\work\\\\Acme\\\\",
+                " C:/work/Acme ",
+                "C:/work/./Acme/.",
+                "C:/work/other/../Acme",
+                "\\\\?\\C:\\work\\Acme",
+                "\\\\?\\c:\\work\\acme\\",
+                "//?/C:/work/Acme",
+            ][..],
+        ),
+        (
+            "/srv/dev",
+            &["/srv/dev", "/SRV/Dev/", "//srv//dev", "/srv/./x/../dev"][..],
+        ),
+        ("c:/", &["C:/", "c:\\", "C:/dev/..", "\\\\?\\C:\\"][..]),
+        ("/", &["/", "\\", "/srv/.."][..]),
+    ] {
+        for folder in spellings {
+            assert_eq!(
+                defaults().folder_name(folder).as_deref(),
+                Some(name),
+                "{folder}"
+            );
+        }
+        assert_eq!(defaults().folder_name(name).as_deref(), Some(name));
+    }
+}
+
+#[test]
+fn folder_name_follows_the_case_parameter() {
+    let policy = case_sensitive();
+    assert_eq!(
+        policy.folder_name("/srv/Corp/").as_deref(),
+        Some("/srv/Corp")
+    );
+    assert_ne!(
+        policy.folder_name("/srv/Corp"),
+        policy.folder_name("/srv/corp")
+    );
+    assert_eq!(
+        policy.folder_name("\\\\?\\C:\\Corp"),
+        policy.folder_name("C:/Corp")
+    );
+}
+
+#[test]
+fn folders_that_the_policy_keeps_apart_have_different_names() {
+    let folders = [
+        "C:/",
+        "C:/corp",
+        "C:/corp2",
+        "C:/corp-old",
+        "C:/corp.old",
+        "C:/corp/app",
+        "D:/corp",
+        "/",
+        "/corp",
+        "/corp/app",
+        "/c/corp",
+        "\\\\server\\share",
+        "\\\\?\\UNC\\server\\share",
+    ];
+    let inside = |cwd: &str, folder: &str| isolated(&format!("['{folder}']")).is_isolated(cwd);
+    for (at, one) in folders.iter().enumerate() {
+        for other in &folders[at + 1..] {
+            assert!(!(inside(one, other) && inside(other, one)));
+            let names = [one, other].map(|folder| defaults().folder_name(folder).unwrap());
+            assert_ne!(names[0], names[1], "{one} and {other}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_is_empty_or_not_absolute_has_no_name() {
+    for folder in [
+        "",
+        "  ",
+        ".",
+        "..",
+        "dev",
+        "./dev",
+        "../dev",
+        "C:",
+        "C:dev",
+        "C:/..",
+        "/..",
+        "\\\\?\\C:",
+        "\\\\?\\C:dev",
+        "\\\\?\\C:\\..",
+    ] {
+        for policy in [defaults(), case_sensitive()] {
+            assert_eq!(policy.folder_name(folder), None, "{folder}");
+        }
+    }
 }

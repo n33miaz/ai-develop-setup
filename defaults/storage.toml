@@ -45,7 +45,10 @@ read_key_candidates = 8
 # SQLite confirmou mudanças (PRAGMA data_version). Escrita direta nos bytes do
 # arquivo não muda esse valor e só é detectada na próxima abertura ou em
 # verify_chain. "always" revalida em todo append, com custo proporcional aos
-# bytes guardados e dentro do lock de escrita. Outro valor recusa.
+# bytes guardados e dentro do lock de escrita. Vale também para a leitura
+# repetida da fila: com "changed" ela autentica só as linhas da fila, que têm
+# de ser as mesmas da última conferência; com "always", a cadeia inteira.
+# Outro valor recusa.
 verify_on_append = "changed"
 
 # Eventos de uma fila de tarefas (stream queue/<id>) guardados no log ancorado.

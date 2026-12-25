@@ -357,7 +357,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** USD faturável, percentual de cota, turnos e tempo definidos no pacote de cada tarefa. Para chamadas diretas, o teto mensal de custo estimado é compartilhado pelo adaptador de API e configurado em `monthly_cap_usd` ([`defaults/api-adapter.toml`](../defaults/api-adapter.toml)). O padrão é `enabled = false` e teto sem valor.
 - **Mitigação existente.** O núcleo avalia o consumo observado por tarefa e calcula uma rota alternativa quando há cota ([orçamento e roteamento](../crates/core/README.md#orçamento-e-roteamento)). No fluxo de chamadas diretas, o adaptador calcula o pior caso pela tarifa do provedor e consulta a [guarda mensal do núcleo](../crates/core/src/spend.rs) antes de enviar. A guarda recusa se estiver desligada, se faltar teto, se o teto já tiver sido atingido ou se a estimativa exceder o saldo após descontar gasto e reservas em aberto. Após o envio, o adaptador liquida com o custo calculado a partir do uso informado quando válido, ou com a estimativa reservada. Se o transporte confirmar que nada saiu, devolve a reserva.
 - **Plano B.** Manter a rota manual em observação. Sem alternativa elegível, a proposta fica vazia. Manter as chamadas diretas desligadas com `enabled = false` e conferir o gasto na fatura do provedor.
-- **O que falta.** Na execução de tarefas, coletar o uso e aplicar a decisão de parada entre tentativas. O daemon ainda não usa o adaptador de API nem aplica o teto mensal. Faltam o transporte de rede, a leitura da chave no cofre e a integração com o livro-caixa para persistir os registros de uso e reconstruir a guarda com o total do mês.
+- **O que falta.** Na execução de tarefas, coletar o uso e aplicar a decisão de parada entre tentativas. Com `enabled = true`, o daemon monta na partida o adaptador de API, com transporte HTTPS, leitura da chave no cofre a cada envio e a guarda do teto mensal, mas nenhum comando da API local faz a chamada. Falta a integração com o livro-caixa para persistir os registros de uso e reconstruir a guarda com o total do mês.
 
 ### Reserva de gasto presa por falha no transporte
 
@@ -394,10 +394,10 @@ Estado da mitigação, em cada risco:
 - **Descrição.** Um gravador de sessões injeta contexto que ninguém lê, gera perfil sem modelo de linguagem, mistura sessões de pastas de trabalho com as pessoais e deixa o armazenamento crescer sem limite.
 - **Impacto.** Custo de contexto, preferências falsas promovidas a regra, dado de trabalho no armazenamento pessoal e disco cheio. Medido numa estação de trabalho do mantenedor em 15 dias: injeção em 98,5% de 1.253 sessões, 2 leituras de volta, 11 GiB.
 - **Dono.** Núcleo ([`memory_layers`](../crates/core/src/memory_layers.rs)).
-- **Teto.** `max_store_gib`, `observation_days`, `log_days` e `backups_kept` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
-- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. Testes em `crates/core/tests/memory_layers.rs`.
+- **Teto.** `max_store_gib`, `observation_days`, `log_days`, `backups_kept`, `max_body_bytes` e `spool_max_mib` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
+- **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. [ADR 0040](adr/0040-native-session-recorder.md): com `capture_mode = "allow"` (padrão), só pastas listadas são gravadas; nos dois modos a pasta de trabalho nunca é gravada; com `drop_mentions = true` (padrão), o texto que a cita é descartado (`capture_decision`). Testes em `crates/core/tests/memory_layers.rs`.
 - **Plano B.** Manter `recorder.enabled = false`.
-- **O que falta.** Nenhum código liga um gravador à política; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
+- **O que falta.** A política decide, mas o gravador ainda não existe; o daemon não tem tarefas periódicas para a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 
 ## Contas por pasta de perfil
 
@@ -485,9 +485,9 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Exposição permanente (todo commit é público).
 - **Dono.** Mantenedor e CI.
 - **Teto.** Não se aplica.
-- **Mitigação existente.** Job `secrets` (gitleaks, configuração em `.gitleaks.toml`) bloqueia no CI; `.gitignore` exclui `.env*`, chaves, bancos e logs; [ADR 0016](adr/0016-sanitized-public-issue-per-delivery.md) para issues.
+- **Mitigação existente.** Job `secrets` (gitleaks, configuração em `.gitleaks.toml`) bloqueia no CI; job `terms` (termos proibidos) ligado no CI; `.gitignore` exclui `.env*`, chaves, bancos e logs; [ADR 0016](adr/0016-sanitized-public-issue-per-delivery.md) para issues.
 - **Plano B.** Mover issues para rastreador privado (condição de reversão da ADR 0016).
-- **O que falta.** O job `terms` (termos proibidos) só roda com a variável de repositório `TERMS_CHECK = on` e o segredo `FORBIDDEN_TERMS`; hoje a variável não está configurada e a conferência roda só localmente, antes do push.
+- **O que falta.** O job `terms` depende da variável de repositório `TERMS_CHECK = on` e do segredo `FORBIDDEN_TERMS`, configurados fora do git; com a variável desligada, a conferência roda só localmente, antes do push.
 
 ### Dependência com licença incompatível
 
