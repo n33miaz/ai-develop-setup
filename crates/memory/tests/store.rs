@@ -1,13 +1,14 @@
 //! The memory store as a caller sees it. Every folder, key and text here is synthetic.
 
-use ads_core::memory_layers::CaptureEvent;
+use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_memory::schema::{APPLICATION_ID, SCHEMA_VERSION};
-use ads_memory::store::{MemoryError, Record, Store, Written, default_path};
+use ads_memory::store::{MemoryError, Normalize, Record, Store, Written, default_path};
 use ads_private_dir::ControlDir;
 use ads_storage::StorageError;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use rusqlite::Connection;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -58,10 +59,15 @@ fn database() -> PathBuf {
     private_folder().join("memory.db")
 }
 
+fn folder_names() -> Normalize {
+    let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
+    Box::new(move |folder| policy.folder_name(folder))
+}
+
 const PATIENT: Duration = Duration::from_secs(5);
 
 fn open_with(path: &Path, key: u8) -> Result<Store, MemoryError> {
-    Store::open(path, keys(key), PATIENT)
+    Store::open(path, keys(key), folder_names(), PATIENT)
 }
 
 fn open(path: &Path) -> Store {
@@ -143,7 +149,7 @@ fn a_wrong_key_is_refused_and_the_file_stays_unchanged() {
     assert_eq!(open_with(&path, 8).unwrap_err(), MemoryError::WrongKey);
     let renamed = Box::new(Keys("memory-2", [7; 32]));
     assert_eq!(
-        Store::open(&path, renamed, PATIENT).unwrap_err(),
+        Store::open(&path, renamed, folder_names(), PATIENT).unwrap_err(),
         MemoryError::Storage(StorageError::KeyUnavailable)
     );
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -177,6 +183,9 @@ fn a_value_moved_to_another_row_or_column_does_not_open() {
         "UPDATE event SET title = body WHERE id = 'e1'",
         "UPDATE event SET origin = 'imported' WHERE id = 'e1'",
         "UPDATE event SET kind = 'heron' WHERE id = 'e1'",
+        "UPDATE event SET project = zeroblob(32) WHERE id = 'e1'",
+        "UPDATE event SET project = NULL WHERE id = 'e1'",
+        "UPDATE event SET project = x'00' WHERE id = 'e1'",
         "UPDATE event SET size = size + 1 WHERE id = 'e1'",
     ] {
         let path = database();
@@ -279,7 +288,7 @@ fn stores_opened_at_once_in_one_process_lose_nothing() {
 #[test]
 fn a_locked_file_reports_busy_after_the_timeout() {
     let path = database();
-    let mut store = Store::open(&path, keys(7), Duration::from_millis(50)).unwrap();
+    let mut store = Store::open(&path, keys(7), folder_names(), Duration::from_millis(50)).unwrap();
     let raw = Connection::open(&path).unwrap();
     raw.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = std::time::Instant::now();
@@ -460,4 +469,206 @@ fn the_default_file_is_in_the_private_folder_of_the_user() {
         let refused = default_path(|_| value.map(Into::into)).unwrap_err();
         assert_eq!(refused, MemoryError::InvalidPath);
     }
+}
+
+#[test]
+fn an_origin_without_a_name_does_not_open() {
+    for origin in ["heron", "", "Recorded"] {
+        let path = database();
+        open(&path).write(&[record("e1", "s1", 1)]).unwrap();
+        let raw = Connection::open(&path).unwrap();
+        let sql = "UPDATE event SET origin = ?1";
+        assert_eq!(raw.execute(sql, [origin]).unwrap(), 1);
+        drop(raw);
+        assert_eq!(
+            open(&path).session("s1").unwrap_err(),
+            MemoryError::Storage(StorageError::Tampered),
+            "{origin:?}"
+        );
+    }
+}
+
+/// Every file of the folder, with its bytes.
+fn folder_of(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let entries = fs::read_dir(path.parent().unwrap()).unwrap();
+    entries
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(&path).unwrap()))
+        .collect()
+}
+
+/// Puts files with these suffixes in a new folder, private like the ones of the store.
+fn plant(files: &[(&str, &[u8])]) -> PathBuf {
+    let path = database();
+    for (suffix, bytes) in files {
+        let file = sibling(&path, suffix);
+        fs::write(&file, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    path
+}
+
+fn assert_refused_untouched(what: &str, path: &Path) {
+    let before = folder_of(path);
+    let refused = Store::open(path, keys(7), folder_names(), Duration::from_millis(50));
+    assert_eq!(refused.unwrap_err(), MemoryError::NotAMemoryFile, "{what}");
+    assert!(folder_of(path) == before, "{what}: the folder changed");
+}
+
+/// The database and the log of another program that stopped before its first checkpoint.
+fn foreign_log() -> [Vec<u8>; 2] {
+    let path = database();
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA journal_mode = WAL; CREATE TABLE notes (text); INSERT INTO notes VALUES ('a');",
+    )
+    .unwrap();
+    ["", "-wal"].map(|suffix| fs::read(sibling(&path, suffix)).unwrap())
+}
+
+/// The database and the journal of another program that stopped in the middle of a transaction.
+fn foreign_journal() -> [Vec<u8>; 2] {
+    let path = database();
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA cache_size = 1;
+         CREATE TABLE notes (text);
+         WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+         INSERT INTO notes SELECT hex(zeroblob(1000)) FROM n;
+         BEGIN EXCLUSIVE;
+         UPDATE notes SET text = replace(text, '0', '1');",
+    )
+    .unwrap();
+    ["", "-journal"].map(|suffix| fs::read(sibling(&path, suffix)).unwrap())
+}
+
+#[test]
+fn another_program_with_a_pending_journal_is_refused_untouched() {
+    let [main, journal] = foreign_journal();
+    let path = plant(&[("", &main), ("-journal", &journal)]);
+    assert_refused_untouched("a pending journal", &path);
+    // The copy is one that SQLite itself would change.
+    let raw = Connection::open(&path).unwrap();
+    raw.query_row("SELECT count(*) FROM notes", [], |_| Ok(()))
+        .unwrap();
+    assert!(!sibling(&path, "-journal").exists());
+    assert_ne!(fs::read(&path).unwrap(), main);
+}
+
+#[test]
+fn another_program_with_only_a_log_is_refused_untouched() {
+    let [main, log] = foreign_log();
+    let path = plant(&[("", &main), ("-wal", &log)]);
+    assert_refused_untouched("all in the log", &path);
+}
+
+#[test]
+fn leftovers_that_sqlite_would_replay_or_delete_are_refused_untouched() {
+    let path = database();
+    open(&path).write(&[record("e1", "s1", 1)]).unwrap();
+    let ours = fs::read(&path).unwrap();
+    let [_, log] = foreign_log();
+    let [_, journal] = foreign_journal();
+    for (what, files) in [
+        ("a log alone", &[("-wal", &log[..])][..]),
+        ("an empty file and a log", &[("", b""), ("-wal", &log)]),
+        ("a journal alone", &[("-journal", &journal)]),
+        (
+            "an empty file and a journal",
+            &[("", b""), ("-journal", &journal)],
+        ),
+        (
+            "our file and a journal",
+            &[("", &ours), ("-journal", &journal)],
+        ),
+        ("our file and a foreign log", &[("", &ours), ("-wal", &log)]),
+        (
+            "our file and an unreadable log",
+            &[("", &ours), ("-wal", &[1; 64])],
+        ),
+    ] {
+        assert_refused_untouched(what, &plant(files));
+    }
+}
+
+#[test]
+#[ignore = "runs as a child of a_store_killed_before_its_first_checkpoint_opens"]
+fn killed_process() {
+    if let Ok(path) = std::env::var(HELPER) {
+        let mut store = open(Path::new(&path));
+        store.write(&[record("e1", "s1", 1)]).unwrap();
+        std::process::abort();
+    }
+}
+
+#[test]
+fn a_store_killed_before_its_first_checkpoint_opens() {
+    let path = database();
+    let killed = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "killed_process", "--ignored"])
+        .env(HELPER, &path)
+        .output()
+        .unwrap();
+    assert!(!killed.status.success());
+    let main = fs::read(&path).unwrap();
+    assert_eq!(main[68..72], [0; 4], "the mark is only in the log");
+    assert!(fs::metadata(sibling(&path, "-wal")).unwrap().len() > 0);
+    assert_eq!(open(&path).session("s1").unwrap().len(), 1);
+}
+
+#[test]
+fn a_journal_of_another_creator_is_waited_for() {
+    let path = plant(&[("", b""), ("-journal", b"")]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::remove_file(sibling(&path, "-journal")).unwrap();
+        });
+        let start = std::time::Instant::now();
+        drop(open(&path));
+        assert!(start.elapsed() >= Duration::from_millis(90));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_twice_keeps_the_locks_of_the_first() {
+    use std::os::unix::fs::MetadataExt;
+    let path = database();
+    let _first = open(&path);
+    let file = format!(":{} ", fs::metadata(&path).unwrap().ino());
+    let process = format!(" {} ", std::process::id());
+    let locked = || {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        locks
+            .lines()
+            .any(|lock| lock.contains(&file) && lock.contains(&process))
+    };
+    assert!(locked(), "the first store holds the file");
+    drop(open(&path));
+    assert!(locked(), "after the second one");
+}
+
+#[test]
+fn damage_found_after_opening_is_reported_as_damage() {
+    let path = database();
+    let mut store = open(&path);
+    let events: Vec<_> = (0..200)
+        .map(|index| record(&format!("e{index}"), "s1", index))
+        .collect();
+    store.write(&events).unwrap();
+    drop(store);
+    // Every page after the first two, so that the file still opens.
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[2 * 4096..].fill(0xff);
+    fs::write(&path, bytes).unwrap();
+    let store = open(&path);
+    assert_eq!(
+        store.session("s1").unwrap_err(),
+        MemoryError::Storage(StorageError::Corrupt)
+    );
 }
