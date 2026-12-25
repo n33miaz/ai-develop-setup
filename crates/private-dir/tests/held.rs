@@ -209,8 +209,10 @@ fn a_file_that_replaced_the_new_one_is_left_alone() {
 mod windows {
     use super::{folder, is_held};
     use ads_private_dir::{ControlDir, check_child_name};
-    use std::fs::{File, OpenOptions};
+    use std::fs::{self, File, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+    use std::process::Command;
 
     const DELETE: u32 = 0x0001_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -269,6 +271,42 @@ mod windows {
         drop(last);
         folder.check_user_owned_file_if_present("listed").unwrap();
         folder.lock_file("listed").unwrap();
+    }
+
+    /// A junction at `link` to the folder `target`; it needs no privilege.
+    fn junction(link: &Path, target: &Path) {
+        // `mklink` reads `/` as an option: hand it backslashes only.
+        let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(native(link))
+            .arg(native(target))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
+    fn a_junction_that_changes_does_not_move_the_real_path() {
+        let root = folder("real-junction");
+        for name in ["", "first", "first/sub", "second", "second/sub"] {
+            ControlDir::open_user_owned(&root.join(name), true).unwrap();
+        }
+        let (link, sub) = (root.join("link"), root.join("first/sub"));
+        junction(&link, &root.join("first"));
+        let held = ControlDir::open_user_owned(&link.join("sub"), false).unwrap();
+        assert_eq!(held.real_path().unwrap(), sub.canonicalize().unwrap());
+
+        // This removes the junction, not the folder it leads to.
+        fs::remove_dir(&link).unwrap();
+        assert!(held.real_path().is_err(), "the path leads nowhere");
+        junction(&link, &root.join("second"));
+        let error = held.real_path().unwrap_err();
+        assert!(error.to_string().contains("another folder"), "{error}");
+
+        fs::remove_dir(&link).unwrap();
+        junction(&link, &root.join("first"));
+        assert_eq!(held.real_path().unwrap(), sub.canonicalize().unwrap());
     }
 
     /// Names that ordinary programs do not open, or that they take for another file.
