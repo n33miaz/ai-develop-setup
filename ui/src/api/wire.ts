@@ -64,6 +64,26 @@ export function isApprovalList(value: unknown): value is CommandApprovalListResp
   return validate('urn:ads:command:approval.list.response:4', value)
 }
 
+const RESPONSES = new Map<string, (value: unknown) => boolean>([
+  ['harness.list', isHarnessList],
+  ['queue.get', isQueueGet],
+  ['queue.configured', isQueueConfigured],
+  ['usage.get', isUsageGet],
+  ['approval.list', isApprovalList],
+  ['organize.plan', isOrganizePlan],
+  ['organize.apply', isOrganizeApply],
+])
+
+/**
+ * Confere se a resposta, já aceita por `isServerMessage` e sem erro, é do tipo que o método pede.
+ * Sem tipo próprio, só a confirmação serve.
+ */
+export function isResponseTo(method: string, response: { result?: object }): boolean {
+  const matches = RESPONSES.get(method)
+  if (matches) return matches(response)
+  return response.result !== undefined && 'accepted' in response.result
+}
+
 export function isLocalCommand(command: CommandRequestV1): boolean {
   if (
     ![
