@@ -435,6 +435,81 @@ impl ControlDir {
         }
     }
 
+    /// Refuses a name that is not one entry of this folder or, on Windows, that ordinary programs
+    /// would not find under it.
+    fn check_name(&self, name: &str) -> io::Result<()> {
+        #[cfg(windows)]
+        let plain = check_child_name(name).is_ok();
+        #[cfg(unix)]
+        let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
+        plain.then_some(()).ok_or_else(|| {
+            let path = self.path.join(name);
+            refusal("file", &path, "does not have a plain file name")
+        })
+    }
+
+    /// Whether something has this name in the folder, a link included.
+    pub fn has_entry(&self, name: &str) -> io::Result<bool> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        let found = win::open_for_inspection(&self.dir, name).map(drop);
+        #[cfg(unix)]
+        let found = unix::stat_at(&self.dir, name).map(drop);
+        match found {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            // Windows asks to read its access list, and the entry may refuse that.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+            found => found.map(|()| true),
+        }
+    }
+
+    /// Creates the new private file `name`, open for writing. On Windows no other program can
+    /// rename or remove it while it is open.
+    pub fn create_new_file(&self, name: &str) -> io::Result<File> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        return win::create_new(&self.dir, name, &self.local);
+        #[cfg(unix)]
+        unix::create_new(&self.dir, name)
+    }
+
+    /// Gives `file`, created here as `from`, its final name, never over another file. On Unix it
+    /// keeps the first name as well, until `remove_new_file`.
+    pub fn name_new_file(&self, file: &File, from: &str, to: &str) -> io::Result<()> {
+        self.check_name(to)?;
+        #[cfg(windows)]
+        {
+            let _ = from;
+            win::rename(file, &self.dir, to, false)
+        }
+        #[cfg(unix)]
+        {
+            self.check_is(file, from)?;
+            unix::link(&self.dir, from, to)
+        }
+    }
+
+    /// Removes `file`, created here, from under `name`.
+    pub fn remove_new_file(&self, file: &File, name: &str) -> io::Result<()> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        return win::remove(file);
+        #[cfg(unix)]
+        {
+            self.check_is(file, name)?;
+            unix::remove(&self.dir, name)
+        }
+    }
+
+    /// Unix names and removes by name, so another file under that name is left alone.
+    #[cfg(unix)]
+    fn check_is(&self, file: &File, name: &str) -> io::Result<()> {
+        if unix::same(&unix::stat_file(file)?, &unix::stat_at(&self.dir, name)?) {
+            return Ok(());
+        }
+        Err(io::Error::other("another file has this name by now"))
+    }
+
     /// Flushes directory entries created in this folder.
     pub fn sync_directory(&self) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]

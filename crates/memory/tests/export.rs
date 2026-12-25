@@ -429,6 +429,44 @@ fn a_link_that_changes_before_the_folder_is_opened_does_not_hide_an_excluded_one
     }
 }
 
+/// The file is published, or removed, in the folder that was checked.
+#[test]
+fn a_link_that_changes_during_the_export_does_not_move_the_file() {
+    for damaged in [false, true] {
+        let folder = folder();
+        let keys = Keys::default();
+        let mut store = open_with(&folder, keys.clone());
+        store.write(&many()).unwrap();
+        if damaged {
+            let raw = Connection::open(folder.join("memory.db")).unwrap();
+            let sql = "UPDATE event SET title = zeroblob(64) WHERE id = 'e00'";
+            assert_eq!(raw.execute(sql, []).unwrap(), 1);
+        }
+        let [first, second, link] = two_folders_and_a_link(&folder);
+        let target = link.join("sub/out.jsonl");
+        let (checked, to) = (first.join("sub"), second.clone());
+        let act = move || {
+            assert!(partial_file(&checked).is_some(), "the export is running");
+            point(&link, &to);
+        };
+        *keys.0.lock().unwrap() = Some((60, Box::new(act)));
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert!(keys.0.lock().unwrap().is_none(), "the link changed");
+        let expected: &[&str] = if damaged {
+            let tampered = MemoryError::Storage(StorageError::Tampered);
+            assert_eq!(done, Err(ExportError::Store(tampered)));
+            &[]
+        } else {
+            assert_eq!(done.unwrap().events, 40);
+            assert_eq!(read_back(&first.join("sub/out.jsonl")).1.len(), 40);
+            &["out.jsonl"]
+        };
+        assert_eq!(names(&first.join("sub")), expected);
+        assert!(names(&second.join("sub")).is_empty());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_folder_must_be_private_and_the_file_is() {

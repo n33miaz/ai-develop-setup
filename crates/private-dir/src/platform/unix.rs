@@ -12,7 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, open, openat, renameat, statat, unlinkat,
 };
 
 use super::Kind;
@@ -93,6 +93,11 @@ pub(super) fn same(left: &Stat, right: &Stat) -> bool {
 
 pub(super) fn remove(dir: &OwnedFd, name: &str) -> io::Result<()> {
     Ok(unlinkat(dir, name, AtFlags::empty())?)
+}
+
+/// Gives the file `from` the second name `to`; unlike a rename, never over another file.
+pub(super) fn link(dir: &OwnedFd, from: &str, to: &str) -> io::Result<()> {
+    Ok(linkat(dir, from, dir, to, AtFlags::empty())?)
 }
 
 pub(super) fn rename(dir: &OwnedFd, from: &str, to: &str) -> io::Result<()> {
