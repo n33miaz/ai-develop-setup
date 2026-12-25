@@ -3,6 +3,7 @@
 
 pub mod capture;
 pub mod config;
+mod hook_json;
 pub mod launch;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
