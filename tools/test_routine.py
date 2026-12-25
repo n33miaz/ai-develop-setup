@@ -798,7 +798,7 @@ class JsonLineRecords(unittest.TestCase):
     def test_issue_and_branch_with_unicode_line_break_are_listed(self):
         issue = self._raw({"number": 5, "title": "one\u0085two", "labels": []})
         _, out, _, _ = self._issues(issue, self._raw({"number": 1, "ref": "fix/5-a\u0085b"}))
-        self.assertIn("#5 one two ()", out)
+        self.assertIn("one two ()", out)
         self.assertIn("PR branch: fix/5-a", out)
 
     def test_unreadable_record_is_an_error(self):
@@ -975,7 +975,7 @@ class RunnerCleanupSteps(unittest.TestCase):
         return run_cli(routine.cmd_ci, ["5", "--run"], responder)[1].count("##[error]boom")
 
     def test_post_step_of_an_earlier_step_is_skipped(self):
-        self.assertEqual(self._errors("Post Checkout"), 0)
+        self.assertEqual(self._errors("Post Checkout", "job\tdeploy\t##[error]real\n"), 0)
 
     def test_steps_the_runner_did_not_create_are_kept(self):
         for step in ("Post results", "Post deploy", "Cleanup", "UNKNOWN STEP"):
@@ -1034,6 +1034,129 @@ class RepositoryAndBaseOptions(unittest.TestCase):
                 self.assertEqual(routine.main(["orient", d, "--base", "trunk"]), 0)
         self.assertIn("Ahead: 1, Behind: 0", out.getvalue())
         self.assertNotIn("origin/develop", out.getvalue())
+
+
+class CommitStatuses(unittest.TestCase):
+    """A result published as a commit status has no check run."""
+
+    def _ci(self, *statuses, rc=0):
+        def responder(args):
+            if args[1].endswith("/pulls/1"):
+                return cp(SHA)
+            if f"/commits/{SHA}/status" in args[1]:
+                return cp("\n".join(json.dumps(row) for row in statuses), rc=rc, stderr="HTTP 500" if rc else "")
+            return cp("")
+        return run_cli(routine.cmd_ci, ["1"], responder)
+
+    def test_failed_status_is_reported(self):
+        for state in ("failure", "error"):
+            with self.subTest(state=state):
+                _, out, _, _ = self._ci({"context": "ci-ok", "state": state})
+                self.assertIn(f"ci-ok (status: {state})", out)
+                self.assertNotIn("(none)", out)
+
+    def test_pending_status_is_counted(self):
+        _, out, _, _ = self._ci({"context": "ci-ok", "state": "pending"}, {"context": "docs", "state": "success"})
+        self.assertIn("Pending checks: 1", out)
+        self.assertIn("ci-ok (status: pending)", out)
+        self.assertNotIn("docs", out)
+        self.assertIn("(none)", out)
+
+    def test_unavailable_statuses_are_an_error(self):
+        rc, _, err, _ = self._ci(rc=1)
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 500", err)
+
+
+class CleanupOnlyFailure(unittest.TestCase):
+    def test_job_that_failed_only_in_cleanup_keeps_its_errors(self):
+        cleanup = {"a\tPost Cache", "b\tPost Cache"}
+        log = ("a\tBuild\t##[error]real\na\tPost Cache\t##[error]noise\n"
+               "b\tPost Cache\t##[error]cache upload failed\n")
+        self.assertEqual(routine.parse_failed_log(log, cleanup)[1],
+                         ["a\tBuild\t##[error]real", "b\tPost Cache\t##[error]cache upload failed"])
+
+
+class IssueMarkerWidth(unittest.TestCase):
+    def test_marker_survives_the_width_cap(self):
+        issue = json.dumps({"number": 5, "title": "t" * 250, "labels": ["type: fix"]})
+        _, out, _, _ = run_cli(routine.cmd_issues, [], lambda a: cp(
+            issue if "/issues" in a[1] else json.dumps({"number": 1, "ref": "fix/5-a"})))
+        self.assertIn("[PR branch: fix/5-a]", out)
+
+
+class GitArguments(unittest.TestCase):
+    def test_option_like_base_is_a_usage_error(self):
+        for command in ("orient", "lanes"):
+            with self.subTest(command=command), mock.patch.object(routine, "_run", return_value=cp()) as run, \
+                    mock.patch.object(routine, "get_gh_token", return_value="t"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    routine.main([command, "--base=--output=x"])
+                self.assertEqual(cm.exception.code, 2)
+                run.assert_not_called()
+
+    def test_non_decimal_digit_is_a_usage_error(self):
+        for value in ("\u00b2", "o/r#\u00b2", "0"):
+            with self.subTest(value=ascii(value)), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.object(routine, "get_gh_token", return_value="t"), \
+                    mock.patch.object(routine, "run_gh", return_value=cp()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    routine.main(["threads", value])
+                self.assertEqual(cm.exception.code, 2)
+
+
+class GitOutput(unittest.TestCase):
+    """Git leaves form feeds and U+2028 inside subjects and paths, so only a line feed ends a line."""
+
+    @staticmethod
+    def _orient(answers):
+        def fake(cmd, env=None, cwd=None):
+            return next((answer for word, answer in answers.items() if word in cmd), cp())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(routine, "_run", side_effect=fake), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = routine.cmd_orient(["."])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_orient_keeps_one_line_per_record(self):
+        for char in ("\f", "\u2028", "\u0085"):
+            with self.subTest(char=ascii(char)):
+                _, out, _ = self._orient({
+                    "status": cp(f"?? a{char}b\n"), "log": cp(f"abc one{char}two\n"),
+                    "merge-base": cp("abc\n"), "diff": cp(f" a{char}b | 1 +\n")})
+                self.assertIn("Status: 1 file(s) changed", out)
+                self.assertIn("  abc onetwo\n", out)
+                self.assertIn("ab | 1 +\n", out)
+
+    def test_lanes_keeps_one_line_per_record(self):
+        for char in ("\f", "\u2028", "\u0085"):
+            with self.subTest(char=ascii(char)):
+                def fake(cmd, env=None, cwd=None, char=char):
+                    if "worktree" in cmd:
+                        return cp(f"worktree /w/a{char}b\nHEAD abc12345\nbranch refs/heads/x\n\n")
+                    return cp(f"?? a{char}b\n" if "status" in cmd else "")
+                with mock.patch.object(routine, "_run", side_effect=fake):
+                    _, out, _, _ = run_cli(routine.cmd_lanes, [], lambda a: cp(""))
+                self.assertIn("/w/ab  x  1 dirty", out)
+
+    def test_failed_diff_or_log_is_nonzero(self):
+        for command in ("diff", "log"):
+            with self.subTest(command=command):
+                answers = {"merge-base": cp("abc\n"), "rev-parse": cp("abc\n"), command: cp(rc=128, stderr="bad object")}
+                rc, out, err = self._orient(answers)
+                self.assertEqual(rc, 1)
+                self.assertIn("(unavailable)", out)
+                self.assertNotIn("no changes", out if command == "diff" else "")
+                self.assertIn("bad object", err)
+
+    def test_repository_without_commits_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(routine.cmd_orient([d]), 0)
+        self.assertIn("(no commits)", out.getvalue())
 
 
 if __name__ == "__main__":

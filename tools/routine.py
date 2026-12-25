@@ -3,8 +3,8 @@
 Each command answers one check in one call with capped output:
 - threads <pr...>  : unresolved review threads as path:line [author] severity: title,
                      prefixed with repo#number when several PRs are given
-- ci <pr|run>      : pending count, failed checks as workflow / name, runs that are pending or blocked
-                     without a check to show it, failed run ids, error lines and context before ##[error]
+- ci <pr|run>      : pending count, failed checks as workflow / name, pending or failed commit statuses,
+                     runs that are pending or blocked without a check to show it, failed run ids, error lines and context before ##[error]
 - lanes            : worktrees with branch, dirty files, ahead/behind, last commit age, open PR
 - issues           : open issues, marked when an open PR branch covers them (not queued work)
 - orient [path]    : branch, status, last commits, ahead/behind, diff --stat against merge base
@@ -78,6 +78,11 @@ def run_git(path: Path, args: list[str]) -> subprocess.CompletedProcess:
     return _run(["git", "--no-optional-locks", "-C", str(path)] + args)
 
 
+def git_lines(text: str) -> list[str]:
+    """Non-empty lines of git output; splitlines() would also break at a form feed or U+2028 in a subject or path."""
+    return [line for line in text.split("\n") if line]
+
+
 def run_gh(args: list[str], token: str | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
     """Run a gh command with the token from the credential store."""
     env = os.environ.copy()
@@ -108,7 +113,7 @@ def cap_lines(text: str, line_cap: int, width_cap: int) -> str:
 
 
 def positive_int(value: str) -> int:
-    if not value.isdigit() or int(value) < 1:
+    if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
         raise argparse.ArgumentTypeError(f"not a positive number: {value!r}")
     return int(value)
 
@@ -120,14 +125,19 @@ def repo_arg(value: str) -> str:
     return value
 
 
+def ref_arg(value: str) -> str:
+    """Argparse type for a git ref; git would read a leading "-" as an option, and some options write files."""
+    if not value or value.startswith("-"):
+        raise argparse.ArgumentTypeError(f"not a git ref: {value!r}")
+    return value
+
+
 def parse_pr_arg(arg: str, default_repo: str = GITHUB_REPO) -> tuple[str, int]:
     """Parse PR argument like '123' or 'owner/repo#123'."""
     repo, sep, num = arg.partition("#")
     if not sep:
         repo, num = default_repo, arg
-    if not num.isdigit():
-        raise argparse.ArgumentTypeError(f"not a PR reference: {arg!r}")
-    return repo_arg(repo), int(num)
+    return repo_arg(repo), positive_int(num)
 
 
 def command_parser(name: str, description: str, repo: bool = False, base: bool = False) -> argparse.ArgumentParser:
@@ -138,7 +148,7 @@ def command_parser(name: str, description: str, repo: bool = False, base: bool =
     if repo:
         parser.add_argument("--repo", type=repo_arg, default=GITHUB_REPO, help="GitHub owner/name (default: %(default)s)")
     if base:
-        parser.add_argument("--base", default=BASE_REF, help="Base branch ref (default: %(default)s)")
+        parser.add_argument("--base", type=ref_arg, default=BASE_REF, help="Base branch ref (default: %(default)s)")
     return parser
 
 
@@ -277,15 +287,17 @@ def cleanup_keys(jobs: list[dict]) -> set[str]:
 def parse_failed_log(log: str, cleanup: set[str] = frozenset()) -> tuple[list[str], list[str]]:
     """Parse a failed CI log to extract error lines and context before the first real error.
 
-    Returns (context_lines, error_lines): up to 10 lines before the first error outside the cleanup
-    steps, and every error line outside them. A log group never hides an error.
+    Returns (context_lines, error_lines): every error line outside the cleanup steps, and up to 10 lines
+    before the first. A job that failed only in cleanup keeps its errors. A log group never hides an error.
     """
     lines = [line.removesuffix("\r") for line in log.split("\n")]
-    real_errors = []
+    errors = []
     for i, line in enumerate(lines):
         key, payload = split_log_line(line)
-        if ERROR_PAYLOAD_RE.match(payload) and key not in cleanup:
-            real_errors.append(i)
+        if ERROR_PAYLOAD_RE.match(payload):
+            errors.append((i, key, (key or "").split("\t")[0]))
+    explained = {job for _, key, job in errors if key not in cleanup}
+    real_errors = [i for i, key, job in errors if key not in cleanup or job not in explained]
     if not real_errors:
         return [], []
     return lines[max(0, real_errors[0] - 10):real_errors[0]], [lines[i] for i in real_errors]
@@ -343,7 +355,12 @@ def cmd_ci(argv: list[str]) -> int:
             "--jq", ".workflow_runs[] | {id: .id, workflow: .workflow_id, name: .name, "
                     "event: .event, status: .status, conclusion: .conclusion}",
         ], token=token)
-        for response in (result, runs_result):
+        # Some results, such as those of external services, are published only as commit statuses.
+        statuses_result = run_gh([
+            "api", f"repos/{repo}/commits/{sha}/status?per_page=100", "--paginate",
+            "--jq", ".statuses[] | {context: .context, state: .state}",
+        ], token=token)
+        for response in (result, runs_result, statuses_result):
             if response.returncode != 0:
                 print(f"Error fetching check runs: {response.stderr.strip()}", file=sys.stderr)
                 return 1
@@ -365,14 +382,19 @@ def cmd_ci(argv: list[str]) -> int:
         run_ids = list(dict.fromkeys(check["run"] for check in failed if check["run"]))
         # Only the checks that are reported can explain a run.
         unfinished, blocked = unexplained_runs(list(runs.values()), list(latest.values()))
-        pending = sum(check.get("conclusion") is None for check in latest.values()) + len(unfinished)
+        statuses = parse_json_lines(statuses_result.stdout)
+        waiting = [status for status in statuses if status.get("state") == "pending"]
+        rejected = [status for status in statuses if status.get("state") in ("failure", "error")]
+        pending = sum(check.get("conclusion") is None for check in latest.values()) + len(unfinished) + len(waiting)
         output_lines = [f"Pending checks: {pending}"]
         output_lines.extend(f"  {run.get('name') or '?'} (run: {run['id']}, {run.get('status') or '?'})"
                             for run in unfinished)
+        output_lines.extend(f"  {status['context']} (status: pending)" for status in waiting)
         output_lines.append("Failed checks:")
         # A run without a failed check has no failed log to fetch.
         output_lines.extend([f"  {check['label']} (id: {check['id']})" for check in failed]
                             + [f"  {run.get('name') or '?'} (run: {run['id']}, {run['conclusion']})" for run in blocked]
+                            + [f"  {status['context']} (status: {status['state']})" for status in rejected]
                             or ["  (none)"])
         output_lines.append("")
     else:
@@ -426,7 +448,7 @@ def cmd_lanes(argv: list[str]) -> int:
 
     worktrees = []
     current = {}
-    for line in result.stdout.splitlines():
+    for line in result.stdout.split("\n"):
         if not line:
             if current:
                 worktrees.append(current)
@@ -474,7 +496,7 @@ def cmd_lanes(argv: list[str]) -> int:
             dirty_str = "status unavailable"
             exit_code = 1
         else:
-            dirty_count = len(dirty_result.stdout.strip().splitlines())
+            dirty_count = len(git_lines(dirty_result.stdout))
             dirty_str = f"{dirty_count} dirty" if dirty_count else "clean"
 
         ab = ahead_behind(wt_path, args.base)
@@ -535,9 +557,10 @@ def cmd_issues(argv: list[str]) -> int:
     for issue in issues:
         num = issue["number"]
         labels = ", ".join(issue.get("labels", []))
-        marker = f" [PR branch: {covering[num]}]" if num in covering else ""
+        # Before the title, so that the width cap cannot cut it.
+        marker = f"[PR branch: {covering[num]}] " if num in covering else ""
         title = " ".join(issue["title"].split())
-        output_lines.append(f"#{num} {title} ({labels}){marker}")
+        output_lines.append(f"#{num} {marker}{title} ({labels})")
 
     if not issues:
         output_lines.append("(no open issues)")
@@ -557,8 +580,8 @@ def cmd_orient(argv: list[str]) -> int:
     if status_result.returncode != 0:
         print(f"git status failed for {repo_path}: {status_result.stderr.strip()}", file=sys.stderr)
         return 1
-    status_lines = status_result.stdout.strip().splitlines()
-    dirty_count = len(status_lines)
+    dirty_count = len(git_lines(status_result.stdout))
+    exit_code = 0
 
     branch_result = run_git(repo_path, ["branch", "--show-current"])
     branch = branch_result.stdout.strip() if branch_result.returncode == 0 else ""
@@ -572,13 +595,21 @@ def cmd_orient(argv: list[str]) -> int:
     ab = ahead_behind(repo_path, args.base)
 
     log_result = run_git(repo_path, ["log", "-5", "--oneline"])
-    commits = log_result.stdout.strip().splitlines() if log_result.returncode == 0 and log_result.stdout.strip() else []
+    commits = git_lines(log_result.stdout) or ["(no commits)"]
+    # git log also fails in a repository without commits, where HEAD does not resolve.
+    if log_result.returncode != 0 and run_git(repo_path, ["rev-parse", "--verify", "--quiet", "HEAD"]).returncode == 0:
+        print(f"git log failed: {log_result.stderr.strip()}", file=sys.stderr)
+        commits = ["(unavailable)"]
+        exit_code = 1
 
-    diff_stat = ""
+    diff_stat = []
     if merge_base:
         diff_result = run_git(repo_path, ["diff", "--stat", merge_base, "HEAD"])
-        if diff_result.returncode == 0:
-            diff_stat = diff_result.stdout.strip()
+        diff_stat = git_lines(diff_result.stdout)
+        if diff_result.returncode != 0:
+            print(f"git diff failed: {diff_result.stderr.strip()}", file=sys.stderr)
+            diff_stat = ["(unavailable)"]
+            exit_code = 1
 
     output_lines = [
         f"Repository: {repo_path}",
@@ -594,13 +625,13 @@ def cmd_orient(argv: list[str]) -> int:
 
     if diff_stat:
         output_lines.extend(["", f"Diff --stat vs merge-base ({args.base}):"])
-        for line in diff_stat.splitlines():
+        for line in diff_stat:
             output_lines.append(f"  {line}")
     else:
         output_lines.extend(["", f"Diff --stat vs merge-base ({args.base}): (no merge base or no changes)"])
 
     print(cap_lines("\n".join(output_lines), args.lines, args.width))
-    return 0
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:
