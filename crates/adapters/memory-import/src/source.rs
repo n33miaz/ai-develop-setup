@@ -71,12 +71,14 @@ impl Default for Settings {
 }
 
 /// One page of events in a fixed order. An event without its session still comes, to be counted.
+/// `file_path` exists since version 99: before it, the name in the subquery is the one of `none`.
 const PAGE: &str = "
 SELECT o.rowid AS position, CAST(o.project_id AS BLOB) AS project, o.id AS id, s.id AS session,
        s.agent_kind AS agent_kind, s.cwd AS cwd, p.repo_path AS repo_path, o.kind AS kind,
-       o.created_at AS created_at, o.title AS title, o.body AS body
+       o.created_at AS created_at, o.title AS title, o.body AS body,
+       (SELECT file_path FROM observations WHERE rowid = o.rowid) AS file
 FROM observations o LEFT JOIN sessions s ON s.id = o.session_id
-     LEFT JOIN projects p ON p.id = o.project_id
+     LEFT JOIN projects p ON p.id = o.project_id, (SELECT NULL AS file_path) none
 WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2";
 const PROJECTS: &str = "SELECT CAST(project_id AS BLOB) FROM observations";
 const NAMES: &str = "

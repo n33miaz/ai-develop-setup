@@ -164,6 +164,7 @@ impl Rules {
         let (time_ms, time) = instant(row)?;
         let time = time.try_into().or(Err(LeftOut::Unreadable))?;
         let (folder, project_folder) = (folder(row, "cwd")?, folder(row, "repo_path")?);
+        let file = self::folder(row, "file")?;
         let (name, title, body) = (text(row, "kind")?, text(row, "title")?, text(row, "body")?);
         let kind = kind(name, body).ok_or(LeftOut::KindUnknown)?;
         if !self.policy.capture.events.contains(&kind) {
@@ -183,6 +184,14 @@ impl Rules {
                 if format!("{name}/").starts_with(&format!("{}/", project.trim_end_matches('/'))));
             let policy = if part { &self.text_only } else { &self.policy };
             decision = policy.capture_decision(project_folder, &all);
+        }
+        // The path of the file is relative to the checkout, which may be any of the two folders.
+        for folder in [folder, project_folder] {
+            let known = !file.is_empty() && !folder.trim().is_empty();
+            if known && decision == CaptureDecision::Keep {
+                let file = format!("{folder}/{file}");
+                decision = self.text_only.capture_decision(&file, &all);
+            }
         }
         if decision == CaptureDecision::Keep && (self.cut_folder(title) || self.cut_folder(body)) {
             decision = CaptureDecision::Drop(DropReason::CitesWorkFolder);

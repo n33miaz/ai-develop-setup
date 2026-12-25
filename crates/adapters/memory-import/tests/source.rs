@@ -786,6 +786,34 @@ fn a_file_without_a_column_of_any_query_is_refused_when_it_opens() {
 }
 
 #[test]
+fn the_file_of_a_tool_is_judged_when_the_source_has_its_path() {
+    let mut fixture = Fixture::new();
+    for body in ["corp/a.rs", "app/a.rs", "", "none"] {
+        fixture.event(OPEN, "post-tool-use", "shell", body);
+    }
+    fixture.event_at(
+        2,
+        OPEN,
+        "post-tool-use",
+        JANUARY,
+        "shell",
+        "app/secret/a.rs",
+    );
+    fixture.project_folder(2, "/dev".to_owned());
+    let policy = policy(&[]).replace("['/corp']", "['/dev/alpha/corp', '/dev/app/secret']");
+    let count = || records(&fixture.open(Rules::from_toml(&policy).unwrap())).len();
+    assert_eq!(count(), 5);
+    fixture.run(
+        "ALTER TABLE observations ADD COLUMN file_path TEXT;
+         UPDATE observations SET file_path = body WHERE body <> 'none';",
+    );
+    assert_eq!(count(), 3);
+    let source = fixture.open(Rules::from_toml(&policy).unwrap());
+    let reasons = left_out(&source.plan().unwrap());
+    assert_eq!(reasons, BTreeMap::from([(LeftOut::WorkFolder, 2)]));
+}
+
+#[test]
 fn a_session_in_an_allowed_part_of_its_project_comes_in() {
     let mut fixture = Fixture::new();
     fixture.event(OPEN, "user-prompt", "", "text");
