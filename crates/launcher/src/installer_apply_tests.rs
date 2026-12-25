@@ -537,10 +537,16 @@ const PACKAGE_LIMITS: PackageLimits = PackageLimits {
 
 /// A package folder `pkg` of `build` holding `bin/daemon`, with its signed manifest next to it.
 fn package_of(build: &str, content: &[u8]) -> TestDir {
+    package_with(build, &[("bin/daemon", content)])
+}
+
+fn package_with(build: &str, files: &[(&str, &[u8])]) -> TestDir {
     let dir = TestDir::new();
     fs::create_dir_all(dir.0.join("pkg/bin")).unwrap();
-    fs::write(dir.0.join("pkg/bin/daemon"), content).unwrap();
-    let manifest = crate::verify::tests::manifest_for(build, &[("bin/daemon", content)]);
+    for (name, content) in files {
+        fs::write(dir.0.join("pkg").join(name), content).unwrap();
+    }
+    let manifest = crate::verify::tests::manifest_for(build, files);
     fs::write(
         dir.0.join("pkg.update.json"),
         serde_json::to_vec(&manifest).unwrap(),
@@ -1201,5 +1207,248 @@ fn the_journal_detail_matches_the_status_of_the_command_report() {
             serde_json::to_value(status).unwrap(),
             serde_json::Value::from(status.label())
         );
+    }
+}
+
+fn launcher_package(build: &str, launcher: &[u8]) -> TestDir {
+    package_with(
+        build,
+        &[
+            ("bin/daemon", b"daemon"),
+            (install::LAUNCHER_FILE, launcher),
+        ],
+    )
+}
+
+fn root_of(data: &TestDir) -> PathBuf {
+    data_of(data).join(config().install_dir_relative)
+}
+
+fn root_launcher(data: &TestDir) -> PathBuf {
+    root_of(data).join(install::LAUNCHER_FILE)
+}
+
+fn launcher_records(data: &TestDir) -> Vec<String> {
+    let dir = journal::open(&root_of(data)).unwrap();
+    journal::completion_details(&dir, &config().apply_journal_file, LAUNCHER_STEP).unwrap()
+}
+
+#[test]
+fn a_package_install_places_and_records_the_launcher_the_shortcut_points_to() {
+    let data = TestDir::new();
+    let package = launcher_package(V1, b"launcher one");
+
+    let lines = install(&data, &package).unwrap();
+
+    assert_eq!(lines.last().unwrap(), "root_launcher: done");
+    let user = |name: &str| Some(data_of(&data).join(name).into_os_string());
+    let plan = crate::plan::configured_shortcuts(root_of(&data), user("roaming"), user("home"));
+    let target = plan.unwrap().unwrap().shortcuts.remove(0).target;
+    assert_eq!(fs::read(target).unwrap(), b"launcher one");
+    assert_eq!(launcher_records(&data).len(), 1);
+    let journal = journal_text(&root_of(&data));
+
+    let again = install(&data, &package).unwrap();
+
+    assert_eq!(again.last().unwrap(), "root_launcher: already_done");
+    assert_eq!(journal_text(&root_of(&data)), journal);
+    run_command(true, data_env(&data)).unwrap();
+}
+
+#[test]
+fn a_newer_install_replaces_the_launcher_and_a_missing_one_is_placed_again() {
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    let newer = launcher_package(V2, b"launcher two");
+
+    install(&data, &newer).unwrap();
+
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher two");
+    assert_eq!(launcher_records(&data).len(), 2);
+    fs::remove_file(root_launcher(&data)).unwrap();
+    install(&data, &newer).unwrap();
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher two");
+}
+
+#[test]
+fn a_file_the_installer_did_not_place_is_never_replaced() {
+    let data = TestDir::new();
+    run_command(true, data_env(&data)).unwrap();
+    ads_private_dir::ControlDir::open_user_owned(&root_of(&data), false)
+        .unwrap()
+        .publish(install::LAUNCHER_FILE, b"mine")
+        .unwrap();
+
+    let error = install(&data, &launcher_package(V1, b"launcher one")).unwrap_err();
+
+    assert!(error.contains("step root_launcher failed"), "{error}");
+    assert!(error.contains(install::LAUNCHER_FILE), "{error}");
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"mine");
+    assert!(launcher_records(&data).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_launcher_in_use_is_kept_with_a_warning() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(root_launcher(&data))
+        .unwrap();
+    let newer = launcher_package(V2, b"launcher two");
+
+    let lines = install(&data, &newer).unwrap();
+
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("warning: root_launcher: ")),
+        "{lines:?}"
+    );
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher one");
+    drop(held);
+    let lines = install(&data, &newer).unwrap();
+    assert_eq!(lines.last().unwrap(), "root_launcher: done");
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher two");
+}
+
+#[test]
+fn an_update_adds_a_missing_launcher_and_keeps_one_already_there() {
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    // What an installation made before the launcher had its place looks like.
+    fs::remove_file(root_launcher(&data)).unwrap();
+    let journal = root_of(&data).join(config().apply_journal_file);
+    let old: String = journal_text(&root_of(&data))
+        .lines()
+        .filter(|line| !line.contains(LAUNCHER_STEP))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&journal, old).unwrap();
+    let kept = root_of(&data).join("private/notes.txt");
+    fs::write(&kept, b"user data").unwrap();
+
+    let lines = repair_start(data_env(&data), &[]).unwrap();
+
+    assert_eq!(lines, ["root_launcher: done"]);
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher one");
+    assert_eq!(launcher_records(&data).len(), 1);
+    assert_eq!(fs::read(&kept).unwrap(), b"user data");
+    product(&data)
+        .install_version(V2, |dir| {
+            fs::write(dir.join(install::LAUNCHER_FILE), b"launcher two")
+        })
+        .unwrap();
+    assert!(repair_start(data_env(&data), &[]).unwrap().is_empty());
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher one");
+}
+
+#[test]
+fn a_run_interrupted_before_the_launcher_was_recorded_is_recorded_by_the_next_one() {
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    let newer = launcher_package(V2, b"launcher two");
+    install(&data, &newer).unwrap();
+    let journal = journal_text(&root_of(&data));
+    let last = journal.lines().last().unwrap();
+    assert!(last.contains(LAUNCHER_STEP), "{last}");
+    let interrupted = journal.strip_suffix(&format!("{last}\n")).unwrap();
+    fs::write(
+        root_of(&data).join(config().apply_journal_file),
+        interrupted,
+    )
+    .unwrap();
+    assert_eq!(launcher_records(&data).len(), 1);
+
+    install(&data, &newer).unwrap();
+
+    assert_eq!(launcher_records(&data).len(), 2);
+    assert_eq!(fs::read(root_launcher(&data)).unwrap(), b"launcher two");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_finishes_an_interrupted_replacement_but_respects_a_user_deletion() {
+    let data = TestDir::new();
+    let env = || UserEnv {
+        local_app_data: Some(data_of(&data).into_os_string()),
+        app_data: Some(data_of(&data).join("roaming").into_os_string()),
+        user_profile: Some(data_of(&data).join("home").into_os_string()),
+    };
+    for folder in ["roaming", "home"] {
+        fs::create_dir(data_of(&data).join(folder)).unwrap();
+    }
+    let package = launcher_package(V1, b"launcher one");
+    let probe = Some(ready_probe());
+    let none = |_: &InstallerConfig| Ok(Vec::new());
+    run_install_with(true, false, env(), request(&package), &[], none, probe).unwrap();
+    let UserEnv {
+        app_data,
+        user_profile,
+        ..
+    } = env();
+    let plan = crate::plan::configured_shortcuts(root_of(&data), app_data, user_profile);
+    let link = plan.unwrap().unwrap().shortcuts.remove(0);
+    fs::remove_file(&link.path).unwrap();
+
+    assert!(repair_start(env(), &[]).unwrap().is_empty());
+    assert!(!link.path.exists());
+
+    // What a replacement stopped between the removal and the creation leaves.
+    let dir = journal::open(&root_of(&data)).unwrap();
+    let file = config().apply_journal_file;
+    let (step, outcome) = (link.step_id(), Outcome::Failed);
+    journal::append(&dir, &file, &step, outcome, Some(REPLACING)).unwrap();
+    assert_eq!(repair_start(env(), &[]).unwrap().len(), 1);
+    assert!(link.path.is_file());
+}
+
+/// A failed removal leaves the shortcut in place: it is tried again, unless the user deletes it.
+#[cfg(windows)]
+#[test]
+fn a_failed_removal_is_retried_but_a_later_user_deletion_stays() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for deleted in [true, false] {
+        let data = TestDir::new();
+        let user = |name: &str| Some(data_of(&data).join(name).into_os_string());
+        let env = || UserEnv {
+            local_app_data: Some(data_of(&data).into_os_string()),
+            app_data: user("roaming"),
+            user_profile: user("home"),
+        };
+        for folder in ["roaming", "home"] {
+            fs::create_dir(data_of(&data).join(folder)).unwrap();
+        }
+        install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+        let plan = crate::plan::configured_shortcuts(root_of(&data), user("roaming"), user("home"));
+        let mut link = plan.unwrap().unwrap().shortcuts.remove(0);
+        link.target = root_of(&data).join("current").join(install::LAUNCHER_FILE);
+        let file = config().apply_journal_file;
+        let dir = journal::open(&root_of(&data)).unwrap();
+        crate::shortcuts::win::apply(&link, &dir, &file).unwrap();
+        // Others may read the shortcut, but not delete it.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&link.path)
+            .unwrap();
+        assert!(repair_start(env(), &[]).is_err());
+        assert!(link.path.is_file());
+        drop(held);
+        if deleted {
+            fs::remove_file(&link.path).unwrap();
+        }
+
+        let lines = repair_start(env(), &[]).unwrap();
+
+        assert_eq!(lines.is_empty(), deleted, "{lines:?}");
+        assert_eq!(link.path.is_file(), !deleted);
+        if !deleted {
+            let target = crate::doctor::shortcut_target(&link.path).unwrap();
+            assert_eq!(crate::doctor::target_present(&target), Some(true));
+        }
     }
 }

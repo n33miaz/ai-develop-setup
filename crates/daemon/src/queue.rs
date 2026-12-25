@@ -442,22 +442,20 @@ impl LoggedQueue {
 }
 
 impl Inner {
-    fn recorded_policy(&self) -> Result<Option<CommonQueuePolicyV1>, ApiError> {
-        let stored = crate::audit::lock_with_timeout(&self.log, self.busy_timeout)
-            .and_then(|log| log.read_queue(&self.record.id))
-            .map_err(ApiError::from_storage)?;
-        for stored in stored.iter().rev() {
-            let event =
-                QueueStreamEvent::from_envelope(&stored.event).map_err(|_| ApiError::Storage)?;
+    fn recorded_policy(
+        &self,
+        events: &[QueueStreamEvent],
+    ) -> Result<Option<CommonQueuePolicyV1>, ApiError> {
+        for event in events.iter().rev() {
             match event {
                 QueueStreamEvent::PolicyChanged(changed) => {
                     if changed.data.owner_id != self.record.owner_id {
                         return Err(ApiError::Storage);
                     }
-                    return Ok(Some(changed.into_fields().data.policy));
+                    return Ok(Some(changed.data.policy.clone()));
                 }
                 QueueStreamEvent::CreatedV2(created) => {
-                    return Ok(Some(created.into_fields().data.policy));
+                    return Ok(Some(created.data.policy.clone()));
                 }
                 QueueStreamEvent::Created(_) => return Ok(None),
                 _ => {}
@@ -489,7 +487,10 @@ impl Inner {
     }
 
     fn replay(&self) -> Result<ReplayedQueue, ApiError> {
-        let events = self.read_stream()?;
+        self.replay_events(&self.read_stream()?)
+    }
+
+    fn replay_events(&self, events: &[QueueStreamEvent]) -> Result<ReplayedQueue, ApiError> {
         let (device, owner) = (&self.owner.device_id, &self.owner.owner_id);
         replay_queue(events.iter().map(QueueStreamEvent::as_log), |id, _| {
             (id == device).then(|| owner.clone())
@@ -852,12 +853,13 @@ impl QueueControl for LoggedQueue {
             Stopped => CommandQueueGetResponseV3ResultState::Stopped,
             Enabled => CommandQueueGetResponseV3ResultState::Enabled,
         };
-        let queue = inner.replay()?;
+        let events = inner.read_stream()?;
+        let queue = inner.replay_events(&events)?;
         let (tasks, more_tasks) = listed_tasks(&queue, inner.task_list_limit)?;
         Ok(CommandQueueGetResponseV3Result {
             queue_id: queue_id.clone(),
             state,
-            policy: inner.recorded_policy()?,
+            policy: inner.recorded_policy(&events)?,
             running_session_id: queue
                 .tasks
                 .iter()
@@ -1493,6 +1495,75 @@ mod tests {
         assert_eq!(tasks[1]["title"], "Third");
         assert_eq!(tasks[1].get("failure"), None);
         assert!(more, "the ended task gives way to the queued ones");
+    }
+
+    /// Prints the median time of each command; the times vary by machine, so nothing is asserted.
+    /// `cargo test --release -p ads-daemon --lib -- --ignored --nocapture queue_command_times`
+    #[test]
+    #[ignore = "measurement, run by hand"]
+    fn queue_command_times() {
+        println!("| events | queue events | list | add | claim | finish |");
+        println!("|---|---|---|---|---|---|");
+        for events in [100, 10_000, 100_000_u64] {
+            let name = format!("queue-times-{events}");
+            let folder = Folder::new(&name);
+            let queue = id(&name);
+            let token = Token::generate().unwrap();
+            let session = session(&token);
+            let log = Arc::new(Mutex::new(folder.log(&Anchor::default())));
+            let logged = LoggedQueue::open_with_policy(
+                &session,
+                log.clone(),
+                queue.clone(),
+                owner(),
+                &policy(
+                    "attempt_limit = 2\nadmission_limit = 5000\nmanual_window_admissions = 5000\n",
+                ),
+            )
+            .unwrap();
+            logged.start(&session, &queue, &new_id().unwrap()).unwrap();
+            let rows = || log.lock().unwrap().head(&queue_stream(&queue)).unwrap();
+            while rows() + 3 <= events / 100 {
+                add_task(&logged, &session, &queue, "Past");
+                let task = logged.dispatch_next(&queue).unwrap().unwrap();
+                logged
+                    .finish_task(&queue, &task.id, TaskOutcome::Succeeded)
+                    .unwrap();
+            }
+            let queue_rows = rows();
+            for seq in 1..=events - queue_rows {
+                let filler = serde_json::from_value(json!({
+                    "id": new_id().unwrap(), "type": "urn:ads:event:task.noted:1",
+                    "ts": now_ts().unwrap(), "stream": "task/other", "seq": seq,
+                    "actor": {"kind": "daemon", "id": "core"}, "cause": null,
+                    "data_class": "internal", "data": {"note": "x".repeat(200)}
+                }))
+                .unwrap();
+                log.lock().unwrap().append(&filler).unwrap();
+            }
+            let mut times: [Vec<std::time::Duration>; 4] = Default::default();
+            for _ in 0..5 {
+                let clock = std::time::Instant::now();
+                logged.get(&session, &queue).unwrap();
+                times[0].push(clock.elapsed());
+                let clock = std::time::Instant::now();
+                add_task(&logged, &session, &queue, "Timed");
+                times[1].push(clock.elapsed());
+                let clock = std::time::Instant::now();
+                let task = logged.dispatch_next(&queue).unwrap().unwrap();
+                times[2].push(clock.elapsed());
+                let clock = std::time::Instant::now();
+                logged
+                    .finish_task(&queue, &task.id, TaskOutcome::Succeeded)
+                    .unwrap();
+                times[3].push(clock.elapsed());
+            }
+            let cells = times.map(|mut times| {
+                times.sort();
+                format!("{:.2} ms", times[2].as_secs_f64() * 1000.0)
+            });
+            println!("| {events} | {queue_rows} | {} |", cells.join(" | "));
+        }
     }
 
     /// The run token as the UI receives it, read back from the launch URL.

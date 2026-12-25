@@ -33,7 +33,7 @@ impl EventLog {
             .store
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (database, _) = anchored_in(&tx, &**anchor, &*self.keys)?;
+        let (database, _) = anchored_in(&tx, &**anchor, &*self.keys, &self.queue_reads)?;
         let mut changed = false;
         let mut skipped = Vec::new();
         {
