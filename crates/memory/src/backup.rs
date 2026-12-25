@@ -266,9 +266,10 @@ fn link_error(error: io::Error) -> CopyError {
     match error.kind() {
         io::ErrorKind::AlreadyExists => CopyError::Exists,
         io::ErrorKind::Unsupported => CopyError::NoHardLink,
-        // What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED) say on such
-        // a disk.
-        _ if matches!(error.raw_os_error(), Some(1 | 50)) => CopyError::NoHardLink,
+        // What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
+        _ if error.raw_os_error() == Some(1) => CopyError::NoHardLink,
+        // ERROR_NOT_SUPPORTED.
+        _ if cfg!(windows) && error.raw_os_error() == Some(50) => CopyError::NoHardLink,
         _ => io_error(error).into(),
     }
 }
