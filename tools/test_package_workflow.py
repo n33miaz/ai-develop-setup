@@ -1,10 +1,21 @@
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflow_testkit import ROOT, WORKFLOWS, workflow_jobs, write_grants  # noqa: E402
+from workflow_testkit import (  # noqa: E402
+    DEVELOP_SAVE,
+    WORKFLOWS,
+    missing_trigger_paths,
+    repository_files,
+    trigger_paths,
+    unwritten_rust_caches,
+    workflow_files,
+    workflow_jobs,
+    write_grants,
+)
 
 WORKFLOW = WORKFLOWS / "package.yml"
 NOT_A_RELEASE = "inputs.ref == '' && inputs.version == ''"
@@ -52,7 +63,7 @@ class CleanPcWorkflowTest(unittest.TestCase):
     def setUp(self):
         self.text = (WORKFLOWS / "clean-pc.yml").read_text(encoding="utf-8")
         self.header, self.jobs = workflow_jobs(WORKFLOWS / "clean-pc.yml")
-        self.paths = re.findall(r'(?m)^      - "([^"]+)"$', self.header)
+        self.paths = [entry for _, _, entry in trigger_paths(self.text)]
 
     def test_script_tests_run_apart_from_the_build(self):
         self.assertEqual(set(self.jobs), {"clean-pc", "clean-pc-scripts"})
@@ -70,11 +81,109 @@ class CleanPcWorkflowTest(unittest.TestCase):
 
     def test_every_trigger_path_exists(self):
         self.assertTrue(self.paths)
-        for path in self.paths:
-            self.assertTrue((ROOT / path.removesuffix("/**")).exists(), path)
+        self.assertEqual(missing_trigger_paths(self.text, repository_files()), [])
 
     def test_packager_used_by_the_rehearsal_triggers_the_workflow(self):
         self.assertIn("tools/package/build_package.py", self.paths)
+
+
+def with_paths(block):
+    return f"name: X\non:\n  pull_request:\n{block}\n  workflow_dispatch:\n\njobs:\n  a:\n    name: a\n"
+
+
+class EveryWorkflowTest(unittest.TestCase):
+    def test_every_trigger_path_of_every_workflow_exists(self):
+        files = repository_files()
+        read = {}
+        for path in workflow_files():
+            text = path.read_text(encoding="utf-8")
+            read[path.name] = len(trigger_paths(text))
+            self.assertEqual(missing_trigger_paths(text, files), [], path.name)
+        self.assertGreater(read["clean-pc.yml"], 0)
+        self.assertGreater(read["package.yml"], 0)
+
+    def test_reads_every_way_to_write_an_entry(self):
+        for label, block in {
+            "double quotes": '    paths:\n      - "a/gone.py"\n      - "b"',
+            "single quotes": "    paths:\n      - 'a/gone.py'\n      - 'b'",
+            "plain": "    paths:\n      - a/gone.py\n      - b",
+            "comments": "    paths: # why\n      # note\n      - a/gone.py # note\n\n      - b",
+            "same indent as the key": "    paths:\n    - a/gone.py\n    - b",
+            "flow": "    paths: [a/gone.py, 'b']",
+            "flow in lines": '    paths: [\n      "a/gone.py",\n      b,\n    ]',
+            "quoted key": '    "paths":\n      - a/gone.py\n      - b',
+        }.items():
+            with self.subTest(label):
+                text = with_paths(block)
+                self.assertEqual([entry for _, _, entry in trigger_paths(text)], ["a/gone.py", "b"])
+                self.assertEqual(missing_trigger_paths(text, ["b"]), ["a/gone.py"])
+
+    def test_reads_every_event_and_the_ignored_paths(self):
+        text = with_paths("    paths:\n      - a\n  push:\n    branches: [develop]\n    paths-ignore: [b]")
+        self.assertEqual(trigger_paths(text), [("pull_request", "paths", "a"), ("push", "paths-ignore", "b")])
+
+    def test_unreadable_entries_are_rejected(self):
+        for block in (
+            "    paths: *shared",
+            "    paths:\n      - *shared",
+            "    paths:\n      - >-\n        a",
+            '    paths:\n      - "a\\x62"',
+            "    paths:",
+            "    paths:\n      ? a",
+        ):
+            with self.subTest(block), self.assertRaises(ValueError):
+                trigger_paths(with_paths(block))
+        with self.assertRaises(ValueError):
+            trigger_paths("on:\n  push: {paths: [a]}\njobs:\n")
+
+    def test_globs_need_a_file_that_matches(self):
+        files = ["crates/a/src/lib.rs", "docs/x.md"]
+        for entry, exists in {
+            "crates/**": True,
+            "crates/*": False,
+            "**/*.md": True,
+            "docs/*.md": True,
+            "!docs/x.md": True,
+            "docs/[xy].md": True,
+            "crates/b/**": False,
+            "docs/xxmd": False,
+        }.items():
+            with self.subTest(entry):
+                missing = missing_trigger_paths(with_paths(f"    paths:\n      - '{entry}'"), files)
+                self.assertEqual(missing, [] if exists else [entry])
+
+    def test_every_restored_rust_cache_is_written_on_develop(self):
+        self.assertIn("Swatinem/rust-cache@", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        self.assertEqual(unwritten_rust_caches(workflow_files()), [])
+
+    def test_a_rust_cache_nobody_writes_is_found(self):
+        def job(name, save, runner="ubuntu-latest", key="shared-key: k"):
+            save = f"          save-if: {save}\n" if save else ""
+            return (
+                f"  {name}:\n    runs-on: {runner}\n    steps:\n      - name: Cache\n"
+                f"        uses: Swatinem/rust-cache@abc # v2\n        with:\n          {key}\n{save}"
+            )
+
+        push = "on:\n  push:\n    branches: [develop]\n"
+        reader = ("reader.yml", "on:\n  pull_request:\n", job("r", "false"))
+        for label, writer, found in (
+            ("no writer", (push, job("w", "false")), 2),
+            ("saves on develop", (push, job("w", DEVELOP_SAVE)), 0),
+            ("saves by default", (push, job("w", None)), 0),
+            ("branches in lines", ("on:\n  push:\n    branches:\n      - 'develop'\n", job("w", None)), 0),
+            ("schedule", ("on:\n  schedule:\n    - cron: '1 1 * * 1'\n", job("w", None)), 0),
+            ("never on develop", ("on:\n  pull_request:\n", job("w", None)), 2),
+            ("other branch", ("on:\n  push:\n    branches: [main]\n", job("w", None)), 2),
+            ("only tags", ("on:\n  push:\n    tags: ['v*']\n", job("w", None)), 2),
+            ("other system", (push, job("w", None, runner="windows-latest")), 1),
+            ("other key", (push, job("w", None, key="shared-key: z")), 1),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                paths = []
+                for name, header, body in (reader, ("writer.yml", *writer)):
+                    paths.append(Path(folder) / name)
+                    paths[-1].write_text(f"{header}\njobs:\n{body}", encoding="utf-8")
+                self.assertEqual(len(unwritten_rust_caches(paths)), found)
 
 
 if __name__ == "__main__":

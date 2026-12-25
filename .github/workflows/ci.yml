@@ -12,15 +12,17 @@ on:
 permissions:
   contents: read
 
+# Editar só o texto do PR não cancela a execução em curso do mesmo commit: espera por ela, para poder reaproveitá-la.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}
 
 jobs:
   commits:
     name: commits
+    needs: changes
     # Só em PR para a develop, a porta de entrada. Robôs ficam de fora (as mensagens deles não passam pelo hook).
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.type != 'Bot'
+    if: needs.changes.outputs.reuse != 'true' && github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -41,7 +43,8 @@ jobs:
   fix-tests:
     name: fix-tests
     # Só em PR para a develop. Robôs ficam de fora (as correções deles são de dependências).
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.type != 'Bot'
+    # Lê o título e o texto: roda em toda edição de PR aberto, mesmo quando os outros jobs são reaproveitados.
+    if: github.event.pull_request.state != 'closed' && github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -65,6 +68,8 @@ jobs:
 
   secrets:
     name: secrets
+    needs: changes
+    if: needs.changes.outputs.reuse != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -95,10 +100,11 @@ jobs:
 
   terms:
     name: terms
+    needs: changes
     # Desligado por padrão: a lista de termos é privada e, enquanto o mantenedor não decidir guardá-la como segredo
     # do repositório, a conferência roda só na máquina dele, antes de cada push. Para ligar aqui: criar o segredo
     # FORBIDDEN_TERMS e a variável de repositório TERMS_CHECK = on. Ligado, o job falha fechado.
-    if: vars.TERMS_CHECK == 'on'
+    if: needs.changes.outputs.reuse != 'true' && vars.TERMS_CHECK == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -179,13 +185,20 @@ jobs:
   #              na develop (runner Windows) e publica como pré-lançamento.
   # ---------------------------------------------------------------------------------------------------------
 
-  # Decide quais jobs condicionais rodam: no PR, por `git diff`; no push na develop, todos. É um job (e não `on.paths`)
+  # Decide se uma edição do texto reaproveita a execução verde do mesmo commit (tools/ci_reuse.py; o `ci-ok` confere a
+  # resposta) e quais jobs condicionais rodam: no PR, por `git diff`; no push na develop, todos. É um job (e não `on.paths`)
   # para o `ci-ok` existir sempre.
   changes:
     name: changes
+    # PR já fechado: nenhum job roda. Os que dependem deste são pulados junto.
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      reuse: ${{ steps.reuse.outputs.reuse }}
       shell: ${{ steps.filter.outputs.shell }}
       ui: ${{ steps.filter.outputs.ui }}
       contracts: ${{ steps.filter.outputs.contracts }}
@@ -199,8 +212,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # O nome do passo registra a base de cada execução; tools/ci_reuse.py o procura.
+      - name: Reaproveitar a execução verde deste commit (base ${{ github.base_ref }})
+        id: reuse
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SAME_COMMIT_EDIT: ${{ github.event.action == 'edited' && !github.event.changes.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 tools/ci_reuse.py
+      # Sem este passo as saídas ficam vazias e nenhum job condicional roda.
       - name: Filtrar por caminho
         id: filter
+        if: steps.reuse.outputs.reuse != 'true'
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
@@ -209,8 +234,8 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.sha }}
           # O núcleo embute arquivos de `defaults/`: os cinco jobs que o compilam aceitam a pasta inteira, sem lista de nomes.
-          # Casca: janela, interface, processos do teste, dependências e entradas da compilação.
-          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|ui/|tools/smoke_desktop\.py$|crates/contracts/|crates/e2e/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          # Casca: janela, interface, processos do teste, iniciador do terminal web, dependências e entradas da compilação.
+          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|ui/|tools/(smoke_desktop|check_web_terminal_origin)\.py$|tools/(test-)?start-web-terminal\.ps1$|\.github/scripts/run-unelevated\.ps1$|crates/contracts/|crates/e2e/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Interface: ela mesma e o que ela lê dos contratos (tipos gerados e os Schemas do teste de contrato).
           UI_PATHS: '^(ui/|contracts/generated/|contracts/schemas/)'
           # Contratos: os Schemas e as ferramentas, os tipos Rust gerados deles e o que muda a forma como o rustfmt os escreve.
@@ -306,6 +331,8 @@ jobs:
 
   rust:
     name: rust
+    needs: changes
+    if: needs.changes.outputs.reuse != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -325,12 +352,37 @@ jobs:
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
       # Sem --workspace de propósito: a casca Tauri fica de fora (default-members) e compila no job shell-check.
+      - name: Testes
+        run: cargo test --locked
+
+  # O que não precisa dos testes compilados roda ao lado deles.
+  rust-checks:
+    name: rust-checks
+    needs: changes
+    if: needs.changes.outputs.reuse != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar a versão fixada em rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      # Só restaura o cache do Linux: quem salva é o job `rust`.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
       - name: Formatação
         run: cargo fmt --all --check
       - name: Lint (avisos como erro)
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Testes
-        run: cargo test --locked
       - name: Regra de dependência (testes da ferramenta e conferência do grafo)
         run: |
           python3 -m unittest discover -s tools -p 'test_*.py'
@@ -381,6 +433,9 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+      - name: Testar os bloqueios do iniciador do terminal web
+        shell: powershell
+        run: .github/scripts/run-unelevated.ps1 -Script tools/test-start-web-terminal.ps1 -LastLine 'Only the effective Vite origin reaches the build step.'
       - name: Lint da casca
         run: cargo clippy --locked -p ads-shell --all-targets -j 2 -- -D warnings
       - name: Testar a casca
@@ -504,12 +559,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
       - name: Lint do ptyhost e do cliente no Windows (avisos como erro)
         run: cargo clippy --locked -p ads-ptyhost -p ads-daemon -p ads-testkit --all-targets -j 2 -- -D warnings
-      - name: Testes do ptyhost (inclui os 20 ciclos de ConPTY)
-        run: cargo test --locked -p ads-ptyhost -p ads-testkit -j 2 -- --nocapture
-      - name: Compilar o binário usado pelo cliente do daemon
-        run: cargo build --locked -p ads-ptyhost -j 2
-      - name: Testes do cliente do daemon (inclui o binário real)
-        run: cargo test --locked -p ads-daemon -j 2 -- --nocapture
+      # Um comando só: os testes de integração do ptyhost já pedem o binário real que os do daemon abrem.
+      - name: Testes do ptyhost (com os 20 ciclos de ConPTY) e do cliente do daemon (com o binário real)
+        run: cargo test --locked -p ads-ptyhost -p ads-testkit -p ads-daemon -j 2 -- --nocapture
 
   # Junção, ponto de reanálise e a remoção de link de pasta só existem no Windows: os testes do executor de
   # arquivos rodam aqui também (no Linux eles já rodam no job `rust`); no PR, só se uma entrada do job muda (ADR 0013).
@@ -643,25 +695,38 @@ jobs:
         run: cargo clippy --locked -p ads-launcher -p ads-private-dir --all-targets -j 2 -- -D warnings
       - name: Testes do lançador e das pastas privadas
         run: cargo test --locked -p ads-launcher -p ads-private-dir -j 2
-      # O Windows PowerShell 5.1 só existe aqui: no job `rust` estes testes são pulados.
+      # O Windows PowerShell 5.1 só existe aqui: no job `rust-checks` estes testes são pulados.
       - name: Testes das ferramentas exclusivos do Windows
         run: python -B -m unittest discover -s tools -p 'test_check_script.py' -v
 
   ci-ok:
-    name: ci-ok
-    if: always()
-    needs: [commits, fix-tests, secrets, terms, changes, contracts, rust, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
+    # Num PR fechado este job é pulado, e um check exigido que foi pulado conta como verde: por isso ele troca de nome.
+    name: ${{ github.event.pull_request.state == 'closed' && 'closed' || 'ci-ok' }}
+    if: always() && github.event.pull_request.state != 'closed'
+    needs: [commits, fix-tests, secrets, terms, changes, contracts, rust, rust-checks, shell-check, ui, browser-terminal, pty-windows, fs-windows, storage-windows, vault-windows, launcher-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Resumir
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          # Jobs que rodam em todo evento: só a resposta do `changes`, numa edição de texto, permite pular os três últimos.
+          ALWAYS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.rust-checks.result }}
+          REUSE: ${{ needs.changes.outputs.reuse }}
+          SAME_COMMIT_EDIT: ${{ github.event.action == 'edited' && !github.event.changes.base }}
         run: |
           echo "Resultados: $RESULTS"
           case " $RESULTS " in
             *" failure "*|*" cancelled "*)
               echo "::error::algum job falhou ou foi cancelado."
+              exit 1
+              ;;
+          esac
+          case "$REUSE/$SAME_COMMIT_EDIT/$ALWAYS" in
+            "false/"*"/success success success success") ;;
+            "true/true/success "*) echo "Mesmo commit e mesma base: vale a execução verde anterior (job changes)." ;;
+            *)
+              echo "::error::job obrigatório pulado sem uma execução verde do mesmo commit."
               exit 1
               ;;
           esac

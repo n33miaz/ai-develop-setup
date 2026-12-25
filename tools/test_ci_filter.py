@@ -1,13 +1,16 @@
-"""Run the CI path filter step: pushes to develop select every job, other events follow the diff."""
+"""Run the steps that choose the CI jobs: the path filter, the reuse of a green run and the ci-ok verdict."""
 
+import io
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 
+import ci_reuse
 from workflow_testkit import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_jobs
 
 BEFORE = "1" * 40
@@ -138,6 +141,10 @@ class PathFilterTest(unittest.TestCase):
             "crates/adapters/memory-import/src/lib.rs": {"storage"},
             "ui/src/main.ts": {"shell", "ui"},
             "tools/smoke_desktop.py": {"shell"},
+            "tools/check_web_terminal_origin.py": {"shell"},
+            "tools/start-web-terminal.ps1": {"shell"},
+            ".github/scripts/run-unelevated.ps1": {"shell"},
+            "tools/test-start-web-terminal.ps1": {"shell"},
             "tools/check_script.py": {"launcher"},
             "tools/check_script.ps1": {"launcher"},
             "tools/machine_facts.py": {"launcher"},
@@ -162,6 +169,207 @@ class PathFilterTest(unittest.TestCase):
         selected, calls = self.run_filter("push", "refs/heads/main", before="0" * 40)
         self.assertEqual(set(selected.values()), {"true"}, selected)
         self.assertEqual(calls, [])
+
+
+SHA = "a" * 40
+RUN_ID = 100
+
+
+def ci_run(number, conclusion="success", **changes):
+    run = {
+        "id": number, "event": "pull_request", "head_sha": SHA, "head_branch": "ci/x",
+        "status": "completed", "conclusion": conclusion,
+    }
+    run.update(changes)
+    return run
+
+
+def ci_jobs(base="develop", verdict="success"):
+    steps = [{"name": "Set up job"}, {"name": ci_reuse.STEP_NAME % base, "conclusion": "success"}]
+    return [{"name": "changes", "conclusion": "success", "steps": steps}, {"name": "ci-ok", "conclusion": verdict}]
+
+
+class ReuseTest(unittest.TestCase):
+    def decide(self, runs, jobs=None, edit="true", base="develop", total=None):
+        """Answer of the script, its log and the paths it asked the API for."""
+        jobs = {1: ci_jobs()} if jobs is None else jobs
+        asked = []
+
+        def fetch(path):
+            asked.append(path)
+            if path.startswith("actions/workflows/"):
+                if isinstance(runs, Exception):
+                    raise runs
+                return {"total_count": len(runs), "workflow_runs": runs}
+            found = jobs[int(path.split("/")[2])]
+            return {"total_count": len(found) if total is None else total, "jobs": found}
+
+        env = {
+            "SAME_COMMIT_EDIT": edit, "HEAD_SHA": SHA, "HEAD_REF": "ci/x", "BASE_REF": base, "GITHUB_RUN_ID": str(RUN_ID),
+        }
+        log = io.StringIO()
+        return ci_reuse.decide(env, fetch, log), log.getvalue(), asked
+
+    def test_edit_of_a_green_commit_reuses_the_run(self):
+        reuse, log, asked = self.decide([ci_run(RUN_ID, None, status="in_progress"), ci_run(1)])
+        self.assertTrue(reuse, log)
+        self.assertEqual(asked[0], f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={SHA}&per_page=100")
+
+    def test_any_other_event_asks_nothing_and_runs_everything(self):
+        for edit in ("false", "", "True"):
+            with self.subTest(edit):
+                reuse, _, asked = self.decide([ci_run(1)], edit=edit)
+                self.assertFalse(reuse)
+                self.assertEqual(asked, [])
+
+    def test_everything_runs_without_a_green_run_of_the_same_commit_and_base(self):
+        green = ci_run(1)
+        for label, runs, jobs in (
+            ("no run", [], None),
+            ("only this run", [ci_run(RUN_ID)], {RUN_ID: ci_jobs()}),
+            ("newer run", [ci_run(RUN_ID + 1)], {RUN_ID + 1: ci_jobs()}),
+            ("failed", [ci_run(1, "failure")], None),
+            ("timed out", [ci_run(1, "timed_out")], None),
+            ("waiting for approval", [ci_run(1, "action_required")], None),
+            ("cancelled", [ci_run(1, "cancelled")], None),
+            ("still running", [ci_run(1, None, status="in_progress")], None),
+            ("failed after the green one", [ci_run(2, "failure"), green], {1: ci_jobs(), 2: ci_jobs()}),
+            ("running after the green one", [ci_run(2, None, status="queued"), green], {1: ci_jobs(), 2: []}),
+            ("cancelled at work after the green one", [ci_run(2, "cancelled"), green], {1: ci_jobs(), 2: ci_jobs()}),
+            ("other commit", [ci_run(1, head_sha="b" * 40)], None),
+            ("other branch", [ci_run(1, head_branch="ci/y")], None),
+            ("manual run", [ci_run(1, event="workflow_dispatch")], None),
+            ("other base", [green], {1: ci_jobs(base="main")}),
+            ("other base after the green one", [ci_run(2), green], {1: ci_jobs(), 2: ci_jobs(base="main")}),
+            ("run of an older workflow", [green], {1: [{"name": "ci-ok", "conclusion": "success"}]}),
+            ("ci-ok skipped", [green], {1: ci_jobs(verdict="skipped")}),
+            ("closed pull request only", [ci_run(1, "skipped")], None),
+        ):
+            with self.subTest(label):
+                self.assertFalse(self.decide(runs, jobs)[0])
+
+    def test_runs_that_did_nothing_do_not_hide_the_green_one(self):
+        runs = [ci_run(3, "cancelled"), ci_run(2, "skipped"), ci_run(1)]
+        self.assertTrue(self.decide(runs, {1: ci_jobs(), 3: []})[0])
+        self.assertFalse(self.decide(runs, {1: ci_jobs(), 3: []}, total=5)[0])
+
+    def test_the_order_of_the_answer_does_not_matter(self):
+        self.assertFalse(self.decide([ci_run(1), ci_run(2, "failure")])[0])
+
+    def test_everything_runs_when_the_question_fails(self):
+        for error in (OSError("HTTP 502"), ValueError("not JSON"), KeyError("workflow_runs"), TypeError("null")):
+            with self.subTest(type(error).__name__):
+                reuse, log, _ = self.decide(error)
+                self.assertFalse(reuse)
+                self.assertIn("roda tudo", log)
+
+    def test_the_script_answers_false_without_a_working_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            env = dict(
+                os.environ, SAME_COMMIT_EDIT="true", HEAD_SHA=SHA, HEAD_REF="x", BASE_REF="develop", GITHUB_RUN_ID="9",
+                GITHUB_OUTPUT=str(output), GITHUB_API_URL="http://127.0.0.1:9", GITHUB_REPOSITORY="a/b",
+                GITHUB_TOKEN="synthetic", no_proxy="*",
+            )
+            subprocess.run([sys.executable, str(ROOT / "tools/ci_reuse.py")], env=env, check=True, capture_output=True)
+            self.assertEqual(output.read_text(encoding="utf-8"), "reuse=false\n")
+
+
+OPEN = "github.event.pull_request.state != 'closed'"
+SAME_COMMIT_EDIT = "github.event.action == 'edited' && !github.event.changes.base"
+
+
+class RepeatedRunLayoutTest(unittest.TestCase):
+    def setUp(self):
+        self.header, self.jobs = workflow_jobs(WORKFLOWS / "ci.yml")
+
+    def field(self, job, name):
+        found = re.search(rf"(?m)^    {name}: (.+)$", self.jobs[job])
+        return found[1] if found else ""
+
+    def test_nothing_runs_for_a_closed_pull_request(self):
+        self.assertEqual(self.field("changes", "if"), OPEN)
+        self.assertTrue(self.field("fix-tests", "if").startswith(f"{OPEN} && "))
+        self.assertEqual(self.field("ci-ok", "if"), f"always() && {OPEN}")
+        for job in set(self.jobs) - {"changes", "fix-tests", "ci-ok"}:
+            with self.subTest(job):
+                self.assertEqual(self.field(job, "needs"), "changes")
+                self.assertNotRegex(self.field(job, "if"), r"always\(|cancelled\(|failure\(")
+
+    def test_a_closed_pull_request_gets_no_check_named_ci_ok(self):
+        # A skipped job counts as a passed required check.
+        self.assertEqual(
+            self.field("ci-ok", "name"), "${{ github.event.pull_request.state == 'closed' && 'closed' || 'ci-ok' }}"
+        )
+
+    def test_an_edit_of_the_text_waits_for_the_run_in_progress(self):
+        self.assertIn("  group: ci-${{ github.event.pull_request.number || github.run_id }}\n", self.header)
+        self.assertIn(
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(%s) }}\n" % SAME_COMMIT_EDIT, self.header
+        )
+
+    def test_only_the_job_that_decides_reads_the_runs(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("actions: read"), 1)
+        self.assertIn("    permissions:\n      contents: read\n      actions: read\n", self.jobs["changes"])
+
+    def test_the_answer_reaches_every_job_but_the_one_that_reads_the_text(self):
+        changes = self.jobs["changes"]
+        self.assertIn("      - name: %s\n" % (ci_reuse.STEP_NAME % "${{ github.base_ref }}"), changes)
+        self.assertIn("      reuse: ${{ steps.reuse.outputs.reuse }}\n", changes)
+        self.assertIn("          SAME_COMMIT_EDIT: ${{ %s }}\n" % SAME_COMMIT_EDIT, changes)
+        # Without the filter step every output is empty, and an empty output selects no job.
+        self.assertRegex(changes, r"id: filter\n +if: steps\.reuse\.outputs\.reuse != 'true'\n")
+        self.assertNotIn("reuse", self.jobs["fix-tests"])
+        for job in set(self.jobs) - {"changes", "fix-tests", "ci-ok"}:
+            with self.subTest(job):
+                self.assertRegex(
+                    self.field(job, "if"),
+                    r"needs\.changes\.outputs\.reuse != 'true'|^needs\.changes\.outputs\.\w+ == 'true'",
+                )
+
+    def test_ci_ok_needs_every_job(self):
+        needs = set(self.field("ci-ok", "needs").strip("[]").split(", "))
+        self.assertEqual(needs, set(self.jobs) - {"ci-ok"})
+
+
+@unittest.skipUnless(bash_path(), "requires bash")
+class VerdictTest(unittest.TestCase):
+    ALWAYS = ("changes", "secrets", "rust", "rust-checks")
+
+    def verdict(self, reuse="false", edit="false", others="success skipped", **results):
+        job = workflow_jobs(WORKFLOWS / "ci.yml")[1]["ci-ok"]
+        for name in self.ALWAYS:
+            self.assertIn("${{ needs.%s.result }}" % name, job)
+        always = " ".join(results.get(name.replace("-", "_"), "success") for name in self.ALWAYS)
+        env = dict(
+            os.environ, RESULTS=f"{always} {others}", ALWAYS=always, REUSE=reuse, SAME_COMMIT_EDIT=edit,
+        )
+        script = textwrap.dedent(next(run_bodies(job)))
+        return subprocess.run([bash_path(), "-c", script], env=env, capture_output=True).returncode
+
+    def test_green_runs_pass(self):
+        self.assertEqual(self.verdict(), 0)
+        self.assertEqual(self.verdict(edit="true"), 0)
+        skipped = dict.fromkeys(("secrets", "rust", "rust_checks"), "skipped")
+        self.assertEqual(self.verdict(reuse="true", edit="true", **skipped), 0)
+
+    def test_a_failed_or_cancelled_job_fails(self):
+        for reuse, edit in (("false", "false"), ("true", "true")):
+            for result in ("failure", "cancelled"):
+                with self.subTest(reuse=reuse, result=result):
+                    self.assertNotEqual(self.verdict(reuse=reuse, edit=edit, others=result), 0)
+
+    def test_a_skipped_job_needs_the_answer(self):
+        for job in ("changes", "secrets", "rust", "rust_checks"):
+            for reuse in ("false", ""):
+                with self.subTest(job=job, reuse=reuse):
+                    self.assertNotEqual(self.verdict(reuse=reuse, edit="true", **{job: "skipped"}), 0)
+
+    def test_the_answer_counts_only_for_an_edit_of_the_text(self):
+        for reuse, edit in (("true", "false"), ("true", ""), ("", "true"), ("", "false"), ("yes", "true")):
+            with self.subTest(reuse=reuse, edit=edit):
+                self.assertNotEqual(self.verdict(reuse=reuse, edit=edit), 0)
 
 
 if __name__ == "__main__":

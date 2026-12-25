@@ -6,6 +6,7 @@ import textwrap
 import unittest
 
 from check_deps import ROOT, load_metadata, relative_dir
+from workflow_testkit import DEVELOP_SAVE, WORKFLOWS, workflow_jobs
 
 
 WINDOWS_MODULE = re.compile(r"(?:^|/)(?:win|windows)(?:\.rs$|/)")
@@ -134,9 +135,6 @@ def job_named(workflow, name):
     return next(job for job in windows_jobs(workflow) if f"    name: {name}\n" in job)
 
 
-DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
-
-
 class WindowsJobLayoutTest(unittest.TestCase):
     def setUp(self):
         self.workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -168,6 +166,33 @@ class WindowsJobLayoutTest(unittest.TestCase):
     def test_windows_only_tool_tests_run_in_the_launcher_job(self):
         commands = [" ".join(words) for words in run_commands(job_named(self.workflow, "launcher-windows"))]
         self.assertIn("python -B -m unittest discover -s tools -p test_check_script.py -v", commands)
+
+    def test_terminal_host_and_daemon_tests_share_one_build(self):
+        commands = cargo_commands(job_named(self.workflow, "pty-windows"))
+        crates = {"ads-ptyhost", "ads-testkit", "ads-daemon"}
+        self.assertEqual(commands, [("clippy", crates), ("test", crates)])
+
+    def test_web_terminal_starter_test_runs_where_the_interface_is_installed(self):
+        job = job_named(self.workflow, "shell-check")
+        self.assertIn("tools/test-start-web-terminal.ps1", job.replace("\\", "/"))
+        self.assertLess(job.index("npm ci"), job.index("test-start-web-terminal.ps1"))
+
+    def test_linux_checks_run_beside_the_tests_and_leave_the_cache_to_them(self):
+        jobs = workflow_jobs(WORKFLOWS / "ci.yml")[1]
+        checks = [
+            "cargo fmt --all --check",
+            "cargo clippy --locked --all-targets -- -D warnings",
+            "python3 -m unittest discover -s tools -p 'test_*.py'",
+            "python3 tools/check_deps.py check",
+            "cargo deny --locked check",
+            "cargo deny --locked --target x86_64-unknown-linux-gnu --exclude ads-shell check",
+        ]
+        for command in checks:
+            self.assertRegex(jobs["rust-checks"], rf"(?m)^ +(run: )?{re.escape(command)}$")
+            self.assertNotIn(command, jobs["rust"])
+        self.assertIn("        run: cargo test --locked\n", jobs["rust"])
+        for name, save in (("rust", DEVELOP_SAVE), ("rust-checks", "false")):
+            self.assertIn(f"          shared-key: linux\n          save-if: {save}\n", jobs[name])
 
 
 class WindowsPathFiltersTest(unittest.TestCase):
