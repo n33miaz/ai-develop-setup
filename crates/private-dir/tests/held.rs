@@ -1,6 +1,6 @@
 //! What another process holds for a moment gets one answer, whatever code the system gave.
 
-use ads_private_dir::{ControlDir, is_held};
+use ads_private_dir::{ControlDir, is_held, lacks_hard_links};
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
 use std::path::PathBuf;
@@ -29,6 +29,15 @@ fn only_the_codes_of_a_held_file_are_held() {
     }
     assert!(!is_held(&Error::other("text")));
     assert!(!is_held(&ErrorKind::PermissionDenied.into()));
+}
+
+#[test]
+fn only_a_disk_without_hard_links_is_reported_as_one() {
+    let code = |code| lacks_hard_links(&Error::from_raw_os_error(code));
+    assert!(code(1) && lacks_hard_links(&ErrorKind::Unsupported.into()));
+    // Missing, denied and a full disk.
+    assert!(!code(2) && !code(5) && !code(13) && !code(28));
+    assert!(!lacks_hard_links(&ErrorKind::PermissionDenied.into()));
 }
 
 #[cfg(unix)]

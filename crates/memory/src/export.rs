@@ -2,7 +2,7 @@
 
 use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, Identity, is_network_path};
+use ads_private_dir::{ControlDir, Identity, is_network_path, lacks_hard_links};
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
 use serde::Serialize;
@@ -442,7 +442,11 @@ impl<'a> Partial<'a> {
     /// Gives the complete file its name, and never replaces a file that appeared under that name
     /// meanwhile.
     fn publish(&mut self, name: &str) -> Result<(), ExportError> {
-        self.folder.name_new_file(&self.file, &self.name, name)?;
+        let named = self.folder.name_new_file(&self.file, &self.name, name);
+        named.map_err(|error| match lacks_hard_links(&error) {
+            true => MemoryError::NoHardLink.into(),
+            false => ExportError::from(error),
+        })?;
         // Windows renamed it. On Unix the first name is still there.
         #[cfg(windows)]
         {

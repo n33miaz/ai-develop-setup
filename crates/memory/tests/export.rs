@@ -925,6 +925,30 @@ fn a_reader_of_the_temporary_file_does_not_make_it_stay_unnoticed() {
     }
 }
 
+/// Linux answers EPERM on such a disk, which is not a refusal of the private folder.
+#[cfg(unix)]
+#[test]
+fn a_disk_without_hard_links_is_reported_as_one() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let target = folder.join("out.jsonl");
+    let run = |code| {
+        let failure = std::io::Error::from_raw_os_error(code);
+        ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert!(names(&folder).is_empty(), "{code}");
+        done
+    };
+    const NOT_PERMITTED: i32 = 1;
+    const ACCESS_DENIED: i32 = 13;
+    let no_link = ExportError::Store(MemoryError::NoHardLink);
+    assert_eq!(run(NOT_PERMITTED), Err(no_link));
+    let not_private = ExportError::Store(MemoryError::NotPrivate);
+    assert_eq!(run(ACCESS_DENIED), Err(not_private));
+}
+
 /// A folder in the place of the temporary file can be neither published nor removed as a file.
 #[cfg(unix)]
 #[test]

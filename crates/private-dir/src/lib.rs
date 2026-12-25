@@ -200,6 +200,14 @@ pub fn is_held(error: &io::Error) -> bool {
     cfg!(windows) && held.contains(&error.raw_os_error())
 }
 
+/// Whether a hard link failed because the disk has none. Only for the error of making one: for
+/// another step the same code has another meaning.
+pub fn lacks_hard_links(error: &io::Error) -> bool {
+    /// What Linux (EPERM) and Windows (ERROR_INVALID_FUNCTION) say on such a disk.
+    const NO_LINKS: i32 = 1;
+    error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(NO_LINKS)
+}
+
 /// What an open entry is. A link or reparse point is `Other`, never what it points to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -486,6 +494,10 @@ impl ControlDir {
         #[cfg(unix)]
         {
             self.check_is(file, from)?;
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(error) = LINK_FAILURE.with(|failure| failure.borrow_mut().take()) {
+                return Err(error);
+            }
             unix::link(&self.dir, from, to)
         }
     }
@@ -694,6 +706,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once by the next `name_new_file` on Unix, to stand in for a disk without hard links.
+    pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `sync_directory`, to stand in for a failed flush.
     pub static SYNC_DIRECTORY_FAILURE: std::cell::RefCell<Option<io::Error>> =

@@ -35,6 +35,8 @@ pub enum MemoryError {
     InvalidField(&'static str),
     /// The code is of another selection, or the selection changed since.
     CodeRefused,
+    /// The disk has no hard links, so there is no safe way to name the new file.
+    NoHardLink,
     Storage(StorageError),
 }
 
@@ -54,6 +56,7 @@ impl fmt::Display for MemoryError {
                 );
             }
             Self::CodeRefused => "the code does not match what would be deleted now",
+            Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::InvalidField(field) => return write!(f, "memory: invalid {field}"),
             Self::Storage(error) => return write!(f, "memory: {error:?}"),
         };
