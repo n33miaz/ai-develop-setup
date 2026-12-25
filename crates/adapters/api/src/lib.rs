@@ -22,8 +22,3 @@ pub use http::HttpTransport;
 pub use keys::{KeyAliases, MAX_KEY_ALIAS_CHARS, MAX_KEY_ALIASES};
 pub use transport::{Transport, TransportError, TransportResponse};
 pub use usage::usage_record;
-
-/// Package name as declared in the manifest.
-pub const fn crate_name() -> &'static str {
-    env!("CARGO_PKG_NAME")
-}

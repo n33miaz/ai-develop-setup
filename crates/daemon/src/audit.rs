@@ -344,17 +344,6 @@ fn canonical_anchor<V: Vault>(
     Ok((canonical, anchor))
 }
 
-pub fn open(
-    path: &Path,
-    config: &StorageConfig,
-    keys: Box<dyn KeyProvider + Send>,
-    workdirs: &[PathBuf],
-) -> Result<EventLog, StorageError> {
-    let (path, anchor) = canonical_anchor(path, config, true, OsVault, workdirs)?;
-    let _binding = lock_binding(&vault_directory()?)?;
-    EventLog::open(&path, config, keys, Box::new(anchor))
-}
-
 pub(crate) fn lock_with_timeout<T>(
     mutex: &Mutex<T>,
     timeout: Duration,
@@ -420,7 +409,7 @@ impl From<StorageError> for ProductLogError {
     }
 }
 
-/// Opens the audit log like [`open`] and binds it to the product state: the database as
+/// Opens the audit log and binds it to the product state: the database as
 /// configured with its side files, the vault folder and, when the daemon holds the launcher's
 /// instance lock, its folder.
 pub fn open_product(

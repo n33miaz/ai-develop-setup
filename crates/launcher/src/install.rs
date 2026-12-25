@@ -3,8 +3,6 @@
 //! The product root holds one folder per version plus a pointer file naming the current one.
 //! Uninstall never deletes recursively: it lists every entry first, then removes files and empty
 //! folders one literal path at a time, each checked to lie under the product root.
-// The installer program that calls this module is a later slice; only the tests call it for now.
-#![allow(dead_code)]
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1020,6 +1018,7 @@ enum Unlink {
     #[cfg(windows)]
     Verified,
     /// The platform cannot unlink the verified open entry, so nothing is removed.
+    #[cfg_attr(windows, allow(dead_code))]
     Unsupported,
 }
 
