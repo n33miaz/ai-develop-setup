@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  CoreClientError,
   createFakeCoreClient,
   HarnessListError,
   type CommandRequestV1,
@@ -817,6 +818,136 @@ describe('sessions the core cannot keep', () => {
     },
   )
 
+  it('keeps a failed setup closable when a reconnect finds its close still pending', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const send = await openWith(client, (command) =>
+      command.method === 'session.open'
+        ? refused(command, -32014)
+        : Promise.resolve(accepted(command)),
+    )
+    const id = send.mock.calls[0]?.[0].params.session_id as string
+    act(() => {
+      client.disconnect()
+    })
+    await act(async () => {
+      await client.connect()
+    })
+    // Durante o fechamento automático, uma assinatura nova recebe o mesmo código de uma sessão que já saiu.
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Failed to start/ })).toBeInTheDocument()
+    const close = screen.getByRole('button', { name: 'Close session' })
+    expect(close).toBeEnabled()
+    fireEvent.click(close)
+    expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+  })
+
+  /** Uma abertura aceita cuja conexão cai antes de `session.created`, já reconectada. */
+  async function openWithoutCreation(whileDown?: (client: FakeCoreClient, id: string) => void) {
+    const client = createFakeCoreClient(CATALOG)
+    const send = await openWith(client, (command) => Promise.resolve(accepted(command)))
+    const id = send.mock.calls[0]?.[0].params.session_id as string
+    act(() => {
+      client.disconnect()
+    })
+    whileDown?.(client, id)
+    await act(async () => {
+      await client.connect()
+    })
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    return { send, id }
+  }
+
+  it('keeps an accepted open closable when its creation was lost in a drop', async () => {
+    const { send, id } = await openWithoutCreation()
+    expect(screen.getByRole('button', { name: /Unnamed session/ })).toHaveTextContent('Ended')
+    const close = screen.getByRole('button', { name: 'Close session' })
+    expect(close).toBeEnabled()
+    fireEvent.click(close)
+    expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      method: 'session.close',
+      params: { session_id: id },
+    })
+    expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument()
+  })
+
+  it('does not list a session without creation whose end is confirmed', async () => {
+    await openWithoutCreation(exited)
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument()
+  })
+
+  it('does not lose the connection again after an open above the session limit', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const original = client.subscribe.bind(client)
+    const refusedStreams: string[] = []
+    const subscribed = new Set<string>()
+    let connections = 0
+    client.onStateChange((state) => {
+      if (state === 'connected') connections += 1
+      else subscribed.clear()
+    })
+    // Como o cliente real: a assinatura acima do limite do núcleo derruba a conexão e o que está pendente.
+    let lose: (error: Error) => void = () => undefined
+    vi.spyOn(client, 'subscribe').mockImplementation((stream, ...rest) => {
+      const stop = original(stream, ...rest)
+      subscribed.add(stream)
+      if (subscribed.size > 1) {
+        refusedStreams.push(stream)
+        queueMicrotask(() => {
+          client.disconnect()
+          lose(new CoreClientError('not_connected', 'core disconnected'))
+        })
+      }
+      return stop
+    })
+    vi.spyOn(client, 'send')
+      .mockImplementationOnce((command) => Promise.resolve(accepted(command)))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            lose = reject
+          }),
+      )
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    const openOne = async () => {
+      const button = await screen.findByRole('button', { name: 'Open claude' })
+      await waitFor(() => {
+        expect(button).toBeEnabled()
+      })
+      await act(async () => {
+        fireEvent.click(button)
+        await Promise.resolve()
+      })
+    }
+    await openOne()
+    const [first = ''] = subscribed
+    act(() => {
+      created(client, first.slice('session/'.length), 'Kept')
+    })
+    await openOne()
+    await waitFor(() => {
+      expect(client.getState()).toBe('disconnected')
+    })
+    expect(refusedStreams).toHaveLength(1)
+    await act(async () => {
+      await client.connect()
+    })
+    expect(client.getState()).toBe('connected')
+    expect(connections).toBe(2)
+    expect(refusedStreams).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /Kept/ })).toHaveTextContent('Active')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not execute the session command.')
+  })
+
   it('removes a pending close when the session no longer exists', async () => {
     const client = createFakeCoreClient(CATALOG)
     const { ends } = trackSubscriptions(client)
@@ -1177,6 +1308,311 @@ describe('session streams across connections', () => {
       screen.getByRole('region', { name: t('terminal.label', { name: t('sample.session.a') }) }),
     ).toBeInTheDocument()
   })
+  /** Abre uma sessão pelo botão e entrega o evento de criação dela. */
+  async function openSession(client: FakeCoreClient) {
+    const send = vi.spyOn(client, 'send')
+    const view = render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    const button = await screen.findByRole('button', { name: 'Open claude' })
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    fireEvent.click(button)
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    const opened = send.mock.calls.find(([command]) => command.method === 'session.open')
+    const id = opened?.[0].params.session_id as string
+    act(() => {
+      client.emit({
+        type: 'urn:ads:event:session.created:1',
+        stream: `session/${id}`,
+        data: { session_id: id, harness: 'claude', display_name: 'Opened here' },
+      })
+    })
+    const emitActivity = (activity: 'active' | 'idle') =>
+      client.emit({
+        type: 'urn:ads:event:session.activity_changed:1',
+        stream: `session/${id}`,
+        data: { session_id: id, activity },
+      })
+    const emitEnded = () =>
+      client.emit({
+        type: 'urn:ads:event:session.ended:1',
+        stream: `session/${id}`,
+        data: { session_id: id, reason: 'exit', exit_code: 0 },
+      })
+    return { ...view, id, emitActivity, emitEnded }
+  }
+
+  const drop = (client: FakeCoreClient) => {
+    act(() => {
+      client.disconnect()
+    })
+  }
+
+  const comeBack = (client: FakeCoreClient) =>
+    act(async () => {
+      await client.connect()
+    })
+
+  it('keeps receiving the events of a session opened here after a reconnect', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const { emitActivity, emitEnded } = await openSession(client)
+    for (const activity of ['idle', 'active'] as const) {
+      drop(client)
+      await comeBack(client)
+      act(() => {
+        emitActivity(activity)
+      })
+      expect(screen.getAllByRole('button', { name: /Opened here/ })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent(
+        activity === 'idle' ? 'Idle' : 'Active',
+      )
+    }
+    act(() => {
+      emitEnded()
+    })
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+  })
+
+  it('follows a session opened here after a reconnect the screen did not see', async () => {
+    const { client, reconnect } = quietReconnect()
+    const { emitEnded } = await openSession(client)
+    await act(async () => {
+      await reconnect()
+    })
+    act(() => {
+      emitEnded()
+    })
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+  })
+
+  it('removes a session that ended while the connection was down, without repeating events', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const { id, emitActivity, emitEnded } = await openSession(client)
+    drop(client)
+    emitActivity('idle')
+    emitEnded()
+    const subscribe = vi.spyOn(client, 'subscribe')
+    await comeBack(client)
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+    expect(screen.getByText('Opened here: session ended.')).toBeInTheDocument()
+
+    // Encerrada, a sessão não é assinada outra vez nem volta pela repetição dos eventos.
+    subscribe.mockClear()
+    drop(client)
+    await comeBack(client)
+    expect(subscribe.mock.calls.filter(([stream]) => stream === `session/${id}`)).toEqual([])
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+  })
+
+  it('keeps a session closable when its events are gone after a reconnect', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const { id } = await openSession(client)
+    drop(client)
+    await comeBack(client)
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Ended')
+    const close = screen.getByRole('button', { name: 'Close session' })
+    const send = vi.spyOn(client, 'send').mockImplementationOnce((command) =>
+      Promise.resolve({
+        jsonrpc: '2.0',
+        id: command.id,
+        error: { code: -32603, message: 'service unavailable' },
+      }),
+    )
+    fireEvent.click(close)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not close Opened here.')
+
+    // O núcleo já não conhece a sessão: não há mais o que fechar.
+    send.mockImplementationOnce((command) =>
+      Promise.resolve({
+        jsonrpc: '2.0',
+        id: command.id,
+        error: { code: -32602, message: 'unknown session' },
+      }),
+    )
+    fireEvent.click(close)
+    expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  /** Como o cliente real diante de um buraco na sequência: a próxima assinatura de sessão encerra a conexão. */
+  function dropOnNextSubscription(client: FakeCoreClient) {
+    const original = client.subscribe.bind(client)
+    const followed: string[] = []
+    let armed = true
+    vi.spyOn(client, 'subscribe').mockImplementation((stream, afterSeq, onEvent, onEnd) => {
+      const stop = original(stream, afterSeq, onEvent, onEnd)
+      // Só a lista de sessões informa `onEnd`; o terminal confere a conexão por conta própria.
+      if (!onEnd) return stop
+      followed.push(stream)
+      if (armed) {
+        armed = false
+        client.disconnect()
+      }
+      return stop
+    })
+    return followed
+  }
+
+  it('follows every opened session again after a subscription ends the connection', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const { id: first } = await openSession(client)
+    const send = vi.spyOn(client, 'send')
+    const button = screen.getByRole('button', { name: 'Open claude' })
+    fireEvent.click(button)
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    const opened = send.mock.calls.filter(([command]) => command.method === 'session.open')
+    const streams = opened.map(([command]) => `session/${command.params.session_id as string}`)
+    expect(streams).toHaveLength(2)
+    expect(streams[0]).toBe(`session/${first}`)
+    drop(client)
+    const followed = dropOnNextSubscription(client)
+    await comeBack(client)
+    expect(client.getState()).toBe('disconnected')
+    expect(followed).toEqual([streams[0]])
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('No connection')
+
+    followed.length = 0
+    await comeBack(client)
+    expect(followed).toEqual(streams)
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Active')
+  })
+
+  it('follows every configured stream again after a subscription ends the connection', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const streams = ['session/session-a', 'session/session-b']
+    const followed = dropOnNextSubscription(client)
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live sessionStreams={streams} />
+      </I18nContext>,
+    )
+    await waitFor(() => {
+      expect(followed).toEqual([streams[0]])
+    })
+    expect(client.getState()).toBe('disconnected')
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+
+    followed.length = 0
+    await comeBack(client)
+    expect(followed).toEqual(streams)
+  })
+
+  /** Uma sessão aberta aqui com fim não confirmado, cujo fluxo passa a ser também configurado. */
+  async function configureUnconfirmed(closeFirst: boolean) {
+    const client = createFakeCoreClient(CATALOG)
+    const { id, rerender } = await openSession(client)
+    drop(client)
+    await comeBack(client)
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    const close = screen.getByRole('button', { name: 'Close session' })
+    if (closeFirst) {
+      fireEvent.click(close)
+      expect(await screen.findByText('No sessions.')).toBeInTheDocument()
+    }
+    rerender(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live sessionStreams={[`session/${id}`]} />
+      </I18nContext>,
+    )
+    return { client, id }
+  }
+
+  it('forgets an unconfirmed end once its session is closed', async () => {
+    const { client, id } = await configureUnconfirmed(true)
+    act(() => {
+      client.emit({
+        type: 'urn:ads:event:session.created:1',
+        stream: `session/${id}`,
+        data: { session_id: id, harness: 'claude', display_name: 'Same id' },
+      })
+    })
+    expect(screen.getByRole('button', { name: /Same id/ })).toHaveTextContent('Active')
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Same id/ })).toHaveTextContent('Ended')
+    expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument()
+  })
+
+  it('keeps an unconfirmed end closable when another subscription of it ends', async () => {
+    const { client, id } = await configureUnconfirmed(false)
+    act(() => {
+      client.end(`session/${id}`, -32004)
+    })
+    expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Ended')
+    expect(screen.getByRole('button', { name: 'Close session' })).toBeEnabled()
+  })
+
+  it('stops following the opened sessions when the screen goes away', async () => {
+    const client = createFakeCoreClient(CATALOG)
+    const { id, unmount } = await openSession(client)
+    unmount()
+    const subscribe = vi.spyOn(client, 'subscribe')
+    await client.connect()
+    expect(subscribe.mock.calls.filter(([stream]) => stream === `session/${id}`)).toEqual([])
+  })
+
+  it.each([
+    ['en', 'Active', 'No connection'],
+    ['pt-BR', 'Ativa', 'Sem conexão'],
+  ] as const)(
+    'does not present a session as active while disconnected (%s)',
+    async (locale, active, unknown) => {
+      const client = createFakeCoreClient(CATALOG)
+      render(
+        <I18nContext value={createTranslator(locale)}>
+          <App client={client} live sessionStreams={['session/session-a']} />
+        </I18nContext>,
+      )
+      await waitFor(() => {
+        expect(client.getState()).toBe('connected')
+      })
+      act(() => {
+        client.emit({
+          type: 'urn:ads:event:session.created:1',
+          stream: 'session/session-a',
+          data: { session_id: 'session-a', harness: 'claude', display_name: 'Kept' },
+        })
+      })
+      const session = screen.getByRole('button', { name: /Kept/ })
+      expect(session).toHaveTextContent(active)
+      drop(client)
+      expect(session).toHaveTextContent(unknown)
+      expect(screen.queryByText(active)).not.toBeInTheDocument()
+      await comeBack(client)
+      expect(session).toHaveTextContent(active)
+    },
+  )
+
+  it.each([
+    ['en', 'No tasks.', 'Task inbox'],
+    ['pt-BR', 'Nenhuma tarefa.', 'Caixa de tarefas'],
+  ] as const)('does not claim there are no tasks (%s)', async (locale, empty, heading) => {
+    const client = createFakeCoreClient(CATALOG)
+    const t = createTranslator(locale)
+    render(
+      <I18nContext value={t}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    expect(await screen.findByText(t('queue.heading'))).toBeInTheDocument()
+    expect(screen.queryByText(empty)).not.toBeInTheDocument()
+    expect(screen.queryByText(heading)).not.toBeInTheDocument()
+  })
+
   it('does not open from a button of a connection that was already replaced', async () => {
     const { client, reconnect } = quietReconnect()
     const t = createTranslator('en')
@@ -1264,6 +1700,126 @@ describe('usage panel', () => {
     )
     await openPanel()
     expect(await screen.findByText(/not yet available from the local API/)).toBeVisible()
+  })
+
+  /** Cliente cujas respostas de `usage.get` o teste entrega, na ordem dos pedidos. */
+  function withPendingUsage() {
+    const base = createFakeCoreClient(CATALOG)
+    const queries: {
+      answer: (reply: object) => Promise<void>
+      reject: () => Promise<void>
+    }[] = []
+    const client: FakeCoreClient = {
+      ...base,
+      send: (command) => {
+        if (command.method !== 'usage.get') return base.send(command)
+        return new Promise((resolve, reject) => {
+          queries.push({
+            answer: (reply) =>
+              act(async () => {
+                resolve({ jsonrpc: '2.0', id: command.id, ...reply })
+                await Promise.resolve()
+              }),
+            reject: () =>
+              act(async () => {
+                reject(new Error('lost'))
+                await Promise.resolve()
+              }),
+          })
+        })
+      },
+    }
+    return { client, queries }
+  }
+
+  const served = '25% observed usage · 75% quota remaining'
+
+  it.each(['en', 'pt-BR'] as const)(
+    'tells a pending and a failed usage query apart from an unsupported one (%s)',
+    async (locale) => {
+      const { client, queries } = withPendingUsage()
+      const t = createTranslator(locale)
+      render(
+        <I18nContext value={t}>
+          <App client={client} live />
+        </I18nContext>,
+      )
+      await screen.findByText(t('queue.heading'))
+      fireEvent.click(screen.getByText(t('usage.heading')))
+      const panel = within(screen.getByRole('region', { name: t('usage.heading') }))
+      await waitFor(() => {
+        expect(queries).toHaveLength(1)
+      })
+      expect(panel.getByText(t('controls.loading'))).toBeVisible()
+      expect(panel.queryByText(t('usage.unavailable'))).toBeNull()
+
+      await queries[0]?.reject()
+      expect(panel.getByText(t('controls.failed'))).toBeVisible()
+      expect(panel.queryByText(t('controls.loading'))).toBeNull()
+      expect(panel.queryByText(t('usage.unavailable'))).toBeNull()
+    },
+  )
+
+  it('shows the failure text when the core refuses with another error', async () => {
+    const { client, queries } = withPendingUsage()
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    await openPanel()
+    await waitFor(() => {
+      expect(queries).toHaveLength(1)
+    })
+    await queries[0]?.answer({ error: { code: -32603, message: 'service unavailable' } })
+    expect(screen.getByText('Could not complete the request.')).toBeVisible()
+    expect(screen.queryByText(/not yet available from the local API/)).toBeNull()
+  })
+
+  it('keeps the previous usage and says a new query is running when reopened', async () => {
+    const { client, queries } = withPendingUsage()
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    await openPanel()
+    await waitFor(() => {
+      expect(queries).toHaveLength(1)
+    })
+    await queries[0]?.answer({ result })
+    expect(screen.getByText(served)).toBeVisible()
+    expect(screen.queryByText('Contacting the core…')).toBeNull()
+
+    await openPanel()
+    await openPanel()
+    await waitFor(() => {
+      expect(queries).toHaveLength(2)
+    })
+    expect(screen.getByText(served)).toBeVisible()
+    expect(screen.getByText('Contacting the core…')).toBeVisible()
+    await queries[1]?.answer({ result })
+    expect(screen.queryByText('Contacting the core…')).toBeNull()
+  })
+
+  it('does not blame the local API while disconnected', async () => {
+    const { client, queries } = withPendingUsage()
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <App client={client} live />
+      </I18nContext>,
+    )
+    await openPanel()
+    await waitFor(() => {
+      expect(queries).toHaveLength(1)
+    })
+    await queries[0]?.answer({ result })
+    act(() => {
+      client.disconnect()
+    })
+    expect(screen.getByText('Could not complete the request.')).toBeVisible()
+    expect(screen.queryByText(served)).toBeNull()
+    expect(screen.queryByText(/not yet available from the local API/)).toBeNull()
   })
 })
 

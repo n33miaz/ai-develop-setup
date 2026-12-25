@@ -86,4 +86,47 @@ describe('Sidebar', () => {
     expect(active.querySelector('[aria-hidden="true"]')).not.toBeNull()
     expect(idle.querySelector('[aria-hidden="true"]')).not.toBeNull()
   })
+
+  it('leaves the task section out when there is no source of tasks', () => {
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <Sidebar
+          id="sidebar"
+          open
+          sessions={[]}
+          selectedSessionId={null}
+          onSelectSession={() => undefined}
+        />
+      </I18nContext>,
+    )
+
+    expect(screen.queryByText('Task inbox')).not.toBeInTheDocument()
+    expect(screen.queryByText('No tasks.')).not.toBeInTheDocument()
+    expect(screen.getByText('No sessions.')).toBeInTheDocument()
+  })
+
+  it('shows neither active nor idle while disconnected, but keeps a final state', () => {
+    render(
+      <I18nContext value={createTranslator('en')}>
+        <Sidebar
+          id="sidebar"
+          open
+          connected={false}
+          sessions={[
+            { id: 'session-1', displayName: 'one', activity: 'active' },
+            { id: 'session-2', displayName: 'two', activity: 'idle' },
+            { id: 'session-3', displayName: 'three', activity: 'active', status: 'ended' },
+          ]}
+          selectedSessionId={null}
+          onSelectSession={() => undefined}
+        />
+      </I18nContext>,
+    )
+
+    for (const name of [/one/, /two/]) {
+      const state = within(screen.getByRole('button', { name })).getByText('No connection')
+      expect(state).not.toHaveAttribute('data-activity')
+    }
+    expect(screen.getByRole('button', { name: /three/ })).toHaveTextContent('Ended')
+  })
 })

@@ -12,7 +12,10 @@ interface SidebarProps {
   id: string
   open: boolean
   hidden?: boolean
-  tasks: readonly TaskView[]
+  /** Sem conexão, a última atividade recebida pode já não valer e não é mostrada. */
+  connected?: boolean
+  /** Ausente quando não há de onde ler tarefas: a seção não aparece. */
+  tasks?: readonly TaskView[] | undefined
   sessions: readonly SessionView[]
   selectedSessionId: string | null
   onSelectSession: (id: string) => void
@@ -45,6 +48,7 @@ export function Sidebar({
   id,
   open,
   hidden,
+  connected = true,
   tasks,
   sessions,
   selectedSessionId,
@@ -59,23 +63,25 @@ export function Sidebar({
       data-open={open}
       aria-label={t('nav.label')}
     >
-      <section className={styles.section} aria-labelledby={`${id}-tasks`}>
-        <h2 id={`${id}-tasks`}>{t('tasks.heading')}</h2>
-        {tasks.length === 0 ? (
-          <p className={styles.empty}>{t('tasks.empty')}</p>
-        ) : (
-          <ul className={styles.list}>
-            {tasks.map((task) => (
-              <li key={task.id} className={styles.item}>
-                <span className={styles.name}>{task.title ?? t('task.untitled')}</span>
-                <span className={styles.state} data-state={task.state}>
-                  {t(TASK_STATE[task.state])}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {tasks && (
+        <section className={styles.section} aria-labelledby={`${id}-tasks`}>
+          <h2 id={`${id}-tasks`}>{t('tasks.heading')}</h2>
+          {tasks.length === 0 ? (
+            <p className={styles.empty}>{t('tasks.empty')}</p>
+          ) : (
+            <ul className={styles.list}>
+              {tasks.map((task) => (
+                <li key={task.id} className={styles.item}>
+                  <span className={styles.name}>{task.title ?? t('task.untitled')}</span>
+                  <span className={styles.state} data-state={task.state}>
+                    {t(TASK_STATE[task.state])}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       <section className={styles.section} aria-labelledby={`${id}-sessions`}>
         <h2 id={`${id}-sessions`}>{t('sessions.heading')}</h2>
         {sessions.length === 0 ? (
@@ -96,14 +102,16 @@ export function Sidebar({
                   <span className={styles.name}>{session.displayName ?? t('session.unnamed')}</span>
                   <span
                     className={styles.state}
-                    data-activity={session.activity}
+                    data-activity={connected ? session.activity : undefined}
                     data-status={session.status}
                   >
                     <span className={styles.dot} aria-hidden="true" />
                     {t(
                       session.status
                         ? SESSION_STATUS[session.status]
-                        : SESSION_ACTIVITY[session.activity],
+                        : connected
+                          ? SESSION_ACTIVITY[session.activity]
+                          : 'session.state.unknown',
                     )}
                   </span>
                 </button>
