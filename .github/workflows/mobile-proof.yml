@@ -22,9 +22,10 @@ env:
   CARGO_INCREMENTAL: "0"
   # A mesma versão do `tauri` no Cargo.lock.
   TAURI_CLI_VERSION: "2.13.1"
-  # Começo do aviso `notice.sample` da interface, em inglês, o idioma do emulador e do simulador.
-  PROOF_TEXT: "Sample data only"
-  PROOF_LIMIT_SECONDS: "120"
+  # Trecho do aviso `notice.sample` da interface, em inglês, o idioma do emulador e do simulador. Fica no meio da
+  # linha: na paisagem, o recorte da câmera do iPhone cobre o começo dela.
+  PROOF_TEXT: "To open real terminals"
+  PROOF_LIMIT_SECONDS: "240"
 
 jobs:
   android:

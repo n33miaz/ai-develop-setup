@@ -24,7 +24,7 @@ layout() {
   "$work/find-text" --layout "$out/$1.png" | tee -a "$out/result.txt"
 }
 # Waits until the text shows with the shape `$1`, portrait or landscape, counting from `$2`. Leaves the picture,
-# upright, in `$1.png` and the time in `drawn`. A panel of a landscape app may come sideways in the screenshot.
+# upright, in `$1.png` and the time in `drawn`. The screenshot of a turned device comes sideways.
 wait_drawn() {
   local shape=$1 start=$2 deadline=$((SECONDS + $3)) frames found="" turned frame before="" at
   frames=$(mktemp -d "$work/$shape.XXXX")
@@ -103,24 +103,7 @@ report "start to drawn interface: $drawn"
 sleep 5
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (portrait)"
 
-if rotate && wait_drawn landscape "$(now)" 60; then
-  report "landscape: the device turned with the app open"
-else
-  # A copy of the same build that only allows landscape shows that layout.
-  xcrun simctl terminate "$device" "$app" || true
-  turned="$work/landscape.app"
-  ditto "$bundle" "$turned"
-  plutil -replace UISupportedInterfaceOrientations -json '["UIInterfaceOrientationLandscapeRight"]' "$turned/Info.plist"
-  codesign --force --sign - "$turned"
-  xcrun simctl install "$device" "$turned"
-  start=$(now)
-  launch
-  if ! wait_drawn landscape "$start" "$limit"; then
-    xcrun simctl spawn "$device" log show --last 3m --style compact \
-      --predicate 'process == "ads-shell"' 2>/dev/null | grep -iE 'orientation|exception|error|fault' | head -n 40 || true
-    fail "the interface text did not appear in landscape"
-  fi
-  report "landscape: a copy that only allows it, $drawn"
-fi
+rotate >/dev/null || fail "the simulator did not turn"
+wait_drawn landscape "$(now)" "$limit" || fail "the interface text did not appear in landscape"
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (end of the run)"
 report "OPENED"

@@ -130,7 +130,7 @@ same_process "landscape"
 
 # Extra pictures of the menu and of the keyboard; they never decide the result.
 turn 0 || report "portrait again: no"
-# Touches `$1` and tells whether `$2` shows up and how much of the screen changed: the page tree can be late.
+# Touches `$1` and tells how much of the screen changed; the page tree can be too late to tell.
 try_tap() {
   local changed
   if ! dump || ! tap "$1"; then
@@ -138,7 +138,7 @@ try_tap() {
     return
   fi
   sleep 3
-  picture "touch-$3"
+  picture "touch-$2"
   adb exec-out screencap >"$RUNNER_TEMP/after.raw"
   changed=$(python3 - "$RUNNER_TEMP/before.raw" "$RUNNER_TEMP/after.raw" <<'PY'
 import sys
@@ -148,16 +148,10 @@ pixels = len(after) // 4
 print(100 * sum(before[i : i + 4] != after[i : i + 4] for i in range(0, 4 * pixels, 4)) // pixels)
 PY
   )
-  if dump && grep -qiF "$2" "$out/ui.xml"; then
-    report "touch on $1: opens ($changed% of the screen changed)"
-  else
-    report "touch on $1: no effect in the page tree ($changed% of the screen changed)"
-  fi
+  report "touch on $1: $changed% of the screen changed"
 }
-report "focus: $(adb shell dumpsys window | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | sort -u | xargs)"
-try_tap Menu "Task inbox" menu
-layout menu
-try_tap "Usage and accounts" "Next session" usage
+try_tap Menu menu
+try_tap "Usage and accounts" usage
 read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
 adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
 sleep 3
