@@ -3,9 +3,7 @@
 use crate::schema::{self, APPLICATION_ID, SCHEMA_VERSION};
 use crate::store::{MemoryError, check_file, file_error};
 use ads_private_dir::ControlDir;
-use std::fs::File;
 use std::io::{self, BufReader, Read};
-use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 /// The file header and, after it, the kind and the number of cells of the table list.
@@ -27,7 +25,7 @@ fn wait_with(
     folder: &ControlDir,
     name: &str,
     deadline: Instant,
-    mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    mut read: impl FnMut(&ControlDir, &str) -> io::Result<Vec<u8>>,
     mut pause: impl FnMut(),
 ) -> Result<(), MemoryError> {
     let mut refused = None;
@@ -63,21 +61,20 @@ struct Look {
 fn look(
     folder: &ControlDir,
     name: &str,
-    read: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    read: &mut impl FnMut(&ControlDir, &str) -> io::Result<Vec<u8>>,
 ) -> Result<Look, MemoryError> {
-    let path = folder.path().join(name);
-    let stamp = |path: &Path| {
-        let meta = std::fs::metadata(path).ok()?;
-        Some((meta.len(), meta.modified().ok()?))
+    let stamp = |name: &str| {
+        let info = folder.entry_info(name).ok()?;
+        Some((info.len, info.modified))
     };
-    let log = folder.path().join(format!("{name}-wal"));
-    let stamps = [stamp(&path), stamp(&log)];
+    let log = format!("{name}-wal");
+    let stamps = [stamp(name), stamp(&log)];
     let bytes = match check_file(folder, name)? {
-        true => read(&path).map_err(file_error)?,
+        true => read(folder, name).map_err(file_error)?,
         false => Vec::new(),
     };
     let logged = match database_start(&bytes) {
-        Ok((_, page)) => logged_start(&log, page),
+        Ok((_, page)) => logged_start(folder, &log, page),
         // Judged by its own start, whatever the log says.
         Err(_) => Ok(None),
     };
@@ -144,8 +141,8 @@ fn half_written(start: &Start) -> Result<bool, MemoryError> {
 
 /// The start of the first page as the last commit in the log left it; `None` when no commit
 /// changed it. Checksums are left to SQLite: at worst, a damaged frame refuses the file.
-fn logged_start(log: &Path, page: usize) -> Result<Option<Start>, MemoryError> {
-    let file = match File::open(log) {
+fn logged_start(folder: &ControlDir, log: &str, page: usize) -> Result<Option<Start>, MemoryError> {
+    let file = match folder.open_shared_file(log) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file.map_err(file_error)?,
     };
@@ -191,30 +188,31 @@ fn start_of(read: impl FnOnce(&mut [u8]) -> io::Result<usize>) -> io::Result<Vec
 }
 
 #[cfg(windows)]
-fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
+fn first_bytes(folder: &ControlDir, name: &str) -> io::Result<Vec<u8>> {
+    let mut file = folder.open_shared_file(name)?;
     start_of(|bytes| file.read(bytes))
 }
 
 /// Closing any handle to it would release the locks SQLite
 /// has on it in this process, so each file is opened once and stays open while it has a name.
 #[cfg(unix)]
-fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
+fn first_bytes(folder: &ControlDir, name: &str) -> io::Result<Vec<u8>> {
+    use std::fs::File;
     use std::os::unix::fs::{FileExt, MetadataExt};
     use std::sync::{Mutex, PoisonError};
     static OPENED: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
     let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
     opened.retain(|file| file.metadata().is_ok_and(|meta| meta.nlink() > 0));
-    let wanted = std::fs::metadata(path)?;
+    let wanted = folder.entry_info(name)?.id;
     let same = |file: &File| {
         let meta = file.metadata();
-        meta.is_ok_and(|meta| (meta.dev(), meta.ino()) == (wanted.dev(), wanted.ino()))
+        meta.is_ok_and(|meta| [meta.dev(), meta.ino(), 0] == wanted)
     };
     let index = match opened.iter().position(same) {
         Some(index) => index,
         None => {
-            opened.push(File::open(path)?);
+            opened.push(folder.open_shared_file(name)?);
             opened.len() - 1
         }
     };
@@ -366,16 +364,39 @@ mod tests {
         let mut torn = header(OURS);
         torn[69..72].fill(0);
         let (mut reads, mut pauses) = (0, 0);
-        let read = |path: &Path| {
+        let read = |folder: &ControlDir, name: &str| {
             reads += 1;
             if reads == 1 {
                 Ok(torn.clone())
             } else {
-                first_bytes(path)
+                first_bytes(folder, name)
             }
         };
         let waited = wait_with(&folder, NAME, far(), read, || pauses += 1);
         assert_eq!((waited, pauses), (Ok(()), 1));
+    }
+
+    /// The files that are looked at are of the held folder, wherever its path leads by now.
+    #[test]
+    fn a_link_that_changes_does_not_move_the_look() {
+        let log_name = format!("{NAME}-wal");
+        for foreign in [NAME, &log_name] {
+            let links = crate::links::Links::new("look-link");
+            let other = ControlDir::open_user_owned(&links.second, false).unwrap();
+            let held = links.hold();
+            for folder in [&held, &other] {
+                put(folder, NAME, &header(OURS));
+                put(folder, &log_name, &log(OURS));
+            }
+            let bytes = if foreign == NAME {
+                header([0, 7])
+            } else {
+                log([0, 7])
+            };
+            put(&other, foreign, &bytes);
+            links.change();
+            assert_eq!(wait(&held, NAME, Instant::now()), Ok(()), "{foreign}");
+        }
     }
 
     #[test]

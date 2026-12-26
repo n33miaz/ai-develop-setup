@@ -5,9 +5,8 @@ set -euo pipefail
 
 apk=$1 image=$2 out=$3
 app=local.ads.shell
-text=${PROOF_TEXT:?}
-limit=${PROOF_LIMIT_SECONDS:?}
 mkdir -p "$out"
+: >"$out/result.txt"
 
 now() { date +%s%3N; }
 report() { echo "$1" | tee -a "$out/result.txt"; }
@@ -16,6 +15,15 @@ fail() {
   report "FAILED: $1"
   exit 1
 }
+# `set -e` can end the script anywhere: no end goes without a verdict.
+verdict() {
+  local command=${BASH_COMMAND%%$'\n'*}
+  grep -qE '^(OPENED$|FAILED: )' "$out/result.txt" || (fail "stopped at: $command") || true
+}
+trap verdict EXIT
+
+text=${PROOF_TEXT:?}
+limit=${PROOF_LIMIT_SECONDS:?}
 # The screen as text: WebView publishes the page to the accessibility tree.
 dump() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 &&
@@ -31,12 +39,17 @@ wait_drawn() {
     [ "$SECONDS" -lt "$deadline" ] || return 1
   done
 }
-picture() { adb exec-out screencap -p >"$out/$1.png"; }
+# The capture can end well and leave an error message in the file: only the PNG signature tells.
+picture() {
+  adb exec-out screencap -p >"$out/$1.png" &&
+    [ "$(head -c 8 "$out/$1.png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]
+}
 # Where each text of the last dump sits, and the areas the system covers, in pixels.
 layout() {
   report "layout $1: $(adb shell dumpsys window displays | tr -d '\r' |
     grep -oE 'type=(statusBars|navigationBars|displayCutout)[^]]*\]\[[0-9,]*\]' | sort -u | xargs)"
-  python3 - "$out/ui.xml" <<'PY' | tee -a "$out/result.txt"
+  # No pipe: `verdict` would name `tee`, the last command of it.
+  python3 - "$out/ui.xml" >"$RUNNER_TEMP/layout.txt" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -45,6 +58,7 @@ for node in ET.parse(sys.argv[1]).iter("node"):
     if text and node.get("package") == "local.ads.shell":
         print(" ", node.get("bounds"), text[:60])
 PY
+  tee -a "$out/result.txt" <"$RUNNER_TEMP/layout.txt"
 }
 # Locks the screen to a rotation and waits until the app has that shape: 0 is portrait, 1 is landscape.
 turn() {
@@ -94,6 +108,7 @@ echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n proof -k "$im
 "$sdk/emulator/emulator" -avd proof -no-window -no-audio -no-boot-anim -no-snapshot \
   -camera-back none -camera-front none -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
 finish() {
+  verdict
   adb logcat -d >"$out/logcat.txt" 2>/dev/null || true
   adb emu kill >/dev/null 2>&1 || true
 }
@@ -114,21 +129,34 @@ adb install -r "$apk"
 report "webview: $(adb shell dumpsys webviewupdate | tr -d '\r' | sed -n 's/^ *Current WebView package[^:]*: *//p')"
 
 start=$(now)
-adb shell am start -W -n "$app/.MainActivity" | tee "$out/am-start.txt"
-wait_drawn || { picture not-drawn; fail "the interface text did not appear in $limit s"; }
+adb shell am start -W -n "$app/.MainActivity" >"$out/am-start.txt"
+cat "$out/am-start.txt"
+wait_drawn || { picture not-drawn || true; fail "the interface text did not appear in $limit s"; }
 report "start to drawn interface: between $((missed - start)) and $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
 pid=$(app_pid)
 [ -n "$pid" ] || fail "the app closed by itself (after drawing)"
 sleep 2
-picture portrait
+picture portrait || fail "no picture in portrait"
 layout portrait
 
-turn 1 || { picture not-drawn-landscape; fail "the interface did not turn to landscape with its text"; }
-picture landscape
+turn 1 || { picture not-drawn-landscape || true; fail "the interface did not turn to landscape with its text"; }
+picture landscape || fail "no picture in landscape"
 layout landscape
 same_process "landscape"
 
 # Extra pictures of the menu and of the keyboard; they never decide the result.
+# Bash turns `set -e` off inside `step || report`, so each step runs in a shell that stops at its first failure.
+extra() {
+  local status
+  set +e
+  (
+    set -e
+    "$@"
+  )
+  status=$?
+  set -e
+  [ "$status" = 0 ] || report "extra step not finished: $*"
+}
 turn 0 || report "portrait again: no"
 # Touches `$1` and tells how much of the screen changed; the page tree can be too late to tell.
 try_tap() {
@@ -145,18 +173,24 @@ import sys
 
 before, after = (open(path, "rb").read()[16:] for path in sys.argv[1:])
 pixels = len(after) // 4
+if not pixels or len(before) != len(after):
+    sys.exit("no two pictures of the same size to compare")
 print(100 * sum(before[i : i + 4] != after[i : i + 4] for i in range(0, 4 * pixels, 4)) // pixels)
 PY
   )
   report "touch on $1: $changed% of the screen changed"
 }
-try_tap Menu menu
-try_tap "Usage and accounts" usage
-read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
-adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
-sleep 3
-picture touch-terminal
-report "keyboard after touching the terminal: $(adb shell dumpsys input_method | tr -d '\r' | grep -o 'mInputShown=[a-z]*' | sort -u | xargs)"
+touch_terminal() {
+  local width height
+  read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
+  adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
+  sleep 3
+  picture touch-terminal
+  report "keyboard after touching the terminal: $(adb shell dumpsys input_method | tr -d '\r' | grep -o 'mInputShown=[a-z]*' | sort -u | xargs)"
+}
+extra try_tap Menu menu
+extra try_tap "Usage and accounts" usage
+extra touch_terminal
 
 same_process "end of the run"
 report "OPENED"

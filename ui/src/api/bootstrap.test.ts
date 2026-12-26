@@ -41,9 +41,7 @@ describe('client selection', () => {
   })
   it('keeps examples as the default without credentials', () => {
     const real = vi.fn(() => createFakeCoreClient())
-    const result = selectCoreClient(window, real)
-    expect(result.live).toBe(false)
-    expect(result.client.getState()).toBe('disconnected')
+    expect(selectCoreClient(window, real)).toBeNull()
     expect(real).not.toHaveBeenCalled()
   })
   it('restores credentials only from the current tab', () => {
@@ -51,7 +49,7 @@ describe('client selection', () => {
       'ads.local-api',
       JSON.stringify({ url: 'ws://localhost:12345', token: 'a'.repeat(43) }),
     )
-    expect(selectCoreClient(window).live).toBe(true)
+    expect(selectCoreClient(window)?.live).toBe(true)
   })
   it('works when access to session storage throws', () => {
     const browser = {
@@ -61,14 +59,14 @@ describe('client selection', () => {
         throw new Error('storage unavailable')
       },
     }
-    expect(selectCoreClient(browser).live).toBe(false)
+    expect(selectCoreClient(browser)).toBeNull()
     window.history.replaceState(null, '', `/#core=ws://localhost:12345&token=${'a'.repeat(43)}`)
-    expect(selectCoreClient(browser).live).toBe(true)
+    expect(selectCoreClient(browser)?.live).toBe(true)
     expect(window.location.hash).toBe('')
   })
   it('ignores malformed stored data', () => {
     window.sessionStorage.setItem('ads.local-api', '{')
-    expect(selectCoreClient(window).live).toBe(false)
+    expect(selectCoreClient(window)).toBeNull()
   })
 })
 

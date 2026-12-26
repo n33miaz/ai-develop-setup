@@ -219,6 +219,51 @@ class EveryWorkflowTest(unittest.TestCase):
                     paths[-1].write_text(f"{header}\n\njobs:\n{body}", encoding="utf-8")
                 self.assertEqual(len(unwritten_rust_caches(paths)), found)
 
+    def cache_step(self, step):
+        """What the check answers for a single step, in a job that surely runs on `develop`."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "one.yml"
+            path.write_text(
+                "on:\n  push:\n    branches: [develop]\n\njobs:\n  one:\n    runs-on: ubuntu-latest\n    steps:\n" + step,
+                encoding="utf-8",
+            )
+            return unwritten_rust_caches([path])
+
+    def test_a_list_inside_a_rust_cache_step_does_not_end_it(self):
+        for dash in ("      - ", "    - "):
+            inner = " " * len(dash)
+            step = (
+                f"{dash}uses: Swatinem/rust-cache@abc\n{inner}with:\n{inner}  shared-key: k\n"
+                f"{inner}  workspaces: |\n{inner}    - a\n{inner}    - b\n{inner}  save-if: %s\n{dash}run: x\n"
+            )
+            with self.subTest(dash):
+                self.assertEqual(self.cache_step(step % "false"), [("one.yml", "one", "k")])
+                self.assertEqual(self.cache_step(step % "true"), [])
+
+    def test_a_rust_cache_in_any_case_is_found(self):
+        for action in ("swatinem/rust-cache", "SWATINEM/Rust-Cache"):
+            with self.subTest(action):
+                step = f"      - uses: {action}@abc\n        with:\n          shared-key: k\n          save-if: false\n"
+                self.assertEqual(self.cache_step(step), [("one.yml", "one", "k")])
+
+    def test_a_rust_cache_step_it_cannot_read_is_refused(self):
+        uses = "      - uses: Swatinem/rust-cache@abc\n"
+        for label, step in {
+            "inputs in one line": f"{uses}        with: {{shared-key: k, save-if: false}}\n",
+            "alias of the inputs": f"{uses}        with: *shared\n",
+            "alias of a step": "      - run: x\n      - *cache\n",
+            "alias of an action": "      - uses: *cache\n",
+            "step in one line": "      - {uses: Swatinem/rust-cache@abc, with: {save-if: false}}\n",
+            "dash alone in its line": "      - run: x\n      -\n        uses: Swatinem/rust-cache@abc\n",
+            "never saves": f"{uses}        with:\n          shared-key: k\n          lookup-only: true\n",
+            "other input": f"{uses}        with:\n          prefix-key: k\n",
+            "value in lines": f"{uses}        with:\n          save-if: >-\n            false\n",
+            "value below the key": f"{uses}        with:\n          save-if:\n            false\n",
+            "plain value that goes on": f"{uses}        with:\n          shared-key: k\n            z\n",
+        }.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                self.cache_step(step)
+
 
 if __name__ == "__main__":
     unittest.main()

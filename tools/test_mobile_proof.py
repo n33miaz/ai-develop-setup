@@ -1,0 +1,237 @@
+"""Tests of the phone proof: its scripts with fake device tools, and the values its workflow copies from elsewhere."""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from workflow_testkit import ROOT, WORKFLOWS
+
+SCRIPTS = ROOT / "crates/shell/mobile-proof"
+TEXT = "To open real terminals"
+
+# The device: `turns` keeps each rotation asked for. From the turn number $BREAK_FROM on, a capture does $CAPTURE.
+# A command that contains $BROKEN fails.
+ADB = r"""
+[[ "$*" != *"$BROKEN"* ]] || exit 1
+turns=$(wc -l <"$STATE/turns")
+capture() {
+  if [ "$turns" -ge "$BREAK_FROM" ]; then
+    case $CAPTURE in fails) exit 1 ;; empty) exit 0 ;; text) set -- "no display" ;; esac
+  fi
+  printf '%s' "$1"
+}
+case "$*" in
+  *"wm user-rotation lock"*) echo "${!#}" >>"$STATE/turns" ;;
+  *"wm size"*) [ -z "$NO_SIZE" ] && echo "Physical size: 1080x2400" ;;
+  *"getprop sys.boot_completed"*) echo 1 ;;
+  *"am start"*) echo "TotalTime: 5" ;;
+  *"pidof"*) [ "$turns" -ge "$CLOSE_FROM" ] || echo 42 ;;
+  *"screencap -p"*) capture $'\x89PNG\r\n\x1a\n' ;;
+  *"screencap"*) capture "0123456789abcdefPIXELPIX" ;;
+  *"cat /sdcard/ui.xml"*)
+    [ -z "$BAD_TREE" ] || { echo "<h>$SCREEN_TEXT"; exit; }
+    size='[1080,2400]'
+    [ "$(tail -n 1 "$STATE/turns")" = 0 ] || size='[2400,1080]'
+    echo "<h><node text=\"$SCREEN_TEXT\" package=\"local.ads.shell\" bounds=\"[0,0]$size\" />" \
+      "<node text=\"Menu\" package=\"local.ads.shell\" bounds=\"[0,0][90,90]\" /></h>"
+    ;;
+esac
+"""
+XCRUN = r"""
+[[ "$*" != *"$BROKEN"* ]] || exit 1
+case "$*" in
+  *"list devices"*) echo '{"devices": {"x.iOS-26-5": [{"udid": "U", "name": "iPhone 17"}]}}' ;;
+  "simctl launch"*) echo "local.ads.shell: $APP_PID" ;;
+  *screenshot*)
+    case "${!#}" in
+      *"/$NO_SHOT.png") exit 1 ;;
+      *) echo PNG >"${!#}" ;;
+    esac
+    ;;
+esac
+"""
+# `swiftc` leaves this reader in place of the real one: it finds the text in the first picture.
+READER = r"""
+if [ "$1" = --layout ]; then
+  [ -s "$2" ] || exit "$BLIND"
+  echo "  picture 1x1"
+elif [ -n "$READ_ERROR" ]; then
+  exit 2
+else
+  [ -n "$SCREEN_TEXT" ] && echo "$3 0"
+fi
+"""
+SIPS = r"""
+[ -z "$NO_TURN" ] || exit "$NO_TURN"
+cp "$3" "$5"
+"""
+
+
+@unittest.skipUnless(sys.platform == "linux", "the fake tools stand on a Linux shell")
+class ProofScriptTest(unittest.TestCase):
+    def run_proof(self, script, arguments, tools, **env):
+        """Exit code of the script, the lines of `result.txt` and the names of the files it left."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("bin", "sdk/emulator", "sdk/cmdline-tools/latest/bin", "app", "tmp"):
+                (root / name).mkdir(parents=True)
+            (root / "turns").touch()
+            (root / "app.apk").write_text("apk", encoding="utf-8")
+            places = {
+                "emulator": root / "sdk/emulator/emulator",
+                "avdmanager": root / "sdk/cmdline-tools/latest/bin/avdmanager",
+            }
+            for name, body in {"sleep": "", "emulator": "", "avdmanager": "", **tools}.items():
+                path = places.get(name, root / "bin" / name)
+                path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+                path.chmod(0o755)
+            env = {
+                "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": folder, "TMPDIR": str(root / "tmp"),
+                "STATE": folder, "ANDROID_HOME": str(root / "sdk"), "RUNNER_TEMP": str(root / "tmp"),
+                "PROOF_TEXT": TEXT, "PROOF_LIMIT_SECONDS": "1", "SCREEN_TEXT": f"Sample. {TEXT}, start", **env,
+            }
+            arguments = [str(root / argument) for argument in arguments]
+            done = subprocess.run(
+                ["bash", str(SCRIPTS / script), *arguments, str(root / "out")],
+                env=env, cwd=folder, capture_output=True, text=True, timeout=60,
+            )
+            result = (root / "out/result.txt").read_text(encoding="utf-8")
+            files = {path.name for path in (root / "out").iterdir()}
+            return done.returncode, result.splitlines(), files
+
+    def android(self, capture="works", break_from=0, **env):
+        env = {"CAPTURE": capture, "BREAK_FROM": str(break_from), "CLOSE_FROM": "99", "NO_SIZE": "", "BROKEN": "none", "BAD_TREE": "", **env}
+        return self.run_proof("android.sh", ["app.apk", "image"], {"adb": ADB}, **env)
+
+    def ios(self, **env):
+        swiftc = f"cat >\"${{!#}}\" <<'READER'\n#!/usr/bin/env bash{READER}READER\nchmod +x \"${{!#}}\""
+        tools = {
+            "xcrun": XCRUN, "swiftc": swiftc, "sips": SIPS, "stat": "echo 1",
+            **dict.fromkeys(("ditto", "open", "perl", "osascript"), ""),
+        }
+        env = {
+            "APP_PID": str(os.getpid()), "NO_SHOT": "none", "NO_TURN": "", "BLIND": "1", "BROKEN": "none",
+            "READ_ERROR": "", **env,
+        }
+        return self.run_proof("ios.sh", ["app"], tools, **env)
+
+    def assert_failed(self, answer, message):
+        code, result, _ = answer
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result[-1], f"FAILED: {message}")
+
+    def test_android_opens(self):
+        code, result, files = self.android()
+        self.assertEqual((code, result[-1]), (0, "OPENED"), result)
+        self.assertIn("touch on Menu: 0% of the screen changed", result)
+        self.assertLessEqual({"portrait.png", "landscape.png", "touch-menu.png", "touch-terminal.png"}, files)
+
+    def test_android_extra_steps_never_decide_the_result(self):
+        # Turn 3 is the one back to portrait, where the extra steps start.
+        for label, env in {
+            "capture fails": {"capture": "fails", "break_from": 3},
+            "capture is empty": {"capture": "empty", "break_from": 3},
+            "size of the screen unknown": {"NO_SIZE": "1"},
+        }.items():
+            with self.subTest(label):
+                code, result, _ = self.android(**env)
+                self.assertEqual((code, result[-1]), (0, "OPENED"), result)
+                self.assertTrue(any(line.startswith("extra step not finished: ") for line in result), result)
+                if "capture" in env:
+                    self.assertFalse(any("of the screen changed" in line for line in result), result)
+
+    def test_android_fails_when_the_app_closes_in_the_extra_steps(self):
+        for capture in ("works", "fails"):
+            with self.subTest(capture):
+                answer = self.android(capture, 3, CLOSE_FROM="3")
+                self.assert_failed(answer, "the app closed by itself (end of the run)")
+
+    def test_android_says_why_it_failed_without_a_picture(self):
+        for capture in ("fails", "empty", "text"):
+            with self.subTest(capture):
+                self.assert_failed(
+                    self.android(capture, SCREEN_TEXT="x"), "the interface text did not appear in 1 s"
+                )
+                self.assert_failed(self.android(capture), "no picture in portrait")
+                self.assert_failed(self.android(capture, 2), "no picture in landscape")
+
+    def assert_stopped_at(self, answer, command):
+        code, result, _ = answer
+        self.assertNotEqual(code, 0, result)
+        self.assertEqual([line for line in result if line.startswith(("FAILED: ", "OPENED"))], result[-1:])
+        self.assertIn(command, result[-1])
+
+    def test_android_names_the_command_that_stopped_it(self):
+        for label, env, command in (
+            ("setting", {"BROKEN": "hide_error_dialogs"}, "adb shell settings put"),
+            ("install", {"BROKEN": "install"}, "adb install"),
+            ("start", {"BROKEN": "am start"}, "adb shell am start"),
+            ("page tree", {"BAD_TREE": "1"}, "ui.xml"),
+            ("no text to look for", {"PROOF_TEXT": ""}, "PROOF_TEXT"),
+        ):
+            with self.subTest(label):
+                self.assert_stopped_at(self.android(**env), command)
+
+    def test_ios_names_the_command_that_stopped_it(self):
+        for label, env, command in (
+            ("boot", {"BROKEN": "simctl boot"}, "xcrun simctl boot"),
+            ("install", {"BROKEN": "simctl install"}, "xcrun simctl install"),
+            ("launch", {"BROKEN": "simctl launch"}, "xcrun simctl launch"),
+            ("no text to look for", {"PROOF_TEXT": ""}, "PROOF_TEXT"),
+        ):
+            with self.subTest(label):
+                self.assert_stopped_at(self.ios(**env), command)
+
+    def test_ios_says_when_the_reader_fails(self):
+        answer = self.ios(READ_ERROR="1")
+        self.assertIn("the reader of the pictures failed (2)", answer[1])
+        self.assert_failed(answer, "the interface text or its picture did not appear in 1 s")
+
+    def test_ios_opens(self):
+        code, result, files = self.ios()
+        self.assertEqual((code, result[-1]), (0, "OPENED"), result)
+        self.assertLessEqual({"portrait.png", "landscape.png"}, files)
+
+    def test_ios_fails_without_its_picture(self):
+        # The script has to notice by itself, even with a reader that takes any picture.
+        for shape in ("portrait", "landscape"):
+            with self.subTest(shape):
+                code, result, _ = self.ios(NO_SHOT=shape, BLIND="0")
+                self.assertEqual(code, 1, result)
+                self.assertIn(f"no picture in {shape}", result)
+                self.assertTrue(result[-1].startswith("FAILED: "), result)
+        self.assertEqual(self.ios(NO_TURN="1", BLIND="0")[0], 1)
+        # `sips` can also end well without writing the picture: then the reader notices.
+        self.assertEqual(self.ios(NO_TURN="0")[0], 1)
+
+    def test_ios_says_when_the_text_never_shows(self):
+        self.assert_failed(self.ios(SCREEN_TEXT=""), "the interface text or its picture did not appear in 1 s")
+
+
+class CopiedValuesTest(unittest.TestCase):
+    """The proof does not run when only these sources change, so this test tells when a copy is left behind."""
+
+    def value(self, name):
+        text = (WORKFLOWS / "mobile-proof.yml").read_text(encoding="utf-8")
+        return re.search(rf'^  {name}: "([^"]+)"$', text, re.M)[1]
+
+    def test_tauri_cli_follows_the_locked_tauri(self):
+        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+        [tauri] = [package["version"] for package in lock["package"] if package["name"] == "tauri"]
+        # The last number may differ: some versions of the library have no CLI of the same number.
+        self.assertEqual(self.value("TAURI_CLI_VERSION").split(".")[:2], tauri.split(".")[:2])
+
+    def test_proof_text_is_in_the_english_notice(self):
+        messages = (ROOT / "ui/src/i18n/messages.ts").read_text(encoding="utf-8")
+        english = messages.split("export const en", 1)[1]
+        notice = re.search(r"""'notice\.sample':\s*(['"])(.*?)\1,\n""", english)[2]
+        self.assertIn(self.value("PROOF_TEXT"), notice)
+
+
+if __name__ == "__main__":
+    unittest.main()

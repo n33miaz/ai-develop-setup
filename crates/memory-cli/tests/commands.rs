@@ -108,7 +108,7 @@ fn a_bad_argument_exits_2_with_the_usage_and_without_echoing_it() {
     let target = exports(&fixture).join("out.jsonl");
     let target = target.to_str().unwrap();
     let period = "2026-01-01";
-    let cases: [(Command, &[&str]); 19] = [
+    let cases: [(Command, &[&str]); 20] = [
         (search::answer, &[]),
         (search::answer, &["word", "--unknown-heron", "x"]),
         (search::answer, &["word", "--limit", "heron"]),
@@ -116,6 +116,11 @@ fn a_bad_argument_exits_2_with_the_usage_and_without_echoing_it() {
         (search::answer, &["word", "--time-limit-ms", "60001"]),
         (search::answer, &["word", "--kind", "heron"]),
         (search::answer, &["word", "--from", "heron"]),
+        // More digits than a nanosecond has would be cut.
+        (
+            search::answer,
+            &["word", "--from", "2026-01-15T00:00:00.1000000001Z"],
+        ),
         (search::answer, &["word", "--folder", "heron"]),
         (search::answer, &["word", "--after", "heron"]),
         (search::answer, &["word", "--tool"]),
@@ -318,6 +323,88 @@ fn export_writes_the_filtered_events_and_never_replaces_a_file() {
         (DONE, &1.into(), &0.into())
     );
     assert_eq!(value["encrypted"], false);
+}
+
+/// Events have whole milliseconds, so a bound between two of them starts at the next one.
+#[test]
+fn a_period_with_a_fraction_of_a_millisecond_selects_only_the_events_inside_it() {
+    const MIDNIGHT: i64 = 1_768_435_200_000;
+    let fixture = fixture("");
+    let at = |id: &str, ms: i64| Record {
+        time_ms: MIDNIGHT + ms,
+        ..old(id, 0)
+    };
+    let events = [at("before", 100), at("inside", 101), at("after", 102)];
+    fixture.store().write(&events).unwrap();
+    let period = [
+        "--from",
+        "2026-01-15T00:00:00.1005Z",
+        "--until",
+        "2026-01-15T00:00:00.1015Z",
+    ];
+
+    let (_, found) = json(
+        &fixture,
+        search::answer,
+        &[&[SENTINEL], &period[..]].concat(),
+    );
+    let sessions = found["sessions"].as_array().unwrap().iter();
+    let sessions: Vec<_> = sessions.map(|hit| hit["session"].clone()).collect();
+    assert_eq!(sessions, ["session-inside"]);
+
+    let target = exports(&fixture).join("out.jsonl");
+    let to = ["--to", target.to_str().unwrap()];
+    let args = [&to, &period[..]].concat();
+    assert_eq!(call(&fixture, export::answer, &args).0, DONE);
+    let written = fs::read_to_string(&target).unwrap();
+    let ids = written.lines().skip(1).map(|line| {
+        let event: Value = serde_json::from_str(line).unwrap();
+        event["id"].clone()
+    });
+    assert_eq!(ids.collect::<Vec<_>>(), ["inside"]);
+
+    let (_, preview) = json(&fixture, delete::answer, &period);
+    assert_eq!(preview["events"], 1);
+    let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+    let confirmed = [&period[..], &confirm].concat();
+    assert_eq!(call(&fixture, delete::answer, &confirmed).0, DONE);
+    let left: Vec<_> = fixture.stored().into_iter().map(|r| r.id).collect();
+    assert!(!left.contains(&"inside".to_owned()), "{left:?}");
+    assert_eq!(left.len(), 3);
+}
+
+#[test]
+fn export_refuses_the_private_folder_of_the_memory() {
+    let fixture = fixture("");
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    ControlDir::open_user_owned(&spool, true).unwrap();
+    for folder in [&fixture.home, &spool] {
+        let target = folder.join("copy.jsonl");
+        let to = ["--to", target.to_str().unwrap()];
+        let (code, message) = call(&fixture, export::answer, &to);
+        assert_eq!(code, REFUSED, "{message}");
+        assert!(message.contains("private folder"), "{message}");
+        assert!(!target.exists());
+    }
+}
+
+/// A file that no hook wrote may be the only copy of something.
+#[test]
+fn delete_leaves_a_file_that_is_not_an_event_in_the_waiting_folder() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    let folder = ControlDir::open_user_owned(&spool, false).unwrap();
+    folder.publish("copy.jsonl", b"exported").unwrap();
+    let (code, preview) = json(&fixture, delete::answer, &["--session", "none"]);
+    assert_eq!(fs::read(spool.join("copy.jsonl")).unwrap(), b"exported");
+    assert_eq!((code, &preview["events"]), (DONE, &0.into()));
+    assert_eq!(
+        (&preview["waiting"], &preview["waiting_dropped"]),
+        (&0.into(), &0.into())
+    );
+    assert_eq!(fixture.spooled(), ["copy.jsonl"]);
+    assert_eq!(fixture.stored().len(), 2);
 }
 
 /// Windows gives the file its name without a hard link.
@@ -588,7 +675,8 @@ fn delete_names_the_waiting_folder_when_an_entry_never_opens() {
     let fixture = fixture("");
     wait_with(&fixture, "waiting");
     let folder = fixture.home.join(ads_memory_cli::spool::FOLDER);
-    fs::create_dir(folder.join("subfolder")).unwrap();
+    let subfolder = folder.join("a".repeat(32));
+    fs::create_dir(&subfolder).unwrap();
     let selection = ["--session", "session-1"];
     let shown = folder.display().to_string();
     let (code, message) = call(&fixture, delete::answer, &selection);
@@ -600,7 +688,7 @@ fn delete_names_the_waiting_folder_when_an_entry_never_opens() {
     assert!(refused["error"].as_str().unwrap().contains(&shown));
     assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 2));
 
-    fs::remove_dir(folder.join("subfolder")).unwrap();
+    fs::remove_dir(&subfolder).unwrap();
     assert_eq!(call(&fixture, delete::answer, &selection).0, DONE);
 }
 

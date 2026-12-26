@@ -2,11 +2,12 @@
 
 use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, Identity, is_network_path, lacks_hard_links};
+use ads_private_dir::{ControlDir, Identity, is_network_path, is_plain_name, lacks_hard_links};
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -27,6 +28,8 @@ pub enum ExportError {
     TargetExists,
     /// The target is in a folder of `isolation.work_folders`.
     TargetExcluded,
+    /// The target is in the folder that the caller reserves, or below it.
+    TargetReserved,
     /// The export failed, and a file of it could not be removed from the target folder. That file
     /// is not encrypted.
     FileLeft,
@@ -38,6 +41,9 @@ impl fmt::Display for ExportError {
         match self {
             Self::TargetExists => f.write_str("export: the target already exists"),
             Self::TargetExcluded => f.write_str("export: the policy excludes the target folder"),
+            Self::TargetReserved => {
+                f.write_str("export: the private folder of the memory takes no exports")
+            }
             Self::FileLeft => f.write_str("export: failed, and left a file that is not encrypted"),
             Self::Store(error) => write!(f, "export: {error}"),
         }
@@ -146,7 +152,20 @@ pub fn export(
     target: &Path,
     page_events: NonZeroU32,
 ) -> Result<Exported, ExportError> {
-    let (folder, name) = hold_folder(policy, target)?;
+    export_outside(store, policy, filter, target, page_events, None)
+}
+
+/// As [`export`], but refuses a target in `reserved` or below it, by the real paths of both:
+/// whoever owns that folder may replace or remove what is in it.
+pub fn export_outside(
+    store: &Store,
+    policy: &MemoryLayersPolicy,
+    filter: &Filter,
+    target: &Path,
+    page_events: NonZeroU32,
+    reserved: Option<&ControlDir>,
+) -> Result<Exported, ExportError> {
+    let (folder, name) = hold_folder(policy, target, reserved)?;
     if folder.has_entry(name)? {
         return Err(ExportError::TargetExists);
     }
@@ -384,6 +403,7 @@ fn journal_of(name: &str) -> Option<&str> {
 fn hold_folder<'a>(
     policy: &MemoryLayersPolicy,
     target: &'a Path,
+    reserved: Option<&ControlDir>,
 ) -> Result<(ControlDir, &'a str), ExportError> {
     let name = target.file_name().and_then(|name| name.to_str());
     // A colon would name a stream of another file on Windows.
@@ -412,14 +432,36 @@ fn hold_folder<'a>(
     if policy.in_work_folder(&real.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
     }
+    if let Some(reserved) = reserved
+        && real.starts_with(reserved.real_path()?)
+    {
+        return Err(ExportError::TargetReserved);
+    }
     // A store does not open beside a journal that is not its own. The held folder tells whether the
     // file of that journal is there, so no path to the store is resolved again.
     if let Some(file) = journal_of(name)
-        && held.has_entry(file)?
+        && has_file(&held, file)?
     {
         return Err(MemoryError::InvalidPath.into());
     }
     Ok((held, name))
+}
+
+/// Whether the folder has an entry with this name. Windows may hold one that ordinary programs do
+/// not find under its name, such as `out.`, so such a name is looked for in the list of the folder.
+fn has_file(folder: &ControlDir, name: &str) -> io::Result<bool> {
+    if is_plain_name(name) {
+        return folder.has_entry(name);
+    }
+    Ok(is_listed(&folder.names()?, name))
+}
+
+/// Windows does not tell capital letters apart.
+fn is_listed(names: &[OsString], name: &str) -> bool {
+    names.iter().any(|listed| match cfg!(windows) {
+        true => listed.to_string_lossy().to_lowercase() == name.to_lowercase(),
+        false => listed == name,
+    })
 }
 
 /// The file while it is written, under a name of its own. Removed when dropped, unless published.
@@ -489,6 +531,16 @@ impl Drop for Partial<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_looked_for_as_the_folder_lists_it() {
+        let names = ["out.", "memory.db"].map(OsString::from);
+        assert!(is_listed(&names, "out."));
+        assert_eq!(is_listed(&names, "OUT."), cfg!(windows));
+        for free in ["out", "nul", "", ".", ".."] {
+            assert!(!is_listed(&names, free), "{free:?}");
+        }
+    }
 
     #[test]
     fn a_file_error_is_the_one_of_the_store() {

@@ -197,7 +197,7 @@ def reused_jobs(**changes):
 
 
 class ReuseTest(unittest.TestCase):
-    def decide(self, runs, jobs=None, edit="true", base="develop", total=None, listed=None):
+    def decide(self, runs, jobs=None, edit="true", base="develop", total=None, listed=None, attempt="1"):
         """Answer of the script, its log and the paths it asked the API for."""
         jobs = {1: ci_jobs()} if jobs is None else jobs
         asked = []
@@ -213,6 +213,7 @@ class ReuseTest(unittest.TestCase):
 
         env = {
             "SAME_COMMIT_EDIT": edit, "HEAD_SHA": SHA, "HEAD_REF": "ci/x", "BASE_REF": base, "GITHUB_RUN_ID": str(RUN_ID),
+            "GITHUB_RUN_ATTEMPT": attempt,
         }
         log = io.StringIO()
         return ci_reuse.decide(env, fetch, log), log.getvalue(), asked
@@ -227,6 +228,15 @@ class ReuseTest(unittest.TestCase):
             with self.subTest(edit):
                 reuse, _, asked = self.decide([ci_run(1)], edit=edit)
                 self.assertFalse(reuse)
+                self.assertEqual(asked, [])
+
+    def test_a_run_started_again_asks_nothing_and_runs_everything(self):
+        # Its first attempt may have failed in jobs that an older green run would hide.
+        for attempt in ("2", "10", ""):
+            with self.subTest(attempt):
+                reuse, log, asked = self.decide([ci_run(RUN_ID, None, status="in_progress"), ci_run(1)], attempt=attempt)
+                self.assertFalse(reuse)
+                self.assertIn("roda tudo", log)
                 self.assertEqual(asked, [])
 
     def test_everything_runs_without_a_green_run_of_the_same_commit_and_base(self):
@@ -316,7 +326,7 @@ class ReuseTest(unittest.TestCase):
             output = Path(folder) / "output"
             env = dict(
                 os.environ, SAME_COMMIT_EDIT="true", HEAD_SHA=SHA, HEAD_REF="x", BASE_REF="develop", GITHUB_RUN_ID="9",
-                GITHUB_OUTPUT=str(output), GITHUB_API_URL="http://127.0.0.1:9", GITHUB_REPOSITORY="a/b",
+                GITHUB_RUN_ATTEMPT="1", GITHUB_OUTPUT=str(output), GITHUB_API_URL="http://127.0.0.1:9", GITHUB_REPOSITORY="a/b",
                 GITHUB_TOKEN="synthetic", no_proxy="*",
             )
             subprocess.run([sys.executable, str(ROOT / "tools/ci_reuse.py")], env=env, check=True, capture_output=True)

@@ -10,12 +10,13 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
 
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, open, openat, renameat, statat, unlinkat,
 };
 
-use super::Kind;
+use super::{EntryInfo, Kind};
 
 const ENTRY: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
 
@@ -85,6 +86,25 @@ pub(super) fn open_entry(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
 /// What `name` of the folder is right now, without following a link.
 pub(super) fn stat_at(dir: &OwnedFd, name: &str) -> io::Result<Stat> {
     Ok(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
+}
+
+// The types of these fields differ between systems.
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn info(stat: &Stat) -> io::Result<EntryInfo> {
+    let seconds = stat.st_mtime as i64;
+    let whole = Duration::from_secs(seconds.unsigned_abs());
+    let modified = match seconds < 0 {
+        true => UNIX_EPOCH.checked_sub(whole),
+        false => UNIX_EPOCH.checked_add(whole),
+    };
+    let part = Duration::from_nanos(stat.st_mtime_nsec as u64);
+    let modified = modified.and_then(|time| time.checked_add(part));
+    Ok(EntryInfo {
+        plain: kind(stat) == Kind::File,
+        len: stat.st_size as u64,
+        modified: modified.ok_or(io::ErrorKind::InvalidData)?,
+        id: [stat.st_dev as u64, stat.st_ino as u64, 0],
+    })
 }
 
 pub(super) fn same(left: &Stat, right: &Stat) -> bool {

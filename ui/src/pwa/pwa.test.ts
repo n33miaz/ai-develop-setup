@@ -1,6 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
+import { createElement } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cachedFiles } from '../../scripts/pwa.mjs'
+import { createTranslator, I18nContext } from '../i18n'
 import { registerPwa } from './register'
-import { staticResponse } from './worker.js'
+import { UpdateNotice } from './UpdateNotice'
+import { update } from './updates'
+import { previousResponse, staticResponse } from './worker.js'
 
 const base = 'https://app.example.test/ui/'
 
@@ -60,11 +66,11 @@ describe('service worker registration', () => {
     const postMessage = vi.fn()
     const getRegistration = vi.fn().mockResolvedValue({ waiting: { postMessage } })
     const register = vi.fn().mockResolvedValue(worker)
-    const serviceWorker = {
+    const serviceWorker = Object.assign(new EventTarget(), {
       getRegistration,
       register,
       controller: null,
-    } as unknown as ServiceWorkerContainer
+    }) as unknown as ServiceWorkerContainer
     return { getRegistration, register, serviceWorker, postMessage }
   }
 
@@ -92,11 +98,11 @@ describe('service worker registration', () => {
     const installing = Object.assign(new EventTarget(), { state: 'installing' })
     const registration = Object.assign(new EventTarget(), { installing: null })
     const onUpdate = vi.fn()
-    const serviceWorker = {
+    const serviceWorker = Object.assign(new EventTarget(), {
       getRegistration: vi.fn().mockResolvedValue(undefined),
       register: vi.fn().mockResolvedValue(registration),
       controller: {},
-    } as unknown as ServiceWorkerContainer
+    }) as unknown as ServiceWorkerContainer
     await registerPwa(true, true, serviceWorker, base, onUpdate)
     Object.assign(registration, { installing })
     registration.dispatchEvent(new Event('updatefound'))
@@ -105,4 +111,144 @@ describe('service worker registration', () => {
     installing.dispatchEvent(new Event('statechange'))
     expect(onUpdate).toHaveBeenCalledOnce()
   })
+})
+
+describe('waiting update', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+  })
+
+  it('keeps the notice and activates nothing on a new connection', async () => {
+    const installing = Object.assign(new EventTarget(), {
+      state: 'installing',
+      postMessage: vi.fn(),
+    })
+    const registration = Object.assign(new EventTarget(), {
+      installing: null as object | null,
+      waiting: null as object | null,
+      active: { postMessage: vi.fn() },
+    })
+    const register = vi.fn().mockResolvedValue(registration)
+    vi.stubEnv('PROD', true)
+    vi.stubGlobal('isSecureContext', true)
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: Object.assign(new EventTarget(), {
+        getRegistration: vi.fn().mockResolvedValue(registration),
+        register,
+        controller: {},
+      }),
+    })
+    const connection = (key: number) =>
+      createElement(
+        I18nContext,
+        { value: createTranslator('en') },
+        createElement(UpdateNotice, { key, className: undefined }),
+      )
+    void update.load()
+    const { rerender } = render(connection(0))
+    await vi.waitFor(() => {
+      expect(register).toHaveBeenCalledOnce()
+    })
+    await act(() => Promise.resolve())
+    await act(async () => {
+      registration.installing = installing
+      registration.dispatchEvent(new Event('updatefound'))
+      installing.state = 'installed'
+      registration.installing = null
+      registration.waiting = installing
+      installing.dispatchEvent(new Event('statechange'))
+      await update.load()
+    })
+    expect(screen.getByRole('status')).toHaveTextContent('An update is available')
+
+    rerender(connection(1))
+    await act(() => new Promise((done) => setTimeout(done)))
+    expect(installing.postMessage).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('An update is available')
+    expect(register).toHaveBeenCalledOnce()
+  })
+
+  it('announces an update that finished installing before the page could listen', async () => {
+    const postMessage = vi.fn()
+    const onUpdate = vi.fn()
+    const registration = Object.assign(new EventTarget(), {
+      installing: null,
+      waiting: { postMessage },
+    })
+    const serviceWorker = Object.assign(new EventTarget(), {
+      getRegistration: vi.fn().mockResolvedValue(undefined),
+      register: vi.fn().mockResolvedValue(registration),
+      controller: {},
+    }) as unknown as ServiceWorkerContainer
+    await registerPwa(true, true, serviceWorker, base, onUpdate)
+    expect(onUpdate).toHaveBeenCalledOnce()
+    expect(postMessage).not.toHaveBeenCalled()
+  })
+})
+
+describe('files of the previous version', () => {
+  const prefix = 'ads-static:ui:'
+  const old = base + 'assets/xterm-old.js'
+
+  function storage() {
+    const stored = new Map([
+      [prefix + 'old', new Map([[old, 'old terminal']])],
+      [prefix + 'new', new Map([[base + 'assets/xterm-new.js', 'new terminal']])],
+      ['other-app', new Map([[base + 'assets/other.js', 'other']])],
+    ])
+    return {
+      keys: () => Promise.resolve([...stored.keys()]),
+      match: (url: string, { cacheName }: { cacheName: string }) => {
+        const body = stored.get(cacheName)?.get(url)
+        return Promise.resolve(body === undefined ? undefined : new Response(body))
+      },
+    } as unknown as CacheStorage
+  }
+
+  it('are served from their own cache', async () => {
+    const response = await previousResponse(new Request(old), base, storage(), prefix)
+    await expect(response?.text()).resolves.toBe('old terminal')
+  })
+
+  it('reads no cache of another application', async () => {
+    const caches = storage()
+    const network = vi.fn().mockResolvedValue(new Response('network'))
+    vi.stubGlobal('fetch', network)
+    try {
+      const request = new Request(base + 'assets/other.js')
+      const response = await previousResponse(request, base, caches, prefix)
+      await expect(response?.text()).resolves.toBe('network')
+      expect(network).toHaveBeenCalledExactlyOnceWith(request)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([
+    { url: base + 'api/session' },
+    { url: base + 'assets/a/b.js' },
+    { url: 'https://other.example.test/ui/assets/xterm-old.js' },
+    { url: old + '?token=example' },
+    { url: old + '#token=example' },
+    { url: old, mode: 'navigate' },
+    { url: old, method: 'POST' },
+  ] as const)('ignores $url outside the static request policy', (input) => {
+    const caches = storage()
+    const request = { method: 'GET', mode: 'cors', ...input } as const
+    expect(previousResponse(request, base, caches, prefix)).toBeUndefined()
+  })
+})
+
+it('keeps every script and stylesheet of the build, also those loaded on demand', () => {
+  const files = [
+    'assets/index-a.js',
+    'assets/sample-b.js',
+    'assets/xterm-c.css',
+    'assets/xterm-d.js',
+  ]
+  const bundle = Object.fromEntries(['index.html', ...files].map((file) => [file, {}]))
+  expect(cachedFiles(bundle)).toEqual(files)
 })

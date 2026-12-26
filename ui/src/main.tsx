@@ -10,6 +10,8 @@ import {
 import type { CoreClient } from './api'
 import { App } from './App'
 import { createTranslator, I18nContext, resolveLocale } from './i18n'
+import { update } from './pwa/updates'
+import { SampleGate } from './sample/SampleGate'
 import './styles/theme.css'
 import './styles/global.css'
 
@@ -53,21 +55,30 @@ function render(root: HTMLElement) {
   const t = createTranslator(locale)
   const react = createRoot(root)
   let connections = 0
-  const show = ({ client, live }: { client: CoreClient; live: boolean }) => {
+  // A chave nova descarta sessões e avisos da conexão anterior, que se desliga ao sair.
+  const app = (client: CoreClient, live: boolean) => (
+    <App
+      key={connections}
+      client={client}
+      live={live}
+      desktop={Boolean(bridge)}
+      sessionStreams={sessionStreams}
+      harnesses={harnesses}
+      workdir={workdir}
+      resizeDebounceMs={resizeDebounceMs}
+    />
+  )
+  // Sem conexão, os exemplos chegam antes da tela; um link novo troca tudo, mesmo no meio disso.
+  const show = (selected: { client: CoreClient; live: true } | null) => {
+    connections += 1
     react.render(
       <StrictMode>
         <I18nContext value={t}>
-          {/* A chave nova descarta sessões e avisos da conexão anterior, que se desliga ao sair. */}
-          <App
-            key={connections++}
-            client={client}
-            live={live}
-            desktop={Boolean(bridge)}
-            sessionStreams={sessionStreams}
-            harnesses={harnesses}
-            workdir={workdir}
-            resizeDebounceMs={resizeDebounceMs}
-          />
+          {selected ? (
+            app(selected.client, true)
+          ) : (
+            <SampleGate>{(client) => app(client, false)}</SampleGate>
+          )}
         </I18nContext>
       </StrictMode>,
     )
@@ -92,4 +103,5 @@ function render(root: HTMLElement) {
   }
 }
 
+void update.load()
 render(root)

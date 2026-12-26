@@ -165,6 +165,26 @@ fn a_text_without_words_is_refused() {
 }
 
 #[test]
+fn a_limit_of_zero_is_refused() {
+    let store = store(&[record("e1", "s1", 1, "text")]);
+    let refused = Some(MemoryError::InvalidField("limit"));
+    let query = Query::new("text");
+    for engine in ENGINES {
+        let found = search(&store, &limits(engine, 1000, 0), &query);
+        assert_eq!(found.err(), refused, "{engine:?}");
+    }
+}
+
+#[test]
+fn the_index_refuses_a_limit_of_zero() {
+    let store = store(&[record("e1", "s1", 1, "text")]);
+    let query = Query::new("text");
+    let index = Index::build(&store, &query.filter, None, Duration::from_secs(60)).unwrap();
+    let refused = Some(MemoryError::InvalidField("limit"));
+    assert_eq!(index.find(&store, &query, 0).err(), refused);
+}
+
+#[test]
 fn a_session_appears_once_with_its_newest_matching_event() {
     let mut newest = record("e3", "s1", 30, "nothing here");
     newest.tool = "tool-b".into();
