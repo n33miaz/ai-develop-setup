@@ -543,6 +543,8 @@ export function App({
   const menuCovers = compact && menuOpen
   useEffect(() => {
     if (!menuCovers) return
+    // O foco prende o menu à parte visível; fora dele, o menu não cobre nada.
+    document.getElementById(sidebarId)?.focus()
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       setMenuOpen(false)
@@ -552,7 +554,7 @@ export function App({
     return () => {
       document.removeEventListener('keydown', closeOnEscape)
     }
-  }, [menuCovers])
+  }, [menuCovers, sidebarId])
 
   if (openingSessionId !== null && sessions.some((item) => item.id === openingSessionId))
     chooseSession(openingSessionId)

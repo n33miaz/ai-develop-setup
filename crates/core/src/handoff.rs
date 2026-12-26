@@ -11,8 +11,12 @@ use ads_contracts::{
 use serde::{Deserialize, Deserializer, de};
 
 use crate::device::{DeviceRefusal, check_owner_device};
+use crate::timestamp::{epoch_seconds, instant_key};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/handoff.toml");
+
+const DEFAULT_CLOCK_DRIFT_SECS: u16 = 5;
+const MAX_CLOCK_DRIFT_SECS: u16 = 300;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -28,6 +32,11 @@ pub struct HandoffPolicy {
     mode: Mode,
     #[serde(deserialize_with = "deserialize_threshold")]
     context_threshold_pct: u8,
+    #[serde(
+        default = "default_clock_drift",
+        deserialize_with = "deserialize_clock_drift"
+    )]
+    max_consent_clock_drift_secs: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +66,10 @@ impl HandoffPolicy {
 
     pub fn context_threshold_pct(&self) -> u8 {
         self.context_threshold_pct
+    }
+
+    pub fn max_consent_clock_drift_secs(&self) -> u16 {
+        self.max_consent_clock_drift_secs
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
@@ -127,6 +140,10 @@ pub enum ConsentError {
     OtherEvent,
     /// The consent of the record names a user other than the lineage owner.
     OtherUser,
+    /// The event is later than the creation of the record by more than the allowed clock drift.
+    AfterRecord,
+    /// The event or record timestamp cannot be read as an instant.
+    UnreadableInstant,
 }
 
 impl fmt::Display for ConsentError {
@@ -142,6 +159,8 @@ impl fmt::Display for ConsentError {
             Self::OtherChannel => "the acceptance does not name the recorded channel",
             Self::OtherEvent => "the record refers to another acceptance event",
             Self::OtherUser => "the record names a user other than the lineage owner",
+            Self::AfterRecord => "the acceptance is later than the creation of the record",
+            Self::UnreadableInstant => "a consent timestamp cannot be read as an instant",
         })
     }
 }
@@ -149,13 +168,15 @@ impl fmt::Display for ConsentError {
 impl Error for ConsentError {}
 
 /// Confirms, before a handoff is appended, that `event` is the acceptance the record refers to,
-/// issued for the recorded trigger and channel by a device of the lineage owner.
+/// issued for the recorded trigger and channel by a device of the lineage owner, no later than
+/// the record creation plus the clock drift of `policy`.
 /// The caller supplies the owner and the event from its authenticated log.
 /// `owner_at` reads the device registry at the instant of the event.
 pub fn verify_consent(
     record: &RecordSessionHandoffV2,
     owner_id: &CommonIdV1,
     event: &EventSessionHandoffV4,
+    policy: &HandoffPolicy,
     owner_at: impl Fn(&CommonIdV1, &CommonTimestampV1) -> Option<CommonIdV1>,
 ) -> Result<(), ConsentError> {
     if record.trigger == Trigger::ModelRefusal {
@@ -170,13 +191,14 @@ pub fn verify_consent(
     if event.data.status != EventSessionHandoffV4DataStatus::Accepted {
         return Err(ConsentError::NotAccepted);
     }
-    check_consent_record(record, owner_id, event)
+    check_consent_record(record, owner_id, event, policy)
 }
 
 pub(crate) fn check_consent_record(
     record: &RecordSessionHandoffV2,
     owner_id: &CommonIdV1,
     event: &EventSessionHandoffV4,
+    policy: &HandoffPolicy,
 ) -> Result<(), ConsentError> {
     if event.data.handoff_id != record.id {
         return Err(ConsentError::OtherHandoff);
@@ -200,7 +222,33 @@ pub(crate) fn check_consent_record(
     {
         return Err(ConsentError::OtherChannel);
     }
+    let accepted = micros(&event.ts).ok_or(ConsentError::UnreadableInstant)?;
+    let created = micros(&record.created_at).ok_or(ConsentError::UnreadableInstant)?;
+    if accepted - created > i64::from(policy.max_consent_clock_drift_secs) * 1_000_000 {
+        return Err(ConsentError::AfterRecord);
+    }
     Ok(())
+}
+
+fn micros(timestamp: &CommonTimestampV1) -> Option<i64> {
+    let text = timestamp.as_str();
+    let (_, fraction) = instant_key(text)?;
+    Some(epoch_seconds(text)? * 1_000_000 + i64::from(fraction))
+}
+
+fn default_clock_drift() -> u16 {
+    DEFAULT_CLOCK_DRIFT_SECS
+}
+
+fn deserialize_clock_drift<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    let secs = u16::deserialize(deserializer)?;
+    if secs <= MAX_CLOCK_DRIFT_SECS {
+        Ok(secs)
+    } else {
+        Err(de::Error::custom(format!(
+            "max_consent_clock_drift_secs must be between 0 and {MAX_CLOCK_DRIFT_SECS}"
+        )))
+    }
 }
 
 fn deserialize_threshold<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {

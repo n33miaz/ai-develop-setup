@@ -1095,7 +1095,12 @@ fn policy_refuses_repository_and_cli_config_folder_names() {
 #[test]
 fn policy_refuses_folder_names_that_would_refuse_the_folder_afterwards() {
     let base = ads_core::organize::DEFAULT_POLICY;
-    for name in ["auth.json", "OAuth_Creds.JSON", ".credentials.json"] {
+    for name in [
+        "auth.json",
+        "OAuth_Creds.JSON",
+        ".credentials.json",
+        ".claude.json",
+    ] {
         // Once such a folder exists, its parent is refused as one that holds a CLI login.
         let organized = [entry(name, EntryKind::Directory), file("photo.jpg")];
         assert!(matches!(

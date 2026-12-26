@@ -4,8 +4,18 @@
   box-sizing: border-box;
 }
 
+/* Único lugar que lê as distâncias das barras do sistema; sem barras, todas valem 0. */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --visible-height: 100dvh;
+}
+
 html {
   -webkit-text-size-adjust: 100%;
+  scroll-padding-block: var(--safe-top) var(--safe-bottom);
 }
 
 body {
@@ -20,6 +30,21 @@ body {
     sans-serif;
   font-size: 1rem;
   line-height: 1.5;
+}
+
+/* Cobre a faixa da barra de status, para o texto rolado não aparecer atrás dela. */
+body::before {
+  content: '';
+  position: fixed;
+  z-index: 2;
+  inset: 0 0 auto;
+  height: var(--safe-top);
+  background: var(--surface);
+}
+
+/* Aviso mostrado no lugar da interface quando ela não consegue iniciar. */
+#root > p {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 button {

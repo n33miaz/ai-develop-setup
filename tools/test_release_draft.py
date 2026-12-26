@@ -14,11 +14,14 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
+from test_build_package import LAUNCHER_REFUSED  # noqa: E402
 from test_release import CONFIG  # noqa: E402
 from workflow_testkit import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_jobs, write_grants  # noqa: E402
 
@@ -303,14 +306,26 @@ def script(job):
 
 
 PYTHON3_DOUBLE = 'python3() { "$ADS_TEST_PYTHON" "$@"; }; '
+# Outside the C locale, orders lines as a dictionary does, without punctuation or case, on any machine.
+SORT_DOUBLE = r'''
+unset LC_ALL
+sort() {
+    if [ "${LC_ALL-}" = C ]; then command sort "$@"; return; fi
+    sed -E 'h;s/[^A-Za-z0-9]//g;G;s/\n/\t/' | LC_ALL=C command sort -f -t $'\t' -k1,1 | cut -f2-
+}
+'''
 
 
 def run_script(job, folder, env, doubles=""):
-    return subprocess.run(
-        [bash_path(), "-c", PYTHON3_DOUBLE + doubles + script(job)], cwd=folder,
-        env=dict(os.environ, ADS_TEST_PYTHON=sys.executable, **env), capture_output=True,
-        encoding="utf-8",
-    )
+    # From a file, as the runner does: a Windows command line would halve the double backslashes.
+    with tempfile.TemporaryDirectory() as scratch:
+        step = Path(scratch) / "step.sh"
+        step.write_text(PYTHON3_DOUBLE + doubles + script(job), encoding="utf-8", newline="\n")
+        return subprocess.run(
+            [bash_path(), step.as_posix()], cwd=folder,
+            env=dict(os.environ, ADS_TEST_PYTHON=sys.executable, **env), capture_output=True,
+            encoding="utf-8",
+        )
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
@@ -382,6 +397,26 @@ class PlanStepTest(unittest.TestCase):
                 self.assertNotIn("trusted_keys", outputs)
 
 
+def repack(files, archived=None, edit=lambda raw: raw, **header):
+    """Replaces the package with one whose manifests agree on `files`; the archive may hold or keep something else."""
+    def change(folder):
+        package = folder / "package"
+        archive = package / f"ads-{VERSION}.zip"
+        with zipfile.ZipFile(archive, "w") as target:
+            for path, data in archived or files:
+                target.writestr(path, data)
+        raw = edit(archive.read_bytes())
+        archive.write_bytes(raw)
+        listed = [{"path": path, "sha256": hashlib.sha256(data).hexdigest()} for path, data in files]
+        (package / f"ads-{VERSION}.manifest.json").write_text(json.dumps(
+            {"version": VERSION, "archive": {"sha256": hashlib.sha256(raw).hexdigest()}, "files": listed}
+        ), encoding="utf-8")
+        update = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
+        update.update(header, files=[dict(item, sha256="sha256:" + item["sha256"]) for item in listed])
+        (package / MANIFEST).write_text(json.dumps(update), encoding="utf-8")
+    return change
+
+
 def openssl_with_ed25519():
     if not shutil.which("openssl"):
         return False
@@ -424,7 +459,7 @@ class SignStepTest(unittest.TestCase):
                              check=True, capture_output=True).stdout
         return der[-32:].hex()
 
-    def sign(self, key, drop=None, tamper=None, trusted=None):
+    def sign(self, key, drop=None, tamper=None, trusted=None, doubles=""):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(Path(self.scratch.name) / "built", folder / "package")
         if drop:
@@ -437,7 +472,7 @@ class SignStepTest(unittest.TestCase):
             SIGNING_KEY=key, RUNNER_TEMP="tmp", GITHUB_STEP_SUMMARY="summary",
             TRUSTED_KEYS=self.public_hex("ed25519.pem") if trusted is None else trusted,
         )
-        return run_script("sign", folder, env), folder
+        return run_script("sign", folder, env, doubles), folder
 
     def test_signature_verifies_against_the_exact_manifest_bytes(self):
         key = self.key("ed25519.pem")
@@ -519,6 +554,88 @@ class SignStepTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertFalse((folder / "assets").exists())
 
+    def assert_refused(self, tamper, message):
+        result, folder = self.sign(self.key("ed25519.pem"), tamper=tamper)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(message, result.stdout)
+        self.assertNotIn("jq: error", result.stderr)
+        self.assertFalse((folder / "assets").exists())
+
+    def test_unreadable_archive_entry_signs_nothing(self):
+        # The bytes match the manifest, but the wrong CRC makes unzip fail after writing them.
+        data = b"daemon"
+        crc = zlib.crc32(data).to_bytes(4, "little")
+        self.assert_refused(repack([("ads-daemon.exe", data)], edit=lambda raw: raw.replace(crc, bytes(4))),
+                            "the archive entry ads-daemon.exe cannot be read")
+
+    def test_archive_entries_outside_the_manifest_sign_nothing(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for name, archived in (("extra", files + [("extra.txt", b"extra")]), ("other content", [("ads-daemon.exe", b"x")]),
+                               ("wildcard", [("ads-*.exe", b"daemon")]), ("missing", [("other.exe", b"daemon")])):
+            with self.subTest(case=name):
+                self.assert_refused(repack(files, archived), "the archive entries do not match the update manifest")
+
+    def test_entry_names_the_launcher_accepts_are_read_literally(self):
+        names = ("-x", "-dash.txt", "ads-daemon.exe", "a..b/..c", ".con", "com10", "bin/console.txt", "a" * 260)
+        result, folder = self.sign(self.key("ed25519.pem"), tamper=repack([(name, name.encode()) for name in names]))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((folder / "assets" / SIGNATURE).exists())
+
+    def test_manifest_values_with_a_trailing_newline_sign_nothing(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for name, change in (("build", repack(files, build=f"dev-20261206-{SHA[:12]}\n")),
+                             ("created_at", repack(files, created_at="2026-12-06T00:00:00Z\n")),
+                             ("path", repack([("ads-daemon.exe\n", b"daemon")]))):
+            with self.subTest(field=name):
+                self.assert_refused(change, "does not follow the update-manifest contract")
+
+    def test_manifests_holding_more_than_one_document_sign_nothing(self):
+        def prefixed(name, document):
+            def change(folder):
+                path = folder / "package" / name
+                path.write_bytes(document + b"\n" + path.read_bytes())
+            return change
+
+        for name, message in ((MANIFEST, "does not follow the update-manifest contract"),
+                              (f"ads-{VERSION}.manifest.json", "does not describe this archive and version")):
+            with self.subTest(file=name):
+                self.assert_refused(prefixed(name, b'{"files":[]}'), message)
+
+    def test_created_at_that_is_not_a_real_time_signs_nothing(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for value in ("2026-02-29T00:00:00Z", "2100-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
+                      "2026-00-01T00:00:00Z", "2026-13-01T00:00:00Z", "2026-01-00T00:00:00Z",
+                      "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z", "2026-01-01T22:59:60Z"):
+            with self.subTest(created_at=value):
+                self.assert_refused(repack(files, created_at=value), "does not follow the update-manifest contract")
+
+    def test_created_at_the_launcher_accepts_is_signed(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for value in ("2028-02-29T00:00:00Z", "2000-02-29T00:00:00Z", "2026-12-31T23:59:60.5Z"):
+            with self.subTest(created_at=value):
+                result, _ = self.sign(self.key("ed25519.pem"), tamper=repack(files, created_at=value))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_archive_directory_entries_sign_nothing(self):
+        files = [("ads-daemon.exe", b"daemon")]
+        for entry in ("bin/", "../escape/"):
+            with self.subTest(entry=entry):
+                self.assert_refused(repack(files, files + [(entry, b"")]),
+                                    "the archive entries do not match the update manifest")
+
+    def test_paths_the_launcher_refuses_sign_nothing(self):
+        cases = [[path] for path in LAUNCHER_REFUSED]
+        cases += [["bin/../daemon"], ["/daemon"], ["a b"], ["ads-[d]aemon.exe"], ["a" * 261], ["bin/DAEMON", "bin/daemon"]]
+        for paths in cases:
+            with self.subTest(paths=paths):
+                self.assert_refused(repack([(path, b"daemon") for path in paths]),
+                                    "does not follow the update-manifest contract")
+
+    def test_file_comparison_does_not_depend_on_the_locale(self):
+        files = [(name, name.encode()) for name in ("ads", "ads.exe", "ads-cli.exe", "README.txt")]
+        result, _ = self.sign(self.key("ed25519.pem"), tamper=repack(files), doubles=SORT_DOUBLE)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_missing_package_file_signs_nothing(self):
         result, folder = self.sign(self.key("ed25519.pem"), drop=MANIFEST)
         self.assertEqual(result.returncode, 1)
@@ -550,7 +667,7 @@ sleep() { echo "sleep $1" >> calls; }
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class DraftStepTest(unittest.TestCase):
     def run_step(self, existing=(), tag_ref=None, tag_error="gh: Not Found (HTTP 404)", listing=None,
-                 drop=None, prerelease="yes", extra=None, tag_ref_after=None, target=SHA):
+                 drop=None, prerelease="yes", extra=None, tag_ref_after=None, target=SHA, doubles=""):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         assets = folder / "assets"
         assets.mkdir()
@@ -574,7 +691,7 @@ class DraftStepTest(unittest.TestCase):
             MANIFEST=MANIFEST, SIGNATURE=SIGNATURE, WAIT_ATTEMPTS="3", WAIT_INTERVAL_SECONDS="2",
             GITHUB_STEP_SUMMARY="summary",
         )
-        result = run_script("draft", folder, env, GH_DOUBLE)
+        result = run_script("draft", folder, env, GH_DOUBLE + doubles)
         calls = (folder / "calls").read_text().splitlines() if (folder / "calls").exists() else []
         return result, calls
 
@@ -587,6 +704,10 @@ class DraftStepTest(unittest.TestCase):
         [create] = self.creates(calls)
         self.assertTrue(create.startswith(f"release create v{VERSION} --repo {REPO} --draft --target {SHA} "), create)
         self.assertTrue(create.endswith(f"--prerelease assets/{ARCHIVE} assets/{MANIFEST} assets/{SIGNATURE}"))
+
+    def test_asset_comparison_does_not_depend_on_the_locale(self):
+        result, _ = self.run_step(doubles=SORT_DOUBLE)
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_stable_version_is_not_marked_prerelease(self):
         result, calls = self.run_step(prerelease="no")

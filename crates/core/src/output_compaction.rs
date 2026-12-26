@@ -18,6 +18,16 @@ pub enum Command {
     Ls,
 }
 
+impl Command {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::GitStatus => "git status",
+            Self::GitLog => "git log",
+            Self::Ls => "ls",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputCompactionPolicy {
@@ -25,6 +35,26 @@ pub struct OutputCompactionPolicy {
     commands: Vec<Command>,
     include_diffs: bool,
     case_sensitive_paths: bool,
+    proxy_telemetry: bool,
+}
+
+/// Turning the setting on in one agent settings file, for the sessions that load it.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingRequest<'a> {
+    pub role: Role,
+    pub settings_file: &'a str,
+    /// Every folder those sessions work in, repository roots included. Empty is refused.
+    pub work_folders: &'a [&'a str],
+    /// The `restricted_paths` of the instructions configuration.
+    pub restricted_folders: &'a [String],
+}
+
+/// What an allowed setting may cover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingRules {
+    /// First words of the commands. Their arguments still go through `decide`, one by one.
+    pub commands: Vec<&'static str>,
+    pub proxy_telemetry: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +76,8 @@ pub enum Refusal {
     Unrecognized,
     Diff,
     NotListed,
+    /// The folders of the sessions were not given, so none can be told from a restricted one.
+    UnknownWorkFolders,
 }
 
 struct Parsed<'a> {
@@ -58,6 +90,36 @@ struct Parsed<'a> {
 impl OutputCompactionPolicy {
     pub fn from_toml(input: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(input)
+    }
+
+    pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
+        if !self.enabled_roles.contains(&request.role) {
+            return Err(Refusal::RoleDisabled);
+        }
+        if request.work_folders.is_empty() {
+            return Err(Refusal::UnknownWorkFolders);
+        }
+        let mut paths = request.work_folders.iter().chain([&request.settings_file]);
+        if paths.any(|path| self.touches_restricted(path, request.restricted_folders)) {
+            return Err(Refusal::RestrictedFolder);
+        }
+        let mut commands = Vec::new();
+        // Twice the same command would run two hooks for it, in no documented order.
+        for words in self.commands.iter().map(|command| command.words()) {
+            if !commands.contains(&words) {
+                commands.push(words);
+            }
+        }
+        if self.include_diffs {
+            commands.push("git diff");
+        }
+        if commands.is_empty() {
+            return Err(Refusal::NotListed);
+        }
+        Ok(SettingRules {
+            commands,
+            proxy_telemetry: self.proxy_telemetry,
+        })
     }
 
     pub fn decide(&self, request: &Request<'_>) -> Result<(), Refusal> {
@@ -81,18 +143,15 @@ impl OutputCompactionPolicy {
                 return Err(Refusal::RestrictedFolder);
             }
         }
+        let mut only_paths = false;
         for arg in &parsed.args {
-            let value = match arg.strip_prefix('-') {
-                Some(_) => match arg.split_once('=') {
-                    Some((_, value)) => value,
-                    None => continue,
-                },
-                None => arg,
-            };
-            let path = join(&base, value).ok_or(Refusal::Unrecognized)?;
-            if self.touches_restricted(&path, request.restricted_folders) {
-                return Err(Refusal::RestrictedFolder);
+            for value in path_values(arg, only_paths) {
+                let path = join(&base, value).ok_or(Refusal::Unrecognized)?;
+                if self.touches_restricted(&path, request.restricted_folders) {
+                    return Err(Refusal::RestrictedFolder);
+                }
             }
+            only_paths |= *arg == "--";
         }
 
         let diff = match parsed.command {
@@ -136,6 +195,17 @@ impl OutputCompactionPolicy {
             return None;
         }
         let mut parts = split_path(path, self.case_sensitive_paths)?;
+        for part in &mut parts {
+            // Windows drops trailing dots and spaces: `dir.` opens `dir`.
+            part.truncate(part.trim_end_matches(['.', ' ']).len());
+            if part.is_empty() {
+                return None;
+            }
+            if !self.case_sensitive_paths {
+                // Some letters only meet in uppercase, as in `gate::same_name_loosely`.
+                *part = part.to_uppercase().to_lowercase();
+            }
+        }
         // Drive letters never differ by case.
         let root = parts.remove(0).to_ascii_lowercase();
         if root != "/" {
@@ -222,6 +292,28 @@ fn parse(command: &str) -> Option<Parsed<'_>> {
     })
 }
 
+/// The parts of an argument that may be a path: all of it unless it is an option, the value of
+/// an option, and what follows a colon (`HEAD:file`, `-L1:file`).
+fn path_values(arg: &str, only_paths: bool) -> impl Iterator<Item = &str> {
+    let option = arg.starts_with('-');
+    let whole = (!option || only_paths).then_some(arg);
+    let value = arg.split_once('=').filter(|_| option).map(|(_, v)| v);
+    let after_colon = arg
+        .rsplit_once(':')
+        .filter(|(before, _)| !names_drive(before, option))
+        .map(|(_, path)| path);
+    [whole, value, after_colon].into_iter().flatten()
+}
+
+/// Whether the text before a colon ends in a drive, which `join` reads with the path.
+fn names_drive(before: &str, option: bool) -> bool {
+    let drive = match before.split_once('=') {
+        Some((_, value)) if option => value,
+        _ => before,
+    };
+    drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic()
+}
+
 fn join(base: &str, path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -276,4 +368,107 @@ fn log_shows_hunks(arg: &str) -> bool {
 fn status_shows_hunks(arg: &str) -> bool {
     abbreviates(arg, &["--verbose"])
         || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('v'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(commands: &str, include_diffs: bool) -> OutputCompactionPolicy {
+        OutputCompactionPolicy::from_toml(&format!(
+            "enabled_roles = [\"executor\"]\ncommands = [{commands}]\n\
+             include_diffs = {include_diffs}\ncase_sensitive_paths = false\n\
+             proxy_telemetry = false"
+        ))
+        .unwrap()
+    }
+
+    fn decide(command: &str, cwd: &str, restricted: &str) -> Result<(), Refusal> {
+        policy("\"git status\", \"git log\", \"ls\"", true).decide(&Request {
+            role: Role::Executor,
+            command,
+            cwd,
+            work_folders: &[],
+            restricted_folders: &[restricted.to_owned()],
+        })
+    }
+
+    fn setting(commands: &str, work: &str, restricted: &str) -> Result<SettingRules, Refusal> {
+        policy(commands, false).decide_setting(&SettingRequest {
+            role: Role::Executor,
+            settings_file: "/var/product/settings.json",
+            work_folders: &[work],
+            restricted_folders: &[restricted.to_owned()],
+        })
+    }
+
+    #[test]
+    fn other_spellings_of_a_restricted_folder_are_refused() {
+        for folder in [
+            "C:/work/restricted.",
+            "C:/work/restricted./repo",
+            r"C:\work\restricted \repo",
+            "C:/work/re\u{17f}tricted/repo",
+            "C:/work/.../repo",
+        ] {
+            let restricted = "C:/work/restricted";
+            let refused = Err(Refusal::RestrictedFolder);
+            assert_eq!(decide("ls", folder, restricted), refused, "{folder}");
+            let set = setting("\"ls\"", folder, restricted).map(|_| ());
+            assert_eq!(set, refused, "{folder}");
+        }
+        let open = decide("ls", "C:/work/restricted.old", "C:/work/restricted");
+        assert_eq!(open, Ok(()));
+    }
+
+    #[test]
+    fn a_path_after_the_double_dash_may_start_with_a_dash() {
+        for command in [
+            "git log -- -x/../../restricted",
+            "git status -- -x/../../restricted/a",
+            "ls -- -x/../../restricted",
+        ] {
+            assert_eq!(
+                decide(command, "/srv/open", "/srv/restricted"),
+                Err(Refusal::RestrictedFolder),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            decide("git log -- -x/a", "/srv/open", "/srv/restricted"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_path_after_a_colon_cannot_reach_a_restricted_folder() {
+        for command in [
+            "git diff HEAD~1:../restricted/a HEAD:../restricted/a",
+            "git log -L1:../restricted/a",
+            "git log -L:name:../restricted/a",
+        ] {
+            assert_eq!(
+                decide(command, "/srv/open", "/srv/restricted"),
+                Err(Refusal::RestrictedFolder),
+                "{command}"
+            );
+        }
+        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:%s"] {
+            assert_eq!(
+                decide(command, "/srv/open", "/srv/restricted"),
+                Ok(()),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_listed_twice_gets_one_rule() {
+        let rules = setting(
+            "\"ls\", \"git log\", \"ls\"",
+            "/srv/open",
+            "/srv/restricted",
+        );
+        assert_eq!(rules.unwrap().commands, ["ls", "git log"]);
+    }
 }

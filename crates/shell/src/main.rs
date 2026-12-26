@@ -10,7 +10,7 @@ use std::{
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, WebviewWindow};
 use zeroize::{Zeroize, Zeroizing};
 
 mod bridge;
@@ -19,7 +19,6 @@ mod close_signal;
 #[cfg(windows)]
 mod stdin;
 
-const WINDOW_ORIGIN: &str = "http://tauri.localhost";
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
 
@@ -73,7 +72,7 @@ fn trusted_window(window: &WebviewWindow) -> bool {
     window.label() == "main"
         && window
             .url()
-            .is_ok_and(|url| url.origin().ascii_serialization() == WINDOW_ORIGIN)
+            .is_ok_and(|url| ads_shell_lib::is_window_url(&url))
 }
 
 fn dimension(arg: &str) -> Option<f64> {
@@ -130,13 +129,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .setup(move |app| {
-            let mut window_config = app.config().app.windows[0].clone();
-            window_config.width = width;
-            window_config.height = height;
-            window_config.url = WebviewUrl::App("index.html".into());
-            let window = WebviewWindowBuilder::from_config(app, &window_config)?
-                .on_navigation(|url| url.origin().ascii_serialization() == WINDOW_ORIGIN)
-                .build()?;
+            let window = ads_shell_lib::open_window(app, Some((width, height)))?;
             if minimized {
                 window.minimize()?;
             }
@@ -171,7 +164,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())?;
+        .run(ads_shell_lib::context())?;
     Ok(())
 }
 
