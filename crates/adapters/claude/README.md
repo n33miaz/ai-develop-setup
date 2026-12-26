@@ -81,13 +81,16 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 - **Diffs nunca são reescritos**, nem com `include_diffs = true` na política.
 - **Pastas restritas.** Além da comparação textual do núcleo, resolve no disco os links
   da pasta atual, das pastas de trabalho, das restritas e dos argumentos que existem, e
-  confere a raiz do repositório de cada uma (inclusive repositório *bare*), porque o `git` o
-  lê inteiro, e as pastas onde o `git` guarda o histórico (`.git` em arquivo, `commondir` de
-  worktree e `alternates`). No `git status`, segue também os links e junções abaixo do
-  repositório. Com alguma pasta restrita configurada, deixam o comando como está: `ls -RL`,
-  `git status -uall` ou `--ignored`, `core.worktree` ou `include` na configuração do
-  repositório, árvore com mais de 100 mil entradas no `git status`, pasta que não se resolve
-  e argumento de rede (`//`).
+  confere todos os repositórios em volta de cada uma, não só o mais próximo (inclusive
+  *bare*), porque o `git` os lê inteiros e pula os que acha inválidos. Confere também as
+  pastas onde o `git` guarda o histórico (`.git` em arquivo, `commondir` de worktree e
+  `alternates`), os repositórios em volta delas e as outras worktrees do mesmo repositório.
+  No `git status`, segue também os links e junções abaixo do repositório. Com alguma pasta
+  restrita configurada, deixam o comando como está: `ls -RL`, `git status -uall` ou
+  `--ignored`, `core.worktree`, `include` ou seção sem fim na configuração do repositório,
+  pasta do `git` com outro nome que não `.git` sem `bare = true` (a worktree principal não
+  fica registrada), árvore com mais de 100 mil entradas no `git status`, pasta que não se
+  resolve e caminho de rede, inclusive o destino de um link, que não chega a ser contatado.
 - **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
   do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
   regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a

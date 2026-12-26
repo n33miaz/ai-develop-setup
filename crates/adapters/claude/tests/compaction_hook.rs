@@ -20,9 +20,10 @@ impl Sandbox {
     /// `open` is a repository the sessions work in, `restricted` is beside it, and the executor
     /// has the setting on.
     fn new(name: &str) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("compaction-hook")
-            .join(name);
+        // Outside of the build folder, which is inside the repository of this product.
+        let base = text(&fs::canonicalize(std::env::temp_dir()).unwrap());
+        let base = base.strip_prefix(r"\\?\").unwrap_or(&base);
+        let root = Path::new(base).join("ads-compaction-hook").join(name);
         for folder in ["open/.git", "open/sub", "restricted/repo"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
@@ -63,6 +64,32 @@ impl Sandbox {
         let list = format!("\nrestricted_paths = [{}]\n", folders.join(", "));
         let text = replaced(INSTRUCTIONS, "\nrestricted_paths = []\n", &list);
         fs::write(self.root.join("instructions.toml"), text).unwrap();
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let file = self.root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    /// What git needs to take the folder for the one of a repository.
+    fn git_folder(&self, name: &str, config: &str) {
+        for folder in ["objects", "refs"] {
+            fs::create_dir_all(self.root.join(name).join(folder)).unwrap();
+        }
+        self.write(&format!("{name}/HEAD"), "ref: refs/heads/main\n");
+        self.write(&format!("{name}/config"), config);
+    }
+
+    /// A worktree at `name` linked to the repository whose git folder is `common`.
+    fn linked_worktree(&self, name: &str, common: &str) {
+        let admin = format!("{common}/worktrees/wt");
+        self.write(&format!("{admin}/HEAD"), "ref: refs/heads/wt\n");
+        self.write(&format!("{admin}/commondir"), "../..\n");
+        let pointer = self.path(&format!("{name}/.git"));
+        self.write(&format!("{admin}/gitdir"), &format!("{pointer}\n"));
+        let pointer = self.path(&admin);
+        self.write(&format!("{name}/.git"), &format!("gitdir: {pointer}\n"));
     }
 
     fn set(&mut self, option: &str, value: &str) {
@@ -246,11 +273,7 @@ fn a_repository_with_a_restricted_folder_is_not_rewritten_from_another_of_its_fo
 #[test]
 fn git_metadata_in_a_restricted_folder_stops_the_rewrite() {
     let sandbox = Sandbox::new("metadata");
-    let write = |name: &str, text: &str| {
-        let file = sandbox.root.join(name);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, text).unwrap();
-    };
+    let write = |name: &str, text: &str| sandbox.write(name, text);
     let pointer = |name: &str| format!("gitdir: {}\n", sandbox.path(name));
 
     // A linked worktree of a repository in a restricted folder.
@@ -260,7 +283,10 @@ fn git_metadata_in_a_restricted_folder_stops_the_rewrite() {
         &pointer("restricted/repo/.git/worktrees/wt"),
     );
     // Only the folder shared by the worktrees is restricted.
-    write("open/store/wt/commondir", &sandbox.path("restricted/repo"));
+    write(
+        "open/store/wt/commondir",
+        &sandbox.path("restricted/repo/.git"),
+    );
     write("open/shared/.git", &pointer("open/store/wt"));
     // Objects borrowed from a restricted repository, directly and through another one.
     fs::create_dir_all(sandbox.root.join("restricted/repo/objects")).unwrap();
@@ -328,28 +354,118 @@ fn a_link_below_a_repository_into_a_restricted_folder_stops_git_status() {
 #[test]
 fn a_bare_repository_that_borrows_restricted_objects_is_not_rewritten() {
     let sandbox = Sandbox::new("bare");
-    for folder in [
-        "open/bare.git/objects/info",
-        "open/bare.git/refs",
-        "restricted/repo/objects",
-    ] {
-        fs::create_dir_all(sandbox.root.join(folder)).unwrap();
-    }
-    fs::write(
-        sandbox.root.join("open/bare.git/HEAD"),
-        "ref: refs/heads/main\n",
-    )
-    .unwrap();
-    let alternates = sandbox.root.join("open/bare.git/objects/info/alternates");
-    fs::write(&alternates, "").unwrap();
+    sandbox.git_folder("open/bare.git", "[core]\n\tbare = true\n");
+    fs::create_dir_all(sandbox.root.join("restricted/repo/objects")).unwrap();
+    let alternates = "open/bare.git/objects/info/alternates";
+    sandbox.write(alternates, "");
     sandbox.rewritten("git log --oneline", "open/bare.git");
 
-    fs::write(&alternates, sandbox.path("restricted/repo/objects")).unwrap();
+    sandbox.write(alternates, &sandbox.path("restricted/repo/objects"));
     for cwd in ["open/bare.git", "open/bare.git/refs"] {
         sandbox.unchanged("git log --oneline", cwd, "Refused(RestrictedFolder)");
     }
     let through_option = "git -C bare.git log";
     sandbox.unchanged(through_option, "open", "Refused(RestrictedFolder)");
+}
+
+#[test]
+fn what_looks_like_a_repository_does_not_hide_the_one_around_it() {
+    let mut sandbox = Sandbox::new("around");
+    fs::create_dir_all(sandbox.root.join("outer/secret")).unwrap();
+    sandbox.git_folder("outer/.git", "[core]\n\tbare = false\n");
+    // Git refuses both and goes on to `outer`.
+    sandbox.git_folder("outer/fake", "[core]\n\tbare = true\n");
+    sandbox.write("outer/fake/HEAD", "junk\n");
+    fs::create_dir_all(sandbox.root.join("outer/empty/.git")).unwrap();
+    sandbox.set("--work-folder", &sandbox.path("open"));
+
+    let folders = ["outer/.git", "outer/.git/refs", "outer/fake", "outer/empty"];
+    let through_option = "git -C ../outer/.git log --oneline --stat";
+    for cwd in folders {
+        sandbox.rewritten("git log --oneline --stat", cwd);
+    }
+    sandbox.rewritten(through_option, "open");
+
+    sandbox.restrict(&["outer/secret"]);
+    for cwd in folders {
+        for command in ["git log --oneline --stat", "git status --short"] {
+            sandbox.unchanged(command, cwd, "Refused(RestrictedFolder)");
+        }
+    }
+    sandbox.unchanged(through_option, "open", "Refused(RestrictedFolder)");
+}
+
+#[test]
+fn a_linked_worktree_shares_the_restrictions_of_the_other_worktrees() {
+    let sandbox = Sandbox::new("linked");
+    sandbox.git_folder("main/.git", "[core]\n\tbare = false\n");
+    sandbox.linked_worktree("linked", "main/.git");
+    for folder in ["main/secret", "linked/secret"] {
+        fs::create_dir_all(sandbox.root.join(folder)).unwrap();
+    }
+    for cwd in ["main", "linked"] {
+        sandbox.rewritten("git log --oneline --stat", cwd);
+    }
+    for restricted in ["main/secret", "linked/secret"] {
+        sandbox.restrict(&[restricted]);
+        for cwd in ["main", "linked", "main/.git/worktrees/wt"] {
+            sandbox.unchanged("git log --oneline --stat", cwd, "Refused(RestrictedFolder)");
+        }
+    }
+}
+
+/// Git does not record where the main worktree of a git folder kept elsewhere is.
+#[test]
+fn a_git_folder_whose_main_worktree_is_unknown_is_not_rewritten() {
+    let sandbox = Sandbox::new("separate");
+    sandbox.linked_worktree("linked", "store/main.git");
+    sandbox.git_folder("store/main.git", "[core]\n\tbare = true\n");
+    for cwd in ["linked", "store/main.git"] {
+        sandbox.rewritten("git log", cwd);
+    }
+    sandbox.git_folder("store/main.git", "[core]\n\tbare = false\n");
+    for cwd in ["linked", "store/main.git"] {
+        sandbox.unchanged("git log", cwd, "Folder");
+    }
+}
+
+#[test]
+fn a_network_path_in_a_file_of_git_is_not_contacted() {
+    let sandbox = Sandbox::new("network-pointer");
+    for path in [
+        r"/\localhost\ads-missing\objects",
+        r"\/localhost/ads-missing/objects",
+        r"\\localhost\ads-missing\objects",
+        "//localhost/ads-missing/objects",
+    ] {
+        sandbox.write("open/.git/objects/info/alternates", path);
+        sandbox.unchanged("git log", "open", "Folder");
+    }
+    sandbox.write("open/.git/objects/info/alternates", "");
+    sandbox.rewritten("git log", "open");
+}
+
+/// The link is broken, so following it would find nothing and let the command be rewritten.
+#[test]
+fn a_link_to_a_network_path_is_not_followed() {
+    let sandbox = Sandbox::new("network-link");
+    let share = Path::new("//localhost/ads-missing");
+    let place = sandbox.root.join("open/share");
+    let _ = fs::remove_dir(&place).or_else(|_| fs::remove_file(&place));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(share, &place).unwrap();
+    #[cfg(windows)]
+    {
+        const PRIVILEGE_NOT_HELD: i32 = 1314;
+        let share = share.to_str().unwrap().replace('/', r"\");
+        if let Err(error) = std::os::windows::fs::symlink_dir(share, &place) {
+            assert_eq!(error.raw_os_error(), Some(PRIVILEGE_NOT_HELD));
+            eprintln!("skipped: this account cannot create symbolic links");
+            return;
+        }
+    }
+    sandbox.unchanged("git status", "open", "Folder");
+    sandbox.unchanged("ls share", "open", "Folder");
 }
 
 #[test]
@@ -374,6 +490,12 @@ fn a_repository_that_moves_its_worktree_is_not_rewritten() {
         ("config", format!("\u{feff}[core] worktree={moved}\n")),
         ("config", "[include]\n\tpath = other\n".to_owned()),
         ("config.worktree", format!("[core]\r\nworktree={moved}\r\n")),
+        ("config", format!("[x \"]\"] [core] worktree = {moved}\n")),
+        (
+            "config",
+            format!("[x \"\\\"]\"] [core] worktree = {moved}\n"),
+        ),
+        ("config", "[core\n".to_owned()),
     ] {
         config(name, &text);
         sandbox.unchanged("git status", "open", "Folder");

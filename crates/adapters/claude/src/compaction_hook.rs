@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ads_contracts::{ManifestInstructionsV1, RecordUsageEventV1Role as Role};
 use ads_core::output_compaction::{OutputCompactionPolicy, Refusal, Request};
@@ -17,6 +17,8 @@ const SHELL_TOOL: &str = "Bash";
 pub const MAX_BYTES: u64 = 1 << 20;
 /// Most entries read while looking for links; a larger tree leaves the command unchanged.
 const MAX_ENTRIES: usize = 100_000;
+/// Most links followed in one path, as on Linux.
+const MAX_LINKS: usize = 40;
 
 /// Why the command stays as it is. It never carries the command, a path or the payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,10 +119,6 @@ impl Settings {
             folders.push(resolve(Path::new(folder)).or(Err(Unchanged::Folder))?);
         }
         for word in command.split_ascii_whitespace() {
-            // Resolving a network path would contact its server before the user allows the command.
-            if word.starts_with("//") {
-                return Err(Unchanged::Folder);
-            }
             match resolve(&cwd.join(word)) {
                 Ok(path) => folders.push(path),
                 // Most words are not paths; the text of the ones that are was already compared.
@@ -130,13 +128,24 @@ impl Settings {
                 Err(_) => return Err(Unchanged::Folder),
             }
         }
-        let repositories: Vec<PathBuf> = folders.iter().filter_map(|f| repository(f)).collect();
-        for repository in &repositories {
-            folders.extend(metadata(repository).or(Err(Unchanged::Folder))?);
+        let mut repositories = Vec::new();
+        for folder in &folders {
+            add_repositories(folder, &mut repositories);
         }
         let mut words = command.split_ascii_whitespace();
         if words.next() == Some("git") && words.any(|word| word == "status") {
             self.check_links(&repositories)?;
+        }
+        // The history may be of a repository elsewhere, such as the main one of a linked worktree.
+        let mut next = 0;
+        while let Some(repository) = repositories.get(next).cloned() {
+            next += 1;
+            let found = metadata(&repository).or(Err(Unchanged::Folder))?;
+            for folder in &found.git {
+                add_repositories(folder, &mut repositories);
+            }
+            folders.extend(found.git);
+            folders.extend(found.worktrees);
         }
         folders.extend(repositories);
         let folders: Option<Vec<&str>> = folders.iter().map(|folder| folder.to_str()).collect();
@@ -263,23 +272,85 @@ fn is_program(path: &Path, found: &fs::Metadata) -> bool {
     found.is_file() && (executable || script())
 }
 
-/// The path without links. Windows answers in the `\\?\` form, which the core does not compare.
+/// The path without links. A network path, also one a link leads to, is an error: resolving it
+/// would contact its server before the user allows the command.
 fn resolve(path: &Path) -> Result<PathBuf, ErrorKind> {
-    let resolved = fs::canonicalize(path).map_err(|error| error.kind())?;
-    let plain = resolved.to_str().and_then(|text| {
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match follow_first_link(&path)? {
+            Some(target) => path = target,
+            None => {
+                let resolved = fs::canonicalize(&path).map_err(|error| error.kind())?;
+                return Ok(without_prefix(resolved));
+            }
+        }
+    }
+    Err(ErrorKind::InvalidData)
+}
+
+/// The path with its first link replaced by its target, or `None` when it has no link.
+fn follow_first_link(path: &Path) -> Result<Option<PathBuf>, ErrorKind> {
+    let kind = |error: std::io::Error| error.kind();
+    let whole = std::path::absolute(path).map_err(kind)?;
+    if is_network(path) || is_network(&whole) {
+        return Err(ErrorKind::InvalidData);
+    }
+    let mut at = PathBuf::new();
+    let mut parts = whole.components();
+    while let Some(part) = parts.next() {
+        match part {
+            // What is before it has no links, so its parent is the one in the text.
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(name) => {
+                at.push(name);
+                if fs::symlink_metadata(&at).map_err(kind)?.is_symlink() {
+                    let target = without_prefix(fs::read_link(&at).map_err(kind)?);
+                    at.pop();
+                    at.push(target);
+                    at.extend(parts);
+                    return Ok(Some(at));
+                }
+            }
+            _ => at.push(part),
+        }
+    }
+    Ok(None)
+}
+
+/// Two separators of either kind at the start, which also covers the device paths of Windows.
+fn is_network(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let mut start = text.chars();
+    let mut separator = || matches!(start.next(), Some('/' | '\\'));
+    separator() && separator()
+}
+
+/// Windows answers in the `\\?\` form, which the core does not compare. What is not on a drive or
+/// a share keeps it, and is refused.
+fn without_prefix(path: PathBuf) -> PathBuf {
+    let plain = path.to_str().and_then(|text| {
         let rest = text.strip_prefix(r"\\?\")?;
-        Some(match rest.strip_prefix(r"UNC\") {
-            Some(share) => PathBuf::from(format!(r"\\{share}")),
-            None => PathBuf::from(rest),
-        })
+        match rest.strip_prefix(r"UNC\") {
+            Some(share) => Some(PathBuf::from(format!(r"\\{share}"))),
+            None => (rest.as_bytes().get(1) == Some(&b':')).then(|| PathBuf::from(rest)),
+        }
     });
-    Ok(plain.unwrap_or(resolved))
+    plain.unwrap_or(path)
+}
+
+struct Metadata {
+    /// The folders git reads.
+    git: Vec<PathBuf>,
+    /// The linked worktrees, whose files are in the same history.
+    worktrees: Vec<PathBuf>,
 }
 
 /// The folders git reads for the repository at `root`: the one `.git` is or names, or `root` itself
 /// when it is bare, the one shared by linked worktrees and the ones objects are borrowed from. Any
 /// of them may be outside `root`.
-fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
+fn metadata(root: &Path) -> Result<Metadata, ErrorKind> {
     let dot = match resolve(&root.join(".git")) {
         Err(ErrorKind::NotFound) if is_bare(root) => root.to_path_buf(),
         found => found?,
@@ -289,16 +360,28 @@ fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
     } else {
         let pointer = read_line_file(&dot)?.ok_or(ErrorKind::NotFound)?;
         let target = pointer.strip_prefix("gitdir:");
-        follow(root, target.ok_or(ErrorKind::InvalidData)?.trim())?
+        follow(
+            root,
+            Path::new(target.ok_or(ErrorKind::InvalidData)?.trim()),
+        )?
     };
     let common = match read_line_file(&git.join("commondir"))? {
-        Some(path) => follow(&git, path.trim())?,
+        Some(path) => follow(&git, Path::new(path.trim()))?,
         None => git.clone(),
     };
+    let mut bare = false;
     for config in [common.join("config"), git.join("config.worktree")] {
-        if moves_worktree(&read_line_file(&config)?.unwrap_or_default()) {
+        let text = read_line_file(&config)?.unwrap_or_default();
+        let settings = settings(&text).ok_or(ErrorKind::InvalidData)?;
+        // It makes git list another folder. Any key with that name counts.
+        if settings.iter().any(|(key, _)| key == "worktree") {
             return Err(ErrorKind::InvalidData);
         }
+        bare |= settings.contains(&("bare".to_owned(), "true"));
+    }
+    // Git does not record where the main worktree is when it is not around this folder.
+    if !bare && common.file_name().is_none_or(|name| name != ".git") {
+        return Err(ErrorKind::InvalidData);
     }
     let mut objects = Vec::new();
     match resolve(&common.join("objects")) {
@@ -318,7 +401,7 @@ fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
             if line.starts_with('"') {
                 return Err(ErrorKind::InvalidData);
             }
-            match follow(&store, line) {
+            match follow(&store, Path::new(line)) {
                 Ok(path) if !objects.contains(&path) => objects.push(path),
                 // Git skips a store that is not there.
                 Ok(_) | Err(ErrorKind::NotFound) => {}
@@ -326,31 +409,80 @@ fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
             }
         }
     }
+    let worktrees = linked_worktrees(&common)?;
     objects.extend([git, common]);
-    Ok(objects)
-}
-
-/// Whether the configuration sets `core.worktree`, which makes git list another folder, or
-/// includes a file that could. Any key with that name counts.
-fn moves_worktree(config: &str) -> bool {
-    config.trim_start_matches('\u{feff}').lines().any(|line| {
-        let mut line = line.trim_start();
-        while let Some(header) = line.strip_prefix('[') {
-            if header.to_ascii_lowercase().starts_with("include") {
-                return true;
-            }
-            line = header
-                .split_once(']')
-                .map_or("", |(_, rest)| rest.trim_start());
-        }
-        let key = line.split(|c: char| c == '=' || c.is_whitespace()).next();
-        key.is_some_and(|key| key.eq_ignore_ascii_case("worktree"))
+    Ok(Metadata {
+        git: objects,
+        worktrees,
     })
 }
 
-/// A path written in a file of git, resolved. A network path is not contacted.
-fn follow(base: &Path, path: &str) -> Result<PathBuf, ErrorKind> {
-    if path.starts_with("//") || path.starts_with(r"\\") {
+fn linked_worktrees(common: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
+    let kind = |error: std::io::Error| error.kind();
+    let mut worktrees = Vec::new();
+    let entries = match resolve(&common.join("worktrees")) {
+        Ok(folder) => fs::read_dir(folder).map_err(kind)?,
+        Err(ErrorKind::NotFound) => return Ok(worktrees),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let admin = entry.map_err(kind)?.path();
+        // The path of the `.git` file of the worktree.
+        let Some(pointer) = read_line_file(&admin.join("gitdir"))? else {
+            continue;
+        };
+        let folder = Path::new(pointer.trim()).parent();
+        match follow(&admin, folder.ok_or(ErrorKind::InvalidData)?) {
+            Ok(folder) => worktrees.push(folder),
+            // The worktree was deleted by hand.
+            Err(ErrorKind::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(worktrees)
+}
+
+/// The keys of a configuration, in lower case and without their sections, with their values.
+/// `None` when it includes another file or has a section header that does not end.
+fn settings(config: &str) -> Option<Vec<(String, &str)>> {
+    let mut settings = Vec::new();
+    for line in config.trim_start_matches('\u{feff}').lines() {
+        let mut line = line.trim_start();
+        while let Some(header) = line.strip_prefix('[') {
+            if header.to_ascii_lowercase().starts_with("include") {
+                return None;
+            }
+            line = after_header(header)?.trim_start();
+        }
+        let end = line.find(|c: char| c == '=' || c.is_whitespace());
+        let (key, value) = line.split_at(end.unwrap_or(line.len()));
+        let value = value.trim_start().trim_start_matches('=').trim();
+        settings.push((key.to_ascii_lowercase(), value));
+    }
+    Some(settings)
+}
+
+/// What follows the `]` of a section header. One inside the quoted name does not end it.
+fn after_header(header: &str) -> Option<&str> {
+    let mut quoted = false;
+    let mut chars = header.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ']' if !quoted => return Some(&header[at + 1..]),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A path written in a file of git, resolved. Joined to `base` it could stop looking like a network
+/// path, so it is checked before.
+fn follow(base: &Path, path: &Path) -> Result<PathBuf, ErrorKind> {
+    if is_network(path) {
         return Err(ErrorKind::InvalidData);
     }
     resolve(&base.join(path))
@@ -358,11 +490,12 @@ fn follow(base: &Path, path: &str) -> Result<PathBuf, ErrorKind> {
 
 /// `None` when the file is not there.
 fn read_line_file(path: &Path) -> Result<Option<String>, ErrorKind> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.kind()),
+    let path = match resolve(path) {
+        Ok(path) => path,
+        Err(ErrorKind::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
     };
+    let file = fs::File::open(path).map_err(|error| error.kind())?;
     let mut text = String::new();
     let read = file.take(MAX_BYTES + 1).read_to_string(&mut text);
     read.map_err(|error| error.kind())?;
@@ -372,15 +505,24 @@ fn read_line_file(path: &Path) -> Result<Option<String>, ErrorKind> {
     Ok(Some(text))
 }
 
-fn repository(folder: &Path) -> Option<PathBuf> {
-    let mut around = folder.ancestors();
-    let root =
-        around.find(|above| fs::symlink_metadata(above.join(".git")).is_ok() || is_bare(above));
-    root.map(Path::to_path_buf)
+/// Adds every folder from `folder` up that looks like a repository. Git skips the ones it finds
+/// invalid, so the nearest does not hide the others.
+fn add_repositories(folder: &Path, repositories: &mut Vec<PathBuf>) {
+    for above in folder.ancestors() {
+        let found = exists(&above.join(".git")) || is_bare(above);
+        if found && !repositories.iter().any(|known| known == above) {
+            repositories.push(above.to_path_buf());
+        }
+    }
 }
 
 /// What git takes for a repository without a `.git` entry.
 fn is_bare(folder: &Path) -> bool {
-    let has = |name: &str| folder.join(name).exists();
+    let has = |name: &str| exists(&folder.join(name));
     has("HEAD") && (has("commondir") || has("objects") && has("refs"))
+}
+
+/// Also true for a link, without following it.
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
