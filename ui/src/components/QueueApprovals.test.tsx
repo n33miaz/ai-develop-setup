@@ -694,6 +694,11 @@ it('clears an accepted task when only the refresh fails', async () => {
   fill('Fix the parser')
   add()
   expect(await panel.findByRole('alert')).toHaveTextContent(t('queue.savedRefreshFailed'))
+  // What was on the screen predates the task, so none of it stays usable.
+  expect(panel.queryByText(t('queue.stopped'))).toBeNull()
+  expect(panel.queryByText(t('queue.noTasks'))).toBeNull()
+  expect(panel.queryByRole('button', { name: t('queue.start') })).toBeNull()
+  expect(panel.queryByRole('button', { name: t('queue.add') })).toBeNull()
   fireEvent.click(panel.getByRole('button', { name: t('controls.refresh') }))
   expect(await panel.findByLabelText(t('queue.taskTitle'))).toHaveValue('')
 })

@@ -189,7 +189,11 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
         const missing = !action && code === QUEUE_NOT_CREATED
         if (!action) setQueue(missing ? 'missing' : undefined)
         if (missing) return null
-        if (saved) return 'queue.savedRefreshFailed'
+        if (saved) {
+          // The state on the screen predates the change.
+          setQueue(undefined)
+          return 'queue.savedRefreshFailed'
+        }
         if (action !== 'add') return refusals[code]
         setUnconfirmed(api.unconfirmedAdd())
         if (outdated.includes(code)) setQueue(undefined)
