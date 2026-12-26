@@ -722,6 +722,47 @@ fn a_wrong_code_typed_back_changes_nothing() {
 }
 
 #[test]
+fn a_confirmation_cannot_be_repeated_to_bring_back_a_replaced_code() {
+    let mut store = new_store().0;
+    let new = made(&store);
+    let replaced = Code::parse(&new.groups()).unwrap();
+    store.confirm_recovery_code(&new, &replaced).unwrap();
+    let current = new_code(&mut store);
+
+    let repeated = store.confirm_recovery_code(&new, &replaced);
+    assert_eq!(repeated, Err(RecoveryError::AlreadyConfirmed));
+    let policy = required(&private_folder());
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let target = private_folder().join("memory.db");
+    restore(&copy, &target, &TestVault::default(), NAME, Some(&current)).unwrap();
+    refused(&copy, &replaced, RecoveryError::WrongCode);
+}
+
+/// Before the two steps, a code was stored as soon as it was made, in a record without the mark.
+#[test]
+fn a_code_stored_without_confirmation_does_not_count_as_one() {
+    const UNMARK: &str = "UPDATE recovery SET sealed = substr(sealed, 2)";
+    let (store, copy, code) = copied();
+    let path = private_folder().join("memory.db");
+    restore(&copy, &path, &TestVault::with(&KEY), NAME, None).unwrap();
+    drop(store);
+    change(&path, UNMARK);
+    change(&copy, UNMARK);
+
+    let mut store = open(&path);
+    assert!(!store.has_recovery_code().unwrap());
+    let policy = required(&private_folder());
+    let refused = store.backup(&policy, PROFILE, None, NOW).unwrap_err();
+    assert_eq!(refused, CopyError::CodeRequired);
+    // An old copy still opens with the code it was made with.
+    let target = private_folder().join("memory.db");
+    restore(&copy, &target, &TestVault::default(), NAME, Some(&code)).unwrap();
+
+    new_code(&mut store);
+    store.backup(&policy, PROFILE, None, NOW).unwrap();
+}
+
+#[test]
 fn a_new_code_is_confirmed_only_in_its_own_store() {
     let new = made(&new_store().0);
     let typed = Code::parse(&new.groups()).unwrap();

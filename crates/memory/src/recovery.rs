@@ -6,11 +6,12 @@ use crate::store::{MemoryError, Store};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_storage::StorageError;
 use ads_storage::cipher::{
-    AssociatedData, ChainKey, CipherError, Ciphertext, KeyId, KeyProvider, SecretKey, decrypt,
-    encrypt_with, verify_key_check_with,
+    AssociatedData, ChainKey, CipherError, Ciphertext, DATA_TAG_BYTES, KeyId, KeyProvider,
+    SecretKey, decrypt, encrypt_with, verify_key_check_with,
 };
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::fmt;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -27,6 +28,12 @@ const GROUP: usize = 5;
 /// The largest prime that fits in two characters: with weights below it, one wrong character or
 /// two swapped ones always change the sum.
 const CHECK_PRIME: usize = 1021;
+
+/// First byte of a sealed key that was stored after its code was typed back.
+const CONFIRMED: u8 = 1;
+/// That byte, the nonce, the 32 bytes of the memory key and the tag. A record stored without
+/// confirmation has no first byte, so it is one byte shorter.
+const CONFIRMED_BYTES: usize = 1 + 24 + 32 + DATA_TAG_BYTES;
 
 const WRAP_LABEL: &[u8] = b"urn:ads:memory:recovery-key:1";
 const STORE_LABEL: &[u8] = b"urn:ads:memory:recovery-store:1";
@@ -47,6 +54,8 @@ pub enum RecoveryError {
     OtherKey,
     /// The code typed back is not the new one.
     NotConfirmed,
+    /// The new code was already confirmed once.
+    AlreadyConfirmed,
     Vault(VaultError),
     Memory(MemoryError),
 }
@@ -61,6 +70,7 @@ impl fmt::Display for RecoveryError {
             Self::NoKey => "the vault has no memory key",
             Self::OtherKey => "the vault has another memory key; it was not replaced",
             Self::NotConfirmed => "the typed code is not the new one; nothing was changed",
+            Self::AlreadyConfirmed => "the new code was already confirmed; nothing was changed",
             Self::Vault(error) => return write!(f, "memory: {error}"),
             Self::Memory(error) => return error.fmt(f),
         };
@@ -173,6 +183,8 @@ pub struct NewCode {
     code: Code,
     /// The memory key under this code.
     sealed: Vec<u8>,
+    /// A second confirmation would bring the code back after another one replaced it.
+    confirmed: Cell<bool>,
 }
 
 impl fmt::Debug for NewCode {
@@ -226,6 +238,12 @@ pub(crate) fn sealed_key(c: &Connection) -> Result<Option<Vec<u8>>, MemoryError>
     Ok(c.query_row("SELECT sealed FROM recovery", [], |row| row.get(0))?)
 }
 
+/// The sealed key without its mark; `None` for a record stored without confirmation.
+fn unmarked(sealed: &[u8]) -> Option<&[u8]> {
+    let marked = sealed.len() == CONFIRMED_BYTES;
+    sealed.strip_prefix(&[CONFIRMED]).filter(|_| marked)
+}
+
 /// How a store names its key and recognizes it.
 #[derive(PartialEq, Eq)]
 pub(crate) struct KeyFields {
@@ -258,7 +276,8 @@ pub(crate) fn open_key(code: &Code, contents: &Contents) -> Result<Secret, Recov
     if code.0[SECRET_BYTES..] != store_mark(&contents.key.check) {
         return Err(RecoveryError::OtherStore);
     }
-    let sealed = split(&contents.key.id, sealed)?;
+    // A code from before confirmation still opens its copies.
+    let sealed = split(&contents.key.id, unmarked(sealed).unwrap_or(sealed))?;
     let data = AssociatedData(&[Some(WRAP_LABEL), Some(&contents.key.check)]);
     let mut key = decrypt(&Wrapping(code), &data, &sealed).map_err(|error| match error {
         CipherError::Authentication => RecoveryError::WrongCode,
@@ -270,10 +289,11 @@ pub(crate) fn open_key(code: &Code, contents: &Contents) -> Result<Secret, Recov
 }
 
 impl Store {
-    /// Whether a recovery code exists. With `backup.recovery_code = "required"`, the recorder
+    /// Whether a confirmed recovery code exists. With `backup.recovery_code = "required"`, the recorder
     /// must stay off until it does.
     pub fn has_recovery_code(&self) -> Result<bool, MemoryError> {
-        Ok(sealed_key(&self.connection)?.is_some())
+        let sealed = sealed_key(&self.connection)?;
+        Ok(sealed.is_some_and(|sealed| unmarked(&sealed).is_some()))
     }
 
     /// Makes a recovery code and stores nothing: the previous code, if any, stays valid until
@@ -291,13 +311,18 @@ impl Store {
         let data = AssociatedData(&[Some(WRAP_LABEL), Some(&store.check)]);
         let id = KeyId::new(&store.id)?;
         let sealed = encrypt_with(&id, &code.wrapping_key(), &data, key.expose())?;
-        let sealed = [&sealed.nonce[..], &sealed.bytes].concat();
-        Ok(NewCode { code, sealed })
+        let sealed = [&[CONFIRMED][..], &sealed.nonce, &sealed.bytes].concat();
+        let confirmed = Cell::new(false);
+        Ok(NewCode {
+            code,
+            sealed,
+            confirmed,
+        })
     }
 
     /// Keeps the memory key sealed under `new`, so that each later backup carries it, when its
     /// owner gave the same code back as `typed`. After an error nothing is changed, and the code
-    /// can be typed again.
+    /// can be typed again. A new code is confirmed only once.
     ///
     /// It replaces the previous code for this store and its next copies. Copies made before
     /// still open only with the code that was current then, so the owner keeps that one for as
@@ -307,6 +332,9 @@ impl Store {
         new: &NewCode,
         typed: &Code,
     ) -> Result<(), RecoveryError> {
+        if new.confirmed.get() {
+            return Err(RecoveryError::AlreadyConfirmed);
+        }
         if *typed.0 != *new.code.0 {
             return Err(RecoveryError::NotConfirmed);
         }
@@ -317,6 +345,7 @@ impl Store {
         }
         schema::put_recovery(&tx, &new.sealed)?;
         tx.commit()?;
+        new.confirmed.set(true);
         // The code is good even when another process holds the log.
         let _ = self.truncate_log();
         Ok(())
