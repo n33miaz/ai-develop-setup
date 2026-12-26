@@ -115,8 +115,7 @@ class WorkflowContractTest(unittest.TestCase):
             return [scope for scope in write_grants(text) if scope in ("statuses", "checks", "write-all")]
 
         for path in workflow_files():
-            _, jobs = workflow_jobs(path)
-            header = path.read_text(encoding="utf-8").split("\njobs:\n", 1)[0]
+            header, jobs = workflow_jobs(path)
             with self.subTest(workflow=path.name):
                 self.assertEqual(grants(header), [])
                 for name, job in jobs.items():
@@ -127,10 +126,9 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_only_the_coauthor_job_can_dispatch_workflows(self):
         for path in workflow_files():
-            text = path.read_text(encoding="utf-8")
-            _, jobs = workflow_jobs(path)
+            header, jobs = workflow_jobs(path)
             with self.subTest(workflow=path.name):
-                self.assertNotIn("actions", write_grants(text.split("\njobs:\n", 1)[0]))
+                self.assertNotIn("actions", write_grants(header))
                 for name, job in jobs.items():
                     allowed = path == WORKFLOW and name == "coauthor"
                     self.assertEqual("actions" in write_grants(job), allowed, name)

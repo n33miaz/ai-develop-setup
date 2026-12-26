@@ -16,25 +16,49 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 _WRITE_GRANT = re.compile(r"""(?<![\w-])["']?([\w-]+)["']?[ \t]*:[ \t]*["']?write(?![\w-])""")
 _WRITE_ALL = re.compile(r"(?<![\w-])write-all(?![\w-])")
 
+# The keys that GitHub documents for the top level of a workflow.
+_TOP_LEVEL_KEYS = ("name", "run-name", "on", "permissions", "env", "defaults", "concurrency", "jobs")
+
 
 def workflow_files():
     return sorted(WORKFLOWS.glob("*.y*ml"))
 
 
+def _top_level(path):
+    """Lines of each top-level key of a workflow, by key and in order; None holds what comes before the first key.
+
+    A line in column 0 that is not a comment and not a plain, documented and new key raises ValueError.
+    """
+    sections = {None: []}
+    lines = sections[None]
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").removesuffix("\n").split("\n"), 1):
+        if line.strip(" \t") and line[0] not in " \t#":
+            key = re.match(r"([A-Za-z0-9_-]+):(?:[ \t]|$)", line)
+            if not key or key[1] not in _TOP_LEVEL_KEYS:
+                raise ValueError(f"unsupported top-level line in {path.name}:{number}: {line}")
+            if key[1] in sections:
+                raise ValueError(f"repeated top-level key in {path.name}:{number}: {line}")
+            lines = sections[key[1]] = []
+        lines.append(line)
+    return sections
+
+
 def workflow_jobs(path):
-    """Top-level keys around `jobs:`, and body of each job, split by the two-column indent under it."""
-    header, body = path.read_text(encoding="utf-8").split("\njobs:\n", 1)
-    # A workflow may have other keys below its jobs.
-    after = re.search(r"""(?m)^["']?[\w-]+["']?[ \t]*:""", body)
-    if after:
-        header, body = f"{header}\n{body[after.start():]}", body[: after.start()]
+    """Top level of a workflow without `jobs`, and body of each job, split by the two-column indent under it."""
+    sections = _top_level(path)
+    if "jobs" not in sections:
+        raise ValueError(f"no top-level `jobs` in {path.name}")
+    first, *body = sections.pop("jobs")
+    if _strip_yaml_comments(first).strip() != "jobs:":
+        raise ValueError(f"unsupported value of `jobs` in {path.name}: {first}")
     jobs, name = {}, None
-    for line in body.splitlines():
+    for line in body:
         if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
             name = line.strip()[:-1]
             jobs[name] = []
         elif name:
             jobs[name].append(line)
+    header = "\n".join(line for lines in sections.values() for line in lines)
     return header, {key: "\n".join(lines) for key, lines in jobs.items()}
 
 

@@ -337,9 +337,8 @@ class EveryWorkflowTest(unittest.TestCase):
     def test_a_workflow_environment_leaves_the_outputs_unknown(self):
         changes = self.deciding('[ "$MODE" != develop ]')
         self.assertEqual(self.unwritten(self.after_changes(changes)), [])
-        for env in ("env:\n  MODE: develop\n", '"env":\n  MODE: develop\n'):
-            with self.subTest(env):
-                self.assertEqual(self.unwritten(self.after_changes(changes, env)), [("0.yml", "w", "k")])
+        found = self.unwritten(self.after_changes(changes, "env:\n  MODE: develop\n"))
+        self.assertEqual(found, [("0.yml", "w", "k")])
 
     @unittest.skipUnless(bash_path(), "requires bash")
     def test_workflow_defaults_leave_the_outputs_unknown(self):
