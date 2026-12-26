@@ -1,16 +1,17 @@
 // Reads the text of pictures of the screen.
 // find-text <text> <shape> <picture>...   prints the first picture that shows the text with that shape,
 //                                         portrait or landscape, and the clockwise turn that makes it upright
-// find-text --layout <picture>            prints each line of text with its box, in pixels
+// find-text --layout <picture>            prints each line of text with its box, in pixels; fails when it cannot
+//                                         read the picture
 import Foundation
 import ImageIO
 import Vision
 
-func size(_ path: String) -> (width: Int, height: Int) {
+func size(_ path: String) -> (width: Int, height: Int)? {
     let url = URL(fileURLWithPath: path) as CFURL
     guard let source = CGImageSourceCreateWithURL(url, nil),
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-    else { return (1, 1) }
+    else { return nil }
     return (image.width, image.height)
 }
 
@@ -27,7 +28,10 @@ func text(_ observation: VNRecognizedTextObservation) -> String {
 
 let arguments = CommandLine.arguments
 if arguments[1] == "--layout" {
-    let image = size(arguments[2])
+    guard let image = size(arguments[2]) else {
+        FileHandle.standardError.write(Data("cannot read \(arguments[2])\n".utf8))
+        exit(1)
+    }
     print("  picture \(image.width)x\(image.height)")
     for observation in read(arguments[2]) {
         // Vision counts from the bottom left corner.
@@ -41,7 +45,7 @@ if arguments[1] == "--layout" {
 let wanted = arguments[1].lowercased()
 let landscape = arguments[2] == "landscape"
 for path in arguments.dropFirst(3) {
-    let (width, height) = size(path)
+    guard let (width, height) = size(path) else { continue }
     var turns: [(CGImagePropertyOrientation, Int)] = [(.up, 0)]
     // Vision also reads upside down text: the turn that fits "Rotate Left" goes first.
     if landscape && height > width { turns = [(.left, 270), (.right, 90)] }
