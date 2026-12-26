@@ -1,0 +1,268 @@
+//! Carries an approval from one machine profile to a clean one through an exported file.
+
+#[path = "common/temp.rs"]
+mod temp;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use ads_contracts::{
+    CommonAbspathV2, RecordOrganizePlanV1, RecordOrganizePlanV1EntryName,
+    RecordOrganizePlanV1Moves, RecordOrganizePortableV1,
+};
+use ads_core::gate::{AbsPath, GatePolicy, HostFacts};
+use ads_core::organize::portable::PortableError;
+use ads_core::organize::{self, Fence, OrganizePolicy, PlanError, VerifyError};
+use ads_daemon::organize::{OrganizeError, OrganizeService};
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// One machine: its own home, CLI profile and product folder, all inside a test folder that
+/// is also the work root, so only the protections can refuse what lies in it.
+struct Machine {
+    base: PathBuf,
+    home: PathBuf,
+    cli_profile: PathBuf,
+    product: PathBuf,
+}
+
+impl Machine {
+    fn new(name: &str) -> Self {
+        let base = temp::directory().join(format!(
+            "organize-portable-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let home = base.join("home-of-the-owner");
+        let cli_profile = base.join("cli-profile");
+        let product = base.join("product-state");
+        for dir in [&home, &cli_profile, &product] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        Self {
+            base,
+            home,
+            cli_profile,
+            product,
+        }
+    }
+
+    fn folder(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let folder = self.base.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        for (file, content) in files {
+            fs::write(folder.join(file), content).unwrap();
+        }
+        folder
+    }
+
+    fn gate(&self) -> GatePolicy {
+        GatePolicy::from_toml_str(
+            "",
+            &HostFacts {
+                user_home: self.home.to_str().unwrap(),
+            },
+        )
+        .unwrap()
+        .with_work_roots(vec![abs(&self.base)])
+        .with_product_paths([abs(&self.product)])
+    }
+
+    fn service(&self) -> OrganizeService {
+        OrganizeService::new(
+            true,
+            OrganizePolicy::recommended(),
+            self.gate(),
+            vec![abs(&self.cli_profile)],
+        )
+    }
+}
+
+fn abs(path: &Path) -> AbsPath {
+    AbsPath::parse(path.to_str().unwrap()).unwrap()
+}
+
+/// Every file under `dir` with its content, outside the backup folder.
+fn files(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with(".ads-backup") {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, found);
+            } else {
+                let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
+                found.insert(
+                    relative.replace('\\', "/"),
+                    fs::read_to_string(&path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(dir, dir, &mut found);
+    found
+}
+
+fn expected(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+    files
+        .iter()
+        .map(|(name, content)| ((*name).to_owned(), (*content).to_owned()))
+        .collect()
+}
+
+fn with_root(plan: &RecordOrganizePlanV1, root: &Path) -> RecordOrganizePlanV1 {
+    let mut fields = plan.clone().into_fields();
+    fields.root = CommonAbspathV2::new(abs(root).to_string()).unwrap();
+    RecordOrganizePlanV1::new(fields).unwrap()
+}
+
+const APPROVED: [&str; 3] = ["photo.jpg", "report.pdf", "song.mp3"];
+
+#[test]
+fn an_exported_file_is_planned_applied_and_verified_on_a_clean_profile() {
+    let first = Machine::new("a");
+    let source = first.folder(
+        "downloads",
+        &[
+            ("photo.jpg", "a-photo"),
+            ("report.pdf", "a-report"),
+            ("song.mp3", "a-song"),
+            ("private-diary.txt", "a-diary"),
+            (".env", "PLACEHOLDER_NAME=placeholder-value"),
+        ],
+    );
+    let service = first.service();
+    let plan = service.dry_run(&source).unwrap();
+    let record = service.export(&plan, &APPROVED).unwrap();
+    let exported = first.base.join("organization.json");
+    fs::write(&exported, serde_json::to_string_pretty(&record).unwrap()).unwrap();
+
+    // The whole file, so nothing else (path, identifier, content, other name) can be in it.
+    let text = fs::read_to_string(&exported).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({"version": 1, "items": [
+            {"source": "photo.jpg", "category": "images"},
+            {"source": "report.pdf", "category": "documents"},
+            {"source": "song.mp3", "category": "audio"},
+        ]})
+    );
+
+    let second = Machine::new("b");
+    let start = [
+        ("photo.jpg", "b-photo"),
+        ("report.pdf", "b-report"),
+        ("song.mp3", "b-song"),
+        ("unrelated.zip", "b-zip"),
+    ];
+    let target = second.folder("inbox", &start);
+    let service = second.service();
+    let record: RecordOrganizePortableV1 = serde_json::from_str(&text).unwrap();
+    let imported = service.import(&target, &record).unwrap();
+
+    assert!(imported.plan.dry_run);
+    assert!(imported.plan.moves.as_slice().iter().all(|m| !m.consent));
+    assert_eq!(imported.matched.approvable, APPROVED);
+    assert!(imported.matched.unmatched.is_empty());
+    assert_eq!(files(&target), expected(&start));
+
+    let gate = second.gate();
+    let profiles = [abs(&second.cli_profile)];
+    let fence = Fence {
+        gate: &gate,
+        cli_profiles: &profiles,
+    };
+    organize::verify(&imported.plan, &OrganizePolicy::recommended(), &fence).unwrap();
+
+    let names: Vec<&str> = imported
+        .matched
+        .approvable
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let outcome = service.apply(&target, &imported.plan, &names).unwrap();
+
+    assert!(outcome.failed.is_none());
+    assert!(outcome.not_attempted.is_empty());
+    assert_eq!(
+        files(&target),
+        expected(&[
+            ("images/photo.jpg", "b-photo"),
+            ("documents/report.pdf", "b-report"),
+            ("audio/song.mp3", "b-song"),
+            ("unrelated.zip", "b-zip"),
+        ])
+    );
+    let moved: Vec<&str> = outcome.moved.iter().map(|m| m.source.as_str()).collect();
+    assert_eq!(moved, APPROVED);
+    for item in &outcome.moved {
+        assert_eq!(
+            fs::read(target.join(&item.backup)).unwrap(),
+            fs::read(target.join(&item.destination)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn nothing_is_exported_from_or_imported_into_a_protected_folder() {
+    let machine = Machine::new("protected");
+    let source = machine.folder("downloads", &[("photo.jpg", "bytes")]);
+    let service = machine.service();
+    let plan = service.dry_run(&source).unwrap();
+    let record = service.export(&plan, &["photo.jpg"]).unwrap();
+
+    let protected = [
+        machine.home.clone(),
+        machine.cli_profile.clone(),
+        machine.cli_profile.join("nested"),
+        machine.product.clone(),
+        machine.base.join(".claude-second"),
+        machine.base.join("repository").join(".git"),
+    ];
+    for folder in &protected {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("photo.jpg"), "kept").unwrap();
+
+        let refused = service.export(&with_root(&plan, folder), &["photo.jpg"]);
+        assert!(refused.is_err(), "exported from {folder:?}");
+        let refused = service.import(folder, &record);
+        assert!(refused.is_err(), "imported into {folder:?}");
+        assert_eq!(files(folder)["photo.jpg"], "kept");
+    }
+}
+
+#[test]
+fn credential_and_hidden_files_cannot_be_exported() {
+    let machine = Machine::new("secrets");
+    let login = machine.folder("login", &[("photo.jpg", "bytes"), ("auth.json", "{}")]);
+    let service = machine.service();
+    assert!(matches!(
+        service.dry_run(&login),
+        Err(OrganizeError::Plan(PlanError::RootIsCliConfig))
+    ));
+
+    let source = machine.folder("downloads", &[("photo.jpg", "bytes"), (".env", "A=b")]);
+    let plan = service.dry_run(&source).unwrap();
+    assert!(matches!(
+        service.export(&plan, &[".env"]),
+        Err(OrganizeError::Portable(_))
+    ));
+
+    // A plan edited by hand to move a credential file is refused whole.
+    let mut fields = plan.into_fields();
+    let mut moves = fields.moves.into_vec();
+    moves[0].source = RecordOrganizePlanV1EntryName::new("auth.json").unwrap();
+    fields.moves = RecordOrganizePlanV1Moves::new(moves).unwrap();
+    let edited = RecordOrganizePlanV1::new(fields).unwrap();
+    assert!(matches!(
+        service.export(&edited, &["auth.json"]),
+        Err(OrganizeError::Portable(PortableError::Refused(
+            VerifyError::Move { index: 0 }
+        )))
+    ));
+}
