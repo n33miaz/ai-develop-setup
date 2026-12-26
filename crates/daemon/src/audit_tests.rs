@@ -1433,6 +1433,21 @@ fn binding_lock_refuses_a_second_holder_until_release() {
     assert!(lock_binding(&directory).is_ok());
 }
 
+// A child process being started holds a copy of the handle until it runs its program; the copy
+// shares the lock, so closing the original must not be enough.
+#[test]
+fn a_dropped_lock_is_released_while_a_copy_of_its_handle_lives() {
+    let directory = fixture();
+    for take in [take_binding, take_runtime] {
+        let lock = take(&directory).unwrap();
+        let copy = lock.0.try_clone().unwrap();
+        drop(lock);
+        let next = take(&directory);
+        drop(copy);
+        next.unwrap();
+    }
+}
+
 /// The part this test binary plays in `pin_is_serialized_across_processes_and_database_paths`.
 #[cfg(windows)]
 const PIN_ROLE: &str = "ADS_TEST_PIN_ROLE";
