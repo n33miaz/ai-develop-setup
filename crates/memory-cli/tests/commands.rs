@@ -319,6 +319,23 @@ fn export_writes_the_filtered_events_and_never_replaces_a_file() {
     assert_eq!(value["encrypted"], false);
 }
 
+/// Windows gives the file its name without a hard link.
+#[cfg(unix)]
+#[test]
+fn a_target_disk_without_hard_links_is_refused() {
+    const NOT_PERMITTED: i32 = 1;
+    let fixture = fixture("");
+    let folder = exports(&fixture);
+    let target = folder.join("out.jsonl");
+    let failure = std::io::Error::from_raw_os_error(NOT_PERMITTED);
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let to = ["--to", target.to_str().unwrap()];
+    let (code, message) = call(&fixture, export::answer, &to);
+    assert_eq!(code, REFUSED, "{message}");
+    assert!(message.contains("hard links"), "{message}");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
 #[test]
 fn delete_counts_first_and_applies_only_with_the_code() {
     for selection in [
@@ -560,7 +577,49 @@ fn delete_is_refused_while_an_event_cannot_be_stored() {
     other.execute_batch("ROLLBACK").unwrap();
     assert_eq!(code, REFUSED);
     assert!(message.contains("wait"), "{message}");
+    assert!(message.contains("try again"), "{message}");
     assert_eq!(fixture.spooled().len(), 1);
+}
+
+/// No later try can store such an entry, so the answer says where it is.
+#[test]
+fn delete_names_the_waiting_folder_when_an_entry_never_opens() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    let folder = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    fs::create_dir(folder.join("subfolder")).unwrap();
+    let selection = ["--session", "session-1"];
+    let shown = folder.display().to_string();
+    let (code, message) = call(&fixture, delete::answer, &selection);
+    assert_eq!(code, REFUSED);
+    assert!(message.contains(&shown), "{message}");
+    assert!(!message.contains("try again"), "{message}");
+    let (code, refused) = json(&fixture, delete::answer, &selection);
+    assert_eq!((code, &refused["waiting"]), (REFUSED, &1.into()));
+    assert!(refused["error"].as_str().unwrap().contains(&shown));
+    assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 2));
+
+    fs::remove_dir(folder.join("subfolder")).unwrap();
+    assert_eq!(call(&fixture, delete::answer, &selection).0, DONE);
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_names_the_waiting_folder_when_a_file_is_not_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    let folder = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    let file = folder.join(fixture.spooled().remove(0));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let selection = ["--session", "session-1"];
+    let (code, message) = call(&fixture, delete::answer, &selection);
+    assert_eq!(code, REFUSED);
+    assert!(message.contains(&folder.display().to_string()), "{message}");
+    assert_eq!(fixture.spooled().len(), 1);
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(call(&fixture, delete::answer, &selection).0, DONE);
 }
 
 #[test]

@@ -2,20 +2,16 @@
 
 use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, Identity, is_network_path};
+use ads_private_dir::{ControlDir, Identity, is_network_path, lacks_hard_links};
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(windows)]
-use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
 
 /// The format of the file, with its version; the first line has it.
 pub const FORMAT: &str = "urn:ads:memory:export:1";
@@ -150,13 +146,13 @@ pub fn export(
     target: &Path,
     page_events: NonZeroU32,
 ) -> Result<Exported, ExportError> {
-    let folder = hold_folder(store, policy, target)?;
-    if fs::symlink_metadata(target).is_ok() {
+    let (folder, name) = hold_folder(policy, target)?;
+    if folder.has_entry(name)? {
         return Err(ExportError::TargetExists);
     }
     let mut partial = Partial::create(&folder)?;
     let done = write_file(store, policy, filter, page_events, &partial.file)
-        .and_then(|exported| partial.publish(&folder, target).map(|()| exported));
+        .and_then(|exported| partial.publish(name).map(|()| exported));
     if done.is_err() {
         partial.remove().map_err(|_| ExportError::FileLeft)?;
     }
@@ -372,14 +368,23 @@ fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
         .map_err(|_| StorageError::Tampered.into())
 }
 
-/// Holds the folder of `target` after the checks the store makes for its own, and refuses one
-/// that the policy excludes, by its given path or by its real one. Refuses the name of a journal
-/// of the store. Creates nothing.
-fn hold_folder(
-    store: &Store,
+/// The name of the database whose journal would have this name.
+fn journal_of(name: &str) -> Option<&str> {
+    let (file, suffix) = name.rsplit_once('-')?;
+    let mut journals = ["journal", "wal", "shm"].iter();
+    let named = journals.any(|known| suffix.eq_ignore_ascii_case(known));
+    (named && !file.is_empty()).then_some(file)
+}
+
+/// Holds the folder of `target` and gives the name of the file in it, after the checks the store
+/// makes for its own. Refuses a folder that the policy excludes, by its given path or by its real
+/// one. The real one is that of the folder already held, so a link that changes meanwhile does not
+/// separate the two. Refuses the name of a journal of a file in that folder, such as the store.
+/// Creates nothing.
+fn hold_folder<'a>(
     policy: &MemoryLayersPolicy,
-    target: &Path,
-) -> Result<ControlDir, ExportError> {
+    target: &'a Path,
+) -> Result<(ControlDir, &'a str), ExportError> {
     let name = target.file_name().and_then(|name| name.to_str());
     // A colon would name a stream of another file on Windows.
     let name = name.filter(|name| !name.contains(':'));
@@ -396,108 +401,86 @@ fn hold_folder(
     if policy.in_work_folder(&given) {
         return Err(ExportError::TargetExcluded);
     }
-    let real = folder.canonicalize()?;
+    if !Identity::current()?.creates_as_user() {
+        return Err(MemoryError::ElevatedSession.into());
+    }
+    let held = ControlDir::open_user_owned(folder, false)?;
+    let real = held.real_path()?;
     if is_network_path(&real) {
         return Err(MemoryError::NetworkPath.into());
     }
     if policy.in_work_folder(&real.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
     }
-    // The store does not open beside a journal that is not its own.
-    let file = Path::new(store.connection.path().unwrap_or_default()).canonicalize()?;
-    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
-    if let Some(suffix) = lower(&real.join(name)).strip_prefix(&lower(&file))
-        && matches!(suffix, "-journal" | "-wal" | "-shm")
+    // A store does not open beside a journal that is not its own. The held folder tells whether the
+    // file of that journal is there, so no path to the store is resolved again.
+    if let Some(file) = journal_of(name)
+        && held.has_entry(file)?
     {
         return Err(MemoryError::InvalidPath.into());
     }
-    if !Identity::current()?.creates_as_user() {
-        return Err(MemoryError::ElevatedSession.into());
-    }
-    Ok(ControlDir::open_user_owned(folder, false)?)
+    Ok((held, name))
 }
 
 /// The file while it is written, under a name of its own. Removed when dropped, unless published.
-struct Partial {
+/// Every step is relative to the folder that was checked.
+struct Partial<'a> {
+    folder: &'a ControlDir,
     /// On Windows, the one handle that can rename or remove the file. Another program cannot open
     /// it in a way that refuses the removal.
     file: File,
-    #[cfg(unix)]
-    path: PathBuf,
+    name: String,
     exists: bool,
 }
 
-impl Partial {
-    fn create(folder: &ControlDir) -> Result<Self, ExportError> {
+impl<'a> Partial<'a> {
+    fn create(folder: &'a ControlDir) -> Result<Self, ExportError> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| MemoryError::from(CipherError::Random))?;
         let name = format!(".ads-export-{:032x}.tmp", u128::from_ne_bytes(random));
-        let path = folder.path().join(&name);
-        // Created private; the name is random, so the file is new.
-        let file = folder.lock_file(&name)?;
-        #[cfg(windows)]
-        let file = {
-            const GENERIC_WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
-            const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
-            let held = OpenOptions::new()
-                .access_mode(GENERIC_WRITE_AND_DELETE)
-                .share_mode(SHARE_READ_AND_WRITE)
-                .open(&path);
-            drop(file);
-            if held.is_err() {
-                fs::remove_file(&path).map_err(|_| ExportError::FileLeft)?;
-            }
-            held?
-        };
         Ok(Self {
-            file,
-            #[cfg(unix)]
-            path,
+            folder,
+            file: folder.create_new_file(&name)?,
+            name,
             exists: true,
         })
     }
 
     /// Gives the complete file its name, and never replaces a file that appeared under that name
     /// meanwhile.
-    #[cfg(windows)]
-    fn publish(&mut self, folder: &ControlDir, target: &Path) -> Result<(), ExportError> {
-        const BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT: u32 = 0x0200_0000 | 0x0020_0000;
-        let name = target.file_name().and_then(|name| name.to_str());
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT)
-            .open(folder.path())?;
-        let name = name.ok_or(MemoryError::InvalidPath)?;
-        ads_private_dir::publish_new(&self.file, &directory, name)?;
-        self.exists = false;
-        Ok(())
-    }
-
-    /// Gives the complete file its name. A link, unlike a rename, never replaces a file that
-    /// appeared under that name meanwhile.
-    #[cfg(unix)]
-    fn publish(&mut self, folder: &ControlDir, target: &Path) -> Result<(), ExportError> {
-        fs::hard_link(&self.path, target)?;
-        let finished = self.remove().and_then(|()| folder.sync_directory());
-        if finished.is_err() {
-            fs::remove_file(target).map_err(|_| ExportError::FileLeft)?;
+    fn publish(&mut self, name: &str) -> Result<(), ExportError> {
+        let named = self.folder.name_new_file(&self.file, &self.name, name);
+        named.map_err(|error| match lacks_hard_links(&error) {
+            true => MemoryError::NoHardLink.into(),
+            false => ExportError::from(error),
+        })?;
+        // Windows renamed it. On Unix the first name is still there.
+        #[cfg(windows)]
+        {
+            self.exists = false;
         }
-        Ok(finished?)
+        #[cfg(unix)]
+        {
+            let finished = self.remove().and_then(|()| self.folder.sync_directory());
+            if finished.is_err() {
+                let removed = self.folder.remove_new_file(&self.file, name);
+                removed.map_err(|_| ExportError::FileLeft)?;
+            }
+            finished?;
+        }
+        Ok(())
     }
 
     fn remove(&mut self) -> io::Result<()> {
         if self.exists {
-            #[cfg(windows)]
-            ads_private_dir::remove_open(&self.file)?;
-            #[cfg(unix)]
-            fs::remove_file(&self.path)?;
+            self.folder.remove_new_file(&self.file, &self.name)?;
             self.exists = false;
         }
         Ok(())
     }
 }
 
-impl Drop for Partial {
+impl Drop for Partial<'_> {
     fn drop(&mut self) {
         let _ = self.remove();
     }

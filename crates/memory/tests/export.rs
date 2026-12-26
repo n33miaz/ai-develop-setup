@@ -379,6 +379,94 @@ fn a_link_does_not_hide_an_excluded_target() {
     assert!(names(&real.join("sub")).is_empty());
 }
 
+/// Makes `link` lead to the folder `to`. On Windows it is a junction, which needs no privilege.
+fn point(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(link);
+        std::os::unix::fs::symlink(to, link).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(link);
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, to])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Two private folders, each with a private `sub`, and a link that leads to the first one.
+fn two_folders_and_a_link(folder: &Path) -> [PathBuf; 3] {
+    let [first, second, link] = ["first", "second", "link"].map(|name| folder.join(name));
+    for path in [&first, &second] {
+        ControlDir::open_user_owned(path, true).unwrap();
+        ControlDir::open_user_owned(&path.join("sub"), true).unwrap();
+    }
+    point(&link, &first);
+    [first, second, link]
+}
+
+/// The checks and the file are of one folder, whatever the link in the way becomes.
+#[test]
+fn a_link_that_changes_before_the_folder_is_opened_does_not_hide_an_excluded_one() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let [first, second, link] = two_folders_and_a_link(&folder);
+    let policy = policy(true, &[second.to_str().unwrap()]);
+    let target = link.join("sub/out.jsonl");
+    let to = second.clone();
+    ads_private_dir::BEFORE_OPEN.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || point(&link, &to)));
+    });
+    let done = export(&store, &policy, &Filter::default(), &target, PAGE);
+    assert_eq!(done, Err(ExportError::TargetExcluded));
+    for path in [first, second] {
+        assert!(names(&path.join("sub")).is_empty(), "{path:?}");
+    }
+}
+
+/// The file is published, or removed, in the folder that was checked.
+#[test]
+fn a_link_that_changes_during_the_export_does_not_move_the_file() {
+    for damaged in [false, true] {
+        let folder = folder();
+        let keys = Keys::default();
+        let mut store = open_with(&folder, keys.clone());
+        store.write(&many()).unwrap();
+        if damaged {
+            let raw = Connection::open(folder.join("memory.db")).unwrap();
+            let sql = "UPDATE event SET title = zeroblob(64) WHERE id = 'e00'";
+            assert_eq!(raw.execute(sql, []).unwrap(), 1);
+        }
+        let [first, second, link] = two_folders_and_a_link(&folder);
+        let target = link.join("sub/out.jsonl");
+        let (checked, to) = (first.join("sub"), second.clone());
+        let act = move || {
+            assert!(partial_file(&checked).is_some(), "the export is running");
+            point(&link, &to);
+        };
+        *keys.0.lock().unwrap() = Some((60, Box::new(act)));
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert!(keys.0.lock().unwrap().is_none(), "the link changed");
+        let expected: &[&str] = if damaged {
+            let tampered = MemoryError::Storage(StorageError::Tampered);
+            assert_eq!(done, Err(ExportError::Store(tampered)));
+            &[]
+        } else {
+            assert_eq!(done.unwrap().events, 40);
+            assert_eq!(read_back(&first.join("sub/out.jsonl")).1.len(), 40);
+            &["out.jsonl"]
+        };
+        assert_eq!(names(&first.join("sub")), expected);
+        assert!(names(&second.join("sub")).is_empty());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_folder_must_be_private_and_the_file_is() {
@@ -837,6 +925,30 @@ fn a_reader_of_the_temporary_file_does_not_make_it_stay_unnoticed() {
     }
 }
 
+/// Linux answers EPERM on such a disk, which is not a refusal of the private folder.
+#[cfg(unix)]
+#[test]
+fn a_disk_without_hard_links_is_reported_as_one() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let target = folder.join("out.jsonl");
+    let run = |code| {
+        let failure = std::io::Error::from_raw_os_error(code);
+        ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert!(names(&folder).is_empty(), "{code}");
+        done
+    };
+    const NOT_PERMITTED: i32 = 1;
+    const ACCESS_DENIED: i32 = 13;
+    let no_link = ExportError::Store(MemoryError::NoHardLink);
+    assert_eq!(run(NOT_PERMITTED), Err(no_link));
+    let not_private = ExportError::Store(MemoryError::NotPrivate);
+    assert_eq!(run(ACCESS_DENIED), Err(not_private));
+}
+
 /// A folder in the place of the temporary file can be neither published nor removed as a file.
 #[cfg(unix)]
 #[test]
@@ -919,6 +1031,48 @@ fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
         PAGE,
     )
     .unwrap();
+}
+
+/// The store is where it was opened, whatever the link in the way becomes.
+#[test]
+fn a_link_that_changes_after_the_store_opens_does_not_free_the_name_of_a_journal() {
+    for other_store in [false, true] {
+        let folder = folder();
+        let [first, second, link] = two_folders_and_a_link(&folder);
+        if other_store {
+            drop(open(&second.join("sub")));
+        }
+        let mut store = open(&link.join("sub"));
+        store.write(&many()).unwrap();
+        point(&link, &second);
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let target = first.join(format!("sub/memory.db{suffix}"));
+            let (policy, all) = (policy(true, &[]), Filter::default());
+            let done = export(&store, &policy, &all, &target, PAGE);
+            let refused = ExportError::Store(MemoryError::InvalidPath);
+            assert_eq!(done, Err(refused), "{suffix} {other_store}");
+        }
+    }
+}
+
+/// The store goes with its folder, and another one may take the old path. Windows refuses to
+/// rename a folder with open files.
+#[cfg(unix)]
+#[test]
+fn a_store_folder_that_moves_keeps_the_names_of_its_journals() {
+    let folder = folder();
+    let [first, second, _] = two_folders_and_a_link(&folder);
+    let mut store = open(&first.join("sub"));
+    store.write(&many()).unwrap();
+    let moved = folder.join("moved");
+    fs::rename(&first, &moved).unwrap();
+    fs::rename(&second, &first).unwrap();
+    drop(open(&first.join("sub")));
+    let target = moved.join("sub/memory.db-journal");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    assert_eq!(done, Err(ExportError::Store(MemoryError::InvalidPath)));
+    assert!(!target.exists());
 }
 
 const LIMITED: &str = "ADS_MEMORY_TEST_EXPORT_LIMITED";

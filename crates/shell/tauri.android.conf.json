@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "withGlobalTauri": false
+  },
+  "bundle": {
+    "android": {
+      "versionCode": 1
+    }
+  }
+}
