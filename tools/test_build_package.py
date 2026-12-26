@@ -344,7 +344,7 @@ class PackageTest(unittest.TestCase):
     def test_inventory_accepts_minimal_windows_package(self):
         _, manifest_path = build_package.build(self.inventory_source("ok"), "0.1.0", self.root / "inv")
         found = build_package.check_inventory(build_package.load_manifest(manifest_path))
-        self.assertEqual(found, ["ads-launcher.exe", "ads-daemon.exe", "ads-ptyhost.exe", "ads-shell.exe"])
+        self.assertEqual(found, ["ads-launcher.exe", "ads-daemon.exe", "ads-ptyhost.exe", "ads-shell.exe", "ads-status-line.exe"])
         self.assertEqual(build_package.main(["inventory", "--manifest", str(manifest_path)]), 0)
 
     def test_stage_copies_only_selected_release_binaries(self):
