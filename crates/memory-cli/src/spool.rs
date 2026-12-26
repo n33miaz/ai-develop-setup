@@ -128,23 +128,25 @@ pub(crate) fn may_have_events(home: &ControlDir) -> bool {
 
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
 /// call waits for the store once. The store refuses the ids that were deleted and those it already
-/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many events
-/// were dropped instead. With the recorder off the policy keeps nothing, so every event waits on.
+/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many files
+/// the call removed and how many of them were dropped instead of stored. With the recorder off the
+/// policy keeps nothing, so every event waits on.
 pub(crate) fn drain(
     home: &ControlDir,
     key: &MemoryKey,
     policy: &MemoryLayersPolicy,
     store: &mut Store,
-) -> usize {
+) -> (usize, usize) {
     if !policy.recorder_enabled() {
-        return 0;
+        return (0, 0);
     }
     let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
-        return 0;
+        return (0, 0);
     };
-    let dropped = Cell::new(0);
+    let (taken, dropped) = (Cell::new(0), Cell::new(0));
     let remove = |id: &str, lost: Option<Reason>| {
         let removed = fs::remove_file(folder.path().join(id)).is_ok();
+        taken.set(taken.get() + usize::from(removed));
         if let Some(reason) = lost.filter(|_| removed) {
             count(home, reason);
             dropped.set(dropped.get() + 1);
@@ -178,7 +180,7 @@ pub(crate) fn drain(
             (Err(_), _) => break,
         }
     }
-    dropped.get()
+    (taken.get(), dropped.get())
 }
 
 /// The files that hold an event, with their content. An abandoned temporary file is removed.

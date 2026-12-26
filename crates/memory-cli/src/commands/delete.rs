@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 
 use ads_memory::delete::Selection;
+use ads_private_dir::ControlDir;
 use serde_json::{Value, json};
 
 use super::{Args, DONE, Memory, REFUSED, Report, failure, open};
@@ -89,15 +90,36 @@ fn apply(
     Ok((text, fields))
 }
 
-/// Stores the waiting events, a few at a time, while their number falls. Returns how many the
-/// policy of now dropped.
+/// Stores the waiting events, a few at a time, while their number falls. Counts them only after as
+/// many left the folder as it had. Returns how many the policy of now dropped.
 fn store_waiting(memory: &mut Memory) -> usize {
     let (mut dropped, mut before) = (0, usize::MAX);
-    while let Some(left) = spool::pending(&memory.home).filter(|left| (1..before).contains(left)) {
+    while let Some(left) = count(&memory.home).filter(|left| (1..before).contains(left)) {
         before = left;
-        dropped += spool::drain(&memory.home, &memory.key, &memory.policy, &mut memory.store);
+        let mut taken = 0;
+        while taken < left {
+            let (removed, refused) =
+                spool::drain(&memory.home, &memory.key, &memory.policy, &mut memory.store);
+            dropped += refused;
+            if removed == 0 {
+                break;
+            }
+            taken += removed;
+        }
     }
     dropped
+}
+
+#[cfg(test)]
+thread_local! {
+    static COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One pass over the whole folder of the waiting events.
+fn count(home: &ControlDir) -> Option<usize> {
+    #[cfg(test)]
+    COUNTS.set(COUNTS.get() + 1);
+    spool::pending(home)
 }
 
 /// Exactly one of a session, a folder and a whole period.
@@ -111,5 +133,71 @@ fn selection(args: &Args) -> Result<Selection, Report> {
             Ok(Selection::Period { from_ms, until_ms })
         }
         _ => Err(args.bad("give one session, one folder or one period")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ads_core::memory_layers::CaptureEvent;
+    use ads_memory::store::{Record, Store};
+
+    use super::*;
+    use crate::hook::{MemoryKey, POLICY_FILE, folder_rule, policy};
+
+    /// Counting lists the whole folder, so one count for each batch grows with the square of it.
+    #[test]
+    fn a_long_queue_is_not_counted_again_for_every_batch() {
+        let path = std::env::temp_dir().join(format!("ads-memory-delete-{}", std::process::id()));
+        let home = ControlDir::open_user_owned(&path, true).unwrap();
+        let rules = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n\
+            [isolation]\ncapture_folders = [\"C:/dev\"]\n";
+        home.publish(POLICY_FILE, rules.as_bytes()).unwrap();
+        let policy = Arc::new(policy(&home, toml::Table::new()).unwrap());
+        let key = MemoryKey::new([7; 32]);
+        let database = path.join("memory.db");
+        let rule = folder_rule(policy.clone());
+        let wait = Duration::from_secs(5);
+        let store = Store::open(&database, Box::new(key.clone()), rule, wait).unwrap();
+        let events = spool::DRAINED_PER_CALL * 2 + 4;
+        for index in 0..events {
+            let record = Record {
+                id: format!("{index:032x}"),
+                session: "session".into(),
+                tool: "claude".into(),
+                kind: CaptureEvent::Prompt,
+                time_ms: 1,
+                imported: false,
+                folder: Some("C:/dev/app".into()),
+                title: "title".into(),
+                body: "text".into(),
+            };
+            spool::add(&home, &key, &record, 64).ok().unwrap();
+        }
+        let mut memory = Memory {
+            home,
+            key,
+            policy,
+            store,
+            waiting: None,
+        };
+
+        COUNTS.set(0);
+        assert_eq!(store_waiting(&mut memory), 0);
+        assert_eq!(COUNTS.get(), 2);
+        assert_eq!(spool::pending(&memory.home), Some(0));
+        let stored = memory.store.session("session").unwrap();
+        assert_eq!(stored.len(), events);
+
+        drop(memory);
+        let spool = path.join(spool::FOLDER);
+        fs::remove_dir(spool).unwrap();
+        for file in fs::read_dir(&path).unwrap() {
+            fs::remove_file(file.unwrap().path()).unwrap();
+        }
+        fs::remove_dir(&path).unwrap();
     }
 }
