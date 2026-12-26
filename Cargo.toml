@@ -23,6 +23,7 @@ members = [
   "crates/adapters/relay",
   "crates/adapters/fs",
   "crates/adapters/memory-import",
+  "crates/adapters/workspace",
 ]
 # A casca Tauri fica de fora: `cargo check`, `clippy` e `test` sem `-p` nao a compilam (ela compila so no CI).
 default-members = [
@@ -47,6 +48,7 @@ default-members = [
   "crates/adapters/relay",
   "crates/adapters/fs",
   "crates/adapters/memory-import",
+  "crates/adapters/workspace",
 ]
 
 [workspace.package]

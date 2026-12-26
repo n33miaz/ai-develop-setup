@@ -1,0 +1,58 @@
+use std::{fs, path::PathBuf, process};
+
+use ads_adapter_workspace::Workspace;
+use ads_core::graph::scan::{ListedKind, Tree};
+
+/// A new folder under the build's temporary folder; left for the next clean.
+fn scratch(name: &str) -> PathBuf {
+    let nanos = std::time::UNIX_EPOCH.elapsed().expect("clock").as_nanos();
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}-{}-{nanos}", process::id()));
+    fs::create_dir_all(&folder).expect("scratch");
+    folder
+}
+
+fn link_folder(target: &PathBuf, link: &PathBuf) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    {
+        let status = process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .stdout(process::Stdio::null())
+            .status()
+            .expect("mklink");
+        assert!(status.success());
+    }
+}
+
+#[test]
+fn lists_and_reads_with_metadata() {
+    let root = scratch("reads");
+    fs::create_dir(root.join("docs")).expect("folder");
+    fs::write(root.join("docs/a.md"), "hello").expect("file");
+    let workspace = Workspace::new(root);
+    let listed = workspace.list("docs").expect("listed");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].name.as_str(), listed[0].kind, listed[0].size),
+        ("a.md", ListedKind::File, Some(5))
+    );
+    assert!(listed[0].date.is_some());
+    assert_eq!(workspace.read("docs/a.md", 5).as_deref(), Some("hello"));
+    assert_eq!(workspace.read("docs/a.md", 4), None);
+    assert_eq!(workspace.read("docs/../docs/a.md", 5), None);
+}
+
+#[test]
+fn never_goes_through_a_link() {
+    let outside = scratch("outside");
+    fs::write(outside.join("far.md"), "far").expect("file");
+    let root = scratch("linked");
+    link_folder(&outside, &root.join("way"));
+    let workspace = Workspace::new(root);
+    assert!(workspace.list("").expect("root").is_empty());
+    assert!(workspace.list("way").is_none());
+    assert_eq!(workspace.read("way/far.md", 100), None);
+}

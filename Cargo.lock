@@ -111,6 +111,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ads-adapter-workspace"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+]
+
+[[package]]
 name = "ads-child-env"
 version = "0.0.0"
 dependencies = [
