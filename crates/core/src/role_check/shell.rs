@@ -22,6 +22,8 @@ pub struct Script {
     pub bodies: Vec<String>,
     /// For each command, the ones substituted into it.
     pub fed: Vec<Range<usize>>,
+    /// For each command, whether its words may hold a value set elsewhere, as `$m` does.
+    pub expands: Vec<bool>,
     /// Commands substituted by heredoc bodies, which belong to no single command.
     pub loose: Vec<usize>,
     /// Part of the input was not split, or shells read it differently: callers must fail closed.
@@ -35,6 +37,7 @@ impl Script {
         self.bodies.extend(inner.bodies);
         let moved = |r: Range<usize>| r.start + by..r.end + by;
         self.fed.extend(inner.fed.into_iter().map(moved));
+        self.expands.extend(inner.expands);
         self.loose.extend(inner.loose.into_iter().map(|i| i + by));
         self.incomplete |= inner.incomplete;
     }
@@ -218,6 +221,8 @@ struct Lexer {
     words: Vec<String>,
     /// Commands from here on were substituted into the command being read.
     fed_from: usize,
+    /// The command being read has a `${...}`, which leaves nothing in its word.
+    has_braced: bool,
     plain: Vec<bool>,
     word: Option<String>,
     /// Quotes, escapes or expansions made part of the word.
@@ -268,6 +273,7 @@ impl Lexer {
             out: Script::default(),
             words: Vec::new(),
             fed_from: 0,
+            has_braced: false,
             plain: Vec::new(),
             word: None,
             quoted: false,
@@ -614,6 +620,10 @@ impl Lexer {
         let split_at = self.split_at.take();
         self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
         if !self.words.is_empty() {
+            let splats = self.dialect == Dialect::Powershell;
+            let expands = std::mem::take(&mut self.has_braced)
+                || (self.words.iter()).any(|w| w.contains('$') || (splats && w.starts_with('@')));
+            self.out.expands.push(expands);
             self.out.fed.push(self.fed_from..self.out.commands.len());
             self.out.commands.push(std::mem::take(&mut self.words));
             self.fed_from = self.out.commands.len();
@@ -1335,6 +1345,7 @@ impl Lexer {
 
     /// Text after the `{` of a `${...}` at the cursor.
     fn braced(&mut self, in_double_quotes: bool) {
+        self.has_braced = true;
         if self.nest >= NEST_LIMIT {
             self.skipped(false);
             self.pos = self.src.len();

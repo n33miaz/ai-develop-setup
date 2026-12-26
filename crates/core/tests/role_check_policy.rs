@@ -447,3 +447,43 @@ fn a_commit_reads_only_the_substitutions_that_reach_it() {
         Some(Rule::CoauthorTrailer),
     );
 }
+
+#[test]
+fn a_value_from_another_command_reaches_a_commit_that_expands_or_reads_a_file() {
+    let posix = [
+        "set -- \"$(X)\"; git commit -m \"$1\"",
+        "f() { git commit -m \"$1\"; }; f \"$(X)\"",
+        "m=(\"$(X)\"); git commit -m \"${m[0]}\"",
+        "m=\"$(X)\"; git commit -m \"$(echo \"${m}\")\"",
+        "m=\"$(X)\"; git commit -m \"$(cat <<EOF\n${m}\nEOF\n)\"",
+        "while read -r m; do git commit -m \"$m\"; done <<< \"$(X)\"",
+        "while read -r m; do git commit -m \"$m\"; done < <(X)",
+        "while read -r m; do git commit -m \"$m\"; done <<EOF\n$(X)\nEOF",
+        "m=\"$(X)\"; git commit -F /dev/stdin <<< \"$m\"",
+        "echo \"$(X)\" > notes; git commit -aF notes",
+        "echo \"$(X)\" > notes; git commit --file=notes",
+    ];
+    let powershell = [
+        "function f { git commit -m $args[0] }; f \"$(X)\"",
+        "$a = @('-m', \"$(X)\"); git commit @a",
+        "$m = \"$(X)\"; git commit -m \"${m}\"",
+    ];
+    for (commands, dialect) in [
+        (&posix[..], Dialect::Posix),
+        (&powershell[..], Dialect::Powershell),
+    ] {
+        for command in commands {
+            let command = command.replace("X", "echo 'Co-authored-by: A'");
+            for_every_role(&[&command], dialect, Some(Rule::CoauthorTrailer));
+        }
+    }
+    for_every_role(
+        &[
+            "m=\"$(echo 'Co-authored-by: A')\"; git commit -m summary",
+            "export m=\"$(echo 'Co-authored-by: A')\"; git commit -mFix",
+            "echo 'Co-authored-by: A'; git commit -m \"$m\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}

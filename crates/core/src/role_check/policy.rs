@@ -163,31 +163,18 @@ fn attached_value(arg: &str) -> &str {
     value.unwrap_or(arg)
 }
 
-/// Whether a command may keep a value for a later one, as a variable does.
-fn keeps_value(words: &[String]) -> bool {
-    const KEEPERS: [&str; 15] = [
-        "-v",
-        ":",
-        "declare",
-        "export",
-        "for",
-        "foreach",
-        "local",
-        "mapfile",
-        "read",
-        "readarray",
-        "readonly",
-        "select",
-        "set-variable",
-        "sv",
-        "typeset",
-    ];
-    words.iter().any(|w| {
-        is_assignment(w)
-            || w.ends_with('=')
-            || (w.starts_with('$') && w.contains('='))
-            || KEEPERS.contains(&program(w).as_str())
-    })
+/// Whether a `git commit` argument names a file to read, alone or after other short options.
+fn reads_file(arg: &str) -> bool {
+    match arg.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split('=').next().unwrap_or(long);
+            name.len() > 1 && "file".starts_with(name)
+        }
+        // The rest of a cluster is the value of the first option that takes one.
+        None => arg
+            .strip_prefix('-')
+            .is_some_and(|cluster| cluster.chars().find(|c| "mcCtFSu".contains(*c)) == Some('F')),
+    }
 }
 
 /// Output longer than this is cut: a repeated format grows with the square of the command.
@@ -413,6 +400,32 @@ fn cmd_operand(args: &[String]) -> Operand<'_> {
     Operand::Input
 }
 
+/// Where a script writes a forbidden trailer.
+struct Trailers {
+    /// For each command, whether its words or what it prints have one.
+    written: Vec<bool>,
+    /// Whether any substituted command has one.
+    substituted: bool,
+}
+
+impl Trailers {
+    fn of(policy: &RolePolicy, script: &Script) -> Self {
+        // `printf` and `echo -e` turn a written `\n` into a line break.
+        let writes = |words: &Vec<String>| {
+            let composed = printed(words);
+            (words.iter().chain(composed.as_ref()))
+                .any(|w| policy.has_trailer(&w.replace("\\n", "\n")))
+        };
+        let written: Vec<bool> = script.commands.iter().map(writes).collect();
+        let substituted = script.loose.iter().any(|&i| written[i])
+            || (script.fed.iter()).any(|fed| written[fed.clone()].contains(&true));
+        Trailers {
+            written,
+            substituted,
+        }
+    }
+}
+
 impl RolePolicy {
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
@@ -459,16 +472,8 @@ impl RolePolicy {
         };
         let script = parse(input, dialect, DEPTH);
         *unread |= script.incomplete;
-        // A value kept by one command may reach the message of a later one.
-        let kept: Vec<usize> = script
-            .commands
-            .iter()
-            .zip(&script.fed)
-            .filter(|(words, _)| keeps_value(words))
-            .flat_map(|(_, fed)| fed.clone())
-            .chain(script.loose.iter().copied())
-            .collect();
-        for (words, fed) in script.commands.iter().zip(&script.fed) {
+        let trailers = Trailers::of(self, &script);
+        for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
             let Some(first) = words.first() else {
                 continue;
@@ -483,9 +488,7 @@ impl RolePolicy {
                 let words = bare(&words[start..]);
                 let rule = self
                     .command(session, words)
-                    .or_else(|| {
-                        self.commit(words, &script, fed.clone().chain(kept.iter().copied()))
-                    })
+                    .or_else(|| self.commit(words, &script, at, &trailers))
                     .or_else(|| {
                         self.nested(session, words, &script.bodies, dialect, depth, unread)
                     });
@@ -565,12 +568,15 @@ impl RolePolicy {
         &self,
         words: &[String],
         script: &Script,
-        substituted: impl Iterator<Item = usize>,
+        at: usize,
+        trailers: &Trailers,
     ) -> Option<Rule> {
         let args = self.arguments(words, &["git".to_owned(), "commit".to_owned()])?;
         let mut rest = args.iter();
         let mut from_stdin = false;
+        let mut from_file = false;
         while let Some(arg) = rest.next() {
+            from_file |= reads_file(arg);
             match arg.as_str() {
                 "--" => break,
                 "-m" | "--message" => {
@@ -591,17 +597,16 @@ impl RolePolicy {
                 }
             }
         }
-        // A message built by a pipe or a substitution is in another command or in a body.
-        // `printf` and `echo -e` turn a written `\n` into a line break.
-        let written = |words: &Vec<String>| {
-            let composed = printed(words);
-            words
-                .iter()
-                .chain(composed.as_ref())
-                .any(|w| self.has_trailer(&w.replace("\\n", "\n")))
-        };
-        let mut substituted = substituted.map(|i| &script.commands[i]);
-        let built = (from_stdin && script.commands.iter().any(written)) || substituted.any(written);
+        // A message built by a pipe or a substitution is in another command or in a body. One
+        // that expands a value or reads a file may hold what any command substituted.
+        let fed = script.fed[at].clone();
+        let open = from_file
+            || script.expands[at]
+            || script.expands[fed.clone()].contains(&true)
+            || script.bodies.iter().any(|body| body.contains('$'));
+        let built = (from_stdin && trailers.written.contains(&true))
+            || (open && trailers.substituted)
+            || trailers.written[fed].contains(&true);
         (built
             || args
                 .iter()
