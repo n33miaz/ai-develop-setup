@@ -275,22 +275,66 @@ def _job_runs_on_develop(jobs, name, seen=()):
 DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
 
 
+def _job_steps(job):
+    """Text of each step of the job, with the dash replaced by a space, and the indent of its keys."""
+    value, lines = _block(job, 4, "steps") or ("", [])
+    if value:
+        raise ValueError(f"unsupported YAML sequence in `steps`: {value}")
+    dash = _indent(lines[0]) if lines else 0
+    steps = []
+    for line in lines:
+        if line.startswith(" " * dash + "- "):
+            steps.append([])
+            line = line.replace("-", " ", 1)
+        elif _indent(line) <= dash:
+            raise ValueError(f"unsupported step: {line.strip()}")
+        steps[-1].append(line)
+    return [("\n".join(step), _indent(step[0])) for step in steps]
+
+
+def _rust_cache_inputs(step, width):
+    """Inputs of a Rust cache step. A form or an input that this check does not know raises ValueError."""
+    value, lines = _block(step, width, "with") or ("", [])
+    if value or not _block(step, width, "uses"):
+        raise ValueError(f"unsupported Rust cache step: {step.strip()}")
+    inputs, at = {}, 0
+    while at < len(lines):
+        inner = _indent(lines[0])
+        key = re.match(rf"""{" " * inner}["']?([\w-]+)["']?\s*:(.*)$""", lines[at])
+        if not key or key[1] not in ("shared-key", "key", "save-if", "workspaces"):
+            raise ValueError(f"unsupported Rust cache input: {lines[at].strip()}")
+        text, at = key[2].strip(), at + 1
+        if key[1] == "workspaces" and text in ("|", "|-"):
+            body = []
+            while at < len(lines) and _indent(lines[at]) > inner:
+                body.append(lines[at].strip())
+                at += 1
+            inputs[key[1]] = "\n".join(body)
+        else:
+            inputs[key[1]] = _scalar(text)
+    return inputs
+
+
 def unwritten_rust_caches(paths):
-    """`(file, job, key)` of each Rust cache that is restored but that no run on `develop` surely saves."""
+    """`(file, job, key)` of each Rust cache that is restored but that no run on `develop` surely saves.
+
+    A cache step it cannot read raises ValueError, so no cache goes unchecked.
+    """
     restored, written = [], set()
     for path in paths:
         header, jobs = workflow_jobs(path)
         for name, job in jobs.items():
             code = _strip_yaml_comments(job)
             runner = re.search(r"(?m)^    runs-on: *(.+?) *$", code)
-            for step in re.split(r"(?m)^ +- ", code)[1:]:
+            for step, width in _job_steps(code):
                 if "Swatinem/rust-cache@" not in step:
                     continue
-                inputs = dict(re.findall(r"""(?m)^ *["']?([\w-]+)["']?: *(.*?) *$""", step))
+                inputs = _rust_cache_inputs(step, width)
                 key = inputs.get("shared-key") or f"{name}/{inputs.get('key', '')}"
-                cache = (runner and runner[1], key.strip("'\""))
+                # The action puts the workspaces in the key too.
+                cache = (runner and runner[1], key, inputs.get("workspaces"))
                 restored.append((path.name, name, cache))
-                saves = "if" not in inputs and inputs.get("save-if", "true").strip("'\"") in ("true", DEVELOP_SAVE)
+                saves = not _block(step, width, "if") and inputs.get("save-if", "true") in ("true", DEVELOP_SAVE)
                 if saves and _runs_on_develop(header) and _job_runs_on_develop(jobs, name):
                     written.add(cache)
     return [(file, job, cache[1]) for file, job, cache in restored if cache not in written]
