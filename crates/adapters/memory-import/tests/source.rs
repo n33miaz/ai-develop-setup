@@ -725,6 +725,32 @@ fn a_cut_before_the_value_starts_takes_the_rest_of_its_line() {
         ("Authorization:| Bearer abcdefgh12345678ijkl", "|[redacted]"),
         ("sent Bearer| abcdefgh12345678ijkl", "sent |"),
         ("sent Bea|rer abcdefgh12345678ijkl", "sent |"),
+        // A field that is whole after the cut takes only itself.
+        (
+            "Done. |password=\"demo blue\" build passed",
+            "Done. |[redacted] build passed",
+        ),
+        (
+            "Done. |password: \"demo blue\" build passed",
+            "Done. | \"[redacted]\" build passed",
+        ),
+        (
+            "Done. |run password=\"demo blue\" build passed",
+            "Done. | password=\"[redacted]\" build passed",
+        ),
+        (
+            "Done. |password=\"demo blue build passed",
+            "Done. |[redacted]",
+        ),
+        // One that goes on from the text before the cut still takes the line.
+        (
+            "pass|word: \"password='demo blue' build\" passed",
+            "|[redacted]",
+        ),
+        (
+            "password=|password=\"demo blue\" build passed",
+            "|[redacted]",
+        ),
         // Text that is no secret stays.
         (
             "the steps are the following:| build the crate",

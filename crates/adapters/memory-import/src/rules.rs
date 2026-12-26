@@ -221,24 +221,28 @@ impl Rules {
         if roots.is_empty() {
             roots.push(NO_FOLDER);
         }
-        let join = |root: &str, file: &str| format!("{}/{file}", root.trim_end_matches('/'));
-        let mut paths = Vec::new();
+        let mut whole = None;
+        let mut relative = file;
         if let Some(name) = self.policy.folder_name(file) {
-            paths.push(file.to_owned());
+            whole = Some(Cow::Borrowed(file));
             let drives: Vec<_> = roots.iter().filter_map(|root| DRIVE.find(root)).collect();
             if name.starts_with('/') && !drives.is_empty() {
                 // Two slashes at the start would make a network path.
-                let file = file.trim_start().trim_start_matches(['/', '\\']);
+                relative = file.trim_start().trim_start_matches(['/', '\\']);
                 roots.extend(drives.iter().map(|drive| drive.as_str()));
-                paths.extend(roots.iter().map(|root| join(root, file)));
+            } else {
+                roots.clear();
             }
-        } else if !file.is_empty() {
-            paths.extend(roots.iter().map(|root| join(root, file)));
+        } else if file.is_empty() {
+            roots.clear();
         }
-        for path in paths {
-            if decision == CaptureDecision::Keep {
-                decision = self.text_only.capture_decision(&path, "");
-            }
+        // One path at a time: together, they grow with the square of the depth of the folder.
+        let joined = roots.iter().map(|root| Cow::Owned(join(root, relative)));
+        let mut paths = whole.into_iter().chain(joined);
+        while decision == CaptureDecision::Keep
+            && let Some(path) = paths.next()
+        {
+            decision = self.text_only.capture_decision(&path, "");
         }
         if decision == CaptureDecision::Keep && (self.cut_folder(title) || self.cut_folder(body)) {
             decision = CaptureDecision::Drop(DropReason::CitesWorkFolder);
@@ -291,6 +295,13 @@ impl Rules {
             && self.names.capture_decision(NO_FOLDER, name) == CaptureDecision::Keep;
         plain.then(|| redact(name).into_owned())
     }
+}
+
+/// The path of a file from one of the folders where it may start.
+fn join(root: &str, file: &str) -> String {
+    #[cfg(test)]
+    tests::JOINED.with(|joined| joined.set(joined.get() + 1));
+    format!("{}/{file}", root.trim_end_matches('/'))
 }
 
 fn value<'a>(row: &'a Row<'_>, column: &str) -> Result<ValueRef<'a>, LeftOut> {
@@ -489,8 +500,10 @@ fn open(before: &str, after: &str) -> bool {
     }
     // A name or a scheme may also go on right after the cut.
     let next = after.split('\n').next().unwrap_or_default();
-    let rest = next.trim_start_matches(|c: char| !c.is_whitespace());
-    !redact(&format!("{line}{next}")).ends_with(&*redact(rest))
+    // The first word goes after the redaction, so that a value that is whole there has both quotes.
+    let clean = redact(next);
+    let rest = clean.trim_start_matches(|c: char| !c.is_whitespace());
+    !redact(&format!("{line}{next}")).ends_with(rest)
 }
 
 /// The text without secrets and without the words that touch a cut: half of a secret has no known
@@ -581,6 +594,43 @@ pub(crate) fn month(record: &Record) -> String {
 mod tests {
     use super::*;
     use ads_core::memory_layers::DEFAULT_POLICY;
+    use rusqlite::{Connection, params};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many paths `join` built in this test.
+        pub(super) static JOINED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn the_paths_of_a_file_are_built_only_while_the_event_stays() {
+        let folder = format!("/dev{}", "/d".repeat(200));
+        let list = format!("work_folders = ['/corp', '{folder}/secret', '/dev/hidden']");
+        let policy = DEFAULT_POLICY
+            .replace("enabled = false", "enabled = true")
+            .replace("work_folders = []", &list)
+            .replace("capture_folders = []", "capture_folders = ['/dev']")
+            .replace("directory = \"\"", "directory = '/backup'");
+        let rules = Rules::from_toml(&policy).unwrap();
+        let source = Connection::open_in_memory().unwrap();
+        let built = |folder: &str, file: &str| {
+            let sql = "SELECT zeroblob(16) AS id, zeroblob(16) AS session, 'codex' AS agent_kind,
+                0 AS created_at, ?1 AS cwd, NULL AS repo_path, ?2 AS file,
+                'post-tool-use' AS kind, '' AS title, '' AS body";
+            JOINED.set(0);
+            let record = |row: &Row<'_>| Ok(rules.record(row).err());
+            let reason = source.query_row(sql, params![folder, file], record);
+            (reason.unwrap(), JOINED.get())
+        };
+        let work = Some(LeftOut::WorkFolder);
+        // Refused before the file, by the first path, by the one from `/dev`, and never.
+        assert_eq!(built(&folder.replace("/dev", "/corp"), "a.rs"), (work, 0));
+        assert_eq!(built(&folder, "secret/a.rs"), (work, 1));
+        assert_eq!(built(&folder, "hidden/a.rs"), (work, 201));
+        assert_eq!(built(&folder, "a.rs"), (None, 202));
+        // The absolute path is refused as it is.
+        assert_eq!(built("D:/dev", "/corp/a.rs").1, 0);
+    }
 
     #[test]
     fn a_piece_is_completed_only_with_the_halves_that_go_on_from_it() {
