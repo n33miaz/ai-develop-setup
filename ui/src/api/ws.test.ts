@@ -2,7 +2,7 @@ import Ajv2020, { type AnySchema } from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CoreClient, HarnessListError } from './client'
-import { newCommand } from './command'
+import { newCommand, sendCommand } from './command'
 import { createFakeCoreClient } from './fake'
 import type { CommandRequestV1 } from './contracts'
 import {
@@ -908,6 +908,38 @@ describe('deadline of reads and sign-in', () => {
     socket.receive({ jsonrpc: '2.0', id: command.id, result })
     expect(await again).toBe('resolved')
     expect(vi.getTimerCount()).toBe(0)
+  })
+  it('expires a read whose object changes after it is sent', async () => {
+    vi.useFakeTimers()
+    const { client, socket } = await connected(50)
+    const command = newCommand('usage.get')
+    const { id } = command
+    const read = outcome(client.send(command))
+    command.id = newCommand('usage.get').id
+    expect(await read).toMatchObject({ message: 'core timeout' })
+    // Fora do contrato de propósito: só o id do envio, já vencido, faz a resposta ser descartada.
+    socket.receiveRaw({ jsonrpc: '2.0', id, result: { unexpected: true } })
+    expect(client.getState()).toBe('connected')
+  })
+  it('takes the answer of a read whose object changes after it is sent', async () => {
+    const { client, socket } = await connected()
+    const command = newCommand('usage.get')
+    const { id } = command
+    const read = sendCommand(client, command)
+    command.id = newCommand('usage.get').id
+    const result = { tools: [], budget: null }
+    socket.receive({ jsonrpc: '2.0', id, result })
+    await expect(read).resolves.toMatchObject({ id, result })
+  })
+  it.each([2147483648, Infinity])('holds a deadline of %s to the timer limit', async (limit) => {
+    vi.useFakeTimers()
+    const { client } = await connected(limit)
+    const read = client.send(newCommand('usage.get'))
+    expect(await outcome(read)).toBe('pending')
+    await vi.advanceTimersByTimeAsync(2147483647 - 50 - 1)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(read).rejects.toThrow('core timeout')
   })
   it('keeps waiting for a command that changes something', async () => {
     vi.useFakeTimers()
