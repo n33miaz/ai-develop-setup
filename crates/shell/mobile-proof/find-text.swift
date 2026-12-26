@@ -3,6 +3,7 @@
 //                                         portrait or landscape, and the clockwise turn that makes it upright
 // find-text --layout <picture>            prints each line of text with its box, in pixels; fails when it cannot
 //                                         read the picture
+// Ends with 1 when no picture has the text and with 2 when the reading itself fails.
 import Foundation
 import ImageIO
 import Vision
@@ -18,7 +19,12 @@ func size(_ path: String) -> (width: Int, height: Int)? {
 func read(_ path: String, _ turn: CGImagePropertyOrientation = .up) -> [VNRecognizedTextObservation] {
     let request = VNRecognizeTextRequest()
     request.recognitionLanguages = ["en-US"]
-    try? VNImageRequestHandler(url: URL(fileURLWithPath: path), orientation: turn).perform([request])
+    do {
+        try VNImageRequestHandler(url: URL(fileURLWithPath: path), orientation: turn).perform([request])
+    } catch {
+        FileHandle.standardError.write(Data("cannot read the text of \(path): \(error)\n".utf8))
+        exit(2)
+    }
     return request.results ?? []
 }
 

@@ -164,20 +164,31 @@ impl Args {
     }
 }
 
-/// What to say of events that no command sees yet. `None`: their folder cannot be read.
+/// What to say of events that the answer may not have. `None`: their folder cannot be read.
 fn waiting_note(waiting: Option<usize>) -> String {
     match waiting {
         Some(0) => String::new(),
-        Some(events) => format!("\n{events} events wait to be stored and are not included."),
-        None => "\nEvents may wait to be stored; they are not included.".to_owned(),
+        // A hook may store them before the records are read.
+        Some(events) => format!(
+            "\n{events} events were waiting to be stored before the records were read and may \
+             not be included."
+        ),
+        None => "\nEvents may wait to be stored; they may not be included.".to_owned(),
     }
 }
 
-/// Milliseconds of a date, which starts at midnight UTC, or of an RFC 3339 time.
+/// The first whole millisecond that is not before a date, which starts at midnight UTC, or an
+/// RFC 3339 time. Events have whole milliseconds, so as a bound it selects the same ones.
 fn parse_time(text: &str) -> Option<i64> {
+    // The parser would cut the digits after the ninth in silence.
+    let fraction = text.split_once('.').map_or("", |(_, rest)| rest);
+    if fraction.bytes().take_while(u8::is_ascii_digit).count() > 9 {
+        return None;
+    }
     let parse = |text: &str| OffsetDateTime::parse(text, &Rfc3339).ok();
     let time = parse(text).or_else(|| parse(&format!("{text}T00:00:00Z")))?;
-    i64::try_from(time.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
+    let nanos = time.unix_timestamp_nanos();
+    i64::try_from((nanos + 999_999).div_euclid(1_000_000)).ok()
 }
 
 /// The open store with what else a command needs.
@@ -206,7 +217,7 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
     let waiting = spool::pending(&home);
-    if !exists && (waiting == Some(0) || !policy.recorder_enabled()) {
+    if !exists && (waiting.is_none_or(|events| events == 0) || !policy.recorder_enabled()) {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &waiting_note(waiting)));
     }

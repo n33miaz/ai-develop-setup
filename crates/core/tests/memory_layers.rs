@@ -1170,3 +1170,34 @@ fn a_folder_that_is_empty_or_not_absolute_has_no_name() {
         }
     }
 }
+
+#[test]
+fn other_case_spellings_of_a_folder_are_still_refused() {
+    // Long s and final sigma only meet "s" and "σ" in uppercase.
+    let policy = recording("deny", "['D:/sessions/κοσ']", "['C:/work/secrets']");
+    for folder in [
+        "C:/work/ſecrets",
+        "C:/WORK/Secretſ/app",
+        "/mnt/c/work/ſecrets:stream",
+    ] {
+        assert!(policy.in_work_folder(folder), "{folder}");
+    }
+    assert!(policy.drops_mention("see C:/work/ſecrets/a.txt"));
+    assert_eq!(
+        policy.capture_decision("D:/sessions/κος", "text"),
+        dropped(DropReason::FolderNotAllowed)
+    );
+    assert_eq!(
+        backup_at("C:/Users/ſomeone/b").check_backup_location("C:/Users/someone", "D:/v"),
+        Err(BackupError::InsideProfile)
+    );
+}
+
+#[test]
+fn a_case_variant_never_widens_the_allow_list() {
+    let policy = recording("allow", "['D:/dev/apps']", "[]");
+    assert_eq!(
+        policy.capture_decision("D:/dev/appſ", "text"),
+        dropped(DropReason::FolderNotAllowed)
+    );
+}

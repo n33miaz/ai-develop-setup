@@ -35,6 +35,8 @@ pub struct OutputCompactionPolicy {
     commands: Vec<Command>,
     include_diffs: bool,
     case_sensitive_paths: bool,
+    /// Absent in documents written before the key: off.
+    #[serde(default)]
     proxy_telemetry: bool,
 }
 

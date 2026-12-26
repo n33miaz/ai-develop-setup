@@ -1,0 +1,30 @@
+diff --git a/crates/shell/gen/android/app/src/main/java/local/ads/shell/MainActivity.kt b/crates/shell/gen/android/app/src/main/java/local/ads/shell/MainActivity.kt
+--- a/crates/shell/gen/android/app/src/main/java/local/ads/shell/MainActivity.kt
++++ b/crates/shell/gen/android/app/src/main/java/local/ads/shell/MainActivity.kt
+@@ -2,10 +2,26 @@ package local.ads.shell
+ 
+ import android.os.Bundle
+ import androidx.activity.enableEdgeToEdge
++import androidx.core.graphics.Insets
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
+ 
+ class MainActivity : TauriActivity() {
+   override fun onCreate(savedInstanceState: Bundle?) {
+     enableEdgeToEdge()
+     super.onCreate(savedInstanceState)
++    // The window keeps the page clear of the bars, the cutout and the keyboard, and hands them on as zero:
++    // a WebView that reports them by itself would add the same distance again.
++    ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { content, insets ->
++      val covering = WindowInsetsCompat.Type.systemBars() or
++        WindowInsetsCompat.Type.displayCutout() or
++        WindowInsetsCompat.Type.ime()
++      val covered = insets.getInsets(covering)
++      content.setPadding(covered.left, covered.top, covered.right, covered.bottom)
++      WindowInsetsCompat.Builder(insets)
++        .setInsets(covering, Insets.NONE)
++        .setDisplayCutout(null)
++        .build()
++    }
+   }
+ }

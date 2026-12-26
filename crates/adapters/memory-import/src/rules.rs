@@ -79,9 +79,19 @@ impl CutFolder {
         let before = &before[..SPLIT_ESCAPE
             .find(before)
             .map_or(before.len(), |found| found.start())];
+        // Half of a surrogate pair says nothing either, and the halves below have the whole letter.
+        let before = &before[..HIGH_SURROGATE
+            .find(before)
+            .map_or(before.len(), |found| found.start())];
         let digits = after.bytes().enumerate().take(5);
         let digits = digits.take_while(|(at, b)| b.is_ascii_hexdigit() || (*at, *b) == (0, b'u'));
-        let afters: Vec<_> = (0..=digits.count()).map(|at| &after[at..]).collect();
+        let afters = (0..=digits.count()).map(|at| &after[at..]);
+        let afters: Vec<_> = afters
+            .map(|after| {
+                let half = LOW_SURROGATE.find(after);
+                &after[half.map_or(0, |found| found.end())..]
+            })
+            .collect();
         let afters: Vec<_> = afters
             .iter()
             .map(|after| (after, letters(after, false)))
@@ -360,6 +370,14 @@ fn pieces(text: &str) -> Vec<&str> {
 /// The start of an escape such as `\u002f` at the end of a text.
 static SPLIT_ESCAPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\+(?:u[0-9A-Fa-f]{0,3})?$").expect("a valid expression"));
+
+/// The first half of an escaped surrogate pair at the end of a text.
+static HIGH_SURROGATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\+u[Dd][89ABab][0-9A-Fa-f]{2}$").expect("a valid expression"));
+
+/// The second half of an escaped surrogate pair at the start of a text.
+static LOW_SURROGATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\\+u[Dd][C-Fc-f][0-9A-Fa-f]{2}").expect("a valid expression"));
 
 /// One escape of a JSON text.
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {

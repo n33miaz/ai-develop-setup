@@ -1,4 +1,7 @@
 export const ptBR = {
+  'offline.title': 'Sem conexão',
+  'offline.body': 'Não foi possível abrir o aplicativo. Verifique a conexão e tente de novo.',
+  'offline.retry': 'Tentar de novo',
   'controls.refresh': 'Consultar',
   'controls.loading': 'Consultando o núcleo…',
   'controls.updating': 'Atualizando. Abaixo está a resposta anterior.',
@@ -165,6 +168,9 @@ export const ptBR = {
   'notice.sample':
     'Dados de exemplo. Para abrir terminais reais, inicie o host e o daemon. {openLink} Veja crates/daemon/README.md.',
   'pwa.update': 'Uma atualização está disponível. Recarregue para aplicá-la.',
+  'piece.failed':
+    'Uma parte da tela não carregou. Confira a rede e tente de novo; se o arquivo mudou de versão, a página recarrega.',
+  'piece.retry': 'Tentar de novo',
   'nav.menu': 'Menu',
   'nav.label': 'Tarefas e sessões',
   'tasks.heading': 'Caixa de tarefas',
@@ -247,6 +253,9 @@ export const ptBR = {
 export type MessageKey = keyof typeof ptBR
 
 export const en: Record<MessageKey, string> = {
+  'offline.title': 'Offline',
+  'offline.body': 'The app could not be opened. Check the connection and try again.',
+  'offline.retry': 'Try again',
   'controls.refresh': 'Refresh',
   'controls.loading': 'Contacting the core…',
   'controls.updating': 'Updating. The previous answer is shown below.',
@@ -410,6 +419,9 @@ export const en: Record<MessageKey, string> = {
     'Sample data only. To open real terminals, start the host and daemon. {openLink} See crates/daemon/README.md.',
   'nav.menu': 'Menu',
   'pwa.update': 'An update is available. Reload to apply it.',
+  'piece.failed':
+    'Part of the screen did not load. Check the network and try again; if the file changed version, the page reloads.',
+  'piece.retry': 'Try again',
   'nav.label': 'Tasks and sessions',
   'tasks.heading': 'Task inbox',
   'tasks.empty': 'No tasks.',

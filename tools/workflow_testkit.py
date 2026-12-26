@@ -327,7 +327,12 @@ def unwritten_rust_caches(paths):
             code = _strip_yaml_comments(job)
             runner = re.search(r"(?m)^    runs-on: *(.+?) *$", code)
             for step, width in _job_steps(code):
-                if "Swatinem/rust-cache@" not in step:
+                uses = _block(step, width, "uses")
+                # An alias hides the action, which may be a cache.
+                if step.lstrip().startswith("*") or (uses and uses[0].startswith("*")):
+                    raise ValueError(f"unsupported alias in a step: {step.strip()}")
+                # GitHub finds the action in any case.
+                if "swatinem/rust-cache@" not in step.lower():
                     continue
                 inputs = _rust_cache_inputs(step, width)
                 key = inputs.get("shared-key") or f"{name}/{inputs.get('key', '')}"

@@ -236,6 +236,89 @@ fn a_probe_refused_by_a_running_daemon_fails_before_the_deadline() {
     assert!(start.elapsed() < Duration::from_secs(20));
 }
 
+/// Runs a readiness check while another process holds the probe program without sharing it,
+/// as a scan would, letting go after `hold`.
+#[cfg(windows)]
+fn readiness_with_a_held_shell(hold: Duration, timeout: Duration) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = TestDir::new();
+    let program = dir.0.join("shell.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    // Makes the daemon fixture answer at once.
+    fs::write(dir.0.join("restarted"), []).unwrap();
+    let command = |program: &Path, name: &str, variable: &str| {
+        let mut command = Command::new(program);
+        command
+            .args(["--exact", name, "--nocapture"])
+            .env(variable, &dir.0)
+            .stderr(Stdio::null());
+        command
+    };
+    let daemon = command(
+        &std::env::current_exe().unwrap(),
+        "supervisor::tests::readiness_daemon_fixture",
+        "ADS_TEST_READINESS_DAEMON",
+    );
+    let probe = command(
+        &program,
+        "supervisor::tests::readiness_probe_fixture",
+        "ADS_TEST_READINESS_PROBE",
+    );
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&program)
+        .unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(hold);
+        drop(held);
+    });
+    let mut settings = config();
+    settings.readiness_deadline = Some(Instant::now() + timeout);
+    let host = fixture(Some(&dir.0.join("release")));
+    let result = run(&settings, &dir.0, daemon, host, Some(probe));
+    fs::write(dir.0.join("release"), []).unwrap();
+    release.join().unwrap();
+    result
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shell_held_for_a_moment_does_not_fail_readiness() {
+    let result = readiness_with_a_held_shell(Duration::from_millis(500), Duration::from_secs(30));
+    assert!(result.is_ok(), "the hold ended in time: {result:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shell_held_past_the_deadline_times_out_with_its_cause() {
+    let error =
+        readiness_with_a_held_shell(Duration::from_secs(3), Duration::from_secs(1)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let cause = io::Error::from_raw_os_error(32).to_string();
+    assert!(error.to_string().contains(&cause), "{error}");
+}
+
+#[test]
+fn a_missing_shell_fails_readiness_at_once() {
+    let dir = TestDir::new();
+    let mut settings = config();
+    let start = Instant::now();
+    settings.readiness_deadline = Some(start + Duration::from_secs(30));
+    let release = dir.0.join("release");
+    let error = run(
+        &settings,
+        &dir.0,
+        fixture(Some(&release)),
+        fixture(Some(&release)),
+        Some(Command::new(dir.0.join("missing-shell"))),
+    )
+    .unwrap_err();
+    fs::write(release, []).unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
 #[test]
 fn child_fixture() {
     if let Some(path) = std::env::var_os("ADS_LAUNCHER_TEST_RELEASE") {

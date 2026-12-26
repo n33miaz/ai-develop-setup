@@ -1,9 +1,10 @@
-import { FitAddon } from '@xterm/addon-fit'
-import { Terminal as XTerm } from '@xterm/xterm'
-import '@xterm/xterm/css/xterm.css'
+import type { Terminal as XTerm } from '@xterm/xterm'
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { useT } from '../../i18n'
+import { usePiece, whenIdle } from '../../pwa/piece'
+import { PieceNotice } from '../../pwa/PieceNotice'
 import type { ByteSource } from './byteSource'
+import { terminalEngine } from './engine'
 import { isMacPlatform } from './isMacPlatform'
 import { DEFAULT_LEAVE_KEY, parseLeaveKey } from './leaveKey'
 import { loadScreenReaderMode, saveScreenReaderMode } from './screenReaderMode'
@@ -44,6 +45,9 @@ interface TerminalProps {
   /** Contraste mínimo entre texto e fundo, de 1 (não ajusta as cores) a 21. */
   minimumContrastRatio?: number
 
+  /** Sem sessão na tela, o prazo máximo para pedir o xterm.js depois da primeira tela. */
+  preloadTimeoutMs?: number
+
   ref?: Ref<TerminalHandle>
 }
 
@@ -63,13 +67,28 @@ export function Terminal({
   leaveKey = DEFAULT_LEAVE_KEY,
   onLeave,
   minimumContrastRatio = 4.5,
+  preloadTimeoutMs = 1000,
 }: TerminalProps) {
   const t = useT()
   const hintId = useId()
   const leave = useMemo(() => parseLeaveKey(leaveKey), [leaveKey])
   const [screenReaderMode, setScreenReaderMode] = useState(loadScreenReaderMode)
   const container = useRef<HTMLDivElement>(null)
+  const region = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm | null>(null)
+  const { status, value: engine } = usePiece(terminalEngine)
+  // Onde o foco estava ao pedir o terminal: se saiu dali, o usuário já está em outra coisa.
+  const focusBefore = useRef<Element | null>(null)
+  const retried = useRef(false)
+
+  useEffect(() => {
+    retried.current = false
+    if (sessionId === undefined) {
+      return whenIdle(() => void terminalEngine.load(), preloadTimeoutMs)
+    }
+    void terminalEngine.load()
+    return undefined
+  }, [sessionId, preloadTimeoutMs])
 
   const callbacks = useRef({ onInput, onResize, onLeave, leave })
 
@@ -93,8 +112,8 @@ export function Terminal({
 
   useEffect(() => {
     const element = container.current
-    if (!element) return
-    const xterm = new XTerm({
+    if (!element || !engine) return
+    const xterm = new engine.XTerm({
       disableStdin: !callbacks.current.onInput,
 
       cursorBlink: false,
@@ -105,7 +124,7 @@ export function Terminal({
       scrollback: 5000,
       theme: readTerminalTheme(document.documentElement),
     })
-    const fit = new FitAddon()
+    const fit = new engine.FitAddon()
     xterm.loadAddon(fit)
     xterm.open(element)
     term.current = xterm
@@ -228,18 +247,37 @@ export function Terminal({
       term.current = null
       xterm.dispose()
     }
-  }, [source, resizeDebounceMs, browserClipboard, hintId])
+  }, [engine, source, resizeDebounceMs, browserClipboard, hintId])
 
   // Depois da montagem acima e a cada terminal refeito, porque o xterm novo nasce com os padrões.
   useEffect(() => {
     if (!term.current) return
     term.current.options.minimumContrastRatio = minimumContrastRatio
     term.current.options.screenReaderMode = screenReaderMode
-  }, [source, resizeDebounceMs, browserClipboard, hintId, minimumContrastRatio, screenReaderMode])
+  }, [
+    engine,
+    source,
+    resizeDebounceMs,
+    browserClipboard,
+    hintId,
+    minimumContrastRatio,
+    screenReaderMode,
+  ])
 
   useEffect(() => {
-    if (autoFocus && callbacks.current.onInput) term.current?.focus()
-  }, [source, resizeDebounceMs, browserClipboard, hintId, autoFocus])
+    const active = document.activeElement
+    if (!engine) {
+      focusBefore.current = active
+      return
+    }
+    const before = focusBefore.current
+    const again = retried.current
+    focusBefore.current = null
+    retried.current = false
+    const moved = before !== null && active !== before && active !== document.body
+    if (moved && !region.current?.contains(active)) return
+    if (again || (autoFocus && callbacks.current.onInput)) term.current?.focus()
+  }, [engine, source, resizeDebounceMs, browserClipboard, hintId, autoFocus])
 
   // A barra vem antes do terminal: tudo se alcança pelo teclado sem ter de atravessá-lo.
   return (
@@ -262,12 +300,23 @@ export function Terminal({
         </label>
       </div>
       <div
+        ref={region}
         className={styles.terminal}
         role="region"
         aria-label={label}
+        aria-busy={!engine && status !== 'failed'}
         data-session={sessionId}
         onFocus={onFocus}
       >
+        {status === 'failed' && sessionId !== undefined && (
+          <PieceNotice
+            key={sessionId}
+            piece={terminalEngine}
+            onRetry={() => {
+              retried.current = true
+            }}
+          />
+        )}
         <div ref={container} className={styles.screen} />
       </div>
     </>

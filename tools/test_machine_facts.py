@@ -159,6 +159,61 @@ class RenderTests(unittest.TestCase):
         self.assertLessEqual(len(text.encode("utf-8")), 40)
 
 
+class ComposeTests(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.sheet = self.root / "sheet.md"
+        self.sheet.write_bytes(b"# Machine facts\n- one\n- two\n")
+
+    def compose(self, kind, prompt=b"Do the task.\n", sheet=None, options=(), config=None):
+        argv = ["compose", "--kind", kind, "--sheet", str(sheet or self.sheet), *options]
+        if config is not None:
+            path = self.root / "config.toml"
+            path.write_text(config, encoding="utf-8")
+            argv += ["--config", str(path)]
+        stdin, stdout = io.TextIOWrapper(io.BytesIO(prompt)), io.TextIOWrapper(io.BytesIO())
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+            self.assertEqual(facts.main(argv), 0)
+        return stdout.buffer.getvalue()
+
+    def test_executor_prompt_gets_the_full_block(self):
+        self.assertEqual(self.compose("executor"), b"Do the task.\n\n# Machine facts\n- one\n- two\n")
+
+    def test_coordination_prompt_gets_a_one_line_pointer(self):
+        pointer = facts.POINTER % self.sheet
+        self.assertNotIn("\n", pointer)
+        self.assertEqual(self.compose("coordination"), ("Do the task.\n\n%s\n" % pointer).encode())
+
+    def test_block_is_cut_on_whole_lines(self):
+        self.sheet.write_text("first\n%s\nshort\n" % ("x" * 100), encoding="utf-8")
+        out = self.compose("executor", options=["--max-bytes", "40"])
+        self.assertEqual(out, ("Do the task.\n\nfirst\n%s\n" % facts.OMITTED).encode())
+
+    def test_missing_or_empty_sheet_leaves_the_prompt_untouched(self):
+        empty = self.root / "empty.md"
+        empty.write_bytes(b"")
+        prompt = b"Keep\r\nthese bytes \xff"
+        for sheet in (self.root / "absent.md", empty):
+            for kind in ("executor", "coordination"):
+                with self.subTest(sheet=sheet.name, kind=kind):
+                    self.assertEqual(self.compose(kind, prompt, sheet), prompt)
+
+    def test_setting_switches_injection_off(self):
+        config = "[sheet]\nmax_bytes = 1600\n[prompt]\ninject = false\n"
+        for kind in ("executor", "coordination"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.compose(kind, config=config), b"Do the task.\n")
+
+    def test_injection_is_on_by_default(self):
+        self.assertIs(facts.load_config()["prompt"]["inject"], True)
+        self.assertIn(b"- one", self.compose("executor", config="[sheet]\nmax_bytes = 1600\n"))
+
+    def test_setting_that_is_not_a_boolean_is_refused(self):
+        config = '[sheet]\nmax_bytes = 1600\n[prompt]\ninject = "false"\n'
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.compose("executor", config=config)
+
+
 class MainTests(TempDirTest):
     def test_out_writes_the_sheet_with_the_requested_binaries(self):
         out = self.root / "sheet.md"

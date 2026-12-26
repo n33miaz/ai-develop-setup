@@ -1,7 +1,7 @@
 //! Events that found the store busy: one encrypted file each, until a later hook stores them.
 
 use std::cell::Cell;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, count, write_kept};
 pub const FOLDER: &str = "memory-spool";
 /// Waiting events that one hook stores, so that no call pays for a long queue.
 pub const DRAINED_PER_CALL: usize = 8;
-/// Entries of the folder that one hook looks at to find them; some may not be events.
+/// Files with the name of an event, finished or not, that one hook looks at to find them.
 const LOOKED_AT_PER_CALL: usize = 256;
 
 const LABEL: &[u8] = b"urn:ads:memory:spool:1";
@@ -87,6 +87,23 @@ fn used(folder: &ControlDir) -> io::Result<u64> {
     Ok(total)
 }
 
+/// Whether the hook gives this name to an event: its id, as `hook::to_record` writes it. Any other
+/// entry of the folder is not of the spool, which neither counts nor removes it.
+fn is_event(name: &str) -> bool {
+    name.len() == 32
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `ControlDir::publish` gives this name to an event that it is still writing.
+fn is_unfinished(name: &str) -> bool {
+    let parts = name
+        .strip_suffix(".tmp")
+        .and_then(|name| name.split_once('.'));
+    parts.is_some_and(|(id, _)| is_event(id))
+}
+
 /// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
 pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
     let entries = match fs::read_dir(home.path().join(FOLDER)) {
@@ -95,11 +112,12 @@ pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
     };
     let names = entries.map(|entry| Some(entry.ok()?.file_name()));
     let names = names.collect::<Option<Vec<_>>>()?;
-    Some(names.iter().filter(|name| !unfinished(name)).count())
+    let events = names.iter().filter_map(|name| name.to_str());
+    Some(events.filter(|name| is_event(name)).count())
 }
 
-/// The folder of the waiting events, when it or an entry in it cannot be opened now nor later: a
-/// subfolder, for example, or a file that another account may reach.
+/// The folder of the waiting events, when it or an event in it cannot be opened now nor later: a
+/// subfolder with that name, for example, or a file that another account may reach.
 pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
     let path = home.path().join(FOLDER);
     let never = |error: &io::Error| error.kind() != io::ErrorKind::NotFound && !is_held(error);
@@ -107,15 +125,11 @@ pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
         Err(error) => never(&error),
         Ok(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
             let name = entry.file_name();
-            let opened = name.to_str().map(|name| folder.open_private_file(name));
-            !unfinished(&name) && opened.is_none_or(|file| file.is_err_and(|error| never(&error)))
+            let event = name.to_str().filter(|name| is_event(name));
+            event.is_some_and(|name| folder.open_private_file(name).is_err_and(|e| never(&e)))
         }),
     };
     blocked.then_some(path)
-}
-
-fn unfinished(name: &OsStr) -> bool {
-    name.to_string_lossy().ends_with(".tmp")
 }
 
 /// Whether an event may wait here; also when the folder cannot be read.
@@ -128,23 +142,25 @@ pub(crate) fn may_have_events(home: &ControlDir) -> bool {
 
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
 /// call waits for the store once. The store refuses the ids that were deleted and those it already
-/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many events
-/// were dropped instead. With the recorder off the policy keeps nothing, so every event waits on.
+/// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many files
+/// the call removed and how many of them were dropped instead of stored. With the recorder off the
+/// policy keeps nothing, so every event waits on.
 pub(crate) fn drain(
     home: &ControlDir,
     key: &MemoryKey,
     policy: &MemoryLayersPolicy,
     store: &mut Store,
-) -> usize {
+) -> (usize, usize) {
     if !policy.recorder_enabled() {
-        return 0;
+        return (0, 0);
     }
     let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
-        return 0;
+        return (0, 0);
     };
-    let dropped = Cell::new(0);
+    let (taken, dropped) = (Cell::new(0), Cell::new(0));
     let remove = |id: &str, lost: Option<Reason>| {
         let removed = fs::remove_file(folder.path().join(id)).is_ok();
+        taken.set(taken.get() + usize::from(removed));
         if let Some(reason) = lost.filter(|_| removed) {
             count(home, reason);
             dropped.set(dropped.get() + 1);
@@ -178,17 +194,20 @@ pub(crate) fn drain(
             (Err(_), _) => break,
         }
     }
-    dropped.get()
+    (taken.get(), dropped.get())
 }
 
-/// The files that hold an event, with their content. An abandoned temporary file is removed.
+/// The files with the name of an event, with their content. An abandoned temporary file of an
+/// event is removed.
 fn waiting(folder: &ControlDir) -> impl Iterator<Item = (String, Vec<u8>)> {
     let entries = fs::read_dir(folder.path()).into_iter().flatten();
-    let looked_at = entries.take(LOOKED_AT_PER_CALL);
-    looked_at.filter_map(|entry| {
+    let named = entries.filter_map(|entry| {
         let entry = entry.ok()?;
         let name = entry.file_name().into_string().ok()?;
-        if name.ends_with(".tmp") {
+        (is_event(&name) || is_unfinished(&name)).then_some((entry, name))
+    });
+    named.take(LOOKED_AT_PER_CALL).filter_map(|(entry, name)| {
+        if is_unfinished(&name) {
             let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
             if modified.elapsed().is_ok_and(|age| age > ABANDONED) {
                 let _ = fs::remove_file(entry.path());
@@ -264,9 +283,10 @@ mod tests {
         let folder = ControlDir::open_user_owned(&path, true).unwrap();
         let key = MemoryKey::new([7; 32]);
         for (id, bytes, opens) in [
-            ("fits", MAX_SEALED_BYTES, true),
-            ("larger", MAX_SEALED_BYTES + 1, false),
+            ("a".repeat(32), MAX_SEALED_BYTES, true),
+            ("b".repeat(32), MAX_SEALED_BYTES + 1, false),
         ] {
+            let id = id.as_str();
             let sealed = |title: &str| {
                 let fields = (id, "session", "claude", "tool", 1, "C:/dev", title, "");
                 let text = serde_json::to_vec(&fields).unwrap();

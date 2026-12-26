@@ -156,7 +156,8 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || { echo "::error::the package build did not produce $file"; exit 1; }
           done
           # O manifesto assinado tem de seguir o contrato record.update-manifest e as regras de caminho do lançador
-          # (safe_relative_path e nome repetido sem diferenciar maiúsculas), que o lê sem tolerância.
+          # (safe_relative_path e nome repetido sem diferenciar maiúsculas), que o lê sem tolerância. Também recusa o que o
+          # Windows não extrai: um caminho que é arquivo e pasta, ou um componente com mais de 255 caracteres.
           # \A e \z porque o $ do jq aceita uma quebra de linha no fim; -s porque o jq aceita vários documentos
           # seguidos e o lançador só um. A data tem de existir, como o lançador exige.
           jq -se '
@@ -174,12 +175,23 @@ jobs:
             and (.files | type == "array" and length > 0)
             and all(.files[]; type == "object" and (keys == ["path", "sha256"])
               and (.path | type == "string" and length <= 260 and test("\\A[A-Za-z0-9._-][A-Za-z0-9._/-]*\\z")
-                and all(split("/")[]; . != "" and (endswith(".") | not)
+                and all(split("/")[]; . != "" and length <= 255 and (endswith(".") | not)
                   and (test("\\A(con|prn|aux|nul|(com|lpt)[0-9])([.]|\\z)"; "i") | not)))
               and (.sha256 | type == "string" and test("\\Asha256:[0-9a-f]{64}\\z")))
-            and (.files | map(.path | ascii_downcase) | length == (unique | length)))
+            and (.files | map(.path | ascii_downcase) | length == (unique | length))
+            and (.files | map(.path | ascii_downcase) | (map({(.): true}) | add) as $listed
+              | all(.[] | split("/"); . as $parts | all(range(1; length); $listed[$parts[:.] | join("/")] | not))))
           ' "$built.update.json" > /dev/null \
             || { echo "::error::the update manifest does not follow the update-manifest contract"; exit 1; }
+          # O jq lê 1.0 como 1 e fica com a última de duas chaves iguais; o lançador recusa os dois. Já conferido o
+          # contrato, nenhum texto contém aspas, e uma chave repetida soma valores além dos 4 do topo e 2 por arquivo.
+          if ! jq -Rse 'test("\"version\"[ \\t\\r\\n]*:[ \\t\\r\\n]*1[ \\t\\r\\n]*[,}]")' "$built.update.json" > /dev/null \
+            || ! jq -ne --stream --slurpfile manifest "$built.update.json" \
+              '[inputs | select(length == 2)] | length == 4 + 2 * ($manifest[0].files | length)' \
+              "$built.update.json" > /dev/null; then
+            echo "::error::the update manifest does not follow the update-manifest contract"
+            exit 1
+          fi
           # O manifesto assinado tem de descrever este zip, esta versão e este commit.
           jq -e --arg commit "$SHA" '.commit == $commit' "$built.update.json" > /dev/null \
             || { echo "::error::the update manifest commit does not match $SHA"; exit 1; }

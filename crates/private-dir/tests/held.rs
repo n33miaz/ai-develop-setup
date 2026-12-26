@@ -1,6 +1,6 @@
 //! What another process holds for a moment gets one answer, whatever code the system gave.
 
-use ads_private_dir::{ControlDir, is_held, lacks_hard_links};
+use ads_private_dir::{ControlDir, created_id, is_held, lacks_hard_links};
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -89,6 +89,47 @@ fn a_new_file_never_takes_the_name_of_another() {
     assert!(!folder.has_entry("free").unwrap());
 }
 
+#[test]
+fn an_existing_file_is_looked_at_opened_and_removed_by_its_name() {
+    let folder = ControlDir::open_user_owned(&folder("existing"), true).unwrap();
+    assert!(!folder.has_private_file("file").unwrap());
+    assert!(!folder.remove_file("file", [0; 3]).unwrap());
+    let missing = folder.entry_info("file").unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+
+    let created = created_id(&folder.create_new_file("file").unwrap()).unwrap();
+    let path = folder.path().join("file");
+    fs::write(&path, "text").unwrap();
+    assert!(folder.has_private_file("file").unwrap());
+    let (info, meta) = (folder.entry_info("file").unwrap(), path.metadata().unwrap());
+    assert!(info.plain && info.id == created);
+    assert_eq!((info.len, info.modified), (4, meta.modified().unwrap()));
+    let mut text = String::new();
+    let mut shared = folder.open_shared_file("file").unwrap();
+    std::io::Read::read_to_string(&mut shared, &mut text).unwrap();
+    assert_eq!(text, "text");
+    drop(shared);
+
+    let again = folder.reopen_new_file("file").unwrap();
+    folder.name_new_file(&again, "file", "named").unwrap();
+    drop(again);
+    assert_eq!(folder.entry_info("named").unwrap().id, info.id);
+    // Only Unix, which links, keeps the first name.
+    assert_eq!(folder.remove_file("file", info.id).unwrap(), cfg!(unix));
+    assert_eq!(folder.names().unwrap(), ["named"]);
+    // Another file is not removed.
+    assert!(folder.remove_file("named", [0; 3]).is_err());
+    assert!(folder.remove_file("named", info.id).unwrap());
+    assert!(folder.names().unwrap().is_empty());
+
+    // A folder is not a file.
+    fs::create_dir(&path).unwrap();
+    let info = folder.entry_info("file").unwrap();
+    assert!(!info.plain);
+    assert!(folder.has_private_file("file").is_err());
+    assert!(folder.remove_file("file", info.id).is_err() && path.exists());
+}
+
 /// Every path below `root`, with the size of the files.
 fn tree(root: &Path) -> Vec<(PathBuf, u64)> {
     let mut found = Vec::new();
@@ -120,6 +161,19 @@ fn every_operation_takes_only_a_plain_name() {
     let operations: &[(&str, Operation)] = &[
         ("open_private_file", &|name| {
             held.open_private_file(name).map(drop)
+        }),
+        ("open_shared_file", &|name| {
+            held.open_shared_file(name).map(drop)
+        }),
+        ("reopen_new_file", &|name| {
+            held.reopen_new_file(name).map(drop)
+        }),
+        ("has_private_file", &|name| {
+            held.has_private_file(name).map(drop)
+        }),
+        ("entry_info", &|name| held.entry_info(name).map(drop)),
+        ("remove_file", &|name| {
+            held.remove_file(name, [0; 3]).map(drop)
         }),
         ("lock_file", &|name| held.lock_file(name).map(drop)),
         ("has_entry", &|name| held.has_entry(name).map(drop)),

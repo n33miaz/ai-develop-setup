@@ -919,7 +919,7 @@ fn a_reader_of_the_temporary_file_does_not_make_it_stay_unnoticed() {
         let done = export(&store, &policy, &all, &target, PAGE);
         assert!(reader.lock().unwrap().is_some(), "the reader tried");
         let stayed = partial_file(&folder).is_some();
-        assert_eq!(stayed, done == Err(ExportError::FileLeft), "{done:?}");
+        assert_eq!(stayed, done == Err(ExportError::FileLeft(None)), "{done:?}");
         assert_eq!(target.exists(), done.is_ok());
         assert_eq!(done.is_ok(), !damaged && !stayed);
     }
@@ -967,8 +967,61 @@ fn a_temporary_file_that_cannot_be_removed_is_reported() {
     let target = folder.join("out.jsonl");
     let (policy, all) = (policy(true, &[]), Filter::default());
     let done = export(&store, &policy, &all, &target, PAGE);
-    assert_eq!(done, Err(ExportError::FileLeft));
+    assert_eq!(done, Err(ExportError::FileLeft(None)));
     assert!(partial_file(&folder).is_some() && !target.exists());
+}
+
+/// Another program may take the temporary name after the file under it was checked. What it put
+/// there stays.
+#[cfg(unix)]
+#[test]
+fn a_file_that_takes_the_temporary_name_during_the_removal_is_kept() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let inside = folder.clone();
+    let act = move || {
+        let path = partial_file(&inside).expect("the export is running");
+        fs::remove_file(&path).unwrap();
+        fs::write(path, "other").unwrap();
+    };
+    ads_private_dir::AFTER_CHECK.with(|next| *next.borrow_mut() = Some(Box::new(act)));
+    let target = folder.join("out.jsonl");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    assert_eq!(done, Err(ExportError::FileLeft(None)));
+    let kept = partial_file(&folder).expect("the other file was removed");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "other");
+    assert!(!target.exists());
+}
+
+/// The removal renames the file first, so a failure after that leaves it under a name that only
+/// the error can tell.
+#[cfg(unix)]
+#[test]
+fn a_temporary_file_that_is_left_under_another_name_is_named() {
+    // The temporary name is removed after the file has its own, or after a failed export.
+    for publish_fails in [false, true] {
+        let folder = folder();
+        let mut store = open(&folder);
+        store.write(&many()).unwrap();
+        if publish_fails {
+            let failure = std::io::Error::from_raw_os_error(13);
+            ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        }
+        let failure = std::io::ErrorKind::PermissionDenied.into();
+        ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        let target = folder.join("out.jsonl");
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        let Err(error @ ExportError::FileLeft(Some(left))) = done else {
+            panic!("{publish_fails}: {done:?}");
+        };
+        let left = left.to_string();
+        assert!(folder.join(&left).is_file(), "{publish_fails}");
+        assert!(error.to_string().contains(&left), "{publish_fails}");
+        assert!(!target.exists(), "{publish_fails}");
+    }
 }
 
 /// Windows drops a final dot or space from a path, and takes some names as devices, so the file
@@ -995,6 +1048,42 @@ fn a_target_name_that_windows_reads_as_another_is_refused() {
         );
         assert!(names(&folder).is_empty(), "{name:?}");
     }
+}
+
+#[test]
+fn a_target_written_as_a_folder_is_refused() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let before = names(&folder);
+    for end in ["/", "//", "/."] {
+        let mut target = folder.join("out.jsonl").into_os_string();
+        target.push(end);
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, Path::new(&target), PAGE);
+        assert_eq!(done, Err(MemoryError::InvalidPath.into()), "{end}");
+        assert_eq!(names(&folder), before, "{end}");
+    }
+}
+
+/// Windows renames the file, so no answer of that step is about hard links.
+#[cfg(windows)]
+#[test]
+fn a_failed_rename_is_not_reported_as_a_disk_without_hard_links() {
+    const INVALID_FUNCTION: i32 = 1;
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let before = names(&folder);
+    let failure = std::io::Error::from_raw_os_error(INVALID_FUNCTION);
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &folder.join("out.jsonl"), PAGE);
+    assert!(
+        matches!(done, Err(ExportError::Store(MemoryError::Storage(_)))),
+        "{done:?}"
+    );
+    assert_eq!(names(&folder), before);
 }
 
 #[test]
@@ -1031,6 +1120,45 @@ fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
         PAGE,
     )
     .unwrap();
+}
+
+/// Without its suffix each name is one that no file can have.
+#[test]
+fn a_journal_name_of_a_file_that_cannot_exist_is_free() {
+    let names: &[&str] = if cfg!(windows) {
+        &["nul-wal", "com1-shm", "out.-journal", "out -wal"]
+    } else {
+        &[".-wal", "..-journal", ".-shm"]
+    };
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    for name in names {
+        let target = folder.join(name);
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert_eq!(done.map(|done| done.events), Ok(40), "{name:?}");
+        assert!(target.exists(), "{name:?}");
+    }
+}
+
+/// Windows keeps such a name when it is given with the prefix that turns its path rules off.
+#[cfg(windows)]
+#[test]
+fn a_journal_name_of_a_file_that_ordinary_programs_do_not_find_is_refused() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let literal = folder.canonicalize().unwrap().join("out.");
+    std::fs::write(&literal, "mine").unwrap();
+    for name in ["out.-journal", "OUT.-wal"] {
+        let target = folder.join(name);
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert_eq!(done, Err(MemoryError::InvalidPath.into()), "{name}");
+        assert!(!target.exists(), "{name}");
+    }
+    std::fs::remove_file(&literal).unwrap();
 }
 
 /// The store is where it was opened, whatever the link in the way becomes.

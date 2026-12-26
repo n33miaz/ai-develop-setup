@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use std::{fmt, fs, io};
+use std::{fmt, io};
 use zeroize::Zeroizing;
 
 /// Categories only: never a path, an id or any other data of the caller.
@@ -108,21 +108,6 @@ pub(crate) fn file_error(error: io::Error) -> MemoryError {
         return StorageError::Busy.into();
     }
     access_error(error)
-}
-
-/// `file_error` for a file reached through `folder`, which reports a pending deletion without its
-/// code: opening the file by its path tells.
-fn entry_error(folder: &ControlDir, name: &str, error: io::Error) -> MemoryError {
-    // Never on Unix: closing a second handle releases the locks SQLite has on the file.
-    if cfg!(windows) && error.kind() == io::ErrorKind::Other {
-        match fs::File::open(folder.path().join(name)) {
-            // Removed in the meantime.
-            Err(now) if now.kind() == io::ErrorKind::NotFound => return StorageError::Busy.into(),
-            Err(now) => return file_error(now),
-            Ok(_) => {}
-        }
-    }
-    file_error(error)
 }
 
 const KINDS: [(CaptureEvent, &str); 6] = [
@@ -298,7 +283,8 @@ pub(crate) fn location(path: &Path) -> Result<(&Path, &str), MemoryError> {
     let folder = path.parent().filter(|_| path.is_absolute());
     let name = path.file_name().and_then(|name| name.to_str());
     // A colon would name a stream of another file on Windows.
-    let name = name.filter(|name| !name.contains(':'));
+    // `ControlDir` opens no file with a backslash in its name.
+    let name = name.filter(|name| !name.contains([':', '\\']));
     let (folder, name) = folder.zip(name).ok_or(MemoryError::InvalidPath)?;
     #[cfg(windows)]
     ads_private_dir::check_child_name(name).map_err(|_| MemoryError::InvalidPath)?;
@@ -315,27 +301,7 @@ pub(crate) fn location(path: &Path) -> Result<(&Path, &str), MemoryError> {
 
 /// Checks one file of the store and tells whether it exists.
 pub(crate) fn check_file(folder: &ControlDir, name: &str) -> Result<bool, MemoryError> {
-    #[cfg(windows)]
-    let checked = folder.check_user_owned_file_if_present(name);
-    #[cfg(windows)]
-    checked.map_err(|error| entry_error(folder, name, error))?;
-    // Not opened: on Unix, closing a second handle releases the locks SQLite has on the file.
-    let meta = match fs::symlink_metadata(folder.path().join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        found => found.map_err(file_error)?,
-    };
-    #[cfg(unix)]
-    let private = {
-        use std::os::unix::fs::MetadataExt;
-        let owner = Identity::current().map_err(access_error)?.user;
-        meta.uid().to_string() == owner && meta.mode() & 0o077 == 0
-    };
-    #[cfg(windows)]
-    let private = true;
-    if !meta.is_file() || !private {
-        return Err(MemoryError::NotPrivate);
-    }
-    Ok(true)
+    folder.has_private_file(name).map_err(file_error)
 }
 
 /// One open at a time in this process, so a new file is closed before SQLite locks it.
@@ -580,6 +546,19 @@ fn create(c: &Connection, keys: &dyn KeyProvider) -> Result<(), MemoryError> {
     Ok(())
 }
 
+/// Opens the file `name` of the held folder in SQLite, which takes only a path: the one the
+/// folder has right now, checked again before SQLite reads or writes anything.
+pub(crate) fn open_held(
+    folder: &ControlDir,
+    name: &str,
+    flags: OpenFlags,
+) -> Result<(Connection, PathBuf), MemoryError> {
+    let real = folder.real_path().map_err(access_error)?;
+    let connection = Connection::open_with_flags(real.join(name), flags);
+    folder.check_path(&real).map_err(access_error)?;
+    Ok((connection?, real))
+}
+
 fn connect(
     folder: &ControlDir,
     name: &str,
@@ -587,17 +566,22 @@ fn connect(
     busy_timeout: Duration,
     deadline: Instant,
 ) -> Result<(Connection, FileKey), MemoryError> {
+    // The path of the folder that was checked, without the links that were in the given one. Windows
+    // refuses it here, before a file is created, when a link leads to another folder by now.
+    if is_network_path(&folder.real_path().map_err(access_error)?) {
+        return Err(MemoryError::NetworkPath);
+    }
     for suffix in ["-wal", "-shm", "-journal"] {
         check_file(folder, &format!("{name}{suffix}"))?;
     }
     inspect::wait(folder, name, deadline)?;
     if !check_file(folder, name)? {
         // Created private here; on Unix, SQLite gives its other files the access of this one.
-        let created = folder.lock_file(name);
-        created.map_err(|error| entry_error(folder, name, error))?;
+        drop(folder.lock_file(name).map_err(file_error)?);
     }
-    let path = folder.path().join(name);
-    let mut c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // A backup names its file with a URI: see `backup::vacuum_into`.
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI;
+    let (mut c, real) = open_held(folder, name, flags)?;
     c.busy_timeout(busy_timeout)?;
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     // Until the file is accepted, closing must not write the log back to it.
@@ -621,6 +605,8 @@ fn connect(
         key = read_key(&tx, keys)?;
         tx.commit()?;
     }
+    // SQLite opened its other files by the path meanwhile.
+    folder.check_path(&real).map_err(access_error)?;
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     Ok((c, key.ok_or(MemoryError::NotAMemoryFile)?))
 }
@@ -640,6 +626,100 @@ mod tests {
             MemoryError::NotPrivate
         };
         assert_eq!(file_error(denied()), file);
+    }
+
+    struct Keys;
+
+    impl KeyProvider for Keys {
+        fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+            Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+        }
+        fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
+            Ok(SecretKey::new(&[7; 32]))
+        }
+    }
+
+    /// The database is opened, or created, in the folder that was checked and is held.
+    #[test]
+    fn a_link_that_changes_after_the_folder_is_held_does_not_move_the_store() {
+        let connect = |folder: &ControlDir| {
+            let wait = Duration::from_secs(5);
+            connect(folder, "memory.db", &Keys, wait, Instant::now() + wait)
+        };
+        for existing in [true, false] {
+            let links = crate::links::Links::new("store-link");
+            for path in [&links.first, &links.second] {
+                let folder = ControlDir::open_user_owned(path, false).unwrap();
+                if existing {
+                    let c = connect(&folder).unwrap().0;
+                    let mark = path == &links.first;
+                    c.execute("INSERT INTO tombstone VALUES (?1, 0)", [mark.to_string()])
+                        .unwrap();
+                }
+            }
+            let held = links.hold();
+            links.change();
+            let opened = connect(&held);
+            if !cfg!(target_os = "linux") {
+                // Only Linux tells where the held folder is, so the store is refused.
+                let refused = MemoryError::Storage(StorageError::Io);
+                assert_eq!(opened.err(), Some(refused));
+                for path in [&links.first, &links.second] {
+                    assert_eq!(path.join("memory.db").exists(), existing);
+                }
+                continue;
+            }
+            let c = opened.unwrap().0;
+            if existing {
+                let sql = "SELECT id FROM tombstone";
+                let mark: String = c.query_row(sql, [], |row| row.get(0)).unwrap();
+                assert_eq!(mark, "true");
+            } else {
+                assert!(links.first.join("memory.db").exists());
+                assert!(crate::links::names(&links.second).is_empty());
+            }
+        }
+    }
+
+    /// Another folder may take the path between the look at the held folder and SQLite.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_takes_the_path_before_sqlite_stays_untouched() {
+        use crate::links::{Links, contents};
+        let wait = Duration::from_secs(5);
+        for (existing, call) in [(true, 1), (false, 1), (true, 2), (false, 2)] {
+            let links = Links::new("store-replaced");
+            if existing {
+                for path in [&links.first, &links.second] {
+                    let folder = ControlDir::open_user_owned(path, false).unwrap();
+                    let deadline = Instant::now() + wait;
+                    drop(connect(&folder, "memory.db", &Keys, wait, deadline).unwrap());
+                }
+            }
+            let before = contents(&links.second);
+            let held = ControlDir::open_user_owned(&links.first, false).unwrap();
+            links.replace_after(call);
+            let opened = connect(&held, "memory.db", &Keys, wait, Instant::now() + wait);
+            assert!(links.moved().exists(), "the folder was not replaced");
+            assert_eq!(contents(&links.first), before, "{existing} {call}");
+            // Asked again right before SQLite, the path is the new one; after that, it is refused.
+            let refused = (call == 2).then_some(MemoryError::Storage(StorageError::Io));
+            assert_eq!(opened.err(), refused);
+        }
+    }
+
+    /// The first opening and the next ones take the same names.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_backslash_is_refused_before_the_file_exists() {
+        let links = crate::links::Links::new("store-name");
+        let path = links.first.join("a\\b.db");
+        for _ in 0..2 {
+            let wait = Duration::from_secs(5);
+            let opened = Store::open(&path, Box::new(Keys), Box::new(|_| None), wait);
+            assert_eq!(opened.err(), Some(MemoryError::InvalidPath));
+            assert!(crate::links::names(&links.first).is_empty());
+        }
     }
 
     #[test]

@@ -240,11 +240,19 @@ class EveryWorkflowTest(unittest.TestCase):
                 self.assertEqual(self.cache_step(step % "false"), [("one.yml", "one", "k")])
                 self.assertEqual(self.cache_step(step % "true"), [])
 
+    def test_a_rust_cache_in_any_case_is_found(self):
+        for action in ("swatinem/rust-cache", "SWATINEM/Rust-Cache"):
+            with self.subTest(action):
+                step = f"      - uses: {action}@abc\n        with:\n          shared-key: k\n          save-if: false\n"
+                self.assertEqual(self.cache_step(step), [("one.yml", "one", "k")])
+
     def test_a_rust_cache_step_it_cannot_read_is_refused(self):
         uses = "      - uses: Swatinem/rust-cache@abc\n"
         for label, step in {
             "inputs in one line": f"{uses}        with: {{shared-key: k, save-if: false}}\n",
             "alias of the inputs": f"{uses}        with: *shared\n",
+            "alias of a step": "      - run: x\n      - *cache\n",
+            "alias of an action": "      - uses: *cache\n",
             "step in one line": "      - {uses: Swatinem/rust-cache@abc, with: {save-if: false}}\n",
             "dash alone in its line": "      - run: x\n      -\n        uses: Swatinem/rust-cache@abc\n",
             "never saves": f"{uses}        with:\n          shared-key: k\n          lookup-only: true\n",

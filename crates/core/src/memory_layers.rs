@@ -1,5 +1,6 @@
 //! Defaults and pure checks for the optional session recorder and its store.
 
+use crate::gate::same_name_loosely;
 use serde::{Deserialize, Deserializer, de};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/memory-layers.toml");
@@ -395,7 +396,17 @@ impl MemoryLayersPolicy {
             (profile, BackupError::InsideProfile),
             (store_volume, BackupError::InsideStoreVolume),
         ] {
-            if split_path(root, cs).is_some_and(|root| backup.starts_with(&root)) {
+            let inside = |root: Vec<String>| {
+                backup.len() >= root.len()
+                    && backup.iter().zip(&root).all(|(mine, theirs)| {
+                        if cs {
+                            mine == theirs
+                        } else {
+                            same_name_loosely(mine, theirs)
+                        }
+                    })
+            };
+            if split_path(root, cs).is_some_and(inside) {
                 return Err(error);
             }
         }
@@ -524,6 +535,16 @@ fn unescape(text: &str) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// Whether `found` holds as written or, without case, after either Unicode mapping, as in
+/// `same_name_loosely`: some letters meet in only one of them. Only for refusals.
+fn in_any_case(case_sensitive: bool, found: impl Fn(fn(&str) -> String) -> bool) -> bool {
+    if case_sensitive {
+        found(str::to_owned)
+    } else {
+        found(str::to_lowercase) || found(str::to_uppercase)
+    }
+}
+
 /// Whether the text names one of the folders in any known spelling.
 fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
     if folders.is_empty() {
@@ -540,17 +561,16 @@ fn cites(folders: &[String], text: &str, case_sensitive: bool) -> bool {
             _ => plain.push(c),
         }
     }
-    if !case_sensitive {
-        plain = plain.to_lowercase();
-    }
-    folders.iter().any(|folder| {
-        spellings(folder, case_sensitive)
-            .iter()
-            .any(|path| path.is_empty() || contains_name(&plain, path, is_mount(path), "_-"))
-            || dashed_names(folder, case_sensitive)
+    in_any_case(case_sensitive, |fold| {
+        let plain = fold(&plain);
+        folders.iter().any(|folder| {
+            spellings(folder, case_sensitive).iter().any(|path| {
+                path.is_empty() || contains_name(&plain, &fold(path), is_mount(path), "_-")
+            }) || dashed_names(folder, case_sensitive)
                 .iter()
                 // "-" after the dashed form may start a sub-folder, so it still matches.
-                .any(|(dashed, inner)| contains_name(&plain, dashed, *inner, "_"))
+                .any(|(dashed, inner)| contains_name(&plain, &fold(dashed), *inner, "_"))
+        })
     })
 }
 
@@ -574,14 +594,17 @@ fn holds(folders: &[String], parts: &[String], case_sensitive: bool) -> bool {
                         && rest
                             .iter()
                             .zip(&listed)
-                            .all(|(name, own)| same_name(name, own))
+                            .all(|(name, own)| same_name(name, own, case_sensitive))
                 })
         }) || dashed_names(folder, case_sensitive)
             .iter()
             .any(|(dashed, inner)| {
-                names
-                    .iter()
-                    .any(|name| contains_name(name, dashed, *inner, "_"))
+                in_any_case(case_sensitive, |fold| {
+                    let dashed = fold(dashed);
+                    names
+                        .iter()
+                        .any(|name| contains_name(&fold(name), &dashed, *inner, "_"))
+                })
             })
     })
 }
@@ -634,9 +657,16 @@ fn without_final_dots(name: &str) -> &str {
 }
 
 /// Whether Windows may open `listed` by this name; after a `:` comes a stream of the same folder.
-fn same_name(name: &str, listed: &str) -> bool {
-    let rest = without_final_dots(name).strip_prefix(listed);
-    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+fn same_name(name: &str, listed: &str, case_sensitive: bool) -> bool {
+    let name = without_final_dots(name);
+    let equal = |part: &str| {
+        if case_sensitive {
+            part == listed
+        } else {
+            same_name_loosely(part, listed)
+        }
+    };
+    equal(name) || name.match_indices(':').any(|(at, _)| equal(&name[..at]))
 }
 
 /// The spellings of the folder without the final dots and spaces of its names.

@@ -33,7 +33,7 @@ pub enum Error {
     ToolFolder,
     /// The file is named like the login of a tool.
     LoginFile,
-    /// The program of the hook is not an absolute path.
+    /// The program of the hook is not an absolute path of this system.
     BadProgram,
     /// The policy keeps the telemetry off and the hook names no variable that turns it off.
     TelemetryNotOff,
@@ -96,6 +96,7 @@ pub struct Plan {
     file: PathBuf,
     change: Change,
     added: String,
+    removed: String,
     reformats: bool,
     read: Identity,
     before: [u8; 32],
@@ -114,6 +115,11 @@ impl Plan {
     /// The entries added, as JSON; empty when nothing is added.
     pub fn added(&self) -> &str {
         &self.added
+    }
+
+    /// The earlier hook groups of this product that are replaced, as JSON; empty when none is.
+    pub fn removed(&self) -> &str {
+        &self.removed
     }
 
     /// Whether key order and spacing of the rest of the file change too; its values do not.
@@ -168,7 +174,7 @@ impl AgentSettings {
         hook: &Hook,
     ) -> Result<Plan, Error> {
         let rules = policy.decide_setting(request).map_err(Error::Refused)?;
-        AbsPath::parse(&hook.program).map_err(|_| Error::BadProgram)?;
+        instructions::parse_target(Path::new(&hook.program)).map_err(|_| Error::BadProgram)?;
         if !rules.proxy_telemetry && hook.telemetry_off.is_empty() {
             return Err(Error::TelemetryNotOff);
         }
@@ -176,23 +182,41 @@ impl AgentSettings {
         let (text, read) = self.load(file)?;
         let settings: Object = serde_json::from_str(&text).map_err(|_| Error::NotSettings)?;
         let reformats = pretty(&settings) != text;
-        let (merged, added) = merge(settings, &rules, hook)?;
-        let plan = |change, added, reformats, after| Plan {
+        let (merged, added, removed) = merge(settings, &rules, hook)?;
+        let plan = |change, added, removed, reformats, after| Plan {
             file: file.to_owned(),
             change,
             added,
+            removed,
             reformats,
             read,
             before: instructions::sha(text.as_bytes()),
             after,
         };
-        if added.is_empty() {
+        if added.is_empty() && removed.is_empty() {
             let same = text.clone().into_bytes();
-            return Ok(plan(Change::Unchanged, String::new(), false, same));
+            return Ok(plan(
+                Change::Unchanged,
+                String::new(),
+                String::new(),
+                false,
+                same,
+            ));
         }
         let after = pretty(&merged).into_bytes();
         self.files.check_size(&after)?;
-        Ok(plan(Change::Enable, pretty(&added), reformats, after))
+        self.check_copy_paths(file)?;
+        let removed = if removed.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string_pretty(&removed).unwrap_or_default()
+        };
+        let added = if added.is_empty() {
+            String::new()
+        } else {
+            pretty(&added)
+        };
+        Ok(plan(Change::Enable, added, removed, reformats, after))
     }
 
     /// Puts the copy back, byte for byte. Refused when the file is not the one `apply` wrote,
@@ -222,6 +246,7 @@ impl AgentSettings {
             file: receipt.file.clone(),
             change: Change::Undo,
             added: String::new(),
+            removed: String::new(),
             reformats: false,
             read,
             before,
@@ -240,10 +265,17 @@ impl AgentSettings {
         mut gate: impl FnMut(Step<'_>) -> Decision,
     ) -> Result<Option<Receipt>, Error> {
         if plan.change == Change::Unchanged {
+            let folder = instructions::open_folder(&self.check(&plan.file)?)?;
+            let name = file_name(&plan.file)?;
+            self.files
+                .reopen(&folder, name, false, plan.read, plan.before)?;
             return Ok(None);
         }
         self.files.check_size(&plan.after)?;
         instructions::check_day(day)?;
+        if plan.change == Change::Enable {
+            self.check_copy_paths(&plan.file)?;
+        }
         let folder = instructions::open_folder(&self.check(&plan.file)?)?;
         let (file, backup) = self.files.open_to_rewrite(
             &folder,
@@ -269,6 +301,13 @@ impl AgentSettings {
         }))
     }
 
+    /// Every copy `apply` may make has to be a path that `plan_undo` accepts.
+    fn check_copy_paths(&self, file: &Path) -> Result<(), Error> {
+        let longest = self.files.longest_copy_name(file_name(file)?);
+        instructions::parse_target(&file.with_file_name(longest))?;
+        Ok(())
+    }
+
     /// By text, before any access to the disk; links are refused later, when it is opened.
     fn check(&self, file: &Path) -> Result<AbsPath, Error> {
         let path = instructions::parse_target(file)?;
@@ -289,51 +328,74 @@ impl AgentSettings {
 
     fn load(&self, file: &Path) -> Result<(String, Identity), Error> {
         let folder = instructions::open_folder(&self.check(file)?)?;
-        let name = file.file_name().and_then(|name| name.to_str());
-        let name = name.ok_or(instructions::Error::BadPath)?;
-        let opened = folder.open_file(name, false);
+        let opened = folder.open_file(file_name(file)?, false);
         let (mut open, meta) = opened.map_err(|error: sys::Error| Error::File(error.into()))?;
         Ok((self.files.read(&mut open, meta)?, meta.id))
     }
 }
 
-/// The settings with the setting on, and only what was added to them.
+fn file_name(file: &Path) -> Result<&str, Error> {
+    let name = file.file_name().and_then(|name| name.to_str());
+    Ok(name.ok_or(instructions::Error::BadPath)?)
+}
+
+/// Windows takes names that differ only by case as one variable. Upper-casing is at least as
+/// wide as its rule, so it can only refuse more.
+fn same_variable(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.to_uppercase() == b.to_uppercase()
+    } else {
+        a == b
+    }
+}
+
+/// The settings with the setting on, what was added to them and the groups taken out.
 fn merge(
     mut settings: Object,
     rules: &SettingRules,
     hook: &Hook,
-) -> Result<(Object, Object), Error> {
+) -> Result<(Object, Object, Vec<Value>), Error> {
+    // With all hooks off the group would be written and never run.
+    match settings.get("disableAllHooks") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => return Err(Error::Foreign("disableAllHooks".to_owned())),
+        Some(_) => return Err(Error::NotSettings),
+    }
     let mut added = Map::new();
     if !rules.proxy_telemetry {
         let env = object(&mut settings, "env")?;
         let mut new = Map::new();
         for (name, value) in &hook.telemetry_off {
-            match env.get(name) {
-                None => {
-                    env.insert(name.clone(), json!(value));
-                    new.insert(name.clone(), json!(value));
+            let mut present = false;
+            for (_, set) in env.iter().filter(|(other, _)| same_variable(other, name)) {
+                if set != value {
+                    return Err(Error::Foreign(format!("env.{name}")));
                 }
-                Some(set) if set == value => {}
-                Some(_) => return Err(Error::Foreign(format!("env.{name}"))),
+                present = true;
+            }
+            if !present {
+                env.insert(name.clone(), json!(value));
+                new.insert(name.clone(), json!(value));
             }
         }
         if !new.is_empty() {
             added.insert("env".to_owned(), Value::Object(new));
         }
     }
-    let handlers: Vec<Value> = rules
-        .commands
-        .iter()
-        .map(|command| {
-            json!({
-                "type": "command",
-                "if": format!("{SHELL_TOOL}({command} *)"),
-                "command": hook.program,
-                "args": hook.args,
-            })
-        })
-        .collect();
-    let group = json!({ "matcher": SHELL_TOOL, "hooks": handlers });
+    // `if` matches the first words, and git takes options before the subcommand
+    // (`git -C dir log`): every git command goes to the hook, and `decide` answers.
+    let mut filters: Vec<&str> = Vec::new();
+    for command in &rules.commands {
+        let filter = if command.starts_with("git ") {
+            "git"
+        } else {
+            command
+        };
+        if !filters.contains(&filter) {
+            filters.push(filter);
+        }
+    }
+    let group = group(&filters, hook);
     let groups = object(&mut settings, "hooks")?
         .entry(EVENT)
         .or_insert_with(|| json!([]))
@@ -343,15 +405,58 @@ fn merge(
     for other in groups.iter() {
         if *other == group {
             present = true;
-        } else if sees_shell(other)? {
+        } else if !is_ours(other, hook) && sees_shell(other)? {
             return Err(Error::Foreign(format!("hooks.{EVENT}")));
         }
     }
+    let mut removed = Vec::new();
+    groups.retain(|other| {
+        let keep = *other == group || !is_ours(other, hook);
+        if !keep {
+            removed.push(other.clone());
+        }
+        keep
+    });
     if !present {
         groups.push(group.clone());
         added.insert("hooks".to_owned(), json!({ EVENT: [group] }));
     }
-    Ok((settings, added))
+    Ok((settings, added, removed))
+}
+
+/// The hook group with one handler for each filter.
+fn group<S: AsRef<str>>(filters: &[S], hook: &Hook) -> Value {
+    let handlers: Vec<Value> = filters
+        .iter()
+        .map(|command| {
+            let command = command.as_ref();
+            json!({
+                "type": "command",
+                "if": format!("{SHELL_TOOL}({command} *)"),
+                "command": hook.program,
+                "args": hook.args,
+            })
+        })
+        .collect();
+    json!({ "matcher": SHELL_TOOL, "hooks": handlers })
+}
+
+/// Whether the group is exactly what `group` writes for this hook, for any command list: an
+/// earlier list of the policy, or the form with one filter per git command.
+fn is_ours(other: &Value, hook: &Hook) -> bool {
+    let prefix = format!("{SHELL_TOOL}(");
+    let filters: Option<Vec<&str>> = other["hooks"].as_array().and_then(|handlers| {
+        handlers
+            .iter()
+            .map(|one| {
+                one["if"]
+                    .as_str()?
+                    .strip_prefix(&prefix)?
+                    .strip_suffix(" *)")
+            })
+            .collect()
+    });
+    filters.is_some_and(|filters| !filters.is_empty() && *other == group(&filters, hook))
 }
 
 fn object<'a>(settings: &'a mut Object, key: &str) -> Result<&'a mut Object, Error> {

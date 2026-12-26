@@ -62,8 +62,8 @@ Com `backup.recovery_code = "required"`, só um código confirmado libera a cóp
 
 Só uma restauração por vez mexe na chave: da primeira leitura do cofre até o fim, `restore` segura `memory-key.lock` na pasta privada do usuário, a mesma trava com que o `hook` cria a chave. Quem não consegue a trava em cerca de 200 ms é recusado; o primeiro evento de um `hook` nesse intervalo é contado como perdido.
 
-A cópia temporária que não pôde ser removida é o erro `NotUndone`. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
+A cópia temporária que não pôde ser removida é o erro `NotUndone`. No Unix, a remoção renomeia o arquivo para `.ads-remove-*.tmp` antes de apagá-lo; se falhar depois disso, o nome vai em `NotUndone` ou `FileLeft` (exportação) e, para cópias antigas, em `Backup::left` ou `Restored::left`. Nada remove esse arquivo depois. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
 
-Os erros são categorias: nunca trazem conteúdo, caminho nem identificador. Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
+Os erros são categorias: nunca trazem conteúdo, caminho nem identificador (o nome `.ads-remove-*` é gerado pela própria remoção). Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
 
 O crate não acessa a rede: a [matriz de dependências](../../docs/dependency-matrix.md) proíbe as bibliotecas de rede.

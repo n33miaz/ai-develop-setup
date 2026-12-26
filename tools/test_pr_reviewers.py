@@ -231,6 +231,34 @@ class Config(unittest.TestCase):
         blocks = tomllib.loads(re.search(r"```toml\n(.*?)```", text, re.S).group(1))["reviewers"]
         self.assertEqual([pr_reviewers.parse_reviewer(b)["name"] for b in blocks], ["coderabbit", "cubic"])
 
+    def test_reviewer_is_added_and_removed_by_config_only(self):
+        docs = (ROOT / "docs" / "pr-reviewers.md").read_text(encoding="utf-8")
+        example = re.search(r"```toml\n(.*?)```", docs, re.S).group(1)
+        default = pr_reviewers.CONFIG.read_text(encoding="utf-8")
+        added = default.replace("reviewers = []", example)
+        data = pull(
+            checks=[{**check(), "name": "coderabbit"}],
+            threads=[thread("Major: data loss", login="coderabbitai")],
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path, cfg = Path(folder) / "pr.json", Path(folder) / "reviewers.toml"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            for text, expected in ((default, 0), (added, 1), (default, 0)):
+                cfg.write_text(text, encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(pr_reviewers.main([str(path), "--config", str(cfg)]), expected)
+
+    def test_gate_code_names_no_reviewer(self):
+        for module in ("pr_reviewers.py", "check_pr_reviewers.py"):
+            code = (ROOT / "tools" / module).read_text(encoding="utf-8")
+            with self.subTest(module):
+                self.assertNotRegex(code, re.compile("coderabbit|cubic", re.IGNORECASE))
+
+    def test_every_config_field_is_documented(self):
+        docs = (ROOT / "docs" / "pr-reviewers.md").read_text(encoding="utf-8")
+        rows = set(re.findall(r"^\| `(\w+)` \|", docs, re.M))
+        self.assertEqual((pr_reviewers.TOP_KEYS | pr_reviewers.REVIEWER_KEYS) - rows, set())
+
     def test_exit_codes(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "pr.json"

@@ -620,6 +620,24 @@ fn a_restricted_drive_folder_is_refused_in_every_spelling() {
 }
 
 #[test]
+fn other_case_spellings_of_a_restricted_path_are_refused_in_values() {
+    let mut json = manifest_json();
+    json["restricted_paths"] = serde_json::json!([r"C:\sentinel\κοσ"]);
+    let filled: ManifestInstructionsV1 = serde_json::from_value(json).unwrap();
+    let id = filled.targets.as_slice()[0].id;
+    // Long s and final sigma only meet "s" and "σ" in uppercase.
+    for value in [r"C:\ſentinel\κος", "/mnt/c/ſentinel/κοσ/x"] {
+        assert_eq!(
+            render_with(&filled, id, "none", value, "/work/q"),
+            Err(InstructionsError::RestrictedPathInValue {
+                name: "projects_root"
+            }),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn a_path_value_inside_a_restricted_path_passes_only_where_the_paths_are_listed() {
     let mut value = manifest_json();
     value["targets"][1]["restricted_paths_in_text"] = Value::from(true);

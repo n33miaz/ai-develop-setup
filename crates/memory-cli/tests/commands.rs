@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_layers::CaptureEvent;
+use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::store::Record;
 use ads_memory_cli::commands::{
     BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, export, search,
@@ -107,7 +108,7 @@ fn a_bad_argument_exits_2_with_the_usage_and_without_echoing_it() {
     let target = exports(&fixture).join("out.jsonl");
     let target = target.to_str().unwrap();
     let period = "2026-01-01";
-    let cases: [(Command, &[&str]); 19] = [
+    let cases: [(Command, &[&str]); 20] = [
         (search::answer, &[]),
         (search::answer, &["word", "--unknown-heron", "x"]),
         (search::answer, &["word", "--limit", "heron"]),
@@ -115,6 +116,11 @@ fn a_bad_argument_exits_2_with_the_usage_and_without_echoing_it() {
         (search::answer, &["word", "--time-limit-ms", "60001"]),
         (search::answer, &["word", "--kind", "heron"]),
         (search::answer, &["word", "--from", "heron"]),
+        // More digits than a nanosecond has would be cut.
+        (
+            search::answer,
+            &["word", "--from", "2026-01-15T00:00:00.1000000001Z"],
+        ),
         (search::answer, &["word", "--folder", "heron"]),
         (search::answer, &["word", "--after", "heron"]),
         (search::answer, &["word", "--tool"]),
@@ -319,6 +325,88 @@ fn export_writes_the_filtered_events_and_never_replaces_a_file() {
     assert_eq!(value["encrypted"], false);
 }
 
+/// Events have whole milliseconds, so a bound between two of them starts at the next one.
+#[test]
+fn a_period_with_a_fraction_of_a_millisecond_selects_only_the_events_inside_it() {
+    const MIDNIGHT: i64 = 1_768_435_200_000;
+    let fixture = fixture("");
+    let at = |id: &str, ms: i64| Record {
+        time_ms: MIDNIGHT + ms,
+        ..old(id, 0)
+    };
+    let events = [at("before", 100), at("inside", 101), at("after", 102)];
+    fixture.store().write(&events).unwrap();
+    let period = [
+        "--from",
+        "2026-01-15T00:00:00.1005Z",
+        "--until",
+        "2026-01-15T00:00:00.1015Z",
+    ];
+
+    let (_, found) = json(
+        &fixture,
+        search::answer,
+        &[&[SENTINEL], &period[..]].concat(),
+    );
+    let sessions = found["sessions"].as_array().unwrap().iter();
+    let sessions: Vec<_> = sessions.map(|hit| hit["session"].clone()).collect();
+    assert_eq!(sessions, ["session-inside"]);
+
+    let target = exports(&fixture).join("out.jsonl");
+    let to = ["--to", target.to_str().unwrap()];
+    let args = [&to, &period[..]].concat();
+    assert_eq!(call(&fixture, export::answer, &args).0, DONE);
+    let written = fs::read_to_string(&target).unwrap();
+    let ids = written.lines().skip(1).map(|line| {
+        let event: Value = serde_json::from_str(line).unwrap();
+        event["id"].clone()
+    });
+    assert_eq!(ids.collect::<Vec<_>>(), ["inside"]);
+
+    let (_, preview) = json(&fixture, delete::answer, &period);
+    assert_eq!(preview["events"], 1);
+    let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+    let confirmed = [&period[..], &confirm].concat();
+    assert_eq!(call(&fixture, delete::answer, &confirmed).0, DONE);
+    let left: Vec<_> = fixture.stored().into_iter().map(|r| r.id).collect();
+    assert!(!left.contains(&"inside".to_owned()), "{left:?}");
+    assert_eq!(left.len(), 3);
+}
+
+#[test]
+fn export_refuses_the_private_folder_of_the_memory() {
+    let fixture = fixture("");
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    ControlDir::open_user_owned(&spool, true).unwrap();
+    for folder in [&fixture.home, &spool] {
+        let target = folder.join("copy.jsonl");
+        let to = ["--to", target.to_str().unwrap()];
+        let (code, message) = call(&fixture, export::answer, &to);
+        assert_eq!(code, REFUSED, "{message}");
+        assert!(message.contains("private folder"), "{message}");
+        assert!(!target.exists());
+    }
+}
+
+/// A file that no hook wrote may be the only copy of something.
+#[test]
+fn delete_leaves_a_file_that_is_not_an_event_in_the_waiting_folder() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    let folder = ControlDir::open_user_owned(&spool, false).unwrap();
+    folder.publish("copy.jsonl", b"exported").unwrap();
+    let (code, preview) = json(&fixture, delete::answer, &["--session", "none"]);
+    assert_eq!(fs::read(spool.join("copy.jsonl")).unwrap(), b"exported");
+    assert_eq!((code, &preview["events"]), (DONE, &0.into()));
+    assert_eq!(
+        (&preview["waiting"], &preview["waiting_dropped"]),
+        (&0.into(), &0.into())
+    );
+    assert_eq!(fixture.spooled(), ["copy.jsonl"]);
+    assert_eq!(fixture.stored().len(), 2);
+}
+
 /// Windows gives the file its name without a hard link.
 #[cfg(unix)]
 #[test]
@@ -444,7 +532,7 @@ fn delete_with_the_recorder_off_keeps_every_waiting_event() {
         (&1.into(), &0.into())
     );
     let (_, text) = call(&fixture, delete::answer, &selection);
-    assert!(text.contains("1 events wait"), "{text}");
+    assert!(text.contains("1 events were waiting"), "{text}");
     assert_eq!(fixture.spooled().len(), 1);
 
     // The waiting event may be of the selection, so the deletion is refused.
@@ -474,7 +562,7 @@ fn delete_with_the_recorder_off_and_no_store_creates_none() {
     turn_recorder(&fixture, ON, OFF);
     let (code, message) = call(&fixture, delete::answer, &["--session", "session-1"]);
     assert_eq!(code, FAILED);
-    assert!(message.contains("1 events wait"), "{message}");
+    assert!(message.contains("1 events were waiting"), "{message}");
     assert!(!fixture.database().exists());
     assert_eq!(fixture.spooled().len(), 1);
 }
@@ -547,7 +635,7 @@ fn search_and_export_tell_that_events_wait() {
         (&true.into(), &1.into())
     );
     let (_, text) = call(&fixture, search::answer, &["unseen"]);
-    assert!(text.contains("1 events wait"), "{text}");
+    assert!(text.contains("1 events were waiting"), "{text}");
     let folder = exports(&fixture);
     let (first, second) = (folder.join("1.jsonl"), folder.join("2.jsonl"));
     let (_, value) = json(&fixture, export::answer, &["--to", first.to_str().unwrap()]);
@@ -557,14 +645,14 @@ fn search_and_export_tell_that_events_wait() {
         export::answer,
         &["--to", second.to_str().unwrap()],
     );
-    assert!(text.contains("1 events wait"), "{text}");
+    assert!(text.contains("1 events were waiting"), "{text}");
     assert_eq!(fixture.spooled().len(), 1);
 
     assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
     let (_, found) = json(&fixture, search::answer, &["unseen"]);
     assert_eq!(found["waiting"], 0);
     let (_, text) = call(&fixture, search::answer, &["unseen"]);
-    assert!(!text.contains("events wait"), "{text}");
+    assert!(!text.contains("events were waiting"), "{text}");
 }
 
 #[test]
@@ -587,7 +675,8 @@ fn delete_names_the_waiting_folder_when_an_entry_never_opens() {
     let fixture = fixture("");
     wait_with(&fixture, "waiting");
     let folder = fixture.home.join(ads_memory_cli::spool::FOLDER);
-    fs::create_dir(folder.join("subfolder")).unwrap();
+    let subfolder = folder.join("a".repeat(32));
+    fs::create_dir(&subfolder).unwrap();
     let selection = ["--session", "session-1"];
     let shown = folder.display().to_string();
     let (code, message) = call(&fixture, delete::answer, &selection);
@@ -599,7 +688,7 @@ fn delete_names_the_waiting_folder_when_an_entry_never_opens() {
     assert!(refused["error"].as_str().unwrap().contains(&shown));
     assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 2));
 
-    fs::remove_dir(folder.join("subfolder")).unwrap();
+    fs::remove_dir(&subfolder).unwrap();
     assert_eq!(call(&fixture, delete::answer, &selection).0, DONE);
 }
 
@@ -647,5 +736,67 @@ fn delete_and_refusals_show_no_recorded_text() {
         for private in [SENTINEL, FOLDER, "session-1"] {
             assert!(!text.contains(private), "{text}");
         }
+    }
+}
+
+/// Without a count of the waiting events, none is known to need a store.
+#[test]
+fn a_waiting_folder_that_cannot_be_read_creates_no_store() {
+    let fixture = Fixture::new(ISOLATION);
+    *fixture.vault.key.lock().unwrap() = Some(vec![9; 32]);
+    // A file in the place of the folder cannot be listed.
+    fixture.write(ads_memory_cli::spool::FOLDER, b"");
+    for (name, command) in COMMANDS {
+        let args: &[&str] = match name {
+            "search" => &["word"],
+            "export" => &["--to", TARGET],
+            _ => &["--session", "session-1"],
+        };
+        let (code, message) = call(&fixture, command, args);
+        assert_eq!(code, FAILED, "{name} {message}");
+        assert!(message.contains("nothing is recorded yet"), "{message}");
+        assert!(message.contains("Events may wait"), "{message}");
+        assert!(!fixture.database().exists(), "{name}");
+    }
+}
+
+/// A vault that, when asked for the key, lets a hook store what waits: after the command counted
+/// the waiting events and before it reads the store.
+struct StoresWhileOpening<'a>(&'a Fixture);
+
+impl Vault for StoresWhileOpening<'_> {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        unreachable!("no command creates a key")
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        assert_eq!(self.0.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+        self.0.vault.read(name)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        unreachable!("no command removes a key")
+    }
+}
+
+#[test]
+fn an_event_stored_during_a_command_is_not_said_to_be_left_out() {
+    for name in ["search", "export"] {
+        let fixture = fixture("");
+        wait_with(&fixture, SENTINEL);
+        let target = exports(&fixture).join("out.jsonl");
+        let (command, args): (Command, _) = match name {
+            "search" => (search::answer, vec![SENTINEL]),
+            _ => (export::answer, vec!["--to", target.to_str().unwrap()]),
+        };
+        let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+        let vault = StoresWhileOpening(&fixture);
+        let setup = Setup {
+            home: &fixture.home,
+            vault: &vault,
+        };
+        let text = command(&setup, &args, now()).unwrap().text;
+        assert!(fixture.spooled().is_empty());
+        let note = "1 events were waiting to be stored before the records were read and may not \
+            be included.";
+        assert!(text.contains(note), "{name} {text}");
     }
 }

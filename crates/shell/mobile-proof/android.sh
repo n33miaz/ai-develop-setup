@@ -5,9 +5,8 @@ set -euo pipefail
 
 apk=$1 image=$2 out=$3
 app=local.ads.shell
-text=${PROOF_TEXT:?}
-limit=${PROOF_LIMIT_SECONDS:?}
 mkdir -p "$out"
+: >"$out/result.txt"
 
 now() { date +%s%3N; }
 report() { echo "$1" | tee -a "$out/result.txt"; }
@@ -16,43 +15,34 @@ fail() {
   report "FAILED: $1"
   exit 1
 }
+# `set -e` can end the script anywhere: no end goes without a verdict.
+verdict() {
+  local command=${BASH_COMMAND%%$'\n'*}
+  grep -qE '^(OPENED$|FAILED: )' "$out/result.txt" || (fail "stopped at: $command") || true
+}
+trap verdict EXIT
+
+text=${PROOF_TEXT:?}
+limit=${PROOF_LIMIT_SECONDS:?}
 # The screen as text: WebView publishes the page to the accessibility tree.
 dump() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 &&
     adb exec-out cat /sdcard/ui.xml >"$out/ui.xml"
 }
 drawn() { dump && grep -qF "$text" "$out/ui.xml"; }
-# Leaves in `missed` when the last look without the text began.
+# Counts from `$1`. Leaves in `missed` when the last look without the text began, or `$1` if none missed it.
 wait_drawn() {
-  local deadline=$((SECONDS + limit)) look
-  missed=$(now)
+  local deadline=$(($1 + limit * 1000)) look
+  missed=$1
   while look=$(now) && ! drawn; do
     missed=$look
-    [ "$SECONDS" -lt "$deadline" ] || return 1
+    [ "$(now)" -lt "$deadline" ] || return 1
   done
+  [ "$(now)" -le "$deadline" ]
 }
-picture() { adb exec-out screencap -p >"$out/$1.png" && [ -s "$out/$1.png" ]; }
-# Where each text of the last dump sits, and the areas the system covers, in pixels.
-layout() {
-  report "layout $1: $(adb shell dumpsys window displays | tr -d '\r' |
-    grep -oE 'type=(statusBars|navigationBars|displayCutout)[^]]*\]\[[0-9,]*\]' | sort -u | xargs)"
-  python3 - "$out/ui.xml" <<'PY' | tee -a "$out/result.txt"
-import sys
-import xml.etree.ElementTree as ET
-
-for node in ET.parse(sys.argv[1]).iter("node"):
-    text = node.get("text") or node.get("content-desc")
-    if text and node.get("package") == "local.ads.shell":
-        print(" ", node.get("bounds"), text[:60])
-PY
-}
-# Locks the screen to a rotation and waits until the app has that shape: 0 is portrait, 1 is landscape.
-turn() {
-  local shape
-  adb shell wm user-rotation lock "$1"
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if drawn; then
-      shape=$(python3 - "$out/ui.xml" <<'PY'
+# Prints the shape of the app in the page tree `$1`: 0 is portrait, 1 is landscape.
+shape() {
+  python3 - "$1" <<'PY'
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -63,7 +53,35 @@ for node in ET.parse(sys.argv[1]).iter("node"):
         print(int(right - left > bottom - top))
         break
 PY
-      )
+}
+# The capture can end well and leave an error message in the file: only the PNG signature tells.
+picture() {
+  adb exec-out screencap -p >"$out/$1.png" &&
+    [ "$(head -c 8 "$out/$1.png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]
+}
+# Where each text of the last dump sits, and the areas the system covers, in pixels.
+layout() {
+  report "layout $1: $(adb shell dumpsys window displays | tr -d '\r' |
+    grep -oE 'type=(statusBars|navigationBars|displayCutout)[^]]*\]\[[0-9,]*\]' | sort -u | xargs)"
+  # No pipe: `verdict` would name `tee`, the last command of it.
+  python3 - "$out/ui.xml" >"$RUNNER_TEMP/layout.txt" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    text = node.get("text") or node.get("content-desc")
+    if text and node.get("package") == "local.ads.shell":
+        print(" ", node.get("bounds"), text[:60])
+PY
+  tee -a "$out/result.txt" <"$RUNNER_TEMP/layout.txt"
+}
+# Locks the screen to a rotation and waits until the app has that shape: 0 is portrait, 1 is landscape.
+turn() {
+  local shape
+  adb shell wm user-rotation lock "$1"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if drawn; then
+      shape=$(shape "$out/ui.xml")
       [ "$shape" != "$1" ] || return 0
     fi
     sleep 1
@@ -90,10 +108,18 @@ tap() {
 export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$out/../avd}
 mkdir -p "$ANDROID_AVD_HOME"
 sdk=$ANDROID_HOME
+# Every `adb` below talks only to the emulator started here, on a port no other one holds.
+port=5554
+while adb devices | grep -q "^emulator-$port[[:space:]]"; do
+  port=$((port + 2))
+  [ "$port" -le 5584 ] || fail "no free emulator port"
+done
+export ANDROID_SERIAL=emulator-$port
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n proof -k "$image" -d pixel_7
-"$sdk/emulator/emulator" -avd proof -no-window -no-audio -no-boot-anim -no-snapshot \
+"$sdk/emulator/emulator" -avd proof -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot \
   -camera-back none -camera-front none -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
 finish() {
+  verdict
   adb logcat -d >"$out/logcat.txt" 2>/dev/null || true
   adb emu kill >/dev/null 2>&1 || true
 }
@@ -114,9 +140,12 @@ adb install -r "$apk"
 report "webview: $(adb shell dumpsys webviewupdate | tr -d '\r' | sed -n 's/^ *Current WebView package[^:]*: *//p')"
 
 start=$(now)
-adb shell am start -W -n "$app/.MainActivity" | tee "$out/am-start.txt"
-wait_drawn || { picture not-drawn || true; fail "the interface text did not appear in $limit s"; }
+adb shell am start -W -n "$app/.MainActivity" >"$out/am-start.txt"
+cat "$out/am-start.txt"
+wait_drawn "$start" || { picture not-drawn || true; fail "the interface text did not appear in $limit s"; }
 report "start to drawn interface: between $((missed - start)) and $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
+upright=$(shape "$out/ui.xml")
+[ "$upright" = 0 ] || fail "the interface did not show in portrait"
 pid=$(app_pid)
 [ -n "$pid" ] || fail "the app closed by itself (after drawing)"
 sleep 2

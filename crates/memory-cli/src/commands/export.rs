@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use ads_memory::export::{DEFAULT_PAGE_EVENTS, ExportError, export};
+use ads_memory::export::{DEFAULT_PAGE_EVENTS, ExportError, export_outside};
 use serde_json::json;
 
 use super::{Args, FAILED, REFUSED, Report, failure, open};
@@ -22,7 +22,9 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Re
     let memory = open(setup)?;
     filter.project = args.read("--folder", |folder| memory.store.project_key(folder))?;
     let page = DEFAULT_PAGE_EVENTS;
-    let exported = export(&memory.store, &memory.policy, &filter, &target, page);
+    // What is in the private folder belongs to the hook, which may replace or remove it.
+    let home = Some(&memory.home);
+    let exported = export_outside(&memory.store, &memory.policy, &filter, &target, page, home);
     let exported = exported.map_err(report)?;
     let (events, left_out) = (exported.events, exported.left_out);
     let text = format!(
@@ -36,8 +38,10 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Re
 fn report(error: ExportError) -> Report {
     match error {
         ExportError::Store(error) => error.into(),
-        ExportError::FileLeft => failure(FAILED, error),
-        ExportError::TargetExists | ExportError::TargetExcluded => failure(REFUSED, error),
+        ExportError::FileLeft(_) => failure(FAILED, error),
+        ExportError::TargetExists | ExportError::TargetExcluded | ExportError::TargetReserved => {
+            failure(REFUSED, error)
+        }
     }
 }
 
@@ -47,7 +51,7 @@ mod tests {
 
     #[test]
     fn a_file_left_behind_is_a_failure_and_not_a_refusal() {
-        let left = report(ExportError::FileLeft);
+        let left = report(ExportError::FileLeft(None));
         assert_eq!(left.code, FAILED);
         assert!(left.text.contains("not encrypted"), "{}", left.text);
         assert_eq!(report(ExportError::TargetExists).code, REFUSED);

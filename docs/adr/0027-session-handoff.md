@@ -84,6 +84,6 @@ Se a passagem perder estado necessário, quebrar o isolamento ou entregar materi
 
 O orçamento de contexto por papel (aviso e pedido de troca em tokens absolutos, com repetição do pedido e limite de tamanho da transcrição) já é decidido no núcleo, com parâmetros em `defaults/handoff-budget.toml`; falta medir o contexto da sessão e entregar os avisos. Integrar medição, consentimento, geração dos textos, armazenamento e abertura da sessão no daemon e na interface. Verificar o isolamento, a filtragem de ambos os artefatos e a recuperação em caso de falha antes de ativar o fluxo.
 
-Gerar e validar os sete campos no artefato referenciado por `state_document_id`. Ler os limites da configuração e usar o resultado da conferência a frio na integração para decidir se a proposta pode ser emitida.
+O núcleo já gera os sete campos e recusa campo obrigatório em branco; falta guardar o artefato referenciado por `state_document_id` e fazer a conferência a frio. Ler os limites da configuração e usar o resultado da conferência a frio na integração para decidir se a proposta pode ser emitida.
 
 Para a oferta após recusa, falta detectar a recusa e o filtro na saída da ferramenta e emitir o evento. Falta também mostrar a oferta na interface e ligar o registro de aparelhos real ao aceite.
