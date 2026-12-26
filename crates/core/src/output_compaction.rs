@@ -165,6 +165,11 @@ impl OutputCompactionPolicy {
             only_paths |= *arg == "--";
         }
 
+        // What a link below a folder points to is only known on the disk, while the command runs.
+        if !request.restricted_folders.is_empty() && walks_links(&parsed) {
+            return Err(Refusal::Unrecognized);
+        }
+
         let diff = match parsed.command {
             None => true,
             Some(Command::GitLog) => parsed.args.iter().any(|arg| log_shows_hunks(arg)),
@@ -337,6 +342,40 @@ fn join(base: &str, path: &str) -> Option<String> {
     })
 }
 
+/// Whether the command lists what is behind the links it finds: `ls -RL`, and `git status` with
+/// all untracked files, which on Windows goes into junctions.
+fn walks_links(parsed: &Parsed<'_>) -> bool {
+    let has = |short: char, long: &str| {
+        parsed.args.iter().any(|arg| {
+            abbreviates(arg, &[long])
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(short))
+        })
+    };
+    match parsed.command {
+        Some(Command::Ls) => has('R', "--recursive") && has('L', "--dereference"),
+        Some(Command::GitStatus) => parsed.args.iter().any(|arg| lists_all_untracked(arg)),
+        _ => false,
+    }
+}
+
+fn lists_all_untracked(arg: &str) -> bool {
+    let mode = if arg.starts_with("--") {
+        if !abbreviates(arg, &["--untracked-files"]) {
+            return false;
+        }
+        arg.split_once('=').map_or("", |(_, mode)| mode)
+    } else {
+        match arg
+            .strip_prefix('-')
+            .and_then(|group| group.split_once('u'))
+        {
+            Some((_, mode)) => mode,
+            None => return false,
+        }
+    };
+    !matches!(mode, "no" | "normal")
+}
+
 /// Git accepts unambiguous abbreviations of long options.
 fn abbreviates(arg: &str, options: &[&str]) -> bool {
     let name = arg.split_once('=').map_or(arg, |(name, _)| name);
@@ -465,6 +504,40 @@ mod tests {
             );
         }
         for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:%s"] {
+            assert_eq!(
+                decide(command, "/srv/open", "/srv/restricted"),
+                Ok(()),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn listings_that_follow_links_below_a_folder_are_refused() {
+        for command in [
+            "ls -RL",
+            "ls -L -a -R sub",
+            "ls --recursive --dereference",
+            "ls --recur -L",
+            "git status -u",
+            "git status -uall",
+            "git status -suall",
+            "git status --untracked-files",
+            "git status --untracked=all",
+        ] {
+            assert_eq!(
+                decide(command, "/srv/open", "/srv/restricted"),
+                Err(Refusal::Unrecognized),
+                "{command}"
+            );
+        }
+        for command in [
+            "ls -R",
+            "ls -lL",
+            "ls -R --dereference-command-line",
+            "git status -uno",
+            "git status --untracked-files=normal",
+        ] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
                 Ok(()),

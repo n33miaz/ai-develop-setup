@@ -73,24 +73,28 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 | `--work-folder` | Pasta de trabalho da sessão; repita para cada uma. |
 
 - **Na dúvida, nada muda.** Opção, arquivo ou carga inválidos, outro evento ou outra
-  ferramenta, carga ou arquivo acima de 1 MiB, compactador que não existe: stdout vazio,
+  ferramenta, carga ou arquivo acima de 1 MiB, compactador que não existe ou que o sistema
+  não executa (no Windows, só `.exe`, `.com` ou script com `#!`): stdout vazio,
   e o comando roda como foi escrito. O código é sempre 0, porque a ferramenta bloqueia o
   comando com o 2. O motivo sai no stderr, sem o comando nem caminhos. Os caminhos dos
   arquivos e do compactador têm de ser absolutos.
 - **Diffs nunca são reescritos**, nem com `include_diffs = true` na política.
 - **Pastas restritas.** Além da comparação textual do núcleo, resolve no disco os links
   da pasta atual, das pastas de trabalho, das restritas e dos argumentos que existem, e
-  confere a raiz do repositório de cada uma, porque o `git` o lê inteiro. Com alguma
-  pasta restrita configurada, pasta que não se resolve e argumento de rede (`//`) deixam
-  o comando como está.
+  confere a raiz do repositório de cada uma, porque o `git` o lê inteiro, e as pastas onde
+  o `git` guarda o histórico (`.git` em arquivo, `commondir` de worktree e `alternates`).
+  Com alguma pasta restrita configurada, `ls -RL`, `git status -uall`, pasta que não se
+  resolve e argumento de rede (`//`) deixam o comando como está.
 - **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
   do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
   regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
   opção precisa repetir as regras com o compactador.
 - **Limites.** Um `-C` relativo a outro `-C`, o valor de uma opção (`--opção=caminho`) e a
-  grafia `/c/pasta` no Windows só passam pela comparação textual. A resposta sem
-  `permissionDecision` ainda não foi exercitada numa sessão real: a referência não
-  descreve esse caso.
+  grafia `/c/pasta` no Windows só passam pela comparação textual. A configuração do `git`
+  não é lida: com `status.showUntrackedFiles = all`, o `git status` sem `-u` também entra
+  nas junções. A resposta sem
+  `permissionDecision` ainda não foi exercitada numa sessão real: a referência não descreve
+  esse caso.
 
 ## Testes
 

@@ -243,6 +243,65 @@ fn a_repository_with_a_restricted_folder_is_not_rewritten_from_another_of_its_fo
     sandbox.rewritten("git status", "other");
 }
 
+#[test]
+fn git_metadata_in_a_restricted_folder_stops_the_rewrite() {
+    let sandbox = Sandbox::new("metadata");
+    let write = |name: &str, text: &str| {
+        let file = sandbox.root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let pointer = |name: &str| format!("gitdir: {}\n", sandbox.path(name));
+
+    // A linked worktree of a repository in a restricted folder.
+    write("restricted/repo/.git/worktrees/wt/commondir", "../..\n");
+    write(
+        "open/wt/.git",
+        &pointer("restricted/repo/.git/worktrees/wt"),
+    );
+    // Only the folder shared by the worktrees is restricted.
+    write("open/store/wt/commondir", &sandbox.path("restricted/repo"));
+    write("open/shared/.git", &pointer("open/store/wt"));
+    // Objects borrowed from a restricted repository, directly and through another one.
+    fs::create_dir_all(sandbox.root.join("restricted/repo/objects")).unwrap();
+    write(
+        "open/borrows/.git/objects/info/alternates",
+        &sandbox.path("restricted/repo/objects"),
+    );
+    write(
+        "open/chain/.git/objects/info/alternates",
+        "../../../borrows/.git/objects\n",
+    );
+    for cwd in ["open/wt", "open/shared", "open/borrows", "open/chain"] {
+        sandbox.unchanged("git log", cwd, "Refused(RestrictedFolder)");
+    }
+    sandbox.unchanged("git -C wt log", "open", "Refused(RestrictedFolder)");
+
+    write("open/kept/.git/worktrees/wt/commondir", "../..\n");
+    write("open/linked/.git", &pointer("open/kept/.git/worktrees/wt"));
+    sandbox.rewritten("git log", "open/linked");
+
+    write("open/broken/.git", "not a pointer\n");
+    sandbox.unchanged("git log", "open/broken", "Folder");
+}
+
+#[test]
+fn a_file_the_system_cannot_run_is_not_a_compactor() {
+    let mut sandbox = Sandbox::new("compactor");
+    sandbox.set("--compactor", &sandbox.path("policy.toml"));
+    sandbox.unchanged("git status", "open", "Compactor");
+
+    let script = sandbox.root.join("compactor-script");
+    fs::write(&script, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    sandbox.set("--compactor", &text(&script));
+    answer(&sandbox.call("git status", "open"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_restricted_folder_is_followed() {

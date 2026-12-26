@@ -102,7 +102,8 @@ impl Settings {
     }
 
     /// The decision of the core compares paths by their text. Here the folders of the command are
-    /// also resolved on the disk, with the repositories around them, which git reads whole.
+    /// also resolved on the disk, with the repositories around them, which git reads whole, and the
+    /// folders where git keeps their history.
     fn check_resolved(&self, command: &str, cwd: &str) -> Result<(), Unchanged> {
         if self.restricted_folders.is_empty() {
             return Ok(());
@@ -127,6 +128,9 @@ impl Settings {
             }
         }
         let repositories: Vec<PathBuf> = folders.iter().filter_map(|f| repository(f)).collect();
+        for repository in &repositories {
+            folders.extend(metadata(repository).or(Err(Unchanged::Folder))?);
+        }
         folders.extend(repositories);
         let folders: Option<Vec<&str>> = folders.iter().map(|folder| folder.to_str()).collect();
         let folders = folders.ok_or(Unchanged::Folder)?;
@@ -188,19 +192,29 @@ fn restricted_folders(instructions: &str) -> Result<Vec<String>, Unchanged> {
 fn quoted_program(program: &str) -> Option<String> {
     let path = Path::new(program);
     let quotable = !program.contains(|c: char| c == '\'' || c.is_control());
-    let runs = path.is_absolute() && fs::metadata(path).is_ok_and(|found| is_program(&found));
+    let runs = path.is_absolute() && fs::metadata(path).is_ok_and(|found| is_program(path, &found));
     (quotable && runs).then(|| format!("'{program}'"))
 }
 
 #[cfg(unix)]
-fn is_program(found: &fs::Metadata) -> bool {
+fn is_program(_: &Path, found: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     found.is_file() && found.permissions().mode() & 0o111 != 0
 }
 
+/// The shell is Git Bash: it runs executables and scripts that name their interpreter. Batch
+/// files are left out, because their shell would expand `%` in the arguments.
 #[cfg(not(unix))]
-fn is_program(found: &fs::Metadata) -> bool {
-    found.is_file()
+fn is_program(path: &Path, found: &fs::Metadata) -> bool {
+    let executable = path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
+    });
+    let script = || {
+        let mut start = [0; 2];
+        fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut start).is_ok())
+            && start == *b"#!"
+    };
+    found.is_file() && (executable || script())
 }
 
 /// The path without links. Windows answers in the `\\?\` form, which the core does not compare.
@@ -214,6 +228,75 @@ fn resolve(path: &Path) -> Result<PathBuf, ErrorKind> {
         })
     });
     Ok(plain.unwrap_or(resolved))
+}
+
+/// The folders git reads for the repository at `root`: the one `.git` is or names, the one shared
+/// by linked worktrees and the ones objects are borrowed from. Any of them may be outside `root`.
+fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
+    let dot = resolve(&root.join(".git"))?;
+    let git = if dot.is_dir() {
+        dot
+    } else {
+        let pointer = read_line_file(&dot)?.ok_or(ErrorKind::NotFound)?;
+        let target = pointer.strip_prefix("gitdir:");
+        follow(root, target.ok_or(ErrorKind::InvalidData)?.trim())?
+    };
+    let common = match read_line_file(&git.join("commondir"))? {
+        Some(path) => follow(&git, path.trim())?,
+        None => git.clone(),
+    };
+    let mut objects = Vec::new();
+    match resolve(&common.join("objects")) {
+        Ok(path) => objects.push(path),
+        Err(ErrorKind::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    let mut next = 0;
+    while let Some(store) = objects.get(next).cloned() {
+        next += 1;
+        let borrowed = read_line_file(&store.join("info/alternates"))?.unwrap_or_default();
+        for line in borrowed.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            // Git reads a quoted line with escapes, which are not decoded here.
+            if line.starts_with('"') {
+                return Err(ErrorKind::InvalidData);
+            }
+            match follow(&store, line) {
+                Ok(path) if !objects.contains(&path) => objects.push(path),
+                // Git skips a store that is not there.
+                Ok(_) | Err(ErrorKind::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    objects.extend([git, common]);
+    Ok(objects)
+}
+
+/// A path written in a file of git, resolved. A network path is not contacted.
+fn follow(base: &Path, path: &str) -> Result<PathBuf, ErrorKind> {
+    if path.starts_with("//") || path.starts_with(r"\\") {
+        return Err(ErrorKind::InvalidData);
+    }
+    resolve(&base.join(path))
+}
+
+/// `None` when the file is not there.
+fn read_line_file(path: &Path) -> Result<Option<String>, ErrorKind> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.kind()),
+    };
+    let mut text = String::new();
+    let read = file.take(MAX_BYTES + 1).read_to_string(&mut text);
+    read.map_err(|error| error.kind())?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(ErrorKind::InvalidData);
+    }
+    Ok(Some(text))
 }
 
 fn repository(folder: &Path) -> Option<PathBuf> {
