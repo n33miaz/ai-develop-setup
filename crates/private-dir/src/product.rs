@@ -92,6 +92,44 @@ fn same_volume(a: Prefix<'_>, b: Prefix<'_>) -> bool {
     }
 }
 
+/// The path without the verbatim form of its volume (`\\?\`), which a shell does not start. `None`
+/// if it has that form and no plain path names the same file.
+pub fn plain_path(path: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let volume = match parts.next() {
+        Some(Component::Prefix(volume)) if volume.kind().is_verbatim() => volume.kind(),
+        _ => return Some(path.to_owned()),
+    };
+    let mut plain = plain_volume(volume)?;
+    for part in parts {
+        match part {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                plain.push('\\');
+                plain.push_str(plain_name(name)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(plain.into())
+}
+
+fn plain_volume(volume: Prefix<'_>) -> Option<String> {
+    use Prefix::{DeviceNS, Disk, UNC, Verbatim, VerbatimDisk, VerbatimUNC};
+    match volume {
+        Disk(drive) | VerbatimDisk(drive) => Some(format!("{}:", char::from(drive))),
+        UNC(server, share) | VerbatimUNC(server, share) => {
+            let (server, share) = (plain_name(server)?, plain_name(share)?);
+            Some(format!(r"\\{server}\{share}"))
+        }
+        Verbatim(_) | DeviceNS(_) => None,
+    }
+}
+
+fn plain_name(name: &OsStr) -> Option<&str> {
+    name.to_str().filter(|name| crate::is_plain_name(name))
+}
+
 /// Data folders, and whether the product may be in each. Everyone who applies the rule runs
 /// this list. `base` is an absolute, normalized folder.
 #[cfg(any(test, feature = "test-support"))]
@@ -114,6 +152,49 @@ pub fn data_folder_cases(base: &Path) -> Vec<(PathBuf, bool)> {
         cases.push((PathBuf::from("C:data"), false));
     }
     cases
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::*;
+
+    #[test]
+    fn a_verbatim_volume_has_the_plain_form_of_a_drive_or_a_share() {
+        let text = OsStr::new;
+        for (volume, plain) in [
+            (Prefix::VerbatimDisk(b'C'), Some("C:")),
+            (Prefix::Disk(b'C'), Some("C:")),
+            (
+                Prefix::VerbatimUNC(text("server"), text("share")),
+                Some(r"\\server\share"),
+            ),
+            (Prefix::VerbatimUNC(text("server"), text("")), None),
+            (Prefix::VerbatimUNC(text("."), text("share")), None),
+            (Prefix::Verbatim(text("Volume{synthetic}")), None),
+        ] {
+            assert_eq!(plain_volume(volume).as_deref(), plain, "{volume:?}");
+        }
+        let path = Path::new("/data folder/product");
+        assert_eq!(plain_path(path).as_deref(), Some(path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_path_is_plain_only_when_it_names_the_same_file() {
+        for (path, plain) in [
+            (r"\\?\C:\My Data\a.exe", Some(r"C:\My Data\a.exe")),
+            (r"\\?\UNC\server\share\a.exe", Some(r"\\server\share\a.exe")),
+            (r"C:\Data\a.exe", Some(r"C:\Data\a.exe")),
+            (r"\\server\share\a.exe", Some(r"\\server\share\a.exe")),
+            (r"\\?\Volume{synthetic}\a.exe", None),
+            (r"\\?\C:\data.\a.exe", None),
+            (r"\\?\C:\con\a.exe", None),
+            (r"\\?\C:\a/b\a.exe", None),
+        ] {
+            let found = plain_path(Path::new(path));
+            assert_eq!(found.as_deref(), plain.map(Path::new), "{path}");
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

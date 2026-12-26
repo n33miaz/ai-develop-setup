@@ -241,6 +241,21 @@ fn the_printed_commands_run_when_the_data_folder_has_slashes() {
     run_printed(Path::new(&format!("{root}/data folder")));
 }
 
+#[cfg(windows)]
+#[test]
+fn the_printed_commands_run_when_the_data_folder_is_verbatim() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    install(&data);
+    let plain = data.to_str().unwrap().replace('/', "\\");
+    let long = PathBuf::from(format!(r"\\?\{plain}"));
+    for tool in TOOLS {
+        let text = printed(&print(PROGRAM, tool, &long));
+        assert_eq!(text, printed(&print(PROGRAM, tool, Path::new(&plain))));
+    }
+    run_printed(&long);
+}
+
 /// Starts what each tool would start for the data folder as `data` spells it.
 fn run_printed(data: &Path) {
     let mut commands = Vec::new();
@@ -386,6 +401,33 @@ fn a_folder_above_that_others_may_write_to_is_refused() {
     // The folder is checked even while the program is not there.
     fs::remove_file(stable(&data)).unwrap();
     refused(&data, "the folders above the program");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folders_above_are_checked_before_the_program_is_installed() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    let missing = data.join("missing");
+    let noted = |data: &Path| {
+        for tool in TOOLS {
+            let output = print(PROGRAM, tool, data);
+            printed(&output);
+            let note = String::from_utf8(output.stderr).unwrap();
+            assert!(note.contains("no program there yet"), "{note}");
+        }
+    };
+    set_mode(&data, 0o700);
+    noted(&data);
+    noted(&missing);
+    for mode in [0o777, 0o1777] {
+        set_mode(&data, mode);
+        refused(&data, "the folders above the program");
+        refused(&missing, "the folders above the program");
+    }
+    // The sticky bit protects the folder of the product once it is there.
+    drop(private_root(&data));
+    noted(&data);
 }
 
 #[cfg(unix)]

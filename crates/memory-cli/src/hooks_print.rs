@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ads_core::memory_layers::{DEFAULT_POLICY, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, Program, check_parents, product_root, protected_folders};
+use ads_private_dir::{
+    ControlDir, Program, check_parents, plain_path, product_root, protected_folders,
+};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{self, BAD_ARGUMENT, DONE, FAILED, REFUSED, Report, failure};
@@ -40,8 +42,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _now_ms: i64) -> Result<Repo
     let events = events(setup.home, tool)?;
     let name = format!("{PROGRAM}{EXE_SUFFIX}");
     let program = product.join(&name);
-    let path = program.to_str().and_then(|path| handler(tool, path));
-    let handler = path.ok_or_else(|| {
+    let handler = handler(tool, &program).ok_or_else(|| {
         let reason = "the path of the program has a text that the tool or a shell would change";
         failure(FAILED, reason)
     })?;
@@ -103,15 +104,14 @@ fn stable_folder(home: &Path) -> Result<PathBuf, Report> {
 }
 
 /// Whether the program is there. It is an error if the folder or the program is not only the
-/// user's, or is a link, if others may write above the folder, or if the program cannot be run.
+/// user's, or is a link, if others may write above the folder, which counts also while it is
+/// missing, or if the program cannot be run.
 fn is_installed(product: &Path, name: &str) -> Result<bool, Report> {
+    check_parents(product).map_err(|_| failure(FAILED, OPEN_PARENTS))?;
     match ControlDir::open_user_owned(product, false) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(_) => Err(failure(FAILED, NOT_PRIVATE)),
-        Ok(held) => {
-            check_parents(product).map_err(|_| failure(FAILED, OPEN_PARENTS))?;
-            has_program(&held, name)
-        }
+        Ok(held) => has_program(&held, name),
     }
 }
 
@@ -124,7 +124,13 @@ fn has_program(product: &ControlDir, name: &str) -> Result<bool, Report> {
 }
 
 /// What the tool runs for each event; `None` if no text names the program in every shell.
-fn handler(tool: Tool, program: &str) -> Option<Value> {
+fn handler(tool: Tool, program: &Path) -> Option<Value> {
+    let plain = plain_path(program);
+    let program = match tool {
+        Tool::Claude => plain.as_deref().unwrap_or(program),
+        Tool::Codex => plain.as_deref()?,
+    };
+    let program = program.to_str()?;
     // A tool replaces its own placeholders, such as `${CLAUDE_PROJECT_DIR}`, even without a shell.
     if program.contains("${") {
         return None;
@@ -199,6 +205,32 @@ mod tests {
             r"C:\a!b\a.exe",
         ] {
             assert_eq!(windows_word(path), None, "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_drive_is_printed_in_its_plain_form() {
+        let command = |tool, path| {
+            let handler = handler(tool, Path::new(path))?;
+            Some(handler["command"].as_str().unwrap().to_owned())
+        };
+        let volume = r"\\?\Volume{synthetic}\ads.exe";
+        for (path, claude, codex) in [
+            (
+                r"\\?\C:\My Data\ads.exe",
+                r"C:\My Data\ads.exe",
+                Some(r#"C:\"My Data"\ads.exe hook --tool codex"#),
+            ),
+            (
+                r"\\?\UNC\server\share\ads.exe",
+                r"\\server\share\ads.exe",
+                Some(r"\\server\share\ads.exe hook --tool codex"),
+            ),
+            (volume, volume, None),
+        ] {
+            assert_eq!(command(Tool::Claude, path).as_deref(), Some(claude));
+            assert_eq!(command(Tool::Codex, path).as_deref(), codex);
         }
     }
 

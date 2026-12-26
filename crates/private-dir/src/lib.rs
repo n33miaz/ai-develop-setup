@@ -19,7 +19,7 @@ mod win;
 mod product;
 #[cfg(any(test, feature = "test-support"))]
 pub use product::data_folder_cases;
-pub use product::{product_root, protected_folders, same_name, starts_with};
+pub use product::{plain_path, product_root, protected_folders, same_name, starts_with};
 
 use std::{
     ffi::OsString,
@@ -206,33 +206,34 @@ pub(crate) fn unix_private(local: &Identity, owner: u32, mode: u32) -> Result<()
 }
 
 /// Accepts a folder above a private one only if it is root's or the user's and nobody else may
-/// write to it. The sticky bit keeps the entries of each account, and the group with the number of
-/// the user is private to that user.
+/// write to it. The sticky bit keeps the entries of each account, but not a name that `is_free`. The
+/// group with the number of the user is private to that user, unless the folder has an access list:
+/// then the bits of the group are the mask of the list.
 #[cfg(unix)]
 pub(crate) fn unix_parent(
     local: &Identity,
     owner: u32,
     group: u32,
     mode: u32,
+    has_list: impl FnOnce() -> bool,
+    is_free: bool,
 ) -> Result<(), &'static str> {
     const STICKY: u32 = 0o1000;
     if owner != 0 && !local.owns(&owner.to_string()) {
         return Err("is owned by another account");
     }
-    let shared = if group.to_string() == local.user {
-        0o002
-    } else {
-        0o022
-    };
-    if mode & shared != 0 && mode & STICKY == 0 {
+    let by_group = mode & 0o020 != 0 && (group.to_string() != local.user || has_list());
+    let is_shared = by_group || mode & 0o002 != 0;
+    if is_shared && (is_free || mode & STICKY == 0) {
         return Err("can be written by another account");
     }
     Ok(())
 }
 
 /// Checks every folder above the absolute `path`, but not `path` itself. A link is not followed:
-/// the folder that holds it is checked, then the ones on the way to where it points. On Windows
-/// it accepts everything: the access list of the parent folder is not read here.
+/// the folder that holds it is checked, then the ones on the way to where it points. The last
+/// folders and `path` may be missing: the nearest one that exists is then checked for that too. On
+/// Windows it accepts everything: the access list of the parent folder is not read here.
 pub fn check_parents(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -241,9 +242,10 @@ pub fn check_parents(path: &Path) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        let parent = path.parent().filter(|_| path.is_absolute());
-        let parent = parent.ok_or(io::ErrorKind::InvalidInput)?;
-        unix::check_folders(parent, &Identity::current()?)
+        let ends = path.parent().zip(path.file_name());
+        let ends = ends.filter(|_| path.is_absolute());
+        let (parent, name) = ends.ok_or(io::ErrorKind::InvalidInput)?;
+        unix::check_folders(parent, name, &Identity::current()?)
     }
 }
 
