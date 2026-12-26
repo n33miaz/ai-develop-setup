@@ -1,0 +1,738 @@
+//! Decide whether the role of a session allows a shell command or a file edit.
+//! Pure: nothing is read, run or written. A decision never carries the command or the path.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, de};
+
+use super::shell::{Dialect, Script, parse};
+
+pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
+
+/// Substitutions and nested shells deeper than this count as unread.
+const DEPTH: u32 = 8;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Coordinator,
+    Worker,
+    Audit,
+    OneOff,
+}
+
+/// Role and publish permission of one launched session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub role: Role,
+    pub can_publish: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    DirectMerge,
+    Publish,
+    AuditEdit,
+    AgentIdentity,
+    CoauthorTrailer,
+    CommitFlag,
+    CoordinatorProductEdit,
+    UnparsedCommand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny { rule: Rule, reason: &'static str },
+}
+
+fn deny(rule: Rule) -> Decision {
+    let reason = match rule {
+        Rule::DirectMerge => "direct merges are not allowed; use the gated merge path",
+        Rule::Publish => "this session may not publish; hand the commits to the coordinator",
+        Rule::AuditEdit => "an audit session is read-only; report the change instead",
+        Rule::AgentIdentity => "commit with plain git under the owner identity",
+        Rule::CoauthorTrailer => "remove the co-author trailer from the commit message",
+        Rule::CommitFlag => "remove the forbidden option from the commit",
+        Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
+        Rule::UnparsedCommand => "the command could not be read in full; write it more simply",
+    };
+    Decision::Deny { rule, reason }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unparsed {
+    Deny,
+    Allow,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePolicy {
+    #[serde(default)]
+    can_publish: bool,
+    unparsed_command: Unparsed,
+    #[serde(deserialize_with = "commands")]
+    merge_commands: Vec<Vec<String>>,
+    #[serde(deserialize_with = "commands")]
+    publish_commands: Vec<Vec<String>>,
+    #[serde(deserialize_with = "entries")]
+    forbidden_scripts: Vec<String>,
+    #[serde(deserialize_with = "entries")]
+    forbidden_commit_flags: Vec<String>,
+    #[serde(deserialize_with = "entries")]
+    forbidden_trailers: Vec<String>,
+    #[serde(deserialize_with = "entries")]
+    coordinator_denied_paths: Vec<String>,
+    #[serde(deserialize_with = "entries")]
+    wrappers: Vec<String>,
+    value_options: BTreeMap<String, Vec<String>>,
+}
+
+/// A blank entry would match nothing or everything, so it is refused.
+fn entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let list = Vec::<String>::deserialize(d)?;
+    if list.iter().any(|e| e.trim().is_empty()) {
+        return Err(de::Error::custom("blank entry"));
+    }
+    Ok(list)
+}
+
+fn commands<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<String>>, D::Error> {
+    Ok(entries(d)?
+        .iter()
+        .map(|c| c.split_whitespace().map(str::to_owned).collect())
+        .collect())
+}
+
+/// File name of a program or script, lowercased, without a Windows executable suffix.
+fn program(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = name.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .map(str::to_owned)
+        .unwrap_or(name)
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        let name = name.strip_suffix('+').unwrap_or(name);
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// Drop reserved words and assignments that precede the program.
+fn bare(mut words: &[String]) -> &[String] {
+    loop {
+        words = match words {
+            [first, rest @ ..]
+                if is_assignment(first)
+                    || matches!(
+                        first.as_str(),
+                        "if" | "then"
+                            | "elif"
+                            | "else"
+                            | "do"
+                            | "while"
+                            | "until"
+                            | "!"
+                            | "{"
+                            | "}"
+                    ) =>
+            {
+                rest
+            }
+            [target, op, rest @ ..] if target.starts_with('$') && op.ends_with('=') => rest,
+            _ => return words,
+        };
+    }
+}
+
+/// The value written together with its option, as in `--trailer=x` or `-amx`.
+fn attached_value(arg: &str) -> &str {
+    let value = match arg.strip_prefix("--") {
+        Some(long) => long.split_once('=').map(|(_, value)| value),
+        None => arg
+            .strip_prefix('-')
+            .and_then(|cluster| cluster.split_once('m'))
+            .map(|(_, value)| value),
+    };
+    value.unwrap_or(arg)
+}
+
+/// Whether a `git commit` argument names a file to read, alone or after other short options.
+fn reads_file(arg: &str) -> bool {
+    match arg.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split('=').next().unwrap_or(long);
+            name.len() > 1 && "file".starts_with(name)
+        }
+        // The rest of a cluster is the value of the first option that takes one.
+        None => arg
+            .strip_prefix('-')
+            .is_some_and(|cluster| cluster.chars().find(|c| "mcCtFSu".contains(*c)) == Some('F')),
+    }
+}
+
+/// Output longer than this is cut: a repeated format grows with the square of the command.
+const PRINTED_MAX: usize = 1 << 20;
+
+/// What `printf` or `echo` would write, so a field composed from parts is read whole.
+fn printed(words: &[String]) -> Option<String> {
+    let at = words
+        .iter()
+        .position(|w| matches!(program(w).as_str(), "printf" | "echo" | "write-output"))?;
+    let mut args = &words[at + 1..];
+    if program(&words[at]) != "printf" {
+        while args
+            .first()
+            .is_some_and(|a| matches!(a.as_str(), "-n" | "-e" | "-E"))
+        {
+            args = &args[1..];
+        }
+        return Some(args.join(" "));
+    }
+    let (format, args) = after_marker(args).split_first()?;
+    let format = format.replace("\\n", "\n");
+    let mut args = args.iter();
+    let mut out = String::new();
+    loop {
+        let left = args.len();
+        fill(&mut out, &format, &mut args);
+        if args.len() == 0 || args.len() == left || out.len() > PRINTED_MAX {
+            return Some(out);
+        }
+    }
+}
+
+/// One pass of a `printf` format; each conversion takes the next argument as text.
+fn fill(out: &mut String, format: &str, args: &mut std::slice::Iter<'_, String>) {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        for c in chars.by_ref() {
+            match c {
+                '-' | '+' | ' ' | '#' | '.' | '0'..='9' => {}
+                '*' => {
+                    args.next();
+                }
+                '%' => {
+                    out.push('%');
+                    break;
+                }
+                _ => {
+                    out.push_str(args.next().map_or("", String::as_str));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The arguments of a builtin after its end-of-options marker, when it has one.
+fn after_marker(args: &[String]) -> &[String] {
+    match args {
+        [marker, rest @ ..] if marker == "--" => rest,
+        _ => args,
+    }
+}
+
+/// Whether the options of `env` ask it to split a string.
+fn env_splits(args: &[String]) -> bool {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if let Some(long) = arg.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or(long);
+            if !name.is_empty() && "split-string".starts_with(name) {
+                return true;
+            }
+            if matches!(long, "unset" | "chdir") {
+                rest.next();
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-') {
+            for (at, option) in cluster.char_indices() {
+                match option {
+                    'S' => return true,
+                    // The value is the rest of the cluster or the next argument.
+                    'u' | 'C' => {
+                        if at + 1 == cluster.len() {
+                            rest.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else if !is_assignment(arg) {
+            break;
+        }
+    }
+    false
+}
+
+/// What a shell was asked to run.
+enum Operand<'a> {
+    Text(String),
+    File(&'a str),
+    Input,
+}
+
+fn posix_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
+    const SWITCHES: [&str; 10] = [
+        "debugger",
+        "help",
+        "login",
+        "noediting",
+        "noprofile",
+        "norc",
+        "posix",
+        "restricted",
+        "verbose",
+        "version",
+    ];
+    let mut rest = args.iter();
+    let mut runs_text = false;
+    let mut operand = None;
+    while let Some(arg) = rest.next() {
+        if arg == "--" || arg == "-" {
+            operand = rest.next();
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if matches!(long, "rcfile" | "init-file") {
+                rest.next();
+            } else if !SWITCHES.contains(&long) {
+                *unread = true;
+            }
+        } else if let Some(cluster) = arg.strip_prefix(['-', '+']) {
+            runs_text |= arg.starts_with('-') && cluster.contains('c');
+            for _ in cluster.chars().filter(|&c| c == 'o' || c == 'O') {
+                rest.next();
+            }
+        } else {
+            operand = Some(arg);
+            break;
+        }
+    }
+    match operand {
+        Some(text) if runs_text => Operand::Text(text.clone()),
+        Some(file) => Operand::File(file),
+        None => Operand::Input,
+    }
+}
+
+fn powershell_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
+    // Each name with the shortest prefix PowerShell takes for it.
+    const VALUED: [(&str, usize); 15] = [
+        ("configurationfile", 14),
+        ("configurationname", 6),
+        ("custompipename", 3),
+        ("ep", 2),
+        ("executionpolicy", 2),
+        ("if", 2),
+        ("inputformat", 3),
+        ("of", 2),
+        ("outputformat", 1),
+        ("psconsolefile", 3),
+        ("settingsfile", 2),
+        ("version", 1),
+        ("wd", 2),
+        ("windowstyle", 1),
+        ("workingdirectory", 2),
+    ];
+    const SWITCHES: [(&str, usize); 10] = [
+        ("?", 1),
+        ("help", 1),
+        ("interactive", 1),
+        ("login", 1),
+        ("mta", 3),
+        ("noexit", 3),
+        ("nologo", 3),
+        ("noninteractive", 4),
+        ("noprofile", 3),
+        ("sta", 3),
+    ];
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let flag = arg.to_ascii_lowercase();
+        let Some(option) = flag.strip_prefix('-') else {
+            return Operand::File(arg);
+        };
+        let option = option.strip_prefix('-').unwrap_or(option);
+        let is = |&(name, shortest): &(&str, usize)| {
+            option.len() >= shortest && name.starts_with(option)
+        };
+        if is(&("command", 1)) {
+            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+        } else if is(&("file", 1)) {
+            return rest
+                .next()
+                .map_or(Operand::Input, |file| Operand::File(file));
+        } else if is(&("encodedcommand", 1)) || option == "ec" {
+            *unread = true;
+            rest.next();
+        } else if VALUED.iter().any(is) {
+            rest.next();
+        } else if !SWITCHES.iter().any(is) {
+            *unread = true;
+        }
+    }
+    Operand::Input
+}
+
+fn cmd_operand(args: &[String]) -> Operand<'_> {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let flag = arg.to_ascii_lowercase();
+        if matches!(flag.as_str(), "/c" | "/k" | "//c" | "//k") {
+            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+        }
+        if !flag.starts_with(['/', '-']) {
+            return Operand::File(arg);
+        }
+    }
+    Operand::Input
+}
+
+/// Where a script writes a forbidden trailer.
+struct Trailers {
+    /// For each command, whether its words or what it prints have one.
+    written: Vec<bool>,
+    /// Whether any substituted command has one.
+    substituted: bool,
+}
+
+impl Trailers {
+    fn of(policy: &RolePolicy, script: &Script) -> Self {
+        // `printf` and `echo -e` turn a written `\n` into a line break.
+        let writes = |words: &Vec<String>| {
+            let composed = printed(words);
+            (words.iter().chain(composed.as_ref()))
+                .any(|w| policy.has_trailer(&w.replace("\\n", "\n")))
+        };
+        let written: Vec<bool> = script.commands.iter().map(writes).collect();
+        let substituted = script.loose.iter().any(|&i| written[i])
+            || (script.fed.iter()).any(|fed| written[fed.clone()].contains(&true));
+        Trailers {
+            written,
+            substituted,
+        }
+    }
+}
+
+impl RolePolicy {
+    pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+
+    /// A session of `role`; without an explicit permission the configured one applies.
+    pub fn session(&self, role: Role, can_publish: Option<bool>) -> Session {
+        Session {
+            role,
+            can_publish: can_publish.unwrap_or(self.can_publish),
+        }
+    }
+
+    pub fn evaluate_command(&self, session: Session, command: &str, dialect: Dialect) -> Decision {
+        let mut unread = false;
+        match self.script(session, command, dialect, DEPTH, &mut unread) {
+            Some(rule) => deny(rule),
+            None if unread && self.unparsed_command == Unparsed::Deny => {
+                deny(Rule::UnparsedCommand)
+            }
+            None => Decision::Allow,
+        }
+    }
+
+    pub fn evaluate_edit(&self, session: Session, path: &str) -> Decision {
+        match session.role {
+            Role::Audit => deny(Rule::AuditEdit),
+            Role::Coordinator if self.is_product_code(path) => deny(Rule::CoordinatorProductEdit),
+            _ => Decision::Allow,
+        }
+    }
+
+    fn script(
+        &self,
+        session: Session,
+        input: &str,
+        dialect: Dialect,
+        depth: u32,
+        unread: &mut bool,
+    ) -> Option<Rule> {
+        let Some(depth) = depth.checked_sub(1) else {
+            *unread = true;
+            return None;
+        };
+        let script = parse(input, dialect, DEPTH);
+        *unread |= script.incomplete;
+        let trailers = Trailers::of(self, &script);
+        for (at, words) in script.commands.iter().enumerate() {
+            let words = bare(words);
+            let Some(first) = words.first() else {
+                continue;
+            };
+            // A wrapper's own options are not known, so every tail may be the command.
+            let tails = if self.wrappers.contains(&program(first)) {
+                words.len()
+            } else {
+                1
+            };
+            for start in 0..tails {
+                let words = bare(&words[start..]);
+                let rule = self
+                    .command(session, words)
+                    .or_else(|| self.commit(words, &script, at, &trailers))
+                    .or_else(|| {
+                        self.nested(session, words, &script.bodies, dialect, depth, unread)
+                    });
+                if rule.is_some() {
+                    return rule;
+                }
+            }
+        }
+        None
+    }
+
+    /// The arguments after the subcommands of `pattern`, when `words` runs it.
+    fn arguments<'a>(&self, words: &'a [String], pattern: &[String]) -> Option<&'a [String]> {
+        let (name, subcommands) = pattern.split_first()?;
+        let name = program(name);
+        if program(words.first()?) != name {
+            return None;
+        }
+        let valued = self.value_options.get(&name);
+        let mut rest = &words[1..];
+        for expected in subcommands {
+            loop {
+                let (word, tail) = rest.split_first()?;
+                rest = tail;
+                if !word.starts_with('-') {
+                    if !word.eq_ignore_ascii_case(expected) {
+                        return None;
+                    }
+                    break;
+                }
+                if valued.is_some_and(|v| v.contains(word)) {
+                    rest = rest.get(1..)?;
+                }
+            }
+        }
+        Some(rest)
+    }
+
+    fn command(&self, session: Session, words: &[String]) -> Option<Rule> {
+        let runs = |list: &[Vec<String>]| list.iter().any(|p| self.arguments(words, p).is_some());
+        if runs(&self.merge_commands) {
+            return Some(Rule::DirectMerge);
+        }
+        let may_publish = match session.role {
+            Role::Audit => false,
+            Role::Worker => session.can_publish,
+            Role::Coordinator | Role::OneOff => true,
+        };
+        if !may_publish && runs(&self.publish_commands) {
+            return Some(Rule::Publish);
+        }
+        self.is_forbidden_script(words.first()?)
+            .then_some(Rule::AgentIdentity)
+    }
+
+    fn is_forbidden_script(&self, word: &str) -> bool {
+        let name = program(word);
+        self.forbidden_scripts
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&name))
+    }
+
+    /// Whether a line of `text`, or of the value attached to its option, is a forbidden trailer.
+    fn has_trailer(&self, text: &str) -> bool {
+        [text, attached_value(text)].iter().any(|text| {
+            text.lines().any(|line| {
+                let line = line.trim_start().to_ascii_lowercase();
+                self.forbidden_trailers.iter().any(|trailer| {
+                    line.strip_prefix(&trailer.to_ascii_lowercase())
+                        .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
+                })
+            })
+        })
+    }
+
+    fn commit(
+        &self,
+        words: &[String],
+        script: &Script,
+        at: usize,
+        trailers: &Trailers,
+    ) -> Option<Rule> {
+        let args = self.arguments(words, &["git".to_owned(), "commit".to_owned()])?;
+        let mut rest = args.iter();
+        let mut from_stdin = false;
+        let mut from_file = false;
+        while let Some(arg) = rest.next() {
+            from_file |= reads_file(arg);
+            match arg.as_str() {
+                "--" => break,
+                "-m" | "--message" => {
+                    rest.next();
+                }
+                "-F" | "--file" => from_stdin |= rest.next().is_some_and(|f| f == "-"),
+                "-F-" | "--file=-" => from_stdin = true,
+                _ => {
+                    // git accepts a long option cut short.
+                    let name = arg.split('=').next().unwrap_or(arg);
+                    let is = |flag: &String| {
+                        name == flag
+                            || (name.len() > 3 && name.starts_with("--") && flag.starts_with(name))
+                    };
+                    if self.forbidden_commit_flags.iter().any(is) {
+                        return Some(Rule::CommitFlag);
+                    }
+                }
+            }
+        }
+        // A message built by a pipe or a substitution is in another command or in a body. One
+        // that expands a value or reads a file may hold what any command substituted.
+        let fed = script.fed[at].clone();
+        let open = from_file
+            || script.expands[at]
+            || script.expands[fed.clone()].contains(&true)
+            || script.bodies.iter().any(|body| body.contains('$'));
+        let built = (from_stdin && trailers.written.contains(&true))
+            || (open && trailers.substituted)
+            || trailers.written[fed].contains(&true);
+        (built
+            || args
+                .iter()
+                .chain(&script.bodies)
+                .any(|t| self.has_trailer(t)))
+        .then_some(Rule::CoauthorTrailer)
+    }
+
+    /// Commands handed to another shell, to `eval` or run from a script file.
+    fn nested(
+        &self,
+        session: Session,
+        words: &[String],
+        bodies: &[String],
+        dialect: Dialect,
+        depth: u32,
+        unread: &mut bool,
+    ) -> Option<Rule> {
+        let (first, args) = words.split_first()?;
+        let name = program(first);
+        let (inner, operand) = match name.as_str() {
+            "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
+            "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(args, unread)),
+            "cmd" => (Dialect::Powershell, cmd_operand(args)),
+            "eval" => {
+                let text = after_marker(args).join(" ");
+                return self.script(session, &text, dialect, depth, unread);
+            }
+            "iex" | "invoke-expression" => {
+                return self.script(session, &args.join(" "), dialect, depth, unread);
+            }
+            "source" | "." => {
+                let script = after_marker(args).first()?;
+                return self
+                    .is_forbidden_script(script)
+                    .then_some(Rule::AgentIdentity);
+            }
+            // `env -S` splits one argument into a command line that is not read here.
+            "env" => {
+                *unread |= env_splits(args);
+                return None;
+            }
+            _ => return None,
+        };
+        match operand {
+            Operand::Text(text) => {
+                let rule = self.script(session, &text, inner, depth, unread);
+                // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
+                if rule.is_some() || name != "cmd" || !text.contains('^') {
+                    return rule;
+                }
+                self.script(session, &text.replace('^', ""), inner, depth, unread)
+            }
+            Operand::File(file) => self
+                .is_forbidden_script(file)
+                .then_some(Rule::AgentIdentity),
+            // No script and no text: the shell reads its input.
+            Operand::Input => bodies
+                .iter()
+                .find_map(|body| self.script(session, body, inner, depth, unread)),
+        }
+    }
+
+    fn is_product_code(&self, path: &str) -> bool {
+        let path = path.replace('\\', "/").to_lowercase();
+        let mut parts: Vec<&str> = Vec::new();
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                _ => parts.push(part),
+            }
+        }
+        // Windows ignores trailing dots and spaces and reads `name::$DATA` as `name`.
+        for part in &mut parts {
+            // A drive such as `c:` keeps its colon.
+            if !(part.len() == 2 && part.ends_with(':')) {
+                let name = part.split(':').next().unwrap_or(part);
+                *part = name.trim_end_matches(['.', ' ']);
+            }
+        }
+        self.coordinator_denied_paths.iter().any(|pattern| {
+            let pattern = pattern.to_lowercase();
+            let pattern: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+            (0..parts.len()).any(|start| {
+                covers(
+                    &pattern,
+                    &parts[start..],
+                    |&p| p == "**",
+                    |p, n| name_matches(p, n),
+                )
+            })
+        })
+    }
+}
+
+/// `parts` against `pattern`, where an item for which `is_star` holds covers any run of them.
+fn covers<P, T>(
+    pattern: &[P],
+    parts: &[T],
+    is_star: impl Fn(&P) -> bool,
+    fits: impl Fn(&P, &T) -> bool,
+) -> bool {
+    // `reach[i]`: the pattern read so far covers the first `i` parts.
+    let mut reach = vec![false; parts.len() + 1];
+    reach[0] = true;
+    for item in pattern {
+        if is_star(item) {
+            for i in 1..reach.len() {
+                reach[i] |= reach[i - 1];
+            }
+        } else {
+            for i in (1..reach.len()).rev() {
+                reach[i] = reach[i - 1] && fits(item, &parts[i - 1]);
+            }
+            reach[0] = false;
+        }
+    }
+    reach[parts.len()]
+}
+
+/// `*` is any run of characters and `?` any one, within one path component.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    covers(&pattern, &name, |&p| p == '*', |&p, &n| p == '?' || p == n)
+}

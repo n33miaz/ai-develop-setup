@@ -3,6 +3,7 @@
 //! Quoted text and heredoc bodies stay inside words or bodies and never become
 //! commands; command substitutions run, so their bodies are split recursively.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde::Deserialize;
@@ -19,8 +20,27 @@ pub enum Dialect {
 pub struct Script {
     pub commands: Vec<Vec<String>>,
     pub bodies: Vec<String>,
+    /// For each command, the ones substituted into it.
+    pub fed: Vec<Range<usize>>,
+    /// For each command, whether its words may hold a value set elsewhere, as `$m` does.
+    pub expands: Vec<bool>,
+    /// Commands substituted by heredoc bodies, which belong to no single command.
+    pub loose: Vec<usize>,
     /// Part of the input was not split, or shells read it differently: callers must fail closed.
     pub incomplete: bool,
+}
+
+impl Script {
+    fn absorb(&mut self, inner: Script) {
+        let by = self.commands.len();
+        self.commands.extend(inner.commands);
+        self.bodies.extend(inner.bodies);
+        let moved = |r: Range<usize>| r.start + by..r.end + by;
+        self.fed.extend(inner.fed.into_iter().map(moved));
+        self.expands.extend(inner.expands);
+        self.loose.extend(inner.loose.into_iter().map(|i| i + by));
+        self.incomplete |= inner.incomplete;
+    }
 }
 
 /// Split `input`; substitutions nested deeper than `depth` are not split.
@@ -199,6 +219,10 @@ struct Lexer {
     depth: u32,
     out: Script,
     words: Vec<String>,
+    /// Commands from here on were substituted into the command being read.
+    fed_from: usize,
+    /// The command being read has a `${...}`, which leaves nothing in its word.
+    has_braced: bool,
     plain: Vec<bool>,
     word: Option<String>,
     /// Quotes, escapes or expansions made part of the word.
@@ -248,6 +272,8 @@ impl Lexer {
             depth,
             out: Script::default(),
             words: Vec::new(),
+            fed_from: 0,
+            has_braced: false,
             plain: Vec::new(),
             word: None,
             quoted: false,
@@ -594,7 +620,13 @@ impl Lexer {
         let split_at = self.split_at.take();
         self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
         if !self.words.is_empty() {
+            let splats = self.dialect == Dialect::Powershell;
+            let expands = std::mem::take(&mut self.has_braced)
+                || (self.words.iter()).any(|w| w.contains('$') || (splats && w.starts_with('@')));
+            self.out.expands.push(expands);
+            self.out.fed.push(self.fed_from..self.out.commands.len());
             self.out.commands.push(std::mem::take(&mut self.words));
+            self.fed_from = self.out.commands.len();
         }
     }
 
@@ -717,7 +749,10 @@ impl Lexer {
                     // bash reads the heredocs only after the region.
                     self.skipped(self.pending.is_empty() || !self.in_region());
                     self.pos += 1;
+                    let before = self.out.commands.len();
                     self.read_heredocs();
+                    self.fed_from = self.out.commands.len();
+                    self.out.loose.extend(before..self.fed_from);
                 }
                 '&' if posix && self.peek(self.nth(1)) == Some('>') => {
                     self.end_word();
@@ -893,7 +928,7 @@ impl Lexer {
                         }
                         Some(next) => {
                             self.quoted = true;
-                            self.push(next);
+                            self.push(if next == 'n' { '\n' } else { next });
                             self.pos += 1;
                         }
                         None => {}
@@ -1201,7 +1236,7 @@ impl Lexer {
                 },
                 c if c == escape => {
                     if let Some(next) = self.peek(0) {
-                        self.push(next);
+                        self.push(if next == 'n' { '\n' } else { next });
                         self.pos += 1;
                     }
                 }
@@ -1310,6 +1345,7 @@ impl Lexer {
 
     /// Text after the `{` of a `${...}` at the cursor.
     fn braced(&mut self, in_double_quotes: bool) {
+        self.has_braced = true;
         if self.nest >= NEST_LIMIT {
             self.skipped(false);
             self.pos = self.src.len();
@@ -1431,9 +1467,7 @@ impl Lexer {
             return;
         }
         let inner = parse(body, self.dialect, self.depth - 1);
-        self.out.commands.extend(inner.commands);
-        self.out.bodies.extend(inner.bodies);
-        self.out.incomplete |= inner.incomplete;
+        self.out.absorb(inner);
     }
 
     fn redirection(&mut self, c: char) {
@@ -1730,9 +1764,7 @@ impl Lexer {
                 _ => inner.pos += 1,
             }
         }
-        self.out.commands.extend(inner.out.commands);
-        self.out.bodies.extend(inner.out.bodies);
-        self.out.incomplete |= inner.out.incomplete;
+        self.out.absorb(inner.out);
     }
 
     fn double_quoted_delimiter(&mut self, delimiter: &mut String) {
