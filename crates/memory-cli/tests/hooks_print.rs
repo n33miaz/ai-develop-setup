@@ -423,6 +423,8 @@ fn a_path_that_delayed_expansion_changes_is_refused_for_a_shell() {
     let line = format!(r#"{root}\"a!x! b"\ai-develop-setup\{exe} hook --tool codex"#);
     for (mode, runs) in [("/V:OFF", true), ("/V:ON", false)] {
         let mut cmd = with_data(Command::new("cmd.exe"), &data);
+        // Outside a batch file, cmd leaves the name of an unknown variable as it is.
+        cmd.env("x", "changed");
         let output = cmd.args([mode, "/C"]).raw_arg(format!("\"{line}\""));
         let output = output.output().unwrap();
         assert_eq!(output.status.success(), runs, "{mode}: {output:?}");
