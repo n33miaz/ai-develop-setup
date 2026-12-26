@@ -25,13 +25,18 @@ Com a interface como está hoje, no Pixel 7 (Android 16) e no iPhone 17 (iOS 26.
 |---|---|---|
 | Abre e desenha, nas duas orientações | Sim | Sim |
 | Área segura em retrato | O cabeçalho começa abaixo da barra de status | O cabeçalho começa abaixo da barra |
-| Área segura em paisagem | O recorte da câmera (`displayCutout frame=[0,0][136,1080]`) não cobre mais o começo das linhas: o título e a lista começam em x=175. A barra de status ainda passa sobre o alto do título, e a de navegação, sobre o fim da área do terminal | O recorte da câmera cobre as primeiras letras das linhas, como em "Sample data" |
+| Área segura em paisagem | O recorte da câmera (`displayCutout frame=[0,0][136,1080]`) não cobre mais o começo das linhas: o título e a lista começam em x=175. A barra de status ainda passa sobre o alto do título, e a de navegação, sobre o fim da área do terminal | O recorte da câmera não cobre mais o começo das linhas: "Sample data" aparece inteiro, em x=232. O cabeçalho ainda guarda no alto a distância do retrato |
 | Menu | O toque em **Menu** e em **Uso e contas** chega à interface | Não testado: o `simctl` não toca na tela |
 | Teclado | Não aparece: os dados de exemplo não têm campo de texto e o terminal é só leitura | Não testado |
 
 Nos dois, a paisagem usa a disposição do desktop, com a lista ao lado do terminal, e a dica "Press Ctrl+Shift+X" não serve sem teclado físico. O estado da conexão aparece em retrato só como um ícone.
 
-A interface usa `viewport-fit=cover` e `env(safe-area-inset-*)`. Isso resolve o retrato nos dois sistemas e o recorte da câmera no Android; na paisagem, faltam as barras do Android e o recorte do iPhone.
+A interface usa `viewport-fit=cover` e `env(safe-area-inset-*)`. Isso resolve o retrato nos dois sistemas e o recorte da câmera na paisagem. Dois limites vêm do que o sistema informa à página:
+
+- **iPhone:** depois de girar, a página ainda recebe as distâncias do retrato, com os lados em 0. Numa janela larga e baixa, `ui/src/styles/global.css` usa a distância do alto também nos lados quando os dois vêm em 0.
+- **Android:** o WebView do emulador (133) informa o recorte da câmera, mas informa 0 para as barras de status e de navegação na paisagem. Com as distâncias certas, o teste de navegador mostra o título e a última linha do terminal, com a página rolada até o fim, fora das barras. Falta a casca informar essas distâncias ou rodar com um WebView que as informe.
+
+Na paisagem o terminal mantém a altura mínima de 15rem e passa do fim da janela; a última linha aparece ao rolar a página.
 
 ## Medidas
 
