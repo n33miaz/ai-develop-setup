@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,7 +73,7 @@ cp "$3" "$5"
 """
 
 
-@unittest.skipUnless(sys.platform == "linux", "the fake tools stand on a Linux shell")
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("bash"), "the fake tools stand on a Linux shell")
 class ProofScriptTest(unittest.TestCase):
     def run_proof(self, script, arguments, tools, **env):
         """Exit code of the script, the lines of `result.txt` and the names of the files it left."""
@@ -104,14 +105,14 @@ class ProofScriptTest(unittest.TestCase):
             files = {path.name for path in (root / "out").iterdir()}
             return done.returncode, result.splitlines(), files
 
-    def android(self, capture="works", break_from=0, **env):
+    def android(self, capture="works", break_from=0, before="", **env):
         env = {"CAPTURE": capture, "BREAK_FROM": str(break_from), "CLOSE_FROM": "99", "NO_SIZE": "", "BROKEN": "none", "BAD_TREE": "", **env}
-        return self.run_proof("android.sh", ["app.apk", "image"], {"adb": ADB}, **env)
+        return self.run_proof("android.sh", ["app.apk", "image"], {"adb": before + ADB}, **env)
 
-    def ios(self, **env):
-        swiftc = f"cat >\"${{!#}}\" <<'READER'\n#!/usr/bin/env bash{READER}READER\nchmod +x \"${{!#}}\""
+    def ios(self, before="", reader="", **env):
+        swiftc = f"cat >\"${{!#}}\" <<'READER'\n#!/usr/bin/env bash\n{reader}{READER}READER\nchmod +x \"${{!#}}\""
         tools = {
-            "xcrun": XCRUN, "swiftc": swiftc, "sips": SIPS, "stat": "echo 1",
+            "xcrun": before + XCRUN, "swiftc": swiftc, "sips": SIPS, "stat": "echo 1",
             **dict.fromkeys(("ditto", "open", "perl", "osascript"), ""),
         }
         env = {
@@ -211,6 +212,64 @@ class ProofScriptTest(unittest.TestCase):
 
     def test_ios_says_when_the_text_never_shows(self):
         self.assert_failed(self.ios(SCREEN_TEXT=""), "the interface text or its picture did not appear in 1 s")
+
+    def interval(self, result):
+        line = next(line for line in result if line.startswith("start to drawn interface: "))
+        return tuple(map(int, re.search(r"between (\d+) and (\d+) ms", line).groups()))
+
+    def test_android_does_not_take_landscape_for_portrait(self):
+        always_landscape = '[[ "$*" != *"wm user-rotation lock"* ]] || { echo 1 >>"$STATE/turns"; exit; }\n'
+        self.assert_failed(self.android(before=always_landscape), "the interface did not show in portrait")
+
+    def test_android_rejects_a_text_seen_after_the_limit(self):
+        slow = '[[ "$*" != *"cat /sdcard/ui.xml"* ]] || /bin/sleep 2\n'
+        self.assert_failed(self.android(before=slow), "the interface text did not appear in 1 s")
+
+    def test_ios_rejects_a_picture_taken_after_the_limit(self):
+        slow = '[[ "$*" != *screenshot* ]] || /bin/sleep 2\n'
+        self.assert_failed(self.ios(before=slow), "the interface text or its picture did not appear in 1 s")
+
+    def test_android_interval_starts_at_zero_without_a_look_that_missed(self):
+        slow = '[[ "$*" != *"am start"* ]] || /bin/sleep 1\n'
+        code, result, _ = self.android(before=slow, PROOF_LIMIT_SECONDS="10")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.interval(result)[0], 0, result)
+
+    def test_ios_interval_ends_when_the_picture_was_taken(self):
+        slow = '[[ "$*" != *screenshot* ]] || /bin/sleep 0.5\n'
+        code, result, _ = self.ios(before=slow, PROOF_LIMIT_SECONDS="10")
+        self.assertEqual(code, 0, result)
+        self.assertGreaterEqual(self.interval(result)[1], 500, result)
+
+    def test_android_uses_only_the_emulator_it_started(self):
+        other_device = (
+            '[ "$1" != devices ] || { printf "emulator-5554\\tdevice\\n"; exit; }\n'
+            '[ "$ANDROID_SERIAL" = emulator-5556 ] || exit 1\n'
+        )
+        code, result, _ = self.android(before=other_device, ANDROID_SERIAL="emulator-5554")
+        self.assertEqual((code, result[-1]), (0, "OPENED"), result)
+
+    def test_ios_shuts_down_only_the_simulator_it_booted(self):
+        note = '[[ "$*" != *shutdown* ]] || : >"$STATE/out/shutdown"\n'
+        self.assertIn("shutdown", self.ios(before=note)[2])
+        self.assertNotIn("shutdown", self.ios(before=note, BROKEN="simctl boot")[2])
+
+    def test_ios_fails_when_the_saved_picture_lost_the_text(self):
+        changed = '[[ "$*" != *screenshot*/portrait.png ]] || { echo GONE >"${!#}"; exit; }\n'
+        blind = '[ "$1" = --layout ] || ! grep -q GONE "$3" || exit 1\n'
+        code, result, _ = self.ios(before=changed, reader=blind)
+        self.assertEqual(code, 1, result)
+        self.assertIn("no picture in portrait", result)
+
+    def test_ios_interval_ignores_a_screenshot_that_failed(self):
+        late = '[[ "$*" != *"simctl launch"* ]] || /bin/sleep 0.5\n'
+        failed_once = (
+            '[[ "$*" != *screenshot*/portrait.????/* ]] || [ -e "$STATE/failed" ] || '
+            '{ : >"$STATE/failed"; echo >"${!#}"; exit 1; }\n'
+        )
+        code, result, _ = self.ios(before=late + failed_once, PROOF_LIMIT_SECONDS="10")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.interval(result)[0], 0, result)
 
 
 class CopiedValuesTest(unittest.TestCase):
