@@ -118,6 +118,20 @@ fn new_code(store: &mut Store) -> Code {
     typed
 }
 
+/// The random bytes of a code, read back from its text without the crate.
+fn secret(text: &str) -> [u8; 32] {
+    let symbols: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
+    let mut raw = [0; 32];
+    for bit in 0..256 {
+        let value = ALPHABET
+            .iter()
+            .position(|b| *b == symbols[bit / 5])
+            .unwrap();
+        raw[bit / 8] |= ((value >> (4 - bit % 5) & 1) as u8) << (7 - bit % 8);
+    }
+    raw
+}
+
 /// A store with a code, one copy of it, and the code.
 fn copied() -> (Store, PathBuf, Code) {
     let (mut store, _) = new_store();
@@ -239,6 +253,20 @@ fn one_wrong_or_two_swapped_characters_are_always_found() {
 }
 
 #[test]
+fn each_of_the_256_bits_of_the_secret_changes_between_codes() {
+    let store = new_store().0;
+    let (mut set, mut clear) = ([0_u8; 32], [0_u8; 32]);
+    // A random bit has the same value in all of them once in 2^63 times.
+    for _ in 0..64 {
+        for (index, byte) in secret(&made(&store).groups()).into_iter().enumerate() {
+            set[index] |= byte;
+            clear[index] |= !byte;
+        }
+    }
+    assert_eq!((set, clear), ([0xff; 32], [0xff; 32]));
+}
+
+#[test]
 fn letters_that_look_like_zero_and_one_are_read_as_digits() {
     // A random code lacks one of the two digits about once in four times.
     let mut store = new_store().0;
@@ -257,15 +285,7 @@ fn the_code_is_in_no_file_and_no_message() {
     let (store, copy, code) = copied();
     let text = code.groups();
     let symbols: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
-    // The raw bits, read back from the text without the crate.
-    let mut raw = [0_u8; 32];
-    for bit in 0..256 {
-        let value = ALPHABET
-            .iter()
-            .position(|b| *b == symbols[bit / 5])
-            .unwrap();
-        raw[bit / 8] |= ((value >> (4 - bit % 5) & 1) as u8) << (7 - bit % 8);
-    }
+    let raw = secret(&text);
     assert!(raw != [0; 32]);
 
     let (vault, target) = (TestVault::default(), private_folder().join("memory.db"));
@@ -379,6 +399,11 @@ fn an_existing_file_is_never_replaced() {
         assert_eq!(names(&folder), [name]);
         assert_eq!(fs::read(folder.join(name)).unwrap(), b"mine");
         assert_eq!((vault.key(), vault.stores.get()), (None, 0));
+        // The key of the vault gives no more than the code.
+        let result = restore(&copy, &target, &TestVault::with(&KEY), NAME, None);
+        assert_eq!(result.unwrap_err(), CopyError::Exists);
+        assert_eq!(names(&folder), [name]);
+        assert_eq!(fs::read(folder.join(name)).unwrap(), b"mine");
         fs::remove_file(folder.join(name)).unwrap();
     }
 }

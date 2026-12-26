@@ -101,6 +101,32 @@ fn the_code_covers_which_events_go_and_not_only_how_many() {
 }
 
 #[test]
+fn the_code_covers_the_marks_that_go() {
+    let mut store = open(&private_folder().join("memory.db"));
+    let policy = policy(&[("keep_tombstones_days = 3650", "keep_tombstones_days = 10")]);
+    let selection = Selection::Session("session-1".into());
+    for (id, time) in [("first", NOW), ("second", NOW + 1)] {
+        store.write(&[record(id, time, false)]).unwrap();
+        let code = store.preview(&selection).unwrap().code;
+        store.delete(&selection, &code, time).unwrap();
+    }
+    let past_first = NOW + 10 * DAY + 1;
+    let old = store.preview_prune(&policy, past_first).unwrap();
+    assert_eq!(old.tombstones, 1);
+
+    // One more mark is past its limit, and the code is of the count without it.
+    let past_both = past_first + 1;
+    let refused = store.prune(&policy, &old.code, past_both);
+    assert_eq!(refused.unwrap_err(), MemoryError::CodeRefused);
+    let both = store.preview_prune(&policy, past_both).unwrap();
+    assert_eq!(both.tombstones, 2);
+
+    store.prune(&policy, &old.code, past_first).unwrap();
+    let left = store.preview_prune(&policy, past_both).unwrap();
+    assert_eq!(left.tombstones, 1);
+}
+
+#[test]
 fn reclaiming_space_shrinks_the_file_and_keeps_the_rest() {
     let path = private_folder().join("memory.db");
     let mut store = open(&path);
