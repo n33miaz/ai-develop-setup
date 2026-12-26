@@ -38,7 +38,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Re
 fn report(error: ExportError) -> Report {
     match error {
         ExportError::Store(error) => error.into(),
-        ExportError::FileLeft => failure(FAILED, error),
+        ExportError::FileLeft(_) => failure(FAILED, error),
         ExportError::TargetExists | ExportError::TargetExcluded | ExportError::TargetReserved => {
             failure(REFUSED, error)
         }
@@ -51,7 +51,7 @@ mod tests {
 
     #[test]
     fn a_file_left_behind_is_a_failure_and_not_a_refusal() {
-        let left = report(ExportError::FileLeft);
+        let left = report(ExportError::FileLeft(None));
         assert_eq!(left.code, FAILED);
         assert!(left.text.contains("not encrypted"), "{}", left.text);
         assert_eq!(report(ExportError::TargetExists).code, REFUSED);

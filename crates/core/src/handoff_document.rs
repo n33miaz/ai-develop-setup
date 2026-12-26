@@ -23,10 +23,31 @@ pub struct HandoffInput {
     pub previous_document_id: Option<CommonIdV1>,
     pub document_id: CommonIdV1,
     pub created_at: CommonTimestampV1,
+    /// The result the session must reach and how to recognize it.
+    pub goal: String,
     pub open_work: Vec<String>,
-    pub decisions: Vec<String>,
+    pub next_step: NextStep,
+    pub decisions: Vec<Decision>,
     pub rules_in_force: Vec<String>,
     pub locations: Vec<Location>,
+    /// What to do, and where to resume safely, if a check fails.
+    pub recovery: String,
+}
+
+/// The first concrete action of the new session.
+#[derive(Clone, Debug)]
+pub struct NextStep {
+    pub action: String,
+    pub place: String,
+    pub check: String,
+}
+
+/// A decision taken without the user, rendered as `what - why - cost if wrong`.
+#[derive(Clone, Debug)]
+pub struct Decision {
+    pub what: String,
+    pub why: String,
+    pub cost_if_wrong: String,
 }
 
 #[derive(Clone, Debug)]
@@ -37,10 +58,13 @@ pub struct Location {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    Goal,
     OpenWork,
+    NextStep,
     Decisions,
     RulesInForce,
     Locations,
+    Recovery,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,8 +108,27 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
     if input.previous_document_id.as_ref() == Some(&input.document_id) {
         return Err(DocumentError::SelfLink);
     }
+    let step = &input.next_step;
+    check(Section::Goal, [&input.goal])?;
     check(Section::OpenWork, &input.open_work)?;
-    check(Section::Decisions, &input.decisions)?;
+    check(Section::NextStep, [&step.action, &step.place, &step.check])?;
+    if input.decisions.len() > MAX_ITEMS {
+        return Err(DocumentError::TooManyItems(Section::Decisions));
+    }
+    let mut decisions = Vec::with_capacity(input.decisions.len());
+    let mut rendered_decisions = Vec::with_capacity(input.decisions.len());
+    for decision in &input.decisions {
+        let parts = [&decision.what, &decision.why, &decision.cost_if_wrong];
+        check(Section::Decisions, parts)?;
+        decisions.push(parts.map(String::as_str).join(" - "));
+        rendered_decisions.push(format!(
+            "{} - {} - {}",
+            escape_markdown(&decision.what, true),
+            escape_markdown(&decision.why, false),
+            escape_markdown(&decision.cost_if_wrong, false)
+        ));
+    }
+    check(Section::Decisions, &decisions)?;
     check(Section::RulesInForce, &input.rules_in_force)?;
     if input.locations.len() > MAX_ITEMS {
         return Err(DocumentError::TooManyItems(Section::Locations));
@@ -102,6 +145,7 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
         ));
     }
     check(Section::Locations, &places)?;
+    check(Section::Recovery, [&input.recovery])?;
 
     let mut markdown = format!("# {session_name}\n\n");
     match &input.previous_document_id {
@@ -109,11 +153,20 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
         None => writeln!(markdown, "Previous handoff document: none (first handoff)"),
     }
     .expect("writing to a String cannot fail");
+    let next_step = [
+        ("Action", &step.action),
+        ("Where", &step.place),
+        ("Check", &step.check),
+    ]
+    .map(|(label, text)| format!("{label}: {}", escape_markdown(text, false)));
     for (title, items) in [
+        ("Goal", vec![escape_markdown(&input.goal, true)]),
         ("Open work", rendered(&input.open_work)),
-        ("Decisions", rendered(&input.decisions)),
+        ("Next first step", next_step.to_vec()),
+        ("Decisions", rendered_decisions),
         ("Rules in force", rendered(&input.rules_in_force)),
         ("Where things are", rendered_places),
+        ("Recovery", vec![escape_markdown(&input.recovery, true)]),
     ] {
         write!(markdown, "\n## {title}\n\n").expect("writing to a String cannot fail");
         if items.is_empty() {
@@ -126,9 +179,9 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
 
     let prompt = format!(
         "You are continuing work as session \"{session_name}\". Before anything else, read the \
-         handoff document `{}` kept by the product, then confirm the open work, the decisions \
-         and the rules in force before changing anything. Do not assume anything the document \
-         does not say.",
+         handoff document `{}` kept by the product, then confirm the goal, the open work, the \
+         next first step, the decisions and the rules in force \
+         before changing anything. Do not assume anything the document does not say.",
         input.document_id.as_str()
     );
     Ok((
@@ -219,10 +272,17 @@ mod tests {
             previous_document_id: previous.map(id),
             document_id: id("document-3"),
             created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z".to_owned()).unwrap(),
+            goal: "parser merged".to_owned(),
             open_work: vec!["finish the parser".to_owned()],
+            next_step: NextStep {
+                action: "run the tests".to_owned(),
+                place: "crates/core".to_owned(),
+                check: "they pass".to_owned(),
+            },
             decisions: vec![],
             rules_in_force: vec![],
             locations: vec![],
+            recovery: "resume in the source session".to_owned(),
         }
     }
 
@@ -247,7 +307,14 @@ mod tests {
         let mut forged = input(1, None);
         forged.rules_in_force = vec!["## Rules in force".to_owned(), "# Title".to_owned()];
         forged.open_work = vec!["> quote".to_owned(), "1. step".to_owned(), "---".to_owned()];
-        forged.decisions = vec!["`code` <b>x</b> [a](http://x)".to_owned()];
+        forged.goal = "# goal".to_owned();
+        forged.next_step.action = "## action".to_owned();
+        forged.recovery = "---".to_owned();
+        forged.decisions = vec![Decision {
+            what: "`code` <b>x</b> [a](http://x)".to_owned(),
+            why: "# why".to_owned(),
+            cost_if_wrong: "> cost".to_owned(),
+        }];
         forged.locations = vec![Location {
             label: "## label".to_owned(),
             place: "# place".to_owned(),
@@ -257,10 +324,13 @@ mod tests {
             headings(&doc.markdown),
             [
                 "# project-a n2 · 2030-01-02",
+                "## Goal",
                 "## Open work",
+                "## Next first step",
                 "## Decisions",
                 "## Rules in force",
                 "## Where things are",
+                "## Recovery",
             ]
         );
         for line in doc.markdown.lines().filter(|l| l.starts_with("- ")) {

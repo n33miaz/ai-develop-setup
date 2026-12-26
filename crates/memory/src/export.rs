@@ -2,7 +2,9 @@
 
 use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, Identity, is_network_path, is_plain_name, lacks_hard_links};
+use ads_private_dir::{
+    ControlDir, Identity, LeftName, is_network_path, is_plain_name, lacks_hard_links, left_name,
+};
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
 use serde::Serialize;
@@ -22,7 +24,8 @@ pub const DEFAULT_PAGE_EVENTS: NonZeroU32 = NonZeroU32::new(32).unwrap();
 /// Sessions whose exclusion is remembered, so that memory does not grow with the store.
 const SESSIONS_KEPT: usize = 4096;
 
-/// Categories only: never a path, an id or how many events were left out.
+/// Categories only: never a path, an id or how many events were left out. A `LeftName` is a name
+/// that the removal made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportError {
     TargetExists,
@@ -31,8 +34,8 @@ pub enum ExportError {
     /// The target is in the folder that the caller reserves, or below it.
     TargetReserved,
     /// The export failed, and a file of it could not be removed from the target folder. That file
-    /// is not encrypted.
-    FileLeft,
+    /// is not encrypted. The name is the one the removal left it under, when it renamed it.
+    FileLeft(Option<LeftName>),
     Store(MemoryError),
 }
 
@@ -44,7 +47,13 @@ impl fmt::Display for ExportError {
             Self::TargetReserved => {
                 f.write_str("export: the private folder of the memory takes no exports")
             }
-            Self::FileLeft => f.write_str("export: failed, and left a file that is not encrypted"),
+            Self::FileLeft(left) => {
+                f.write_str("export: failed, and left a file that is not encrypted")?;
+                match left {
+                    Some(left) => write!(f, ": {left}, in the folder of the target"),
+                    None => Ok(()),
+                }
+            }
             Self::Store(error) => write!(f, "export: {error}"),
         }
     }
@@ -173,9 +182,13 @@ pub fn export_outside(
     let done = write_file(store, policy, filter, page_events, &partial.file)
         .and_then(|exported| partial.publish(name).map(|()| exported));
     if done.is_err() {
-        partial.remove().map_err(|_| ExportError::FileLeft)?;
+        partial.remove().map_err(file_left)?;
     }
     done
+}
+
+fn file_left(error: io::Error) -> ExportError {
+    ExportError::FileLeft(left_name(&error))
 }
 
 fn write_file(
@@ -508,19 +521,26 @@ impl<'a> Partial<'a> {
         #[cfg(unix)]
         {
             let finished = self.remove().and_then(|()| self.folder.sync_directory());
-            if finished.is_err() {
+            if let Err(error) = finished {
                 let removed = self.folder.remove_new_file(&self.file, name);
-                removed.map_err(|_| ExportError::FileLeft)?;
+                if let Some(left) = left_name(&error) {
+                    return Err(ExportError::FileLeft(Some(left)));
+                }
+                removed.map_err(file_left)?;
+                return Err(error.into());
             }
-            finished?;
         }
         Ok(())
     }
 
     fn remove(&mut self) -> io::Result<()> {
         if self.exists {
-            self.folder.remove_new_file(&self.file, &self.name)?;
-            self.exists = false;
+            let removed = self.folder.remove_new_file(&self.file, &self.name);
+            // What was left under another name is no longer there to be removed.
+            self.exists = removed
+                .as_ref()
+                .is_err_and(|error| left_name(error).is_none());
+            removed?;
         }
         Ok(())
     }

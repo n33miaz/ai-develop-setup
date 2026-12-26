@@ -83,6 +83,17 @@ pub(super) fn open_entry(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
     Ok(openat(dir, name, flags, Mode::empty())?)
 }
 
+/// Opens whatever `name` of the folder is, only so that its identity is not used again while the
+/// handle lives. Linux needs no permission for that and takes a link itself; elsewhere a link or
+/// an unreadable file is an error. Closing it releases no lock on Linux.
+pub(super) fn pin(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    let flags = ENTRY | OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let flags = ENTRY | OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
+    Ok(openat(dir, name, flags, Mode::empty())?)
+}
+
 /// What `name` of the folder is right now, without following a link.
 pub(super) fn stat_at(dir: &OwnedFd, name: &str) -> io::Result<Stat> {
     Ok(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
