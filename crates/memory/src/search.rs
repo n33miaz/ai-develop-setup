@@ -435,3 +435,7 @@ fn excerpt(text: &str, at: usize, size: usize) -> String {
     let cut = |cut| if cut { "…" } else { "" };
     format!("{}{line}{}", cut(start > 0), cut(end < text.len()))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/search.rs"]
+mod tests;
