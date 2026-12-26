@@ -918,6 +918,32 @@ fn an_escape_split_by_a_cut_does_not_hide_a_work_folder() {
 }
 
 #[test]
+fn a_surrogate_pair_split_by_a_cut_does_not_hide_a_work_folder() {
+    let mut fixture = Fixture::new();
+    let cited = [
+        "see /corp/a\\ud83d…".to_owned(),
+        "see /corp/a\\\\uD83D…".to_owned(),
+        "see /corp/a\\ud83d\\ude…".to_owned(),
+        format!("see{MIDDLE}\\ude00b and more"),
+        format!("see{MIDDLE}\\\\uDE00b and more"),
+        format!("see{MIDDLE}3d\\ude00b and more"),
+    ];
+    let kept = [
+        "see /dev/a\\ud83d…".to_owned(),
+        format!("see{MIDDLE}\\ude00x and more"),
+    ];
+    for text in cited.iter().chain(&kept) {
+        fixture.event(OPEN, "user-prompt", "", text);
+    }
+    let policy = policy(&[]).replace("['/corp']", "['/corp/a\u{1f600}b']");
+    let source = fixture.open(Rules::from_toml(&policy).unwrap());
+    let reasons = left_out(&source.plan().unwrap());
+    let count = cited.len() as u64;
+    assert_eq!(reasons, BTreeMap::from([(LeftOut::CitesWorkFolder, count)]));
+    assert_eq!(records(&source).len(), kept.len());
+}
+
+#[test]
 fn the_text_left_out_near_a_cut_does_not_make_a_citation() {
     let mut fixture = Fixture::new();
     // For some of these lengths, what is read starts or ends in the middle of a word. The letter
@@ -1289,6 +1315,29 @@ fn every_event_is_counted_even_without_its_session_or_project() {
     assert_eq!(alpha.left_out, BTreeMap::from([(LeftOut::Unreadable, 4)]));
     let unknown = plan.iter().find(|plan| plan.project.is_none());
     assert_eq!(unknown.unwrap().read, 1);
+}
+
+#[test]
+fn the_events_at_both_ends_of_the_rowid_range_are_read() {
+    let mut fixture = Fixture::new();
+    for body in ["first", "middle", "last"] {
+        fixture.event(OPEN, "user-prompt", "", body);
+    }
+    fixture.run(
+        "UPDATE observations SET rowid = -9223372036854775808 WHERE body = 'first';
+         UPDATE observations SET rowid = 9223372036854775807 WHERE body = 'last';",
+    );
+    for rows in [1, 500] {
+        let settings = Settings {
+            page_rows: NonZeroU32::new(rows).unwrap(),
+            ..Settings::default()
+        };
+        let source = Source::open(&fixture.path, rules(&[]), &settings).unwrap();
+        let plan = source.plan().unwrap();
+        assert_eq!(project(&plan, "alpha").read, 3);
+        let bodies: Vec<_> = records(&source).into_iter().map(|r| r.body).collect();
+        assert_eq!(bodies, ["first", "middle", "last"]);
+    }
 }
 
 #[test]
