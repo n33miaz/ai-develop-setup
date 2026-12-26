@@ -232,6 +232,15 @@ struct Builder<'p> {
 /// Builds the graph in the order of `entries`; once a limit is reached, later
 /// items are counted in [`Graph::omitted`] instead of being added.
 pub fn build(policy: &GraphPolicy, entries: &[Entry<'_>]) -> Graph {
+    build_counted(policy, entries.iter().map(|entry| (entry, 0)))
+}
+
+/// [`build`] for entries that come with the number of references the caller
+/// already left out over `max_references_per_entry`.
+fn build_counted<'a>(
+    policy: &GraphPolicy,
+    entries: impl Iterator<Item = (&'a Entry<'a>, usize)>,
+) -> Graph {
     let mut builder = Builder {
         policy,
         graph: Graph::default(),
@@ -243,9 +252,9 @@ pub fn build(policy: &GraphPolicy, entries: &[Entry<'_>]) -> Graph {
     // Every node exists before any reference is resolved, so order does not
     // decide whether a link to a later entry works.
     let mut accepted = Vec::new();
-    for entry in entries {
+    for (entry, over) in entries {
         match builder.add_entry(entry) {
-            Ok(node) => accepted.push((node, entry.references)),
+            Ok(node) => accepted.push((node, entry.references, over)),
             Err(Skip::Invalid) => builder.graph.omitted.invalid_entries += 1,
             Err(Skip::Duplicate) => builder.graph.omitted.duplicate_entries += 1,
             Err(Skip::Hidden) => builder.graph.omitted.hidden_entries += 1,
@@ -253,8 +262,9 @@ pub fn build(policy: &GraphPolicy, entries: &[Entry<'_>]) -> Graph {
         }
     }
     let limit = policy.limits.max_references_per_entry;
-    for (from, references) in accepted {
-        builder.graph.omitted.references_over_entry_limit += references.len().saturating_sub(limit);
+    for (from, references, over) in accepted {
+        builder.graph.omitted.references_over_entry_limit +=
+            over + references.len().saturating_sub(limit);
         for reference in references.iter().take(limit) {
             builder.add_reference(from, reference);
         }

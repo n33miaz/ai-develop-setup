@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use serde::Deserialize;
 
 use super::{
-    Entry, FileKind, Graph, GraphPolicy, LinkKind, Reference, ScopedPath, Source, Target, build,
+    Entry, FileKind, Graph, GraphPolicy, LinkKind, Reference, ScopedPath, Source, Target,
+    build_counted,
 };
 use crate::cli_login::{is_config_dir, is_credential_file};
 use crate::gate::AbsPath;
@@ -171,11 +172,29 @@ enum Cited {
     Github(String),
 }
 
+/// The first `limit` citations of one file and how many came after them.
+#[derive(Default)]
+struct Citations {
+    kept: Vec<(LinkKind, Cited)>,
+    limit: usize,
+    over: usize,
+}
+
+impl Citations {
+    fn add(&mut self, cited: Option<(LinkKind, Cited)>) {
+        if self.kept.len() < self.limit {
+            self.kept.extend(cited);
+        } else {
+            self.over += usize::from(cited.is_some());
+        }
+    }
+}
+
 struct Found {
     path: String,
     date: Option<i64>,
     size: Option<u64>,
-    cited: Vec<(LinkKind, Cited)>,
+    cited: Citations,
 }
 
 pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &dyn Tree) -> Scan {
@@ -185,6 +204,7 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
         .iter()
         .map(|file| {
             file.cited
+                .kept
                 .iter()
                 .map(|(kind, cited)| Reference {
                     kind: *kind,
@@ -211,7 +231,10 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
         })
         .collect();
     Scan {
-        graph: build(policy, &entries),
+        graph: build_counted(
+            policy,
+            entries.iter().zip(found.iter().map(|file| file.cited.over)),
+        ),
         skipped,
     }
 }
@@ -277,7 +300,7 @@ fn walk(
                 path,
                 date: item.date,
                 size: item.size,
-                cited: Vec::new(),
+                cited: Citations::default(),
             };
             if matches!(scoped, ScopedPath::Opaque { .. }) {
                 // Handed to the builder as is: it collapses into the opaque node.
@@ -300,7 +323,10 @@ fn walk(
             let readable = !secret && !partial;
             if readable && rules.max_file_bytes > 0 && rules.is_text(&item.name) {
                 match tree.read(&file.path, rules.max_file_bytes) {
-                    Some(text) => file.cited = references(&file.path, &text),
+                    Some(text) => {
+                        let limit = policy.limits.max_references_per_entry;
+                        file.cited = references(&file.path, &text, limit);
+                    }
                     None => skipped.unreadable += 1,
                 }
             }
@@ -312,8 +338,11 @@ fn walk(
 
 /// Markdown links, cited paths and names, and pull request or issue mentions.
 /// Fenced code blocks are examples, not citations.
-fn references(source: &str, text: &str) -> Vec<(LinkKind, Cited)> {
-    let mut cited = Vec::new();
+fn references(source: &str, text: &str, limit: usize) -> Citations {
+    let mut cited = Citations {
+        limit,
+        ..Citations::default()
+    };
     let mut fenced = false;
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
@@ -326,7 +355,7 @@ fn references(source: &str, text: &str) -> Vec<(LinkKind, Cited)> {
         let mut prose = String::new();
         for (position, part) in line.split('`').enumerate() {
             if position % 2 == 1 {
-                cited.extend(code_span(part));
+                cited.add(code_span(part));
             } else {
                 prose.push_str(part);
                 prose.push(' ');
@@ -339,7 +368,7 @@ fn references(source: &str, text: &str) -> Vec<(LinkKind, Cited)> {
                 rest = after;
                 break;
             };
-            cited.extend(link(source, target));
+            cited.add(link(source, target));
             rest = after;
         }
         plain(rest, &mut cited);
@@ -347,12 +376,10 @@ fn references(source: &str, text: &str) -> Vec<(LinkKind, Cited)> {
     cited
 }
 
-fn plain(text: &str, cited: &mut Vec<(LinkKind, Cited)>) {
+fn plain(text: &str, cited: &mut Citations) {
     let edge = |c: char| !c.is_alphanumeric();
     for word in text.split_whitespace() {
-        if let Some(id) = github(word.trim_matches(edge)) {
-            cited.push((LinkKind::Github, Cited::Github(id)));
-        }
+        cited.add(github(word.trim_matches(edge)).map(|id| (LinkKind::Github, Cited::Github(id))));
     }
 }
 
@@ -422,4 +449,17 @@ fn resolve(base: &str, path: &str) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_no_citation_over_the_limit() {
+        for one in ["[a](a.md)\n", "`a/b.md`\n", "`a.md`\n", "owner/repo#1\n"] {
+            let cited = references("index.md", &one.repeat(5), 2);
+            assert_eq!((cited.kept.len(), cited.over), (2, 3), "{one}");
+        }
+    }
 }

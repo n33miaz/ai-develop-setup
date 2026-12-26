@@ -273,3 +273,21 @@ fn lists_no_folder_once_the_entry_budget_is_spent() {
     let (_, result) = run(&files, "", &rules(6));
     assert_eq!(result.skipped.over_limit, 0);
 }
+
+#[test]
+fn counts_the_citations_over_the_limit_of_each_file() {
+    let tree = Fake {
+        files: BTreeMap::from([("a.md", "`b.md` `c.md` [b](b.md)"), ("b.md", "`a.md`")]),
+        ..Fake::default()
+    };
+    let policy = DEFAULT_POLICY.replace("_per_entry = 200", "_per_entry = 1");
+    let policy = GraphPolicy::from_toml(&policy).expect("policy");
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("scan policy");
+    let place = Place {
+        root: &abs("/work/space"),
+        cli_profiles: &[],
+    };
+    let result = scan(&policy, &rules, place, &tree);
+    assert_eq!(result.graph.omitted.references_over_entry_limit, 2);
+    assert_eq!(result.graph.edges.len(), 2);
+}
