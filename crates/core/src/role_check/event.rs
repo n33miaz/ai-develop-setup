@@ -2,12 +2,10 @@
 //! Pure: the caller gives the time, and nothing is read or written here.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, de};
 
 use super::policy::{Decision, Mode, Role, Rule};
-use super::shell::{Dialect, word_ranges};
 use crate::memory_event::redact;
 
 const DAY_SECONDS: i64 = 86_400;
@@ -15,8 +13,6 @@ const DAY_SECONDS: i64 = 86_400;
 const MAX_FRAGMENT_CHARS: usize = 200;
 /// Longest extension kept, in characters.
 const MAX_KIND_CHARS: usize = 8;
-/// Substitutions nested deeper than this make the command incomplete.
-const DEPTH: u32 = 8;
 
 /// The `[events]` table of the role policy.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -61,8 +57,8 @@ fn summary_days<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
 /// What the check looked at.
 #[derive(Clone, Copy)]
 pub enum Subject<'a> {
-    /// The command and the dialect of its shell, when it is known.
-    Command(&'a str, Option<Dialect>),
+    /// The text of the command.
+    Command(&'a str),
     /// The path of the edited file.
     Edit(&'a str),
 }
@@ -81,7 +77,7 @@ pub struct RoleEvent {
     pub role: Role,
     pub rule: Rule,
     pub mode: Mode,
-    /// The first plain words of a command, never all of it, or the kind of the edited file;
+    /// The plain start of a command, never all of it, or the kind of the edited file;
     /// may be empty.
     pub fragment: String,
 }
@@ -111,73 +107,38 @@ impl RoleEvent {
             rule,
             mode,
             fragment: match subject {
-                Subject::Command(command, dialect) => first_words(command, dialect, max),
+                Subject::Command(command) => first_words(command, max),
                 Subject::Edit(path) => file_kind(path, max),
             },
         })
     }
 }
 
-/// The leading plain words within `max` characters. Without a known dialect, the shorter of the
-/// answers of both.
-fn first_words(command: &str, dialect: Option<Dialect>, max: usize) -> String {
+/// The whole words, within `max` characters, of the start of the command that has only ASCII
+/// letters, digits, `-`, `_` and spaces. The same for every shell: nothing is parsed.
+fn first_words(command: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
     // Redaction first: half of a secret has no known shape.
     let command = redact(command);
-    match dialect {
-        Some(dialect) => words_in(&command, dialect, max),
-        None => {
-            let posix = words_in(&command, Dialect::Posix, max);
-            let powershell = words_in(&command, Dialect::Powershell, max);
-            if powershell.len() < posix.len() {
-                powershell
-            } else {
-                posix
-            }
-        }
-    }
-}
-
-/// Always without the last plain word of the command, and at most one word of an incomplete one.
-/// Ends before the first word that is not plain, such as a path or a masked value, and before
-/// anything between two words that is not blank, such as a redirection.
-fn words_in(command: &str, dialect: Dialect, max: usize) -> String {
-    let (words, incomplete) = word_ranges(command, dialect, DEPTH);
-    // A word that touches a separator, as in `push;`, is not plain either.
-    let plain = |word: &Range<usize>| {
-        is_plain(&command[word.clone()])
-            && !command[word.end..].starts_with(|c: char| !c.is_whitespace())
-    };
-    let last = words
-        .iter()
-        .rposition(|word| plain(word) && command[word.clone()].contains(char::is_alphanumeric))
-        .unwrap_or(0);
-    let last = if incomplete { last.min(1) } else { last };
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ');
+    let end = command.find(|c| !is_plain(c)).unwrap_or(command.len());
+    let mut words: Vec<&str> = command[..end].split_ascii_whitespace().collect();
+    // The last word may be cut, or end the command.
+    words.pop();
     let mut kept = String::new();
-    let mut left = max;
-    let mut end = 0;
-    for word in &words[..last] {
-        let text = &command[word.clone()];
-        let needed = text.chars().count() + usize::from(!kept.is_empty());
-        if !plain(word) || !command[end..word.start].trim().is_empty() || needed > left {
+    for word in words {
+        let space = usize::from(!kept.is_empty());
+        if kept.len() + space + word.len() > max {
             break;
         }
-        if !kept.is_empty() {
+        if space == 1 {
             kept.push(' ');
         }
-        kept.push_str(text);
-        left -= needed;
-        end = word.end;
+        kept.push_str(word);
     }
     kept
-}
-
-/// Letters, digits, `-` and `_` only.
-fn is_plain(word: &str) -> bool {
-    word.chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// `*.rs` for a Rust file: folders and names of files may identify someone. Empty when the

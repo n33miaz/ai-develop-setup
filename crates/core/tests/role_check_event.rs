@@ -1,6 +1,7 @@
+use ads_core::memory_event::redact;
 use ads_core::role_check::event::{EventSettings, Folder, RoleEvent, Subject, summarize};
 use ads_core::role_check::policy::{DEFAULT_POLICY, Decision, Mode, Role, RolePolicy, Rule};
-use ads_core::role_check::shell::{Dialect, parse};
+use ads_core::role_check::shell::Dialect;
 
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
@@ -59,7 +60,7 @@ fn a_refused_command_becomes_an_event() {
         NOW,
         session.role,
         decision,
-        Subject::Command(command, Some(Dialect::Posix)),
+        Subject::Command(command),
         Folder::Open,
     );
     let expected = RoleEvent {
@@ -94,10 +95,7 @@ fn a_warning_keeps_its_mode_and_an_allowed_call_leaves_no_event() {
 
 #[test]
 fn a_restricted_folder_leaves_no_event() {
-    for subject in [
-        Subject::Command("git push origin", None),
-        Subject::Edit("a/b.rs"),
-    ] {
+    for subject in [Subject::Command("git push origin"), Subject::Edit("a/b.rs")] {
         for decision in [
             denied(Rule::Publish),
             Decision::Warn {
@@ -122,15 +120,16 @@ fn a_restricted_folder_leaves_no_event() {
 fn the_fragment_is_never_the_full_command() {
     let cases = [
         ("git push", "git"),
-        ("  git \t push \n", "git"),
+        ("  git   push \n", "git"),
+        ("git \t push origin", ""),
         ("./commit-agente.sh", ""),
         ("gh pr merge 12", "gh pr merge"),
-        ("cd x &&\ngit push\u{1b}[0m", "cd x"),
+        ("cd x &&\ngit push\u{1b}[0m", "cd"),
         ("", ""),
         (" \n ", ""),
     ];
     for (command, expected) in cases {
-        assert_eq!(fragment_of(Subject::Command(command, None), 200), expected);
+        assert_eq!(fragment_of(Subject::Command(command), 200), expected);
     }
 }
 
@@ -146,16 +145,8 @@ fn the_fragment_keeps_whole_words_within_the_limit() {
         (15, "git push origin"),
         (200, "git push origin"),
     ] {
-        assert_eq!(
-            fragment_of(Subject::Command(command, None), limit),
-            expected
-        );
+        assert_eq!(fragment_of(Subject::Command(command), limit), expected);
     }
-    // Characters, not bytes.
-    assert_eq!(
-        fragment_of(Subject::Command("ação útil x", None), 9),
-        "ação útil"
-    );
 }
 
 #[test]
@@ -163,87 +154,79 @@ fn the_fragment_hides_known_secret_shapes() {
     let value = "synthetic0value1";
     for (command, expected) in [
         (format!("GH_TOKEN={value} git push origin main"), ""),
-        (
-            format!("tool --password {value} && git push"),
-            "tool --password",
-        ),
+        (format!("tool --password {value} && git push"), "tool"),
     ] {
-        assert_eq!(fragment_of(Subject::Command(&command, None), 200), expected);
+        assert_eq!(fragment_of(Subject::Command(&command), 200), expected);
     }
 }
 
 #[test]
 fn the_fragment_ends_at_a_masked_value_with_an_escaped_space() {
     let command = r"PASSWORD=one\ two git push origin main";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_a_masked_value_with_a_quoted_new_line() {
     let command = "PASSWORD=\"one\ntwo\" git push origin main";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_the_mask_inside_a_word() {
     let command = r"PASSWORD=one\&two git push origin main";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_a_folder_after_an_option() {
     let command = "tool --out /srv/data/one --force now";
-    assert_eq!(
-        fragment_of(Subject::Command(command, None), 200),
-        "tool --out"
-    );
+    assert_eq!(fragment_of(Subject::Command(command), 200), "tool");
 }
 
 #[test]
 fn the_fragment_ends_at_a_folder_after_a_change_of_folder() {
     let command = "cd /srv/data/one && git push origin main";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "cd");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_a_command_called_by_its_path() {
     let command = "/opt/tools/bin/git push origin main";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_a_windows_path() {
     let command = r"cd C:\data\one && git push origin";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "cd");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "cd");
     let command = r".\one\tool.exe push origin";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_an_option_with_a_value() {
     let command = "tool run --out=/srv/data/one --force now";
-    assert_eq!(
-        fragment_of(Subject::Command(command, None), 200),
-        "tool run"
-    );
+    assert_eq!(fragment_of(Subject::Command(command), 200), "tool run");
 }
 
 #[test]
 fn the_fragment_ends_at_an_appending_assignment() {
     let command = "NAME+=one git push origin";
-    assert_eq!(fragment_of(Subject::Command(command, None), 200), "");
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
-fn a_separator_at_the_end_is_not_the_dropped_word() {
+fn the_word_before_a_separator_is_dropped() {
     for (command, expected) in [
         ("git push ;", "git"),
         ("git push &", "git"),
-        ("git push;", ""),
-        ("git checkout --", "git"),
+        ("git push;", "git"),
+        ("git push;git pull origin", "git"),
+        ("(git push origin main)", ""),
     ] {
         assert_eq!(
-            fragment_of(Subject::Command(command, None), 200),
+            fragment_of(Subject::Command(command), 200),
             expected,
             "{command}"
         );
@@ -251,28 +234,15 @@ fn a_separator_at_the_end_is_not_the_dropped_word() {
 }
 
 #[test]
-fn a_comment_at_the_end_is_not_the_dropped_word() {
+fn the_word_before_a_comment_is_dropped() {
     for (command, expected) in [
         ("git push # one note", "git"),
         ("git push ;# one note", "git"),
         ("git push <# one note #>", "git"),
+        ("git push \u{a0}# note", "git"),
     ] {
         assert_eq!(
-            fragment_of(Subject::Command(command, None), 200),
-            expected,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn a_no_break_space_stays_inside_its_word() {
-    for (command, expected) in [
-        ("git push one\u{a0}two origin main", "git push"),
-        ("git push origin\u{a0}main", "git"),
-    ] {
-        assert_eq!(
-            fragment_of(Subject::Command(command, None), 200),
+            fragment_of(Subject::Command(command), 200),
             expected,
             "{command:?}"
         );
@@ -280,14 +250,30 @@ fn a_no_break_space_stays_inside_its_word() {
 }
 
 #[test]
-fn a_control_character_stays_inside_its_word() {
+fn a_word_cut_by_a_character_outside_ascii_is_dropped() {
+    for (command, expected) in [
+        ("git push one\u{a0}two origin main", "git push"),
+        ("git push origin\u{a0}main", "git push"),
+        ("git push ação now", "git push"),
+        ("ação now", ""),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn a_word_cut_by_a_control_character_is_dropped() {
     for (command, expected) in [
         ("git push one\u{1}two origin main", "git push"),
-        ("git push origin\u{b}main", "git"),
+        ("git push origin\u{b}main", "git push"),
         ("git push one\rtwo origin main", "git push"),
     ] {
         assert_eq!(
-            fragment_of(Subject::Command(command, None), 200),
+            fragment_of(Subject::Command(command), 200),
             expected,
             "{command:?}"
         );
@@ -297,28 +283,25 @@ fn a_control_character_stays_inside_its_word() {
 #[test]
 fn settings_built_in_code_do_not_pass_the_ceiling() {
     let command = "word ".repeat(100);
-    let fragment = fragment_of(Subject::Command(&command, None), 300);
+    let fragment = fragment_of(Subject::Command(&command), 300);
     assert_eq!(fragment, "word ".repeat(40).trim_end());
     assert!(fragment.chars().count() <= 200);
 }
 
 #[test]
 fn a_ceiling_of_zero_keeps_nothing() {
-    assert_eq!(
-        fragment_of(Subject::Command("git push origin main", None), 0),
-        ""
-    );
+    assert_eq!(fragment_of(Subject::Command("git push origin main"), 0), "");
     assert_eq!(fragment_of(Subject::Edit("a/main.rs"), 0), "");
 }
 
 #[test]
-fn a_hash_inside_a_word_does_not_start_a_comment() {
+fn a_word_cut_by_a_hash_is_dropped() {
     for (command, expected) in [
         ("git push team#blue final", "git push"),
-        ("git push team#blue", "git"),
+        ("git push team#blue", "git push"),
     ] {
         assert_eq!(
-            fragment_of(Subject::Command(command, None), 200),
+            fragment_of(Subject::Command(command), 200),
             expected,
             "{command}"
         );
@@ -326,80 +309,60 @@ fn a_hash_inside_a_word_does_not_start_a_comment() {
 }
 
 #[test]
-fn a_hash_after_a_separator_starts_a_comment() {
-    for separator in [";", "&", "|", "(", ")", "&&"] {
-        let command = format!("git status {separator}#note final");
+fn the_fragment_ends_at_a_quote_or_a_substitution() {
+    for (command, expected) in [
+        ("git push 'team;#blue' final", "git"),
+        ("git push origin 'main", "git push"),
+        ("git push origin $(main", "git push"),
+        ("git pu'sh' origin main", "git"),
+        ("git 'main", ""),
+    ] {
         assert_eq!(
-            fragment_of(Subject::Command(&command, None), 200),
-            "git",
+            fragment_of(Subject::Command(command), 200),
+            expected,
             "{command}"
         );
     }
 }
 
 #[test]
-fn a_comment_after_a_no_break_space_is_not_the_dropped_word() {
-    let command = "git push \u{a0}# note";
-    for (dialect, expected) in [
-        (Some(Dialect::Powershell), "git"),
-        // Here `\u{a0}#` is an argument and `note` is the last word.
-        (Some(Dialect::Posix), "git push"),
-        (None, "git"),
-    ] {
-        let subject = Subject::Command(command, dialect);
-        assert_eq!(fragment_of(subject, 200), expected, "{dialect:?}");
-    }
-}
-
-#[test]
-fn a_separator_inside_quotes_does_not_start_a_comment() {
-    let command = "git push 'team;#blue' final";
-    for dialect in [Some(Dialect::Posix), Some(Dialect::Powershell), None] {
-        let subject = Subject::Command(command, dialect);
-        assert_eq!(fragment_of(subject, 200), "git push", "{dialect:?}");
-    }
-}
-
-#[test]
-fn an_incomplete_script_keeps_at_most_the_first_word() {
+fn the_fragment_ends_at_a_new_line() {
     for (command, expected) in [
-        ("git push origin 'main", "git"),
-        ("git push origin $(main", "git"),
-        ("./git push origin 'main", ""),
-        ("git 'main", ""),
+        ("git push\ngit status", "git"),
+        ("git push \rteam main", "git"),
+        ("git push\r\ngit status", "git"),
     ] {
-        for dialect in [Some(Dialect::Posix), Some(Dialect::Powershell), None] {
-            let subject = Subject::Command(command, dialect);
-            assert_eq!(fragment_of(subject, 200), expected, "{command} {dialect:?}");
-        }
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command:?}"
+        );
     }
 }
 
 #[test]
-fn the_fragment_ends_at_a_redirection_or_a_separator() {
+fn the_fragment_ends_at_a_parenthesis() {
+    let command = "case one in blue ) echo yes ;; esac";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "case one in");
+}
+
+#[test]
+fn the_fragment_ends_at_a_redirection() {
     for (command, expected) in [
-        ("git push >out origin main", "git push"),
+        ("git push >out origin main", "git"),
         ("git push 2>&1 origin main", "git push"),
-        ("git push;git pull origin", "git"),
-        ("(git push origin main)", ""),
     ] {
-        for dialect in [Some(Dialect::Posix), Some(Dialect::Powershell), None] {
-            let subject = Subject::Command(command, dialect);
-            assert_eq!(fragment_of(subject, 200), expected, "{command} {dialect:?}");
-        }
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command}"
+        );
     }
 }
 
-/// The words of a fragment are the first ones of the analyser, and stop before its last plain one.
 #[test]
-fn the_fragment_has_only_whole_words_of_the_analyser() {
-    let plain = |word: &String| {
-        word.contains(char::is_alphanumeric)
-            && word
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-    };
-    let commands = [
+fn the_fragment_is_a_start_of_the_command_followed_by_a_word() {
+    for command in [
         "git push origin main",
         "git push 'origin main' final",
         "git push \"origin main\" final",
@@ -443,26 +406,29 @@ fn the_fragment_has_only_whole_words_of_the_analyser() {
         "\u{a0}git push origin",
         "git push 'origin main",
         "case one in two) git push ;; esac",
-    ];
-    for command in commands {
-        let known = [Dialect::Posix, Dialect::Powershell].map(|dialect| {
-            let script = parse(command, dialect, 3);
-            let inner = |i| script.fed.iter().any(|fed| fed.contains(&i));
-            let own = script.commands.iter().enumerate();
-            let words: Vec<_> = own
-                .filter(|(i, _)| !inner(*i))
-                .flat_map(|(_, words)| words.clone())
-                .collect();
-            let last = words.iter().rposition(plain).unwrap_or(0);
-            let fragment = fragment_of(Subject::Command(command, Some(dialect)), 200);
-            let kept: Vec<_> = fragment.split_whitespace().collect();
-            assert!(kept.len() <= last, "{command:?} {dialect:?}: {fragment}");
-            assert_eq!(kept, words[..kept.len()], "{command:?} {dialect:?}");
-            fragment
-        });
-        let unknown = fragment_of(Subject::Command(command, None), 200);
-        let shorter = known.iter().min_by_key(|f| f.len());
-        assert_eq!(Some(&unknown), shorter, "{command:?}");
+        "git push \rteam main",
+        "git push\ngit status",
+        "case one in blue ) echo yes ;; esac",
+        "  git   push  origin  main",
+        "git checkout --",
+        "tool --password synthetic0value1 now",
+        "",
+    ] {
+        let text = redact(command);
+        let words: Vec<_> = text.split(' ').filter(|word| !word.is_empty()).collect();
+        let text = words.join(" ");
+        for limit in [3, 8, 200] {
+            let fragment = fragment_of(Subject::Command(command), limit);
+            if fragment.is_empty() {
+                continue;
+            }
+            let rest = text.strip_prefix(&fragment);
+            let next = rest.and_then(|rest| rest.strip_prefix(' '));
+            assert!(
+                next.is_some_and(|next| !next.trim().is_empty()),
+                "{command:?}: {fragment}"
+            );
+        }
     }
 }
 
