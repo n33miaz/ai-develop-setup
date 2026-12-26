@@ -7,10 +7,21 @@
 /* Único lugar que lê as distâncias das barras do sistema; sem barras, todas valem 0. */
 :root {
   --safe-top: env(safe-area-inset-top, 0px);
-  --safe-right: env(safe-area-inset-right, 0px);
+  --reported-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --safe-left: env(safe-area-inset-left, 0px);
+  --reported-left: env(safe-area-inset-left, 0px);
+  --turned-side: 0px;
+  --safe-right: max(var(--reported-right), var(--turned-side));
+  --safe-left: max(var(--reported-left), var(--turned-side));
   --visible-height: 100dvh;
+}
+
+/* Celular deitado: depois de girar, o iPhone ainda informa as distâncias do retrato, com os lados em 0. O recorte
+   da câmera, que era o alto, está num dos lados. Um lado informado zera a conta. */
+@media (width >= 35rem) and (height < 30rem) {
+  :root {
+    --turned-side: calc(var(--safe-top) - 1000 * (var(--reported-left) + var(--reported-right)));
+  }
 }
 
 html {
