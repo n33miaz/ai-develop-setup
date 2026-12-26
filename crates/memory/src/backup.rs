@@ -358,9 +358,11 @@ fn name_new(folder: &ControlDir, part: &str, target: &str) -> Result<(), CopyErr
 }
 
 fn link_error(error: io::Error) -> CopyError {
+    // Windows also says ERROR_NOT_SUPPORTED on a disk without hard links.
+    let not_supported = cfg!(windows) && error.raw_os_error() == Some(50);
     match error.kind() {
         io::ErrorKind::AlreadyExists => CopyError::Exists,
-        _ if lacks_hard_links(&error) => CopyError::NoHardLink,
+        _ if not_supported || lacks_hard_links(&error) => CopyError::NoHardLink,
         _ => io_error(error).into(),
     }
 }
