@@ -56,6 +56,42 @@ if let Some(mut evento) = parse(&carga, hora)? {
 Fonte dos nomes: [referência de ganchos](https://code.claude.com/docs/en/hooks),
 lida em 25/12/2026.
 
+## Hook de compactação de saída
+
+`ads-compaction-hook` é o programa do hook `PreToolUse` da
+[compactação de saída](../fs/README.md#compactação-de-saída). Lê a chamada no stdin,
+consulta [`decide`](../../core/README.md#compactação-de-saída-de-comandos) e, se a
+política deixar, responde com o mesmo comando precedido do compactador configurado.
+Nenhum compactador acompanha o produto, e nada aqui liga a opção.
+
+| Opção (todas obrigatórias) | Valor |
+|---|---|
+| `--role` | Papel da sessão (`executor`, `reviewer`, `router`, `advisor`, `orchestrator`). |
+| `--policy` | Arquivo completo no formato de [`output-compaction.toml`](../../../defaults/output-compaction.toml). |
+| `--instructions` | Arquivo completo no formato de [`instructions.toml`](../../../defaults/instructions.toml), de onde vêm as `restricted_paths`. |
+| `--compactor` | Programa que recebe o comando como argumentos (`'<programa>' git status`). |
+| `--work-folder` | Pasta de trabalho da sessão; repita para cada uma. |
+
+- **Na dúvida, nada muda.** Opção, arquivo ou carga inválidos, outro evento ou outra
+  ferramenta, carga ou arquivo acima de 1 MiB, compactador que não existe: stdout vazio,
+  e o comando roda como foi escrito. O código é sempre 0, porque a ferramenta bloqueia o
+  comando com o 2. O motivo sai no stderr, sem o comando nem caminhos. Os caminhos dos
+  arquivos e do compactador têm de ser absolutos.
+- **Diffs nunca são reescritos**, nem com `include_diffs = true` na política.
+- **Pastas restritas.** Além da comparação textual do núcleo, resolve no disco os links
+  da pasta atual, das pastas de trabalho, das restritas e dos argumentos que existem, e
+  confere a raiz do repositório de cada uma, porque o `git` o lê inteiro. Com alguma
+  pasta restrita configurada, pasta que não se resolve e argumento de rede (`//`) deixam
+  o comando como está.
+- **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
+  do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
+  regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
+  opção precisa repetir as regras com o compactador.
+- **Limites.** Um `-C` relativo a outro `-C`, o valor de uma opção (`--opção=caminho`) e a
+  grafia `/c/pasta` no Windows só passam pela comparação textual. A resposta sem
+  `permissionDecision` ainda não foi exercitada numa sessão real: a referência não
+  descreve esse caso.
+
 ## Testes
 
 `cargo test -p ads-adapter-claude -j 2` executa a suíte compartilhada de abertura
@@ -64,4 +100,5 @@ identificador desta ferramenta. Ela cobre o ambiente do pai envenenado,
 nomes sensíveis em `allow` e `set`, erros sem o conteúdo da entrada e a validação
 de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
-conteúdo da carga.
+conteúdo da carga. `tests/compaction_hook.rs` executa o programa do hook em pastas
+próprias, sem ler configuração de nenhuma ferramenta.

@@ -38,6 +38,7 @@ dependencies = [
  "ads-contracts",
  "ads-core",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

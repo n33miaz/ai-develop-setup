@@ -94,6 +94,15 @@ impl OutputCompactionPolicy {
         toml::from_str(input)
     }
 
+    /// The same policy with every diff refused, whatever `include_diffs` says.
+    #[must_use]
+    pub fn without_diffs(self) -> Self {
+        Self {
+            include_diffs: false,
+            ..self
+        }
+    }
+
     pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
         if !self.enabled_roles.contains(&request.role) {
             return Err(Refusal::RoleDisabled);
