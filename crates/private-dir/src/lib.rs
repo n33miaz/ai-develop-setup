@@ -368,17 +368,35 @@ impl ControlDir {
         let real = unix::path_of(&self.dir)?;
         #[cfg(not(target_os = "linux"))]
         let real = self.path.canonicalize()?;
+        self.check_path(&real)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = AFTER_REAL_PATH.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+        Ok(real)
+    }
+
+    /// Refuses `path` unless it leads to the folder that is held right now.
+    pub fn check_path(&self, path: &Path) -> io::Result<()> {
         #[cfg(unix)]
         let same = unix::same(
-            &unix::stat(&unix::open_dir(&real)?)?,
+            &unix::stat(&unix::open_dir(path)?)?,
             &unix::stat(&self.dir)?,
         );
         #[cfg(windows)]
-        let same = win::file_id(&win::open_dir(&real)?)? == win::file_id(&self.dir)?;
+        let same = win::file_id(&win::open_dir(path)?)? == win::file_id(&self.dir)?;
         if !same {
             return Err(io::Error::other("the path leads to another folder by now"));
         }
-        Ok(real)
+        Ok(())
+    }
+
+    /// Where the held folder is now: the given path while it still leads there, or the real one.
+    pub fn current_path(&self) -> io::Result<PathBuf> {
+        match self.check_path(&self.path) {
+            Ok(()) => Ok(self.path.clone()),
+            Err(_) => self.real_path(),
+        }
     }
 
     /// Requires an existing file to belong to the current user and grant access only to
@@ -434,8 +452,11 @@ impl ControlDir {
 
     /// The names in the folder that is held, wherever its path leads by now.
     pub fn names(&self) -> io::Result<Vec<OsString>> {
-        let entries = fs::read_dir(self.real_path()?)?;
-        entries.map(|entry| Ok(entry?.file_name())).collect()
+        let real = self.real_path()?;
+        let names = fs::read_dir(&real)?.map(|entry| Ok(entry?.file_name()));
+        let names = names.collect::<io::Result<_>>()?;
+        self.check_path(&real)?;
+        Ok(names)
     }
 
     /// Opens a plain, user-owned file relative to this private folder. On Windows nobody can
@@ -550,6 +571,10 @@ impl ControlDir {
     /// rename or remove it while it is open.
     pub fn create_new_file(&self, name: &str) -> io::Result<File> {
         self.check_name(name)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = BEFORE_CREATE.with(|hook| hook.borrow_mut().take()) {
+            hook(&self.path.join(name));
+        }
         #[cfg(windows)]
         return win::create_new(&self.dir, name, &self.local);
         #[cfg(unix)]
@@ -572,18 +597,21 @@ impl ControlDir {
         self.open_private_file(name)
     }
 
-    /// Removes the plain file `name`, whoever created it; `false` when it is already gone.
-    pub fn remove_file(&self, name: &str) -> io::Result<bool> {
+    /// Removes the plain file `name`, whoever created it, if it is still the file `id`, as
+    /// `EntryInfo` and `created_id` give it; `false` when the name is already gone.
+    pub fn remove_file(&self, name: &str, id: [u64; 3]) -> io::Result<bool> {
         self.check_name(name)?;
         before_remove();
         #[cfg(windows)]
         let removed = win::open_to_remove(&self.dir, name).and_then(|entry| {
             self.check_plain(name, win::kind(&entry)?)?;
+            check_same(win::file_id(&entry)? == id)?;
             win::remove(&entry)
         });
         #[cfg(unix)]
         let removed = unix::stat_at(&self.dir, name).and_then(|entry| {
             self.check_plain(name, unix::kind(&entry))?;
+            check_same(unix::info(&entry)?.id == id)?;
             unix::remove(&self.dir, name)
         });
         match removed {
@@ -632,10 +660,10 @@ impl ControlDir {
     /// Unix names and removes by name, so another file under that name is left alone.
     #[cfg(unix)]
     fn check_is(&self, file: &File, name: &str) -> io::Result<()> {
-        if unix::same(&unix::stat_file(file)?, &unix::stat_at(&self.dir, name)?) {
-            return Ok(());
-        }
-        Err(io::Error::other("another file has this name by now"))
+        check_same(unix::same(
+            &unix::stat_file(file)?,
+            &unix::stat_at(&self.dir, name)?,
+        ))
     }
 
     /// Flushes directory entries created in this folder.
@@ -816,6 +844,9 @@ impl ControlDir {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+type PathHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Runs once between the check of a signal and its removal, or before the next `remove_file`,
     /// to stand in for a race.
@@ -823,6 +854,12 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once after the next `real_path` found its answer, to stand in for a race.
+    pub static AFTER_REAL_PATH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once before the next `create_new_file`, with the path of the file.
+    pub static BEFORE_CREATE: std::cell::RefCell<Option<PathHook>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `name_new_file` on Unix, to stand in for a disk without hard links.
     pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
@@ -833,6 +870,19 @@ thread_local! {
     /// Returned once by the next `sync_directory`, to stand in for a failed flush.
     pub static SYNC_DIRECTORY_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn check_same(same: bool) -> io::Result<()> {
+    let changed = || io::Error::other("another file has this name by now");
+    same.then_some(()).ok_or_else(changed)
+}
+
+/// The volume and the file of a file from `create_new_file`, as in `EntryInfo::id`.
+pub fn created_id(file: &File) -> io::Result<[u64; 3]> {
+    #[cfg(windows)]
+    return win::file_id(file);
+    #[cfg(unix)]
+    Ok(unix::info(&unix::stat_file(file)?)?.id)
 }
 
 fn before_remove() {

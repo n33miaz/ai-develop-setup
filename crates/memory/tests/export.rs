@@ -1053,6 +1053,25 @@ fn a_journal_name_of_a_file_that_cannot_exist_is_free() {
     }
 }
 
+/// Windows keeps such a name when it is given with the prefix that turns its path rules off.
+#[cfg(windows)]
+#[test]
+fn a_journal_name_of_a_file_that_ordinary_programs_do_not_find_is_refused() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let literal = folder.canonicalize().unwrap().join("out.");
+    std::fs::write(&literal, "mine").unwrap();
+    for name in ["out.-journal", "OUT.-wal"] {
+        let target = folder.join(name);
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, &target, PAGE);
+        assert_eq!(done, Err(MemoryError::InvalidPath.into()), "{name}");
+        assert!(!target.exists(), "{name}");
+    }
+    std::fs::remove_file(&literal).unwrap();
+}
+
 /// The store is where it was opened, whatever the link in the way becomes.
 #[test]
 fn a_link_that_changes_after_the_store_opens_does_not_free_the_name_of_a_journal() {

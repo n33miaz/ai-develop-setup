@@ -428,10 +428,10 @@ pub(super) fn open_or_create(root: &File, name: &str, local: &Identity) -> io::R
 }
 
 /// Creates the new file `name` of the folder with the private access list, open for writing
-/// and later for its own rename or removal.
+/// and later for its own identity, rename or removal.
 pub(super) fn create_new(root: &File, name: &str, local: &Identity) -> io::Result<File> {
     let descriptor = private_descriptor(local, "")?;
-    let access = FILE_ACCESS_RIGHTS(FILE_GENERIC_WRITE.0 | DELETE.0);
+    let access = FILE_ACCESS_RIGHTS(FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0);
     open_at(
         root,
         name,
