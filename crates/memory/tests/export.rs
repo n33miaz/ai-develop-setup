@@ -971,6 +971,30 @@ fn a_temporary_file_that_cannot_be_removed_is_reported() {
     assert!(partial_file(&folder).is_some() && !target.exists());
 }
 
+/// Another program may take the temporary name after the file under it was checked. What it put
+/// there stays.
+#[cfg(unix)]
+#[test]
+fn a_file_that_takes_the_temporary_name_during_the_removal_is_kept() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let inside = folder.clone();
+    let act = move || {
+        let path = partial_file(&inside).expect("the export is running");
+        fs::remove_file(&path).unwrap();
+        fs::write(path, "other").unwrap();
+    };
+    ads_private_dir::AFTER_CHECK.with(|next| *next.borrow_mut() = Some(Box::new(act)));
+    let target = folder.join("out.jsonl");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    assert_eq!(done, Err(ExportError::FileLeft));
+    let kept = partial_file(&folder).expect("the other file was removed");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "other");
+    assert!(!target.exists());
+}
+
 /// Windows drops a final dot or space from a path, and takes some names as devices, so the file
 /// would not be at the path that was given.
 #[cfg(windows)]
