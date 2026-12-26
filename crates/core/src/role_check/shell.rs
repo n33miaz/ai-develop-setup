@@ -643,10 +643,8 @@ impl Lexer {
         self.plain.clear();
         let split_at = self.split_at.take();
         self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
+        let expands = std::mem::take(&mut self.has_value);
         if !self.words.is_empty() {
-            let splats = self.dialect == Dialect::Powershell;
-            let expands = std::mem::take(&mut self.has_value)
-                || (splats && self.words.iter().any(|w| w.starts_with('@')));
             self.out.expands.push(expands);
             self.out.fed.push(self.fed_from..self.out.commands.len());
             self.out.commands.push(std::mem::take(&mut self.words));
@@ -814,6 +812,7 @@ impl Lexer {
                             self.quoted = false;
                             self.words.clear();
                             self.plain.clear();
+                            self.has_value = false;
                             self.skip_word = false;
                         }
                     }
@@ -1011,6 +1010,8 @@ impl Lexer {
                     self.pos += 1;
                 }
                 _ => {
+                    // An unquoted `@name` of PowerShell passes the values of a variable.
+                    self.has_value |= !posix && c == '@' && self.word.is_none();
                     self.brace_expansion(c);
                     self.push(c);
                     self.pos += 1;

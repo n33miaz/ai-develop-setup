@@ -136,6 +136,23 @@ fn heredoc_bodies_are_data() {
 }
 
 #[test]
+fn a_value_belongs_to_the_command_that_holds_it() {
+    for (input, dialect, expected) in [
+        ("> \"$f\"; a", Dialect::Posix, &[false][..]),
+        ("a \"$f\"; b", Dialect::Posix, &[true, false]),
+        (
+            "case x in $p) a;; $q) b $r;; esac",
+            Dialect::Posix,
+            &[false, false, true, false],
+        ),
+        ("a '@user' \"@user\" `@user", Dialect::Powershell, &[false]),
+        ("a @user; b", Dialect::Powershell, &[true, false]),
+    ] {
+        assert_eq!(parse(input, dialect, 3).expands, expected, "{input}");
+    }
+}
+
+#[test]
 fn unquoted_heredoc_runs_its_substitutions() {
     let script = parse(
         "cat <<EOF\ngit push\n$(gh pr merge 1)\n`git push`\nEOF",

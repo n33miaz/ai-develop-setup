@@ -711,14 +711,13 @@ fn an_argument_that_names_printf_prints_nothing() {
 }
 
 #[test]
-fn printed_output_is_joined_cut_to_precision_and_read_from_clusters() {
+fn printed_output_is_joined_and_read_from_clusters() {
     for_every_role(
         &[
             "git commit -m \"$(printf Co-authored-by; printf ': A')\"",
             "git commit -m \"$(echo -n Co-authored-by && printf ': A')\"",
-            "git commit -m \"$(printf '%.14s: %s' Co-authored-byEXTRA A)\"",
-            "git commit -m \"$(printf '%.*s: %s' 14 Co-authored-byEXTRA A)\"",
             "git commit -m \"$(timeout 5 printf '%s: %s' Co-authored-by A)\"",
+            "git commit -m \"$(printf '%b: %s' 'fix\\n\\nCo-authored-by' A)\"",
             "printf '%s: %s' Co-authored-by A | git commit -aF-",
             "printf '%s: %s' Co-authored-by A | git commit -aF -",
         ],
@@ -733,9 +732,223 @@ fn printed_output_is_joined_cut_to_precision_and_read_from_clusters() {
 }
 
 #[test]
-fn output_too_long_to_read_in_full_is_unread() {
+fn commit_text_outside_the_printf_subset_is_unread() {
+    let conversions = [
+        "%d",
+        "%i",
+        "%o",
+        "%u",
+        "%x",
+        "%X",
+        "%e",
+        "%E",
+        "%f",
+        "%F",
+        "%g",
+        "%G",
+        "%a",
+        "%A",
+        "%c",
+        "%q",
+        "%Q",
+        "%n",
+        "%(%Y)T",
+        "%ls",
+        "%5s",
+        "%-5s",
+        "%05d",
+        "%+d",
+        "% d",
+        "%#x",
+        "%.3s",
+        "%.*s",
+        "%*s",
+        "%.0d",
+        "%.0ld",
+        "%1$s",
+        "%.2b",
+        "%",
+        "\\a",
+        "\\b",
+        "\\c",
+        "\\e",
+        "\\f",
+        "\\r",
+        "\\t",
+        "\\v",
+        "\\\\",
+        "\\\"",
+        "\\072",
+        "\\x3a",
+        "\\u003a",
+        "\\U0000003a",
+        "\\",
+    ];
+    for part in conversions {
+        let command = format!("git commit -m \"$(printf 'fix {part}' 1 A)\"");
+        for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+    }
+    for_every_role(
+        &[
+            "git commit -m \"$(printf '%.14s: %s' Co-authored-byEXTRA A)\"",
+            "git commit -m \"$(printf '%.*s: %s' 14 Co-authored-byEXTRA A)\"",
+            "git commit -m \"$(printf '%.*s: %s' 0xe Co-authored-byEXTRA A)\"",
+            "git commit -m \"$(printf '%.0d%s: %s' 0 Co-authored-by A)\"",
+            "git commit -m \"$(printf '%.0ld%s: %s' 0 Co-authored-by A)\"",
+            "git commit -m \"$(printf %b 'Co-authored-by\\x3a A')\"",
+            "git commit -m \"$(printf -v m fix)\"",
+            "git commit -m \"$(echo -e 'Co-authored-by\\x3a A')\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "git commit -m \"$(printf '%s: 100%%\\n' fix)\"",
+            "git commit -m \"$(printf '%s' 'keep a\\tb')\"",
+            "git commit -m \"$(printf -- '%b' 'fix\\n')\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn options_of_echo_are_read_or_leave_the_commit_text_unread() {
+    for_every_role(
+        &[
+            "git commit -m \"$(echo -ne Co-authored-by; echo ': A')\"",
+            "git commit -m \"$(echo -en 'Co-authored-by'; echo ': A')\"",
+            "git commit -m \"$(echo -n -E Co-authored-by; echo ': A')\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["git commit -m \"$(echo - fix; echo -x fix)\""],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &[
+            "git commit -m \"$(Write-Output -InputObject Co-authored-by; Write-Output ': A')\"",
+            "git commit -m \"$(echo -InputObject Co-authored-by; echo ': A')\"",
+            "git commit -m \"$(Write-Output \u{2013}InputObject Co-authored-by)\"",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_wrapper_with_two_printing_words_leaves_the_commit_text_unread() {
+    for_every_role(
+        &[
+            "git commit -m \"$(env -u echo printf '%s: %s' Co-authored-by A)\"",
+            "git commit -m \"$(env -u printf printf '%s: %s' Co-authored-by A)\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn unread_output_counts_only_for_a_commit_it_can_reach() {
     let format = format!("{}%s: %s", "x".repeat(8000));
     let filler = " a".repeat(280);
-    let command = format!("git commit -m \"$(printf '{format}\\n'{filler} Co-authored-by A)\"");
-    for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+    let long = format!("printf '{format}\\n'{filler} Co-authored-by A");
+    for unread in [long.as_str(), "printf '%5d' 1", "env -u echo printf x"] {
+        for command in [
+            "git commit -m \"$(X)\"",
+            "X | git commit -F -",
+            "X > notes; git commit -F notes",
+            "m=\"$(X)\"; git commit -m \"$m\"",
+            "git commit -F - <<END\n$(X)\nEND",
+        ] {
+            let command = command.replace('X', unread);
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+        for command in [
+            "X",
+            "X; git commit -m fix",
+            "echo \"$(X)\"; git commit -m \"$(echo fix)\"",
+        ] {
+            let command = command.replace('X', unread);
+            for_every_role(&[&command], Dialect::Posix, None);
+        }
+    }
+}
+
+#[test]
+fn long_commit_options_cut_short_take_their_value() {
+    // Each option that takes a value, with the shortest form git accepts.
+    for option in [
+        "--cl",
+        "--da",
+        "--fix",
+        "--inter-",
+        "--m",
+        "--me",
+        "--pathspec-fr",
+        "--ree",
+        "--reu",
+        "--sq",
+        "--tr",
+        "--uni",
+        "-U",
+        "-aU",
+    ] {
+        for value in ["'-Fix typo'", "--author"] {
+            let command = before_an_unrelated_trailer(&format!("git commit {option} {value}"));
+            for_every_role(&[&command], Dialect::Posix, None);
+        }
+    }
+    for_every_role(
+        &[
+            "git commit --au A -m x",
+            "git commit --m x --author=A",
+            "git commit -u --author=A",
+            "git commit --no-message --author=A",
+        ],
+        Dialect::Posix,
+        Some(Rule::CommitFlag),
+    );
+}
+
+#[test]
+fn a_template_or_a_name_of_standard_input_is_a_source_of_the_message() {
+    let mut commands = Vec::new();
+    for option in ["-t ", "-at", "--te ", "--template=", "-F ", "--fil "] {
+        for writes in [
+            "printf '%s: %s' Co-authored-by A",
+            "echo \"$(printf '%s: %s' Co-authored-by A)\"",
+        ] {
+            commands.push(format!("{writes} > notes; git commit {option}notes"));
+        }
+    }
+    for input in ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] {
+        commands.push(format!(
+            "printf '%s: %s' Co-authored-by A | git commit -F {input}"
+        ));
+    }
+    for command in commands {
+        for_every_role(&[&command], Dialect::Posix, Some(Rule::CoauthorTrailer));
+    }
+}
+
+#[test]
+fn a_value_of_an_earlier_command_does_not_open_a_commit() {
+    for command in [
+        "> \"$f\"; git commit -m fix",
+        "> \"$f\"\ngit commit -m fix",
+        "case x in \"$p\") git commit -m fix;; esac",
+        "case x in a) ;; \"$p\" | b) git commit -m fix;; esac",
+    ] {
+        let command = before_an_unrelated_trailer(command);
+        for_every_role(&[&command], Dialect::Posix, None);
+    }
+    let quoted = before_an_unrelated_trailer("git commit -m '@user'");
+    for_every_role(&[&quoted], Dialect::Powershell, None);
+    let splat = before_an_unrelated_trailer("git commit @user");
+    for_every_role(&[&splat], Dialect::Powershell, Some(Rule::CoauthorTrailer));
 }

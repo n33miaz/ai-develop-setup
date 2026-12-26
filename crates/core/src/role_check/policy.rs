@@ -203,72 +203,70 @@ fn bare(mut words: &[String]) -> &[String] {
     }
 }
 
-/// Long `git commit` options whose value may be the next argument.
-const VALUED_LONG: [&str; 12] = [
-    "--author",
-    "--cleanup",
-    "--date",
-    "--file",
-    "--fixup",
-    "--message",
-    "--pathspec-from-file",
-    "--reedit-message",
-    "--reuse-message",
-    "--squash",
-    "--template",
-    "--trailer",
-];
-
 /// What the options of one `git commit` do.
 #[derive(Default)]
 struct CommitOptions<'a> {
     /// Each option name as written, without the value.
     names: Vec<&'a str>,
+    /// The message may come from a file, a template or standard input.
     reads_file: bool,
-    reads_input: bool,
 }
 
 /// Read the options as git does, so that the value of one is never taken for another.
 fn commit_options(args: &[String]) -> CommitOptions<'_> {
+    // Each long option whose value may be the next argument, with the shortest prefix git takes.
+    const VALUED: [(&str, usize); 14] = [
+        ("--author", 4),
+        ("--cleanup", 3),
+        ("--date", 4),
+        ("--file", 5),
+        ("--fixup", 5),
+        ("--inter-hunk-context", 8),
+        ("--message", 3),
+        ("--pathspec-from-file", 13),
+        ("--reedit-message", 5),
+        ("--reuse-message", 5),
+        ("--squash", 4),
+        ("--template", 4),
+        ("--trailer", 4),
+        ("--unified", 5),
+    ];
     let mut found = CommitOptions::default();
     let mut rest = args.iter().map(String::as_str);
     while let Some(arg) = rest.next() {
         if arg == "--" {
             break;
         }
-        let (file, value) = if arg.starts_with("--") {
+        if arg.starts_with("--") {
             let (name, attached) = match arg.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (arg, None),
+                Some((name, _)) => (name, true),
+                None => (arg, false),
             };
             found.names.push(name);
-            // git accepts a long option cut short, when only one starts that way.
-            let mut fits = VALUED_LONG.iter().filter(|o| o.starts_with(name));
-            let option = match (fits.next(), fits.next()) {
-                (Some(&option), None) if name.len() > 4 => Some(option),
-                _ => VALUED_LONG.iter().copied().find(|&o| o == name),
-            };
-            let value = attached.or_else(|| option.and_then(|_| rest.next()));
-            (option == Some("--file"), value)
+            let option = (VALUED.iter())
+                .find(|(option, shortest)| name.len() >= *shortest && option.starts_with(name));
+            if let Some((option, _)) = option {
+                found.reads_file |= matches!(*option, "--file" | "--template");
+                if !attached {
+                    rest.next();
+                }
+            }
         } else {
             found.names.push(arg);
             let Some(cluster) = arg.strip_prefix('-') else {
                 continue;
             };
             // The rest of a cluster is the value of the first option that takes one.
-            let Some(at) = cluster.find(['m', 'c', 'C', 't', 'F', 'S', 'u']) else {
+            let Some(at) = cluster.find(['m', 'c', 'C', 't', 'F', 'S', 'u', 'U']) else {
                 continue;
             };
             let option = &cluster[at..=at];
-            let mut value = Some(&cluster[at + 1..]).filter(|v| !v.is_empty());
+            found.reads_file |= matches!(option, "F" | "t");
             // `-S` and `-u` only take a value written with them.
-            if value.is_none() && !matches!(option, "S" | "u") {
-                value = rest.next();
+            if at + 1 == cluster.len() && !matches!(option, "S" | "u") {
+                rest.next();
             }
-            (option == "F", value)
-        };
-        found.reads_file |= file;
-        found.reads_input |= file && matches!(value, Some("-" | "/dev/stdin"));
+        }
     }
     found
 }
@@ -285,108 +283,90 @@ fn attached_value(arg: &str) -> &str {
     value.unwrap_or(arg)
 }
 
-/// Output longer than this is cut: a repeated format grows with the square of the command.
+/// Output longer than this is not read: a repeated format grows with the square of the command.
 const PRINTED_MAX: usize = 1 << 20;
 
-/// What one command writes.
-struct Printed {
-    text: String,
-    /// What goes between it and the output of the next command.
-    end: &'static str,
-    /// The text was too long to be read in full.
-    cut: bool,
+/// What `printf` or `echo` would write, so a field composed from parts is read whole. Only a
+/// small subset is read, and exactly; `None` is output outside it.
+fn printed(words: &[String], wrappers: &[String], dialect: Dialect) -> Option<String> {
+    let words = bare(words);
+    // Only the program prints; after a wrapper it may be any of the words.
+    let wrapped = (words.first()).is_some_and(|w| wrappers.contains(&program(w)));
+    let places = if wrapped { words.len() } else { 1 };
+    let mut printing = (words.iter().map(|w| program(w)).enumerate().take(places))
+        .filter(|(_, name)| matches!(name.as_str(), "printf" | "echo" | "write-output"));
+    let Some((at, name)) = printing.next() else {
+        return Some(String::new());
+    };
+    if printing.next().is_some() {
+        return None;
+    }
+    let args = &words[at + 1..];
+    if name == "printf" {
+        return formatted(args);
+    }
+    if dialect == Dialect::Powershell {
+        // Quotes are gone here, so any dash, also a typographic one, may start a parameter.
+        let dash = |a: &String| a.starts_with(['-', '\u{2013}', '\u{2014}', '\u{2015}']);
+        return (!args.iter().any(dash)).then(|| args.join(" ") + " ");
+    }
+    let is_option = |a: &&String| {
+        (a.strip_prefix('-')).is_some_and(|o| !o.is_empty() && o.chars().all(|c| "neE".contains(c)))
+    };
+    let (options, args) = args.split_at(args.iter().take_while(is_option).count());
+    let options = options.concat();
+    let mut text = args.join(" ");
+    if options.contains('e') {
+        text = unescaped(&text)?;
+    }
+    if !options.contains('n') {
+        text.push('\n');
+    }
+    Some(text)
 }
 
-/// What `printf` or `echo` would write, so a field composed from parts is read whole.
-fn printed(words: &[String], wrappers: &[String], dialect: Dialect) -> Option<Printed> {
-    let words = bare(words);
-    let prints = |w: &String| matches!(program(w).as_str(), "printf" | "echo" | "write-output");
-    // Only the program prints; after a wrapper it may be any of the words.
-    let at = if wrappers.contains(&program(words.first()?)) {
-        words.iter().position(prints)?
-    } else {
-        words.first().filter(|w| prints(w)).map(|_| 0)?
-    };
-    let mut args = &words[at + 1..];
-    if program(&words[at]) != "printf" {
-        let mut end = if dialect == Dialect::Posix { "\n" } else { " " };
-        while let Some(option) = args
-            .first()
-            .filter(|a| matches!(a.as_str(), "-n" | "-e" | "-E"))
-        {
-            if option == "-n" {
-                end = "";
-            }
-            args = &args[1..];
-        }
-        let text = args.join(" ");
-        return Some(Printed {
-            text,
-            end,
-            cut: false,
-        });
+/// The output of `printf`: text, `\n`, `%%`, `%s` and `%b`, with nothing between `%` and letter.
+fn formatted(args: &[String]) -> Option<String> {
+    if args
+        .first()
+        .is_some_and(|a| a.starts_with('-') && a != "--")
+    {
+        return None;
     }
-    let (format, args) = after_marker(args).split_first()?;
-    let format = format.replace("\\n", "\n");
+    let Some((format, args)) = after_marker(args).split_first() else {
+        return Some(String::new());
+    };
+    let format = unescaped(format)?;
     let mut args = args.iter();
     let mut out = String::new();
     loop {
         let left = args.len();
-        fill(&mut out, &format, &mut args);
-        let done = args.len() == 0 || args.len() == left;
-        if done || out.len() > PRINTED_MAX {
-            return Some(Printed {
-                text: out,
-                end: "",
-                cut: !done,
-            });
+        let mut chars = format.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                out.push(c);
+                continue;
+            }
+            match chars.next()? {
+                '%' => out.push('%'),
+                's' => out.push_str(args.next().map_or("", String::as_str)),
+                'b' => out.push_str(&unescaped(args.next().map_or("", String::as_str))?),
+                _ => return None,
+            }
+        }
+        if args.len() == 0 || args.len() == left {
+            return Some(out);
+        }
+        if out.len() > PRINTED_MAX {
+            return None;
         }
     }
 }
 
-/// One pass of a `printf` format; each conversion takes the next argument as text.
-fn fill(out: &mut String, format: &str, args: &mut std::slice::Iter<'_, String>) {
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let mut precision: Option<usize> = None;
-        let mut after_dot = false;
-        for c in chars.by_ref() {
-            match c {
-                '.' => (after_dot, precision) = (true, Some(0)),
-                '0'..='9' if after_dot => {
-                    let digit = c as usize - '0' as usize;
-                    precision = precision.map(|p| p.saturating_mul(10).saturating_add(digit));
-                }
-                '-' | '+' | ' ' | '#' | '0'..='9' => {}
-                '*' => {
-                    let value = args.next();
-                    if after_dot {
-                        // A negative precision counts as none.
-                        precision = value.and_then(|v| v.parse().ok());
-                    }
-                }
-                '%' => {
-                    out.push('%');
-                    break;
-                }
-                _ => {
-                    let value = args.next().map_or("", String::as_str);
-                    // For a number, the precision never drops digits.
-                    let most = match c {
-                        'c' => Some(1),
-                        's' | 'b' | 'q' => precision,
-                        _ => None,
-                    };
-                    out.extend(value.chars().take(most.unwrap_or(usize::MAX)));
-                    break;
-                }
-            }
-        }
-    }
+/// `text` with each `\n` as a line break; any other escape is not read.
+fn unescaped(text: &str) -> Option<String> {
+    let text = text.replace("\\n", "\n");
+    (!text.contains('\\')).then_some(text)
 }
 
 /// The arguments of a builtin after its end-of-options marker, when it has one.
@@ -554,67 +534,67 @@ fn cmd_operand(args: &[String]) -> Operand<'_> {
     Operand::Input
 }
 
-/// Where a script writes a forbidden trailer.
-struct Trailers {
-    /// For each command, whether its words or what it prints have one.
-    written: Vec<bool>,
-    /// Whether any substituted command has one.
-    substituted: bool,
-    /// For each command, whether the output of the ones substituted into it has one, joined.
-    joined: Vec<bool>,
-    /// Some output was too long to be read in full.
-    cut: bool,
+/// What was seen in the output of some commands.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    trailer: bool,
+    /// Some of the output was not read.
+    unread: bool,
 }
 
-impl Trailers {
+impl Seen {
+    fn or(self, other: Seen) -> Seen {
+        Seen {
+            trailer: self.trailer || other.trailer,
+            unread: self.unread || other.unread,
+        }
+    }
+}
+
+/// What the commands of a script write, by where it can go.
+struct Outputs {
+    /// Any command, its words included.
+    written: Seen,
+    /// Any substituted command.
+    substituted: Seen,
+    /// For each command, the ones substituted into it.
+    fed: Vec<Seen>,
+}
+
+impl Outputs {
     fn of(policy: &RolePolicy, script: &Script, dialect: Dialect) -> Self {
-        let mut cut = false;
-        let mut print = |words: &Vec<String>| {
-            let composed = printed(words, &policy.wrappers, dialect);
-            cut |= composed.as_ref().is_some_and(|p| p.cut);
-            composed
-        };
         // `printf` and `echo -e` turn a written `\n` into a line break.
         let has = |text: &str| policy.has_trailer(&text.replace("\\n", "\n"));
-        let written: Vec<bool> = (script.commands.iter())
-            .map(|words| {
-                let composed = print(words);
-                words.iter().any(|w| has(w)) || composed.is_some_and(|p| has(&p.text))
+        let read = |commands: &[usize]| {
+            let mut unread = false;
+            let mut all = String::new();
+            for &i in commands {
+                match printed(&script.commands[i], &policy.wrappers, dialect) {
+                    Some(text) if all.len() + text.len() <= PRINTED_MAX => all.push_str(&text),
+                    _ => unread = true,
+                }
+            }
+            let trailer = has(&all);
+            Seen { trailer, unread }
+        };
+        let written: Vec<Seen> = (script.commands.iter().enumerate())
+            .map(|(i, words)| {
+                let mut seen = read(&[i]);
+                seen.trailer |= words.iter().any(|w| has(w));
+                seen
             })
             .collect();
         // Several commands of one substitution write into the same value.
-        let mut joins = |commands: &mut dyn Iterator<Item = usize>| {
-            let mut all = String::new();
-            for i in commands {
-                if let Some(part) = print(&script.commands[i]) {
-                    all.push_str(&part.text);
-                    all.push_str(part.end);
-                }
-                if all.len() > PRINTED_MAX {
-                    break;
-                }
-            }
-            (has(&all), all.len() > PRINTED_MAX)
+        let joined = |commands: &[usize]| {
+            (commands.iter()).fold(read(commands), |seen, &i| seen.or(written[i]))
         };
-        let mut long = false;
-        let joined: Vec<bool> = (script.fed.iter())
-            .map(|fed| {
-                let (found, over) = joins(&mut fed.clone());
-                long |= over;
-                found
-            })
+        let fed: Vec<Seen> = (script.fed.iter())
+            .map(|fed| joined(&fed.clone().collect::<Vec<_>>()))
             .collect();
-        let (loose, over) = joins(&mut script.loose.iter().copied());
-        long |= over;
-        let substituted = loose
-            || joined.contains(&true)
-            || script.loose.iter().any(|&i| written[i])
-            || (script.fed.iter()).any(|fed| written[fed.clone()].contains(&true));
-        Trailers {
-            written,
-            substituted,
-            joined,
-            cut: cut || long,
+        Outputs {
+            written: written.iter().copied().fold(Seen::default(), Seen::or),
+            substituted: fed.iter().copied().fold(joined(&script.loose), Seen::or),
+            fed,
         }
     }
 }
@@ -682,8 +662,7 @@ impl RolePolicy {
         };
         let script = parse(input, dialect, DEPTH);
         call.unread |= script.incomplete;
-        let trailers = Trailers::of(self, &script, dialect);
-        call.unread |= trailers.cut;
+        let outputs = Outputs::of(self, &script, dialect);
         for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
             let Some(first) = words.first() else {
@@ -702,7 +681,7 @@ impl RolePolicy {
                 }
                 let words = bare(&words[start..]);
                 self.command(call, words);
-                self.commit(call, words, &script, at, &trailers);
+                self.commit(call, words, &script, at, &outputs);
                 self.nested(call, words, &script.bodies, dialect, depth);
             }
         }
@@ -779,7 +758,7 @@ impl RolePolicy {
         words: &[String],
         script: &Script,
         at: usize,
-        trailers: &Trailers,
+        outputs: &Outputs,
     ) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
             return;
@@ -801,11 +780,15 @@ impl RolePolicy {
             || script.expands[at]
             || script.expands[fed.clone()].contains(&true)
             || (!fed.is_empty() && script.body_expands);
-        let built = (options.reads_input && trailers.written.contains(&true))
-            || (open && trailers.substituted)
-            || trailers.joined[at]
-            || trailers.written[fed].contains(&true);
-        if built
+        let mut built = outputs.fed[at];
+        if open {
+            built = built.or(outputs.substituted);
+        }
+        if options.reads_file {
+            built = built.or(outputs.written);
+        }
+        call.unread |= built.unread;
+        if built.trailer
             || args
                 .iter()
                 .chain(&script.bodies)
