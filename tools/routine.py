@@ -9,8 +9,9 @@ Each command answers one check in one call with capped output:
 - issues           : open issues, marked when an open PR branch covers them (not queued work)
 - orient [path]    : branch, status, last commits, ahead/behind, diff --stat against merge base
 
-All commands are read-only, take a line cap (default 40) and width cap (default 200)
-and, where they apply, --repo and --base, and read the GitHub token from the host credential store via `gh auth token` without printing it.
+All commands are read-only, take a line cap (default 40) and width cap (default 200) and,
+where they apply, --repo and --base. Each error message on stderr obeys the same caps.
+The GitHub token is read from the host credential store via `gh auth token` and never printed.
 
 Exit code 0 on success, 1 on gh/API error, 2 on usage error.
 """
@@ -112,6 +113,11 @@ def cap_lines(text: str, line_cap: int, width_cap: int) -> str:
         hidden = len(lines) - (line_cap - 1)
         lines = lines[: line_cap - 1] + [f"... ({hidden} more lines)"]
     return "\n".join(line if len(line) <= width_cap else line[: width_cap - 1] + "…" for line in lines)
+
+
+def print_error(message: str, line_cap: int = DEFAULT_LINE_CAP, width_cap: int = DEFAULT_WIDTH_CAP) -> None:
+    """Print to stderr under the same caps: gh and git can answer with a whole error page."""
+    print(cap_lines(message, line_cap, width_cap), file=sys.stderr)
 
 
 def positive_int(value: str) -> int:
@@ -233,7 +239,7 @@ def cmd_threads(argv: list[str]) -> int:
             "--jq", THREADS_JQ,
         ], token=token)
         if result.returncode != 0:
-            print(f"Error fetching threads for {repo}#{pr_num}: {result.stderr.strip()}", file=sys.stderr)
+            print_error(f"Error fetching threads for {repo}#{pr_num}: {result.stderr.strip()}", args.lines, args.width)
             return 1
         prefix = f"{repo}#{pr_num} " if len(prs) > 1 else ""
         for thread in parse_json_lines(result.stdout):
@@ -369,7 +375,7 @@ def cmd_ci(argv: list[str]) -> int:
         head = run_gh(["api", f"repos/{repo}/pulls/{args.target}", "--jq", ".head.sha"], token=token)
         sha = head.stdout.strip()
         if head.returncode != 0 or not sha:
-            print(f"Error fetching PR head: {head.stderr.strip()}", file=sys.stderr)
+            print_error(f"Error fetching PR head: {head.stderr.strip()}", args.lines, args.width)
             return 1
         result = run_gh([
             "api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--paginate",
@@ -389,7 +395,7 @@ def cmd_ci(argv: list[str]) -> int:
         ], token=token)
         for response in (result, runs_result, statuses_result):
             if response.returncode != 0:
-                print(f"Error fetching check runs: {response.stderr.strip()}", file=sys.stderr)
+                print_error(f"Error fetching check runs: {response.stderr.strip()}", args.lines, args.width)
                 return 1
 
         runs = {str(run.get("id")): run for run in parse_json_lines(runs_result.stdout)}
@@ -471,7 +477,7 @@ def cmd_lanes(argv: list[str]) -> int:
 
     result = _run(["git", "--no-optional-locks", "worktree", "list", "--porcelain"])
     if result.returncode != 0:
-        print(f"git worktree list failed: {result.stderr.strip()}", file=sys.stderr)
+        print_error(f"git worktree list failed: {result.stderr.strip()}", args.lines, args.width)
         return 1
 
     worktrees = []
@@ -502,7 +508,7 @@ def cmd_lanes(argv: list[str]) -> int:
     except (RuntimeError, OSError) as exc:
         prs, pr_error = [], str(exc)
     if pr_error:
-        print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
+        print_error(f"Error fetching open PRs: {pr_error}", args.lines, args.width)
         exit_code = 1
     pr_by_branch = {}
     for number, ref, head_repo in prs:
@@ -567,14 +573,14 @@ def cmd_issues(argv: list[str]) -> int:
         "--jq", ".[] | select(.state == \"open\" and .pull_request == null) | {number: .number, title: .title, labels: [.labels[].name]}",
     ], token=token)
     if issues_result.returncode != 0:
-        print(f"Error fetching issues: {issues_result.stderr.strip()}", file=sys.stderr)
+        print_error(f"Error fetching issues: {issues_result.stderr.strip()}", args.lines, args.width)
         return 1
 
     issues = parse_json_lines(issues_result.stdout)
 
     prs, pr_error = fetch_open_prs(token, args.repo)
     if pr_error:
-        print(f"Error fetching open PRs: {pr_error}", file=sys.stderr)
+        print_error(f"Error fetching open PRs: {pr_error}", args.lines, args.width)
         return 1
     covering: dict[int, str] = {}
     for _, branch, _ in prs:
@@ -608,7 +614,7 @@ def cmd_orient(argv: list[str]) -> int:
 
     status_result = run_git(repo_path, ["status", "--porcelain"])
     if status_result.returncode != 0:
-        print(f"git status failed for {repo_path}: {status_result.stderr.strip()}", file=sys.stderr)
+        print_error(f"git status failed for {repo_path}: {status_result.stderr.strip()}", args.lines, args.width)
         return 1
     dirty_count = len(git_lines(status_result.stdout))
     exit_code = 0
@@ -628,7 +634,7 @@ def cmd_orient(argv: list[str]) -> int:
     commits = git_lines(log_result.stdout) or ["(no commits)"]
     # git log also fails in a repository without commits, where HEAD does not resolve.
     if log_result.returncode != 0 and run_git(repo_path, ["rev-parse", "--verify", "--quiet", "HEAD"]).returncode == 0:
-        print(f"git log failed: {log_result.stderr.strip()}", file=sys.stderr)
+        print_error(f"git log failed: {log_result.stderr.strip()}", args.lines, args.width)
         commits = ["(unavailable)"]
         exit_code = 1
 
@@ -637,7 +643,7 @@ def cmd_orient(argv: list[str]) -> int:
         diff_result = run_git(repo_path, ["diff", "--stat", merge_base, "HEAD"])
         diff_stat = git_lines(diff_result.stdout)
         if diff_result.returncode != 0:
-            print(f"git diff failed: {diff_result.stderr.strip()}", file=sys.stderr)
+            print_error(f"git diff failed: {diff_result.stderr.strip()}", args.lines, args.width)
             diff_stat = ["(unavailable)"]
             exit_code = 1
 
@@ -686,7 +692,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return commands[args.command](args.args)
     except (RuntimeError, OSError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print_error(f"Error: {exc}")
         return 1
 
 
