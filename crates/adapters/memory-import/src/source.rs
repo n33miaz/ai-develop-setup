@@ -79,7 +79,7 @@ SELECT o.rowid AS position, CAST(o.project_id AS BLOB) AS project, o.id AS id, s
        (SELECT file_path FROM observations WHERE rowid = o.rowid) AS file
 FROM observations o LEFT JOIN sessions s ON s.id = o.session_id
      LEFT JOIN projects p ON p.id = o.project_id, (SELECT NULL AS file_path) none
-WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2";
+WHERE o.rowid >= ?1 ORDER BY o.rowid LIMIT ?2";
 const PROJECTS: &str = "SELECT CAST(project_id AS BLOB) FROM observations";
 const NAMES: &str = "
 SELECT w.name, p.name FROM projects p LEFT JOIN workspaces w ON w.id = p.workspace_id
@@ -121,9 +121,9 @@ impl Source {
     /// Counts what an import would do, by project, in the order of the ids of the projects.
     pub fn plan(&self) -> Result<Vec<ProjectPlan>, ImportError> {
         let mut projects = BTreeMap::<ProjectId, ProjectPlan>::new();
-        let mut after = Some(i64::MIN);
-        while let Some(position) = after {
-            after = self.page(position, |project, outcome| {
+        let mut next = Some(i64::MIN);
+        while let Some(position) = next {
+            next = self.page(position, |project, outcome| {
                 projects.entry(project).or_default().add(&outcome);
             })?;
         }
@@ -137,12 +137,12 @@ impl Source {
     /// The records that would come in, in pages for `Store::write`: always the same and in the
     /// same order. No page is empty, and the first error is the last item.
     pub fn records(&self) -> impl Iterator<Item = Result<Vec<Record>, ImportError>> + '_ {
-        let mut after = Some(i64::MIN);
+        let mut next = Some(i64::MIN);
         std::iter::from_fn(move || {
-            while let Some(position) = after.take() {
+            while let Some(position) = next.take() {
                 let mut records = Vec::new();
                 match self.page(position, |_, record| records.extend(record)) {
-                    Ok(next) => after = next,
+                    Ok(following) => next = following,
                     Err(error) => return Some(Err(error)),
                 }
                 if !records.is_empty() {
@@ -153,8 +153,8 @@ impl Source {
         })
     }
 
-    /// Gives each event of the page after `position` to `each`. Returns where the next page
-    /// starts, or `None` after the last one.
+    /// Gives each event of the page that starts at `position` to `each`. Returns where the next
+    /// page starts, or `None` after the last one.
     fn page(
         &self,
         position: i64,
@@ -167,7 +167,7 @@ impl Source {
             last = Some(row.get("position")?);
             each(row.get("project")?, self.rules.record(row));
         }
-        Ok(last)
+        Ok(last.and_then(|last: i64| last.checked_add(1)))
     }
 
     /// How many events each project has, one row in memory at a time and with no join.
