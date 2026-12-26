@@ -6,7 +6,9 @@ use crate::schema;
 use crate::store::{MemoryError, Store, location, open_held};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{SecretName, Vault};
-use ads_private_dir::{ControlDir, Identity, created_id, is_held, lacks_hard_links};
+use ads_private_dir::{
+    ControlDir, Identity, LeftName, created_id, is_held, lacks_hard_links, left_name,
+};
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
 use std::cell::Cell;
@@ -23,7 +25,8 @@ const ATTEMPTS: u32 = 3;
 /// A temporary copy this old was left by a process that ended while writing it.
 const ABANDONED: Duration = Duration::from_secs(3600);
 
-/// Categories only: never a path, a code or any other data of the caller.
+/// Categories only: never a path, a code or any other data of the caller. A `LeftName` is a name
+/// that the removal made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyError {
     Location(BackupError),
@@ -32,7 +35,8 @@ pub enum CopyError {
     Damaged,
     Exists,
     /// It failed, and a new file, the temporary one or the key in the vault could not be removed.
-    NotUndone,
+    /// The name is of a file that the removal left under it, in the folder of the new file.
+    NotUndone(Option<LeftName>),
     /// The disk has no hard links, so there is no safe way to name the new file.
     NoHardLink,
     Memory(MemoryError),
@@ -52,7 +56,10 @@ impl fmt::Display for CopyError {
             Self::CodeRequired => "backup.recovery_code requires a recovery code and there is none",
             Self::Damaged => "the copy is damaged or is not a memory copy",
             Self::Exists => "the file already exists; it was not replaced",
-            Self::NotUndone => "it failed and left a new file, or the key in the vault",
+            Self::NotUndone(None) => "it failed and left a new file, or the key in the vault",
+            Self::NotUndone(Some(left)) => {
+                return write!(f, "memory: it failed and left the file {left}");
+            }
             Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::Memory(error) => return error.fmt(f),
             Self::Recovery(error) => return error.fmt(f),
@@ -99,6 +106,9 @@ pub struct Backup {
     /// `false` when the folder could not be listed, or an older copy or an abandoned temporary one
     /// could not be removed. The new copy is good anyway.
     pub rotated: bool,
+    /// Files that a failed removal of those left in the folder of the copy, under a new name.
+    /// No later call removes them.
+    pub left: Vec<LeftName>,
 }
 
 /// What a copy must have in common with its source.
@@ -208,21 +218,27 @@ fn is_part_name(name: &str, of: impl Fn(&str) -> bool) -> bool {
 }
 
 /// Removes the temporary copies that a process left when it ended. A recent one may be of a
-/// process that is still writing it. `false` when the folder or one of them could not be handled.
-fn remove_abandoned(folder: &ControlDir, of: impl Fn(&str) -> bool) -> bool {
+/// process that is still writing it. `false` when the folder or one of them could not be handled;
+/// `left` gets the names under which a failed removal left one.
+fn remove_abandoned(
+    folder: &ControlDir,
+    of: impl Fn(&str) -> bool,
+    left: &mut Vec<LeftName>,
+) -> bool {
     let Ok(names) = folder.names() else {
         return false;
     };
     let mut done = true;
     let names = names.iter().filter_map(|name| name.to_str());
     for name in names.filter(|name| is_part_name(name, &of)) {
-        let removed = folder.entry_info(name).and_then(|info| {
+        let removed = folder.hold_entry(name).and_then(|(info, _held)| {
             let age = info.modified.elapsed().unwrap_or_default();
             if info.plain && age > ABANDONED {
                 folder.remove_file(name, info.id)?;
             }
             Ok(())
         });
+        left.extend(removed.as_ref().err().and_then(left_name));
         // Another process may have removed it first.
         done &= removed.map_or_else(|error| error.kind() == io::ErrorKind::NotFound, |()| true);
     }
@@ -244,25 +260,26 @@ pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, Me
     Ok(found)
 }
 
-/// The valid copies of the store that has `store` as its contents in the held folder, with the
-/// identity of each file, newest name first.
-fn held_copies(
-    folder: &ControlDir,
-    store: &Contents,
-) -> Result<Vec<(String, [u64; 3])>, MemoryError> {
+/// A copy of the held folder: its name, the identity of its file and, on Unix, the file held
+/// open so that the identity stays its own.
+type HeldCopy = (String, [u64; 3], Option<File>);
+
+/// The valid copies of the store that has `store` as its contents in the held folder, newest name
+/// first.
+fn held_copies(folder: &ControlDir, store: &Contents) -> Result<Vec<HeldCopy>, MemoryError> {
     let mut found = Vec::new();
     for name in folder.names().map_err(io_error)? {
         let Some(name) = name.to_str().filter(|name| is_copy_name(name)) else {
             continue;
         };
-        match folder.entry_info(name) {
-            Ok(info) if info.plain => found.push((name.to_owned(), info.id)),
+        match folder.hold_entry(name) {
+            Ok((info, held)) if info.plain => found.push((name.to_owned(), info.id, held)),
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_error(error)),
             _ => {}
         }
     }
-    found.sort_unstable_by(|a, b| b.cmp(a));
-    found.retain(|(name, _)| {
+    found.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    found.retain(|(name, ..)| {
         check_held(folder, name).is_ok_and(|copy| copy.key.check == store.key.check)
     });
     Ok(found)
@@ -309,8 +326,10 @@ impl<'a> Part<'a> {
             _ => io_error(error).into(),
         })?;
         let id = created_id(&file).map_err(|error| {
-            let removed = self.folder.remove_new_file(&file, self.name);
-            removed.map_or(CopyError::NotUndone, |()| io_error(error).into())
+            match self.folder.remove_new_file(&file, self.name) {
+                Ok(()) => io_error(error).into(),
+                Err(removal) => CopyError::NotUndone(left_name(&removal)),
+            }
         })?;
         (self.id, self.pending) = (Some(id), true);
         self._open = cfg!(unix).then_some(file);
@@ -334,13 +353,18 @@ impl<'a> Part<'a> {
     fn remove_name(&self, name: &str) -> Result<(), CopyError> {
         let Some(id) = self.id else { return Ok(()) };
         let removed = self.folder.remove_file(name, id);
-        removed.map(drop).map_err(|_| CopyError::NotUndone)
+        let failed = |error| CopyError::NotUndone(left_name(&error));
+        removed.map(drop).map_err(failed)
     }
 
     /// Removes the file from under its final name `target`, after `error`.
     fn undo<T>(&self, target: &str, error: CopyError) -> Result<T, CopyError> {
-        self.remove_name(target)?;
-        Err(error)
+        let undone = self.remove_name(target);
+        match (error, undone) {
+            // The name of the file that an earlier removal left is not to be lost.
+            (CopyError::NotUndone(Some(_)), _) | (_, Ok(())) => Err(error),
+            (_, Err(undone)) => Err(undone),
+        }
     }
 }
 
@@ -488,6 +512,9 @@ pub struct Restored {
     pub events: u64,
     /// The key was put into the vault, which had none.
     pub key_stored: bool,
+    /// A temporary copy of an earlier restore that a failed removal left in the folder of the
+    /// target, under a new name.
+    pub left: Option<LeftName>,
 }
 
 /// Restores `copy` to the new file `target`, in a private folder of the user. The memory key is
@@ -571,7 +598,8 @@ fn restore_with(
     };
     let folder = hold(folder)?;
     // Only garbage of an earlier restore: this one does not depend on it.
-    remove_abandoned(&folder, |of| of == file);
+    let mut left = Vec::new();
+    remove_abandoned(&folder, |of| of == file, &mut left);
     let result = publish(&source, &folder, file, true, |_| {}, ready, flush);
     // A store under that name, of another process or not removed, may depend on the key.
     // When that cannot be told, the key stays too, and the answer says so.
@@ -579,12 +607,19 @@ fn restore_with(
         match folder.has_entry(file) {
             Ok(false) if vault.remove(name).is_ok() => {}
             Ok(true) => {}
-            _ => return Err(CopyError::NotUndone),
+            _ => {
+                let named = matches!(result, Err(CopyError::NotUndone(Some(_))));
+                return Err(result
+                    .err()
+                    .filter(|_| named)
+                    .unwrap_or(CopyError::NotUndone(None)));
+            }
         }
     }
     Ok(Restored {
         events: result?.events as u64,
         key_stored: stored.get(),
+        left: left.first().copied(),
     })
 }
 
@@ -624,7 +659,8 @@ impl Store {
         }
         let name = copy_name(now_ms)?;
         let folder = hold(Path::new(directory))?;
-        let cleaned = remove_abandoned(&folder, is_copy_name);
+        let mut left = Vec::new();
+        let cleaned = remove_abandoned(&folder, is_copy_name, &mut left);
         let mut path = PathBuf::new();
         let copy = publish(
             &self.connection,
@@ -645,9 +681,10 @@ impl Store {
         let mut removed = 0;
         let older = older.unwrap_or_default();
         let kept = policy.retention.backups_kept.saturating_sub(1) as usize;
-        let older = older.iter().filter(|(old, _)| *old != name);
-        for (old, id) in older.skip(kept) {
+        let older = older.iter().filter(|(old, ..)| *old != name);
+        for (old, id, _) in older.skip(kept) {
             let gone = folder.remove_file(old, *id);
+            left.extend(gone.as_ref().err().and_then(left_name));
             removed += u64::from(matches!(gone, Ok(true)));
             rotated &= gone.is_ok();
         }
@@ -658,6 +695,7 @@ impl Store {
             events: copy.events as u64,
             removed,
             rotated,
+            left,
         })
     }
 }
