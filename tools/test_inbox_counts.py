@@ -116,6 +116,28 @@ class Counts(InboxCase):
             inbox.publish_counts(self.config)
         self.assertFalse(self.counts_file.exists())
 
+    def test_a_file_of_another_inbox_is_never_replaced_or_removed(self):
+        self.add("first")
+        other = b'{"version": 1, "next_id": 2, "items": []}'
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                self.counts_file.write_bytes(other)
+                if broken:
+                    self.paths["store"].write_text("{broken", encoding="utf-8")
+                with self.assertRaisesRegex(inbox.InboxError, "left untouched"):
+                    inbox.publish_counts(self.config)
+                self.assertEqual(self.counts_file.read_bytes(), other)
+
+    def test_the_scheduled_run_removes_the_counts_of_a_removed_inbox(self):
+        self.run_main("add", "first")
+        for name in ("store", "markdown"):
+            self.paths[name].unlink()
+        with mock.patch.object(inbox, "toast_supported", return_value=False):
+            code, err = self.run_main("scheduled")
+        self.assertEqual(code, 0)
+        self.assertNotIn("dashboard counts", err)
+        self.assertFalse(self.counts_file.exists())
+
     def test_nothing_is_created_without_an_inbox(self):
         inbox.publish_counts(self.config)
         self.assertEqual(list(self.folder.iterdir()), [])

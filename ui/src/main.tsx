@@ -9,6 +9,7 @@ import {
 } from './api/bootstrap'
 import type { CoreClient } from './api'
 import { App } from './App'
+import { inboxRefreshInterval } from './components/InboxCounts/useInboxCounts'
 import { createTranslator, I18nContext, resolveLocale } from './i18n'
 import { update } from './pwa/updates'
 import { SampleGate } from './sample/SampleGate'
@@ -46,10 +47,7 @@ const configuredDebounce = Number(import.meta.env.VITE_CORE_RESIZE_DEBOUNCE_MS ?
 const resizeDebounceMs =
   Number.isFinite(configuredDebounce) && configuredDebounce >= 0 ? configuredDebounce : 150
 
-const configuredRefresh = Number(import.meta.env.VITE_INBOX_REFRESH_MS ?? 60000)
-
-const inboxRefreshMs =
-  Number.isFinite(configuredRefresh) && configuredRefresh >= 1000 ? configuredRefresh : 60000
+const inboxRefreshMs = inboxRefreshInterval(import.meta.env.VITE_INBOX_REFRESH_MS)
 
 function render(root: HTMLElement) {
   const replay = replaySettings(

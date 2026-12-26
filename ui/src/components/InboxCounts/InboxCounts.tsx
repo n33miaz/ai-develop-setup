@@ -56,10 +56,11 @@ export function InboxCounts({ counts }: { counts: InboxCountsValue }) {
     ...priorities.slice(1),
   ]
   if (counts.other_priority > 0) urgency.push([t('inbox.other'), counts.other_priority])
+  // O contrato admite o segundo intercalar, que Date não lê.
   const countedAt = new Intl.DateTimeFormat(t.locale, {
     dateStyle: 'short',
     timeStyle: 'short',
-  }).format(new Date(counts.counted_at))
+  }).format(new Date(counts.counted_at.replace(/:60(?=[.Z])/, ':59')))
   return (
     <section className={styles.inbox} aria-labelledby={id}>
       <h2 id={id}>{t('inbox.heading')}</h2>

@@ -48,10 +48,30 @@ impl InboxFile {
         let text = read_config_file("inbox counts", &self.path).ok()?;
         let counts: RecordInboxCountsV1 = serde_json::from_str(&text).ok()?;
         let counted = OffsetDateTime::parse(&counts.counted_at.to_string(), &Rfc3339).ok()?;
-        (-CLOCK_TOLERANCE..=self.max_age)
-            .contains(&(now - counted))
+        ((-CLOCK_TOLERANCE..=self.max_age).contains(&(now - counted)) && totals_agree(&counts))
             .then_some(counts)
     }
+}
+
+/// The contract bounds each number alone; the breakdowns also have to add up to the open items.
+fn totals_agree(counts: &RecordInboxCountsV1) -> bool {
+    let open = u64::from(counts.open.get());
+    let by_priority: u64 = counts
+        .by_priority
+        .as_slice()
+        .iter()
+        .map(|entry| u64::from(entry.count.get()))
+        .sum();
+    let age = &counts.by_age;
+    let by_age = [
+        age.today.get(),
+        age.recent.get(),
+        age.older.get(),
+        age.undated.get(),
+    ];
+    by_priority + u64::from(counts.other_priority.get()) == open
+        && by_age.map(u64::from).iter().sum::<u64>() == open
+        && u64::from(counts.overdue.get()) + u64::from(counts.due_soon.get()) <= open
 }
 
 impl InboxSource for InboxFile {
@@ -92,6 +112,35 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         assert!(file.counts_at(counted).is_none());
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    #[test]
+    fn counts_that_contradict_each_other_are_not_served() {
+        let folder = new_folder();
+        let path = folder.join("inbox.counts");
+        let config = ApiConfig {
+            inbox_counts_file: "~/inbox.counts".into(),
+            inbox_counts_max_age_minutes: 60,
+            ..ApiConfig::from_toml_str("").unwrap()
+        };
+        let file = InboxFile::from_config(&config, Some(&folder)).unwrap();
+        let counted = OffsetDateTime::parse("2030-01-02T03:04:05Z", &Rfc3339).unwrap();
+        let golden =
+            include_str!("../../../../contracts/golden/record.inbox-counts.v1/valid/01-base.json");
+        // The golden record has 6 open items, 1 overdue and 2 due soon.
+        for (pointer, value) in [("/open", 0), ("/by_age/older", 3), ("/overdue", 5)] {
+            let mut record: serde_json::Value = serde_json::from_str(golden).unwrap();
+            *record.pointer_mut(pointer).unwrap() = value.into();
+            std::fs::write(&path, record.to_string()).unwrap();
+            assert!(file.counts_at(counted).is_none(), "{pointer}");
+        }
+        // The priority total alone is wrong while the age total still matches.
+        let mut record: serde_json::Value = serde_json::from_str(golden).unwrap();
+        record["other_priority"] = 1.into();
+        std::fs::write(&path, record.to_string()).unwrap();
+        assert!(file.counts_at(counted).is_none());
+        std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&folder).unwrap();
     }
 

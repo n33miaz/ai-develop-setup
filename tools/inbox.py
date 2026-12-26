@@ -541,15 +541,29 @@ def inbox_counts(store, config, now):
     }
 
 
+def _holds_counts(path):
+    """Whether `path` is free or holds a counts record: the name can be a file of another inbox."""
+    try:
+        record = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return True
+    except ValueError:
+        return False
+    return isinstance(record, dict) and {"counted_at", "by_age"} <= record.keys()
+
+
 def publish_counts(config, clock=lambda: datetime.datetime.now().astimezone()):
     """Write the counts the dashboard shows; without a readable inbox, remove them instead."""
     paths = config["paths"]
     if not any(paths[key].exists() for key in ("store", "markdown", "counts")):
         return
     with locked(config):
+        if not _holds_counts(paths["counts"]):
+            raise InboxError("%s is not a counts file; it was left untouched" % paths["counts"])
+        if not any(paths[key].exists() for key in ("store", "markdown")):
+            paths["counts"].unlink(missing_ok=True)
+            return
         try:
-            if not any(paths[key].exists() for key in ("store", "markdown")):
-                raise InboxError("no inbox at %s" % paths["store"])
             store = load_store(paths["store"])
             import_edits(store, read_text(paths["markdown"]), config)
             record = json.dumps(inbox_counts(store, config, clock()), indent=2) + "\n"
@@ -745,7 +759,7 @@ def print_scheduled(config_path, overrides):
         # An unused inbox is not created by a run nobody is watching.
         if not any(config["paths"][key].exists() for key in ("store", "markdown")):
             print("scheduled: no inbox yet")
-            return 0
+            return try_publish_counts(config)
         closed, warnings = run_checks(config)
         print("closed %d" % len(closed))
         for warning in warnings:

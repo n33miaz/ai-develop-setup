@@ -6,6 +6,7 @@ import { createFakeCoreClient } from '../../api/fake'
 import type { CommandRequestV1, CommandResponseV2 } from '../../api/contracts'
 import { createTranslator, I18nContext } from '../../i18n'
 import { InboxCounts, type InboxCountsValue } from './InboxCounts'
+import { inboxRefreshInterval } from './useInboxCounts'
 
 const counts = { ...golden, version: 1 as const }
 
@@ -65,13 +66,50 @@ it('tells an unavailable inbox from one still being read', () => {
   expect(screen.queryByText('By urgency')).toBeNull()
 })
 
-function liveApp(reply: () => Partial<CommandResponseV2> | { result: { counts: unknown } }) {
+it('renders a count taken on a leap second', () => {
+  show({ ...counts, counted_at: '2016-12-31T23:59:60Z' })
+  expect(screen.getByText(/^6 open · counted /)).toBeVisible()
+})
+
+it('keeps one request in flight, so a slow answer is still shown', async () => {
+  vi.useFakeTimers()
+  let sent = 0
+  liveApp(() => {
+    sent += 1
+    return new Promise((resolve) =>
+      setTimeout(() => {
+        resolve({ result: { counts } })
+      }, 1500),
+    )
+  })
+  await act(() => vi.advanceTimersByTimeAsync(1600))
+  expect(screen.getByText(/^6 open/)).toBeVisible()
+  expect(sent).toBe(1)
+  await act(() => vi.advanceTimersByTimeAsync(400))
+  expect(sent).toBe(2)
+})
+
+it.each([
+  [undefined, 60000],
+  ['999', 60000],
+  ['1000', 1000],
+  ['2147483647', 2147483647],
+  ['2147483648', 60000],
+])('takes a refresh interval of %s as %d ms', (configured, expected) => {
+  expect(inboxRefreshInterval(configured)).toBe(expected)
+})
+
+type Answer = Partial<CommandResponseV2> | { result: { counts: unknown } }
+
+function liveApp(reply: () => Answer | Promise<Answer>) {
   const base = createFakeCoreClient()
   const client = {
     ...base,
     send: (command: CommandRequestV1) =>
       command.method === 'inbox.get'
-        ? Promise.resolve({ jsonrpc: '2.0', id: command.id, ...reply() } as CommandResponseV2)
+        ? Promise.resolve(reply()).then(
+            (answer) => ({ jsonrpc: '2.0', id: command.id, ...answer }) as CommandResponseV2,
+          )
         : base.send(command),
   }
   render(
