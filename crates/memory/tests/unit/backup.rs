@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::links::{Links, names};
+use crate::lock::BETWEEN_LOCKS;
 use crate::store::Record;
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY};
 use ads_core::vault::{Secret, VaultError};
@@ -9,6 +10,8 @@ use ads_private_dir::{BEFORE_CREATE, BEFORE_REMOVE, HAS_ENTRY_FAILURE};
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::cell::Cell;
 use std::fs;
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PROFILE: &str = if cfg!(windows) {
@@ -583,6 +586,56 @@ fn the_key_stays_while_the_restored_file_does() {
     }
     // Windows does not remove a folder that is held.
     drop(private);
+    remove(&home);
+    remove(&copies);
+}
+
+/// The first restore stops where its lock on the key is neither exclusive nor shared, until the
+/// second one is about to finish or is refused.
+#[test]
+fn a_second_restore_does_not_start_while_the_first_one_shares_the_key() {
+    let (copy, _, [home, copies]) = copy_with_code("together");
+    let targets = [folder("together-first"), folder("together-second")];
+    let run = |target: &Path, flush: &dyn Fn()| {
+        let private = ControlDir::open_user_owned(&home, false).unwrap();
+        let vault = OneKey(Some(vec![7; 32]).into());
+        let name = SecretName::MemoryKey;
+        let target = target.join("memory.db");
+        restore_with(&private, &copy, &target, &vault, name, None, |_| {
+            flush();
+            Ok(())
+        })
+    };
+    let (start, started) = mpsc::channel::<()>();
+    let (reach, reached) = mpsc::channel::<()>();
+    let (resume, resumed) = mpsc::channel::<()>();
+    let (first, second) = thread::scope(|scope| {
+        let (run, second) = (&run, &targets[1]);
+        let second = scope.spawn(move || {
+            started.recv().unwrap();
+            // Dropped at the end, so a refusal wakes the first one too.
+            let reach = reach;
+            run(second, &|| {
+                reach.send(()).unwrap();
+                let _ = resumed.recv();
+            })
+        });
+        BETWEEN_LOCKS.with(|next| {
+            *next.borrow_mut() = Some(Box::new(move || {
+                start.send(()).unwrap();
+                let _ = reached.recv();
+            }));
+        });
+        let first = run(&targets[0], &|| ());
+        drop(resume);
+        (first, second.join().unwrap())
+    });
+    assert!(BETWEEN_LOCKS.with(|next| next.borrow().is_none()));
+    assert!(first.is_ok(), "{first:?}");
+    let busy = MemoryError::Storage(StorageError::Busy);
+    assert_eq!(second.map(|done| done.events), Err(busy.into()));
+    assert!(names(&targets[1]).is_empty());
+    targets.iter().for_each(|folder| remove(folder));
     remove(&home);
     remove(&copies);
 }

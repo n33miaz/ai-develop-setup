@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_layers::CaptureEvent;
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::store::Record;
 use ads_memory_cli::commands::{
     BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, export, search,
@@ -159,6 +160,18 @@ fn without_a_store_nothing_is_created() {
     }
     assert!(!fixture.database().exists());
     assert!(fixture.vault.key.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_key_that_a_restore_may_take_back_is_not_used() {
+    let fixture = fixture("");
+    let restoring = lock::hold(&fixture.folder(), KEY_LOCK).unwrap();
+    let (code, message) = call(&fixture, search::answer, &["word"]);
+    assert_eq!(code, FAILED, "{message}");
+    assert!(message.contains("in use, try again"), "{message}");
+    drop(restoring);
+    let (code, message) = call(&fixture, search::answer, &["word"]);
+    assert_eq!(code, DONE, "{message}");
 }
 
 #[test]
