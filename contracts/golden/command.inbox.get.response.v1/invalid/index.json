@@ -1,0 +1,23 @@
+{
+  "01-missing-counts.json": {
+    "rule": "Sem contagem, o campo é null, nunca ausente.",
+    "keyword": "required",
+    "instancePath": "/result",
+    "params": {
+      "missingProperty": "counts"
+    }
+  },
+  "02-with-accepted.json": {
+    "rule": "Resposta de consulta não leva a confirmação de comando com efeito.",
+    "keyword": "additionalProperties",
+    "instancePath": "/result",
+    "params": {
+      "additionalProperty": "accepted"
+    }
+  },
+  "03-item-text.json": {
+    "rule": "A resposta nunca leva o texto dos itens.",
+    "keyword": "anyOf",
+    "instancePath": "/result/counts"
+  }
+}

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { ContractLocalApiServerMessageV13 } from './contracts'
+import type { ContractLocalApiServerMessageV14 } from './contracts'
 import type { Reply } from './ws'
 
-type ServerReply = Extract<ContractLocalApiServerMessageV13, { jsonrpc: '2.0' }>
+type ServerReply = Extract<ContractLocalApiServerMessageV14, { jsonrpc: '2.0' }>
 
 // Checked by tsc in the build: a command response in the server message that the client
 // reply union does not cover makes this assignment fail to compile.

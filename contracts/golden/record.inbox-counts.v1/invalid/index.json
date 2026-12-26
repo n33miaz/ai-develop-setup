@@ -1,0 +1,33 @@
+{
+  "01-item-text.json": {
+    "rule": "O registro nunca leva o texto dos itens.",
+    "keyword": "additionalProperties",
+    "instancePath": "",
+    "params": {
+      "additionalProperty": "items"
+    }
+  },
+  "02-priority-with-spaces.json": {
+    "rule": "A prioridade é um identificador, não um texto livre.",
+    "keyword": "pattern",
+    "instancePath": "/by_priority/0/priority"
+  },
+  "03-negative-count.json": {
+    "rule": "Contagem não é negativa.",
+    "keyword": "minimum",
+    "instancePath": "/overdue"
+  },
+  "04-missing-undated.json": {
+    "rule": "As quatro faixas de idade são obrigatórias.",
+    "keyword": "required",
+    "instancePath": "/by_age",
+    "params": {
+      "missingProperty": "undated"
+    }
+  },
+  "05-other-version.json": {
+    "rule": "A versão do registro é fixa.",
+    "keyword": "const",
+    "instancePath": "/version"
+  }
+}

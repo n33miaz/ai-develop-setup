@@ -1,0 +1,53 @@
+.inbox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  max-height: calc(var(--visible-height) / 3);
+  overflow: auto;
+  padding: 0.5rem calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.inbox :is(h2, h3, p, dl, dd) {
+  margin: 0;
+}
+
+.inbox h2 {
+  font-size: 1rem;
+}
+
+.inbox p,
+.group h3,
+.group dt {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-weight: normal;
+}
+
+.group,
+.group dl,
+.group dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+}
+
+.group dl {
+  column-gap: 0.75rem;
+}
+
+.group dl > div {
+  gap: 0.25rem;
+}
+
+.group dd {
+  font-weight: 600;
+}
+
+.group [data-pressing='true'] :is(dt, dd) {
+  color: var(--text);
+  text-decoration: underline;
+}

@@ -9,6 +9,7 @@ import {
 } from './api/bootstrap'
 import type { CoreClient } from './api'
 import { App } from './App'
+import { inboxRefreshInterval } from './components/InboxCounts/useInboxCounts'
 import { createTranslator, I18nContext, resolveLocale } from './i18n'
 import { update } from './pwa/updates'
 import { SampleGate } from './sample/SampleGate'
@@ -46,6 +47,8 @@ const configuredDebounce = Number(import.meta.env.VITE_CORE_RESIZE_DEBOUNCE_MS ?
 const resizeDebounceMs =
   Number.isFinite(configuredDebounce) && configuredDebounce >= 0 ? configuredDebounce : 150
 
+const inboxRefreshMs = inboxRefreshInterval(import.meta.env.VITE_INBOX_REFRESH_MS)
+
 function render(root: HTMLElement) {
   const replay = replaySettings(
     import.meta.env.VITE_CORE_REPLAY_EVENTS,
@@ -66,6 +69,7 @@ function render(root: HTMLElement) {
       harnesses={harnesses}
       workdir={workdir}
       resizeDebounceMs={resizeDebounceMs}
+      inboxRefreshMs={inboxRefreshMs}
     />
   )
   // Sem conexão, os exemplos chegam antes da tela; um link novo troca tudo, mesmo no meio disso.

@@ -278,6 +278,10 @@ dados vêm dos exemplos de referência dos contratos. A sugestão é exibida par
 consulta e o seletor fica desativado. No modo conectado, o painel avisa que a
 API local ainda não oferece esses dados.
 
+## Caixa de entrada
+
+Acima de **Uso e contas**, o painel mostra as contagens da [caixa de entrada do dono](../docs/inbox.md#contagens-no-painel) por urgência e por idade. No modo conectado a interface envia `inbox.get` a cada conexão e a cada `VITE_INBOX_REFRESH_MS` milissegundos (padrão 60000, de 1000 a 2147483647). Sem contagem válida, ou com um daemon anterior ao comando, mostra indisponível. Em telas baixas a seção ocupa no máximo um terço da altura visível e rola por dentro.
+
 ## Instalar a interface como aplicativo
 
 Em `ui/`, execute `npm ci`, `npm run build` e `npm run preview` para

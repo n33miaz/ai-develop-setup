@@ -203,7 +203,7 @@ pub(crate) fn attach_controls(
 
 /// A literal absolute path (no network share, device prefix, variable, `..` or short name) to
 /// a regular file of at most [`MAX_CONFIG_BYTES`].
-fn read_config_file(flag: &str, path: &str) -> Result<String, String> {
+pub(crate) fn read_config_file(flag: &str, path: &str) -> Result<String, String> {
     AbsPath::parse(path).map_err(|error| format!("{flag} path refused: {error}"))?;
     let unreadable = || format!("cannot read {flag} file");
     // Checked before opening too: opening a folder fails on Windows with a vaguer error.
