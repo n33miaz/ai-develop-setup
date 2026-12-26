@@ -11,6 +11,8 @@ fn main() {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned());
     let Ok(settings) = Settings::from_args(args) else {
+        // Read all the same, or the tool would see a closed pipe.
+        let _ = Settings::from_args([]).map(|shipped| shipped.read(std::io::stdin()));
         return;
     };
     if let Some(line) = settings

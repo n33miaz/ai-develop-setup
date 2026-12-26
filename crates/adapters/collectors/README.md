@@ -23,7 +23,10 @@ Os limites vêm da política de orçamento de passagem, em [defaults/handoff-bud
 | `--role <nome>` | `interactive` | Papel da política que define os limites. |
 | `--budget-tokens <n>` | o da política | Troca o ponto de troca só nesta linha (mínimo 1000). |
 | `--language <tag>` | `en` | Idioma do texto (`en` ou `pt-BR`). |
+| `--read-deadline-ms <n>` | `2000` | Espera máxima pelo fim da entrada, em milissegundos (mínimo 1). |
 
-Papel padrão, idioma e textos ficam em [defaults/status-line.toml](../../../defaults/status-line.toml); os dois arquivos são embutidos na compilação. Opção inválida, inclusive papel que a política não define, sai com código 2. Se a política for inválida, não tiver o papel padrão ou der um limite abaixo de 1000 tokens, a linha fica vazia e o código é 0; `--budget-tokens` continua valendo.
+A entrada tem dois limites. Tamanho (`max_input_bytes`, 1048576 bytes, sem opção): o que passa dele é lido e descartado. Tempo (`read_deadline_ms`, 2000 ms): o programa espera até esse prazo pelo fim da entrada, inclusive do que descarta. Entrada que passa de um dos dois não gera linha.
+
+Papel padrão, idioma, os dois limites e textos ficam em [defaults/status-line.toml](../../../defaults/status-line.toml); os dois arquivos são embutidos na compilação. O programa sai sempre com código 0 e nada escreve na saída de erro. Opção inválida, inclusive papel que a política não define, não gera linha: a entrada ainda é lida até o fim, no prazo padrão, para a ferramenta não encontrar o canal fechado. Se a política for inválida, não tiver o papel padrão ou der um limite abaixo de 1000 tokens, a linha fica vazia; `--budget-tokens` continua valendo.
 
 Ainda falta: gravar a configuração em cada ferramenta (com backup e desfazer) e conferir o comando em cada CLI.

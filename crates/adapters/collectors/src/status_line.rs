@@ -3,7 +3,7 @@
 //! Only the numbers in that JSON are used: no path in it is ever opened.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{self, Read};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use serde_json::Value;
 const DEFAULTS: &str = include_str!("../../../../defaults/status-line.toml");
 const MAX_MODEL_CHARS: usize = 40;
 const MIN_BUDGET_TOKENS: u64 = 1000;
+const MIN_READ_DEADLINE_MS: u64 = 1;
 
 #[derive(Deserialize)]
 struct Defaults {
@@ -48,8 +49,8 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reads `--role <name>`, `--budget-tokens <n>` and `--language <tag>` over the shipped
-    /// defaults and handoff budget policy.
+    /// Reads `--role <name>`, `--budget-tokens <n>`, `--language <tag>` and
+    /// `--read-deadline-ms <n>` over the shipped defaults and handoff budget policy.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         Self::with_policy(DEFAULT_POLICY, args)
     }
@@ -74,12 +75,22 @@ impl Settings {
                     budget_tokens = Some(tokens);
                 }
                 "--language" => defaults.language = value,
+                "--read-deadline-ms" => {
+                    defaults.read_deadline_ms = value
+                        .parse()
+                        .map_err(|_| format!("invalid read deadline: {value}"))?;
+                }
                 _ => return Err(format!("unknown option: {flag}")),
             }
         }
         if budget_tokens.is_some_and(|tokens| tokens < MIN_BUDGET_TOKENS) {
             return Err(format!(
                 "the token budget must be at least {MIN_BUDGET_TOKENS}"
+            ));
+        }
+        if defaults.read_deadline_ms < MIN_READ_DEADLINE_MS {
+            return Err(format!(
+                "the read deadline must be at least {MIN_READ_DEADLINE_MS} ms"
             ));
         }
         let policy_limit = policy_limit(policy, role.as_deref(), &defaults.role)?;
@@ -95,7 +106,7 @@ impl Settings {
         })
     }
 
-    /// Reads the input within the shipped size limit and deadline.
+    /// Reads the input within the shipped size limit and the deadline.
     pub fn read(&self, input: impl Read + Send + 'static) -> Option<Vec<u8>> {
         read_within(input, self.max_input_bytes, self.read_deadline)
     }
@@ -103,9 +114,10 @@ impl Settings {
 
 /// Returns the whole input, or `None` when it is above `max_bytes`, fails or does not end in time.
 ///
+/// What passes `max_bytes` is read and discarded, so that the tool can finish writing it.
 /// A read that never ends keeps its thread, so this is only for a process about to exit.
 pub fn read_within(
-    input: impl Read + Send + 'static,
+    mut input: impl Read + Send + 'static,
     max_bytes: u64,
     deadline: Duration,
 ) -> Option<Vec<u8>> {
@@ -115,13 +127,17 @@ pub fn read_within(
             let mut bytes = Vec::new();
             // One byte past the limit tells a cut input from one that fits.
             let read = input
+                .by_ref()
                 .take(max_bytes.saturating_add(1))
                 .read_to_end(&mut bytes);
-            let _ = sender.send(read.is_ok().then_some(bytes));
+            let fits = read.is_ok() && bytes.len() as u64 <= max_bytes;
+            if !fits {
+                let _ = io::copy(&mut input, &mut io::sink());
+            }
+            let _ = sender.send(fits.then_some(bytes));
         })
         .ok()?;
-    let bytes = receiver.recv_timeout(deadline).ok()??;
-    (bytes.len() as u64 <= max_bytes).then_some(bytes)
+    receiver.recv_timeout(deadline).ok()?
 }
 
 /// An unknown requested role is an option error; a policy that cannot be used is not.

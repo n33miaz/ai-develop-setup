@@ -230,6 +230,9 @@ fn invalid_options_are_rejected() {
         &["--role"],
         &["--role", "missing"],
         &["--role", "missing", "--budget-tokens", "200000"],
+        &["--read-deadline-ms"],
+        &["--read-deadline-ms", "soon"],
+        &["--read-deadline-ms", "0"],
         &["--other", "1"],
     ] {
         assert!(settings(args).is_err(), "{args:?}");
@@ -244,8 +247,9 @@ fn run(args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn");
-    // A rejected option ends the process before it reads, so the write may fail.
-    let _ = child.stdin.take().expect("stdin").write_all(input);
+    // The writer never sees a closed pipe, whatever the options and the size.
+    let written = child.stdin.take().expect("stdin").write_all(input);
+    written.expect("the command reads its input to the end");
     child.wait_with_output().expect("output")
 }
 
@@ -314,6 +318,20 @@ fn command_refuses_input_above_the_limit() {
 }
 
 #[test]
+fn command_with_a_bad_option_reads_its_input_to_the_end() {
+    // More than a pipe holds, so a command that does not read breaks the write.
+    let input = vec![b' '; 200 * 1024];
+    assert_silent_success(&run(&["--other", "1"], &input), "bad option");
+}
+
+#[test]
+fn command_reads_what_passes_the_limit_to_the_end() {
+    let mut input = br#"{"context_window":{"current_usage":5000}}"#.to_vec();
+    input.resize(input.len() + (5 << 20), b' ');
+    assert_silent_success(&run(&[], &input), "5 MiB after the document");
+}
+
+#[test]
 fn command_ends_when_the_input_never_closes() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ads-status-line"))
         .stdin(Stdio::piped())
@@ -337,22 +355,34 @@ fn command_ends_when_the_input_never_closes() {
     assert_silent_success(&output, "open input");
 }
 
+struct Stuck;
+
+impl Read for Stuck {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+#[test]
+fn read_deadline_is_configurable() {
+    let settings = settings(&["--read-deadline-ms", "10"]).expect("valid option");
+    let start = Instant::now();
+    assert_eq!(settings.read(Stuck), None);
+    // The shipped deadline is 2 s.
+    assert!(start.elapsed() < Duration::from_millis(1900));
+}
+
 #[test]
 fn read_within_bounds_size_and_time() {
     let wait = Duration::from_secs(20);
     assert_eq!(read_within(&b"1234"[..], 4, wait), Some(b"1234".to_vec()));
     assert_eq!(read_within(&b"12345"[..], 4, wait), None);
-    assert_eq!(read_within(std::io::repeat(b' '), 4, wait), None);
 
-    struct Stuck;
-    impl Read for Stuck {
-        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            loop {
-                std::thread::park();
-            }
-        }
-    }
-    assert_eq!(read_within(Stuck, 4, Duration::from_millis(10)), None);
+    let short = Duration::from_millis(10);
+    assert_eq!(read_within(std::io::repeat(b' '), 4, short), None);
+    assert_eq!(read_within(Stuck, 4, short), None);
 }
 
 #[test]
