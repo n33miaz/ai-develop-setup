@@ -164,12 +164,16 @@ impl Args {
     }
 }
 
-/// What to say of events that no command sees yet. `None`: their folder cannot be read.
+/// What to say of events that the answer may not have. `None`: their folder cannot be read.
 fn waiting_note(waiting: Option<usize>) -> String {
     match waiting {
         Some(0) => String::new(),
-        Some(events) => format!("\n{events} events wait to be stored and are not included."),
-        None => "\nEvents may wait to be stored; they are not included.".to_owned(),
+        // A hook may store them before the records are read.
+        Some(events) => format!(
+            "\n{events} events were waiting to be stored before the records were read and may \
+             not be included."
+        ),
+        None => "\nEvents may wait to be stored; they may not be included.".to_owned(),
     }
 }
 
@@ -213,7 +217,7 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
     let waiting = spool::pending(&home);
-    if !exists && (waiting == Some(0) || !policy.recorder_enabled()) {
+    if !exists && (waiting.is_none_or(|events| events == 0) || !policy.recorder_enabled()) {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &waiting_note(waiting)));
     }
