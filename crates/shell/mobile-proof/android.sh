@@ -31,7 +31,7 @@ wait_drawn() {
     [ "$SECONDS" -lt "$deadline" ] || return 1
   done
 }
-picture() { adb exec-out screencap -p >"$out/$1.png"; }
+picture() { adb exec-out screencap -p >"$out/$1.png" && [ -s "$out/$1.png" ]; }
 # Where each text of the last dump sits, and the areas the system covers, in pixels.
 layout() {
   report "layout $1: $(adb shell dumpsys window displays | tr -d '\r' |
@@ -115,20 +115,32 @@ report "webview: $(adb shell dumpsys webviewupdate | tr -d '\r' | sed -n 's/^ *C
 
 start=$(now)
 adb shell am start -W -n "$app/.MainActivity" | tee "$out/am-start.txt"
-wait_drawn || { picture not-drawn; fail "the interface text did not appear in $limit s"; }
+wait_drawn || { picture not-drawn || true; fail "the interface text did not appear in $limit s"; }
 report "start to drawn interface: between $((missed - start)) and $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
 pid=$(app_pid)
 [ -n "$pid" ] || fail "the app closed by itself (after drawing)"
 sleep 2
-picture portrait
+picture portrait || fail "no picture in portrait"
 layout portrait
 
-turn 1 || { picture not-drawn-landscape; fail "the interface did not turn to landscape with its text"; }
-picture landscape
+turn 1 || { picture not-drawn-landscape || true; fail "the interface did not turn to landscape with its text"; }
+picture landscape || fail "no picture in landscape"
 layout landscape
 same_process "landscape"
 
 # Extra pictures of the menu and of the keyboard; they never decide the result.
+# Bash turns `set -e` off inside `step || report`, so each step runs in a shell that stops at its first failure.
+extra() {
+  local status
+  set +e
+  (
+    set -e
+    "$@"
+  )
+  status=$?
+  set -e
+  [ "$status" = 0 ] || report "extra step not finished: $*"
+}
 turn 0 || report "portrait again: no"
 # Touches `$1` and tells how much of the screen changed; the page tree can be too late to tell.
 try_tap() {
@@ -145,18 +157,24 @@ import sys
 
 before, after = (open(path, "rb").read()[16:] for path in sys.argv[1:])
 pixels = len(after) // 4
+if not pixels or len(before) != len(after):
+    sys.exit("no two pictures of the same size to compare")
 print(100 * sum(before[i : i + 4] != after[i : i + 4] for i in range(0, 4 * pixels, 4)) // pixels)
 PY
   )
   report "touch on $1: $changed% of the screen changed"
 }
-try_tap Menu menu
-try_tap "Usage and accounts" usage
-read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
-adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
-sleep 3
-picture touch-terminal
-report "keyboard after touching the terminal: $(adb shell dumpsys input_method | tr -d '\r' | grep -o 'mInputShown=[a-z]*' | sort -u | xargs)"
+touch_terminal() {
+  local width height
+  read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
+  adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
+  sleep 3
+  picture touch-terminal
+  report "keyboard after touching the terminal: $(adb shell dumpsys input_method | tr -d '\r' | grep -o 'mInputShown=[a-z]*' | sort -u | xargs)"
+}
+extra try_tap Menu menu
+extra try_tap "Usage and accounts" usage
+extra touch_terminal
 
 same_process "end of the run"
 report "OPENED"
