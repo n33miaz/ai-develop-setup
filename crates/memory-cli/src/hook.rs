@@ -342,12 +342,12 @@ impl MemoryKey {
 
     /// Reads the key. It is created only while nothing that another key encrypted may exist.
     fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, Reason> {
-        if let Some(key) = Self::read(vault)? {
+        if let Some(key) = Self::read(vault, home)? {
             return Ok(key);
         }
         // Two first hooks at once, or one beside a restore, must not create two keys.
         let _lock = lock::hold(home, KEY_LOCK).or(Err(Reason::VaultUnavailable))?;
-        if let Some(key) = Self::read(vault)? {
+        if let Some(key) = Self::entry(vault)? {
             return Ok(key);
         }
         let absent = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
@@ -363,7 +363,14 @@ impl MemoryKey {
         Ok(Self(key))
     }
 
-    pub(crate) fn read(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
+    /// Waits for a restore that may still take the key back.
+    pub(crate) fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, Reason> {
+        let _lock = lock::share(home, KEY_LOCK).or(Err(Reason::VaultUnavailable))?;
+        Self::entry(vault)
+    }
+
+    /// The caller holds `KEY_LOCK`.
+    fn entry(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
         let secret = vault.read(SecretName::MemoryKey);
         let Some(secret) = secret.map_err(|_| Reason::VaultUnavailable)? else {
             return Ok(None);

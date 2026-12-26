@@ -5,7 +5,8 @@ use std::fs::{File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::time::Duration;
 
-/// Held by whoever may create, replace or remove the memory key in the vault.
+/// Held by whoever may create, replace or remove the memory key in the vault, and shared by whoever
+/// uses the key it has: a key read without it may be taken back.
 pub const KEY_LOCK: &str = "memory-key.lock";
 
 const ATTEMPTS: u32 = 40;
@@ -17,6 +18,19 @@ pub fn hold(home: &ControlDir, name: &str) -> io::Result<File> {
     let file = home.lock_file(name)?;
     patiently(|| file.try_lock())?;
     Ok(file)
+}
+
+/// Holds a file like `hold`, but together with the others that share it.
+pub fn share(home: &ControlDir, name: &str) -> io::Result<File> {
+    let file = home.lock_file(name)?;
+    patiently(|| file.try_lock_shared())?;
+    Ok(file)
+}
+
+/// Shares a file that `hold` gave. Another holder may have it for a moment in between.
+pub(crate) fn downgrade(file: &File) -> io::Result<()> {
+    file.unlock()?;
+    patiently(|| file.try_lock_shared())
 }
 
 /// Asks for a lock again, for a short time, while another holder has it.

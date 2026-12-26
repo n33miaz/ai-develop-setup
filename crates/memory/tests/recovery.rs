@@ -647,6 +647,35 @@ fn two_restores_together_do_not_take_the_key_of_each_other() {
     assert!(restored.unwrap().key_stored);
 }
 
+/// Has the key only the first time it is asked.
+#[derive(Default)]
+struct Forgets(Cell<bool>);
+
+impl Vault for Forgets {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        panic!("stored")
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        let key = (!self.0.replace(true)).then(|| Secret::new(KEY.to_vec()));
+        key.transpose()
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        panic!("removed")
+    }
+}
+
+/// The lock is shared by then, so another restore could store it at the same time.
+#[test]
+fn a_key_that_left_the_vault_during_the_restore_is_not_stored_again() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    let result = restore(&copy, &target, &Forgets::default(), NAME, Some(&code));
+    let expected = CopyError::Recovery(RecoveryError::NoKey);
+    assert_eq!(result.unwrap_err(), expected);
+    assert!(names(&folder).is_empty());
+}
+
 const HELPER: &str = "ADS_MEMORY_TEST_NEW_CODE";
 
 #[test]

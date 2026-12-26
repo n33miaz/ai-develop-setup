@@ -221,7 +221,7 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &waiting_note(waiting)));
     }
-    let key = MemoryKey::read(setup.vault).ok();
+    let key = MemoryKey::read(setup.vault, &home).ok();
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
     let key = key.ok_or_else(fail("the vault has no memory key"))?;
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());

@@ -504,8 +504,9 @@ pub struct Restored {
 /// then works.
 ///
 /// `home` is the private folder of the user. Its `KEY_LOCK` is held from the first look at the
-/// vault to the end, so another restore, or a hook that would create the key, waits for a short
-/// time and is refused: here with `Busy`. The new file holds what the copy holds, so events deleted
+/// vault to the end, so another restore, or a hook that needs the key, waits for a short time and
+/// is refused: here with `Busy`. When the vault already has the key, this never removes it, and the
+/// lock is shared with the hooks meanwhile. The new file holds what the copy holds, so events deleted
 /// after the copy was made are there again.
 pub fn restore(
     home: &ControlDir,
@@ -532,12 +533,17 @@ fn restore_with(
     // SQLite takes the path as text; refused here, before the folder is created.
     folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
-    let _lock = lock::hold(home, KEY_LOCK).map_err(|error| match error.kind() {
+    let lock_error = |error: io::Error| match error.kind() {
         io::ErrorKind::TimedOut => StorageError::Busy.into(),
         _ => io_error(error),
-    })?;
+    };
+    let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
     let held = read()?;
+    let had_key = held.is_some();
+    if had_key {
+        lock::downgrade(&lock).map_err(lock_error)?;
+    }
     let key = match code {
         Some(code) => {
             let key = recovery::open_key(code, &checked)?;
@@ -563,6 +569,8 @@ fn restore_with(
             Some(held) => Ok(
                 recovery::check_key(&held, &checked.key).map_err(|_| RecoveryError::OtherKey)?
             ),
+            // Only whoever holds the lock alone may store it.
+            None if had_key => Err(RecoveryError::NoKey.into()),
             None => {
                 stored.set(true);
                 Ok(vault.store(name, &key).map_err(RecoveryError::Vault)?)
