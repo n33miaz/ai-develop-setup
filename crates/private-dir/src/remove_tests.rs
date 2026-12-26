@@ -117,3 +117,51 @@ fn an_undisturbed_removal_leaves_nothing() {
         assert!(folder.names().is_empty(), "{label}");
     }
 }
+
+fn fail_the_rename(kind: io::ErrorKind) {
+    RENAME_FAILURE.with(|failure| *failure.borrow_mut() = Some(kind.into()));
+}
+
+/// A rename may need room for the new name; a removal needs none.
+#[test]
+fn a_full_disk_does_not_stop_a_removal() {
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+        for (label, remove) in REMOVALS {
+            let folder = Folder::new(label);
+            let file = folder.0.create_new_file(NAME).unwrap();
+            fail_the_rename(kind);
+            remove(&folder.0, &file).unwrap();
+            assert!(folder.names().is_empty(), "{label} {kind}");
+        }
+    }
+}
+
+#[test]
+fn a_full_disk_keeps_a_file_that_takes_the_name_after_the_check() {
+    for (label, remove) in REMOVALS {
+        let folder = Folder::new(label);
+        let file = folder.0.create_new_file(NAME).unwrap();
+        let (path, moved) = (folder.path(NAME), folder.path("moved"));
+        let swap = move || {
+            fs::rename(&path, moved).unwrap();
+            fs::write(&path, "other").unwrap();
+        };
+        AFTER_CHECK.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+        fail_the_rename(io::ErrorKind::StorageFull);
+        assert!(remove(&folder.0, &file).is_err(), "{label}");
+        let kept = fs::read_to_string(folder.path(NAME)).unwrap();
+        assert_eq!(kept, "other", "{label}");
+    }
+}
+
+#[test]
+fn another_rename_failure_leaves_the_file() {
+    for (label, remove) in REMOVALS {
+        let folder = Folder::new(label);
+        let file = folder.0.create_new_file(NAME).unwrap();
+        fail_the_rename(io::ErrorKind::PermissionDenied);
+        let error = remove(&folder.0, &file).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{label}");
+        assert_eq!(folder.names(), [NAME], "{label}");
+    }
+}

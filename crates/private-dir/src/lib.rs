@@ -665,7 +665,7 @@ impl ControlDir {
 
     /// Removes the entry `name`, which was just seen to be `file`. Unix cannot remove by handle, and
     /// the name may be taken meanwhile: the entry is first moved to a name that only this call
-    /// uses, and checked there. Another one is put back.
+    /// uses, and checked there. Another one is put back. A full disk skips the move.
     #[cfg(unix)]
     fn remove_checked(&self, name: &str, file: &rustix::fs::Stat) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
@@ -679,7 +679,27 @@ impl ControlDir {
             .as_nanos();
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
         let aside = format!(".ads-remove-{}-{stamp}-{next}.tmp", std::process::id());
-        unix::rename(&self.dir, name, &aside)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let renamed = match RENAME_FAILURE.with(|failure| failure.borrow_mut().take()) {
+            Some(error) => Err(error),
+            None => unix::rename(&self.dir, name, &aside),
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let renamed = unix::rename(&self.dir, name, &aside);
+        match renamed {
+            // A full disk may have no room for the new name. An unlink needs none, so the name
+            // is checked again and removed as it is.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                check_same(unix::same(file, &unix::stat_at(&self.dir, name)?))?;
+                return unix::remove(&self.dir, name);
+            }
+            renamed => renamed?,
+        }
         let moved = unix::stat_at(&self.dir, &aside)?;
         if unix::same(file, &moved) {
             return unix::remove(&self.dir, &aside);
@@ -916,6 +936,10 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `name_new_file` on Unix, to stand in for a disk without hard links.
     pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once by the next rename that moves a file aside on Unix, to stand in for a full
+    /// disk.
+    pub static RENAME_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `has_entry`, to stand in for a failed look.
     pub static HAS_ENTRY_FAILURE: std::cell::RefCell<Option<io::Error>> =
