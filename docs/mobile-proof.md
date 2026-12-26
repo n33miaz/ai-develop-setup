@@ -15,7 +15,7 @@ Cada job espera o texto `PROOF_TEXT` da interface, guarda uma imagem em retrato 
 
 O emulador gira por `wm user-rotation`; o simulador, pelo menu **Device** do próprio Simulator, porque o `simctl` não gira o aparelho. O `result.txt` registra também a posição de cada texto e as áreas que o sistema cobre.
 
-Os projetos nativos são gerados na execução (`tauri android init` e `tauri ios init`) em `crates/shell/gen/`, que o git ignora. A versão do Tauri CLI fica em `TAURI_CLI_VERSION` e acompanha a do `tauri` no `Cargo.lock`.
+Os projetos nativos são gerados na execução (`tauri android init` e `tauri ios init`) em `crates/shell/gen/`, que o git ignora. A versão do Tauri CLI fica em `TAURI_CLI_VERSION` e acompanha a do `tauri` no `Cargo.lock` (os dois primeiros números). O teste `tools/test_mobile_proof.py`, que roda em todo PR, confere essa versão e se o `PROOF_TEXT` ainda está na interface: a prova não roda quando só eles mudam na origem.
 
 ## O que a tela mostrou
 
@@ -25,7 +25,7 @@ Com a interface como está hoje, no Pixel 7 (Android 16) e no iPhone 17 (iOS 26.
 |---|---|---|
 | Abre e desenha, nas duas orientações | Sim | Sim |
 | Área segura em retrato | O cabeçalho fica atrás da barra de status, que cobre quase todo o botão **Menu** | O cabeçalho começa abaixo da barra |
-| Área segura em paisagem | A barra de status cobre o título; a de navegação, o fim do terminal | O recorte da câmera cobre as primeiras letras das linhas, como em "Sample data" |
+| Área segura em paisagem | A barra de status cobre o título; a de navegação, o fim do terminal; o recorte da câmera, o começo das linhas (`displayCutout frame=[0,0][136,1080]`, com o texto a partir de x=42) | O recorte da câmera cobre as primeiras letras das linhas, como em "Sample data" |
 | Menu | O toque em **Menu** não chega à interface; em **Uso e contas**, fora da barra, chega | Não testado: o `simctl` não toca na tela |
 | Teclado | Não aparece: os dados de exemplo não têm campo de texto e o terminal é só leitura | Não testado |
 

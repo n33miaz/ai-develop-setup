@@ -2,7 +2,7 @@
 
 Writes `reuse=true` or `reuse=false` to GITHUB_OUTPUT. The answer is true only for an edit that keeps the base, when the
 newest earlier full run of the same commit, branch and base branch ended green and no full run failed when started again.
-A run that was itself a reuse is no proof. In any doubt the answer is false and everything runs.
+A run that was itself a reuse is no proof, and a run started again always runs everything. In any doubt the answer is false and everything runs.
 """
 
 import json
@@ -95,6 +95,10 @@ def green_run(env, fetch):
 def decide(env, fetch, log):
     if env.get("SAME_COMMIT_EDIT") != "true":
         print("Não é uma edição de texto: roda tudo.", file=log)
+        return False
+    # The attempt before this one may have failed, and `green_run` leaves this run out of the search.
+    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+        print("Execução iniciada de novo: roda tudo.", file=log)
         return False
     try:
         run, reason = green_run(env, fetch)
