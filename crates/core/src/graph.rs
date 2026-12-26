@@ -30,11 +30,30 @@ struct Scope {
     opaque_folders: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawPolicy {
+    limits: Limits,
+    scope: Scope,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "RawPolicy")]
 pub struct GraphPolicy {
     limits: Limits,
     scope: Scope,
+}
+
+impl TryFrom<RawPolicy> for GraphPolicy {
+    type Error = &'static str;
+
+    fn try_from(RawPolicy { limits, mut scope }: RawPolicy) -> Result<Self, Self::Error> {
+        for folder in &mut scope.opaque_folders {
+            *folder = relative_path(folder, limits.max_id_bytes)
+                .ok_or("scope.opaque_folders entries must be relative folder paths")?;
+        }
+        Ok(Self { limits, scope })
+    }
 }
 
 fn bounded<'de, D: Deserializer<'de>, const MIN: usize, const MAX: usize>(
@@ -52,14 +71,7 @@ fn bounded<'de, D: Deserializer<'de>, const MIN: usize, const MAX: usize>(
 
 impl GraphPolicy {
     pub fn from_toml(input: &str) -> Result<Self, toml::de::Error> {
-        let mut policy: Self = toml::from_str(input)?;
-        for folder in &mut policy.scope.opaque_folders {
-            let path = relative_path(folder, policy.limits.max_id_bytes).ok_or_else(|| {
-                de::Error::custom("scope.opaque_folders entries must be relative folder paths")
-            })?;
-            *folder = path;
-        }
-        Ok(policy)
+        toml::from_str(input)
     }
 
     /// The only way in for a workspace path, whatever source or target carries

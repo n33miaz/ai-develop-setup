@@ -291,3 +291,25 @@ fn counts_the_citations_over_the_limit_of_each_file() {
     assert_eq!(result.graph.omitted.references_over_entry_limit, 2);
     assert_eq!(result.graph.edges.len(), 2);
 }
+
+#[test]
+fn every_way_to_load_the_scan_policy_checks_the_same_bounds() {
+    for (from, to, valid) in [
+        ("max_depth = 32", "max_depth = 0", false),
+        ("max_depth = 32", "max_depth = 1", true),
+        ("max_depth = 32", "max_depth = 64", true),
+        ("max_depth = 32", "max_depth = 65", false),
+        ("max_entries = 20000", "max_entries = 0", false),
+        ("max_entries = 20000", "max_entries = 100000", true),
+        ("max_entries = 20000", "max_entries = 100001", false),
+        ("max_file_bytes = 262144", "max_file_bytes = 0", true),
+        ("max_file_bytes = 262144", "max_file_bytes = 1048576", true),
+        ("max_file_bytes = 262144", "max_file_bytes = 1048577", false),
+        ("secret_markers = []", "secret_markers = [\"\"]", false),
+    ] {
+        let input = DEFAULT_SCAN_POLICY.replace(from, to);
+        assert_ne!(input, DEFAULT_SCAN_POLICY);
+        assert_eq!(ScanPolicy::from_toml(&input).is_ok(), valid, "{to}");
+        assert_eq!(toml::from_str::<ScanPolicy>(&input).is_ok(), valid, "{to}");
+    }
+}

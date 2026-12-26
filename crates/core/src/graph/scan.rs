@@ -3,10 +3,10 @@
 
 use std::collections::VecDeque;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 
 use super::{
-    Entry, FileKind, Graph, GraphPolicy, LinkKind, Reference, ScopedPath, Source, Target,
+    Entry, FileKind, Graph, GraphPolicy, LinkKind, Reference, ScopedPath, Source, Target, bounded,
     build_counted,
 };
 use crate::cli_login::{is_config_dir, is_credential_file};
@@ -28,28 +28,36 @@ const SECRET_NAMES: &[&str] = &[
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScanPolicy {
+    #[serde(deserialize_with = "bounded::<_, 1, 64>")]
     max_depth: usize,
+    #[serde(deserialize_with = "bounded::<_, 1, 100_000>")]
     max_entries: usize,
+    #[serde(deserialize_with = "file_bytes")]
     max_file_bytes: u64,
     text_extensions: Vec<String>,
     skip_folders: Vec<String>,
+    #[serde(deserialize_with = "markers")]
     extra_secret_markers: Vec<String>,
     report_folders: Vec<String>,
     decision_folders: Vec<String>,
 }
 
+fn file_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    bounded::<_, 0, 1_048_576>(deserializer).map(|bytes| bytes as u64)
+}
+
+/// An empty marker would be in every name.
+fn markers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let markers = Vec::<String>::deserialize(deserializer)?;
+    match markers.iter().any(String::is_empty) {
+        true => Err(de::Error::custom("a secret marker must not be empty")),
+        false => Ok(markers),
+    }
+}
+
 impl ScanPolicy {
     pub fn from_toml(input: &str) -> Result<Self, toml::de::Error> {
-        let policy: Self = toml::from_str(input)?;
-        let bounded = (1..=64).contains(&policy.max_depth)
-            && (1..=100_000).contains(&policy.max_entries)
-            && policy.max_file_bytes <= 1_048_576
-            && policy.extra_secret_markers.iter().all(|m| !m.is_empty());
-        if bounded {
-            Ok(policy)
-        } else {
-            Err(serde::de::Error::custom("scan policy value out of bounds"))
-        }
+        toml::from_str(input)
     }
 
     fn is_secret(&self, name: &str) -> bool {

@@ -506,3 +506,20 @@ fn edge_and_reference_limits_are_counted() {
     assert_eq!(graph.omitted.references_over_entry_limit, 1);
     assert!(!graph.nodes.iter().any(|node| node.kind == NodeKind::Github));
 }
+
+#[test]
+fn every_way_to_load_the_policy_checks_the_opaque_folders() {
+    for (folders, valid) in [("'work\\private'", true), ("'../private'", false)] {
+        let input = DEFAULT_POLICY.replace(
+            "opaque_folders = []",
+            &format!("opaque_folders = [{folders}]"),
+        );
+        let direct = toml::from_str::<GraphPolicy>(&input);
+        assert_eq!(GraphPolicy::from_toml(&input).is_ok(), valid);
+        assert_eq!(direct.is_ok(), valid);
+        if let Ok(policy) = direct {
+            let graph = build(&policy, &[file("work/private/a.md", &[])]);
+            assert_eq!(graph.omitted.hidden_entries, 1);
+        }
+    }
+}
