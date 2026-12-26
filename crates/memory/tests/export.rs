@@ -1024,6 +1024,37 @@ fn a_temporary_file_that_is_left_under_another_name_is_named() {
     }
 }
 
+/// The cleanup that follows a failed export must not replace the name it already has.
+#[cfg(unix)]
+#[test]
+fn a_failed_cleanup_keeps_the_name_that_was_left() {
+    use ads_private_dir::{AFTER_CHECK, ASIDE_FAILURE, RENAME_FAILURE};
+    fn fail_the_rename() {
+        let failure = std::io::ErrorKind::PermissionDenied.into();
+        RENAME_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    }
+    fn at_the_next_removal(act: impl FnOnce() + 'static) {
+        AFTER_CHECK.with(|next| *next.borrow_mut() = Some(Box::new(act)));
+    }
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    // The temporary name is not removed; the target is set aside and stays; then the cleanup of
+    // the temporary name fails again.
+    fail_the_rename();
+    let failure = std::io::ErrorKind::PermissionDenied.into();
+    ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    at_the_next_removal(|| at_the_next_removal(|| at_the_next_removal(fail_the_rename)));
+    let target = folder.join("out.jsonl");
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &target, PAGE);
+    let Err(ExportError::FileLeft(Some(left))) = done else {
+        panic!("{done:?}");
+    };
+    assert!(folder.join(left.to_string()).is_file());
+    assert!(!target.exists());
+}
+
 /// Windows drops a final dot or space from a path, and takes some names as devices, so the file
 /// would not be at the path that was given.
 #[cfg(windows)]

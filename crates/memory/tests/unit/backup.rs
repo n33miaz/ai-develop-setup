@@ -670,3 +670,123 @@ fn what_another_process_holds_for_a_moment_is_busy() {
     let denied = io_error(io::ErrorKind::PermissionDenied.into());
     assert_eq!(denied, MemoryError::NotPrivate);
 }
+
+/// As `policy`, keeping `kept` copies.
+#[cfg(unix)]
+fn keeping(folder: &Path, kept: u32) -> MemoryLayersPolicy {
+    let mut policy = policy(folder);
+    policy.retention.backups_kept = kept;
+    policy
+}
+
+/// A link and a socket cannot be opened on every system; neither is a copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_entry_that_is_not_a_plain_file_does_not_stop_the_rotation() {
+    let (home, copies) = (folder("plain-store"), folder("plain-copies"));
+    let store = open(&home.join("memory.db"));
+    let policy = policy(&copies);
+    store.backup(&policy, PROFILE, None, 0).unwrap();
+    let link = copies.join(copy_name(1).unwrap());
+    std::os::unix::fs::symlink("nowhere", &link).unwrap();
+    let socket = copies.join(copy_name(2).unwrap());
+    let _socket = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    ads_private_dir::PIN_BY_OPENING.set(true);
+    let made = store.backup(&policy, PROFILE, None, 3).unwrap();
+    ads_private_dir::PIN_BY_OPENING.set(false);
+    assert_eq!((made.removed, made.rotated), (1, true));
+    assert!(fs::symlink_metadata(&link).is_ok() && socket.exists());
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+/// However many copies there are, the rotation holds one at a time.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_rotation_holds_one_old_copy_at_a_time() {
+    let (home, copies) = (folder("bound-store"), folder("bound-copies"));
+    let copies = copies.canonicalize().unwrap();
+    let store = open(&home.join("memory.db"));
+    for now in 0..4 {
+        store
+            .backup(&keeping(&copies, 8), PROFILE, None, now)
+            .unwrap();
+    }
+    let most = std::rc::Rc::new(Cell::new(0));
+    let (seen, inside) = (most.clone(), copies.clone());
+    let count = move || {
+        let handles = fs::read_dir("/proc/self/fd").unwrap();
+        let held = handles
+            .filter_map(|handle| fs::read_link(handle.ok()?.path()).ok())
+            .filter(|target| target.parent() == Some(inside.as_path()))
+            .count();
+        seen.set(held);
+    };
+    before_the_second_removal(count);
+    let made = store.backup(&policy(&copies), PROFILE, None, 4).unwrap();
+    assert_eq!((made.removed, made.rotated), (4, true));
+    assert_eq!(most.get(), 1);
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rollback_that_leaves_a_second_file_names_both() {
+    let (home, copies) = (folder("both-store"), folder("both-copies"));
+    let store = open(&home.join("memory.db"));
+    fail_after_the_move();
+    before_the_second_removal(fail_after_the_move);
+    let error = store
+        .backup(&policy(&copies), PROFILE, None, 0)
+        .unwrap_err();
+    let left = names(&copies);
+    assert_eq!(left.len(), 2, "{left:?}");
+    for name in left {
+        assert!(error.to_string().contains(&name), "{name}: {error}");
+    }
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restore_reports_the_abandoned_copy_it_left() {
+    let from = copy_with_code("abandoned");
+    let folder = folder("abandoned-restored");
+    let part = fs::File::create(folder.join("memory.db.12-345.tmp")).unwrap();
+    part.set_modified(SystemTime::now() - ABANDONED * 2)
+        .unwrap();
+    fail_after_the_move();
+    let (result, stored) = restored(&from, &folder.join("memory.db"), |_| Ok(()));
+    let left = result.unwrap().left.expect("a name").to_string();
+    assert!(folder.join(left).is_file() && stored);
+    remove(&folder);
+    from.2.iter().for_each(|folder| remove(folder));
+}
+
+/// The key that stays must not take the name of the file with it.
+#[cfg(unix)]
+#[test]
+fn a_restore_keeps_the_left_name_when_the_key_stays() {
+    let from = copy_with_code("named");
+    let folder = folder("named-restored");
+    fail_after_the_move();
+    // Once the temporary name is about to go, the target can no longer be looked at.
+    BEFORE_REMOVE.with(|next| {
+        *next.borrow_mut() = Some(Box::new(|| {
+            let failure = io::ErrorKind::Other.into();
+            HAS_ENTRY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        }));
+    });
+    let (result, stored) = restored(&from, &folder.join("memory.db"), |_| Ok(()));
+    let Err(CopyError::NotUndone(Some(left))) = result else {
+        panic!("{result:?}");
+    };
+    assert!(folder.join(left.to_string()).is_file() && stored);
+    remove(&folder);
+    from.2.iter().for_each(|folder| remove(folder));
+}

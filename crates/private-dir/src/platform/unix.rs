@@ -83,15 +83,46 @@ pub(super) fn open_entry(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
     Ok(openat(dir, name, flags, Mode::empty())?)
 }
 
-/// Opens whatever `name` of the folder is, only so that its identity is not used again while the
-/// handle lives. Linux needs no permission for that and takes a link itself; elsewhere a link or
-/// an unreadable file is an error. Closing it releases no lock on Linux.
-pub(super) fn pin(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+/// What `name` of the folder is and, when it can be opened, a handle that keeps its identity from
+/// being used again. Without one: what is not a plain file, or a file that may not be opened.
+pub(super) fn pin_if_allowed(dir: &OwnedFd, name: &str) -> io::Result<(Stat, Option<OwnedFd>)> {
+    let error = match pin(dir, name) {
+        Ok(held) => return Ok((stat(&held)?, Some(held))),
+        Err(error) => error,
+    };
+    let found = stat_at(dir, name)?;
+    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+    match denied || kind(&found) != Kind::File {
+        true => Ok((found, None)),
+        false => Err(error),
+    }
+}
+
+/// Opens whatever `name` of the folder is. Linux needs no permission for that and takes a link
+/// itself. Elsewhere it takes reading or, when that is refused, writing; neither changes the file.
+/// Closing it releases no lock on Linux.
+fn pin(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    let reading = ENTRY | OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
     #[cfg(target_os = "linux")]
-    let flags = ENTRY | OFlags::PATH;
-    #[cfg(not(target_os = "linux"))]
-    let flags = ENTRY | OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
-    Ok(openat(dir, name, flags, Mode::empty())?)
+    if !by_opening() {
+        let flags = ENTRY | OFlags::PATH;
+        return Ok(openat(dir, name, flags, Mode::empty())?);
+    }
+    let open = |flags| openat(dir, name, flags, Mode::empty());
+    match open(reading) {
+        Err(rustix::io::Errno::ACCESS) => Ok(open(
+            ENTRY | OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
+        )?),
+        opened => Ok(opened?),
+    }
+}
+
+/// Whether an entry is held by opening it: always outside Linux, and on Linux when a test asks.
+fn by_opening() -> bool {
+    #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+    return crate::PIN_BY_OPENING.get();
+    #[cfg(not(all(target_os = "linux", any(test, feature = "test-support"))))]
+    cfg!(not(target_os = "linux"))
 }
 
 /// What `name` of the folder is right now, without following a link.
