@@ -184,6 +184,19 @@ fn a_spool_of_zero_is_off() {
 }
 
 #[test]
+fn an_event_that_cannot_wait_is_counted_as_a_failure_of_the_spool() {
+    let fixture = fixture("");
+    fixture.write(SPOOL, b"a file where the folder goes");
+    while_busy(&fixture, || {
+        let failed = Outcome::Dropped(Reason::SpoolFailed);
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), failed);
+    });
+    assert_eq!(lost(&fixture.folder(), Reason::SpoolFailed), 1);
+    assert!(holding(&fixture.home, SENTINEL).is_empty());
+    assert_eq!(bodies(&fixture, SENTINEL), 0);
+}
+
+#[test]
 fn an_unfinished_file_is_removed_only_when_it_is_old() {
     let fixture = fixture("");
     let spool = fixture.home.join(SPOOL);
