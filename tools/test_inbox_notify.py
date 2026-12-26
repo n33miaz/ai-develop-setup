@@ -272,6 +272,25 @@ class Sender(NotifyCase):
             self.assertLess(len(str(caught.exception)), 300)
 
     @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
+    def test_notifications_turned_off_in_windows_leave_the_day_unused(self):
+        # Fakes the setting; the notifier is never created and nothing can be displayed.
+        start = inbox.TOAST_SCRIPT.index("    $notifier = ")
+        end = inbox.TOAST_SCRIPT.index("    if ($setting -ne ")
+        script = inbox.TOAST_SCRIPT[:start] + "    $setting = 'DisabledForUser'\n" + inbox.TOAST_SCRIPT[end:]
+        script = script.replace(inbox.TOAST_SHOW, "")
+        self.assertNotIn(".Show(", script)
+        real_run = subprocess.run
+
+        def run(argv, **options):
+            return real_run(argv[:-1] + [script], **options)
+
+        self.add("approve", priority="urgent")
+        with mock.patch.object(inbox, "send_toast", self.real_send), mock.patch.object(inbox.subprocess, "run", run):
+            result = self.command()
+        self.assert_failed(result)
+        self.assertIn("notifications are off in Windows: DisabledForUser", result[2])
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
     def test_real_script_keeps_hostile_text_as_text(self):
         # Prints the notification as character codes in place of the only call that displays it.
         dump = "[Console]::Out.Write(($xml.GetXml().ToCharArray() | ForEach-Object { [int]$_ }) -join ' '); return"

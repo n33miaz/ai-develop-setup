@@ -368,13 +368,23 @@ class Safety(InboxCase):
     def test_no_other_script_names_the_inbox_files(self):
         defaults = inbox.load_config()["paths"]
         names = [defaults["markdown"].name, defaults["store"].name, "inbox.toml"]
-        own = {"inbox.py", "test_inbox.py"}
+        own = {"tools/inbox.py", "tools/test_inbox.py"}
+        code = {".py", ".sh", ".ps1", ".psm1", ".cmd", ".bat", ".vbs", ".yml", ".yaml"}
+        code |= {".js", ".mjs", ".cjs", ".ts", ".tsx", ".rs"}
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=ROOT, capture_output=True, check=True,
+        )
+        scripts = [
+            name
+            for name in listed.stdout.decode("utf-8").split("\0")
+            if (Path(name).suffix in code or name.startswith(".githooks/")) and name not in own
+        ]
+        self.assertIn("tools/inbox_schedule.py", scripts)
         offenders = []
-        for folder in ("tools", ".github"):
-            for path in (ROOT / folder).rglob("*"):
-                if path.suffix in (".py", ".sh", ".ps1", ".yml") and path.name not in own:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                    offenders += [(path.name, n) for n in names if n in text]
+        for script in scripts:
+            text = (ROOT / script).read_text(encoding="utf-8", errors="replace")
+            offenders += [(script, n) for n in names if n in text]
         self.assertEqual(offenders, [])
 
 
@@ -541,6 +551,19 @@ class Schedule(InboxCase):
         self.assertEqual(self.run_main("--config", str(config), "schedule", "register", "--yes")[0], 1)
         self.assertEqual(self.changes(), [])
 
+    @unittest.skipUnless(sys.platform == "win32", "needs pythonw.exe")
+    def test_scheduled_run_works_without_a_console(self):
+        program = Path(sys.executable).with_name("pythonw.exe")
+        self.add("done already", check_path=str(self.folder))
+        config = self.folder / "quiet.toml"
+        text = inbox.CONFIG.read_text(encoding="utf-8")
+        config.write_text(text.replace('toast = "urgent"', 'toast = "off"'), encoding="utf-8")
+        argv = [str(program), str(ROOT / "tools" / "inbox.py"), "--config", str(config)]
+        for name, path in self.paths.items():
+            argv += ["--" + name, str(path)]
+        self.assertEqual(subprocess.run(argv + ["scheduled"], timeout=60).returncode, 0)
+        self.assertEqual(self.states(), {"done already": "done"})
+
     def test_scheduled_run_checks_and_notifies(self):
         with mock.patch.object(inbox, "print_notify", return_value=0) as notify:
             self.assertEqual(self.run_main("scheduled"), (0, "scheduled: no inbox yet\n"))
@@ -551,6 +574,16 @@ class Schedule(InboxCase):
             self.paths["store"].write_text("broken", encoding="utf-8")
             self.assertEqual(self.run_main("scheduled")[0], 1)
         self.assertEqual(notify.call_count, 2)
+
+
+class WindowlessProgram(InboxCase):
+    def test_the_task_never_falls_back_to_a_console_python(self):
+        console = self.folder / "python.exe"
+        with mock.patch.object(inbox_schedule.sys, "executable", str(console)):
+            with self.assertRaises(inbox_schedule.ScheduleError):
+                inbox_schedule.windowless_python()
+            (self.folder / "pythonw.exe").write_bytes(b"")
+            self.assertEqual(inbox_schedule.windowless_python(), str(self.folder / "pythonw.exe"))
 
 
 class Handoff(InboxCase):
@@ -623,6 +656,12 @@ class Handoff(InboxCase):
             lines = self.handoff(*self.custom_config(max_lines=limit))[1].splitlines()
             self.assertEqual(len(lines), limit)
             self.assertIn("listing %d of 8" % (limit - 1), lines[0])
+
+    def test_block_cannot_be_configured_past_eight_lines(self):
+        for index in range(12):
+            self.add("item %d" % index, priority="urgent")
+        self.assert_unavailable(self.handoff(*self.custom_config(max_lines=9)))
+        self.assertEqual(len(self.handoff(*self.custom_config(max_lines=8))[1].splitlines()), 8)
 
     def test_due_soon_window_is_a_parameter(self):
         self.add("today", due=self.day(0))
