@@ -11,7 +11,7 @@ use ads_adapter_fs::instructions::{Error as FileError, Settings, Step};
 use ads_contracts::RecordUsageEventV1Role as Role;
 use ads_core::gate::{AbsPath, Decision};
 use ads_core::output_compaction::{
-    DEFAULT_POLICY, OutputCompactionPolicy, Refusal, SettingRequest,
+    DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request, SettingRequest,
 };
 use common::Sandbox;
 use serde_json::{Value, json};
@@ -30,9 +30,16 @@ fn enabled() -> OutputCompactionPolicy {
     policy("", "")
 }
 
+/// Absolute in the style of the system the test runs on.
+const PROGRAM: &str = if cfg!(windows) {
+    "C:/opt/filter/compact"
+} else {
+    "/opt/filter/compact"
+};
+
 fn hook() -> Hook {
     Hook {
-        program: "/opt/filter/compact".to_owned(),
+        program: PROGRAM.to_owned(),
         args: vec!["--hook".to_owned()],
         telemetry_off: BTreeMap::from([("COMPACT_TELEMETRY".to_owned(), "0".to_owned())]),
     }
@@ -99,15 +106,14 @@ fn the_dry_run_shows_the_entries_and_writes_nothing() {
         json!({
             "type": "command",
             "if": rule,
-            "command": "/opt/filter/compact",
+            "command": PROGRAM,
             "args": ["--hook"],
         })
     };
     let group = json!({
         "matcher": "Bash",
         "hooks": [
-            handler("Bash(git status *)"),
-            handler("Bash(git log *)"),
+            handler("Bash(git *)"),
             handler("Bash(ls *)"),
         ],
     });
@@ -495,4 +501,270 @@ fn files_and_programs_that_cannot_be_checked_are_refused() {
         Err(Error::File(_))
     ));
     assert_untouched(&file, "{}");
+}
+
+#[test]
+fn an_unchanged_plan_is_refused_once_the_file_has_changed() {
+    let sandbox = Sandbox::new("compaction-stale-unchanged");
+    let file = settings(&sandbox, "{}");
+    enable(&file);
+    let again = plan(&file).unwrap();
+    assert_eq!(again.change(), Change::Unchanged);
+    fs::write(&file, "{}").unwrap();
+
+    let result = adapter().apply(&again, DAY, |_| panic!("nothing to confirm"));
+
+    assert!(
+        matches!(result, Err(Error::File(FileError::Changed))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn variable_names_follow_the_case_rule_of_the_system() {
+    let sandbox = Sandbox::new("compaction-env-case");
+    let file = settings(&sandbox, "{\"env\": {\"Compact_Telemetry\": \"1\"}}");
+    let result = plan(&file);
+    if cfg!(windows) {
+        assert!(
+            matches!(&result, Err(Error::Foreign(key)) if key == "env.COMPACT_TELEMETRY"),
+            "{result:?}"
+        );
+    } else {
+        assert_eq!(result.unwrap().change(), Change::Enable);
+    }
+
+    let file = settings(&sandbox, "{\"env\": {\"Compact_Telemetry\": \"0\"}}");
+    let added = plan(&file).unwrap().added().to_owned();
+    assert_eq!(
+        added.contains("COMPACT_TELEMETRY"),
+        !cfg!(windows),
+        "{added}"
+    );
+
+    let file = settings(&sandbox, "{}");
+    let mut twice = hook();
+    twice
+        .telemetry_off
+        .insert("Compact_Telemetry".to_owned(), "1".to_owned());
+    let result = plan_with(&enabled(), &twice, &file, &[]);
+    if cfg!(windows) {
+        assert!(matches!(result, Err(Error::Foreign(_))), "{result:?}");
+    } else {
+        assert_eq!(result.unwrap().change(), Change::Enable);
+    }
+}
+
+#[test]
+fn a_file_whose_copy_path_would_be_too_long_to_undo_is_refused() {
+    let sandbox = Sandbox::new("compaction-long-path");
+    let mut folder = sandbox.dir("session");
+    // The file fits in the 4096 characters of a path, the path of its copy does not.
+    let target = 4090 - "/settings.json".len();
+    loop {
+        let left = target - folder.to_str().unwrap().len();
+        if left == 0 {
+            break;
+        }
+        // One character goes to the separator; no name is left without one.
+        let name = if left > 202 { 200 } else { left - 1 };
+        folder.push("a".repeat(name));
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.json");
+    assert_eq!(file.to_str().unwrap().len(), 4090);
+    fs::write(&file, "{}").unwrap();
+
+    let result = plan(&file);
+
+    assert!(
+        matches!(result, Err(Error::File(FileError::BadPath))),
+        "{result:?}"
+    );
+    assert_untouched(&file, "{}");
+}
+
+#[test]
+fn a_program_in_the_path_style_of_another_system_is_refused() {
+    let sandbox = Sandbox::new("compaction-program-style");
+    let file = settings(&sandbox, "{}");
+    let mut other = hook();
+    other.program = if cfg!(windows) {
+        "/opt/filter/compact".to_owned()
+    } else {
+        "C:/opt/filter/compact".to_owned()
+    };
+
+    let result = plan_with(&enabled(), &other, &file, &[]);
+
+    assert!(matches!(result, Err(Error::BadProgram)), "{result:?}");
+    assert_untouched(&file, "{}");
+}
+
+#[test]
+fn a_file_that_turns_all_hooks_off_is_refused() {
+    let sandbox = Sandbox::new("compaction-hooks-off");
+    let off = "{\"disableAllHooks\": true}";
+    let file = settings(&sandbox, off);
+    let result = plan(&file);
+    assert!(
+        matches!(&result, Err(Error::Foreign(key)) if key == "disableAllHooks"),
+        "{result:?}"
+    );
+    assert_untouched(&file, off);
+
+    let file = settings(&sandbox, "{\"disableAllHooks\": \"yes\"}");
+    assert!(matches!(plan(&file), Err(Error::NotSettings)));
+
+    let file = settings(&sandbox, "{\"disableAllHooks\": false}");
+    assert_eq!(plan(&file).unwrap().change(), Change::Enable);
+}
+
+#[test]
+fn the_filter_lets_every_command_the_core_accepts_reach_the_hook() {
+    let sandbox = Sandbox::new("compaction-filter");
+    let file = settings(&sandbox, "{}");
+    let added: Value = serde_json::from_str(plan(&file).unwrap().added()).unwrap();
+    let handlers = added["hooks"]["PreToolUse"][0]["hooks"].as_array().unwrap();
+    let prefixes: Vec<&str> = handlers
+        .iter()
+        .map(|handler| {
+            let rule = handler["if"].as_str().unwrap();
+            rule.strip_prefix("Bash(")
+                .and_then(|rule| rule.strip_suffix(" *)"))
+                .unwrap()
+        })
+        .collect();
+
+    for command in [
+        "git status",
+        "git -C sub status",
+        "git --no-pager log main..topic",
+        "git -C sub --no-pager log",
+        "ls -la",
+    ] {
+        let decided = enabled().decide(&Request {
+            role: Role::Executor,
+            command,
+            cwd: "/srv/open",
+            work_folders: &[],
+            restricted_folders: &[],
+        });
+        assert_eq!(decided, Ok(()), "{command}");
+        let seen = prefixes
+            .iter()
+            .any(|prefix| command.starts_with(&format!("{prefix} ")));
+        assert!(seen, "{command} not in {prefixes:?}");
+    }
+}
+
+#[test]
+fn a_group_with_one_filter_per_command_is_replaced_and_can_be_restored() {
+    let sandbox = Sandbox::new("compaction-earlier-group");
+    let handlers: Vec<Value> = ["git status", "git log", "ls"]
+        .iter()
+        .map(|command| {
+            json!({
+                "type": "command",
+                "if": format!("Bash({command} *)"),
+                "command": PROGRAM,
+                "args": ["--hook"],
+            })
+        })
+        .collect();
+    let earlier = json!({
+        "env": {"COMPACT_TELEMETRY": "0"},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": handlers}]},
+    })
+    .to_string();
+    let file = settings(&sandbox, &earlier);
+
+    let again = plan(&file).unwrap();
+    assert_eq!(again.change(), Change::Enable);
+    assert!(again.removed().contains("Bash(git status *)"));
+    let receipt = adapter()
+        .apply(&again, DAY, |_| Decision::Allowed)
+        .unwrap()
+        .unwrap();
+
+    let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let groups = written["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{written}");
+    assert_eq!(groups[0]["hooks"][0]["if"], "Bash(git *)");
+    assert_eq!(plan(&file).unwrap().change(), Change::Unchanged);
+
+    let undo = adapter().plan_undo(&receipt).unwrap();
+    adapter().apply(&undo, DAY, |_| Decision::Allowed).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), earlier);
+
+    let mut other = hook();
+    other.args = vec!["--other".to_owned()];
+    let result = plan_with(&enabled(), &other, &file, &[]);
+    assert!(matches!(result, Err(Error::Foreign(_))), "{result:?}");
+}
+
+fn command_group(commands: &[&str]) -> Value {
+    let handlers: Vec<Value> = commands
+        .iter()
+        .map(|command| {
+            json!({
+                "type": "command",
+                "if": format!("Bash({command} *)"),
+                "command": PROGRAM,
+                "args": ["--hook"],
+            })
+        })
+        .collect();
+    json!({"matcher": "Bash", "hooks": handlers})
+}
+
+fn with_groups(groups: &[Value]) -> String {
+    json!({"env": {"COMPACT_TELEMETRY": "0"}, "hooks": {"PreToolUse": groups}}).to_string()
+}
+
+#[test]
+fn a_plan_that_only_removes_a_group_adds_nothing() {
+    let sandbox = Sandbox::new("compaction-removal-only");
+    let file = settings(&sandbox, &with_groups(&[]));
+    let first = plan(&file).unwrap();
+    adapter().apply(&first, DAY, |_| Decision::Allowed).unwrap();
+    let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let current = written["hooks"]["PreToolUse"][0].clone();
+    let earlier = command_group(&["git status", "git log", "ls"]);
+    fs::write(&file, with_groups(&[earlier, current])).unwrap();
+
+    let again = plan(&file).unwrap();
+
+    assert_eq!(again.change(), Change::Enable);
+    assert_eq!(again.added(), "");
+    assert!(again.removed().contains("Bash(git status *)"));
+}
+
+#[test]
+fn a_group_written_for_another_command_list_is_replaced() {
+    let sandbox = Sandbox::new("compaction-other-list");
+    let file = settings(&sandbox, &with_groups(&[command_group(&["cargo test"])]));
+
+    let again = plan(&file).unwrap();
+
+    assert_eq!(again.change(), Change::Enable);
+    assert!(again.removed().contains("Bash(cargo test *)"));
+}
+
+#[test]
+fn a_group_with_anything_the_product_does_not_write_is_refused() {
+    let sandbox = Sandbox::new("compaction-edited-group");
+    let mut timed = command_group(&["ls"]);
+    timed["hooks"][0]["timeout"] = json!(5);
+    let mut unfiltered = command_group(&["ls"]);
+    unfiltered["hooks"][0].as_object_mut().unwrap().remove("if");
+    for group in [timed, unfiltered, command_group(&[])] {
+        let text = with_groups(&[group]);
+        let file = settings(&sandbox, &text);
+        let result = plan(&file);
+        assert!(
+            matches!(result, Err(Error::Foreign(_))),
+            "{text}: {result:?}"
+        );
+    }
 }

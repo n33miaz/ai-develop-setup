@@ -163,6 +163,14 @@ fn the_command_list_is_a_parameter() {
 }
 
 #[test]
+fn a_document_without_the_telemetry_key_loads_with_it_off() {
+    let text = replaced(&executor_text(), "proxy_telemetry = false", "");
+    let work = ["/home/user/open"];
+    let rules = setting(&parse(&text), Role::Executor, &work, &[]).unwrap();
+    assert!(!rules.proxy_telemetry);
+}
+
+#[test]
 fn unchecked_commands_cannot_be_listed() {
     let text = replaced(DEFAULT_POLICY, "\"ls\"", "\"git show\"");
     assert!(OutputCompactionPolicy::from_toml(&text).is_err());

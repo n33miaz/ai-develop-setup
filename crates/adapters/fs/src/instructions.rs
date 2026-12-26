@@ -549,7 +549,7 @@ impl Targets {
     }
 
     /// Opens the entry `name` again: it has to be the object `read` with the text of `hash`.
-    fn reopen(
+    pub(crate) fn reopen(
         &self,
         folder: &Node,
         name: &str,
@@ -696,10 +696,7 @@ impl Targets {
             .and_then(|name| name.to_str())
             .ok_or(Error::NotListed)?;
         for n in 1..=self.settings.max_backups {
-            let copy = match n {
-                1 => format!("{name}.antes-{day}"),
-                n => format!("{name}.antes-{day}-{n}"),
-            };
+            let copy = copy_name(name, day, n);
             match folder.listed(&copy) {
                 Err(sys::Error::Missing(_)) => {}
                 Ok(_) => continue,
@@ -723,6 +720,18 @@ impl Targets {
             return Ok(into);
         }
         Err(Error::BackupsExhausted)
+    }
+
+    /// The longest name a copy of `name` can get.
+    pub(crate) fn longest_copy_name(&self, name: &str) -> String {
+        copy_name(name, "AAAA-MM-DD", self.settings.max_backups)
+    }
+}
+
+fn copy_name(name: &str, day: &str, n: u32) -> String {
+    match n {
+        1 => format!("{name}.antes-{day}"),
+        n => format!("{name}.antes-{day}-{n}"),
     }
 }
 
