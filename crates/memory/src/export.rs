@@ -408,6 +408,9 @@ fn hold_folder<'a>(
     let name = target.file_name().and_then(|name| name.to_str());
     // A colon would name a stream of another file on Windows.
     let name = name.filter(|name| !name.contains(':'));
+    // `file_name` drops a final separator or `.`, and with either the target names a folder.
+    let given = target.as_os_str().as_encoded_bytes();
+    let name = name.filter(|name| given.ends_with(name.as_bytes()));
     let folder = target.parent().filter(|_| target.is_absolute());
     let (Some(name), Some(folder)) = (name, folder) else {
         return Err(MemoryError::InvalidPath.into());
@@ -492,7 +495,8 @@ impl<'a> Partial<'a> {
     /// meanwhile.
     fn publish(&mut self, name: &str) -> Result<(), ExportError> {
         let named = self.folder.name_new_file(&self.file, &self.name, name);
-        named.map_err(|error| match lacks_hard_links(&error) {
+        // Only Unix makes a hard link here; the same answer to a rename has another cause.
+        named.map_err(|error| match cfg!(unix) && lacks_hard_links(&error) {
             true => MemoryError::NoHardLink.into(),
             false => ExportError::from(error),
         })?;
