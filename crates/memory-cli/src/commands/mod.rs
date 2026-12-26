@@ -173,11 +173,18 @@ fn waiting_note(waiting: Option<usize>) -> String {
     }
 }
 
-/// Milliseconds of a date, which starts at midnight UTC, or of an RFC 3339 time.
+/// The first whole millisecond that is not before a date, which starts at midnight UTC, or an
+/// RFC 3339 time. Events have whole milliseconds, so as a bound it selects the same ones.
 fn parse_time(text: &str) -> Option<i64> {
+    // The parser would cut the digits after the ninth in silence.
+    let fraction = text.split_once('.').map_or("", |(_, rest)| rest);
+    if fraction.bytes().take_while(u8::is_ascii_digit).count() > 9 {
+        return None;
+    }
     let parse = |text: &str| OffsetDateTime::parse(text, &Rfc3339).ok();
     let time = parse(text).or_else(|| parse(&format!("{text}T00:00:00Z")))?;
-    i64::try_from(time.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
+    let nanos = time.unix_timestamp_nanos();
+    i64::try_from((nanos + 999_999).div_euclid(1_000_000)).ok()
 }
 
 /// The open store with what else a command needs.

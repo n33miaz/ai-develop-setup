@@ -155,7 +155,7 @@ fn a_full_spool_drops_the_new_event() {
         let spool = ads_private_dir::ControlDir::open_user_owned(&fixture.home.join(SPOOL), false);
         let spool = spool.unwrap();
         spool
-            .publish("filler", &vec![0; (1 << 20) - 2 * 4096])
+            .publish(&"f".repeat(32), &vec![0; (1 << 20) - 2 * 4096])
             .unwrap();
         assert_eq!(fixture.hook(&prompt(FOLDER, "fits")), Outcome::Spooled);
         let full = Outcome::Dropped(Reason::SpoolFull);
@@ -164,7 +164,7 @@ fn a_full_spool_drops_the_new_event() {
     assert_eq!(lost(&fixture.folder(), Reason::SpoolFull), 1);
     assert_eq!(fixture.spooled().len(), 3);
 
-    // The filler is no event: it goes away without holding the others.
+    // The filler has the name of an event and does not open: it goes away without holding the others.
     assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
     assert!(fixture.spooled().is_empty());
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 1);
@@ -188,19 +188,45 @@ fn an_unfinished_file_is_removed_only_when_it_is_old() {
     let fixture = fixture("");
     let spool = fixture.home.join(SPOOL);
     let folder = ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
-    for name in ["new.tmp", "old.tmp"] {
+    let [new, old] = ["a", "b"].map(|digit| format!("{}.1-1.tmp", digit.repeat(32)));
+    for name in [&new, &old] {
         folder.publish(name, b"half").unwrap();
     }
     let old = fs::File::options()
         .write(true)
-        .open(spool.join("old.tmp"))
+        .open(spool.join(&old))
         .unwrap();
     let two_hours = std::time::Duration::from_secs(7200);
     old.set_modified(std::time::SystemTime::now() - two_hours)
         .unwrap();
     drop(old);
     fixture.hook(&prompt(FOLDER, "next"));
-    assert_eq!(fixture.spooled(), ["new.tmp"]);
+    assert_eq!(fixture.spooled(), [new]);
+    assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 0);
+}
+
+/// Only the names that the hook gives are its own to remove, also for an unfinished file.
+#[test]
+fn a_file_that_is_not_an_event_stays_and_does_not_hold_the_others() {
+    let fixture = fixture("");
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Spooled);
+    });
+    let spool = fixture.home.join(SPOOL);
+    let folder = ads_private_dir::ControlDir::open_user_owned(&spool, false).unwrap();
+    let names = ["copy.jsonl", "copy.tmp"];
+    for name in names {
+        folder.publish(name, b"exported").unwrap();
+        let file = fs::File::options().write(true).open(spool.join(name));
+        let two_hours = std::time::Duration::from_secs(7200);
+        let old = std::time::SystemTime::now() - two_hours;
+        file.unwrap().set_modified(old).unwrap();
+    }
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    let mut left = fixture.spooled();
+    left.sort();
+    assert_eq!(left, names);
+    assert_eq!(bodies(&fixture, SENTINEL), 1);
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 0);
 }
 
@@ -229,7 +255,7 @@ fn entries_that_cannot_be_opened_do_not_hold_the_others() {
     });
     // The names sort first; there are many because not every system lists them in that order.
     for index in 0..100 {
-        fs::create_dir(fixture.home.join(SPOOL).join(format!("!{index:03}"))).unwrap();
+        fs::create_dir(fixture.home.join(SPOOL).join(format!("{index:032x}"))).unwrap();
     }
     assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
     assert_eq!(bodies(&fixture, SENTINEL), 1);
