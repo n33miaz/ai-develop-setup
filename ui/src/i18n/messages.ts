@@ -1,4 +1,7 @@
 export const ptBR = {
+  'offline.title': 'Sem conexão',
+  'offline.body': 'Não foi possível abrir o aplicativo. Verifique a conexão e tente de novo.',
+  'offline.retry': 'Tentar de novo',
   'controls.refresh': 'Consultar',
   'controls.loading': 'Consultando o núcleo…',
   'controls.updating': 'Atualizando. Abaixo está a resposta anterior.',
@@ -250,6 +253,9 @@ export const ptBR = {
 export type MessageKey = keyof typeof ptBR
 
 export const en: Record<MessageKey, string> = {
+  'offline.title': 'Offline',
+  'offline.body': 'The app could not be opened. Check the connection and try again.',
+  'offline.retry': 'Try again',
   'controls.refresh': 'Refresh',
   'controls.loading': 'Contacting the core…',
   'controls.updating': 'Updating. The previous answer is shown below.',

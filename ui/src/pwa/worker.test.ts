@@ -17,6 +17,7 @@ function browser() {
     const handlers = new Map<string, Handler>()
     class Scope {
       registration = registration
+      navigator = { language: 'en-US' }
       clients = { matchAll: () => Promise.resolve([...windows]) }
       addEventListener(type: string, handler: Handler) {
         handlers.set(type, handler)
@@ -30,6 +31,10 @@ function browser() {
     })
     vi.stubGlobal('version', version)
     vi.stubGlobal('assets', [`assets/index-${version}.js`])
+    vi.stubGlobal('offlineTexts', {
+      en: { title: 'Offline', body: 'No connection.', retry: 'Try again' },
+      'pt-BR': { title: 'Sem conexão', body: 'Sem rede.', retry: 'Tentar de novo' },
+    })
     vi.resetModules()
     await import('./worker.js')
     return async (type: string, event: object = {}) => {
@@ -127,3 +132,17 @@ it.each(['deliver', 'changeWorker'] as const)(
     expect([...current.stored]).toEqual([cacheOf('b'), 'other-app'])
   },
 )
+
+it('answers a navigation without network with the offline notice', async () => {
+  const worker = await current.start('b')
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
+  const respondWith = vi.fn<(response: Promise<Response>) => void>()
+  await worker('fetch', {
+    request: { method: 'GET', mode: 'navigate', url: scope },
+    respondWith,
+  })
+  const response = await respondWith.mock.calls[0]?.[0]
+  expect(response?.status).toBe(503)
+  expect(response?.headers.get('content-security-policy')).toBe("default-src 'none'")
+  await expect(response?.text()).resolves.toContain('<h1>Offline</h1>')
+})

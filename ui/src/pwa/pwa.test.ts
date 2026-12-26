@@ -1,12 +1,12 @@
 import { act, render, screen } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cachedFiles } from '../../scripts/pwa.mjs'
+import { cachedFiles, workerSource } from '../../scripts/pwa.mjs'
 import { createTranslator, I18nContext } from '../i18n'
 import { registerPwa } from './register'
 import { UpdateNotice } from './UpdateNotice'
 import { update } from './updates'
-import { previousResponse, staticResponse } from './worker.js'
+import { navigationResponse, previousResponse, staticResponse } from './worker.js'
 
 const base = 'https://app.example.test/ui/'
 
@@ -251,4 +251,52 @@ it('keeps every script and stylesheet of the build, also those loaded on demand'
   ]
   const bundle = Object.fromEntries(['index.html', ...files].map((file) => [file, {}]))
   expect(cachedFiles(bundle)).toEqual(files)
+})
+
+describe('navigation requests', () => {
+  const texts = {
+    'pt-BR': { title: 'Sem conexão', body: 'Sem rede.', retry: 'Tentar de novo' },
+    en: { title: 'Offline', body: 'No connection.', retry: 'Try again' },
+  }
+  const request = { method: 'GET', mode: 'navigate', url: base } as const
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('returns what the network answers, errors included', async () => {
+    const answer = new Response('broken', { status: 500 })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer))
+    await expect(navigationResponse(request, base, 'en', texts)).resolves.toBe(answer)
+  })
+
+  it.each([
+    ['en-GB', 'en', 'Offline'],
+    ['fr-FR', 'pt-BR', 'Sem conexão'],
+    [undefined, 'pt-BR', 'Sem conexão'],
+  ])('writes the offline notice for %s in %s', async (language, lang, title) => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
+    const response = await navigationResponse(request, base, language, texts)
+    const page = await response?.text()
+    expect(page).toContain(`<html lang="${lang}">`)
+    expect(page).toContain(`<h1>${title}</h1>`)
+  })
+
+  it.each([
+    { mode: 'cors' },
+    { method: 'POST' },
+    { url: 'https://other.example.test/ui/' },
+  ] as const)('leaves %o to the browser', (input) => {
+    const network = vi.fn()
+    vi.stubGlobal('fetch', network)
+    expect(navigationResponse({ ...request, ...input }, base, 'en', texts)).toBeUndefined()
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  it('ships the translated notice inside the built worker', () => {
+    const source = workerSource([], '')
+    expect(source).toContain('const offlineTexts = {')
+    expect(source).toContain(createTranslator('en')('offline.body'))
+    expect(source).toContain(createTranslator('pt-BR')('offline.body'))
+  })
 })
