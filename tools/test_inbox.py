@@ -107,6 +107,18 @@ class Commands(InboxCase):
         failed = run("drop", "7")
         self.assertEqual((failed.returncode, "no open item" in failed.stderr), (1, True))
 
+    def test_list_does_not_write_the_store_or_the_markdown(self):
+        self.add("item")
+        base = [sys.executable, str(ROOT / "tools" / "inbox.py")]
+        for name, path in self.paths.items():
+            base += ["--" + name, str(path)]
+        store_before = self.paths["store"].read_bytes()
+        markdown_before = self.paths["markdown"].read_bytes()
+        result = subprocess.run(base + ["list"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.paths["store"].read_bytes(), store_before)
+        self.assertEqual(self.paths["markdown"].read_bytes(), markdown_before)
+
 
 class OwnerEdits(InboxCase):
     def test_tick_closes_the_item(self):
@@ -122,6 +134,12 @@ class OwnerEdits(InboxCase):
         self.delete_lines("remove me")
         inbox.sync(self.config)
         self.assertEqual(self.states(), {"keep": "open", "remove me": "dropped"})
+
+    def test_non_bullet_hand_written_line_becomes_an_item(self):
+        self.write("# Owner tasks <!-- inbox-rev:1 -->\n\n=== underline ===\n- [ ] item\n")
+        inbox.sync(self.config)
+        self.assertIn("=== underline ===", self.states())
+        self.assertIn("item", self.states())
 
     def test_hand_written_lines_are_imported_once(self):
         self.add("existing")
@@ -649,6 +667,14 @@ class AuditRegressions(InboxCase):
                 overrides["lock"] = None
             with self.assertRaises(inbox.InboxError, msg=name):
                 inbox.load_config(path, overrides=overrides)
+
+    def test_default_priority_must_be_one_of_the_priorities(self):
+        base = inbox.CONFIG.read_text(encoding="utf-8")
+        text = base.replace('default_priority = "normal"', 'default_priority = "nope"')
+        path = self.folder / "cfg_default_priority.toml"
+        path.write_text(text, encoding="utf-8")
+        with self.assertRaises(inbox.InboxError):
+            inbox.load_config(path, overrides=self.paths)
 
     def test_store_schema_and_bounds_are_validated(self):
         good = {"id": 1, "text": "a", "priority": "normal", "due": None, "state": "open"}
