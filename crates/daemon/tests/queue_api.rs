@@ -451,7 +451,7 @@ async fn exchange(ws: &mut Socket, value: &Value) -> Value {
     };
     let reply: Value = serde_json::from_str(&text).unwrap();
     assert!(
-        valid("urn:ads:contract:local-api.server-message:13", &reply),
+        valid("urn:ads:contract:local-api.server-message:14", &reply),
         "{reply}"
     );
     if let Some(code) = reply["error"].get("code") {
@@ -1186,14 +1186,14 @@ fn versioned_error_catalogs_keep_the_published_queue_codes() {
     for schema in [
         "urn:ads:contract:local-api.server-message:8",
         "urn:ads:contract:local-api.server-message:9",
-        "urn:ads:contract:local-api.server-message:13",
+        "urn:ads:contract:local-api.server-message:14",
     ] {
         assert!(valid(schema, &listed), "{schema}");
     }
     let configured =
         json!({"jsonrpc": "2.0", "id": new_id().unwrap(), "result": {"queue_id": "queue-01"}});
     assert!(valid(
-        "urn:ads:contract:local-api.server-message:13",
+        "urn:ads:contract:local-api.server-message:14",
         &configured
     ));
     for schema in [

@@ -1,0 +1,47 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "result": {
+    "counts": {
+      "version": 1,
+      "counted_at": "2030-01-02T03:04:05Z",
+      "open": 6,
+      "by_priority": [
+        {
+          "priority": "urgent",
+          "count": 1
+        },
+        {
+          "priority": "high",
+          "count": 2
+        },
+        {
+          "priority": "normal",
+          "count": 2
+        },
+        {
+          "priority": "low",
+          "count": 0
+        },
+        {
+          "priority": "waiting",
+          "count": 1
+        }
+      ],
+      "other_priority": 0,
+      "overdue": 1,
+      "due_soon": 2,
+      "due_soon_days": 3,
+      "by_age": {
+        "today": 1,
+        "recent": 2,
+        "older": 2,
+        "undated": 1
+      },
+      "recent_days": 7,
+      "items": [
+        "Renew the certificate"
+      ]
+    }
+  }
+}

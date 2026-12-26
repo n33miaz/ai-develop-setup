@@ -20,6 +20,9 @@ max_lines = 8
 max_line_chars = 160
 due_soon_days = 3
 
+[counts]
+recent_days = 7
+
 [notify]
 toast = "urgent"
 earliest_hour = 9

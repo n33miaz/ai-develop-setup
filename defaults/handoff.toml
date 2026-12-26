@@ -12,3 +12,11 @@ context_threshold_pct = 80
 # registro da passagem. O aceite pode ser anterior ou igual à criação do
 # registro, ou posterior a ela por no máximo este valor. Padrão: 5.
 max_consent_clock_drift_secs = 5
+
+# Tamanho máximo do documento de estado, em bytes UTF-8, contando títulos e
+# quebras de linha. De 256 a 1048576. Padrão: 8192.
+max_state_document_bytes = 8192
+
+# Quantidade máxima de arquivos distintos citados pelo documento, sem contar o
+# próprio documento. De 0 a 50. Padrão: 2.
+max_referenced_files = 2

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:inbox.get.response:1",
+  "title": "Resposta de inbox.get",
+  "description": "Resposta JSON-RPC 2.0 aceita de inbox.get: o registro de contagens que o gravador da caixa deixou, ou null quando ele falta, não pode ser lido, foge do contrato ou é antigo demais. A recusa volta como command.response:2 com error.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jsonrpc",
+    "id",
+    "result"
+  ],
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0"
+    },
+    "id": {
+      "$ref": "urn:ads:common:ulid:1"
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counts"
+      ],
+      "properties": {
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "urn:ads:record:inbox-counts:1"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null quando não há contagem que valha mostrar."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+      "result": {
+        "counts": {
+          "version": 1,
+          "counted_at": "2030-01-02T03:04:05Z",
+          "open": 6,
+          "by_priority": [
+            {
+              "priority": "urgent",
+              "count": 1
+            },
+            {
+              "priority": "high",
+              "count": 2
+            },
+            {
+              "priority": "normal",
+              "count": 2
+            },
+            {
+              "priority": "low",
+              "count": 0
+            },
+            {
+              "priority": "waiting",
+              "count": 1
+            }
+          ],
+          "other_priority": 0,
+          "overdue": 1,
+          "due_soon": 2,
+          "due_soon_days": 3,
+          "by_age": {
+            "today": 1,
+            "recent": 2,
+            "older": 2,
+            "undated": 1
+          },
+          "recent_days": 7
+        }
+      }
+    }
+  ]
+}

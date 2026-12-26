@@ -16,6 +16,7 @@ import { isLocalCommand } from './api/wire'
 import { App } from './App'
 import { createTranslator, I18nContext } from './i18n'
 import { sampleSessionEvents } from './sample/data'
+import { spyOnSend } from './test/send'
 
 describe('live interface', () => {
   it('reconstructs sessions from subscribed events without sample content', async () => {
@@ -61,7 +62,7 @@ const CATALOG = { harnesses: ['claude'], workdir_aliases: ['default'] }
 describe('opening sessions', () => {
   it('opens a schema-valid session and observes creation after the response', async () => {
     const client = createFakeCoreClient(CATALOG)
-    const send = vi.spyOn(client, 'send').mockImplementation((command) => {
+    const send = spyOnSend(client).mockImplementation((command) => {
       expect(isLocalCommand(command)).toBe(true)
       return Promise.resolve({
         jsonrpc: '2.0',
@@ -104,7 +105,7 @@ describe('opening sessions', () => {
   })
   it('shows a translated warning for a server rejection', async () => {
     const client = createFakeCoreClient(CATALOG)
-    vi.spyOn(client, 'send').mockImplementation((command) =>
+    spyOnSend(client).mockImplementation((command) =>
       Promise.resolve({
         jsonrpc: '2.0',
         id: command.id,
@@ -129,7 +130,7 @@ describe('opening sessions', () => {
     const user = userEvent.setup()
     const client = createFakeCoreClient(CATALOG)
     let refuse: () => void = () => undefined
-    const send = vi.spyOn(client, 'send').mockImplementation(
+    const send = spyOnSend(client).mockImplementation(
       (command) =>
         new Promise((resolve) => {
           refuse = () => {
@@ -172,7 +173,7 @@ describe('tool list', () => {
         workdir_aliases: ['online'],
         missing_workdir_aliases: ['offline'],
       })
-      const send = vi.spyOn(client, 'send')
+      const send = spyOnSend(client)
       const t = createTranslator(locale)
       render(
         <I18nContext value={t}>
@@ -197,7 +198,7 @@ describe('tool list', () => {
       harnesses: ['codex'],
       workdir_aliases: ['repo'],
     })
-    const send = vi.spyOn(client, 'send').mockImplementation((command) => {
+    const send = spyOnSend(client).mockImplementation((command) => {
       expect(isLocalCommand(command)).toBe(true)
       const reply = { jsonrpc: '2.0' as const, id: command.id }
       const queue_id = 'queue-01'
@@ -241,7 +242,7 @@ describe('tool list', () => {
 
   it('uses the tools and folder alias the core reports, ignoring the build-time list', async () => {
     const client = createFakeCoreClient({ harnesses: ['codex'], workdir_aliases: ['repo'] })
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     render(
       <I18nContext value={createTranslator('en')}>
         <App client={client} live harnesses={['claude']} workdir="default" />
@@ -266,7 +267,7 @@ describe('tool list', () => {
       harnesses: ['claude'],
       workdir_aliases: ['other', 'chosen'],
     })
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     render(
       <I18nContext value={createTranslator('en')}>
         <App client={client} live workdir="chosen" />
@@ -337,7 +338,7 @@ describe('tool list states', () => {
   })
   it('never opens a session without an alias the core announced', async () => {
     const client = createFakeCoreClient({ harnesses: ['claude'], workdir_aliases: [] })
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     const subscribe = vi.spyOn(client, 'subscribe')
     const t = createTranslator('en')
     render(
@@ -359,7 +360,7 @@ describe('tool list states', () => {
     vi.spyOn(client, 'listHarnesses')
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     const t = createTranslator('en')
     render(
       <I18nContext value={t}>
@@ -399,7 +400,7 @@ describe('tool list states', () => {
     const client = createFakeCoreClient(CATALOG)
     const stop = vi.fn()
     const subscribe = vi.spyOn(client, 'subscribe').mockReturnValue(stop)
-    vi.spyOn(client, 'send').mockImplementation((command) =>
+    spyOnSend(client).mockImplementation((command) =>
       Promise.resolve({
         jsonrpc: '2.0',
         id: command.id,
@@ -456,7 +457,7 @@ describe('tool list across connections', () => {
     vi.spyOn(client, 'listHarnesses')
       .mockResolvedValueOnce({ harnesses: ['claude'], workdir_aliases: ['old'] })
       .mockReturnValueOnce(next.promise)
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     const t = createTranslator('en')
     render(
       <I18nContext value={t}>
@@ -536,7 +537,7 @@ describe('sessions the core cannot keep', () => {
 
   it('shows a pending close and sends session.close from its button', async () => {
     const client = createFakeCoreClient(CATALOG)
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     const t = createTranslator('pt-BR')
     render(
       <I18nContext value={t}>
@@ -583,7 +584,7 @@ describe('sessions the core cannot keep', () => {
       created(client, 'session-a', 'Session A')
       client.end('session/session-a', -32013)
     })
-    vi.spyOn(client, 'send').mockImplementation((command) =>
+    spyOnSend(client).mockImplementation((command) =>
       Promise.resolve({
         jsonrpc: '2.0',
         id: command.id,
@@ -610,7 +611,7 @@ describe('sessions the core cannot keep', () => {
       created(client, 'session-a', 'Session A')
       client.end('session/session-a', -32013)
     })
-    vi.spyOn(client, 'send').mockImplementation((command) =>
+    spyOnSend(client).mockImplementation((command) =>
       Promise.resolve<CommandResponseV2>(
         command.method === 'session.open'
           ? { jsonrpc: '2.0', id: command.id, error: { code: -1, message: 'refused' } }
@@ -637,7 +638,7 @@ describe('sessions the core cannot keep', () => {
     act(() => {
       client.end('session/s-01', -32013)
     })
-    vi.spyOn(client, 'send').mockImplementation((command) =>
+    spyOnSend(client).mockImplementation((command) =>
       Promise.resolve({
         jsonrpc: '2.0',
         id: command.id,
@@ -716,7 +717,7 @@ describe('sessions the core cannot keep', () => {
     t = createTranslator('en'),
     props: Partial<Parameters<typeof App>[0]> = {},
   ) {
-    const send = vi.spyOn(client, 'send').mockImplementation(answer)
+    const send = spyOnSend(client).mockImplementation(answer)
     render(
       <I18nContext value={t}>
         <App client={client} live harnesses={['claude']} {...props} />
@@ -939,7 +940,7 @@ describe('sessions the core cannot keep', () => {
       }
       return stop
     })
-    vi.spyOn(client, 'send')
+    spyOnSend(client)
       .mockImplementationOnce((command) => Promise.resolve(accepted(command)))
       .mockImplementationOnce(
         () =>
@@ -986,7 +987,7 @@ describe('sessions the core cannot keep', () => {
     const client = createFakeCoreClient(CATALOG)
     const { ends } = trackSubscriptions(client)
     await renderClosing(client, ends, ['session-a'], [0])
-    vi.spyOn(client, 'send').mockImplementation((command) => refused(command, -32602))
+    spyOnSend(client).mockImplementation((command) => refused(command, -32602))
     fireEvent.click(screen.getByRole('button', { name: 'Close session' }))
     expect(await screen.findByText('No sessions.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -1028,7 +1029,7 @@ describe('sessions the core cannot keep', () => {
     const { ends } = trackSubscriptions(client)
     const t = createTranslator('en')
     const answer = deferred()
-    const send = vi.spyOn(client, 'send').mockReturnValue(answer.promise)
+    const send = spyOnSend(client).mockReturnValue(answer.promise)
     const { rerender } = render(
       <I18nContext value={t}>
         <App client={client} live harnesses={['claude']} />
@@ -1103,7 +1104,7 @@ describe('sessions the core cannot keep', () => {
       const { ends } = trackSubscriptions(client)
       await renderClosing(client, ends, ['session-a'], [0])
       const answer = deferred()
-      const send = vi.spyOn(client, 'send').mockImplementation(() => answer.promise)
+      const send = spyOnSend(client).mockImplementation(() => answer.promise)
       fireEvent.click(screen.getByRole('button', { name: 'Close session' }))
       await act(() => vi.advanceTimersByTimeAsync(50))
       expect(screen.getByRole('alert')).toBeInTheDocument()
@@ -1123,9 +1124,9 @@ describe('sessions the core cannot keep', () => {
       await renderClosing(client, ends, ['session-a'], [0])
       const answers = [deferred(), deferred()]
       let call = 0
-      const send = vi
-        .spyOn(client, 'send')
-        .mockImplementation(() => (answers[call++] ?? deferred()).promise)
+      const send = spyOnSend(client).mockImplementation(
+        () => (answers[call++] ?? deferred()).promise,
+      )
       fireEvent.click(screen.getByRole('button', { name: 'Close session' }))
       await act(() => vi.advanceTimersByTimeAsync(50))
       fireEvent.click(screen.getByRole('button', { name: 'Close session' }))
@@ -1152,8 +1153,7 @@ describe('sessions the core cannot keep', () => {
       await renderClosing(client, ends, ['session-a'], [0])
       const firstAnswer = deferred()
       const retryAnswer = deferred()
-      const send = vi
-        .spyOn(client, 'send')
+      const send = spyOnSend(client)
         .mockReturnValueOnce(firstAnswer.promise)
         .mockReturnValueOnce(retryAnswer.promise)
       const close = screen.getByRole('button', { name: 'Close session' })
@@ -1182,8 +1182,7 @@ describe('sessions the core cannot keep', () => {
       await renderClosing(client, ends, ['session-a', 'session-b'], [0, 1])
       const answerA = deferred()
       const answerB = deferred()
-      const send = vi
-        .spyOn(client, 'send')
+      const send = spyOnSend(client)
         .mockReturnValueOnce(answerA.promise)
         .mockReturnValueOnce(answerB.promise)
       fireEvent.click(screen.getByRole('button', { name: 'Close session' }))
@@ -1211,7 +1210,7 @@ describe('sessions the core cannot keep', () => {
       const client = createFakeCoreClient(CATALOG)
       const { ends } = trackSubscriptions(client)
       await renderClosing(client, ends, ['session-a', 'session-b'], [0, 1])
-      const send = vi.spyOn(client, 'send').mockImplementation(() => new Promise(() => undefined))
+      const send = spyOnSend(client).mockImplementation(() => new Promise(() => undefined))
       const closeA = screen.getByRole('button', { name: 'Close session' })
       // Os dois cliques chegam antes de a tela atualizar o botão.
       act(() => {
@@ -1235,7 +1234,7 @@ describe('sessions the core cannot keep', () => {
       const { ends } = trackSubscriptions(client)
       await renderClosing(client, ends, ['session-a', 'session-b'], [0, 1])
       const answer = deferred()
-      const send = vi.spyOn(client, 'send').mockImplementation(() => answer.promise)
+      const send = spyOnSend(client).mockImplementation(() => answer.promise)
       fireEvent.click(screen.getByRole('button', { name: 'Close session' }))
       fireEvent.click(screen.getByRole('button', { name: /Session B/ }))
       const closeB = screen.getByRole('button', { name: 'Close session' })
@@ -1297,7 +1296,7 @@ describe('sessions the core cannot keep', () => {
 
   it('shows a session that timed out while starting', async () => {
     const client = createFakeCoreClient(CATALOG)
-    vi.spyOn(client, 'send').mockImplementation((command) =>
+    spyOnSend(client).mockImplementation((command) =>
       Promise.resolve({
         jsonrpc: '2.0',
         id: command.id,
@@ -1345,7 +1344,7 @@ describe('session streams across connections', () => {
   })
   /** Abre uma sessão pelo botão e entrega o evento de criação dela. */
   async function openSession(client: FakeCoreClient) {
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     const view = render(
       <I18nContext value={createTranslator('en')}>
         <App client={client} live />
@@ -1455,7 +1454,7 @@ describe('session streams across connections', () => {
     })
     expect(screen.getByRole('button', { name: /Opened here/ })).toHaveTextContent('Ended')
     const close = screen.getByRole('button', { name: 'Close session' })
-    const send = vi.spyOn(client, 'send').mockImplementationOnce((command) =>
+    const send = spyOnSend(client).mockImplementationOnce((command) =>
       Promise.resolve({
         jsonrpc: '2.0',
         id: command.id,
@@ -1500,7 +1499,7 @@ describe('session streams across connections', () => {
   it('follows every opened session again after a subscription ends the connection', async () => {
     const client = createFakeCoreClient(CATALOG)
     const { id: first } = await openSession(client)
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     const button = screen.getByRole('button', { name: 'Open claude' })
     fireEvent.click(button)
     await waitFor(() => {
@@ -1661,7 +1660,7 @@ describe('session streams across connections', () => {
       expect(button).toBeEnabled()
     })
     const subscribe = vi.spyOn(client, 'subscribe')
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     await reconnect(false)
     fireEvent.click(button)
     await act(async () => {
@@ -1888,7 +1887,7 @@ describe('typing stays in the chosen terminal', () => {
 
   async function renderTwo(props: Partial<Parameters<typeof App>[0]> = {}) {
     const client = createFakeCoreClient(CATALOG)
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     render(
       <I18nContext value={createTranslator('en')}>
         <App

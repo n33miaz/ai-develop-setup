@@ -29,6 +29,8 @@ CONFIG = ROOT / "defaults" / "inbox.toml"
 MARKER = re.compile(r"\s*<!--\s*inbox:(\d+)\s*-->")
 HEADER = re.compile(r"^#\s.*<!--\s*inbox-rev:(\d+)\s*-->\s*$")
 BULLET = re.compile(r"^\s*(?:(?:[-*+]|\d{1,3}[.)])(?:\s+|$))?(?:\[([ xX])\](?:\s+|$))?")
+# `urn:ads:common:id:1`: a priority name leaves the inbox only as an identifier.
+PUBLIC_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 DUE = re.compile(r"(?:^|\s)due:(\d{4}-\d{2}-\d{2})$")
 
 TOAST_MODES = ("off", "urgent", "all")
@@ -76,7 +78,7 @@ def load_config(path=CONFIG, overrides=None):
         # A custom config written before these sections existed keeps working.
         with open(CONFIG, "rb") as fh:
             defaults = tomllib.load(fh)
-        for section in ("handoff", "notify", "schedule"):
+        for section in ("handoff", "counts", "notify", "schedule"):
             config[section] = {**defaults[section], **config.get(section, {})}
         return _checked_config(config, overrides)
     except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
@@ -99,10 +101,10 @@ def _checked_config(config, overrides):
         raise InboxError("paths.store, paths.markdown and paths.lock must be non-empty strings")
     paths = {k: Path(os.path.realpath(os.path.expanduser(config["paths"][k]))) for k in names}
     # Derived from the store, so an inbox elsewhere never shares the record of the default one.
-    for key, suffix in (("notified", ".notified"), ("notify_lock", ".notify-lock")):
+    for key, suffix in (("notified", ".notified"), ("notify_lock", ".notify-lock"), ("counts", ".counts")):
         paths[key] = paths["store"].with_name(paths["store"].name + suffix)
     if len({os.path.normcase(p) for p in paths.values()}) != len(paths):
-        raise InboxError("store, markdown, lock and the notification files must be different files")
+        raise InboxError("store, markdown, lock, counts and the notification files must be different files")
     config["paths"] = paths
     title = config["markdown"]["title"]
     if not isinstance(title, str) or not title.strip() or title != title.strip() or "<!--" in title or len(title.splitlines()) != 1:
@@ -123,6 +125,7 @@ def _checked_config(config, overrides):
     _positive_int(config["handoff"]["max_lines"], "handoff.max_lines", 1, 8)
     _positive_int(config["handoff"]["max_line_chars"], "handoff.max_line_chars", 20)
     _positive_int(config["handoff"]["due_soon_days"], "handoff.due_soon_days", 0)
+    _positive_int(config["counts"]["recent_days"], "counts.recent_days", 1, 3650)
     notify = config["notify"]
     if notify["toast"] not in TOAST_MODES:
         raise InboxError("notify.toast must be one of: %s" % ", ".join(TOAST_MODES))
@@ -457,6 +460,13 @@ def capped(line, limit):
     return line if len(line) <= limit else line[: limit - 3].rstrip() + "..."
 
 
+def days_until(value, today):
+    """Days from `today` to an ISO date, negative in the past, or None when it is not a date."""
+    if not isinstance(value, str) or not valid_date(value):
+        return None
+    return (datetime.date.fromisoformat(value) - today).days
+
+
 def handoff_lines(store, config, today):
     """One line of counts, then the urgent, overdue and due-soon items, within the configured limits."""
     settings = config["handoff"]
@@ -466,7 +476,7 @@ def handoff_lines(store, config, today):
     overdue = soon = 0
     for item in items:
         due, label = item["due"], item["priority"]
-        days = (datetime.date.fromisoformat(due) - today).days if due and valid_date(due) else None
+        days = days_until(due, today)
         late = days is not None and days < 0
         near = days is not None and 0 <= days <= settings["due_soon_days"]
         overdue += late
@@ -500,6 +510,76 @@ def print_handoff(config_path, overrides):
     print("\n".join(lines))
     for warning in warnings:
         print("inbox: warning: %s" % warning, file=sys.stderr)
+    return 0
+
+
+def inbox_counts(store, config, now):
+    """The `urn:ads:record:inbox-counts:1` record: numbers and priority names, never item text."""
+    soon, recent = config["handoff"]["due_soon_days"], config["counts"]["recent_days"]
+    names = list(dict.fromkeys(config["items"]["priorities"]))
+    if len(names) > 64 or not all(PUBLIC_NAME.fullmatch(name) for name in names):
+        raise InboxError("the counts need at most 64 priorities named with letters, digits, dots, dashes, _ or :")
+    items = open_items(store, config)
+    priorities = Counter(item["priority"] for item in items)
+    due = [days for days in (days_until(item["due"], now.date()) for item in items) if days is not None]
+    ages = Counter()
+    for item in items:
+        days = days_until(item.get("created"), now.date())
+        # A date ahead of the clock counts as today.
+        ages["undated" if days is None else "today" if days >= 0 else "recent" if -days <= recent else "older"] += 1
+    return {
+        "version": 1,
+        "counted_at": now.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "open": len(items),
+        "by_priority": [{"priority": name, "count": priorities[name]} for name in names],
+        "other_priority": sum(count for name, count in priorities.items() if name not in names),
+        "overdue": sum(days < 0 for days in due),
+        "due_soon": sum(0 <= days <= soon for days in due),
+        "due_soon_days": soon,
+        "by_age": {name: ages[name] for name in ("today", "recent", "older", "undated")},
+        "recent_days": recent,
+    }
+
+
+def _holds_counts(path):
+    """Whether `path` is free or holds a counts record: the name can be a file of another inbox."""
+    try:
+        record = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return True
+    except ValueError:
+        return False
+    return isinstance(record, dict) and {"counted_at", "by_age"} <= record.keys()
+
+
+def publish_counts(config, clock=lambda: datetime.datetime.now().astimezone()):
+    """Write the counts the dashboard shows; without a readable inbox, remove them instead."""
+    paths = config["paths"]
+    if not any(paths[key].exists() for key in ("store", "markdown", "counts")):
+        return
+    with locked(config):
+        if not _holds_counts(paths["counts"]):
+            raise InboxError("%s is not a counts file; it was left untouched" % paths["counts"])
+        if not any(paths[key].exists() for key in ("store", "markdown")):
+            paths["counts"].unlink(missing_ok=True)
+            return
+        try:
+            store = load_store(paths["store"])
+            import_edits(store, read_text(paths["markdown"]), config)
+            record = json.dumps(inbox_counts(store, config, clock()), indent=2) + "\n"
+            write_atomic(paths["counts"], record, config["sync"]["write_attempts"])
+        except (InboxError, OSError):
+            paths["counts"].unlink(missing_ok=True)
+            raise
+
+
+def try_publish_counts(config):
+    """Publish after a command that already took effect: a failure here is only reported."""
+    try:
+        publish_counts(config)
+    except (InboxError, OSError) as error:
+        print("inbox: dashboard counts not updated: %s" % one_line(str(error)), file=sys.stderr)
+        return 1
     return 0
 
 
@@ -673,13 +753,13 @@ def run_checks(config):
 
 def print_scheduled(config_path, overrides):
     """What the scheduled task runs: the checks, then the daily notification."""
-    code = 0
+    code, config = 0, None
     try:
         config = load_config(config_path, overrides)
         # An unused inbox is not created by a run nobody is watching.
         if not any(config["paths"][key].exists() for key in ("store", "markdown")):
             print("scheduled: no inbox yet")
-            return 0
+            return try_publish_counts(config)
         closed, warnings = run_checks(config)
         print("closed %d" % len(closed))
         for warning in warnings:
@@ -687,6 +767,8 @@ def print_scheduled(config_path, overrides):
     except Exception as error:  # a failed check run must not cost the notification
         print("inbox: checks failed: %s" % (one_line(str(error)) or type(error).__name__), file=sys.stderr)
         code = 1
+    if config is not None:
+        code = max(code, try_publish_counts(config))
     return max(code, print_notify(config_path, overrides))
 
 
@@ -761,6 +843,7 @@ def main(argv=None):
             print("inbox: %s" % error, file=sys.stderr)
             return 1
         return 0
+    config = None
     try:
         config = load_config(args.config, overrides)
         if args.command == "add":
@@ -787,6 +870,10 @@ def main(argv=None):
     except (InboxError, OSError) as error:
         print("inbox: %s" % error, file=sys.stderr)
         return 1
+    finally:
+        # Also after a failure: counts of an inbox that no longer reads must not stay on the dashboard.
+        if config is not None and args.command != "list":
+            try_publish_counts(config)
     for warning in warnings:
         print("inbox: warning: %s" % warning, file=sys.stderr)
     return 0

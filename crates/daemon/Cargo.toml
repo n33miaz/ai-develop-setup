@@ -32,7 +32,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
-time = { workspace = true }
+time = { workspace = true, features = ["parsing"] }
 toml = { workspace = true }
 tokio-tungstenite = { workspace = true }
 zeroize = { workspace = true }

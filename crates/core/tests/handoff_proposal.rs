@@ -1,10 +1,12 @@
 use std::num::NonZeroU64;
 
 use ads_contracts::{
-    CommonIdV1, EventSessionHandoffProposedV2, EventSessionHandoffProposedV2Data,
-    EventSessionHandoffProposedV2DataNumber as Number,
+    CommonIdV1, CommonTimestampV1, EventSessionHandoffProposedV2,
+    EventSessionHandoffProposedV2Data, EventSessionHandoffProposedV2DataNumber as Number,
 };
 use ads_core::handoff::{ContextUsage, DEFAULT_POLICY, HandoffPolicy};
+use ads_core::handoff_check::{CheckFailure, FileAccess};
+use ads_core::handoff_document::{HandoffDocument, HandoffInput, Location, NextStep, generate};
 use ads_core::handoff_proposal::{ProposalError, proposed};
 use serde_json::Value;
 
@@ -30,6 +32,35 @@ fn usage(used: u64, capacity: u64) -> Option<ContextUsage> {
     })
 }
 
+fn document(number: u64, previous: Option<&str>) -> Option<HandoffDocument> {
+    let input = HandoffInput {
+        lineage: id("project-a"),
+        current_number: number,
+        previous_document_id: previous.map(id),
+        document_id: id("document-next"),
+        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z".to_owned()).unwrap(),
+        goal: "parser merged".to_owned(),
+        open_work: vec![],
+        next_step: NextStep {
+            action: "run the tests".to_owned(),
+            place: "crates/core".to_owned(),
+            check: "they pass".to_owned(),
+        },
+        decisions: vec![],
+        rules_in_force: vec![],
+        locations: vec![Location {
+            label: "notes".to_owned(),
+            place: "notes.md".to_owned(),
+        }],
+        recovery: "resume in the source session".to_owned(),
+    };
+    Some(generate(&input).unwrap().0)
+}
+
+fn readable(_: &str) -> FileAccess {
+    FileAccess::Readable
+}
+
 fn first(
     policy: &HandoffPolicy,
     usage: Option<ContextUsage>,
@@ -40,6 +71,8 @@ fn first(
         usage,
         Number::new(1).unwrap(),
         None,
+        || document(1, None),
+        readable,
     )
     .unwrap()
 }
@@ -111,6 +144,8 @@ fn rejects_a_predecessor_of_the_first_session() {
             usage(used, 100),
             Number::new(1).unwrap(),
             Some(id("document-1")),
+            || None,
+            readable,
         );
         assert!(
             matches!(result, Err(ProposalError::FirstWithPredecessor)),
@@ -128,6 +163,8 @@ fn rejects_a_later_session_without_predecessor() {
             usage(used, 100),
             Number::new(number).unwrap(),
             None,
+            || None,
+            readable,
         );
         assert!(
             matches!(result, Err(ProposalError::MissingPredecessor)),
@@ -148,6 +185,8 @@ fn built_events_match_the_contract() {
             usage(839, 1000),
             Number::new(number).unwrap(),
             previous.map(id),
+            || document(number, previous),
+            readable,
         )
         .unwrap()
         .unwrap();
@@ -158,4 +197,66 @@ fn built_events_match_the_contract() {
         serde_json::from_value::<EventSessionHandoffProposedV2>(event.clone()).unwrap();
         ads_contracts::reencode(URN, event).unwrap().unwrap();
     }
+}
+
+fn offer(
+    policy: &HandoffPolicy,
+    used: u64,
+    document: impl FnOnce() -> Option<HandoffDocument>,
+    access: FileAccess,
+) -> Result<Option<EventSessionHandoffProposedV2Data>, ProposalError> {
+    proposed(
+        policy,
+        id("session-1"),
+        usage(used, 100),
+        Number::new(1).unwrap(),
+        None,
+        document,
+        |_| access,
+    )
+}
+
+#[test]
+fn withholds_the_proposal_until_the_cold_check_passes() {
+    let result = offer(
+        &policy("propose", 80),
+        90,
+        || document(1, None),
+        FileAccess::Unreadable,
+    );
+    let Err(ProposalError::ColdCheck(failures)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(failures, [CheckFailure::UnreadableFile { file: 1 }]);
+}
+
+#[test]
+fn offers_nothing_without_the_document_of_this_session() {
+    let policy = policy("propose", 80);
+    let missing = offer(&policy, 90, || None, FileAccess::Readable);
+    assert!(
+        matches!(missing, Err(ProposalError::MissingDocument)),
+        "{missing:?}"
+    );
+    let other = offer(
+        &policy,
+        90,
+        || document(2, Some("document-1")),
+        FileAccess::Readable,
+    );
+    assert!(
+        matches!(other, Err(ProposalError::OtherDocument)),
+        "{other:?}"
+    );
+}
+
+#[test]
+fn asks_for_no_document_when_no_handoff_is_due() {
+    let result = offer(
+        &policy("propose", 80),
+        10,
+        || panic!("not due"),
+        FileAccess::Readable,
+    );
+    assert_eq!(result.unwrap(), None);
 }

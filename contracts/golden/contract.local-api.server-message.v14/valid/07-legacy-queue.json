@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "result": {
+    "queue_id": "queue-01",
+    "state": "stopped",
+    "policy": null,
+    "tasks": [
+      {
+        "id": "task-01",
+        "title": null,
+        "workspace_alias": "docs",
+        "tool": null,
+        "state": "queued"
+      }
+    ],
+    "more_tasks": false
+  }
+}

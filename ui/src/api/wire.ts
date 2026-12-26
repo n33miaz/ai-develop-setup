@@ -2,22 +2,23 @@ import * as validators from 'virtual:wire-validators'
 import type {
   CommandApprovalListResponseV4,
   CommandHarnessListResponseV2,
+  CommandInboxGetResponseV1,
   CommandOrganizeApplyResponseV1,
   CommandOrganizePlanResponseV1,
   CommandQueueConfiguredResponseV1,
   CommandQueueGetResponseV3,
   CommandRequestV1,
   CommandUsageGetResponseV1,
-  ContractLocalApiServerMessageV13,
+  ContractLocalApiServerMessageV14,
 } from './contracts'
 
 function validate(urn: string, value: unknown): boolean {
   return validators[urn.replace(/[^a-zA-Z0-9]/g, '_')]?.(value) === true
 }
 
-export function isServerMessage(value: unknown): value is ContractLocalApiServerMessageV13 {
-  if (!validate('urn:ads:contract:local-api.server-message:13', value)) return false
-  const message = value as ContractLocalApiServerMessageV13
+export function isServerMessage(value: unknown): value is ContractLocalApiServerMessageV14 {
+  if (!validate('urn:ads:contract:local-api.server-message:14', value)) return false
+  const message = value as ContractLocalApiServerMessageV14
   if ('jsonrpc' in message) return true
   const event = message
   if (event.type.startsWith('urn:ads:event:session.')) {
@@ -52,6 +53,10 @@ export function isUsageGet(value: unknown): value is CommandUsageGetResponseV1 {
   return validate('urn:ads:command:usage.get.response:1', value)
 }
 
+export function isInboxGet(value: unknown): value is CommandInboxGetResponseV1 {
+  return validate('urn:ads:command:inbox.get.response:1', value)
+}
+
 export function isOrganizePlan(value: unknown): value is CommandOrganizePlanResponseV1 {
   return validate('urn:ads:command:organize.plan.response:1', value)
 }
@@ -69,6 +74,7 @@ const RESPONSES = new Map<string, (value: unknown) => boolean>([
   ['queue.get', isQueueGet],
   ['queue.configured', isQueueConfigured],
   ['usage.get', isUsageGet],
+  ['inbox.get', isInboxGet],
   ['approval.list', isApprovalList],
   ['organize.plan', isOrganizePlan],
   ['organize.apply', isOrganizeApply],
@@ -98,6 +104,7 @@ export const LOCAL_METHODS: readonly string[] = [
   'approval.list',
   'approval.answer',
   'usage.get',
+  'inbox.get',
   'session.open',
   'session.write',
   'session.resize',

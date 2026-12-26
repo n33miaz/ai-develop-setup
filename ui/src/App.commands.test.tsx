@@ -5,6 +5,7 @@ import { createFakeCoreClient, decodeBase64 } from './api'
 import { isLocalCommand } from './api/wire'
 import { createTranslator, I18nContext } from './i18n'
 import { sampleSessionEvents } from './sample/data'
+import { spyOnSend } from './test/send'
 
 vi.mock('./components/Terminal/Terminal', () => ({
   Terminal: ({
@@ -26,7 +27,7 @@ describe('live terminal commands', () => {
     const client = createFakeCoreClient()
     const t = createTranslator('en')
     for (const draft of sampleSessionEvents(t)) client.emit(draft)
-    const send = vi.spyOn(client, 'send')
+    const send = spyOnSend(client)
     render(
       <I18nContext value={t}>
         <App client={client} live sessionStreams={['session/session-a']} />
@@ -54,15 +55,13 @@ describe('live terminal commands', () => {
     const t = createTranslator('en')
     for (const draft of sampleSessionEvents(t)) client.emit(draft)
     let refuse = true
-    const send = vi
-      .spyOn(client, 'send')
-      .mockImplementation((command) =>
-        Promise.resolve(
-          refuse
-            ? { jsonrpc: '2.0', id: command.id, error: { code: -32602, message: 'refused' } }
-            : { jsonrpc: '2.0', id: command.id, result: { accepted: true, replayed: false } },
-        ),
-      )
+    const send = spyOnSend(client).mockImplementation((command) =>
+      Promise.resolve(
+        refuse
+          ? { jsonrpc: '2.0', id: command.id, error: { code: -32602, message: 'refused' } }
+          : { jsonrpc: '2.0', id: command.id, result: { accepted: true, replayed: false } },
+      ),
+    )
     render(
       <I18nContext value={t}>
         <App client={client} live sessionStreams={['session/session-a']} />
@@ -92,15 +91,13 @@ describe('live terminal commands', () => {
     const t = createTranslator('en')
     for (const draft of sampleSessionEvents(t)) client.emit(draft)
     let refuse = true
-    const send = vi
-      .spyOn(client, 'send')
-      .mockImplementation((command) =>
-        Promise.resolve(
-          refuse
-            ? { jsonrpc: '2.0', id: command.id, error: { code: -32602, message: 'refused' } }
-            : { jsonrpc: '2.0', id: command.id, result: { accepted: true, replayed: false } },
-        ),
-      )
+    const send = spyOnSend(client).mockImplementation((command) =>
+      Promise.resolve(
+        refuse
+          ? { jsonrpc: '2.0', id: command.id, error: { code: -32602, message: 'refused' } }
+          : { jsonrpc: '2.0', id: command.id, result: { accepted: true, replayed: false } },
+      ),
+    )
     render(
       <I18nContext value={t}>
         <App client={client} live sessionStreams={['session/session-a']} />

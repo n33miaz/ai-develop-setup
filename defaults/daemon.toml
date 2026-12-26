@@ -51,3 +51,11 @@ queue_text_max_wait_ms = 30000
 # de login, e um Enter automático o aceitaria. De 1 a 300000.
 queue_text_submit = false
 queue_text_submit_delay_ms = 500
+
+# Arquivo de contagens que `tools/inbox.py` publica ao lado do armazenamento da caixa de entrada
+# (docs/inbox.md). O daemon lê só esse arquivo, nunca o texto dos itens. Caminho absoluto, `~/` para a
+# pasta do usuário ou vazio para não ler.
+inbox_counts_file = "~/.ai-develop-setup/inbox/inbox.json.counts"
+# Contagem mais antiga que isto, em minutos, aparece como indisponível: o que venceu e a idade dos itens
+# mudam com o dia. De 1 a 525600; padrão de um dia.
+inbox_counts_max_age_minutes = 1440

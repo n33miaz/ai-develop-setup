@@ -2,6 +2,11 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-26
+
+- Contratos novos (`:1`): registro `record.inbox-counts`, com as contagens da caixa de entrada por urgência e idade, comando `inbox.get`, só com `_meta`, e a resposta `inbox.get.response`, com o registro ou `null`. O texto dos itens fica de fora.
+- `local-api.server-message:14` acrescenta à `:13` a resposta de `inbox.get`. As versões anteriores continuam legíveis.
+
 ## 2026-12-24
 
 - Versão nova `command.queue.get.response:3`: acrescenta `tasks` (id, título, apelido da pasta, ferramenta, estado e motivo da falha, quando houver) e `more_tasks`. `contract.local-api.server-message:13` a usa no lugar da `:2`.

@@ -4,7 +4,7 @@ mod recover;
 
 use ads_contracts::daemon_exit::HOST_UNAVAILABLE;
 use ads_core::vault::Vault;
-use ads_daemon::api::{ApiError, LocalApi};
+use ads_daemon::api::{ApiError, InboxFile, LocalApi};
 use ads_daemon::pty_client::{ClientConfig, ClientError, PtyClient};
 use ads_daemon::startup::{InstanceLock, attach_product_controls, load_config};
 use ads_daemon::tool_launcher::ToolLauncher;
@@ -84,9 +84,14 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         .map_err(|_| ClientError::Transport)??;
         let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
         let max_list_bytes = config.approval_list_max_bytes;
+        let inbox = InboxFile::from_config(&config, std::env::home_dir().as_deref());
         let api = LocalApi::bind(config, host, Arc::new(launcher)).await?;
         let api = match api_calls {
             Some(calls) => api.with_usage(calls),
+            None => api,
+        };
+        let api = match inbox {
+            Some(file) => api.with_inbox(Arc::new(file)),
             None => api,
         };
         // A readiness check must not migrate the user's database nor start queued tasks.

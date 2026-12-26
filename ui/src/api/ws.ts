@@ -70,6 +70,7 @@ const EXPIRING = new Set([
   'queue.configured',
   'approval.list',
   'usage.get',
+  'inbox.get',
 ])
 
 /** Quantos ids vencidos são lembrados para descartar a resposta tardia. */

@@ -67,6 +67,31 @@ pub enum Section {
     Recovery,
 }
 
+impl Section {
+    /// In the order the document renders them.
+    pub const ALL: [Self; 7] = [
+        Self::Goal,
+        Self::OpenWork,
+        Self::NextStep,
+        Self::Decisions,
+        Self::RulesInForce,
+        Self::Locations,
+        Self::Recovery,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Goal => "Goal",
+            Self::OpenWork => "Open work",
+            Self::NextStep => "Next first step",
+            Self::Decisions => "Decisions",
+            Self::RulesInForce => "Rules in force",
+            Self::Locations => "Where things are",
+            Self::Recovery => "Recovery",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentError {
     Chain(ChainError),
@@ -159,15 +184,16 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
         ("Check", &step.check),
     ]
     .map(|(label, text)| format!("{label}: {}", escape_markdown(text, false)));
-    for (title, items) in [
-        ("Goal", vec![escape_markdown(&input.goal, true)]),
-        ("Open work", rendered(&input.open_work)),
-        ("Next first step", next_step.to_vec()),
-        ("Decisions", rendered_decisions),
-        ("Rules in force", rendered(&input.rules_in_force)),
-        ("Where things are", rendered_places),
-        ("Recovery", vec![escape_markdown(&input.recovery, true)]),
-    ] {
+    for (section, items) in Section::ALL.into_iter().zip([
+        vec![escape_markdown(&input.goal, true)],
+        rendered(&input.open_work),
+        next_step.to_vec(),
+        rendered_decisions,
+        rendered(&input.rules_in_force),
+        rendered_places,
+        vec![escape_markdown(&input.recovery, true)],
+    ]) {
+        let title = section.title();
         write!(markdown, "\n## {title}\n\n").expect("writing to a String cannot fail");
         if items.is_empty() {
             markdown.push_str("- none\n");

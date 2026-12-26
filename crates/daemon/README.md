@@ -209,12 +209,17 @@ confere de novo se o programa e a pasta existem no momento de abrir a sessão.
 Como só lê, não passa pela cache de idempotência: repetir a chave devolve a
 lista de novo, nunca `replayed`. `api::Launcher::catalog` fornece a lista; o
 padrão é vazio, como em `DisabledLauncher`. O daemon escreve a
-`local-api.server-message:13`, que inclui a resposta sobre pastas indisponíveis,
+`local-api.server-message:14`, que inclui a resposta sobre pastas indisponíveis,
 `queue.get.response:3`, `queue.configured.response:1` e a listagem
 `approval.list.response:4`.
 A resposta de `harness.list` é enviada quando o cliente a solicita. Um daemon
 anterior ao comando o recusa com `METHOD_NOT_FOUND`, e a interface mostra que
 o daemon precisa ser atualizado.
+
+`inbox.get` devolve `{"counts": ...}` lido do arquivo de `inbox_counts_file` a cada pedido
+([contagens no painel](../../docs/inbox.md#contagens-no-painel)); `counts` é `null` sem arquivo, com
+arquivo inválido ou com contagem mais antiga que `inbox_counts_max_age_minutes`. Só lê e não passa
+pela cache de idempotência.
 
 ## Fila de tarefas
 
