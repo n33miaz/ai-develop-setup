@@ -149,6 +149,11 @@ fn diff_output_can_be_included() {
     for command in ["git diff", "git log -p", "git status -v"] {
         assert_eq!(decide(&policy, command), Ok(()), "{command}");
     }
+    let policy = policy.without_diffs();
+    for command in ["git diff", "git log -p", "git status -v"] {
+        assert_eq!(decide(&policy, command), Err(Refusal::Diff), "{command}");
+    }
+    assert_eq!(decide(&policy, "git log"), Ok(()));
 }
 
 #[test]
