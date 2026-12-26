@@ -232,6 +232,37 @@ fn an_intact_package_is_installed_and_made_current() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn the_status_line_program_is_installed_and_removed_with_its_version() {
+    let scratch = Scratch::new("status-line");
+    let programs = ["ads-status-line.exe"];
+    write_package_with(
+        &scratch,
+        "pkg",
+        BUILD,
+        "2030-01-02T03:04:05Z",
+        CONTENT,
+        &programs,
+    );
+    let output = scratch.apply(&["--consent"]);
+    assert!(output.status.success(), "{output:?}");
+    let version = scratch
+        .0
+        .join("local/ai-develop-setup/versions")
+        .join(BUILD);
+    let installed = version.join("ads-status-line.exe");
+    assert_eq!(
+        fs::read(&installed).unwrap(),
+        fs::read(scratch.0.join("pkg/ads-status-line.exe")).unwrap()
+    );
+
+    let removed = scratch.run(&["--uninstall-apply", "--consent"]);
+
+    assert!(!installed.exists(), "{removed:?}");
+    assert!(!version.exists(), "{removed:?}");
+}
+
 #[test]
 fn a_blocked_package_exits_with_an_error_and_writes_nothing() {
     let scratch = Scratch::new("blocked");

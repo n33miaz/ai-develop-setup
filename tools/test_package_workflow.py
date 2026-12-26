@@ -5,8 +5,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
+import build_package  # noqa: E402
 from workflow_testkit import (  # noqa: E402
     DEVELOP_SAVE,
+    ROOT,
     WORKFLOWS,
     missing_trigger_paths,
     repository_files,
@@ -34,6 +37,21 @@ class PackageWorkflowTest(unittest.TestCase):
     def step(self, action):
         [found] = [step for step in self.steps if f"uses: {action}@" in step]
         return found
+
+    def test_windows_package_builds_and_stages_every_component(self):
+        job = self.jobs["package-windows"]
+        [build] = re.findall(r"cargo build .*--bins", job)
+        [listed] = re.findall(r"\$components = @\(([^)]*)\)", job)
+        self.assertEqual(tuple(re.findall(r"'(ads-[a-z-]+)'", listed)), build_package.WINDOWS_COMPONENTS)
+        built = re.findall(r"-p (\S+)", build)
+        for name in build_package.WINDOWS_COMPONENTS:
+            # A program under src/bin belongs to the crate around it; the others name their crate.
+            sources = list(ROOT.glob(f"crates/**/src/bin/{name}.rs"))
+            crate = name
+            if sources:
+                manifest = (sources[0].parents[2] / "Cargo.toml").read_text(encoding="utf-8")
+                crate = re.search(r'(?m)^name = "([^"]+)"', manifest)[1]
+            self.assertIn(crate, built, name)
 
     def test_no_build_restores_a_rust_cache(self):
         self.assertNotIn("rust-cache", self.text)
