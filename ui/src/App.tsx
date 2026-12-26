@@ -34,6 +34,7 @@ import { Sidebar } from './components/Sidebar/Sidebar'
 import { CommandRefusal, queueApprovals } from './api/queueApprovals'
 import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
+import { RemoteAccessPanel } from './components/RemoteAccessPanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
 import panel from './components/Panel.module.css'
 import { ignoreHeldPress } from './components/usePanelRequest'
@@ -831,6 +832,7 @@ export function App({
       {live && connection === 'connected' && (
         <QueueAndApprovals key={generation} api={controls} catalog={listed} />
       )}
+      <RemoteAccessPanel />
       <div className={styles.body}>
         <Sidebar
           id={sidebarId}
