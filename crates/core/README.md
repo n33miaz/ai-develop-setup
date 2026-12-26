@@ -439,7 +439,7 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 | `case_sensitive_paths` | `false` | Diferencia maiúsculas na comparação de caminhos. |
 | `proxy_telemetry` | `false` (também quando a chave falta) | Com `false`, a opção só é ligada junto com as variáveis que desligam a telemetria do compactador. |
 
-As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Um caminho que começa com `/` e não informa a unidade é comparado com as pastas restritas de qualquer unidade. Um caminho de dispositivo do Windows (`//./` ou `//?/`) conta como não resolvido. Nenhuma chave desliga essa exclusão.
+As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Um caminho que começa com `/` e não informa a unidade é comparado com as pastas restritas de qualquer unidade. Um caminho de dispositivo do Windows (`//./` ou `//?/`) conta como não resolvido. Com alguma pasta restrita, `decide` também recusa `ls -RL` e `git status -uall`, que listam o que está atrás dos links encontrados. Nenhuma chave desliga essa exclusão.
 
 `decide_setting` recusa papel desligado, lista de comandos vazia, pastas de trabalho não informadas e pasta de trabalho ou arquivo de configurações que toque uma pasta restrita.
 

@@ -1,0 +1,433 @@
+//! Runs the real program against folders of its own. Nothing here reads the settings of a tool.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+const POLICY: &str = include_str!("../../../../defaults/output-compaction.toml");
+const INSTRUCTIONS: &str = include_str!("../../../../defaults/instructions.toml");
+
+struct Sandbox {
+    root: PathBuf,
+    /// The value of each option, in the order given to the program.
+    options: Vec<(&'static str, String)>,
+}
+
+impl Sandbox {
+    /// `open` is a repository the sessions work in, `restricted` is beside it, and the executor
+    /// has the setting on.
+    fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("compaction-hook")
+            .join(name);
+        for folder in ["open/.git", "open/sub", "restricted/repo"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let sandbox = Self {
+            options: vec![
+                ("--role", "executor".to_owned()),
+                ("--policy", text(&root.join("policy.toml"))),
+                ("--instructions", text(&root.join("instructions.toml"))),
+                (
+                    "--compactor",
+                    env!("CARGO_BIN_EXE_ads-compaction-hook").to_owned(),
+                ),
+                ("--work-folder", text(&root.join("open"))),
+            ],
+            root,
+        };
+        sandbox.policy("enabled_roles = []", "enabled_roles = [\"executor\"]");
+        sandbox.restrict(&["restricted"]);
+        sandbox
+    }
+
+    fn path(&self, name: &str) -> String {
+        // The contract of the restricted folders refuses mixed separators.
+        text(&self.root.join(name).components().collect::<PathBuf>())
+    }
+
+    /// Writes the shipped policy with one change.
+    fn policy(&self, from: &str, to: &str) {
+        fs::write(self.root.join("policy.toml"), replaced(POLICY, from, to)).unwrap();
+    }
+
+    /// Writes the shipped instructions with these folders of the sandbox restricted.
+    fn restrict(&self, folders: &[&str]) {
+        let folders: Vec<String> = folders
+            .iter()
+            .map(|folder| format!("'{}'", self.path(folder)))
+            .collect();
+        let list = format!("\nrestricted_paths = [{}]\n", folders.join(", "));
+        let text = replaced(INSTRUCTIONS, "\nrestricted_paths = []\n", &list);
+        fs::write(self.root.join("instructions.toml"), text).unwrap();
+    }
+
+    fn set(&mut self, option: &str, value: &str) {
+        let found = self.options.iter_mut().find(|(name, _)| *name == option);
+        found.unwrap().1 = value.to_owned();
+    }
+
+    fn send(&self, payload: &[u8]) -> Output {
+        let options = self.options.iter();
+        let args: Vec<&str> = options
+            .flat_map(|(name, value)| [*name, value.as_str()])
+            .collect();
+        run(&args, payload)
+    }
+
+    fn call(&self, command: &str, cwd: &str) -> Output {
+        self.send(payload(command, &self.path(cwd)).to_string().as_bytes())
+    }
+
+    #[track_caller]
+    fn rewritten(&self, command: &str, cwd: &str) {
+        let answer = answer(&self.call(command, cwd));
+        let compactor = env!("CARGO_BIN_EXE_ads-compaction-hook");
+        assert_eq!(
+            answer["hookSpecificOutput"]["updatedInput"]["command"],
+            format!("'{compactor}' {command}")
+        );
+    }
+
+    #[track_caller]
+    fn unchanged(&self, command: &str, cwd: &str, reason: &str) {
+        assert_unchanged(&self.call(command, cwd), reason);
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+fn replaced(text: &str, from: &str, to: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    assert!(text.contains(from), "{from} not in defaults");
+    text.replace(from, to)
+}
+
+fn payload(command: &str, cwd: &str) -> Value {
+    json!({
+        "session_id": "s",
+        "transcript_path": "t",
+        "cwd": cwd,
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": command, "description": "d", "timeout": 5000 },
+        "tool_use_id": "u",
+    })
+}
+
+fn run(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-compaction-hook"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[track_caller]
+fn answer(output: &Output) -> Value {
+    let reason = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{reason}");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("no answer: {reason}"))
+}
+
+/// Exit code 0 and an empty standard output: the tool runs the command as it was written.
+#[track_caller]
+fn assert_unchanged(output: &Output, reason: &str) {
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim_end(),
+        format!("ads-compaction-hook: unchanged: {reason}")
+    );
+}
+
+#[test]
+fn a_listed_command_goes_through_the_compactor_and_keeps_its_other_fields() {
+    let sandbox = Sandbox::new("listed");
+    let compactor = env!("CARGO_BIN_EXE_ads-compaction-hook");
+    assert_eq!(
+        answer(&sandbox.call("git log -20", "open")),
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "updatedInput": {
+                "command": format!("'{compactor}' git log -20"),
+                "description": "d",
+                "timeout": 5000,
+            },
+        }})
+    );
+    for command in ["git status", "ls -la sub", "git -C sub log --format=%h:%s"] {
+        sandbox.rewritten(command, "open");
+    }
+}
+
+#[test]
+fn the_shipped_policy_changes_nothing() {
+    let sandbox = Sandbox::new("shipped");
+    fs::write(sandbox.root.join("policy.toml"), POLICY).unwrap();
+    sandbox.unchanged("git status", "open", "Refused(RoleDisabled)");
+}
+
+#[test]
+fn another_role_changes_nothing() {
+    let mut sandbox = Sandbox::new("role");
+    sandbox.set("--role", "reviewer");
+    sandbox.unchanged("git status", "open", "Refused(RoleDisabled)");
+}
+
+#[test]
+fn diffs_are_never_rewritten_even_when_the_policy_includes_them() {
+    let sandbox = Sandbox::new("diffs");
+    for include in ["include_diffs = false", "include_diffs = true"] {
+        let text = replaced(
+            POLICY,
+            "enabled_roles = []",
+            "enabled_roles = [\"executor\"]",
+        );
+        let text = replaced(&text, "include_diffs = false", include);
+        fs::write(sandbox.root.join("policy.toml"), text).unwrap();
+        for command in [
+            "git diff",
+            "git -C sub diff HEAD~1",
+            "git log -p",
+            "git status -v",
+        ] {
+            sandbox.unchanged(command, "open", "Refused(Diff)");
+        }
+        sandbox.unchanged("git status && git diff", "open", "Refused(Unrecognized)");
+        sandbox.unchanged("git show", "open", "Refused(Unrecognized)");
+        sandbox.rewritten("git log -3", "open");
+    }
+}
+
+#[test]
+fn commands_that_touch_a_restricted_folder_are_not_rewritten() {
+    let sandbox = Sandbox::new("restricted");
+    for cwd in ["restricted", "restricted/repo", ""] {
+        sandbox.unchanged("git status", cwd, "Refused(RestrictedFolder)");
+    }
+    for command in ["ls ../restricted", "git -C ../restricted/repo status"] {
+        sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");
+    }
+}
+
+#[test]
+fn a_restricted_work_folder_stops_every_command() {
+    let mut sandbox = Sandbox::new("work-folder");
+    sandbox.set("--work-folder", &sandbox.path("restricted/repo"));
+    sandbox.unchanged("git status", "open", "Refused(RestrictedFolder)");
+}
+
+#[test]
+fn a_repository_with_a_restricted_folder_is_not_rewritten_from_another_of_its_folders() {
+    let mut sandbox = Sandbox::new("repository");
+    fs::create_dir_all(sandbox.root.join("open/secret")).unwrap();
+    fs::create_dir_all(sandbox.root.join("other/.git")).unwrap();
+    sandbox.set("--work-folder", &sandbox.path("other"));
+    sandbox.rewritten("git status", "open/sub");
+
+    sandbox.restrict(&["open/secret"]);
+    sandbox.unchanged("git status", "open/sub", "Refused(RestrictedFolder)");
+    let through_option = "git -C ../open/sub status";
+    sandbox.unchanged(through_option, "other", "Refused(RestrictedFolder)");
+    sandbox.rewritten("git status", "other");
+}
+
+#[test]
+fn git_metadata_in_a_restricted_folder_stops_the_rewrite() {
+    let sandbox = Sandbox::new("metadata");
+    let write = |name: &str, text: &str| {
+        let file = sandbox.root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let pointer = |name: &str| format!("gitdir: {}\n", sandbox.path(name));
+
+    // A linked worktree of a repository in a restricted folder.
+    write("restricted/repo/.git/worktrees/wt/commondir", "../..\n");
+    write(
+        "open/wt/.git",
+        &pointer("restricted/repo/.git/worktrees/wt"),
+    );
+    // Only the folder shared by the worktrees is restricted.
+    write("open/store/wt/commondir", &sandbox.path("restricted/repo"));
+    write("open/shared/.git", &pointer("open/store/wt"));
+    // Objects borrowed from a restricted repository, directly and through another one.
+    fs::create_dir_all(sandbox.root.join("restricted/repo/objects")).unwrap();
+    write(
+        "open/borrows/.git/objects/info/alternates",
+        &sandbox.path("restricted/repo/objects"),
+    );
+    write(
+        "open/chain/.git/objects/info/alternates",
+        "../../../borrows/.git/objects\n",
+    );
+    for cwd in ["open/wt", "open/shared", "open/borrows", "open/chain"] {
+        sandbox.unchanged("git log", cwd, "Refused(RestrictedFolder)");
+    }
+    sandbox.unchanged("git -C wt log", "open", "Refused(RestrictedFolder)");
+
+    write("open/kept/.git/worktrees/wt/commondir", "../..\n");
+    write("open/linked/.git", &pointer("open/kept/.git/worktrees/wt"));
+    sandbox.rewritten("git log", "open/linked");
+
+    write("open/broken/.git", "not a pointer\n");
+    sandbox.unchanged("git log", "open/broken", "Folder");
+}
+
+#[test]
+fn a_file_the_system_cannot_run_is_not_a_compactor() {
+    let mut sandbox = Sandbox::new("compactor");
+    sandbox.set("--compactor", &sandbox.path("policy.toml"));
+    sandbox.unchanged("git status", "open", "Compactor");
+
+    let script = sandbox.root.join("compactor-script");
+    fs::write(&script, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    sandbox.set("--compactor", &text(&script));
+    answer(&sandbox.call("git status", "open"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_restricted_folder_is_followed() {
+    let sandbox = Sandbox::new("link");
+    let link = sandbox.root.join("open/link");
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(sandbox.root.join("restricted/repo"), &link).unwrap();
+    sandbox.unchanged("git status", "open/link", "Refused(RestrictedFolder)");
+    for command in ["ls link", "git -C link status"] {
+        sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");
+    }
+
+    // The link itself is the configured path, and the command names the folder behind it.
+    sandbox.restrict(&["open/link"]);
+    sandbox.unchanged("ls", "restricted/repo", "Refused(RestrictedFolder)");
+}
+
+#[test]
+fn a_folder_that_cannot_be_resolved_changes_nothing() {
+    let sandbox = Sandbox::new("unresolved");
+    sandbox.unchanged("ls", "open/missing", "Folder");
+    sandbox.unchanged("ls //server/share", "open", "Folder");
+}
+
+#[test]
+fn malformed_input_changes_nothing() {
+    let sandbox = Sandbox::new("malformed");
+    let cwd = sandbox.path("open");
+    let without = |pointer: &str, key: &str| {
+        let mut payload = payload("git status", &cwd);
+        let object = payload.pointer_mut(pointer).unwrap();
+        object.as_object_mut().unwrap().remove(key);
+        payload.to_string().into_bytes()
+    };
+    let mut number = payload("git status", &cwd);
+    number["tool_input"]["command"] = json!(1);
+    let mut list = payload("git status", &cwd);
+    list["tool_input"] = json!(["git status"]);
+    let whole = payload("git status", &cwd).to_string().into_bytes();
+    for input in [
+        Vec::new(),
+        b"git status".to_vec(),
+        b"null".to_vec(),
+        b"[]".to_vec(),
+        b"\xff\xfe".to_vec(),
+        whole[..whole.len() - 1].to_vec(),
+        [whole.as_slice(), b"{}"].concat(),
+        number.to_string().into_bytes(),
+        list.to_string().into_bytes(),
+        without("", "cwd"),
+        without("", "tool_name"),
+        without("", "tool_input"),
+        without("/tool_input", "command"),
+    ] {
+        assert_unchanged(&sandbox.send(&input), "Input");
+    }
+    // Valid JSON over the limit, read to its end so that the writer does not fail.
+    let large = [whole, vec![b' '; 2 << 20]].concat();
+    assert_unchanged(&sandbox.send(&large), "Input");
+}
+
+#[test]
+fn other_events_and_tools_change_nothing() {
+    let sandbox = Sandbox::new("other-tools");
+    for (key, value) in [
+        ("hook_event_name", "PostToolUse"),
+        ("tool_name", "PowerShell"),
+    ] {
+        let mut payload = payload("git status", &sandbox.path("open"));
+        payload[key] = json!(value);
+        assert_unchanged(&sandbox.send(payload.to_string().as_bytes()), "NotShell");
+    }
+}
+
+#[test]
+fn a_bad_configuration_changes_nothing() {
+    let missing = |sandbox: &Sandbox| sandbox.path("missing");
+    for (option, reason) in [
+        ("--policy", "Policy"),
+        ("--instructions", "Instructions"),
+        ("--compactor", "Compactor"),
+    ] {
+        let mut sandbox = Sandbox::new("configuration");
+        for value in [
+            missing(&sandbox),
+            "Cargo.toml".to_owned(),
+            sandbox.path("open"),
+        ] {
+            sandbox.set(option, &value);
+            sandbox.unchanged("git status", "open", reason);
+        }
+    }
+    let sandbox = Sandbox::new("configuration-text");
+    fs::write(
+        sandbox.root.join("instructions.toml"),
+        "restricted_paths = []",
+    )
+    .unwrap();
+    sandbox.unchanged("git status", "open", "Instructions");
+    fs::write(sandbox.root.join("policy.toml"), "enabled_roles = 1").unwrap();
+    sandbox.unchanged("git status", "open", "Policy");
+}
+
+#[test]
+fn bad_options_change_nothing() {
+    let mut sandbox = Sandbox::new("options");
+    let input = payload("git status", &sandbox.path("open")).to_string();
+    let args: Vec<&str> = sandbox
+        .options
+        .iter()
+        .flat_map(|(name, value)| [*name, value.as_str()])
+        .collect();
+    let (without_work, _) = args.split_at(args.len() - 2);
+    let unknown = [&args[..], &["--other", "x"]].concat();
+    let repeated = [&args[..], &["--role", "executor"]].concat();
+    for args in [
+        &[][..],
+        &args[2..],
+        &args[..args.len() - 1],
+        &unknown,
+        &repeated,
+    ] {
+        assert_unchanged(&run(args, input.as_bytes()), "Arguments");
+    }
+    let reason = "Refused(UnknownWorkFolders)";
+    assert_unchanged(&run(without_work, input.as_bytes()), reason);
+    sandbox.set("--role", "unknown");
+    sandbox.unchanged("git status", "open", "Arguments");
+}

@@ -52,7 +52,7 @@ Estado da mitigação, em cada risco:
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
 | [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: política e gravador testados; gravador desligado por padrão |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
-| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: ligar e desfazer implementados e testados; programa do hook e comando pendentes |
+| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: ligar, desfazer e programa do hook implementados e testados; comando pendente |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -474,9 +474,9 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Configuração perdida, revisão feita sobre saída incompleta ou código de terceiro lendo saída restrita.
 - **Dono.** Mantenedor e o módulo `compaction` do `ads-adapter-fs`.
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
-- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora.
+- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** O programa do hook que consulta `decide` a cada comando (o filtro da ferramenta não barra `git log -p` nem comando encadeado); o comando que liga a opção com a varredura de segurança do compactador; conferir se `env` chega ao processo do hook; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
+- **O que falta.** O comando que liga a opção com a varredura de segurança do compactador e repete as regras de permissão do usuário para o comando reescrito; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
 
 ## Repositório e processo
 
