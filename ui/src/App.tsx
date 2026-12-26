@@ -51,11 +51,12 @@ import {
   type SessionStatus,
   type SessionView,
 } from './model/views'
-import { sampleEvents, sampleOutput, type SampleEvents } from './sample/data'
-import { sampleUsage } from './sample/usage'
+import type { SampleEvents } from './sample/data'
+import { samplePiece } from './sample/piece'
 import type { ThemePreference } from './theme/theme'
 import { useTheme } from './theme/useTheme'
 import type { SessionEvent } from './api'
+import { usePiece } from './pwa/piece'
 import { UpdateNotice } from './pwa/UpdateNotice'
 
 function QueueAndApprovals({
@@ -183,7 +184,7 @@ interface AppProps {
 
 export function App({
   client,
-  events = sampleEvents,
+  events,
   live = false,
   desktop = false,
   sessionStreams = NO_STREAMS,
@@ -201,6 +202,9 @@ export function App({
   minimumContrastRatio = 4.5,
 }: AppProps) {
   const t = useT()
+  // Quem mostra a tela sem conexão já trouxe os exemplos; conectada, ela os ignora se chegarem.
+  const loaded = usePiece(samplePiece).value
+  const sample = live ? undefined : loaded
   const sidebarId = useId()
   const connection = useConnectionState(client)
   const generation = useConnectionGeneration(client)
@@ -536,9 +540,9 @@ export function App({
       return {
         sessions: withStatuses([...liveSessions.values()], statuses),
       }
-    const replayed = events(t)
+    const replayed = (events ?? sample?.sampleEvents)?.(t) ?? { tasks: [], sessions: [] }
     return { tasks: tasksFrom(replayed.tasks), sessions: sessionsFrom(replayed.sessions) }
-  }, [events, t, live, liveSessions, statuses])
+  }, [events, sample, t, live, liveSessions, statuses])
 
   const menuCovers = compact && menuOpen
   useEffect(() => {
@@ -575,13 +579,11 @@ export function App({
       liveGeneration > 0 && sessionId !== undefined
         ? eventByteSource(client, `session/${sessionId}`)
         : staticByteSource(
-            live
+            sessionId === undefined || !sample
               ? ''
-              : sessionId === undefined
-                ? ''
-                : decodeBase64(sampleOutput(t, sessionId, sessionName).data.payload),
+              : decodeBase64(sample.sampleOutput(t, sessionId, sessionName).data.payload),
           ),
-    [t, sessionId, sessionName, live, client, liveGeneration],
+    [t, sample, sessionId, sessionName, client, liveGeneration],
   )
 
   const input = useMemo(() => {
@@ -819,7 +821,7 @@ export function App({
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
       <UpdateNotice className={styles.notice} />
       <UsagePanel
-        tools={live ? (liveUsage?.tools ?? null) : sampleUsage}
+        tools={live ? (liveUsage?.tools ?? null) : (sample?.sampleUsage ?? null)}
         budget={live ? (liveUsage?.budget ?? null) : null}
         state={live ? usageState : 'ready'}
         onOpen={() => {

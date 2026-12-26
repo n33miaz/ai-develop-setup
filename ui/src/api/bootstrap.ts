@@ -1,6 +1,5 @@
 import type { CoreClient } from './client'
 import { desktopSocketFactory, type DesktopBridge } from './desktop'
-import { createFakeCoreClient } from './fake'
 import { createCoreClient, createWsCoreClient, type WsClientOptions } from './ws'
 
 const STORAGE_KEY = 'ads.local-api'
@@ -50,11 +49,12 @@ function storeCredentials(browser: LinkWindow, credentials: Credentials) {
   }
 }
 
+/** O cliente do link ou da aba; `null` sem conexão, quando a tela mostra os exemplos. */
 export function selectCoreClient(
   browser: LinkWindow,
   createReal: (options: WsClientOptions) => CoreClient = createWsCoreClient,
   replay: ReplaySettings = {},
-): { client: CoreClient; live: boolean } {
+): { client: CoreClient; live: true } | null {
   let credentials = takeLink(browser)
   if (credentials) {
     storeCredentials(browser, credentials)
@@ -75,8 +75,7 @@ export function selectCoreClient(
       /* A aba sem credenciais usa os exemplos locais. */
     }
   }
-  if (credentials) return { client: createReal({ ...credentials, ...replay }), live: true }
-  return { client: createFakeCoreClient(), live: false }
+  return credentials ? { client: createReal({ ...credentials, ...replay }), live: true } : null
 }
 
 /**
