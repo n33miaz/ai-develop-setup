@@ -8,6 +8,8 @@ use serde::Deserialize;
 use super::{
     Entry, FileKind, Graph, GraphPolicy, LinkKind, Reference, ScopedPath, Source, Target, build,
 };
+use crate::cli_login::{is_config_dir, is_credential_file};
+use crate::gate::AbsPath;
 
 pub const DEFAULT_SCAN_POLICY: &str = include_str!("../../../../defaults/graph-scan.toml");
 
@@ -19,7 +21,7 @@ const SECRET_PREFIXES: &[&str] = &[".env", "id_rsa", "id_dsa", "id_ecdsa", "id_e
 #[rustfmt::skip]
 const SECRET_NAMES: &[&str] = &[
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
-    ".npmrc", ".netrc", "_netrc", ".pypirc", ".claude.json", "auth.json",
+    ".npmrc", ".netrc", "_netrc", ".pypirc",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +87,33 @@ impl ScanPolicy {
     }
 }
 
+/// Where the workspace is, to keep the scan out of the folders of the AI CLIs.
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
+    /// The root of the [`Tree`], with any link above it already resolved.
+    pub root: &'a AbsPath,
+    /// The configured profile folders of the AI CLIs, wherever they are.
+    pub cli_profiles: &'a [AbsPath],
+}
+
+impl Place<'_> {
+    fn is_cli_root(&self) -> bool {
+        self.root.components().iter().any(|c| is_config_dir(c)) || self.in_profile("")
+    }
+
+    fn in_profile(&self, path: &str) -> bool {
+        let names: Vec<String> = path
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let path = self.root.join(&names);
+        self.cli_profiles
+            .iter()
+            .any(|profile| path.is_loosely_within(profile))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListedKind {
     File,
@@ -111,7 +140,8 @@ pub trait Tree {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
-    /// Secret files (kept as metadata, never read) and folders (never listed).
+    /// Secret files (kept as metadata, never read) and folders (never listed),
+    /// and folders whose listing shows the login of an AI CLI (left out whole).
     pub secrets: usize,
     pub unreadable: usize,
     pub over_limit: usize,
@@ -136,9 +166,9 @@ struct Found {
     cited: Vec<(LinkKind, Cited)>,
 }
 
-pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, tree: &dyn Tree) -> Scan {
+pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &dyn Tree) -> Scan {
     let mut skipped = Skipped::default();
-    let found = walk(policy, rules, tree, &mut skipped);
+    let found = walk(policy, rules, place, tree, &mut skipped);
     let references: Vec<Vec<Reference<'_>>> = found
         .iter()
         .map(|file| {
@@ -177,10 +207,15 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, tree: &dyn Tree) -> Scan {
 fn walk(
     policy: &GraphPolicy,
     rules: &ScanPolicy,
+    place: Place<'_>,
     tree: &dyn Tree,
     skipped: &mut Skipped,
 ) -> Vec<Found> {
     let mut found = Vec::new();
+    if place.is_cli_root() {
+        skipped.secrets += 1;
+        return found;
+    }
     let mut folders = VecDeque::from([(String::new(), 0)]);
     let mut examined = 0;
     while let Some((folder, depth)) = folders.pop_front() {
@@ -188,6 +223,11 @@ fn walk(
             skipped.unreadable += 1;
             continue;
         };
+        // A profile may have any name: a credential file in it gives it away.
+        if listed.iter().any(|item| is_credential_file(&item.name)) {
+            skipped.secrets += 1;
+            continue;
+        }
         listed.sort_by(|a, b| a.name.cmp(&b.name));
         for item in listed {
             if examined == rules.max_entries {
@@ -228,7 +268,9 @@ fn walk(
                 found.push(file);
                 continue;
             }
-            let secret = rules.is_secret(&item.name);
+            let secret = rules.is_secret(&item.name)
+                || is_config_dir(&item.name)
+                || place.in_profile(&file.path);
             skipped.secrets += usize::from(secret);
             if is_folder {
                 match () {

@@ -1,7 +1,8 @@
 use std::{cell::RefCell, collections::BTreeMap};
 
+use ads_core::gate::AbsPath;
 use ads_core::graph::scan::{
-    DEFAULT_SCAN_POLICY, Listed, ListedKind, Scan, ScanPolicy, Tree, scan,
+    DEFAULT_SCAN_POLICY, Listed, ListedKind, Place, Scan, ScanPolicy, Tree, scan,
 };
 use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, NodeKind};
 
@@ -46,7 +47,21 @@ impl Tree for Fake {
     }
 }
 
+fn abs(path: &str) -> AbsPath {
+    AbsPath::parse(path).expect("path")
+}
+
 fn run(files: &[(&'static str, &'static str)], opaque: &str, rules: &str) -> (Fake, Scan) {
+    run_at("/work/space", &[], files, opaque, rules)
+}
+
+fn run_at(
+    root: &str,
+    profiles: &[&str],
+    files: &[(&'static str, &'static str)],
+    opaque: &str,
+    rules: &str,
+) -> (Fake, Scan) {
     let tree = Fake {
         files: files.iter().copied().collect(),
         ..Fake::default()
@@ -57,7 +72,12 @@ fn run(files: &[(&'static str, &'static str)], opaque: &str, rules: &str) -> (Fa
     );
     let policy = GraphPolicy::from_toml(&policy).expect("policy");
     let rules = ScanPolicy::from_toml(rules).expect("scan policy");
-    let result = scan(&policy, &rules, &tree);
+    let profiles: Vec<AbsPath> = profiles.iter().map(|path| abs(path)).collect();
+    let place = Place {
+        root: &abs(root),
+        cli_profiles: &profiles,
+    };
+    let result = scan(&policy, &rules, place, &tree);
     (tree, result)
 }
 
@@ -178,5 +198,49 @@ fn stops_at_the_configured_limits() {
         ("max_file_bytes = 262144", "max_file_bytes = 1048577"),
     ] {
         assert!(ScanPolicy::from_toml(&DEFAULT_SCAN_POLICY.replace(from, to)).is_err());
+    }
+}
+
+#[test]
+fn applies_the_shared_name_guards() {
+    let (tree, result) = run(
+        &[
+            (".codex/notes.md", ""),
+            (".Claude-work/notes.md", ""),
+            ("a.md", ""),
+            ("second/auth.json", ""),
+            ("second/notes.md", ""),
+            ("second/sub/more.md", ""),
+        ],
+        "",
+        DEFAULT_SCAN_POLICY,
+    );
+    // Only its listing tells that `second` is a profile.
+    assert_eq!(*tree.listed.borrow(), ["", "second"]);
+    assert_eq!(*tree.read.borrow(), ["a.md"]);
+    assert_eq!(result.skipped.secrets, 3);
+    let ids: Vec<&str> = result.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["a.md"]);
+}
+
+#[test]
+fn stays_out_of_the_configured_profiles() {
+    let files = [("a.md", ""), ("tools/main/n.md", ""), ("tools/ok.md", "")];
+    let scan_at = |root, profile| run_at(root, &[profile], &files, "", DEFAULT_SCAN_POLICY);
+
+    let (tree, result) = scan_at("/work/space", "/Work/space/Tools/MAIN");
+    assert_eq!(*tree.listed.borrow(), ["", "tools"]);
+    assert_eq!(*tree.read.borrow(), ["a.md", "tools/ok.md"]);
+    assert_eq!(result.skipped.secrets, 1);
+
+    for (root, profile) in [
+        ("/work/space", "/work/space"),
+        ("/work/space", "/work"),
+        ("/work/.codex/space", "/other"),
+    ] {
+        let (tree, result) = scan_at(root, profile);
+        assert!(tree.listed.borrow().is_empty(), "{root} {profile}");
+        assert!(tree.read.borrow().is_empty());
+        assert_eq!(result.skipped.secrets, 1);
     }
 }
