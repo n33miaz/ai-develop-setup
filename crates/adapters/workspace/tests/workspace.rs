@@ -33,7 +33,7 @@ fn lists_and_reads_with_metadata() {
     fs::create_dir(root.join("docs")).expect("folder");
     fs::write(root.join("docs/a.md"), "hello").expect("file");
     let workspace = Workspace::new(root);
-    let listed = workspace.list("docs").expect("listed");
+    let listed = workspace.list("docs", 10).expect("listed").entries;
     assert_eq!(listed.len(), 1);
     assert_eq!(
         (listed[0].name.as_str(), listed[0].kind, listed[0].size),
@@ -52,8 +52,8 @@ fn never_goes_through_a_link() {
     let root = scratch("linked");
     link_folder(&outside, &root.join("way"));
     let workspace = Workspace::new(root);
-    assert!(workspace.list("").expect("root").is_empty());
-    assert!(workspace.list("way").is_none());
+    assert!(workspace.list("", 10).expect("root").entries.is_empty());
+    assert!(workspace.list("way", 10).is_none());
     assert_eq!(workspace.read("way/far.md", 100), None);
 }
 
@@ -66,10 +66,24 @@ fn never_starts_from_a_root_that_is_a_link() {
     // A trailing separator would make the system follow the link.
     for root in [way.clone(), way.join("")] {
         let workspace = Workspace::new(root);
-        assert!(workspace.list("").is_none());
+        assert!(workspace.list("", 10).is_none());
         assert_eq!(workspace.read("far.md", 100), None);
     }
-    assert!(Workspace::new(outside.clone()).list("").is_some());
+    assert!(Workspace::new(outside.clone()).list("", 10).is_some());
     let file = Workspace::new(outside.join("far.md"));
-    assert!(file.list("").is_none());
+    assert!(file.list("", 10).is_none());
+}
+
+#[test]
+fn a_wide_root_is_listed_only_up_to_the_limit() {
+    let root = scratch("wide");
+    for number in 0..50 {
+        fs::write(root.join(format!("{number}.md")), "").expect("file");
+    }
+    let workspace = Workspace::new(root);
+    for (limit, more) in [(3, true), (50, false), (51, false)] {
+        let listing = workspace.list("", limit).expect("root");
+        assert_eq!(listing.entries.len(), limit.min(50));
+        assert_eq!((listing.examined, listing.more), (limit.min(50), more));
+    }
 }

@@ -10,7 +10,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use ads_core::graph::scan::{Listed, ListedKind, Tree};
+use ads_core::graph::scan::{Listed, ListedKind, Listing, Tree};
 
 pub struct Workspace {
     root: PathBuf,
@@ -46,9 +46,15 @@ impl Workspace {
 }
 
 impl Tree for Workspace {
-    fn list(&self, folder: &str) -> Option<Vec<Listed>> {
-        let entries = fs::read_dir(self.plain(folder)?).ok()?;
-        Some(entries.filter_map(|entry| listed(&entry.ok()?)).collect())
+    fn list(&self, folder: &str, limit: usize) -> Option<Listing> {
+        let mut entries = fs::read_dir(self.plain(folder)?).ok()?;
+        let mut listing = Listing::default();
+        for entry in entries.by_ref().take(limit) {
+            listing.examined += 1;
+            listing.entries.extend(entry.ok().as_ref().and_then(listed));
+        }
+        listing.more = entries.next().is_some();
+        Some(listing)
     }
 
     fn read(&self, path: &str, max_bytes: u64) -> Option<String> {

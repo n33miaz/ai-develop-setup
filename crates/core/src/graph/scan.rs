@@ -129,11 +129,22 @@ pub struct Listed {
     pub size: Option<u64>,
 }
 
+/// What a folder holds, as far as the limit let the listing go.
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub entries: Vec<Listed>,
+    /// Entries looked at, the ones left out of `entries` included.
+    pub examined: usize,
+    /// Whether the listing stopped at the limit with something left.
+    pub more: bool,
+}
+
 /// Read-only view of a workspace. Paths are relative, `/`-separated, and empty
 /// for the root. An implementation must not follow links.
 pub trait Tree {
-    /// `None` when the folder cannot be listed.
-    fn list(&self, folder: &str) -> Option<Vec<Listed>>;
+    /// Looks at no more than `limit` entries, in any order. `None` when the
+    /// folder cannot be listed.
+    fn list(&self, folder: &str, limit: usize) -> Option<Listing>;
     /// `None` when the file is unreadable, not UTF-8 or longer than `max_bytes`.
     fn read(&self, path: &str, max_bytes: u64) -> Option<String>;
 }
@@ -144,6 +155,7 @@ pub struct Skipped {
     /// and folders whose listing shows the login of an AI CLI (left out whole).
     pub secrets: usize,
     pub unreadable: usize,
+    /// Folders not listed, or listed only in part, because of a limit.
     pub over_limit: usize,
 }
 
@@ -217,12 +229,21 @@ fn walk(
         return found;
     }
     let mut folders = VecDeque::from([(String::new(), 0)]);
-    let mut examined = 0;
+    let mut budget = rules.max_entries;
     while let Some((folder, depth)) = folders.pop_front() {
-        let Some(mut listed) = tree.list(&folder) else {
+        if budget == 0 {
+            skipped.over_limit += 1;
+            continue;
+        }
+        let Some(listing) = tree.list(&folder, budget) else {
             skipped.unreadable += 1;
             continue;
         };
+        let mut listed = listing.entries;
+        let partial = listing.more || listed.len() > budget;
+        listed.truncate(budget);
+        budget = budget.saturating_sub(listing.examined.max(listed.len()));
+        skipped.over_limit += usize::from(partial);
         // A profile may have any name: a credential file in it gives it away.
         if listed.iter().any(|item| is_credential_file(&item.name)) {
             skipped.secrets += 1;
@@ -230,11 +251,6 @@ fn walk(
         }
         listed.sort_by(|a, b| a.name.cmp(&b.name));
         for item in listed {
-            if examined == rules.max_entries {
-                skipped.over_limit += 1;
-                continue;
-            }
-            examined += 1;
             if item.name.contains(['/', '\\']) {
                 skipped.unreadable += 1;
                 continue;
@@ -280,7 +296,9 @@ fn walk(
                 }
                 continue;
             }
-            if !secret && rules.max_file_bytes > 0 && rules.is_text(&item.name) {
+            // The part not listed could hold the file that gives a profile away.
+            let readable = !secret && !partial;
+            if readable && rules.max_file_bytes > 0 && rules.is_text(&item.name) {
                 match tree.read(&file.path, rules.max_file_bytes) {
                     Some(text) => file.cited = references(&file.path, &text),
                     None => skipped.unreadable += 1,

@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 
 use ads_core::gate::AbsPath;
 use ads_core::graph::scan::{
-    DEFAULT_SCAN_POLICY, Listed, ListedKind, Place, Scan, ScanPolicy, Tree, scan,
+    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, Place, Scan, ScanPolicy, Tree, scan,
 };
 use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, NodeKind};
 
@@ -15,7 +15,7 @@ struct Fake {
 }
 
 impl Tree for Fake {
-    fn list(&self, folder: &str) -> Option<Vec<Listed>> {
+    fn list(&self, folder: &str, limit: usize) -> Option<Listing> {
         self.listed.borrow_mut().push(folder.to_owned());
         let prefix = match folder {
             "" => String::new(),
@@ -28,17 +28,22 @@ impl Tree for Fake {
                 None => items.insert(path, ListedKind::File),
             };
         }
-        Some(
-            items
-                .into_iter()
-                .map(|(name, kind)| Listed {
-                    name: name.to_owned(),
-                    kind,
-                    date: Some(1),
-                    size: Some(2),
-                })
-                .collect(),
-        )
+        let more = items.len() > limit;
+        let entries: Vec<Listed> = items
+            .into_iter()
+            .take(limit)
+            .map(|(name, kind)| Listed {
+                name: name.to_owned(),
+                kind,
+                date: Some(1),
+                size: Some(2),
+            })
+            .collect();
+        Some(Listing {
+            examined: entries.len(),
+            entries,
+            more,
+        })
     }
 
     fn read(&self, path: &str, _: u64) -> Option<String> {
@@ -243,4 +248,28 @@ fn stays_out_of_the_configured_profiles() {
         assert!(tree.read.borrow().is_empty());
         assert_eq!(result.skipped.secrets, 1);
     }
+}
+
+#[test]
+fn lists_no_folder_once_the_entry_budget_is_spent() {
+    let rules =
+        |max| DEFAULT_SCAN_POLICY.replace("max_entries = 20000", &format!("max_entries = {max}"));
+    let files = [("a/x.md", ""), ("a/y.md", ""), ("b/z.md", ""), ("c.md", "")];
+
+    // `a` is already queued when the only entry is spent on it.
+    let (tree, result) = run(&files, "", &rules(1));
+    assert_eq!(*tree.listed.borrow(), [""]);
+    assert_eq!(result.skipped.over_limit, 2);
+
+    // The root takes three, `a` gets the last one and `b` none.
+    let (tree, result) = run(&files, "", &rules(4));
+    assert_eq!(*tree.listed.borrow(), ["", "a"]);
+    assert_eq!(result.skipped.over_limit, 2);
+    let ids: Vec<&str> = result.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["c.md", "a", "a/x.md"]);
+    // Nothing of a folder seen only in part is opened.
+    assert_eq!(*tree.read.borrow(), ["c.md"]);
+
+    let (_, result) = run(&files, "", &rules(6));
+    assert_eq!(result.skipped.over_limit, 0);
 }
