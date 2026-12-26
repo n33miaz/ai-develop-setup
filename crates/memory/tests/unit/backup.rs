@@ -544,6 +544,9 @@ fn only_a_disk_without_hard_links_is_reported_as_one() {
     let error = |code| link_error(io::Error::from_raw_os_error(code));
     // "Operation not permitted" on Linux.
     assert_eq!(error(1), CopyError::NoHardLink);
+    // "The request is not supported" on Windows.
+    #[cfg(windows)]
+    assert_eq!(error(50), CopyError::NoHardLink);
     let unsupported = link_error(io::ErrorKind::Unsupported.into());
     assert_eq!(unsupported, CopyError::NoHardLink);
     let full = link_error(io::ErrorKind::StorageFull.into());
