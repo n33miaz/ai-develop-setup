@@ -435,7 +435,7 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 | `commands` | `["git status", "git log", "ls"]` | Comandos compactáveis; só esses três valores são aceitos. |
 | `include_diffs` | `false` | Com `false`, recusa `git diff`, `git log` com opções que mostram trechos e `git status -v`. Com `true`, libera os três casos. |
 | `case_sensitive_paths` | `false` | Diferencia maiúsculas na comparação de caminhos. |
-| `proxy_telemetry` | `false` | Com `false`, a opção só é ligada junto com as variáveis que desligam a telemetria do compactador. |
+| `proxy_telemetry` | `false` (também quando a chave falta) | Com `false`, a opção só é ligada junto com as variáveis que desligam a telemetria do compactador. |
 
 As pastas restritas não têm chave própria: quem chama passa as `restricted_paths` da configuração de instruções. A recusa vale quando a pasta atual, uma pasta de trabalho do perfil, um `-C` ou um argumento fica dentro de uma pasta restrita ou a contém, e quando o caminho não pode ser resolvido. Um caminho que começa com `/` e não informa a unidade é comparado com as pastas restritas de qualquer unidade. Um caminho de dispositivo do Windows (`//./` ou `//?/`) conta como não resolvido. Nenhuma chave desliga essa exclusão.
 
