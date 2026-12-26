@@ -1,5 +1,6 @@
 //! Read-only [`Tree`] over one folder of the disk. Symbolic links and junctions
-//! are neither listed nor read through. The check and the open are two steps:
+//! are neither listed nor read through, the root included; a link above the root
+//! is up to the caller. The check and the open are two steps:
 //! something that swaps a folder for a link in between is not caught.
 
 use std::{
@@ -17,12 +18,19 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        // Drops a trailing separator, which would make the check follow a link.
+        Self {
+            root: root.components().collect(),
+        }
     }
 
-    /// The path on disk, only when every part below the root is a plain name
-    /// that is not a link.
+    /// The path on disk, only when the root is a folder, every part below it
+    /// is a plain name and none of them is a link.
     fn plain(&self, relative: &str) -> Option<PathBuf> {
+        // Does not follow links, so a link to a folder is not a folder.
+        if !fs::symlink_metadata(&self.root).ok()?.is_dir() {
+            return None;
+        }
         let mut path = self.root.clone();
         for part in relative.split('/').filter(|_| !relative.is_empty()) {
             if matches!(part, "" | "." | "..") || part.contains(['\\', ':']) {

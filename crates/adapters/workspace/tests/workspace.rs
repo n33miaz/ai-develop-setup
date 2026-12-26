@@ -56,3 +56,20 @@ fn never_goes_through_a_link() {
     assert!(workspace.list("way").is_none());
     assert_eq!(workspace.read("way/far.md", 100), None);
 }
+
+#[test]
+fn never_starts_from_a_root_that_is_a_link() {
+    let outside = scratch("target");
+    fs::write(outside.join("far.md"), "far").expect("file");
+    let way = scratch("root").join("way");
+    link_folder(&outside, &way);
+    // A trailing separator would make the system follow the link.
+    for root in [way.clone(), way.join("")] {
+        let workspace = Workspace::new(root);
+        assert!(workspace.list("").is_none());
+        assert_eq!(workspace.read("far.md", 100), None);
+    }
+    assert!(Workspace::new(outside.clone()).list("").is_some());
+    let file = Workspace::new(outside.join("far.md"));
+    assert!(file.list("").is_none());
+}
