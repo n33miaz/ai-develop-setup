@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createTranslator, I18nContext } from '../../i18n'
 import { createPiece, type Piece } from '../../pwa/piece'
+import { html, openPage, serves } from '../../test/page'
 import { staticByteSource } from './byteSource'
 import type * as Xterm from './xterm'
 
@@ -32,6 +33,11 @@ beforeEach(() => {
   engine.current = createPiece(fetchEngine) satisfies Piece<Engine>
 })
 
+afterEach(() => {
+  vi.unstubAllGlobals()
+  document.head.innerHTML = ''
+})
+
 function tree(sessionId?: string) {
   return (
     <I18nContext value={createTranslator('en')}>
@@ -54,6 +60,11 @@ const arrive = async () => {
     await Promise.resolve()
   })
 }
+const fail = () =>
+  act(async () => {
+    answer.reject(new Error('missing file'))
+    await Promise.resolve()
+  })
 const input = () => document.querySelector('.xterm-helper-textarea')
 
 it('asks for the engine in advance only after the first screen', () => {
@@ -92,10 +103,7 @@ it('does not take the focus from a control the user moved to meanwhile', async (
 
 it('offers a new attempt when the engine does not arrive', async () => {
   render(tree('session-a'))
-  await act(async () => {
-    answer.reject(new Error('missing file'))
-    await Promise.resolve()
-  })
+  await fail()
   expect(await screen.findByRole('alert')).toHaveTextContent('Part of the screen did not load')
   const again = screen.getByRole('button', { name: 'Try again' })
   again.focus()
@@ -113,13 +121,43 @@ it('tries again by itself when a session opens after a failed request in advance
   const { rerender } = render(tree())
   vi.advanceTimersByTime(50)
   vi.useRealTimers()
-  await act(async () => {
-    answer.reject(new Error('missing file'))
-    await Promise.resolve()
-  })
+  await fail()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   rerender(tree('session-a'))
   expect(fetchEngine).toHaveBeenCalledTimes(2)
   await arrive()
   expect(input()).toBeInTheDocument()
+})
+
+it('stays through a lasting failure of the engine in the same version', async () => {
+  const { fetchPage, reload } = openPage(serves('index-a.js'))
+  render(tree('session-a'))
+  await fail()
+  const again = screen.getByRole('button', { name: 'Try again' })
+  for (const attempt of [1, 2]) {
+    fireEvent.click(again)
+    await fail()
+    await waitFor(() => {
+      expect(again).toHaveAttribute('aria-disabled', 'false')
+    })
+    expect(fetchPage).toHaveBeenCalledTimes(attempt)
+  }
+  expect(fetchEngine).toHaveBeenCalledTimes(3)
+  expect(reload).not.toHaveBeenCalled()
+})
+
+it('does not reload after the terminal left while the attempt was pending', async () => {
+  let reply: (response: Response) => void = () => undefined
+  const { fetchPage, reload } = openPage(() => new Promise((resolve) => (reply = resolve)))
+  const { rerender } = render(tree('session-a'))
+  await fail()
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await fail()
+  await waitFor(() => {
+    expect(fetchPage).toHaveBeenCalledOnce()
+  })
+  rerender(<p>another connection</p>)
+  reply(new Response(html('index-b.js')))
+  await act(() => new Promise((done) => setTimeout(done)))
+  expect(reload).not.toHaveBeenCalled()
 })

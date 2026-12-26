@@ -51,34 +51,25 @@ export function usePiece<T>(piece: Piece<T>): PieceState<T> {
   return useSyncExternalStore(piece.subscribe, piece.getState)
 }
 
-interface PageAccess {
-  fetchPage: () => Promise<Response>
-  reload: () => void
-}
-
-const page: PageAccess = {
-  fetchPage: () => fetch(window.location.pathname, { cache: 'no-store' }),
-  reload: () => {
-    window.location.reload()
-  },
+/** O primeiro script de uma página do build. O nome muda com qualquer arquivo que ele carrega. */
+export function entryScript(page: Document = document): string | undefined {
+  const src = page.querySelector('script[type="module"][src]')?.getAttribute('src')
+  return src ? new URL(src, document.baseURI).href : undefined
 }
 
 /**
- * Tenta de novo a pedido do usuário. Se a parte continua faltando e a página responde, o arquivo é
- * de uma versão que saiu do servidor: só recarregar traz os nomes novos. Sem rede, não recarrega,
- * porque trocaria a tela por uma página de erro.
+ * Tenta de novo a pedido do usuário. Se a parte continua faltando e o servidor já tem outra versão,
+ * só recarregar traz os nomes novos. Na mesma versão ou sem rede, recarregar perderia a tela à toa.
  */
-export async function retryPiece<T>(
-  piece: Piece<T>,
-  { fetchPage, reload }: PageAccess = page,
-): Promise<void> {
+export async function retryPiece<T>(piece: Piece<T>, signal: AbortSignal): Promise<void> {
+  const failed = () => !signal.aborted && piece.getState().status === 'failed'
   await piece.load()
-  if (piece.getState().status !== 'failed') return
-  const reachable = await fetchPage().then(
-    (response) => response.ok,
-    () => false,
-  )
-  if (reachable) reload()
+  if (!failed()) return
+  const html = await fetch(window.location.pathname, { cache: 'no-store', signal })
+    .then((response) => (response.ok ? response.text() : ''))
+    .catch(() => '')
+  const served = entryScript(new DOMParser().parseFromString(html, 'text/html'))
+  if (served && served !== entryScript() && failed()) window.location.reload()
 }
 
 /** Roda quando o navegador fica livre, no mais tardar em `timeoutMs`; devolve como cancelar. */

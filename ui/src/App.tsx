@@ -202,8 +202,9 @@ export function App({
   minimumContrastRatio = 4.5,
 }: AppProps) {
   const t = useT()
-  // Quem mostra a tela sem conexão já trouxe os exemplos; conectada, ela não os pede.
-  const sample = usePiece(samplePiece).value
+  // Quem mostra a tela sem conexão já trouxe os exemplos; conectada, ela os ignora se chegarem.
+  const loaded = usePiece(samplePiece).value
+  const sample = live ? undefined : loaded
   const sidebarId = useId()
   const connection = useConnectionState(client)
   const generation = useConnectionGeneration(client)
@@ -576,11 +577,11 @@ export function App({
       liveGeneration > 0 && sessionId !== undefined
         ? eventByteSource(client, `session/${sessionId}`)
         : staticByteSource(
-            live || sessionId === undefined || !sample
+            sessionId === undefined || !sample
               ? ''
               : decodeBase64(sample.sampleOutput(t, sessionId, sessionName).data.payload),
           ),
-    [t, sample, sessionId, sessionName, live, client, liveGeneration],
+    [t, sample, sessionId, sessionName, client, liveGeneration],
   )
 
   const input = useMemo(() => {

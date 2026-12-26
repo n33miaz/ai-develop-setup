@@ -11,18 +11,3 @@ export function previousResponse(
   caches: Pick<CacheStorage, 'keys' | 'match'>,
   prefix: string,
 ): Promise<Response> | undefined
-
-export function releasePrevious(
-  worker: {
-    caches: Pick<CacheStorage, 'keys' | 'delete'>
-    clients: {
-      matchAll(options: {
-        type: 'window'
-        includeUncontrolled: boolean
-      }): Promise<readonly { url: string }[]>
-    }
-    registration: Pick<ServiceWorkerRegistration, 'scope' | 'installing' | 'waiting'>
-  },
-  prefix: string,
-  cacheName: string,
-): Promise<void>

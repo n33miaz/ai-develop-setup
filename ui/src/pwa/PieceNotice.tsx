@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
 import { retryPiece, type Piece } from './piece'
 import styles from './PieceNotice.module.css'
@@ -13,6 +13,9 @@ export function PieceNotice<T>({
 }) {
   const t = useT()
   const [busy, setBusy] = useState(false)
+  const attempt = useRef<AbortController>(null)
+  // Quem saiu desta tela já está em outra: a resposta atrasada não pode recarregá-la.
+  useEffect(() => () => attempt.current?.abort(), [])
   return (
     <div className={styles.notice}>
       <p role="alert">{t('piece.failed')}</p>
@@ -23,7 +26,8 @@ export function PieceNotice<T>({
           if (busy) return
           setBusy(true)
           onRetry?.()
-          void retryPiece(piece).finally(() => {
+          attempt.current = new AbortController()
+          void retryPiece(piece, attempt.current.signal).finally(() => {
             setBusy(false)
           })
         }}

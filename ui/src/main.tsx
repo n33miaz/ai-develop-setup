@@ -10,6 +10,7 @@ import {
 import type { CoreClient } from './api'
 import { App } from './App'
 import { createTranslator, I18nContext, resolveLocale } from './i18n'
+import { update } from './pwa/updates'
 import { SampleGate } from './sample/SampleGate'
 import './styles/theme.css'
 import './styles/global.css'
@@ -102,4 +103,5 @@ function render(root: HTMLElement) {
   }
 }
 
+void update.load()
 render(root)

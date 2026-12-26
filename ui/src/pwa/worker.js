@@ -26,23 +26,6 @@ export function previousResponse(request, scope, caches, prefix) {
   })()
 }
 
-/**
- * Apaga os caches das versões anteriores quando resta no máximo uma janela, a que acabou de abrir.
- * Com outra aberta, ela pode ser da versão anterior e ainda pedir um arquivo.
- */
-export async function releasePrevious({ caches, clients, registration }, prefix, cacheName) {
-  const windows = await clients.matchAll({ type: 'window', includeUncontrolled: true })
-  if (windows.filter(({ url }) => url.startsWith(registration.scope)).length > 1) return
-  const names = await caches.keys()
-  // O cache de uma versão em instalação ou à espera também tem o prefixo.
-  if (registration.installing || registration.waiting) return
-  await Promise.all(
-    names
-      .filter((name) => name.startsWith(prefix) && name !== cacheName)
-      .map((name) => caches.delete(name)),
-  )
-}
-
 if (typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWorkerGlobalScope) {
   const scope = self.registration.scope
   const prefix = 'ads-static:' + encodeURIComponent(scope) + ':'
@@ -56,15 +39,23 @@ if (typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWo
     event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(requests)))
   })
 
-  self.addEventListener('activate', (event) => {
-    event.waitUntil(releasePrevious(self, prefix, cacheName))
-  })
+  /**
+   * Apaga os caches das versões anteriores a pedido de uma página desta versão, se ela é a única
+   * janela aberta. Outra janela, mesmo a última que restou, pode ainda pedir um arquivo antigo.
+   */
+  async function releasePrevious(page) {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    if (windows.some(({ id, url }) => id !== page.id && url.startsWith(scope))) return
+    const names = await caches.keys()
+    // O cache de uma versão em instalação ou à espera também tem o prefixo.
+    if (self.registration.installing || self.registration.waiting) return
+    const previous = names.filter((name) => name.startsWith(prefix) && name !== cacheName)
+    await Promise.all(previous.map((name) => caches.delete(name)))
+  }
 
   self.addEventListener('message', (event) => {
     if (event.data === 'activate-update') event.waitUntil(self.skipWaiting())
-    if (event.data === 'release-previous') {
-      event.waitUntil(releasePrevious(self, prefix, cacheName))
-    }
+    if (allowed.has(event.data?.releasePrevious)) event.waitUntil(releasePrevious(event.source))
   })
 
   self.addEventListener('fetch', (event) => {

@@ -116,8 +116,9 @@ da página:
   da propriedade `preloadTimeoutMs` do terminal (padrão 1000 ms). A moldura do terminal já está na
   tela, então nada muda de lugar quando ele chega.
 
-Se uma parte não chega, um aviso traz o botão **Tentar de novo**. Se ela continua faltando e a página
-responde, o arquivo é de uma versão que saiu do servidor, e a página recarrega. Sem rede, o aviso fica.
+Se uma parte não chega, um aviso traz o botão **Tentar de novo**. Se ela continua faltando e o
+servidor já entrega outra versão, a página recarrega para trazer os nomes novos. Na mesma versão ou
+sem rede, o aviso fica.
 
 O build falha quando o primeiro script, com o que ele importa de saída, passa de 900 kB antes da
 compressão. `UI_FIRST_SCRIPT_LIMIT_KB` troca o limite, em kB de 1000 bytes; vazio, zero, negativo ou
@@ -291,8 +292,8 @@ HTTPS, incluindo o manifesto, os ícones e o service worker.
 
 Ao receber o aviso de atualização, recarregue a página. O aviso continua ao trocar de
 conexão, e a versão nova só passa a valer quando uma página é aberta ou recarregada. Os arquivos da
-versão anterior ficam guardados enquanto houver outra janela aberta, que ainda pode pedi-los, e saem
-na próxima abertura com uma janela só. O acesso remoto ao
+versão anterior ficam guardados enquanto uma janela ainda pode pedi-los e saem quando a única janela
+aberta já é da versão nova. O acesso remoto ao
 núcleo ainda não existe. No celular, uma interface servida por HTTPS pode
 ser instalada e aberta no modo de exemplo.
 

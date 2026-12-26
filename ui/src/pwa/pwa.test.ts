@@ -5,7 +5,8 @@ import { cachedFiles } from '../../scripts/pwa.mjs'
 import { createTranslator, I18nContext } from '../i18n'
 import { registerPwa } from './register'
 import { UpdateNotice } from './UpdateNotice'
-import { previousResponse, releasePrevious, staticResponse } from './worker.js'
+import { update } from './updates'
+import { previousResponse, staticResponse } from './worker.js'
 
 const base = 'https://app.example.test/ui/'
 
@@ -65,11 +66,11 @@ describe('service worker registration', () => {
     const postMessage = vi.fn()
     const getRegistration = vi.fn().mockResolvedValue({ waiting: { postMessage } })
     const register = vi.fn().mockResolvedValue(worker)
-    const serviceWorker = {
+    const serviceWorker = Object.assign(new EventTarget(), {
       getRegistration,
       register,
       controller: null,
-    } as unknown as ServiceWorkerContainer
+    }) as unknown as ServiceWorkerContainer
     return { getRegistration, register, serviceWorker, postMessage }
   }
 
@@ -97,11 +98,11 @@ describe('service worker registration', () => {
     const installing = Object.assign(new EventTarget(), { state: 'installing' })
     const registration = Object.assign(new EventTarget(), { installing: null })
     const onUpdate = vi.fn()
-    const serviceWorker = {
+    const serviceWorker = Object.assign(new EventTarget(), {
       getRegistration: vi.fn().mockResolvedValue(undefined),
       register: vi.fn().mockResolvedValue(registration),
       controller: {},
-    } as unknown as ServiceWorkerContainer
+    }) as unknown as ServiceWorkerContainer
     await registerPwa(true, true, serviceWorker, base, onUpdate)
     Object.assign(registration, { installing })
     registration.dispatchEvent(new Event('updatefound'))
@@ -134,11 +135,11 @@ describe('waiting update', () => {
     vi.stubGlobal('isSecureContext', true)
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: {
+      value: Object.assign(new EventTarget(), {
         getRegistration: vi.fn().mockResolvedValue(registration),
         register,
         controller: {},
-      },
+      }),
     })
     const connection = (key: number) =>
       createElement(
@@ -146,18 +147,20 @@ describe('waiting update', () => {
         { value: createTranslator('en') },
         createElement(UpdateNotice, { key, className: undefined }),
       )
+    void update.load()
     const { rerender } = render(connection(0))
     await vi.waitFor(() => {
       expect(register).toHaveBeenCalledOnce()
     })
     await act(() => Promise.resolve())
-    act(() => {
+    await act(async () => {
       registration.installing = installing
       registration.dispatchEvent(new Event('updatefound'))
       installing.state = 'installed'
       registration.installing = null
       registration.waiting = installing
       installing.dispatchEvent(new Event('statechange'))
+      await update.load()
     })
     expect(screen.getByRole('status')).toHaveTextContent('An update is available')
 
@@ -175,11 +178,11 @@ describe('waiting update', () => {
       installing: null,
       waiting: { postMessage },
     })
-    const serviceWorker = {
+    const serviceWorker = Object.assign(new EventTarget(), {
       getRegistration: vi.fn().mockResolvedValue(undefined),
       register: vi.fn().mockResolvedValue(registration),
       controller: {},
-    } as unknown as ServiceWorkerContainer
+    }) as unknown as ServiceWorkerContainer
     await registerPwa(true, true, serviceWorker, base, onUpdate)
     expect(onUpdate).toHaveBeenCalledOnce()
     expect(postMessage).not.toHaveBeenCalled()
@@ -197,46 +200,21 @@ describe('files of the previous version', () => {
       ['other-app', new Map([[base + 'assets/other.js', 'other']])],
     ])
     return {
-      stored,
-      caches: {
-        keys: () => Promise.resolve([...stored.keys()]),
-        delete: (name: string) => Promise.resolve(stored.delete(name)),
-        match: (url: string, { cacheName }: { cacheName: string }) => {
-          const body = stored.get(cacheName)?.get(url)
-          return Promise.resolve(body === undefined ? undefined : new Response(body))
-        },
-      } as unknown as CacheStorage,
-    }
+      keys: () => Promise.resolve([...stored.keys()]),
+      match: (url: string, { cacheName }: { cacheName: string }) => {
+        const body = stored.get(cacheName)?.get(url)
+        return Promise.resolve(body === undefined ? undefined : new Response(body))
+      },
+    } as unknown as CacheStorage
   }
 
-  const worker = (caches: CacheStorage, windows: string[], waiting: unknown = null) => ({
-    caches,
-    clients: { matchAll: () => Promise.resolve(windows.map((url) => ({ url }))) },
-    registration: { scope: base, installing: null, waiting: waiting as ServiceWorker | null },
-  })
-
-  it('stay available while another page is open and go away with the last one', async () => {
-    const { caches, stored } = storage()
-    await releasePrevious(worker(caches, [base, base + '?view=a']), prefix, prefix + 'new')
-    const response = await previousResponse(new Request(old), base, caches, prefix)
+  it('are served from their own cache', async () => {
+    const response = await previousResponse(new Request(old), base, storage(), prefix)
     await expect(response?.text()).resolves.toBe('old terminal')
-
-    await releasePrevious(
-      worker(caches, [base, 'https://app.example.test/']),
-      prefix,
-      prefix + 'new',
-    )
-    expect([...stored.keys()]).toEqual([prefix + 'new', 'other-app'])
-  })
-
-  it('never removes the files of a version that waits', async () => {
-    const { caches, stored } = storage()
-    await releasePrevious(worker(caches, [base], {}), prefix, prefix + 'old')
-    expect(stored.size).toBe(3)
   })
 
   it('reads no cache of another application', async () => {
-    const { caches } = storage()
+    const caches = storage()
     const network = vi.fn().mockResolvedValue(new Response('network'))
     vi.stubGlobal('fetch', network)
     try {
@@ -258,7 +236,7 @@ describe('files of the previous version', () => {
     { url: old, mode: 'navigate' },
     { url: old, method: 'POST' },
   ] as const)('ignores $url outside the static request policy', (input) => {
-    const { caches } = storage()
+    const caches = storage()
     const request = { method: 'GET', mode: 'cors', ...input } as const
     expect(previousResponse(request, base, caches, prefix)).toBeUndefined()
   })
