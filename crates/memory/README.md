@@ -51,6 +51,20 @@ A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da cha
 
 `prune` remove as marcas com mais de `delete.keep_tombstones_days`; nenhum comando o chama ainda.
 
+## Tempo da busca
+
+Medição de `tests/search_speed.rs` publicada com a [busca](https://github.com/n33miaz/ai-develop-setup/pull/1073): 400.000 eventos sintéticos em 2.000 sessões, 728 MiB de corpos, arquivo de 1.008 MiB, máquina virtual Linux com 4 processadores (Intel Xeon, 2,10 GHz) e 15 GB, compilação release, arquivo já no cache do sistema, uma execução.
+
+| | `scan` | `memory` |
+|---|---|---|
+| Montagem do índice | não há | 57,1 s |
+| Primeira página, 20 sessões, palavra frequente | 114 ms | 9 ms depois da montagem |
+| Última página, mesma palavra | 113 ms | 1 ms depois da montagem |
+| Palavra só no evento mais antigo (armazenamento inteiro) | 11,1 s (14,9 s em outra execução) | menos de 1 ms depois da montagem |
+| Pico de memória do processo | 17 MiB | 309 MiB |
+
+`scan` é o padrão: para uma busca, `memory` custa cerca de cinco vezes mais e só compensa em várias buscas no mesmo comando. Para medir de novo: `cargo test --release -p ads-memory --test search_speed -- --ignored --nocapture`.
+
 ## Código de recuperação
 
 1. `create_recovery_code` cria um código e não grava nada: o código anterior continua valendo.
