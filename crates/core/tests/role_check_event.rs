@@ -163,6 +163,33 @@ fn the_fragment_hides_known_secret_shapes() {
 }
 
 #[test]
+fn the_fragment_ends_at_a_masked_value_with_an_escaped_space() {
+    let command = r"PASSWORD=one\ two git push origin main";
+    assert_eq!(
+        fragment_of(Subject::Command(command), 200),
+        "PASSWORD=[redacted]"
+    );
+}
+
+#[test]
+fn the_fragment_ends_at_a_masked_value_with_a_quoted_new_line() {
+    let command = "PASSWORD=\"one\ntwo\" git push origin main";
+    assert_eq!(
+        fragment_of(Subject::Command(command), 200),
+        "PASSWORD=\"[redacted]"
+    );
+}
+
+#[test]
+fn the_fragment_ends_at_the_mask_inside_a_word() {
+    let command = r"PASSWORD=one\&two git push origin main";
+    assert_eq!(
+        fragment_of(Subject::Command(command), 200),
+        "PASSWORD=[redacted]"
+    );
+}
+
+#[test]
 fn an_edit_keeps_only_the_kind_of_file() {
     for (path, expected) in [
         ("home/someone/project/main.rs", "*.rs"),

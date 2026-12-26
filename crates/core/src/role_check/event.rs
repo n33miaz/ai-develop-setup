@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, de};
 
 use super::policy::{Decision, Mode, Role, Rule};
-use crate::memory_event::redact;
+use crate::memory_event::{MARK, redact};
 
 const DAY_SECONDS: i64 = 86_400;
 
@@ -106,6 +106,7 @@ impl RoleEvent {
 }
 
 /// The first whole words within `max` characters, always without the last word of the command.
+/// Ends right after the first mask, even inside a word: what follows may belong to the same value.
 fn first_words(command: &str, max: usize) -> String {
     // Redaction first: half of a secret has no known shape.
     let command = redact(command);
@@ -116,6 +117,8 @@ fn first_words(command: &str, max: usize) -> String {
     let mut kept = String::new();
     let mut left = max;
     while let Some(word) = words.next() {
+        let masked = word.find(MARK).map(|at| &word[..at + MARK.len()]);
+        let word = masked.unwrap_or(word);
         let needed = word.chars().count() + usize::from(!kept.is_empty());
         if words.peek().is_none() || needed > left {
             break;
@@ -124,6 +127,9 @@ fn first_words(command: &str, max: usize) -> String {
             kept.push(' ');
         }
         kept.push_str(word);
+        if masked.is_some() {
+            break;
+        }
         left -= needed;
     }
     kept
