@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
+use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::store::{Filter, MemoryError, Store};
 use ads_private_dir::ControlDir;
 use serde::Deserialize;
@@ -221,7 +222,12 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &waiting_note(waiting)));
     }
-    let key = MemoryKey::read(setup.vault).ok();
+    let lock = lock::share(&home, KEY_LOCK).map_err(|error| match error.kind() {
+        ErrorKind::TimedOut => failure(FAILED, "the memory key is in use, try again"),
+        _ => failure(FAILED, "the lock of the memory key cannot be opened"),
+    })?;
+    let key = MemoryKey::entry(setup.vault).ok();
+    drop(lock);
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
     let key = key.ok_or_else(fail("the vault has no memory key"))?;
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());

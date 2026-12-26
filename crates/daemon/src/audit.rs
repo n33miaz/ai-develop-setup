@@ -269,18 +269,30 @@ impl From<LockError> for StorageError {
     }
 }
 
-fn lock_private(directory: &Path, create: bool, name: &str) -> Result<File, LockError> {
-    let lock = ControlDir::open_user_owned(directory, create)?.lock_file(name)?;
-    lock.try_lock()?;
-    Ok(lock)
+/// A lock of the private folder, released when dropped.
+#[derive(Debug)]
+pub struct HeldLock(File);
+
+impl Drop for HeldLock {
+    // Closing is not enough: a child process being started may still hold a copy of the
+    // handle, and the lock would last as long as that copy.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
-fn take_binding(directory: &Path) -> Result<File, LockError> {
+fn lock_private(directory: &Path, create: bool, name: &str) -> Result<HeldLock, LockError> {
+    let lock = ControlDir::open_user_owned(directory, create)?.lock_file(name)?;
+    lock.try_lock()?;
+    Ok(HeldLock(lock))
+}
+
+fn take_binding(directory: &Path) -> Result<HeldLock, LockError> {
     // SQLite serializes a single file. The vault pin spans all configured paths.
     lock_private(directory, true, "audit-binding.lock")
 }
 
-fn lock_binding(directory: &Path) -> Result<File, StorageError> {
+fn lock_binding(directory: &Path) -> Result<HeldLock, StorageError> {
     Ok(take_binding(directory)?)
 }
 
@@ -410,7 +422,7 @@ pub struct ProductLog {
     log: Arc<Mutex<EventLog>>,
     state: ProductState,
     busy_timeout: Duration,
-    _local_runtime: Option<File>,
+    _local_runtime: Option<HeldLock>,
 }
 
 impl ProductLog {
@@ -524,7 +536,7 @@ pub(crate) fn open_local_product(
     use crate::product::StartupError;
 
     // The daemon goes on without the queue and the approvals, so the lock outlives this call.
-    static REFUSED: OnceLock<File> = OnceLock::new();
+    static REFUSED: OnceLock<HeldLock> = OnceLock::new();
     let directory = vault_directory()?;
     let opened = open_local_product_in(&directory, config, Arc::new(vault), instance, workdirs);
     if let Err(StartupError::Audit(ProductLogError::Storage(error))) = &opened
@@ -537,7 +549,7 @@ pub(crate) fn open_local_product(
 
 /// Tells the owner about the recovery command when `error` is what it repairs, and gives the
 /// lock that keeps the command out while this daemon runs.
-pub fn refused_start(directory: &Path, error: StorageError) -> Option<File> {
+pub fn refused_start(directory: &Path, error: StorageError) -> Option<HeldLock> {
     if error != StorageError::AnchorMismatch {
         return None;
     }
@@ -562,11 +574,11 @@ pub fn open_local_log(
 }
 
 /// Takes the lock that a daemon keeps while it runs with this private folder.
-fn take_runtime(directory: &Path) -> Result<File, LockError> {
+fn take_runtime(directory: &Path) -> Result<HeldLock, LockError> {
     lock_private(directory, false, "local-runtime.lock")
 }
 
-fn lock_runtime(directory: &Path) -> Result<File, StorageError> {
+fn lock_runtime(directory: &Path) -> Result<HeldLock, StorageError> {
     Ok(take_runtime(directory)?)
 }
 
@@ -728,8 +740,8 @@ pub struct Recovery<V> {
     plan: ReanchorPlan,
     id: String,
     anchor_position: i64,
-    _binding: File,
-    _runtime: File,
+    _binding: HeldLock,
+    _runtime: HeldLock,
 }
 
 impl<V: Vault + Send + Sync + 'static> Recovery<V> {

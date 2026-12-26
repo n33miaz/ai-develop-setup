@@ -6,12 +6,14 @@ export type PairingState =
 
 export const DEFAULT_PAIRING_CODE_LENGTH = 6
 
-interface Props {
-  state: PairingState
+type Props = {
   online: boolean
-  onPair: (code: string) => void
   codeLength?: number
-}
+} & (
+  | { state: PairingState; onPair: (code: string) => void }
+  /** Enquanto não há sessão cifrada, não existe o que parear nem para onde enviar um código. */
+  | { state: { kind: 'unavailable' }; onPair?: undefined }
+)
 
 /** Pareamento por código mostrado no PC. Pareado é só leitura; sem conexão, nada é enviado. */
 export function PairingPanel({
@@ -24,9 +26,13 @@ export function PairingPanel({
 
   return (
     <section aria-label={t('pairing.heading')} data-state={state.kind} data-online={online}>
-      <h2>{t('pairing.heading')}</h2>
-      {!online && <p role="status">{t('pairing.offline')}</p>}
-      {state.kind === 'unpaired' && (
+      {!online && (
+        <p role="status">
+          {t(state.kind === 'unavailable' ? 'pairing.noNetwork' : 'pairing.offline')}
+        </p>
+      )}
+      {state.kind === 'unavailable' && <p>{t('pairing.unavailable')}</p>}
+      {state.kind === 'unpaired' && onPair && (
         <PairingForm key={codeLength} online={online} onPair={onPair} codeLength={codeLength} />
       )}
       {state.kind === 'awaiting_confirmation' && (

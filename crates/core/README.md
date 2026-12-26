@@ -43,6 +43,10 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 [`graph::scan`](src/graph/scan.rs) percorre o espaço de trabalho pela porta de leitura `Tree` (implementada por [`ads-adapter-workspace`](../adapters/workspace/src/lib.rs)) e extrai links Markdown, caminhos e nomes citados entre crases e menções a pull requests e issues, fora de blocos de código. O conteúdo lido não é guardado. Pasta opaca nunca é listada nem lida. Arquivo com nome de segredo (`.env*`, chaves, certificados, cofres, nomes com `secret`, `credential`, `password` ou `token`) entra só com os metadados e nunca é aberto; pasta com nome de segredo nem é listada. A regra é pelo nome: um segredo guardado num arquivo de nome comum é lido como qualquer texto. Os parâmetros ficam em [`defaults/graph-scan.toml`](../../defaults/graph-scan.toml).
 
+## Conferência de papel
+
+[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: o gancho que a chama não existe. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos. O trailer de coautor é lido no texto escrito e no que `printf` e `echo` imprimiriam; mensagem montada por outro meio (`-f` do PowerShell, `tr`, arquivo) não é reconhecida.
+
 ## Organização de pasta
 
 [`organize`](src/organize.rs) planeja a arrumação de uma pasta escolhida e não toca o disco. Recebe a pasta, a listagem dos itens de primeiro nível (sem seguir links) e a política de [`defaults/organize.toml`](../../defaults/organize.toml); devolve um `record.organize-plan:1` com um movimento por arquivo regular: origem, destino `<categoria>/<nome>`, cópia de segurança em `<backup_dir>/<id do plano>/<nome>` e o consentimento daquele item. Tudo é relativo à pasta escolhida.

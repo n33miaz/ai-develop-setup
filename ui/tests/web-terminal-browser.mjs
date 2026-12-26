@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, constants, readFile, stat, writeFile } from 'node:fs/promises'
+import { access, constants, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cdpRequests, stop, until, withTestProcesses } from './web-terminal-harness.mjs'
@@ -79,6 +79,7 @@ async function runBrowser(paths) {
       await waitForOpen(socket)
       const page = browserPage(cdpRequests(socket))
       await openTerminal(page, link)
+      await checkInbox(page, paths.inboxCounts)
       await checkKeyboardShortcuts(page)
       await checkSafeArea(page)
       await stop(daemon.child)
@@ -90,11 +91,17 @@ async function runBrowser(paths) {
   }
 }
 
-async function writeTestConfigs({ hostConfig, daemonConfig, workdir, channelName }) {
+async function writeTestConfigs(paths) {
+  const { hostConfig, daemonConfig, inboxCounts, workdir, channelName } = paths
   await writeFile(hostConfig, `channel_name = '${channelName}'\n`)
+  const golden = join(root, 'contracts/golden/record.inbox-counts.v1/valid/01-base.json')
+  // The daemon treats an old count as missing.
+  const counts = { ...JSON.parse(await readFile(golden, 'utf8')), counted_at: new Date() }
+  await writeFile(inboxCounts, JSON.stringify(counts))
   await writeFile(
     daemonConfig,
     `storage = false
+inbox_counts_file = '${inboxCounts}'
 [workdirs]
 default = '${workdir}'
 [tools.claude]
@@ -113,6 +120,7 @@ function testEnvironment(scratch) {
     TMPDIR: scratch,
     XDG_RUNTIME_DIR: scratch,
     VITE_CORE_HARNESSES: 'claude',
+    VITE_INBOX_REFRESH_MS: '1000',
   }
 }
 
@@ -230,6 +238,39 @@ async function openTerminal({ send, evaluate, state, hasText }, link) {
   )
   await hasText('RAW READY')
   assert.equal(await evaluate('document.activeElement?.className'), 'xterm-helper-textarea')
+}
+
+async function checkInbox({ evaluate, hasText }, inboxCounts) {
+  await hasText('6 open')
+  const section = `[...document.querySelectorAll('section')].find(s => s.querySelector('h2')?.textContent === 'Owner inbox')`
+  assert.deepEqual(
+    await evaluate(
+      `[...${section}.querySelectorAll('dl > div')].map(d => d.querySelector('dt').textContent + ': ' + d.querySelector('dd').textContent)`,
+    ),
+    [
+      'Urgent: 1',
+      'Overdue: 1',
+      'Due within 3 days: 2',
+      'High: 2',
+      'Normal: 2',
+      'Low: 0',
+      'Waiting: 1',
+      'Today: 1',
+      'Up to 7 days: 2',
+      'Older: 2',
+      'Undated: 1',
+    ],
+  )
+  assert.ok(
+    await evaluate(`(() => {
+      const usage = [...document.querySelectorAll('summary')].find(s => s.textContent === 'Usage and accounts')
+      return Boolean(${section}.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING)
+    })()`),
+    'Inbox counts must come before the usage panel',
+  )
+  await unlink(inboxCounts)
+  await hasText('Counts unavailable')
+  console.log('Served inbox counts reach the page and turn unavailable without their file')
 }
 
 async function checkKeyboardShortcuts({ send, evaluate, text, hasText }) {

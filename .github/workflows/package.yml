@@ -91,7 +91,7 @@ jobs:
           npm ci --ignore-scripts
           npm run build
       - name: Compilar os binários em release
-        run: cargo build --locked --release -j 2 -p ads-launcher -p ads-daemon -p ads-ptyhost -p ads-shell --bins
+        run: cargo build --locked --release -j 2 -p ads-launcher -p ads-daemon -p ads-ptyhost -p ads-shell -p ads-adapter-collectors --bins
       - name: Montar e conferir o pacote Windows
         shell: pwsh
         run: |
@@ -107,7 +107,7 @@ jobs:
           $archive = Join-Path $out "ads-$version.zip"
           $manifest = Join-Path $out "ads-$version.manifest.json"
           $components = @('--component', 'ads-launcher', '--component', 'ads-daemon',
-            '--component', 'ads-ptyhost', '--component', 'ads-shell')
+            '--component', 'ads-ptyhost', '--component', 'ads-shell', '--component', 'ads-status-line')
           python tools/package/build_package.py stage --source target/release --out $binaries @components
           python tools/package/build_package.py build --source $binaries --version $version --out $out `
             --commit $commit --created-at $createdAt

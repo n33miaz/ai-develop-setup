@@ -373,10 +373,12 @@ fn copy_of_another() -> (Fixture, PathBuf, Code) {
     (other, copy, code)
 }
 
-/// Runs `beside` once, when the vault is asked for the key for the time `at` and has none.
+/// Runs `beside` once, when the vault is asked for the key for the time `at`. `has_key` says whether
+/// it has one by then.
 struct Meanwhile<'a> {
     vault: &'a FakeVault,
     at: usize,
+    has_key: bool,
     reads: AtomicUsize,
     beside: &'a (dyn Fn() + Sync),
 }
@@ -388,7 +390,7 @@ impl Vault for Meanwhile<'_> {
     fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
         let found = self.vault.read(name);
         if self.reads.fetch_add(1, Ordering::Relaxed) == self.at {
-            assert!(self.vault.key.lock().unwrap().is_none());
+            assert_eq!(found.as_ref().is_ok_and(Option::is_some), self.has_key);
             (self.beside)();
         }
         found
@@ -417,6 +419,7 @@ fn a_restore_and_a_first_hook_do_not_replace_the_key_of_each_other() {
     let vault = Meanwhile {
         vault: &fixture.vault,
         at: 1,
+        has_key: false,
         reads: AtomicUsize::new(0),
         beside: &hook,
     };
@@ -434,6 +437,7 @@ fn a_restore_and_a_first_hook_do_not_replace_the_key_of_each_other() {
     let vault = Meanwhile {
         vault: &fixture.vault,
         at: 1,
+        has_key: false,
         reads: AtomicUsize::new(0),
         beside: &beside,
     };
@@ -446,6 +450,77 @@ fn a_restore_and_a_first_hook_do_not_replace_the_key_of_each_other() {
     assert_eq!(outcome, Outcome::Stored);
     assert!(!target(&fixture).exists());
     assert_eq!(fixture.stored().len(), 1);
+}
+
+/// Runs `beside` when the vault has just stored a key, and then fails, so that a restore takes the
+/// key back.
+struct FailsAfter<'a> {
+    vault: &'a FakeVault,
+    beside: &'a (dyn Fn() + Sync),
+}
+
+impl Vault for FailsAfter<'_> {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        self.vault.store(name, secret)?;
+        (self.beside)();
+        Err(VaultError::Unavailable)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        self.vault.read(name)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        *self.vault.key.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_hook_does_not_use_a_key_that_a_restore_takes_back() {
+    let (_other, copy, code) = copy_of_another();
+    let fixture = Fixture::new(ISOLATION);
+    let hook = || {
+        let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+        assert_eq!(outcome, Outcome::Dropped(Reason::VaultUnavailable));
+    };
+    let vault = FailsAfter {
+        vault: &fixture.vault,
+        beside: &hook,
+    };
+    let target = fixture.root.join("restored/memory.db");
+    let name = SecretName::MemoryKey;
+    let failed = backup::restore(&fixture.folder(), &copy, &target, &vault, name, Some(&code));
+    assert!(failed.is_err() && !target.exists());
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+    nothing_stored(&fixture);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "later")), Outcome::Stored);
+    assert_eq!(fixture.stored().len(), 1);
+}
+
+/// Such a restore never takes the key back, however long it runs.
+#[test]
+fn a_restore_with_the_key_of_the_vault_does_not_stop_the_hooks() {
+    let (other, copy, _) = copy_of_another();
+    let restore = |vault: &dyn Vault, file: &str| {
+        let target = other.root.join("restored").join(file);
+        let name = SecretName::MemoryKey;
+        backup::restore(&other.folder(), &copy, &target, vault, name, None)
+    };
+    let beside = || {
+        assert_eq!(other.hook(&prompt(FOLDER, "beside")), Outcome::Stored);
+        let refused = restore(&other.vault, "second.db").unwrap_err();
+        let busy = MemoryError::Storage(ads_storage::StorageError::Busy);
+        assert_eq!(refused, CopyError::Memory(busy));
+    };
+    let vault = Meanwhile {
+        vault: &other.vault,
+        at: 1,
+        has_key: true,
+        reads: AtomicUsize::new(0),
+        beside: &beside,
+    };
+    assert!(!restore(&vault, "first.db").unwrap().key_stored);
+    assert_eq!(vault.reads.into_inner(), 2);
+    assert_eq!(other.stored().len(), 2);
 }
 
 #[test]

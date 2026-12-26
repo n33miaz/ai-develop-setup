@@ -102,7 +102,7 @@ async function cleanSocketDirectory(paths, identities, report) {
 }
 
 async function cleanScratch(parent, paths, identities, report) {
-  const { scratch, workdir, hostConfig, daemonConfig } = paths
+  const { scratch, workdir, hostConfig, daemonConfig, inboxCounts } = paths
   const notes = []
   try {
     checkDirectory(await entry(parent), identities.parent)
@@ -111,6 +111,7 @@ async function cleanScratch(parent, paths, identities, report) {
       [
         [hostConfig, 'isFile'],
         [daemonConfig, 'isFile'],
+        [inboxCounts, 'isFile'],
       ],
       notes,
     )
@@ -237,6 +238,7 @@ async function withScratchDirectory(parent, identities, browser, run, report) {
     scratch,
     hostConfig: join(scratch, 'host.toml'),
     daemonConfig: join(scratch, 'daemon.toml'),
+    inboxCounts: join(scratch, 'inbox.counts'),
     workdir: join(scratch, 'work'),
     channelName: `ads-web-test-${process.pid}`,
     ...browser,

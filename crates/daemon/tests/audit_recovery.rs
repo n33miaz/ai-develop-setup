@@ -402,6 +402,25 @@ fn a_running_daemon_is_refused_even_after_its_start_was_refused() {
     fixture.run(Some(&plan)).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn a_lock_file_that_is_only_held_is_busy_and_not_a_running_daemon() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::interrupted(2, 1);
+    let plan = fixture.plan();
+    for name in ["audit-binding.lock", "local-runtime.lock"] {
+        let mut options = fs::OpenOptions::new();
+        let path = fixture.home().join(name);
+        let held = options.read(true).share_mode(0).open(path).unwrap();
+        for confirm in [None, Some(plan.as_str())] {
+            let busy = Err(RecoveryError::Storage(StorageError::Busy));
+            assert_eq!(fixture.run(confirm), busy, "{name}");
+        }
+        drop(held);
+    }
+    fixture.run(Some(&plan)).unwrap();
+}
+
 #[test]
 fn the_start_message_names_the_command() {
     assert!(RECOVERY_HINT.contains(&format!("`ads-daemon {RECOVERY_COMMAND}`")));

@@ -1,6 +1,6 @@
 //! Backup copies: writing, checking, rotating and restoring them.
 
-use crate::lock::{self, KEY_LOCK};
+use crate::lock::{self, KEY_LOCK, RESTORE_LOCK};
 use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
 use crate::store::{MemoryError, Store, location, open_held};
@@ -37,6 +37,8 @@ pub enum CopyError {
     /// It failed, and a new file, the temporary one or the key in the vault could not be removed.
     /// The name is of a file that the removal left under it, in the folder of the new file.
     NotUndone(Option<LeftName>),
+    /// As `NotUndone`, when the removal left two files: the temporary one and the new one.
+    BothLeft(LeftName, LeftName),
     /// The disk has no hard links, so there is no safe way to name the new file.
     NoHardLink,
     Memory(MemoryError),
@@ -59,6 +61,12 @@ impl fmt::Display for CopyError {
             Self::NotUndone(None) => "it failed and left a new file, or the key in the vault",
             Self::NotUndone(Some(left)) => {
                 return write!(f, "memory: it failed and left the file {left}");
+            }
+            Self::BothLeft(first, second) => {
+                return write!(
+                    f,
+                    "memory: it failed and left the files {first} and {second}"
+                );
             }
             Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::Memory(error) => return error.fmt(f),
@@ -260,29 +268,51 @@ pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, Me
     Ok(found)
 }
 
-/// A copy of the held folder: its name, the identity of its file and, on Unix, the file held
-/// open so that the identity stays its own.
-type HeldCopy = (String, [u64; 3], Option<File>);
-
-/// The valid copies of the store that has `store` as its contents in the held folder, newest name
-/// first.
-fn held_copies(folder: &ControlDir, store: &Contents) -> Result<Vec<HeldCopy>, MemoryError> {
-    let mut found = Vec::new();
-    for name in folder.names().map_err(io_error)? {
-        let Some(name) = name.to_str().filter(|name| is_copy_name(name)) else {
-            continue;
+/// Removes the valid copies of the store that has `store` as its contents in the held folder,
+/// except `new` and the `kept` others whose names come last. One file at a time is held, from its
+/// check to its removal. `false` when the folder or one of them could not be handled.
+fn remove_older(
+    folder: &ControlDir,
+    store: &Contents,
+    new: &str,
+    mut kept: u32,
+    left: &mut Vec<LeftName>,
+) -> (u64, bool) {
+    let Ok(names) = folder.names() else {
+        return (0, false);
+    };
+    let names = names.iter().filter_map(|name| name.to_str());
+    let mut older: Vec<_> = names
+        .filter(|name| is_copy_name(name) && *name != new)
+        .collect();
+    older.sort_unstable_by(|a, b| b.cmp(a));
+    let (mut removed, mut done) = (0, true);
+    for name in older {
+        let (info, held) = match folder.hold_entry(name) {
+            Ok(found) => found,
+            Err(error) => {
+                done &= error.kind() == io::ErrorKind::NotFound;
+                continue;
+            }
         };
-        match folder.hold_entry(name) {
-            Ok((info, held)) if info.plain => found.push((name.to_owned(), info.id, held)),
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_error(error)),
-            _ => {}
+        // On Unix, a file that is not held is not checked: its identity is not its own.
+        let holds = cfg!(windows) || held.is_some();
+        let copy = info.plain && holds && {
+            check_held(folder, name).is_ok_and(|copy| copy.key.check == store.key.check)
+        };
+        if !copy {
+            continue;
         }
+        if kept > 0 {
+            kept -= 1;
+            continue;
+        }
+        let gone = folder.remove_file(name, info.id);
+        left.extend(gone.as_ref().err().and_then(left_name));
+        removed += u64::from(matches!(gone, Ok(true)));
+        done &= gone.is_ok();
     }
-    found.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    found.retain(|(name, ..)| {
-        check_held(folder, name).is_ok_and(|copy| copy.key.check == store.key.check)
-    });
-    Ok(found)
+    (removed, done)
 }
 
 /// Opens a private folder of the user, creating its last part when missing.
@@ -361,6 +391,9 @@ impl<'a> Part<'a> {
     fn undo<T>(&self, target: &str, error: CopyError) -> Result<T, CopyError> {
         let undone = self.remove_name(target);
         match (error, undone) {
+            (CopyError::NotUndone(Some(first)), Err(CopyError::NotUndone(Some(second)))) => {
+                Err(CopyError::BothLeft(first, second))
+            }
             // The name of the file that an earlier removal left is not to be lost.
             (CopyError::NotUndone(Some(_)), _) | (_, Ok(())) => Err(error),
             (_, Err(undone)) => Err(undone),
@@ -436,8 +469,8 @@ fn check_free(folder: &ControlDir, name: &str) -> Result<(), CopyError> {
 
 /// Writes all of `source` to the new file `name`, which appears only after it was reopened and
 /// checked. `written` runs on each attempt, before the checks; `ready`, after them and before
-/// the file gets its name; `flush`, after that. After an error other than `NotUndone` there is no
-/// new file.
+/// the file gets its name; `flush`, after that. After an error other than `NotUndone` or
+/// `BothLeft` there is no new file.
 fn publish(
     source: &Connection,
     folder: &ControlDir,
@@ -530,9 +563,10 @@ pub struct Restored {
 /// `.tmp` file, which a later restore of `target` removes when it is old, or the key; the same call
 /// then works.
 ///
-/// `home` is the private folder of the user. Its `KEY_LOCK` is held from the first look at the
-/// vault to the end, so another restore, or a hook that would create the key, waits for a short
-/// time and is refused: here with `Busy`. The new file holds what the copy holds, so events deleted
+/// `home` is the private folder of the user. One restore runs in it at a time: another one waits
+/// for a short time and is refused with `Busy`. `KEY_LOCK` is held from the first look at the vault
+/// to the end, so a hook that needs the key waits and is refused too. When the vault already has the
+/// key, this never removes it, and shares that lock with the hooks after the first look. The new file holds what the copy holds, so events deleted
 /// after the copy was made are there again.
 pub fn restore(
     home: &ControlDir,
@@ -559,12 +593,18 @@ fn restore_with(
     // SQLite takes the path as text; refused here, before the folder is created.
     folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
-    let _lock = lock::hold(home, KEY_LOCK).map_err(|error| match error.kind() {
+    let lock_error = |error: io::Error| match error.kind() {
         io::ErrorKind::TimedOut => StorageError::Busy.into(),
         _ => io_error(error),
-    })?;
+    };
+    let _alone = lock::hold(home, RESTORE_LOCK).map_err(lock_error)?;
+    let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
     let held = read()?;
+    let had_key = held.is_some();
+    if had_key {
+        lock::downgrade(&lock).map_err(lock_error)?;
+    }
     let key = match code {
         Some(code) => {
             let key = recovery::open_key(code, &checked)?;
@@ -590,6 +630,8 @@ fn restore_with(
             Some(held) => Ok(
                 recovery::check_key(&held, &checked.key).map_err(|_| RecoveryError::OtherKey)?
             ),
+            // Only whoever holds the lock alone may store it.
+            None if had_key => Err(RecoveryError::NoKey.into()),
             None => {
                 stored.set(true);
                 Ok(vault.store(name, &key).map_err(RecoveryError::Vault)?)
@@ -608,7 +650,10 @@ fn restore_with(
             Ok(false) if vault.remove(name).is_ok() => {}
             Ok(true) => {}
             _ => {
-                let named = matches!(result, Err(CopyError::NotUndone(Some(_))));
+                let named = matches!(
+                    result,
+                    Err(CopyError::NotUndone(Some(_)) | CopyError::BothLeft(..))
+                );
                 return Err(result
                     .err()
                     .filter(|_| named)
@@ -676,18 +721,9 @@ impl Store {
             },
         )?;
         // The new copy counts as kept even when the clock went back and its name is not the last.
-        let older = held_copies(&folder, &copy);
-        let mut rotated = cleaned && older.is_ok();
-        let mut removed = 0;
-        let older = older.unwrap_or_default();
-        let kept = policy.retention.backups_kept.saturating_sub(1) as usize;
-        let older = older.iter().filter(|(old, ..)| *old != name);
-        for (old, id, _) in older.skip(kept) {
-            let gone = folder.remove_file(old, *id);
-            left.extend(gone.as_ref().err().and_then(left_name));
-            removed += u64::from(matches!(gone, Ok(true)));
-            rotated &= gone.is_ok();
-        }
+        let kept = policy.retention.backups_kept.saturating_sub(1);
+        let (removed, done) = remove_older(&folder, &copy, &name, kept, &mut left);
+        let rotated = cleaned && done;
         // The folder may have moved since.
         let path = folder.current_path().map_or(path, |now| now.join(&name));
         Ok(Backup {

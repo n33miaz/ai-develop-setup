@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 const START: usize = 100 + 5;
 type Start = [u8; START];
 
+const MAGIC: &[u8] = b"SQLite format 3\0";
+
 const FRAME_HEADER: usize = 24;
 
 /// Refuses what is not an empty file or one of this product. Another process may be creating the
@@ -91,6 +93,10 @@ fn judge(folder: &ControlDir, name: &str, seen: &Look) -> Result<bool, MemoryErr
     if seen.bytes.is_empty() {
         return Ok(check_file(folder, &journal)? || check_file(folder, &log)?);
     }
+    let count = seen.bytes.len();
+    if count < START && MAGIC.starts_with(&seen.bytes[..count.min(MAGIC.len())]) {
+        return Ok(true);
+    }
     if half_written(&database_start(&seen.bytes)?.0)? {
         return Ok(true);
     }
@@ -119,7 +125,7 @@ fn page_size(start: &Start) -> Result<usize, MemoryError> {
         1 => 65536,
         page => usize::from(page),
     };
-    let known = start.starts_with(b"SQLite format 3\0")
+    let known = start.starts_with(MAGIC)
         && page >= 512
         && page.is_power_of_two()
         && start[18..20].iter().all(|version| [1, 2].contains(version));
@@ -140,7 +146,8 @@ fn half_written(start: &Start) -> Result<bool, MemoryError> {
 }
 
 /// The start of the first page as the last commit in the log left it; `None` when no commit
-/// changed it. Checksums are left to SQLite: at worst, a damaged frame refuses the file.
+/// changed it. A first page without its checksum is half written: for SQLite, the log ends there.
+/// The other checksums are left to SQLite.
 fn logged_start(folder: &ControlDir, log: &str, page: usize) -> Result<Option<Start>, MemoryError> {
     let file = match folder.open_shared_file(log) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -151,24 +158,54 @@ fn logged_start(folder: &ControlDir, log: &str, page: usize) -> Result<Option<St
     if !fill(&mut log, &mut header)? {
         return Ok(None);
     }
-    if ![0x377f_0682, 0x377f_0683].contains(&word(&header, 0)) || word(&header, 8) as usize != page
-    {
+    let number: fn([u8; 4]) -> u32 = match word(&header, 0) {
+        0x377f_0682 => u32::from_le_bytes,
+        0x377f_0683 => u32::from_be_bytes,
+        _ => return Err(MemoryError::NotAMemoryFile),
+    };
+    if word(&header, 8) as usize != page {
         return Err(MemoryError::NotAMemoryFile);
     }
+    let mut sums = [word(&header, 24), word(&header, 28)];
+    let mut content = vec![0; page];
     let (mut written, mut committed) = (None, None);
     let mut frame = [0; FRAME_HEADER + START];
     // A frame with another salt is left from before the log was last restarted.
     while fill(&mut log, &mut frame)? && frame[8..16] == header[16..24] {
+        let before = std::mem::replace(&mut sums, [word(&frame, 16), word(&frame, 20)]);
         if word(&frame, 0) == 1 {
+            let (start, rest) = content.split_at_mut(START);
+            start.copy_from_slice(&frame[FRAME_HEADER..]);
+            let whole = fill(&mut log, rest)?;
+            let before = checksum(before, &frame[..8], number);
+            if !whole || checksum(before, &content, number) != sums {
+                break;
+            }
             written = frame.last_chunk().copied();
+        } else {
+            log.seek_relative((page - START) as i64)
+                .map_err(file_error)?;
         }
         if word(&frame, 4) != 0 {
             committed = written;
         }
-        log.seek_relative((page - START) as i64)
-            .map_err(file_error)?;
     }
     Ok(committed)
+}
+
+/// The checksum of a log goes on from one frame to the next: `sums` is the one before `bytes`.
+fn checksum(sums: [u32; 2], bytes: &[u8], number: fn([u8; 4]) -> u32) -> [u32; 2] {
+    let (pairs, _) = bytes.as_chunks::<8>();
+    pairs.iter().fold(sums, |[first, second], pair| {
+        let [a, b, c, d, e, f, g, h] = *pair;
+        let first = first
+            .wrapping_add(number([a, b, c, d]))
+            .wrapping_add(second);
+        let second = second
+            .wrapping_add(number([e, f, g, h]))
+            .wrapping_add(first);
+        [first, second]
+    })
 }
 
 fn fill(file: &mut impl Read, bytes: &mut [u8]) -> Result<bool, MemoryError> {
@@ -249,6 +286,13 @@ mod tests {
         bytes[35] = 1;
         bytes[39] = 1;
         bytes[32 + FRAME_HEADER..][..START].copy_from_slice(&header(marks));
+        let sums = checksum([0; 2], &bytes[..24], u32::from_le_bytes);
+        bytes[24..28].copy_from_slice(&sums[0].to_be_bytes());
+        bytes[28..32].copy_from_slice(&sums[1].to_be_bytes());
+        let sums = checksum(sums, &bytes[32..40], u32::from_le_bytes);
+        let sums = checksum(sums, &bytes[32 + FRAME_HEADER..], u32::from_le_bytes);
+        bytes[48..52].copy_from_slice(&sums[0].to_be_bytes());
+        bytes[52..56].copy_from_slice(&sums[1].to_be_bytes());
         bytes
     }
 
@@ -258,11 +302,34 @@ mod tests {
         file.write_all(bytes).unwrap();
     }
 
-    fn folder(label: &str) -> ControlDir {
+    /// A private folder that leaves the disk with the files of its test.
+    struct Folder(Option<ControlDir>);
+
+    impl std::ops::Deref for Folder {
+        type Target = ControlDir;
+
+        fn deref(&self) -> &ControlDir {
+            self.0.as_ref().expect("held until the end of the test")
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let path = self.path().to_path_buf();
+            self.0 = None;
+            for name in [NAME, &format!("{NAME}-wal")] {
+                let _ = std::fs::remove_file(path.join(name));
+            }
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+
+    fn folder(label: &str) -> Folder {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let stamp = stamp.as_nanos();
         let name = format!("ads-memory-{label}-{}-{stamp}", std::process::id());
-        ControlDir::open_user_owned(&std::env::temp_dir().join(name), true).unwrap()
+        let path = std::env::temp_dir().join(name);
+        Folder(Some(ControlDir::open_user_owned(&path, true).unwrap()))
     }
 
     fn far() -> Instant {
@@ -315,10 +382,19 @@ mod tests {
     }
 
     #[test]
-    fn a_log_frame_that_is_completed_in_the_same_tick_is_accepted() {
-        let folder = folder("frame");
+    fn a_log_frame_that_stays_half_written_does_not_refuse_the_file() {
+        let folder = folder("frame-half");
         put(&folder, NAME, &header(OURS));
         put_log(&folder, &half_written_frame());
+        let waited = wait_with(&folder, NAME, far(), first_bytes, || {});
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[test]
+    fn a_log_frame_that_changes_in_the_same_tick_is_looked_at_again() {
+        let folder = folder("frame");
+        put(&folder, NAME, &header(OURS));
+        put_log(&folder, &log([0, 7]));
         let mut pauses = 0;
         let waited = wait_with(&folder, NAME, far(), first_bytes, || {
             pauses += 1;
@@ -331,7 +407,7 @@ mod tests {
     fn a_log_frame_that_stays_foreign_is_refused_after_one_pause() {
         let folder = folder("frame-stays");
         put(&folder, NAME, &header(OURS));
-        put_log(&folder, &half_written_frame());
+        put_log(&folder, &log([0, 7]));
         let mut pauses = 0;
         let waited = wait_with(&folder, NAME, far(), first_bytes, || {
             pauses += 1;
@@ -393,6 +469,36 @@ mod tests {
         };
         let waited = wait_with(&folder, NAME, far(), read, || pauses += 1);
         assert_eq!((waited, pauses), (Ok(()), 1));
+    }
+
+    #[test]
+    fn a_short_header_is_waited_for_until_it_is_complete() {
+        for length in [1, 68, START - 1] {
+            let folder = folder(&format!("short-{length}"));
+            put(&folder, NAME, &header(OURS)[..length]);
+            let refused = Err(MemoryError::NotAMemoryFile);
+            assert_eq!(wait(&folder, NAME, Instant::now()), refused, "{length}");
+            let mut pauses = 0;
+            let waited = wait_with(&folder, NAME, far(), first_bytes, || {
+                pauses += 1;
+                if pauses == 3 {
+                    put(&folder, NAME, &header(OURS));
+                }
+            });
+            assert_eq!((waited, pauses), (Ok(()), 3), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_short_file_of_something_else_is_refused_after_one_pause() {
+        let folder = folder("short-foreign");
+        put(&folder, NAME, &[b'x'; 68]);
+        let mut pauses = 0;
+        let waited = wait_with(&folder, NAME, far(), first_bytes, || {
+            pauses += 1;
+            assert_eq!(pauses, 1, "waited for more than one look");
+        });
+        assert_eq!((waited, pauses), (Err(MemoryError::NotAMemoryFile), 1));
     }
 
     /// The files that are looked at are of the held folder, wherever its path leads by now.
