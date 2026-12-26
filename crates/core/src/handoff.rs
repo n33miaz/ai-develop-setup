@@ -17,6 +17,9 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/handoff.toml");
 
 const DEFAULT_CLOCK_DRIFT_SECS: u16 = 5;
 const MAX_CLOCK_DRIFT_SECS: u16 = 300;
+const DEFAULT_DOCUMENT_BYTES: u32 = 8192;
+const MIN_DOCUMENT_BYTES: u32 = 256;
+const MAX_DOCUMENT_BYTES: u32 = 1_048_576;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -37,6 +40,11 @@ pub struct HandoffPolicy {
         deserialize_with = "deserialize_clock_drift"
     )]
     max_consent_clock_drift_secs: u16,
+    #[serde(
+        default = "default_document_bytes",
+        deserialize_with = "deserialize_document_bytes"
+    )]
+    max_state_document_bytes: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +78,10 @@ impl HandoffPolicy {
 
     pub fn max_consent_clock_drift_secs(&self) -> u16 {
         self.max_consent_clock_drift_secs
+    }
+
+    pub fn max_state_document_bytes(&self) -> u32 {
+        self.max_state_document_bytes
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
@@ -247,6 +259,21 @@ fn deserialize_clock_drift<'de, D: Deserializer<'de>>(deserializer: D) -> Result
     } else {
         Err(de::Error::custom(format!(
             "max_consent_clock_drift_secs must be between 0 and {MAX_CLOCK_DRIFT_SECS}"
+        )))
+    }
+}
+
+fn default_document_bytes() -> u32 {
+    DEFAULT_DOCUMENT_BYTES
+}
+
+fn deserialize_document_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let bytes = u32::deserialize(deserializer)?;
+    if (MIN_DOCUMENT_BYTES..=MAX_DOCUMENT_BYTES).contains(&bytes) {
+        Ok(bytes)
+    } else {
+        Err(de::Error::custom(format!(
+            "max_state_document_bytes must be between {MIN_DOCUMENT_BYTES} and {MAX_DOCUMENT_BYTES}"
         )))
     }
 }

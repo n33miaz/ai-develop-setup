@@ -11,6 +11,7 @@ pub mod graph;
 pub mod handoff;
 pub mod handoff_budget;
 pub mod handoff_chain;
+pub mod handoff_check;
 pub mod handoff_document;
 pub mod handoff_proposal;
 pub mod instructions;
