@@ -6,6 +6,8 @@ Estado: só a linha de status abaixo; não há coleta de registros. Os registros
 
 ## Linha de status
 
+O pacote do Windows leva o programa na raiz. Instalado, ele fica em `%LOCALAPPDATA%\ai-develop-setup\versions\<versão>\ads-status-line.exe`, em que `<versão>` é o conteúdo do arquivo `%LOCALAPPDATA%\ai-develop-setup\current`; o caminho muda a cada atualização, e a desinstalação o remove junto com a versão. O instalador não altera o `PATH` nem a configuração de nenhuma ferramenta.
+
 `ads-status-line` lê do stdin o JSON que a ferramenta envia ao comando de status e escreve uma linha:
 
 ```
@@ -24,4 +26,4 @@ Os limites vêm da política de orçamento de passagem, em [defaults/handoff-bud
 
 Papel padrão, idioma e textos ficam em [defaults/status-line.toml](../../../defaults/status-line.toml); os dois arquivos são embutidos na compilação. Opção inválida, inclusive papel que a política não define, sai com código 2. Se a política for inválida, não tiver o papel padrão ou der um limite abaixo de 1000 tokens, a linha fica vazia e o código é 0; `--budget-tokens` continua valendo.
 
-Ainda falta: gravar a configuração em cada ferramenta (com backup e desfazer), incluir o binário no pacote e conferir o comando em cada CLI.
+Ainda falta: gravar a configuração em cada ferramenta (com backup e desfazer) e conferir o comando em cada CLI.
