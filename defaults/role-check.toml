@@ -65,6 +65,17 @@ commit_flag = "deny"
 coordinator_product_edit = "deny"
 unparsed_command = "deny"
 
+# Registro de cada chamada que caiu numa regra (crates/core/src/role_check/event.rs):
+# papel, regra, modo e um trecho curto. Chave ausente vale o padrão abaixo.
+[events]
+# Tamanho máximo do trecho, em caracteres, de 0 (sem trecho) a 200. São as primeiras
+# palavras inteiras do comando, nunca o comando completo; de uma edição fica só a
+# extensão do arquivo.
+fragment_chars = 40
+
+# Dias que o resumo por papel, regra e modo conta para trás, de 1 a 3650.
+summary_days = 7
+
 # Exceções por papel, que valem sobre [modes]. Papéis: coordinator, worker, audit e
 # one_off. Nenhuma por padrão. Exemplo:
 # [role_modes.coordinator]

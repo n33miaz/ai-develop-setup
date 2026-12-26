@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, de};
 
+use super::event::EventSettings;
 use super::shell::{Dialect, Script, parse};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
@@ -42,7 +43,7 @@ pub enum Rule {
 }
 
 /// What a matching rule does to the call.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
@@ -137,6 +138,8 @@ pub struct RolePolicy {
     modes: BTreeMap<Rule, Mode>,
     #[serde(default)]
     role_modes: BTreeMap<Role, BTreeMap<Rule, Mode>>,
+    #[serde(default)]
+    events: EventSettings,
 }
 
 /// A blank entry would match nothing or everything, so it is refused.
@@ -486,6 +489,10 @@ impl RolePolicy {
             role,
             can_publish: can_publish.unwrap_or(self.can_publish),
         }
+    }
+
+    pub fn events(&self) -> &EventSettings {
+        &self.events
     }
 
     /// The mode of `rule` for `role`: the role override, then the rule mode, then deny.
