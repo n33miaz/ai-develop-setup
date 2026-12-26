@@ -25,7 +25,7 @@ Com a interface como está hoje, no Pixel 7 (Android 16) e no iPhone 17 (iOS 26.
 |---|---|---|
 | Abre e desenha, nas duas orientações | Sim | Sim |
 | Área segura em retrato | O cabeçalho começa abaixo da barra de status, e o terminal termina acima da de navegação | O cabeçalho começa abaixo da barra |
-| Área segura em paisagem | Nada fica sob as barras nem sob o recorte da câmera (`displayCutout frame=[0,0][136,1080]`): o título começa em x=178 e y=116, abaixo da barra de status (74), e o terminal termina em y=977, acima da de navegação (1017) | O recorte da câmera não cobre mais o começo das linhas: "Sample data" aparece inteiro, em x=232. O cabeçalho ainda guarda no alto a distância do retrato |
+| Área segura em paisagem | Nada fica sob as barras nem sob o recorte da câmera (`displayCutout frame=[0,0][136,1080]`): o título começa em x=178 e y=116, abaixo da barra de status (74), e a página termina onde começa a de navegação (1017, com até 3 pixels de arredondamento); o que passa dali, como o fim do terminal, aparece ao rolar | O recorte da câmera não cobre mais o começo das linhas: "Sample data" aparece inteiro, em x=232. O cabeçalho ainda guarda no alto a distância do retrato |
 | Menu | O toque em **Menu** e em **Uso e contas** chega à interface | Não testado: o `simctl` não toca na tela |
 | Teclado | Não aparece: os dados de exemplo não têm campo de texto e o terminal é só leitura | Não testado |
 
@@ -36,7 +36,7 @@ A interface usa `viewport-fit=cover` e `env(safe-area-inset-*)`. Dois limites v�
 - **iPhone:** depois de girar, a página ainda recebe as distâncias do retrato, com os lados em 0. Numa janela larga e baixa, `ui/src/styles/global.css` usa a distância do alto também nos lados quando os dois vêm em 0.
 - **Android:** o WebView do emulador (133) informa o recorte da câmera, mas informa 0 para as barras de status e de navegação na paisagem; os mais novos informam tudo. Para não depender da versão, a janela nativa deixa a página fora das barras, do recorte e do teclado e informa 0 para os três. As faixas das barras mostram o fundo da janela, claro ou escuro como o sistema, e não o tema escolhido na interface.
 
-Num celular deitado (janela larga e baixa, com toque) a altura mínima do terminal é de 5rem, e o número de linhas segue o que sobra: 6 linhas no emulador, sem rolar a página. Quando os avisos e painéis acima ocupam quase toda a janela, como na página conectada a um computador, ficam 4 linhas e a página rola.
+Na paisagem o terminal mantém a altura mínima de 15rem (14 linhas) e passa do fim da janela; a última linha aparece ao rolar a página.
 
 ## Medidas
 

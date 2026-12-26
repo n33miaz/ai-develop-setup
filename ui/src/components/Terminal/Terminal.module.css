@@ -8,13 +8,6 @@
   overflow: hidden;
 }
 
-/* Celular deitado: a altura mínima passaria do fim da janela; ali o número de linhas segue o que sobra. */
-@media (min-width: 48rem) and (height < 30rem) and (pointer: coarse) {
-  .terminal {
-    min-height: 5rem;
-  }
-}
-
 /* Fora do fluxo: o tamanho vem só do contêiner, senão o ajuste de linhas faz a área crescer sem parar. */
 .screen {
   position: absolute;

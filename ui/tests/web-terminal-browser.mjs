@@ -431,39 +431,5 @@ async function checkSampleMode({ send, evaluate, hasText, state, navigateToBlank
   await send('Page.navigate', { url: origin })
   await hasText('Sample data only')
   await state('disconnected')
-  await checkTurnedPhone({ send, evaluate })
   console.log('Browser without a launch link shows sample guidance')
-}
-
-// A turned phone gives up terminal lines instead of passing the end of the window; a short desktop window does not.
-async function checkTurnedPhone({ send, evaluate }) {
-  const insets = { top: 28, right: 0, bottom: 24, left: 52 }
-  // A 411 px phone plus the row of the open button, which only this test server has.
-  const size = { width: 914, height: 470, deviceScaleFactor: 1, mobile: true }
-  await send('Emulation.setDeviceMetricsOverride', size)
-  await send('Emulation.setSafeAreaInsetsOverride', { insets })
-  for (const [name, enabled, expected] of [
-    ['Short desktop window', false, 'height 240, scrolls'],
-    ['Turned phone', true, 'last line in sight'],
-  ]) {
-    await send('Emulation.setTouchEmulationEnabled', { enabled })
-    let found
-    const settled = async () => {
-      found = await evaluate(`(() => {
-        const scrolls = document.documentElement.scrollHeight > innerHeight
-        const line = document.querySelector('.xterm-rows > div:last-child').getBoundingClientRect()
-        if (!scrolls && line.height && line.bottom <= innerHeight - ${insets.bottom})
-          return 'last line in sight'
-        const { height } = document.querySelector('[data-session]:has(.xterm)').getBoundingClientRect()
-        return 'height ' + height + (scrolls ? ', scrolls' : '')
-      })()`)
-      return found === expected
-    }
-    await until(settled, name, 30).catch((error) => {
-      throw new Error(`${error.message}: ${found}`, { cause: error })
-    })
-  }
-  await send('Emulation.setTouchEmulationEnabled', { enabled: false })
-  await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
-  await send('Emulation.clearDeviceMetricsOverride')
 }
