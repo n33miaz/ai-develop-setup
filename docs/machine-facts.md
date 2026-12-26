@@ -32,6 +32,23 @@ Padrões em `defaults/machine-facts.toml`.
 
 `--config` troca o arquivo inteiro e `--out` grava em arquivo em vez da saída padrão.
 
+## Ficha no prompt
+
+`compose` lê um prompt da entrada padrão e o devolve na saída com a ficha de um arquivo gerado por `--out`:
+
+```
+python tools/machine_facts.py compose --kind executor --sheet <arquivo> < <prompt>
+python tools/machine_facts.py compose --kind coordination --sheet <arquivo> < <prompt>
+```
+
+- `executor` acrescenta a ficha inteira, limitada por `sheet.max_bytes` (ou `--max-bytes`) com corte por linha inteira.
+- `coordination` acrescenta só uma linha que manda ler o arquivo. Essa linha leva o caminho como foi passado em `--sheet`.
+- Arquivo ausente ou vazio não muda o prompt. Outra falha de leitura encerra com erro.
+
+| Chave | Padrão | Efeito |
+|---|---|---|
+| `prompt.inject` | `true` | Com `false`, `compose` devolve o prompt sem mudança. Sem a chave vale `true`. |
+
 ## Conferência de scripts para o humano
 
 `tools/check_script.py <arquivo.ps1>` confere, dentro do Windows PowerShell 5.1 e com o PATH do registro, um script que vai ser entregue ao humano:
@@ -87,4 +104,4 @@ Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` o
 
 ## Ainda não coberto
 
-A injeção da ficha pelo lançador ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)).
+A chamada de `compose` pelo lançador ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)): o produto ainda não monta prompts de executor nem de coordenação.

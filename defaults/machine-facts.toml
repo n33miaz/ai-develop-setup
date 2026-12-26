@@ -5,6 +5,9 @@ max_bytes = 1600
 timeout_seconds = 10
 git_bash = ""
 
+[prompt]
+inject = true
+
 [script_check]
 powershell = "powershell.exe"
 timeout_seconds = 60
