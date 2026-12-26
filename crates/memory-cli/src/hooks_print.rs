@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ads_core::memory_layers::{DEFAULT_POLICY, MemoryLayersPolicy};
-use ads_private_dir::{ControlDir, product_root, protected_folders};
+use ads_private_dir::{ControlDir, Program, check_parents, product_root, protected_folders};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{self, BAD_ARGUMENT, DONE, FAILED, REFUSED, Report, failure};
@@ -20,6 +20,9 @@ const NEVER_LITERAL: &[char] = &['%', '!', '$', '`', '"', '\u{201c}', '\u{201d}'
 const PROGRAM: &str = "ads-memory";
 const NOT_PRIVATE: &str = "only your account may have access to the program and its folder, and \
                            neither may be a link";
+const OPEN_PARENTS: &str = "the folders above the program must belong to you or to the system, \
+                            and only their owner may write to them";
+const NOT_RUNNABLE: &str = "the program cannot be run: your account has no permission to run it";
 
 pub fn run(args: &[OsString]) -> ExitCode {
     commands::run(answer, args)
@@ -100,18 +103,24 @@ fn stable_folder(home: &Path) -> Result<PathBuf, Report> {
 }
 
 /// Whether the program is there. It is an error if the folder or the program is not only the
-/// user's, or is a link.
+/// user's, or is a link, if others may write above the folder, or if the program cannot be run.
 fn is_installed(product: &Path, name: &str) -> Result<bool, Report> {
     match ControlDir::open_user_owned(product, false) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(_) => Err(failure(FAILED, NOT_PRIVATE)),
-        Ok(product) => has_program(&product, name),
+        Ok(held) => {
+            check_parents(product).map_err(|_| failure(FAILED, OPEN_PARENTS))?;
+            has_program(&held, name)
+        }
     }
 }
 
 fn has_program(product: &ControlDir, name: &str) -> Result<bool, Report> {
-    let found = product.has_private_file(name);
-    found.map_err(|_| failure(FAILED, NOT_PRIVATE))
+    match product.private_program(name) {
+        Err(_) => Err(failure(FAILED, NOT_PRIVATE)),
+        Ok(Program::NotRunnable) => Err(failure(FAILED, NOT_RUNNABLE)),
+        Ok(found) => Ok(found == Program::Runnable),
+    }
 }
 
 /// What the tool runs for each event; `None` if no text names the program in every shell.
@@ -199,6 +208,12 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         let open = || ControlDir::open_user_owned(&path, true).unwrap();
         open().publish(PROGRAM, b"synthetic").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let run = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(path.join(PROGRAM), run).unwrap();
+        }
         let other = "another account".to_owned();
         let other = ads_private_dir::Identity {
             user: other.clone(),

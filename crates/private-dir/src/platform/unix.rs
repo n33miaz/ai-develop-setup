@@ -7,16 +7,15 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, open, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, lstat, open, openat, renameat, statat,
+    unlinkat,
 };
 
-use super::{EntryInfo, Kind};
+use super::{EntryInfo, Identity, Kind, unix_parent};
 
 const ENTRY: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
 
@@ -45,6 +44,54 @@ pub(super) fn remove_child_dir(dir: &OwnedFd, name: &str, child: &OwnedFd) -> io
         return Err(io::Error::other("scratch folder identity changed"));
     }
     Ok(())
+}
+
+/// Checks `path` and every folder above it, from the root down: once a folder is accepted, only
+/// root and the user can change what the next name in it is.
+pub(super) fn check_folders(path: &Path, local: &Identity) -> io::Result<()> {
+    /// As many links as Linux follows in one path.
+    const MAX_LINKS: usize = 40;
+    let mut links = 0;
+    let mut current = PathBuf::from("/");
+    let mut left = path.to_path_buf();
+    loop {
+        let found = lstat(&current)?;
+        let refuse = |reason| {
+            let text = format!("the folder {} {reason}", current.display());
+            io::Error::new(io::ErrorKind::PermissionDenied, text)
+        };
+        if FileType::from_raw_mode(found.st_mode) == FileType::Symlink {
+            // The mode of a link means nothing, but its owner can change where it points.
+            unix_parent(local, found.st_uid, found.st_gid, 0).map_err(refuse)?;
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(refuse("has too many links"));
+            }
+            left = std::fs::read_link(&current)?.join(&left);
+            current.pop();
+        } else {
+            unix_parent(local, found.st_uid, found.st_gid, mode_of(&found)).map_err(refuse)?;
+        }
+        let mut rest = left.components();
+        let Some(next) = rest.next() else {
+            return Ok(());
+        };
+        let rest = rest.as_path().to_path_buf();
+        match next {
+            Component::RootDir => current = PathBuf::from("/"),
+            // No link is left in `current`, so its text tells what is above it.
+            Component::ParentDir => drop(current.pop()),
+            Component::Normal(name) => current.push(name),
+            Component::CurDir | Component::Prefix(_) => {}
+        }
+        left = rest;
+    }
+}
+
+// The type of this field differs between systems.
+#[allow(clippy::unnecessary_cast)]
+fn mode_of(stat: &Stat) -> u32 {
+    stat.st_mode as u32
 }
 
 pub(super) fn stat(fd: &OwnedFd) -> io::Result<Stat> {

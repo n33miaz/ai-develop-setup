@@ -77,11 +77,10 @@ fn install(data: &Path) {
     let root = private_root(data);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         drop(root);
         let copied = Command::new("cp").arg(PROGRAM).arg(&program).status();
         assert!(copied.unwrap().success());
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(&program, 0o700);
     }
     #[cfg(windows)]
     {
@@ -288,13 +287,16 @@ fn refused(data: &Path, reason: &str) {
 
 const NOT_PRIVATE: &str = "only your account may have access to the program and its folder";
 
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
 /// Lets other accounts read `path`.
 fn share(path: &Path) {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    set_mode(path, 0o755);
     #[cfg(windows)]
     {
         let mut icacls = Command::new("icacls");
@@ -364,6 +366,38 @@ fn a_program_that_is_shared_or_a_link_is_refused() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_above_that_others_may_write_to_is_refused() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    install(&data);
+    for mode in [0o700, 0o755, 0o1777] {
+        set_mode(&data, mode);
+        for tool in TOOLS {
+            printed(&print(PROGRAM, tool, &data));
+        }
+    }
+    set_mode(&data, 0o777);
+    refused(&data, "the folders above the program");
+    let link = fixture.root.join("link");
+    link_folder(&link, &data);
+    refused(&link, "the folders above the program");
+    // The folder is checked even while the program is not there.
+    fs::remove_file(stable(&data)).unwrap();
+    refused(&data, "the folders above the program");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_without_permission_to_run_is_refused() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    install(&data);
+    set_mode(&stable(&data), 0o600);
+    refused(&data, "the program cannot be run");
+}
+
 /// The installer runs the same list.
 #[test]
 fn the_shared_data_folders_are_accepted_or_refused() {
@@ -397,6 +431,25 @@ fn a_product_folder_that_holds_the_user_folder_is_refused() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_user_folder_in_the_other_spelling_of_the_volume_is_refused() {
+    let fixture = Fixture::empty();
+    let plain = PathBuf::from(data_folder(&fixture).to_str().unwrap().replace('/', "\\"));
+    let long = PathBuf::from(format!(r"\\?\{}", plain.display()));
+    for (data, user) in [(&plain, &long), (&long, &plain)] {
+        for tool in TOOLS {
+            let mut command = with_data(Command::new(PROGRAM), data);
+            command.env("HOME", stable(user).with_file_name("user"));
+            let output = command.args(["hooks-print", "--tool", tool]).output();
+            let output = output.unwrap();
+            assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
+            let text = String::from_utf8(output.stderr).unwrap();
+            assert!(text.contains("refused product root"), "{text}");
+        }
+    }
+}
+
 #[test]
 fn a_path_with_a_placeholder_of_the_tool_is_refused() {
     let fixture = Fixture::empty();
@@ -418,9 +471,10 @@ fn a_path_that_delayed_expansion_changes_is_refused_for_a_shell() {
     let data = fixture.root.join("a!x! b");
     fs::create_dir(&data).unwrap();
     install(&data);
-    let (root, exe) = (fixture.root.to_str().unwrap(), stable(&data));
-    let exe = exe.file_name().unwrap().to_str().unwrap();
-    let line = format!(r#"{root}\"a!x! b"\ai-develop-setup\{exe} hook --tool codex"#);
+    // The line the command prints for a folder with another name, so that its quoting is the same.
+    let other = ask_in(&fixture.root.join("a_x_ b"), "codex").unwrap();
+    let line = handlers(&other.text)[0].1["command"].clone();
+    let line = line.as_str().unwrap().replace("a_x_ b", "a!x! b");
     for (mode, runs) in [("/V:OFF", true), ("/V:ON", false)] {
         let mut cmd = with_data(Command::new("cmd.exe"), &data);
         // Outside a batch file, cmd leaves the name of an unknown variable as it is.

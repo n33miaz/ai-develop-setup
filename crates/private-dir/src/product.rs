@@ -2,8 +2,10 @@
 //! names a file in it.
 
 use std::{
-    env, io,
-    path::{Component, Path, PathBuf},
+    env,
+    ffi::OsStr,
+    io,
+    path::{Component, Path, PathBuf, Prefix},
 };
 
 /// Accepts only an absolute, normalized path that ends in the product folder `name` and is
@@ -60,17 +62,34 @@ pub fn same_name(a: &str, b: &str) -> bool {
     }
 }
 
-/// Component-wise prefix test, case-insensitive on Windows.
+/// Component-wise prefix test, case-insensitive on Windows. The two ways to write a volume there,
+/// with and without `\\?\`, are the same one.
 pub fn starts_with(path: &Path, prefix: &Path) -> bool {
     let mut path = path.components();
     prefix.components().all(|want| {
         path.next().is_some_and(|got| {
-            same_name(
-                &got.as_os_str().to_string_lossy(),
-                &want.as_os_str().to_string_lossy(),
-            )
+            if let (Component::Prefix(got), Component::Prefix(want)) = (got, want) {
+                return same_volume(got.kind(), want.kind());
+            }
+            same_text(got.as_os_str(), want.as_os_str())
         })
     })
+}
+
+fn same_text(a: &OsStr, b: &OsStr) -> bool {
+    same_name(&a.to_string_lossy(), &b.to_string_lossy())
+}
+
+fn same_volume(a: Prefix<'_>, b: Prefix<'_>) -> bool {
+    use Prefix::{DeviceNS, Disk, UNC, Verbatim, VerbatimDisk, VerbatimUNC};
+    match (a, b) {
+        (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) => a.eq_ignore_ascii_case(&b),
+        (UNC(a, x) | VerbatimUNC(a, x), UNC(b, y) | VerbatimUNC(b, y)) => {
+            same_text(a, b) && same_text(x, y)
+        }
+        (Verbatim(a), Verbatim(b)) | (DeviceNS(a), DeviceNS(b)) => same_text(a, b),
+        _ => false,
+    }
 }
 
 /// Data folders, and whether the product may be in each. Everyone who applies the rule runs
@@ -95,4 +114,45 @@ pub fn data_folder_cases(base: &Path) -> Vec<(PathBuf, bool)> {
         cases.push((PathBuf::from("C:data"), false));
     }
     cases
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_protected_folder_is_found_in_either_spelling_of_its_volume() {
+        for (plain, long) in [
+            (r"C:\Data", r"\\?\c:\data"),
+            (r"\\Server\Share\Data", r"\\?\UNC\server\share\data"),
+        ] {
+            for (product, protected) in [(plain, long), (long, plain), (plain, plain), (long, long)]
+            {
+                let product = Path::new(product).join("product");
+                let guards = [Path::new(protected).join("product").join("user")];
+                let found = product_root(&product, "product", &guards);
+                assert!(found.is_err(), "{product:?} {guards:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_protected_folder_of_another_volume_does_not_count() {
+        for (product, protected) in [
+            (r"C:\Data\product", r"\\?\D:\Data\product\user"),
+            (r"\\?\C:\Data\product", r"D:\Data\product\user"),
+            (
+                r"\\a\share\Data\product",
+                r"\\?\UNC\b\share\Data\product\user",
+            ),
+            (
+                r"\\a\share\Data\product",
+                r"\\?\UNC\a\other\Data\product\user",
+            ),
+            (r"C:\Data\product", r"\\C\Data\product\user"),
+        ] {
+            let found = product_root(Path::new(product), "product", &[protected.into()]);
+            assert!(found.is_ok(), "{product} {protected}");
+        }
+    }
 }
