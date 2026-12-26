@@ -103,7 +103,7 @@ pub fn search(store: &Store, limits: &Search, query: &Query) -> Result<Found, Me
     match limits.engine {
         SearchEngine::Scan => scan(store, query, limits.limit, time_limit),
         SearchEngine::Memory => {
-            query_words(&query.text)?;
+            query_words(&query.text, limits.limit)?;
             let index = Index::build(store, &query.filter, query.after.as_ref(), time_limit)?;
             let found = index.find(store, query, limits.limit)?;
             Ok(Found {
@@ -120,7 +120,7 @@ fn scan(
     limit: u32,
     time_limit: Duration,
 ) -> Result<Found, MemoryError> {
-    let words = query_words(&query.text)?;
+    let words = query_words(&query.text, limit)?;
     let mut given = Given::new(query, limit);
     let after = query.after.as_ref();
     let end = each_event(store, &query.filter, after, time_limit, |record| {
@@ -288,7 +288,7 @@ impl Index {
     /// To read everything, after each page move `Query::after` to `next` if there is one, then
     /// build the next index from `Query::after` if `index_ended`, or stop if `next` was `None`.
     pub fn find(&self, store: &Store, query: &Query, limit: u32) -> Result<Found, MemoryError> {
-        let words = query_words(&query.text)?;
+        let words = query_words(&query.text, limit)?;
         let mut given = Given::new(query, limit);
         let skipped = query.after.as_ref().map_or(0, |cursor| {
             let after = (cursor.time_ms, cursor.id.as_str());
@@ -341,8 +341,11 @@ fn searched_text(record: &Record) -> String {
     format!("{}\n{}", record.title, record.body)
 }
 
-/// The different words of the search.
-fn query_words(text: &str) -> Result<Vec<String>, MemoryError> {
+/// The different words of a search, which needs room for at least one session.
+fn query_words(text: &str, limit: u32) -> Result<Vec<String>, MemoryError> {
+    if limit == 0 {
+        return Err(MemoryError::InvalidField("limit"));
+    }
     let mut words = BTreeSet::new();
     each_word(text, |_, word| {
         words.insert(word.to_owned());
