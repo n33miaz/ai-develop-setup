@@ -44,3 +44,4 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0038](0038-worker-role-for-a-second-machine.md) | 0038. Worker role for a second machine (complementa a 0023 e a 0037) | proposta |
 | [0039](0039-daemon-readiness-check-after-update.md) | 0039. Daemon readiness check after an update (detalha a 0015) | proposta |
 | [0040](0040-native-session-recorder.md) | 0040. Native session recorder (complementa a 0036) | proposta |
+| [0041](0041-status-line-settings-writes.md) | 0041. Status line settings writes (substituiria em parte a 0031 e a 0022) | proposta |
