@@ -12,7 +12,7 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.t
 /// Substitutions and nested shells deeper than this count as unread.
 const DEPTH: u32 = 8;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Coordinator,
@@ -28,7 +28,8 @@ pub struct Session {
     pub can_publish: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
 pub enum Rule {
     DirectMerge,
     Publish,
@@ -40,14 +41,25 @@ pub enum Rule {
     UnparsedCommand,
 }
 
+/// What a matching rule does to the call.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Deny,
+    Warn,
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow,
+    Warn { rule: Rule, reason: &'static str },
     Deny { rule: Rule, reason: &'static str },
 }
 
-fn deny(rule: Rule) -> Decision {
-    let reason = match rule {
+fn guidance(rule: Rule) -> &'static str {
+    match rule {
         Rule::DirectMerge => "direct merges are not allowed; use the gated merge path",
         Rule::Publish => "this session may not publish; hand the commits to the coordinator",
         Rule::AuditEdit => "an audit session is read-only; report the change instead",
@@ -56,8 +68,41 @@ fn deny(rule: Rule) -> Decision {
         Rule::CommitFlag => "remove the forbidden option from the commit",
         Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
         Rule::UnparsedCommand => "the command could not be read in full; write it more simply",
-    };
-    Decision::Deny { rule, reason }
+    }
+}
+
+/// What has been found so far in one call.
+struct Call {
+    session: Session,
+    unread: bool,
+    denied: Option<Rule>,
+    warned: Option<Rule>,
+}
+
+impl Call {
+    fn new(session: Session) -> Self {
+        Call {
+            session,
+            unread: false,
+            denied: None,
+            warned: None,
+        }
+    }
+
+    fn decision(&self) -> Decision {
+        let reason = guidance;
+        match (self.denied, self.warned) {
+            (Some(rule), _) => Decision::Deny {
+                rule,
+                reason: reason(rule),
+            },
+            (None, Some(rule)) => Decision::Warn {
+                rule,
+                reason: reason(rule),
+            },
+            (None, None) => Decision::Allow,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -88,6 +133,10 @@ pub struct RolePolicy {
     #[serde(deserialize_with = "entries")]
     wrappers: Vec<String>,
     value_options: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    modes: BTreeMap<Rule, Mode>,
+    #[serde(default)]
+    role_modes: BTreeMap<Role, BTreeMap<Rule, Mode>>,
 }
 
 /// A blank entry would match nothing or everything, so it is refused.
@@ -439,39 +488,52 @@ impl RolePolicy {
         }
     }
 
-    pub fn evaluate_command(&self, session: Session, command: &str, dialect: Dialect) -> Decision {
-        let mut unread = false;
-        match self.script(session, command, dialect, DEPTH, &mut unread) {
-            Some(rule) => deny(rule),
-            None if unread && self.unparsed_command == Unparsed::Deny => {
-                deny(Rule::UnparsedCommand)
-            }
-            None => Decision::Allow,
+    /// The mode of `rule` for `role`: the role override, then the rule mode, then deny.
+    fn mode(&self, role: Role, rule: Rule) -> Mode {
+        let of_role = self.role_modes.get(&role).and_then(|m| m.get(&rule));
+        of_role
+            .or_else(|| self.modes.get(&rule))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Record a matching rule; the first one of each mode is kept.
+    fn found(&self, call: &mut Call, rule: Rule) {
+        match self.mode(call.session.role, rule) {
+            Mode::Deny => _ = call.denied.get_or_insert(rule),
+            Mode::Warn => _ = call.warned.get_or_insert(rule),
+            Mode::Off => {}
         }
+    }
+
+    pub fn evaluate_command(&self, session: Session, command: &str, dialect: Dialect) -> Decision {
+        let mut call = Call::new(session);
+        self.script(&mut call, command, dialect, DEPTH);
+        if call.unread && self.unparsed_command == Unparsed::Deny {
+            self.found(&mut call, Rule::UnparsedCommand);
+        }
+        call.decision()
     }
 
     pub fn evaluate_edit(&self, session: Session, path: &str) -> Decision {
+        let mut call = Call::new(session);
         match session.role {
-            Role::Audit => deny(Rule::AuditEdit),
-            Role::Coordinator if self.is_product_code(path) => deny(Rule::CoordinatorProductEdit),
-            _ => Decision::Allow,
+            Role::Audit => self.found(&mut call, Rule::AuditEdit),
+            Role::Coordinator if self.is_product_code(path) => {
+                self.found(&mut call, Rule::CoordinatorProductEdit)
+            }
+            _ => {}
         }
+        call.decision()
     }
 
-    fn script(
-        &self,
-        session: Session,
-        input: &str,
-        dialect: Dialect,
-        depth: u32,
-        unread: &mut bool,
-    ) -> Option<Rule> {
+    fn script(&self, call: &mut Call, input: &str, dialect: Dialect, depth: u32) {
         let Some(depth) = depth.checked_sub(1) else {
-            *unread = true;
-            return None;
+            call.unread = true;
+            return;
         };
         let script = parse(input, dialect, DEPTH);
-        *unread |= script.incomplete;
+        call.unread |= script.incomplete;
         let trailers = Trailers::of(self, &script);
         for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
@@ -485,19 +547,16 @@ impl RolePolicy {
                 1
             };
             for start in 0..tails {
-                let words = bare(&words[start..]);
-                let rule = self
-                    .command(session, words)
-                    .or_else(|| self.commit(words, &script, at, &trailers))
-                    .or_else(|| {
-                        self.nested(session, words, &script.bodies, dialect, depth, unread)
-                    });
-                if rule.is_some() {
-                    return rule;
+                // Nothing found later can change a denial.
+                if call.denied.is_some() {
+                    return;
                 }
+                let words = bare(&words[start..]);
+                self.command(call, words);
+                self.commit(call, words, &script, at, &trailers);
+                self.nested(call, words, &script.bodies, dialect, depth);
             }
         }
-        None
     }
 
     /// The arguments after the subcommands of `pattern`, when `words` runs it.
@@ -527,21 +586,22 @@ impl RolePolicy {
         Some(rest)
     }
 
-    fn command(&self, session: Session, words: &[String]) -> Option<Rule> {
+    fn command(&self, call: &mut Call, words: &[String]) {
         let runs = |list: &[Vec<String>]| list.iter().any(|p| self.arguments(words, p).is_some());
         if runs(&self.merge_commands) {
-            return Some(Rule::DirectMerge);
+            self.found(call, Rule::DirectMerge);
         }
-        let may_publish = match session.role {
+        let may_publish = match call.session.role {
             Role::Audit => false,
-            Role::Worker => session.can_publish,
+            Role::Worker => call.session.can_publish,
             Role::Coordinator | Role::OneOff => true,
         };
         if !may_publish && runs(&self.publish_commands) {
-            return Some(Rule::Publish);
+            self.found(call, Rule::Publish);
         }
-        self.is_forbidden_script(words.first()?)
-            .then_some(Rule::AgentIdentity)
+        if words.first().is_some_and(|w| self.is_forbidden_script(w)) {
+            self.found(call, Rule::AgentIdentity);
+        }
     }
 
     fn is_forbidden_script(&self, word: &str) -> bool {
@@ -566,12 +626,15 @@ impl RolePolicy {
 
     fn commit(
         &self,
+        call: &mut Call,
         words: &[String],
         script: &Script,
         at: usize,
         trailers: &Trailers,
-    ) -> Option<Rule> {
-        let args = self.arguments(words, &["git".to_owned(), "commit".to_owned()])?;
+    ) {
+        let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
+            return;
+        };
         let mut rest = args.iter();
         let mut from_stdin = false;
         let mut from_file = false;
@@ -592,7 +655,7 @@ impl RolePolicy {
                             || (name.len() > 3 && name.starts_with("--") && flag.starts_with(name))
                     };
                     if self.forbidden_commit_flags.iter().any(is) {
-                        return Some(Rule::CommitFlag);
+                        self.found(call, Rule::CommitFlag);
                     }
                 }
             }
@@ -607,66 +670,74 @@ impl RolePolicy {
         let built = (from_stdin && trailers.written.contains(&true))
             || (open && trailers.substituted)
             || trailers.written[fed].contains(&true);
-        (built
+        if built
             || args
                 .iter()
                 .chain(&script.bodies)
-                .any(|t| self.has_trailer(t)))
-        .then_some(Rule::CoauthorTrailer)
+                .any(|t| self.has_trailer(t))
+        {
+            self.found(call, Rule::CoauthorTrailer);
+        }
     }
 
     /// Commands handed to another shell, to `eval` or run from a script file.
     fn nested(
         &self,
-        session: Session,
+        call: &mut Call,
         words: &[String],
         bodies: &[String],
         dialect: Dialect,
         depth: u32,
-        unread: &mut bool,
-    ) -> Option<Rule> {
-        let (first, args) = words.split_first()?;
+    ) {
+        let Some((first, args)) = words.split_first() else {
+            return;
+        };
         let name = program(first);
+        let unread = &mut call.unread;
         let (inner, operand) = match name.as_str() {
             "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
             "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(args, unread)),
             "cmd" => (Dialect::Powershell, cmd_operand(args)),
             "eval" => {
                 let text = after_marker(args).join(" ");
-                return self.script(session, &text, dialect, depth, unread);
+                return self.script(call, &text, dialect, depth);
             }
             "iex" | "invoke-expression" => {
-                return self.script(session, &args.join(" "), dialect, depth, unread);
+                return self.script(call, &args.join(" "), dialect, depth);
             }
             "source" | "." => {
-                let script = after_marker(args).first()?;
-                return self
-                    .is_forbidden_script(script)
-                    .then_some(Rule::AgentIdentity);
+                let script = after_marker(args).first();
+                if script.is_some_and(|s| self.is_forbidden_script(s)) {
+                    self.found(call, Rule::AgentIdentity);
+                }
+                return;
             }
             // `env -S` splits one argument into a command line that is not read here.
             "env" => {
                 *unread |= env_splits(args);
-                return None;
+                return;
             }
-            _ => return None,
+            _ => return,
         };
         match operand {
             Operand::Text(text) => {
-                let rule = self.script(session, &text, inner, depth, unread);
+                self.script(call, &text, inner, depth);
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
-                if rule.is_some() || name != "cmd" || !text.contains('^') {
-                    return rule;
+                if name == "cmd" && text.contains('^') {
+                    self.script(call, &text.replace('^', ""), inner, depth);
                 }
-                self.script(session, &text.replace('^', ""), inner, depth, unread)
             }
-            Operand::File(file) => self
-                .is_forbidden_script(file)
-                .then_some(Rule::AgentIdentity),
+            Operand::File(file) => {
+                if self.is_forbidden_script(file) {
+                    self.found(call, Rule::AgentIdentity);
+                }
+            }
             // No script and no text: the shell reads its input.
-            Operand::Input => bodies
-                .iter()
-                .find_map(|body| self.script(session, body, inner, depth, unread)),
+            Operand::Input => {
+                for body in bodies {
+                    self.script(call, body, inner, depth);
+                }
+            }
         }
     }
 

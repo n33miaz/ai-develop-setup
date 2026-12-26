@@ -1,4 +1,4 @@
-use ads_core::role_check::policy::{DEFAULT_POLICY, Decision, Role, RolePolicy, Rule};
+use ads_core::role_check::policy::{DEFAULT_POLICY, Decision, Mode, Role, RolePolicy, Rule};
 use ads_core::role_check::shell::Dialect;
 
 const ROLES: [Role; 4] = [Role::Coordinator, Role::Worker, Role::Audit, Role::OneOff];
@@ -11,6 +11,7 @@ fn rule(decision: Decision) -> Option<Rule> {
     match decision {
         Decision::Allow => None,
         Decision::Deny { rule, .. } => Some(rule),
+        Decision::Warn { rule, .. } => panic!("unexpected warning: {rule:?}"),
     }
 }
 
@@ -218,9 +219,10 @@ fn unread_commands_fail_closed_unless_configured() {
         Dialect::Powershell,
         Some(Rule::UnparsedCommand),
     );
-    let allow = DEFAULT_POLICY.replace(
+    let allow = DEFAULT_POLICY.replacen(
         "unparsed_command = \"deny\"",
         "unparsed_command = \"allow\"",
+        1,
     );
     let allow = RolePolicy::from_toml(&allow).expect("policy");
     let session = allow.session(Role::Worker, None);
@@ -271,7 +273,11 @@ fn path_patterns_are_configurable() {
 fn invalid_configuration_is_refused() {
     let cases = [
         format!("extra = 1\n{DEFAULT_POLICY}"),
-        DEFAULT_POLICY.replace("unparsed_command = \"deny\"", "unparsed_command = \"warn\""),
+        DEFAULT_POLICY.replacen(
+            "unparsed_command = \"deny\"",
+            "unparsed_command = \"warn\"",
+            1,
+        ),
         DEFAULT_POLICY.replace("\ncan_publish = false", "\ncan_publish = \"no\""),
         DEFAULT_POLICY.replace("[\"gh pr merge\"]", "[\" \"]"),
         DEFAULT_POLICY.replace("merge_commands = [\"gh pr merge\"]", ""),
@@ -486,4 +492,185 @@ fn a_value_from_another_command_reaches_a_commit_that_expands_or_reads_a_file() 
         Dialect::Posix,
         None,
     );
+}
+
+/// The default policy with each `(rule, mode)` replaced and `tail` appended.
+fn with_modes(modes: &[(&str, &str)], tail: &str) -> RolePolicy {
+    let mut text = DEFAULT_POLICY.replace("\r\n", "\n");
+    for (rule, mode) in modes {
+        let old = format!("\n{rule} = \"deny\"\n");
+        // `unparsed_command` is also a top-level key; the rule mode is the last one.
+        let at = text.rfind(&old).expect("rule in [modes]");
+        text.replace_range(at..at + old.len(), &format!("\n{rule} = \"{mode}\"\n"));
+    }
+    text.push_str(tail);
+    RolePolicy::from_toml(&text).expect("policy")
+}
+
+/// The mode and rule of a command decision.
+fn outcome(policy: &RolePolicy, role: Role, command: &str) -> Option<(Mode, Rule)> {
+    let session = policy.session(role, Some(false));
+    summary(policy.evaluate_command(session, command, Dialect::Posix))
+}
+
+fn summary(decision: Decision) -> Option<(Mode, Rule)> {
+    match decision {
+        Decision::Allow => None,
+        Decision::Warn { rule, .. } => Some((Mode::Warn, rule)),
+        Decision::Deny { rule, .. } => Some((Mode::Deny, rule)),
+    }
+}
+
+const SAMPLES: [(&str, Rule, Role, &str); 6] = [
+    (
+        "direct_merge",
+        Rule::DirectMerge,
+        Role::Worker,
+        "gh pr merge",
+    ),
+    ("publish", Rule::Publish, Role::Worker, "git push"),
+    (
+        "agent_identity",
+        Rule::AgentIdentity,
+        Role::Worker,
+        "./commit-agente.sh",
+    ),
+    (
+        "coauthor_trailer",
+        Rule::CoauthorTrailer,
+        Role::Worker,
+        "git commit -m 'Co-authored-by: A'",
+    ),
+    (
+        "commit_flag",
+        Rule::CommitFlag,
+        Role::Worker,
+        "git commit --author=A -m x",
+    ),
+    (
+        "unparsed_command",
+        Rule::UnparsedCommand,
+        Role::Worker,
+        "echo 'open",
+    ),
+];
+
+#[test]
+fn each_command_rule_follows_its_mode() {
+    for (name, rule, role, command) in SAMPLES {
+        for (mode, expected) in [
+            ("deny", Some((Mode::Deny, rule))),
+            ("warn", Some((Mode::Warn, rule))),
+            ("off", None),
+        ] {
+            let policy = with_modes(&[(name, mode)], "");
+            assert_eq!(outcome(&policy, role, command), expected, "{name} {mode}");
+        }
+    }
+}
+
+#[test]
+fn each_edit_rule_follows_its_mode() {
+    for (name, rule, role) in [
+        ("audit_edit", Rule::AuditEdit, Role::Audit),
+        (
+            "coordinator_product_edit",
+            Rule::CoordinatorProductEdit,
+            Role::Coordinator,
+        ),
+    ] {
+        for (mode, expected) in [
+            ("deny", Some((Mode::Deny, rule))),
+            ("warn", Some((Mode::Warn, rule))),
+            ("off", None),
+        ] {
+            let policy = with_modes(&[(name, mode)], "");
+            let decision = policy.evaluate_edit(policy.session(role, None), "a.rs");
+            assert_eq!(summary(decision), expected, "{name} {mode}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_mode_denies() {
+    let at = DEFAULT_POLICY.find("\n[modes]").expect("[modes]");
+    let policy = RolePolicy::from_toml(&DEFAULT_POLICY[..at]).expect("optional tables");
+    for (name, rule, role, command) in SAMPLES {
+        let expected = Some((Mode::Deny, rule));
+        assert_eq!(outcome(&policy, role, command), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_role_override_wins_over_the_rule_mode() {
+    let policy = with_modes(
+        &[("direct_merge", "warn")],
+        "\n[role_modes.worker]\ndirect_merge = \"off\"\n[role_modes.audit]\ndirect_merge = \"deny\"\n",
+    );
+    let merge = |role| outcome(&policy, role, "gh pr merge");
+    assert_eq!(merge(Role::Worker), None);
+    assert_eq!(merge(Role::Audit), Some((Mode::Deny, Rule::DirectMerge)));
+    for role in [Role::Coordinator, Role::OneOff] {
+        assert_eq!(
+            merge(role),
+            Some((Mode::Warn, Rule::DirectMerge)),
+            "{role:?}"
+        );
+    }
+    // A role table does not change the rules it leaves out.
+    let publish = outcome(&policy, Role::Worker, "git push");
+    assert_eq!(publish, Some((Mode::Deny, Rule::Publish)));
+}
+
+#[test]
+fn a_denying_rule_wins_over_a_warning_or_disabled_one() {
+    for mode in ["warn", "off"] {
+        let policy = with_modes(
+            &[
+                ("direct_merge", mode),
+                ("commit_flag", mode),
+                ("unparsed_command", mode),
+            ],
+            "",
+        );
+        for (command, rule) in [
+            ("gh pr merge; git push", Rule::Publish),
+            ("git push; gh pr merge", Rule::Publish),
+            (
+                "git commit --author=A -m 'Co-authored-by: A'",
+                Rule::CoauthorTrailer,
+            ),
+            ("bash -c 'gh pr merge; git push'", Rule::Publish),
+            ("bash -c 'gh pr merge' && git push", Rule::Publish),
+            ("git push; echo 'open", Rule::Publish),
+        ] {
+            let expected = Some((Mode::Deny, rule));
+            assert_eq!(
+                outcome(&policy, Role::Worker, command),
+                expected,
+                "{mode} {command}"
+            );
+        }
+    }
+    let policy = with_modes(&[("direct_merge", "warn")], "");
+    let unread = outcome(&policy, Role::Worker, "gh pr merge; echo 'open");
+    assert_eq!(unread, Some((Mode::Deny, Rule::UnparsedCommand)));
+}
+
+#[test]
+fn unknown_rule_role_and_mode_names_are_refused() {
+    for tail in [
+        "\n[role_modes.admin]\npublish = \"warn\"\n",
+        "\n[role_modes.worker]\nforce_push = \"warn\"\n",
+        "\n[role_modes.worker]\npublish = \"log\"\n",
+    ] {
+        let text = format!("{DEFAULT_POLICY}{tail}");
+        assert!(RolePolicy::from_toml(&text).is_err(), "{tail}");
+    }
+    for line in ["force_push = \"deny\"", "publish_all = \"off\""] {
+        let text = DEFAULT_POLICY.replace("\n[modes]", &format!("\n[modes]\n{line}"));
+        assert!(RolePolicy::from_toml(&text).is_err(), "{line}");
+    }
+    let text = DEFAULT_POLICY.replace("\npublish = \"deny\"", "\npublish = \"block\"");
+    assert!(RolePolicy::from_toml(&text).is_err());
 }

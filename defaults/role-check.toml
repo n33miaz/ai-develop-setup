@@ -1,13 +1,15 @@
 # Conferência do papel de uma sessão antes de cada comando de shell ou edição de
 # arquivo (crates/core/src/role_check/policy.rs). Os papéis são coordinator, worker,
 # audit e one_off. Chave desconhecida ou valor inválido recusa o arquivo inteiro.
-# Uma lista vazia desliga a regra correspondente.
+# Uma lista vazia desliga a regra correspondente. Cada regra também tem um modo,
+# em [modes], com exceções por papel em [role_modes.<papel>] (fim do arquivo).
 
 # Permissão de publicar quando quem abre a sessão não informa nenhuma. Sem ela,
 # worker não publica; audit não publica nunca.
 can_publish = false
 
 # O que fazer com um comando que não pôde ser lido por inteiro: deny ou allow.
+# Com deny vale o modo da regra unparsed_command; com allow ela não se aplica.
 unparsed_command = "deny"
 
 # Comandos de junção direta, negados a todos os papéis. Cada item é o programa
@@ -48,3 +50,22 @@ wrappers = [
 [value_options]
 git = ["-C", "-c", "--config-env", "--git-dir", "--namespace", "--work-tree"]
 gh = ["-R", "--hostname", "--repo"]
+
+# Modo de cada regra: "deny" recusa a chamada, "warn" deixa passar com a regra e a
+# orientação, "off" ignora a regra. Regra ausente vale "deny". Se uma chamada cai em
+# mais de uma regra, uma que recusa vence uma que só avisa. Regra, papel ou modo
+# desconhecido recusa o arquivo.
+[modes]
+direct_merge = "deny"
+publish = "deny"
+audit_edit = "deny"
+agent_identity = "deny"
+coauthor_trailer = "deny"
+commit_flag = "deny"
+coordinator_product_edit = "deny"
+unparsed_command = "deny"
+
+# Exceções por papel, que valem sobre [modes]. Papéis: coordinator, worker, audit e
+# one_off. Nenhuma por padrão. Exemplo:
+# [role_modes.coordinator]
+# coordinator_product_edit = "warn"
