@@ -445,6 +445,8 @@ Em `decide`, só passa um comando simples: aspas, escape, encadeamento, redireci
 
 Limites: a comparação é textual e não resolve links, junções, montagens nem nomes curtos do Windows; o repositório que envolve a pasta atual só é conhecido se vier em `work_folders`; apelidos de shell e a configuração do `git` não são lidos.
 
+[`output_measurement`](src/output_measurement.rs) mede o efeito: `session_bytes` soma os tamanhos das saídas de uma sessão e `LaunchProfile::with_measurement` registra, no perfil de lançamento de um papel, a mediana de bytes por sessão antes (sem compactação) e depois (com ela). Sem sessões num dos lados não há comparação. Quem chama fornece os tamanhos; nada aqui lê sessões nem grava o perfil.
+
 ## Renderização das instruções
 
 [`instructions`](src/instructions.rs) junta o texto comum e a sobreposição pessoal opcional num bloco entre `<!-- ads:begin instructions vN -->` e `<!-- ads:end -->`, um por ferramenta (`claude`, `agents`, `gemini`, `qwen`), mais uma variante curta para pedidos. Recebe a configuração por struct própria (`Config`); a ligação com o manifesto fica para depois. Os marcadores `{{nome}}` são substituídos em uma passagem; marcador sem valor ou malformado, caminho restrito vazio e bloco acima de `max_bytes` falham com `Error` tipado. No texto-fonte, o prefixo `@other-provider ` marca a linha que manda usar outro provedor e recebe a ressalva configurada ("fora de pasta restrita"); `@long ` marca a linha que a variante curta omite. As pastas restritas saem numa seção no fim do bloco. A precedência, da mais forte, é conversa, repositório, restrita, pessoal e comum (`Layer`); só comum e pessoal são renderizados aqui, e `winner` escolhe entre candidatos em conflito. Função pura: não lê nem grava arquivo.
