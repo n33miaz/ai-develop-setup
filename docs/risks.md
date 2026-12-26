@@ -18,6 +18,7 @@ Estado da mitigação, em cada risco:
 | [Troca no disco durante a execução](#troca-no-disco-durante-a-execução) | executor de arquivos | implementada e testada, com limites escritos |
 | [Salvamento do editor perdido na lista do dono](#salvamento-do-editor-perdido-na-lista-do-dono) | caixa de entrada do dono (`tools/inbox.py`) | parcial: janela mínima restante, sem coordenação com o editor |
 | [Notificação da caixa de entrada perdida ou repetida](#notificação-da-caixa-de-entrada-perdida-ou-repetida) | caixa de entrada do dono (`tools/inbox.py`) | parcial: uma por dia testada; o Windows não confirma a exibição |
+| [Tarefa agendada da caixa de entrada parada ou indesejada](#tarefa-agendada-da-caixa-de-entrada-parada-ou-indesejada) | caixa de entrada do dono (`tools/inbox.py`) | parcial: testada com o Agendador simulado |
 | [Licença de execução usada duas vezes](#licença-de-execução-usada-duas-vezes) | portão, executor e armazenamento | implementada e testada com o `EventLog` ancorado; execução pela API local pendente |
 | [Desinstalação depende de transação do NTFS](#desinstalação-depende-de-transação-do-ntfs) | lançador e pasta privada | implementada e testada: sem suporte, nada é removido; volumes reais sem teste |
 | [Perda de sessões de terminal](#perda-de-sessões-de-terminal) | host de terminais | implementada e testada; host supervisionado pelo [lançador](../crates/launcher/README.md) |
@@ -109,6 +110,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (implementada e testada).** Trava própria e registro atômico do dia, com teste de gravação antes do envio; notificações desligadas no Windows contam como falha e deixam o dia livre. Os testes usam um remetente falso; a exibição real não é testada.
 - **Plano B.** `notify.toast = "off"` desliga o aviso; a lista e o bloco de `handoff` continuam mostrando os urgentes.
 - **O que falta.** Confirmação de exibição e identidade própria do aplicativo na notificação.
+
+### Tarefa agendada da caixa de entrada parada ou indesejada
+
+- **Descrição.** A execução sem janela falha sem aviso (clone ou Python movido, configuração inválida), ou a tarefa fica registrada depois de o dono deixar de usar a caixa.
+- **Impacto.** Itens com condição não fecham e o aviso diário não sai; ou um processo roda sem necessidade.
+- **Dono.** Caixa de entrada do dono ([`docs/inbox.md`](inbox.md#tarefa-agendada)).
+- **Teto.** Uma execução por vez, a cada `schedule.interval_minutes`, encerrada após `schedule.time_limit_minutes`.
+- **Mitigação existente (implementada e testada).** Só `schedule register --yes` cria a tarefa; tarefa alheia de mesmo nome não é tocada; a definição anterior é salva antes de trocar ou remover.
+- **Plano B.** `schedule remove --yes`, ou desativar a tarefa no Agendador de Tarefas.
+- **O que falta.** Registro real no Windows sem teste automatizado e registro das falhas das execuções sem janela.
 
 ### Licença de execução usada duas vezes
 

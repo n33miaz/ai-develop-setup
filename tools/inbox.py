@@ -21,6 +21,8 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+import inbox_schedule
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "defaults" / "inbox.toml"
 
@@ -74,7 +76,7 @@ def load_config(path=CONFIG, overrides=None):
         # A custom config written before these sections existed keeps working.
         with open(CONFIG, "rb") as fh:
             defaults = tomllib.load(fh)
-        for section in ("handoff", "notify"):
+        for section in ("handoff", "notify", "schedule"):
             config[section] = {**defaults[section], **config.get(section, {})}
         return _checked_config(config, overrides)
     except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
@@ -129,6 +131,12 @@ def _checked_config(config, overrides):
     _positive_int(notify["max_items"], "notify.max_items", 1, 4)
     _positive_int(notify["max_text_chars"], "notify.max_text_chars", 20, 160)
     _positive_int(notify["timeout_seconds"], "notify.timeout_seconds", 1, 300)
+    schedule = config["schedule"]
+    name = schedule["task_name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]([A-Za-z0-9 ._-]{0,98}[A-Za-z0-9._-])?", name):
+        raise InboxError("schedule.task_name must be 1 to 100 letters, digits, spaces, dots, dashes or underscores")
+    _positive_int(schedule["interval_minutes"], "schedule.interval_minutes", 1, 1439)
+    _positive_int(schedule["time_limit_minutes"], "schedule.time_limit_minutes", 1, 1439)
     re.compile(config["check"]["denied_path_pattern"], re.I)
     return config
 
@@ -663,6 +671,47 @@ def run_checks(config):
     return sync(config, operation)
 
 
+def print_scheduled(config_path, overrides):
+    """What the scheduled task runs: the checks, then the daily notification."""
+    code = 0
+    try:
+        config = load_config(config_path, overrides)
+        # An unused inbox is not created by a run nobody is watching.
+        if not any(config["paths"][key].exists() for key in ("store", "markdown")):
+            print("scheduled: no inbox yet")
+            return 0
+        closed, warnings = run_checks(config)
+        print("closed %d" % len(closed))
+        for warning in warnings:
+            print("inbox: warning: %s" % warning, file=sys.stderr)
+    except Exception as error:  # a failed check run must not cost the notification
+        print("inbox: checks failed: %s" % (one_line(str(error)) or type(error).__name__), file=sys.stderr)
+        code = 1
+    return max(code, print_notify(config_path, overrides))
+
+
+def task_arguments(config_path, overrides):
+    """The command line of the scheduled run, with every path absolute."""
+    arguments = [str(Path(__file__).resolve())]
+    if Path(config_path).resolve() != CONFIG:
+        arguments += ["--config", str(Path(config_path).resolve())]
+    for key, value in overrides.items():
+        if value is not None:
+            arguments += ["--" + key, os.path.realpath(os.path.expanduser(value))]
+    return arguments + ["scheduled"]
+
+
+def schedule(config_path, overrides, action, confirmed):
+    if not inbox_schedule.supported():
+        raise InboxError("the scheduled task is only available on Windows")
+    config = load_config(config_path, overrides)
+    folder = config["paths"]["store"].parent
+    if action == "register":
+        inbox_schedule.register(config["schedule"], task_arguments(config_path, overrides), folder, confirmed)
+    else:
+        inbox_schedule.remove(config["schedule"], folder, confirmed)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=CONFIG)
@@ -684,6 +733,12 @@ def build_parser():
     commands.add_parser("check")
     commands.add_parser("handoff", help="print a short read-only summary for a session handoff")
     commands.add_parser("notify", help="show at most one Windows notification a day about open items")
+    commands.add_parser("scheduled", help="run the checks and the notification; what the task runs")
+    scheduling = commands.add_parser("schedule", help="register or remove the Windows task, only with --yes")
+    scheduling.add_argument("action", choices=("register", "remove"))
+    consent = scheduling.add_mutually_exclusive_group()
+    consent.add_argument("--dry-run", action="store_true", help="print the change and apply nothing (default)")
+    consent.add_argument("--yes", action="store_true", help="confirm and apply the printed change")
     return parser
 
 
@@ -697,6 +752,15 @@ def main(argv=None):
         return print_handoff(args.config, overrides)
     if args.command == "notify":
         return print_notify(args.config, overrides)
+    if args.command == "scheduled":
+        return print_scheduled(args.config, overrides)
+    if args.command == "schedule":
+        try:
+            schedule(args.config, overrides, args.action, args.yes)
+        except (InboxError, inbox_schedule.ScheduleError, OSError) as error:
+            print("inbox: %s" % error, file=sys.stderr)
+            return 1
+        return 0
     try:
         config = load_config(args.config, overrides)
         if args.command == "add":
