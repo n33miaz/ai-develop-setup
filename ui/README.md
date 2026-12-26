@@ -303,7 +303,8 @@ Ao receber o aviso de atualização, recarregue a página. O aviso continua ao t
 conexão, e a versão nova só passa a valer quando uma página é aberta ou recarregada. Os arquivos da
 versão anterior ficam guardados enquanto uma janela ainda pode pedi-los e saem quando a única janela
 aberta já é da versão nova. O acesso remoto ao
-núcleo ainda não existe. No celular, uma interface servida por HTTPS pode
+núcleo ainda não existe: o painel **Acesso remoto** informa que o pareamento ainda não
+está disponível e avisa quando o aparelho está sem rede. No celular, uma interface servida por HTTPS pode
 ser instalada e aberta no modo de exemplo.
 
 Na compilação da interface de desktop, ajuste estas variáveis de ambiente
