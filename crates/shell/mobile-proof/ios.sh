@@ -34,18 +34,27 @@ layout() {
 # Waits until the text shows with the shape `$1`, portrait or landscape, counting from `$2`. Leaves the picture,
 # upright, in `$1.png` and the time in `drawn`. The screenshot of a turned device comes sideways.
 wait_drawn() {
-  local shape=$1 start=$2 deadline=$((SECONDS + $3)) frames found="" turned frame before="" at status=0
+  local shape=$1 start=$2 deadline=$((SECONDS + $3)) frames found="" turned frame before="" at took status=0
   frames=$(mktemp -d "$work/$shape.XXXX")
   # Pictures first, reading later: reading one takes longer than taking it.
   while [ -z "$found" ] && [ "$SECONDS" -lt "$deadline" ]; do
     local batch=()
     for _ in 1 2 3 4 5; do
       at=$(printf '%06d' $(($(now) - start)))
-      shot "$frames/$at.png" && batch+=("$frames/$at.png")
+      shot "$frames/$at.png" || continue
+      # Named `<asked>_<taken>`: the screen showed some time between the two.
+      frame=$frames/${at}_$(printf '%06d' $(($(now) - start))).png
+      mv "$frames/$at.png" "$frame"
+      batch+=("$frame")
     done
     [ ${#batch[@]} -gt 0 ] || continue
     status=0
     found=$("$work/find-text" "$text" "$shape" "${batch[@]}") || status=$?
+    if [ -n "$found" ]; then
+      took=${found%.png *}
+      # The first picture with the text came too late, so every later one did.
+      [ $((10#${took##*_})) -le $(($3 * 1000)) ] || { found=""; break; }
+    fi
   done
   if [ -z "$found" ]; then
     # 1 is the answer "no picture has the text".
@@ -56,14 +65,18 @@ wait_drawn() {
     return 1
   fi
   read -r found turned <<<"$found"
-  for frame in "$frames"/*.png; do
+  for frame in "$frames"/*_*.png; do
     [ "$frame" != "$found" ] || break
     before=$(basename "$frame" .png)
   done
-  drawn="between $((10#${before:-0})) and $((10#$(basename "$found" .png))) ms"
+  before=${before%_*} took=$(basename "$found" .png)
+  drawn="between $((10#${before:-0})) and $((10#${took##*_})) ms"
   sleep 2
   # `wait_drawn ... || fail` turns `set -e` off in here.
+  # The picture kept is a new one, so it is read again.
   if ! { shot "$work/$shape.png" &&
+    found=$("$work/find-text" "$text" "$shape" "$work/$shape.png") &&
+    turned=${found##* } &&
     sips -r "$turned" "$work/$shape.png" --out "$out/$shape.png" >/dev/null &&
     layout "$shape"; }; then
     report "no picture in $shape"
@@ -95,15 +108,18 @@ if found:
     (major, minor, _), udid, name = max(found)
     print(udid, f"{name}, iOS {major}.{minor}")
 ') || fail "no iPhone simulator"
+booted=""
 finish() {
   verdict
   xcrun simctl spawn "$device" log show --last 10m --style compact \
     --predicate 'process == "ads-shell"' >"$out/app.log" 2>/dev/null || true
-  xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+  # A simulator that refused to boot may be in use by someone else.
+  [ -z "$booted" ] || xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
 }
 trap finish EXIT
 boot=$(now)
 xcrun simctl boot "$device"
+booted=1
 xcrun simctl bootstatus "$device" -b >/dev/null
 report "simulator: $model"
 report "simulator start: $(($(now) - boot)) ms"

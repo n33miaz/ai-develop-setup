@@ -30,14 +30,29 @@ dump() {
     adb exec-out cat /sdcard/ui.xml >"$out/ui.xml"
 }
 drawn() { dump && grep -qF "$text" "$out/ui.xml"; }
-# Leaves in `missed` when the last look without the text began.
+# Counts from `$1`. Leaves in `missed` when the last look without the text began, or `$1` if none missed it.
 wait_drawn() {
-  local deadline=$((SECONDS + limit)) look
-  missed=$(now)
+  local deadline=$(($1 + limit * 1000)) look
+  missed=$1
   while look=$(now) && ! drawn; do
     missed=$look
-    [ "$SECONDS" -lt "$deadline" ] || return 1
+    [ "$(now)" -lt "$deadline" ] || return 1
   done
+  [ "$(now)" -le "$deadline" ]
+}
+# Prints the shape of the app in the page tree `$1`: 0 is portrait, 1 is landscape.
+shape() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if node.get("package") == "local.ads.shell":
+        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+        print(int(right - left > bottom - top))
+        break
+PY
 }
 # The capture can end well and leave an error message in the file: only the PNG signature tells.
 picture() {
@@ -66,18 +81,7 @@ turn() {
   adb shell wm user-rotation lock "$1"
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if drawn; then
-      shape=$(python3 - "$out/ui.xml" <<'PY'
-import re
-import sys
-import xml.etree.ElementTree as ET
-
-for node in ET.parse(sys.argv[1]).iter("node"):
-    if node.get("package") == "local.ads.shell":
-        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
-        print(int(right - left > bottom - top))
-        break
-PY
-      )
+      shape=$(shape "$out/ui.xml")
       [ "$shape" != "$1" ] || return 0
     fi
     sleep 1
@@ -104,8 +108,15 @@ tap() {
 export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$out/../avd}
 mkdir -p "$ANDROID_AVD_HOME"
 sdk=$ANDROID_HOME
+# Every `adb` below talks only to the emulator started here, on a port no other one holds.
+port=5554
+while adb devices | grep -q "^emulator-$port[[:space:]]"; do
+  port=$((port + 2))
+  [ "$port" -le 5584 ] || fail "no free emulator port"
+done
+export ANDROID_SERIAL=emulator-$port
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n proof -k "$image" -d pixel_7
-"$sdk/emulator/emulator" -avd proof -no-window -no-audio -no-boot-anim -no-snapshot \
+"$sdk/emulator/emulator" -avd proof -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot \
   -camera-back none -camera-front none -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
 finish() {
   verdict
@@ -131,8 +142,10 @@ report "webview: $(adb shell dumpsys webviewupdate | tr -d '\r' | sed -n 's/^ *C
 start=$(now)
 adb shell am start -W -n "$app/.MainActivity" >"$out/am-start.txt"
 cat "$out/am-start.txt"
-wait_drawn || { picture not-drawn || true; fail "the interface text did not appear in $limit s"; }
+wait_drawn "$start" || { picture not-drawn || true; fail "the interface text did not appear in $limit s"; }
 report "start to drawn interface: between $((missed - start)) and $(($(now) - start)) ms ($(grep TotalTime "$out/am-start.txt" | tr -d '\r') ms to the first frame)"
+upright=$(shape "$out/ui.xml")
+[ "$upright" = 0 ] || fail "the interface did not show in portrait"
 pid=$(app_pid)
 [ -n "$pid" ] || fail "the app closed by itself (after drawing)"
 sleep 2
