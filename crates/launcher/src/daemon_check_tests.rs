@@ -133,7 +133,8 @@ fn a_file_held_until_the_deadline_is_pending_and_its_cause_is_reported_once() {
     });
     drop(held);
     assert_eq!(answer, Observation::Pending);
-    assert_eq!(causes, [io::Error::from_raw_os_error(32).to_string()]);
+    let cause = io::Error::from_raw_os_error(32);
+    assert_eq!(causes, [format!("daemon readiness check failed: {cause}")]);
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
 

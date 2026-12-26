@@ -15,6 +15,11 @@ use ads_private_dir::{ControlDir, Identity, Signal};
 
 use crate::{Config, console, install::is_transient};
 
+#[cfg(unix)]
+use std::os::fd::OwnedFd as PipeHandle;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as PipeHandle;
+
 /// File times can come from a coarser clock than the start time, or be rounded to the second,
 /// so only a stop request older than this margin is taken as left over from an earlier run.
 const STALE_SIGNAL_MARGIN: Duration = Duration::from_secs(2);
@@ -694,6 +699,9 @@ fn check_readiness(
     let poll = Duration::from_millis(config.poll_ms);
     let mut refused_at: Option<Instant> = None;
     let failed = |kind| io::Error::new(kind, "daemon readiness check failed");
+    // The daemon's output is taken only once, so it is kept until a probe has started on it.
+    let mut unread: Option<PipeHandle> = None;
+    let mut held: Option<String> = None;
     while Instant::now() < deadline {
         if interrupted() {
             return Err(failed(io::ErrorKind::Interrupted));
@@ -708,8 +716,18 @@ fn check_readiness(
         if let Some(child) = &mut daemon.child {
             if let Some(output) = child.stdout.take() {
                 probe.close(|_| {})?;
-                probe.start(shell, output)?;
+                unread = Some(output.into());
                 refused_at = None;
+            }
+            if let Some(output) = &unread {
+                match probe.start(shell, output.try_clone()?) {
+                    Ok(()) => {
+                        unread = None;
+                        held = None;
+                    }
+                    Err(error) if is_transient(&error) => held = Some(error.to_string()),
+                    Err(error) => return Err(error),
+                }
             }
             if let Some(status) = finished_probe(&mut probe, child)? {
                 if status.success() {
@@ -738,10 +756,12 @@ fn check_readiness(
     }
     let error = failed(io::ErrorKind::TimedOut);
     let mut waiting = [host, daemon].into_iter().filter(|it| it.child.is_none());
-    Err(match waiting.find_map(|it| it.state.last_error.take()) {
-        Some(cause) => io::Error::new(error.kind(), format!("{error}: {cause}")),
-        None => error,
-    })
+    Err(
+        match held.or_else(|| waiting.find_map(|it| it.state.last_error.take())) {
+            Some(cause) => io::Error::new(error.kind(), format!("{error}: {cause}")),
+            None => error,
+        },
+    )
 }
 
 /// The exit of a probe, only while the daemon that fed it still runs.
