@@ -15,11 +15,13 @@ SCRIPTS = ROOT / "crates/shell/mobile-proof"
 TEXT = "To open real terminals"
 
 # The device: `turns` keeps each rotation asked for. From the turn number $BREAK_FROM on, a capture does $CAPTURE.
+# A command that contains $BROKEN fails.
 ADB = r"""
+[[ "$*" != *"$BROKEN"* ]] || exit 1
 turns=$(wc -l <"$STATE/turns")
 capture() {
   if [ "$turns" -ge "$BREAK_FROM" ]; then
-    case $CAPTURE in fails) exit 1 ;; empty) exit 0 ;; esac
+    case $CAPTURE in fails) exit 1 ;; empty) exit 0 ;; text) set -- "no display" ;; esac
   fi
   printf '%s' "$1"
 }
@@ -29,9 +31,10 @@ case "$*" in
   *"getprop sys.boot_completed"*) echo 1 ;;
   *"am start"*) echo "TotalTime: 5" ;;
   *"pidof"*) [ "$turns" -ge "$CLOSE_FROM" ] || echo 42 ;;
-  *"screencap -p"*) capture PNG ;;
+  *"screencap -p"*) capture $'\x89PNG\r\n\x1a\n' ;;
   *"screencap"*) capture "0123456789abcdefPIXELPIX" ;;
   *"cat /sdcard/ui.xml"*)
+    [ -z "$BAD_TREE" ] || { echo "<h>$SCREEN_TEXT"; exit; }
     size='[1080,2400]'
     [ "$(tail -n 1 "$STATE/turns")" = 0 ] || size='[2400,1080]'
     echo "<h><node text=\"$SCREEN_TEXT\" package=\"local.ads.shell\" bounds=\"[0,0]$size\" />" \
@@ -40,6 +43,7 @@ case "$*" in
 esac
 """
 XCRUN = r"""
+[[ "$*" != *"$BROKEN"* ]] || exit 1
 case "$*" in
   *"list devices"*) echo '{"devices": {"x.iOS-26-5": [{"udid": "U", "name": "iPhone 17"}]}}' ;;
   "simctl launch"*) echo "local.ads.shell: $APP_PID" ;;
@@ -56,6 +60,8 @@ READER = r"""
 if [ "$1" = --layout ]; then
   [ -s "$2" ] || exit "$BLIND"
   echo "  picture 1x1"
+elif [ -n "$READ_ERROR" ]; then
+  exit 2
 else
   [ -n "$SCREEN_TEXT" ] && echo "$3 0"
 fi
@@ -99,7 +105,7 @@ class ProofScriptTest(unittest.TestCase):
             return done.returncode, result.splitlines(), files
 
     def android(self, capture="works", break_from=0, **env):
-        env = {"CAPTURE": capture, "BREAK_FROM": str(break_from), "CLOSE_FROM": "99", "NO_SIZE": "", **env}
+        env = {"CAPTURE": capture, "BREAK_FROM": str(break_from), "CLOSE_FROM": "99", "NO_SIZE": "", "BROKEN": "none", "BAD_TREE": "", **env}
         return self.run_proof("android.sh", ["app.apk", "image"], {"adb": ADB}, **env)
 
     def ios(self, **env):
@@ -108,7 +114,10 @@ class ProofScriptTest(unittest.TestCase):
             "xcrun": XCRUN, "swiftc": swiftc, "sips": SIPS, "stat": "echo 1",
             **dict.fromkeys(("ditto", "open", "perl", "osascript"), ""),
         }
-        env = {"APP_PID": str(os.getpid()), "NO_SHOT": "none", "NO_TURN": "", "BLIND": "1", **env}
+        env = {
+            "APP_PID": str(os.getpid()), "NO_SHOT": "none", "NO_TURN": "", "BLIND": "1", "BROKEN": "none",
+            "READ_ERROR": "", **env,
+        }
         return self.run_proof("ios.sh", ["app"], tools, **env)
 
     def assert_failed(self, answer, message):
@@ -143,13 +152,45 @@ class ProofScriptTest(unittest.TestCase):
                 self.assert_failed(answer, "the app closed by itself (end of the run)")
 
     def test_android_says_why_it_failed_without_a_picture(self):
-        for capture in ("fails", "empty"):
+        for capture in ("fails", "empty", "text"):
             with self.subTest(capture):
                 self.assert_failed(
                     self.android(capture, SCREEN_TEXT="x"), "the interface text did not appear in 1 s"
                 )
                 self.assert_failed(self.android(capture), "no picture in portrait")
                 self.assert_failed(self.android(capture, 2), "no picture in landscape")
+
+    def assert_stopped_at(self, answer, command):
+        code, result, _ = answer
+        self.assertNotEqual(code, 0, result)
+        self.assertEqual([line for line in result if line.startswith(("FAILED: ", "OPENED"))], result[-1:])
+        self.assertIn(command, result[-1])
+
+    def test_android_names_the_command_that_stopped_it(self):
+        for label, env, command in (
+            ("setting", {"BROKEN": "hide_error_dialogs"}, "adb shell settings put"),
+            ("install", {"BROKEN": "install"}, "adb install"),
+            ("start", {"BROKEN": "am start"}, "adb shell am start"),
+            ("page tree", {"BAD_TREE": "1"}, "ui.xml"),
+            ("no text to look for", {"PROOF_TEXT": ""}, "PROOF_TEXT"),
+        ):
+            with self.subTest(label):
+                self.assert_stopped_at(self.android(**env), command)
+
+    def test_ios_names_the_command_that_stopped_it(self):
+        for label, env, command in (
+            ("boot", {"BROKEN": "simctl boot"}, "xcrun simctl boot"),
+            ("install", {"BROKEN": "simctl install"}, "xcrun simctl install"),
+            ("launch", {"BROKEN": "simctl launch"}, "xcrun simctl launch"),
+            ("no text to look for", {"PROOF_TEXT": ""}, "PROOF_TEXT"),
+        ):
+            with self.subTest(label):
+                self.assert_stopped_at(self.ios(**env), command)
+
+    def test_ios_says_when_the_reader_fails(self):
+        answer = self.ios(READ_ERROR="1")
+        self.assertIn("the reader of the pictures failed (2)", answer[1])
+        self.assert_failed(answer, "the interface text or its picture did not appear in 1 s")
 
     def test_ios_opens(self):
         code, result, files = self.ios()
