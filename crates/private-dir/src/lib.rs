@@ -24,6 +24,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(test, unix))]
+mod remove_tests;
+
+#[cfg(unix)]
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
 #[cfg(any(test, feature = "test-support"))]
@@ -612,7 +618,7 @@ impl ControlDir {
         let removed = unix::stat_at(&self.dir, name).and_then(|entry| {
             self.check_plain(name, unix::kind(&entry))?;
             check_same(unix::info(&entry)?.id == id)?;
-            unix::remove(&self.dir, name)
+            self.remove_checked(name, &entry)
         });
         match removed {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -653,8 +659,51 @@ impl ControlDir {
         #[cfg(unix)]
         {
             self.check_is(file, name)?;
-            unix::remove(&self.dir, name)
+            self.remove_checked(name, &unix::stat_file(file)?)
         }
+    }
+
+    /// Removes the entry `name`, which was just seen to be `file`. Unix cannot remove by handle, and
+    /// the name may be taken meanwhile: the entry is first moved to a name that only this call
+    /// uses, and checked there. Another one is put back.
+    #[cfg(unix)]
+    fn remove_checked(&self, name: &str, file: &rustix::fs::Stat) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = AFTER_CHECK.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let aside = format!(".ads-remove-{}-{stamp}-{next}.tmp", std::process::id());
+        unix::rename(&self.dir, name, &aside)?;
+        let moved = unix::stat_at(&self.dir, &aside)?;
+        if unix::same(file, &moved) {
+            return unix::remove(&self.dir, &aside);
+        }
+        self.put_back(&aside, name, unix::kind(&moved))?;
+        check_same(false)
+    }
+
+    /// Gives the entry `aside` its `name` again, never over another file. When it cannot, the
+    /// entry stays as `aside`, and the error says so.
+    #[cfg(unix)]
+    fn put_back(&self, aside: &str, name: &str, kind: Kind) -> io::Result<()> {
+        let back = match kind {
+            // A folder has no second name, and its rename replaces nothing but an empty folder.
+            Kind::Dir => unix::rename(&self.dir, aside, name),
+            _ => unix::link(&self.dir, aside, name).and_then(|()| unix::remove(&self.dir, aside)),
+        };
+        back.map_err(|error| {
+            let kept = self.path.join(aside);
+            io::Error::other(format!(
+                "another file had this name and is now {}: {error}",
+                kept.display()
+            ))
+        })
     }
 
     /// Unix names and removes by name, so another file under that name is left alone.
@@ -836,7 +885,7 @@ impl ControlDir {
                         "the signal changed while it was checked; left in place",
                     ));
                 }
-                unix::remove(&self.dir, name)?;
+                self.remove_checked(name, &checked)?;
             }
             Ok(signal)
         }
@@ -851,6 +900,10 @@ thread_local! {
     /// Runs once between the check of a signal and its removal, or before the next `remove_file`,
     /// to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once on Unix after the next file to be removed was checked under its name, to stand
+    /// in for a race.
+    pub static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
