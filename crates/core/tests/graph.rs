@@ -506,3 +506,39 @@ fn edge_and_reference_limits_are_counted() {
     assert_eq!(graph.omitted.references_over_entry_limit, 1);
     assert!(!graph.nodes.iter().any(|node| node.kind == NodeKind::Github));
 }
+
+#[test]
+fn every_way_to_load_the_policy_checks_the_opaque_folders() {
+    for (folders, valid) in [("'work\\private'", true), ("'../private'", false)] {
+        let input = DEFAULT_POLICY.replace(
+            "opaque_folders = []",
+            &format!("opaque_folders = [{folders}]"),
+        );
+        let direct = toml::from_str::<GraphPolicy>(&input);
+        assert_eq!(GraphPolicy::from_toml(&input).is_ok(), valid);
+        assert_eq!(direct.is_ok(), valid);
+        if let Ok(policy) = direct {
+            let graph = build(&policy, &[file("work/private/a.md", &[])]);
+            assert_eq!(graph.omitted.hidden_entries, 1);
+        }
+    }
+}
+
+#[test]
+fn a_folder_entry_joins_the_folder_its_files_imply() {
+    let folder = |path| entry(Source::Folder { path }, &[]);
+    let entries = [
+        file("a/b.md", &[]),
+        folder("a"),
+        folder("c/d"),
+        folder("a/b.md"),
+        folder("../e"),
+    ];
+    let graph = build(&open(), &entries);
+    let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["a", "a/b.md", "c", "c/d"]);
+    assert!(has_edge(&graph, "c", "c/d", EdgeKind::Contains));
+    assert_eq!(graph.nodes[3].kind, NodeKind::Folder);
+    assert_eq!(graph.omitted.duplicate_entries, 1);
+    assert_eq!(graph.omitted.invalid_entries, 1);
+}

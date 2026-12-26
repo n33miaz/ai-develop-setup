@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, de};
 
 use crate::gate::{is_short_name, same_name_loosely};
 
+pub mod scan;
+
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/graph.toml");
 
 #[derive(Debug, Deserialize)]
@@ -28,11 +30,30 @@ struct Scope {
     opaque_folders: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawPolicy {
+    limits: Limits,
+    scope: Scope,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "RawPolicy")]
 pub struct GraphPolicy {
     limits: Limits,
     scope: Scope,
+}
+
+impl TryFrom<RawPolicy> for GraphPolicy {
+    type Error = &'static str;
+
+    fn try_from(RawPolicy { limits, mut scope }: RawPolicy) -> Result<Self, Self::Error> {
+        for folder in &mut scope.opaque_folders {
+            *folder = relative_path(folder, limits.max_id_bytes)
+                .ok_or("scope.opaque_folders entries must be relative folder paths")?;
+        }
+        Ok(Self { limits, scope })
+    }
 }
 
 fn bounded<'de, D: Deserializer<'de>, const MIN: usize, const MAX: usize>(
@@ -50,14 +71,7 @@ fn bounded<'de, D: Deserializer<'de>, const MIN: usize, const MAX: usize>(
 
 impl GraphPolicy {
     pub fn from_toml(input: &str) -> Result<Self, toml::de::Error> {
-        let mut policy: Self = toml::from_str(input)?;
-        for folder in &mut policy.scope.opaque_folders {
-            let path = relative_path(folder, policy.limits.max_id_bytes).ok_or_else(|| {
-                de::Error::custom("scope.opaque_folders entries must be relative folder paths")
-            })?;
-            *folder = path;
-        }
-        Ok(policy)
+        toml::from_str(input)
     }
 
     /// The only way in for a workspace path, whatever source or target carries
@@ -100,6 +114,9 @@ pub enum FileKind {
 pub enum Source<'a> {
     /// A workspace file, by path relative to the workspace.
     File { path: &'a str, kind: FileKind },
+    /// A workspace folder, needed only when no file entry is below it. It has
+    /// no date or size, and one already in the graph is not a duplicate.
+    Folder { path: &'a str },
     /// A memory page, by its path inside the memory store.
     Memory { path: &'a str },
     /// A task, with the workspace file that records it when there is one. The
@@ -230,6 +247,15 @@ struct Builder<'p> {
 /// Builds the graph in the order of `entries`; once a limit is reached, later
 /// items are counted in [`Graph::omitted`] instead of being added.
 pub fn build(policy: &GraphPolicy, entries: &[Entry<'_>]) -> Graph {
+    build_counted(policy, entries.iter().map(|entry| (entry, 0)))
+}
+
+/// [`build`] for entries that come with the number of references the caller
+/// already left out over `max_references_per_entry`.
+fn build_counted<'a>(
+    policy: &GraphPolicy,
+    entries: impl Iterator<Item = (&'a Entry<'a>, usize)>,
+) -> Graph {
     let mut builder = Builder {
         policy,
         graph: Graph::default(),
@@ -241,9 +267,9 @@ pub fn build(policy: &GraphPolicy, entries: &[Entry<'_>]) -> Graph {
     // Every node exists before any reference is resolved, so order does not
     // decide whether a link to a later entry works.
     let mut accepted = Vec::new();
-    for entry in entries {
+    for (entry, over) in entries {
         match builder.add_entry(entry) {
-            Ok(node) => accepted.push((node, entry.references)),
+            Ok(node) => accepted.push((node, entry.references, over)),
             Err(Skip::Invalid) => builder.graph.omitted.invalid_entries += 1,
             Err(Skip::Duplicate) => builder.graph.omitted.duplicate_entries += 1,
             Err(Skip::Hidden) => builder.graph.omitted.hidden_entries += 1,
@@ -251,8 +277,9 @@ pub fn build(policy: &GraphPolicy, entries: &[Entry<'_>]) -> Graph {
         }
     }
     let limit = policy.limits.max_references_per_entry;
-    for (from, references) in accepted {
-        builder.graph.omitted.references_over_entry_limit += references.len().saturating_sub(limit);
+    for (from, references, over) in accepted {
+        builder.graph.omitted.references_over_entry_limit +=
+            over + references.len().saturating_sub(limit);
         for reference in references.iter().take(limit) {
             builder.add_reference(from, reference);
         }
@@ -264,11 +291,19 @@ impl Builder<'_> {
     fn add_entry(&mut self, entry: &Entry<'_>) -> Result<usize, Skip> {
         let max = self.policy.limits.max_id_bytes;
         let (space, id, kind, source_path) = match entry.source {
-            Source::File { path, kind } => {
+            Source::File { path, .. } | Source::Folder { path } => {
+                let kind = match entry.source {
+                    Source::File { kind, .. } => match kind {
+                        FileKind::File => NodeKind::File,
+                        FileKind::Report => NodeKind::Report,
+                        FileKind::Decision => NodeKind::Decision,
+                    },
+                    _ => NodeKind::Folder,
+                };
                 return match self.policy.scoped_path(path).ok_or(Skip::Invalid)? {
-                    ScopedPath::Visible(path) => self.add_file(&path, None, kind, entry),
+                    ScopedPath::Visible(path) => self.add_path(&path, None, kind, entry),
                     ScopedPath::Opaque { folder, rule } => {
-                        self.add_file(&folder, Some(rule), kind, entry)
+                        self.add_path(&folder, Some(rule), NodeKind::Opaque, entry)
                     }
                 };
             }
@@ -306,13 +341,13 @@ impl Builder<'_> {
         ))
     }
 
-    /// Adds a file, or the opaque folder that hides it (`hidden_by` is its rule),
-    /// with the missing folders above, all of them or none.
-    fn add_file(
+    /// Adds a file or folder, or the opaque folder that hides it (`hidden_by` is
+    /// its rule), with the missing folders above, all of them or none.
+    fn add_path(
         &mut self,
         leaf: &str,
         hidden_by: Option<usize>,
-        kind: FileKind,
+        kind: NodeKind,
         entry: &Entry<'_>,
     ) -> Result<usize, Skip> {
         if hidden_by.is_some_and(|rule| self.opaque.contains_key(&rule)) {
@@ -322,7 +357,15 @@ impl Builder<'_> {
         for prefix in prefixes(leaf) {
             match self.index.get(&(Space::Workspace, prefix.to_owned())) {
                 None => missing.push(prefix),
-                Some(_) if prefix == leaf => return Err(Skip::Duplicate),
+                Some(&node) if prefix == leaf => {
+                    let folder = NodeKind::Folder;
+                    let known = kind == folder && self.graph.nodes[node].kind == folder;
+                    return if known {
+                        Ok(node)
+                    } else {
+                        Err(Skip::Duplicate)
+                    };
+                }
                 Some(&node) if self.graph.nodes[node].kind != NodeKind::Folder => {
                     return Err(Skip::Invalid);
                 }
@@ -334,16 +377,8 @@ impl Builder<'_> {
         }
         for prefix in missing {
             let is_leaf = prefix == leaf;
-            let kind = match (is_leaf, hidden_by.is_some()) {
-                (false, _) => NodeKind::Folder,
-                (true, true) => NodeKind::Opaque,
-                (true, false) => match kind {
-                    FileKind::File => NodeKind::File,
-                    FileKind::Report => NodeKind::Report,
-                    FileKind::Decision => NodeKind::Decision,
-                },
-            };
-            let visible_file = is_leaf && hidden_by.is_none();
+            let kind = if is_leaf { kind } else { NodeKind::Folder };
+            let visible_file = !matches!(kind, NodeKind::Folder | NodeKind::Opaque);
             let node = self.push(
                 Space::Workspace,
                 Node {
@@ -363,6 +398,9 @@ impl Builder<'_> {
         if let Some(rule) = hidden_by {
             self.opaque.insert(rule, node);
             return Err(Skip::Hidden);
+        }
+        if kind == NodeKind::Folder {
+            return Ok(node);
         }
         let name = leaf.rsplit('/').next().unwrap_or(leaf);
         self.names

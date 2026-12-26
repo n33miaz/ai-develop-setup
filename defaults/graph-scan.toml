@@ -1,0 +1,18 @@
+# Varredura do espaço de trabalho que alimenta o grafo. O escopo (pastas
+# opacas) e os tetos de nós e arestas ficam em `graph.toml`.
+# Níveis de pastas percorridos a partir da raiz. De 1 a 64.
+max_depth = 32
+# Itens de pasta examinados, somando todas. De 1 a 100000.
+max_entries = 20000
+# Maior arquivo lido em busca de referências, em bytes. De 0 (não lê nada) a 1048576.
+max_file_bytes = 262144
+# Extensões lidas em busca de referências; os outros arquivos entram só com os metadados.
+text_extensions = ["md", "markdown", "txt"]
+# Pastas ignoradas por nome, em qualquer nível.
+skip_folders = [".git", "node_modules", "target"]
+# Trechos de nome que marcam um arquivo ou pasta como secreto, somados às
+# regras fixas do código, que a configuração não consegue retirar.
+extra_secret_markers = []
+# Arquivos abaixo de uma pasta com um destes nomes viram relatório ou decisão.
+report_folders = ["reports", "relatorios"]
+decision_folders = ["adr", "decisions"]

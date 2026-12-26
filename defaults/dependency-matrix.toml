@@ -180,6 +180,12 @@ forbid_external = [
   "ureq",
 ]
 
+# Leitura do espaço de trabalho para o grafo: só lista e lê, sem seguir link.
+
+[crates.ads-adapter-workspace]
+path = "crates/adapters/workspace"
+allow = ["ads-core"]
+
 # Composicao: enxerga tudo, menos a casca e o supervisor.
 
 [crates.ads-daemon]
