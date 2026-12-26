@@ -120,7 +120,7 @@ def _checked_config(config, overrides):
     _positive_int(config["check"]["max_file_bytes"], "check.max_file_bytes", 1)
     _positive_int(config["sync"]["write_attempts"], "sync.write_attempts", 1)
     _positive_int(config["sync"]["max_removed_lines"], "sync.max_removed_lines", 0)
-    _positive_int(config["handoff"]["max_lines"], "handoff.max_lines", 1)
+    _positive_int(config["handoff"]["max_lines"], "handoff.max_lines", 1, 8)
     _positive_int(config["handoff"]["max_line_chars"], "handoff.max_line_chars", 20)
     _positive_int(config["handoff"]["due_soon_days"], "handoff.due_soon_days", 0)
     notify = config["notify"]
