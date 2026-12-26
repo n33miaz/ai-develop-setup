@@ -45,6 +45,21 @@ impl Script {
 
 /// Split `input`; substitutions nested deeper than `depth` are not split.
 pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
+    read(input, dialect, depth).out
+}
+
+/// Where the words of `input` itself are, in bytes, and whether [`parse`] marks it incomplete.
+/// Comments, redirections and the words of substitutions are left out.
+pub(super) fn word_ranges(input: &str, dialect: Dialect, depth: u32) -> (Vec<Range<usize>>, bool) {
+    let lexer = read(input, dialect, depth);
+    let mut bytes: Vec<usize> = input.char_indices().map(|(at, _)| at).collect();
+    bytes.push(input.len());
+    let ranges = lexer.ranges.iter().map(|r| bytes[r.start]..bytes[r.end]);
+    (ranges.collect(), lexer.out.incomplete)
+}
+
+fn read(input: &str, dialect: Dialect, depth: u32) -> Lexer {
+    // One char for each char of `input`, so that places in both are the same.
     let src: Rc<[char]> = if dialect == Dialect::Powershell {
         input.chars().map(ascii_quote).collect()
     } else {
@@ -52,7 +67,7 @@ pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
     };
     let mut lexer = Lexer::new(src, 0, dialect, depth, 0);
     lexer.run();
-    lexer.out
+    lexer
 }
 
 /// Deepest nesting of substitutions, quotes and expansions that is still scanned.
@@ -225,6 +240,10 @@ struct Lexer {
     has_braced: bool,
     plain: Vec<bool>,
     word: Option<String>,
+    /// Where the word being read starts.
+    word_start: usize,
+    /// Where every word read so far is in `src`.
+    ranges: Vec<Range<usize>>,
     /// Quotes, escapes or expansions made part of the word.
     quoted: bool,
     /// The command goes on after a `)` or `}`, so its first words are not known.
@@ -276,6 +295,8 @@ impl Lexer {
             has_braced: false,
             plain: Vec::new(),
             word: None,
+            word_start: pos,
+            ranges: Vec::new(),
             quoted: false,
             after_group: false,
             skip_word: false,
@@ -561,6 +582,13 @@ impl Lexer {
         self.word.get_or_insert_with(String::new);
     }
 
+    /// Add a word that ends at the cursor to the command.
+    fn push_word(&mut self, word: String, plain: bool) {
+        self.words.push(word);
+        self.plain.push(plain);
+        self.ranges.push(self.word_start..self.pos);
+    }
+
     fn end_word(&mut self) {
         let quoted = std::mem::take(&mut self.quoted);
         self.braces = 0;
@@ -589,8 +617,7 @@ impl Lexer {
         let opens_test =
             word == "[[" && !quoted && posix && !self.in_region() && !self.in_pattern();
         let ends_test = word == "]]" && !quoted && self.in_test();
-        self.words.push(word);
-        self.plain.push(!quoted);
+        self.push_word(word, !quoted);
         if opens_test {
             let cases = std::mem::take(&mut self.cases);
             self.region = Some(Region::new(self.level, Kind::Test, cases));
@@ -727,6 +754,9 @@ impl Lexer {
     fn run(&mut self) {
         let posix = self.dialect == Dialect::Posix;
         while let Some(c) = self.peek(0) {
+            if self.word.is_none() {
+                self.word_start = self.pos;
+            }
             match c {
                 c if self.stops_parsing(c) => self.raw_to_line_end(),
                 '\r' if !posix => {
@@ -970,11 +1000,12 @@ impl Lexer {
                     if self.command_position() {
                         self.end_command();
                         self.invoked = true;
+                        self.pos += 1;
                     } else {
                         self.push('.');
+                        self.pos += 1;
                         self.end_word();
                     }
-                    self.pos += 1;
                 }
                 '[' if posix && self.opens_subscript() => {
                     self.subscript += 1;
@@ -1799,19 +1830,20 @@ impl Lexer {
                 break;
             }
             quoted ^= c == '"';
-            self.pos += 1;
             if c.is_whitespace() {
                 if !raw.is_empty() {
-                    self.words.push(std::mem::take(&mut raw));
-                    self.plain.push(false);
+                    self.push_word(std::mem::take(&mut raw), false);
                 }
             } else {
+                if raw.is_empty() {
+                    self.word_start = self.pos;
+                }
                 raw.push(c);
             }
+            self.pos += 1;
         }
         if !raw.is_empty() {
-            self.words.push(raw);
-            self.plain.push(false);
+            self.push_word(raw, false);
         }
         let code = |c: &char| POWERSHELL_SYNTAX.contains(*c);
         self.out.incomplete |= !command && self.src[start..self.pos].iter().any(code);

@@ -2,10 +2,12 @@
 //! Pure: the caller gives the time, and nothing is read or written here.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, de};
 
 use super::policy::{Decision, Mode, Role, Rule};
+use super::shell::{Dialect, word_ranges};
 use crate::memory_event::redact;
 
 const DAY_SECONDS: i64 = 86_400;
@@ -13,6 +15,8 @@ const DAY_SECONDS: i64 = 86_400;
 const MAX_FRAGMENT_CHARS: usize = 200;
 /// Longest extension kept, in characters.
 const MAX_KIND_CHARS: usize = 8;
+/// Substitutions nested deeper than this make the command incomplete.
+const DEPTH: u32 = 8;
 
 /// The `[events]` table of the role policy.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -57,7 +61,8 @@ fn summary_days<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
 /// What the check looked at.
 #[derive(Clone, Copy)]
 pub enum Subject<'a> {
-    Command(&'a str),
+    /// The command and the dialect of its shell, when it is known.
+    Command(&'a str, Option<Dialect>),
     /// The path of the edited file.
     Edit(&'a str),
 }
@@ -106,53 +111,67 @@ impl RoleEvent {
             rule,
             mode,
             fragment: match subject {
-                Subject::Command(command) => first_words(command, max),
+                Subject::Command(command, dialect) => first_words(command, dialect, max),
                 Subject::Edit(path) => file_kind(path, max),
             },
         })
     }
 }
 
-/// The leading plain words within `max` characters, always without the last plain word of the
-/// command. Ends before the first word that is not plain, such as a path or a masked value.
-/// Only a space, a tab or a new line splits words, as in a shell.
-fn first_words(command: &str, max: usize) -> String {
+/// The leading plain words within `max` characters. Without a known dialect, the shorter of the
+/// answers of both.
+fn first_words(command: &str, dialect: Option<Dialect>, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
     // Redaction first: half of a secret has no known shape.
     let command = redact(command);
-    // The words of a comment do not count as the last word.
-    let words: Vec<&str> = command
-        .split([' ', '\t', '\n'])
-        .filter(|word| !word.is_empty())
-        .take_while(|word| !starts_comment(word))
-        .collect();
+    match dialect {
+        Some(dialect) => words_in(&command, dialect, max),
+        None => {
+            let posix = words_in(&command, Dialect::Posix, max);
+            let powershell = words_in(&command, Dialect::Powershell, max);
+            if powershell.len() < posix.len() {
+                powershell
+            } else {
+                posix
+            }
+        }
+    }
+}
+
+/// Always without the last plain word of the command, and at most one word of an incomplete one.
+/// Ends before the first word that is not plain, such as a path or a masked value, and before
+/// anything between two words that is not blank, such as a redirection.
+fn words_in(command: &str, dialect: Dialect, max: usize) -> String {
+    let (words, incomplete) = word_ranges(command, dialect, DEPTH);
+    // A word that touches a separator, as in `push;`, is not plain either.
+    let plain = |word: &Range<usize>| {
+        is_plain(&command[word.clone()])
+            && !command[word.end..].starts_with(|c: char| !c.is_whitespace())
+    };
     let last = words
         .iter()
-        .rposition(|word| is_plain(word) && word.contains(char::is_alphanumeric))
+        .rposition(|word| plain(word) && command[word.clone()].contains(char::is_alphanumeric))
         .unwrap_or(0);
+    let last = if incomplete { last.min(1) } else { last };
     let mut kept = String::new();
     let mut left = max;
-    for word in words[..last].iter().take_while(|word| is_plain(word)) {
-        let needed = word.chars().count() + usize::from(!kept.is_empty());
-        if needed > left {
+    let mut end = 0;
+    for word in &words[..last] {
+        let text = &command[word.clone()];
+        let needed = text.chars().count() + usize::from(!kept.is_empty());
+        if !plain(word) || !command[end..word.start].trim().is_empty() || needed > left {
             break;
         }
         if !kept.is_empty() {
             kept.push(' ');
         }
-        kept.push_str(word);
+        kept.push_str(text);
         left -= needed;
+        end = word.end;
     }
     kept
-}
-
-/// Whether a `#` begins the word or comes right after a separator; `<#` opens a block comment
-/// in PowerShell.
-fn starts_comment(word: &str) -> bool {
-    word.match_indices('#')
-        .any(|(at, _)| at == 0 || word[..at].ends_with([';', '&', '|', '(', ')', '<']))
 }
 
 /// Letters, digits, `-` and `_` only.
