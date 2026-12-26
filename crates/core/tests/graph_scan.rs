@@ -313,3 +313,29 @@ fn every_way_to_load_the_scan_policy_checks_the_same_bounds() {
         assert_eq!(toml::from_str::<ScanPolicy>(&input).is_ok(), valid, "{to}");
     }
 }
+
+/// The links out of `index.md`, which has `text`, to the files `targets`.
+fn linked(text: &'static str, targets: &[&'static str]) -> Vec<&'static str> {
+    let mut files = vec![("index.md", text)];
+    files.extend(targets.iter().map(|target| (*target, "")));
+    let (_, result) = run(&files, "", DEFAULT_SCAN_POLICY);
+    let mut targets = targets.to_vec();
+    targets.retain(|target| has(&result, "index.md", target, LinkKind::Link));
+    targets
+}
+
+#[test]
+fn a_code_block_ends_only_at_its_own_kind_of_fence() {
+    let all = ["in.md", "out.md"];
+    for text in [
+        "~~~\n[a](in.md)\n~~~\n[a](out.md)",
+        "~~~ md `x`\n```\n[a](in.md)\n~~~\n[a](out.md)",
+        "````md\n```\n[a](in.md)\n```\n[a](in.md)\n````\n[a](out.md)",
+        "```\n~~~\n[a](in.md)\n``` x\n[a](in.md)\n`````  \n[a](out.md)",
+        // Not a fence: the text after the backticks has another one.
+        "```x``` y\n[a](out.md)",
+        "~~\n[a](out.md)",
+    ] {
+        assert_eq!(linked(text, &all), ["out.md"], "{text}");
+    }
+}

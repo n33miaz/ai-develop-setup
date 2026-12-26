@@ -344,6 +344,33 @@ fn walk(
     found
 }
 
+struct Fence {
+    mark: char,
+    length: usize,
+    /// Nothing after the mark, so it may close a block.
+    bare: bool,
+}
+
+impl Fence {
+    fn closes(&self, opening: &Self) -> bool {
+        self.bare && self.mark == opening.mark && self.length >= opening.length
+    }
+}
+
+/// The mark that opens or closes a code block, when the line is one.
+fn fence(line: &str) -> Option<Fence> {
+    let line = line.trim();
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = line.trim_start_matches(mark);
+    let length = line.len() - rest.len();
+    let inline = mark == '`' && rest.contains('`');
+    (length >= 3 && !inline).then_some(Fence {
+        mark,
+        length,
+        bare: rest.is_empty(),
+    })
+}
+
 /// Markdown links, cited paths and names, and pull request or issue mentions.
 /// Fenced code blocks are examples, not citations.
 fn references(source: &str, text: &str, limit: usize) -> Citations {
@@ -351,13 +378,17 @@ fn references(source: &str, text: &str, limit: usize) -> Citations {
         limit,
         ..Citations::default()
     };
-    let mut fenced = false;
+    let mut open: Option<Fence> = None;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
+        let fence = fence(line);
+        if let Some(opening) = &open {
+            if fence.is_some_and(|fence| fence.closes(opening)) {
+                open = None;
+            }
             continue;
         }
-        if fenced {
+        if fence.is_some() {
+            open = fence;
             continue;
         }
         let mut prose = String::new();
