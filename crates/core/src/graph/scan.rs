@@ -403,12 +403,13 @@ fn references(source: &str, text: &str, limit: usize) -> Citations {
         let mut rest = prose.as_str();
         while let Some((before, after)) = rest.split_once("](") {
             plain(before, &mut cited);
-            let Some((target, after)) = after.split_once(')') else {
-                rest = after;
-                break;
+            rest = match destination(after) {
+                Some((target, after)) => {
+                    cited.add(link(source, &target));
+                    after
+                }
+                None => after,
             };
-            cited.add(link(source, target));
-            rest = after;
         }
         plain(rest, &mut cited);
     }
@@ -437,12 +438,73 @@ fn github(word: &str) -> Option<String> {
     super::github_id(word, word.len()).map(|_| word.to_owned())
 }
 
-fn link(source: &str, target: &str) -> Option<(LinkKind, Cited)> {
-    let target = target.trim();
-    let target = match target.strip_prefix('<') {
-        Some(angled) => angled.split_once('>')?.0,
-        None => target.split_whitespace().next()?,
+/// The target of a link and the text after its closing parenthesis, from the
+/// text after the opening one. Every refusal comes early enough to keep a line
+/// full of openings linear.
+fn destination(text: &str) -> Option<(String, &str)> {
+    const MAX_NESTED: usize = 32;
+    let text = text.trim_start();
+    let (angled, text) = match text.strip_prefix('<') {
+        Some(inner) => (true, inner),
+        None => (false, text),
     };
+    let mut target = String::new();
+    let mut nested = 0;
+    let mut chars = text.char_indices().peekable();
+    let mut end = text.len();
+    while let Some((position, c)) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some((_, escaped)) = chars.next_if(|(_, c)| c.is_ascii_punctuation()) {
+                    target.push(escaped);
+                    continue;
+                }
+            }
+            '<' if angled => return None,
+            '>' if angled => {
+                end = position + 1;
+                break;
+            }
+            _ if angled => {}
+            '(' if nested == MAX_NESTED => return None,
+            '(' => nested += 1,
+            ')' if nested > 0 => nested -= 1,
+            c if c == ')' || c.is_whitespace() => {
+                end = position;
+                break;
+            }
+            _ => {}
+        }
+        target.push(c);
+    }
+    if nested > 0 {
+        return None;
+    }
+    let rest = after_title(text[end..].trim_start())?;
+    Some((target, rest.strip_prefix(')')?))
+}
+
+/// Skips the optional title of a link, quoted or in parentheses.
+fn after_title(text: &str) -> Option<&str> {
+    let close = match text.chars().next()? {
+        mark @ ('"' | '\'') => mark,
+        '(' => ')',
+        _ => return Some(text),
+    };
+    let mut escaped = false;
+    for (position, c) in text.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            c if c == close => return Some(text[position + 1..].trim_start()),
+            '(' if close == ')' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn link(source: &str, target: &str) -> Option<(LinkKind, Cited)> {
     if let Some(id) = github(target) {
         return Some((LinkKind::Github, Cited::Github(id)));
     }

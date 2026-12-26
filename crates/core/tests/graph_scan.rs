@@ -339,3 +339,23 @@ fn a_code_block_ends_only_at_its_own_kind_of_fence() {
         assert_eq!(linked(text, &all), ["out.md"], "{text}");
     }
 }
+
+#[test]
+fn links_accept_balanced_and_escaped_parentheses() {
+    let all = ["plan(v2).md", "half(.md", "z.md"];
+    for (text, found) in [
+        ("[a](plan(v2).md) ([b](z.md))", vec!["plan(v2).md", "z.md"]),
+        ("[a](plan\\(v2\\).md#top)", vec!["plan(v2).md"]),
+        ("[a](half\\(.md) [b](z.md)", vec!["half(.md", "z.md"]),
+        ("[a](<half(.md> \"t\")", vec!["half(.md"]),
+        (
+            "[a](plan(v2).md \"t :)\") [b](z.md 't')",
+            vec!["plan(v2).md", "z.md"],
+        ),
+        // Not links, and the ones after them still are.
+        ("[a](half(.md [b](z.md)", vec!["z.md"]),
+        ("[a](z.md", vec![]),
+    ] {
+        assert_eq!(linked(text, &all), found, "{text}");
+    }
+}
