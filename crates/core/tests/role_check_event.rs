@@ -122,7 +122,7 @@ fn the_fragment_is_never_the_full_command() {
         ("  git \t push \n", "git"),
         ("./commit-agente.sh", ""),
         ("gh pr merge 12", "gh pr merge"),
-        ("cd x &&\ngit push\u{1b}[0m", "cd x && git push"),
+        ("cd x &&\ngit push\u{1b}[0m", "cd x"),
         ("", ""),
         (" \n ", ""),
     ];
@@ -152,41 +152,115 @@ fn the_fragment_keeps_whole_words_within_the_limit() {
 #[test]
 fn the_fragment_hides_known_secret_shapes() {
     let value = "synthetic0value1";
-    for command in [
-        format!("GH_TOKEN={value} git push origin main"),
-        format!("tool --password {value} && git push"),
+    for (command, expected) in [
+        (format!("GH_TOKEN={value} git push origin main"), ""),
+        (
+            format!("tool --password {value} && git push"),
+            "tool --password",
+        ),
     ] {
-        let fragment = fragment_of(Subject::Command(&command), 200);
-        assert!(fragment.contains("[redacted]"), "{fragment}");
-        assert!(!fragment.contains(value), "{fragment}");
+        assert_eq!(fragment_of(Subject::Command(&command), 200), expected);
     }
 }
 
 #[test]
 fn the_fragment_ends_at_a_masked_value_with_an_escaped_space() {
     let command = r"PASSWORD=one\ two git push origin main";
-    assert_eq!(
-        fragment_of(Subject::Command(command), 200),
-        "PASSWORD=[redacted]"
-    );
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_a_masked_value_with_a_quoted_new_line() {
     let command = "PASSWORD=\"one\ntwo\" git push origin main";
-    assert_eq!(
-        fragment_of(Subject::Command(command), 200),
-        "PASSWORD=\"[redacted]"
-    );
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
 }
 
 #[test]
 fn the_fragment_ends_at_the_mask_inside_a_word() {
     let command = r"PASSWORD=one\&two git push origin main";
-    assert_eq!(
-        fragment_of(Subject::Command(command), 200),
-        "PASSWORD=[redacted]"
-    );
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
+}
+
+#[test]
+fn the_fragment_ends_at_a_folder_after_an_option() {
+    let command = "tool --out /srv/data/one --force now";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "tool --out");
+}
+
+#[test]
+fn the_fragment_ends_at_a_folder_after_a_change_of_folder() {
+    let command = "cd /srv/data/one && git push origin main";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "cd");
+}
+
+#[test]
+fn the_fragment_ends_at_a_command_called_by_its_path() {
+    let command = "/opt/tools/bin/git push origin main";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
+}
+
+#[test]
+fn the_fragment_ends_at_a_windows_path() {
+    let command = r"cd C:\data\one && git push origin";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "cd");
+    let command = r".\one\tool.exe push origin";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
+}
+
+#[test]
+fn the_fragment_ends_at_an_option_with_a_value() {
+    let command = "tool run --out=/srv/data/one --force now";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "tool run");
+}
+
+#[test]
+fn the_fragment_ends_at_an_appending_assignment() {
+    let command = "NAME+=one git push origin";
+    assert_eq!(fragment_of(Subject::Command(command), 200), "");
+}
+
+#[test]
+fn a_separator_at_the_end_is_not_the_dropped_word() {
+    for (command, expected) in [
+        ("git push ;", "git"),
+        ("git push &", "git"),
+        ("git push;", ""),
+        ("git checkout --", "git"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_comment_at_the_end_is_not_the_dropped_word() {
+    for (command, expected) in [
+        ("git push # one note", "git"),
+        ("git push ;# one note", "git"),
+        ("git push <# one note #>", "git"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn only_a_short_plain_extension_is_kept() {
+    for (path, expected) in [
+        ("a/one.markdowns", ""),
+        ("a/one.markdown", "*.markdown"),
+        ("a/one.RS", "*.rs"),
+        ("a/one.a-b", ""),
+        ("a/one.ação", ""),
+    ] {
+        assert_eq!(fragment_of(Subject::Edit(path), 200), expected, "{path}");
+    }
 }
 
 #[test]

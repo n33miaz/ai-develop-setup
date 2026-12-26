@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, de};
 
 use super::policy::{Decision, Mode, Role, Rule};
-use crate::memory_event::{MARK, redact};
+use crate::memory_event::redact;
 
 const DAY_SECONDS: i64 = 86_400;
+/// Longest extension kept, in characters.
+const MAX_KIND_CHARS: usize = 8;
 
 /// The `[events]` table of the role policy.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -69,7 +71,8 @@ pub struct RoleEvent {
     pub role: Role,
     pub rule: Rule,
     pub mode: Mode,
-    /// Never the full command or path; may be empty.
+    /// The first plain words of a command, never all of it, or the kind of the edited file;
+    /// may be empty.
     pub fragment: String,
 }
 
@@ -105,47 +108,55 @@ impl RoleEvent {
     }
 }
 
-/// The first whole words within `max` characters, always without the last word of the command.
-/// Ends right after the first mask, even inside a word: what follows may belong to the same value.
+/// The leading plain words within `max` characters, always without the last plain word of the
+/// command. Ends before the first word that is not plain, such as a path or a masked value.
 fn first_words(command: &str, max: usize) -> String {
     // Redaction first: half of a secret has no known shape.
     let command = redact(command);
-    let mut words = command
+    // A comment does not count as the last word.
+    let words: Vec<&str> = command
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
-        .peekable();
+        .take_while(|word| !word.contains('#'))
+        .collect();
+    let last = words
+        .iter()
+        .rposition(|word| is_plain(word) && word.contains(char::is_alphanumeric))
+        .unwrap_or(0);
     let mut kept = String::new();
     let mut left = max;
-    while let Some(word) = words.next() {
-        let masked = word.find(MARK).map(|at| &word[..at + MARK.len()]);
-        let word = masked.unwrap_or(word);
+    for word in words[..last].iter().take_while(|word| is_plain(word)) {
         let needed = word.chars().count() + usize::from(!kept.is_empty());
-        if words.peek().is_none() || needed > left {
+        if needed > left {
             break;
         }
         if !kept.is_empty() {
             kept.push(' ');
         }
         kept.push_str(word);
-        if masked.is_some() {
-            break;
-        }
         left -= needed;
     }
     kept
 }
 
-/// `*.rs` for a Rust file: folders and names of files may identify someone.
+/// Letters, digits, `-` and `_` only.
+fn is_plain(word: &str) -> bool {
+    word.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// `*.rs` for a Rust file: folders and names of files may identify someone. Empty when the
+/// extension, in lowercase, is not up to `MAX_KIND_CHARS` ASCII letters and digits.
 fn file_kind(path: &str, max: usize) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     match name.rsplit_once('.') {
         Some((stem, kind))
             if !stem.is_empty()
-                && !kind.is_empty()
-                && kind.chars().all(char::is_alphanumeric)
-                && kind.chars().count() + 2 <= max =>
+                && (1..=MAX_KIND_CHARS).contains(&kind.len())
+                && kind.chars().all(|c| c.is_ascii_alphanumeric())
+                && kind.len() + 2 <= max =>
         {
-            format!("*.{kind}")
+            format!("*.{}", kind.to_ascii_lowercase())
         }
         _ => String::new(),
     }
