@@ -21,6 +21,7 @@ pub mod memory_event;
 pub mod memory_layers;
 pub mod organize;
 pub mod output_compaction;
+pub mod output_measurement;
 pub mod queue;
 pub mod refusal;
 pub mod role_check;

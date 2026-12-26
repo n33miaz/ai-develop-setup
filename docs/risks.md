@@ -476,7 +476,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
 - **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** O programa do hook que consulta `decide` a cada comando (o filtro da ferramenta não barra `git log -p` nem comando encadeado); o comando que liga a opção com a varredura de segurança do compactador; conferir se `env` chega ao processo do hook; a medição antes e depois.
+- **O que falta.** O programa do hook que consulta `decide` a cada comando (o filtro da ferramenta não barra `git log -p` nem comando encadeado); o comando que liga a opção com a varredura de segurança do compactador; conferir se `env` chega ao processo do hook; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
 
 ## Repositório e processo
 
