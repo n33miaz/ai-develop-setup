@@ -1,0 +1,365 @@
+//! Walks a workspace through the [`Tree`] port and turns it into the graph.
+//! What may be listed or read is decided here; the disk belongs to the caller.
+
+use std::collections::VecDeque;
+
+use serde::Deserialize;
+
+use super::{
+    Entry, FileKind, Graph, GraphPolicy, LinkKind, Reference, ScopedPath, Source, Target, build,
+};
+
+pub const DEFAULT_SCAN_POLICY: &str = include_str!("../../../../defaults/graph-scan.toml");
+
+const SECRET_MARKERS: &[&str] = &["secret", "credential", "password", "passwd", "token"];
+const SECRET_EXTENSIONS: &[&str] = &[
+    "env", "pem", "key", "pfx", "p12", "ppk", "kdbx", "jks", "keystore", "gpg", "asc",
+];
+const SECRET_PREFIXES: &[&str] = &[".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+#[rustfmt::skip]
+const SECRET_NAMES: &[&str] = &[
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
+    ".npmrc", ".netrc", "_netrc", ".pypirc", ".claude.json", "auth.json",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanPolicy {
+    max_depth: usize,
+    max_entries: usize,
+    max_file_bytes: u64,
+    text_extensions: Vec<String>,
+    skip_folders: Vec<String>,
+    extra_secret_markers: Vec<String>,
+    report_folders: Vec<String>,
+    decision_folders: Vec<String>,
+}
+
+impl ScanPolicy {
+    pub fn from_toml(input: &str) -> Result<Self, toml::de::Error> {
+        let policy: Self = toml::from_str(input)?;
+        let bounded = (1..=64).contains(&policy.max_depth)
+            && (1..=100_000).contains(&policy.max_entries)
+            && policy.max_file_bytes <= 1_048_576
+            && policy.extra_secret_markers.iter().all(|m| !m.is_empty());
+        if bounded {
+            Ok(policy)
+        } else {
+            Err(serde::de::Error::custom("scan policy value out of bounds"))
+        }
+    }
+
+    fn is_secret(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+        SECRET_NAMES.contains(&name.as_str())
+            || SECRET_PREFIXES.iter().any(|p| name.starts_with(p))
+            || extension.is_some_and(|e| SECRET_EXTENSIONS.contains(&e))
+            || SECRET_MARKERS.iter().any(|m| name.contains(m))
+            || self
+                .extra_secret_markers
+                .iter()
+                .any(|m| name.contains(&m.to_lowercase()))
+    }
+
+    fn is_text(&self, name: &str) -> bool {
+        name.rsplit_once('.').is_some_and(|(_, extension)| {
+            self.text_extensions
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+    }
+
+    fn kind_of(&self, path: &str) -> FileKind {
+        let under = |folders: &[String]| {
+            let mut parts = path.split('/').rev().skip(1);
+            parts.any(|part| folders.iter().any(|f| f.eq_ignore_ascii_case(part)))
+        };
+        if under(&self.decision_folders) {
+            FileKind::Decision
+        } else if under(&self.report_folders) {
+            FileKind::Report
+        } else {
+            FileKind::File
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListedKind {
+    File,
+    Folder,
+}
+
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub name: String,
+    pub kind: ListedKind,
+    /// Seconds since the Unix epoch.
+    pub date: Option<i64>,
+    pub size: Option<u64>,
+}
+
+/// Read-only view of a workspace. Paths are relative, `/`-separated, and empty
+/// for the root. An implementation must not follow links.
+pub trait Tree {
+    /// `None` when the folder cannot be listed.
+    fn list(&self, folder: &str) -> Option<Vec<Listed>>;
+    /// `None` when the file is unreadable, not UTF-8 or longer than `max_bytes`.
+    fn read(&self, path: &str, max_bytes: u64) -> Option<String>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// Secret files (kept as metadata, never read) and folders (never listed).
+    pub secrets: usize,
+    pub unreadable: usize,
+    pub over_limit: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub graph: Graph,
+    pub skipped: Skipped,
+}
+
+enum Cited {
+    File(String),
+    Name(String),
+    Github(String),
+}
+
+struct Found {
+    path: String,
+    date: Option<i64>,
+    size: Option<u64>,
+    cited: Vec<(LinkKind, Cited)>,
+}
+
+pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, tree: &dyn Tree) -> Scan {
+    let mut skipped = Skipped::default();
+    let found = walk(policy, rules, tree, &mut skipped);
+    let references: Vec<Vec<Reference<'_>>> = found
+        .iter()
+        .map(|file| {
+            file.cited
+                .iter()
+                .map(|(kind, cited)| Reference {
+                    kind: *kind,
+                    target: match cited {
+                        Cited::File(path) => Target::File(path),
+                        Cited::Name(name) => Target::FileName(name),
+                        Cited::Github(id) => Target::Github(id),
+                    },
+                })
+                .collect()
+        })
+        .collect();
+    let entries: Vec<Entry<'_>> = found
+        .iter()
+        .zip(&references)
+        .map(|(file, references)| Entry {
+            source: Source::File {
+                path: &file.path,
+                kind: rules.kind_of(&file.path),
+            },
+            date: file.date,
+            size: file.size,
+            references,
+        })
+        .collect();
+    Scan {
+        graph: build(policy, &entries),
+        skipped,
+    }
+}
+
+fn walk(
+    policy: &GraphPolicy,
+    rules: &ScanPolicy,
+    tree: &dyn Tree,
+    skipped: &mut Skipped,
+) -> Vec<Found> {
+    let mut found = Vec::new();
+    let mut folders = VecDeque::from([(String::new(), 0)]);
+    let mut examined = 0;
+    while let Some((folder, depth)) = folders.pop_front() {
+        let Some(mut listed) = tree.list(&folder) else {
+            skipped.unreadable += 1;
+            continue;
+        };
+        listed.sort_by(|a, b| a.name.cmp(&b.name));
+        for item in listed {
+            if examined == rules.max_entries {
+                skipped.over_limit += 1;
+                continue;
+            }
+            examined += 1;
+            if item.name.contains(['/', '\\']) {
+                skipped.unreadable += 1;
+                continue;
+            }
+            let is_folder = item.kind == ListedKind::Folder;
+            if is_folder
+                && rules
+                    .skip_folders
+                    .iter()
+                    .any(|skip| skip.eq_ignore_ascii_case(&item.name))
+            {
+                continue;
+            }
+            let path = match folder.as_str() {
+                "" => item.name.clone(),
+                parent => format!("{parent}/{}", item.name),
+            };
+            // A path the scope cannot judge is neither listed nor read.
+            let Some(scoped) = policy.scoped_path(&path) else {
+                skipped.unreadable += 1;
+                continue;
+            };
+            let mut file = Found {
+                path,
+                date: item.date,
+                size: item.size,
+                cited: Vec::new(),
+            };
+            if matches!(scoped, ScopedPath::Opaque { .. }) {
+                // Handed to the builder as is: it collapses into the opaque node.
+                found.push(file);
+                continue;
+            }
+            let secret = rules.is_secret(&item.name);
+            skipped.secrets += usize::from(secret);
+            if is_folder {
+                match () {
+                    () if secret => {}
+                    () if depth + 1 < rules.max_depth => folders.push_back((file.path, depth + 1)),
+                    () => skipped.over_limit += 1,
+                }
+                continue;
+            }
+            if !secret && rules.max_file_bytes > 0 && rules.is_text(&item.name) {
+                match tree.read(&file.path, rules.max_file_bytes) {
+                    Some(text) => file.cited = references(&file.path, &text),
+                    None => skipped.unreadable += 1,
+                }
+            }
+            found.push(file);
+        }
+    }
+    found
+}
+
+/// Markdown links, cited paths and names, and pull request or issue mentions.
+/// Fenced code blocks are examples, not citations.
+fn references(source: &str, text: &str) -> Vec<(LinkKind, Cited)> {
+    let mut cited = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let mut prose = String::new();
+        for (position, part) in line.split('`').enumerate() {
+            if position % 2 == 1 {
+                cited.extend(code_span(part));
+            } else {
+                prose.push_str(part);
+                prose.push(' ');
+            }
+        }
+        let mut rest = prose.as_str();
+        while let Some((before, after)) = rest.split_once("](") {
+            plain(before, &mut cited);
+            let Some((target, after)) = after.split_once(')') else {
+                rest = after;
+                break;
+            };
+            cited.extend(link(source, target));
+            rest = after;
+        }
+        plain(rest, &mut cited);
+    }
+    cited
+}
+
+fn plain(text: &str, cited: &mut Vec<(LinkKind, Cited)>) {
+    let edge = |c: char| !c.is_alphanumeric();
+    for word in text.split_whitespace() {
+        if let Some(id) = github(word.trim_matches(edge)) {
+            cited.push((LinkKind::Github, Cited::Github(id)));
+        }
+    }
+}
+
+fn github(word: &str) -> Option<String> {
+    if let Some(rest) = word
+        .strip_prefix("https://github.com/")
+        .or_else(|| word.strip_prefix("http://github.com/"))
+    {
+        let mut parts = rest.split(['/', '#', '?']);
+        let (owner, name, kind, number) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        return matches!(kind, "pull" | "issues")
+            .then(|| format!("{owner}/{name}#{number}"))
+            .filter(|id| super::github_id(id, id.len()).is_some());
+    }
+    super::github_id(word, word.len()).map(|_| word.to_owned())
+}
+
+fn link(source: &str, target: &str) -> Option<(LinkKind, Cited)> {
+    let target = target.trim();
+    let target = match target.strip_prefix('<') {
+        Some(angled) => angled.split_once('>')?.0,
+        None => target.split_whitespace().next()?,
+    };
+    if let Some(id) = github(target) {
+        return Some((LinkKind::Github, Cited::Github(id)));
+    }
+    let path = target.split(['#', '?']).next()?.replace("%20", " ");
+    if path.is_empty() || path.contains(':') {
+        return None;
+    }
+    let base = match path.starts_with('/') {
+        true => "",
+        false => source.rsplit_once('/').map_or("", |(folder, _)| folder),
+    };
+    Some((LinkKind::Link, Cited::File(resolve(base, &path)?)))
+}
+
+fn code_span(span: &str) -> Option<(LinkKind, Cited)> {
+    if span.is_empty() || span.contains(char::is_whitespace) || span.contains("://") {
+        return None;
+    }
+    if let Some(id) = github(span) {
+        return Some((LinkKind::Github, Cited::Github(id)));
+    }
+    if span.contains(['/', '\\']) {
+        let path = resolve("", &span.replace('\\', "/"))?;
+        return Some((LinkKind::Path, Cited::File(path)));
+    }
+    let (stem, extension) = span.rsplit_once('.')?;
+    let named = !stem.is_empty()
+        && (1..=8).contains(&extension.len())
+        && extension.chars().all(|c| c.is_ascii_alphanumeric());
+    named.then(|| (LinkKind::Name, Cited::Name(span.to_owned())))
+}
+
+/// Applies `.` and `..` to a relative path; `None` when it leaves the workspace.
+fn resolve(base: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}

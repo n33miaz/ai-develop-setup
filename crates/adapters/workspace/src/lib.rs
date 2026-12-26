@@ -1,0 +1,82 @@
+//! Read-only [`Tree`] over one folder of the disk. Symbolic links and junctions
+//! are neither listed nor read through. The check and the open are two steps:
+//! something that swaps a folder for a link in between is not caught.
+
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+use ads_core::graph::scan::{Listed, ListedKind, Tree};
+
+pub struct Workspace {
+    root: PathBuf,
+}
+
+impl Workspace {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// The path on disk, only when every part below the root is a plain name
+    /// that is not a link.
+    fn plain(&self, relative: &str) -> Option<PathBuf> {
+        let mut path = self.root.clone();
+        for part in relative.split('/').filter(|_| !relative.is_empty()) {
+            if matches!(part, "" | "." | "..") || part.contains(['\\', ':']) {
+                return None;
+            }
+            path.push(part);
+            if fs::symlink_metadata(&path).ok()?.is_symlink() {
+                return None;
+            }
+        }
+        Some(path)
+    }
+}
+
+impl Tree for Workspace {
+    fn list(&self, folder: &str) -> Option<Vec<Listed>> {
+        let entries = fs::read_dir(self.plain(folder)?).ok()?;
+        Some(entries.filter_map(|entry| listed(&entry.ok()?)).collect())
+    }
+
+    fn read(&self, path: &str, max_bytes: u64) -> Option<String> {
+        let path: &Path = &self.plain(path)?;
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        let file = fs::File::open(path).ok()?;
+        let read = file
+            .take(max_bytes.saturating_add(1))
+            .read_to_string(&mut text)
+            .ok()?;
+        (read as u64 <= max_bytes).then_some(text)
+    }
+}
+
+fn listed(entry: &fs::DirEntry) -> Option<Listed> {
+    // Does not follow links.
+    let metadata = entry.metadata().ok()?;
+    let kind = if metadata.is_dir() {
+        ListedKind::Folder
+    } else if metadata.is_file() {
+        ListedKind::File
+    } else {
+        return None;
+    };
+    let date = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|age| i64::try_from(age.as_secs()).ok());
+    Some(Listed {
+        name: entry.file_name().into_string().ok()?,
+        kind,
+        date,
+        size: (kind == ListedKind::File).then_some(metadata.len()),
+    })
+}
