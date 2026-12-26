@@ -251,6 +251,75 @@ fn a_comment_at_the_end_is_not_the_dropped_word() {
 }
 
 #[test]
+fn a_no_break_space_stays_inside_its_word() {
+    for (command, expected) in [
+        ("git push one\u{a0}two origin main", "git push"),
+        ("git push origin\u{a0}main", "git"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn a_control_character_stays_inside_its_word() {
+    for (command, expected) in [
+        ("git push one\u{1}two origin main", "git push"),
+        ("git push origin\u{b}main", "git"),
+        ("git push one\rtwo origin main", "git push"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn settings_built_in_code_do_not_pass_the_ceiling() {
+    let command = "word ".repeat(100);
+    let fragment = fragment_of(Subject::Command(&command), 300);
+    assert_eq!(fragment, "word ".repeat(40).trim_end());
+    assert!(fragment.chars().count() <= 200);
+}
+
+#[test]
+fn a_ceiling_of_zero_keeps_nothing() {
+    assert_eq!(fragment_of(Subject::Command("git push origin main"), 0), "");
+    assert_eq!(fragment_of(Subject::Edit("a/main.rs"), 0), "");
+}
+
+#[test]
+fn a_hash_inside_a_word_does_not_start_a_comment() {
+    for (command, expected) in [
+        ("git push team#blue final", "git push"),
+        ("git push team#blue", "git"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_hash_after_a_separator_starts_a_comment() {
+    for separator in [";", "&", "|", "(", ")", "&&"] {
+        let command = format!("git status {separator}#note final");
+        assert_eq!(
+            fragment_of(Subject::Command(&command), 200),
+            "git",
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn only_a_short_plain_extension_is_kept() {
     for (path, expected) in [
         ("a/one.markdowns", ""),
@@ -315,6 +384,16 @@ fn only_events_inside_the_window_are_counted() {
     assert_eq!(count(NOW + 1, 7), 0);
     assert_eq!(count(NOW, 0), 0);
     assert!(summarize(&[], i64::MIN, u32::MAX).is_empty());
+}
+
+#[test]
+fn a_window_before_the_first_time_has_no_start() {
+    let events = [event(i64::MIN, Role::Worker, Rule::Publish, Mode::Deny)];
+    let count = |now, days| summarize(&events, now, days).values().sum::<u64>();
+    assert_eq!(count(i64::MIN, 7), 1);
+    assert_eq!(count(i64::MIN + DAY - 1, 1), 1);
+    // The window starts at the first time, which it leaves out.
+    assert_eq!(count(i64::MIN + DAY, 1), 0);
 }
 
 #[test]

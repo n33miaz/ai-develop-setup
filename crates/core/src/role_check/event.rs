@@ -9,6 +9,8 @@ use super::policy::{Decision, Mode, Role, Rule};
 use crate::memory_event::redact;
 
 const DAY_SECONDS: i64 = 86_400;
+/// Ceiling of `EventSettings::fragment_chars`, in characters.
+const MAX_FRAGMENT_CHARS: usize = 200;
 /// Longest extension kept, in characters.
 const MAX_KIND_CHARS: usize = 8;
 
@@ -16,7 +18,8 @@ const MAX_KIND_CHARS: usize = 8;
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventSettings {
-    /// Longest fragment, in characters; zero keeps none.
+    /// Longest fragment, in characters; zero keeps none, and above `MAX_FRAGMENT_CHARS` counts
+    /// as that ceiling.
     #[serde(deserialize_with = "fragment_chars")]
     pub fragment_chars: usize,
     /// Days a summary covers.
@@ -35,8 +38,10 @@ impl Default for EventSettings {
 
 fn fragment_chars<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
     let value = usize::deserialize(d)?;
-    if value > 200 {
-        return Err(de::Error::custom("fragment_chars must be at most 200"));
+    if value > MAX_FRAGMENT_CHARS {
+        return Err(de::Error::custom(format!(
+            "fragment_chars must be at most {MAX_FRAGMENT_CHARS}"
+        )));
     }
     Ok(value)
 }
@@ -94,7 +99,7 @@ impl RoleEvent {
         if folder == Folder::Restricted {
             return None;
         }
-        let max = settings.fragment_chars;
+        let max = settings.fragment_chars.min(MAX_FRAGMENT_CHARS);
         Some(RoleEvent {
             at,
             role,
@@ -110,14 +115,18 @@ impl RoleEvent {
 
 /// The leading plain words within `max` characters, always without the last plain word of the
 /// command. Ends before the first word that is not plain, such as a path or a masked value.
+/// Only a space, a tab or a new line splits words, as in a shell.
 fn first_words(command: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
     // Redaction first: half of a secret has no known shape.
     let command = redact(command);
-    // A comment does not count as the last word.
+    // The words of a comment do not count as the last word.
     let words: Vec<&str> = command
-        .split(|c: char| c.is_whitespace() || c.is_control())
+        .split([' ', '\t', '\n'])
         .filter(|word| !word.is_empty())
-        .take_while(|word| !word.contains('#'))
+        .take_while(|word| !starts_comment(word))
         .collect();
     let last = words
         .iter()
@@ -137,6 +146,13 @@ fn first_words(command: &str, max: usize) -> String {
         left -= needed;
     }
     kept
+}
+
+/// Whether a `#` begins the word or comes right after a separator; `<#` opens a block comment
+/// in PowerShell.
+fn starts_comment(word: &str) -> bool {
+    word.match_indices('#')
+        .any(|(at, _)| at == 0 || word[..at].ends_with([';', '&', '|', '(', ')', '<']))
 }
 
 /// Letters, digits, `-` and `_` only.
@@ -163,16 +179,17 @@ fn file_kind(path: &str, max: usize) -> String {
 }
 
 /// How many events each role, rule and mode had in the `days` that end at `now`, in seconds
-/// since the Unix epoch. An event dated after `now` is left out.
+/// since the Unix epoch. An event dated after `now` is left out. A window that would start before
+/// the first time an `i64` holds has no start.
 pub fn summarize<'a>(
     events: impl IntoIterator<Item = &'a RoleEvent>,
     now: i64,
     days: u32,
 ) -> BTreeMap<(Role, Rule, Mode), u64> {
-    let start = now.saturating_sub(i64::from(days) * DAY_SECONDS);
+    let start = now.checked_sub(i64::from(days) * DAY_SECONDS);
     let mut counts = BTreeMap::new();
     for event in events {
-        if event.at > start && event.at <= now {
+        if start.is_none_or(|start| event.at > start) && event.at <= now {
             *counts
                 .entry((event.role, event.rule, event.mode))
                 .or_default() += 1;
