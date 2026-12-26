@@ -200,6 +200,7 @@ impl Citations {
 
 struct Found {
     path: String,
+    is_folder: bool,
     date: Option<i64>,
     size: Option<u64>,
     cited: Citations,
@@ -229,9 +230,12 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
         .iter()
         .zip(&references)
         .map(|(file, references)| Entry {
-            source: Source::File {
-                path: &file.path,
-                kind: rules.kind_of(&file.path),
+            source: match file.is_folder {
+                true => Source::Folder { path: &file.path },
+                false => Source::File {
+                    path: &file.path,
+                    kind: rules.kind_of(&file.path),
+                },
             },
             date: file.date,
             size: file.size,
@@ -280,6 +284,15 @@ fn walk(
             skipped.secrets += 1;
             continue;
         }
+        if !folder.is_empty() {
+            found.push(Found {
+                path: folder.clone(),
+                is_folder: true,
+                date: None,
+                size: None,
+                cited: Citations::default(),
+            });
+        }
         listed.sort_by(|a, b| a.name.cmp(&b.name));
         for item in listed {
             if item.name.contains(['/', '\\']) {
@@ -306,6 +319,7 @@ fn walk(
             };
             let mut file = Found {
                 path,
+                is_folder,
                 date: item.date,
                 size: item.size,
                 cited: Citations::default(),

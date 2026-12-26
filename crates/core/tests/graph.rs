@@ -523,3 +523,22 @@ fn every_way_to_load_the_policy_checks_the_opaque_folders() {
         }
     }
 }
+
+#[test]
+fn a_folder_entry_joins_the_folder_its_files_imply() {
+    let folder = |path| entry(Source::Folder { path }, &[]);
+    let entries = [
+        file("a/b.md", &[]),
+        folder("a"),
+        folder("c/d"),
+        folder("a/b.md"),
+        folder("../e"),
+    ];
+    let graph = build(&open(), &entries);
+    let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["a", "a/b.md", "c", "c/d"]);
+    assert!(has_edge(&graph, "c", "c/d", EdgeKind::Contains));
+    assert_eq!(graph.nodes[3].kind, NodeKind::Folder);
+    assert_eq!(graph.omitted.duplicate_entries, 1);
+    assert_eq!(graph.omitted.invalid_entries, 1);
+}

@@ -23,6 +23,10 @@ impl Tree for Fake {
         };
         let mut items = BTreeMap::new();
         for path in self.files.keys().filter_map(|p| p.strip_prefix(&prefix)) {
+            // `folder/` alone is an empty folder.
+            if path.is_empty() {
+                continue;
+            }
             match path.split_once('/') {
                 Some((name, _)) => items.insert(name, ListedKind::Folder),
                 None => items.insert(path, ListedKind::File),
@@ -358,4 +362,21 @@ fn links_accept_balanced_and_escaped_parentheses() {
     ] {
         assert_eq!(linked(text, &all), found, "{text}");
     }
+}
+
+#[test]
+fn empty_folders_are_in_the_graph() {
+    let files = [
+        ("a.md", "[e](docs/empty)"),
+        ("docs/empty/", ""),
+        ("docs/.ssh/", ""),
+        ("work/b.md", ""),
+    ];
+    let (_, result) = run(&files, "", DEFAULT_SCAN_POLICY);
+    let ids: Vec<&str> = result.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["a.md", "docs", "work", "work/b.md", "docs/empty"]);
+    let empty = &result.graph.nodes[4];
+    assert_eq!((empty.kind, empty.date), (NodeKind::Folder, None));
+    assert!(has(&result, "a.md", "docs/empty", LinkKind::Link));
+    assert_eq!(result.graph.omitted, Default::default());
 }

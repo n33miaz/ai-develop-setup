@@ -114,6 +114,9 @@ pub enum FileKind {
 pub enum Source<'a> {
     /// A workspace file, by path relative to the workspace.
     File { path: &'a str, kind: FileKind },
+    /// A workspace folder, needed only when no file entry is below it. It has
+    /// no date or size, and one already in the graph is not a duplicate.
+    Folder { path: &'a str },
     /// A memory page, by its path inside the memory store.
     Memory { path: &'a str },
     /// A task, with the workspace file that records it when there is one. The
@@ -288,11 +291,19 @@ impl Builder<'_> {
     fn add_entry(&mut self, entry: &Entry<'_>) -> Result<usize, Skip> {
         let max = self.policy.limits.max_id_bytes;
         let (space, id, kind, source_path) = match entry.source {
-            Source::File { path, kind } => {
+            Source::File { path, .. } | Source::Folder { path } => {
+                let kind = match entry.source {
+                    Source::File { kind, .. } => match kind {
+                        FileKind::File => NodeKind::File,
+                        FileKind::Report => NodeKind::Report,
+                        FileKind::Decision => NodeKind::Decision,
+                    },
+                    _ => NodeKind::Folder,
+                };
                 return match self.policy.scoped_path(path).ok_or(Skip::Invalid)? {
-                    ScopedPath::Visible(path) => self.add_file(&path, None, kind, entry),
+                    ScopedPath::Visible(path) => self.add_path(&path, None, kind, entry),
                     ScopedPath::Opaque { folder, rule } => {
-                        self.add_file(&folder, Some(rule), kind, entry)
+                        self.add_path(&folder, Some(rule), NodeKind::Opaque, entry)
                     }
                 };
             }
@@ -330,13 +341,13 @@ impl Builder<'_> {
         ))
     }
 
-    /// Adds a file, or the opaque folder that hides it (`hidden_by` is its rule),
-    /// with the missing folders above, all of them or none.
-    fn add_file(
+    /// Adds a file or folder, or the opaque folder that hides it (`hidden_by` is
+    /// its rule), with the missing folders above, all of them or none.
+    fn add_path(
         &mut self,
         leaf: &str,
         hidden_by: Option<usize>,
-        kind: FileKind,
+        kind: NodeKind,
         entry: &Entry<'_>,
     ) -> Result<usize, Skip> {
         if hidden_by.is_some_and(|rule| self.opaque.contains_key(&rule)) {
@@ -346,7 +357,15 @@ impl Builder<'_> {
         for prefix in prefixes(leaf) {
             match self.index.get(&(Space::Workspace, prefix.to_owned())) {
                 None => missing.push(prefix),
-                Some(_) if prefix == leaf => return Err(Skip::Duplicate),
+                Some(&node) if prefix == leaf => {
+                    let folder = NodeKind::Folder;
+                    let known = kind == folder && self.graph.nodes[node].kind == folder;
+                    return if known {
+                        Ok(node)
+                    } else {
+                        Err(Skip::Duplicate)
+                    };
+                }
                 Some(&node) if self.graph.nodes[node].kind != NodeKind::Folder => {
                     return Err(Skip::Invalid);
                 }
@@ -358,16 +377,8 @@ impl Builder<'_> {
         }
         for prefix in missing {
             let is_leaf = prefix == leaf;
-            let kind = match (is_leaf, hidden_by.is_some()) {
-                (false, _) => NodeKind::Folder,
-                (true, true) => NodeKind::Opaque,
-                (true, false) => match kind {
-                    FileKind::File => NodeKind::File,
-                    FileKind::Report => NodeKind::Report,
-                    FileKind::Decision => NodeKind::Decision,
-                },
-            };
-            let visible_file = is_leaf && hidden_by.is_none();
+            let kind = if is_leaf { kind } else { NodeKind::Folder };
+            let visible_file = !matches!(kind, NodeKind::Folder | NodeKind::Opaque);
             let node = self.push(
                 Space::Workspace,
                 Node {
@@ -387,6 +398,9 @@ impl Builder<'_> {
         if let Some(rule) = hidden_by {
             self.opaque.insert(rule, node);
             return Err(Skip::Hidden);
+        }
+        if kind == NodeKind::Folder {
+            return Ok(node);
         }
         let name = leaf.rsplit('/').next().unwrap_or(leaf);
         self.names
