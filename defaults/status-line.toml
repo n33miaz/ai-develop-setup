@@ -2,6 +2,11 @@
 role = "interactive"
 language = "en"
 
+# Entrada maior que isto, em bytes, é ignorada e a linha fica vazia.
+max_input_bytes = 1048576
+# Espera máxima pelo fim da entrada, em milissegundos; depois disso a linha fica vazia.
+read_deadline_ms = 2000
+
 [text.en]
 context = "context {used}k/{budget}k"
 remaining = "switch in {left}k"

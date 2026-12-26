@@ -1,7 +1,8 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
-use ads_adapter_collectors::status_line::{Settings, render};
+use ads_adapter_collectors::status_line::{Settings, read_within, render};
 use ads_core::handoff_budget::{DEFAULT_POLICY, HandoffBudget};
 
 fn settings(args: &[&str]) -> Result<Settings, String> {
@@ -268,13 +269,131 @@ fn command_accepts_a_role() {
     assert_eq!(output.stdout, b"context 5k/200k | switch in 195k\n");
 }
 
-#[test]
-fn command_stays_silent_on_unknown_input_and_fails_on_bad_options() {
-    let unknown = run(&[], b"{}");
-    assert!(unknown.status.success());
-    assert!(unknown.stdout.is_empty() && unknown.stderr.is_empty());
+fn assert_silent_success(output: &Output, case: &str) {
+    assert_eq!(output.status.code(), Some(0), "{case}");
+    assert!(output.stdout.is_empty(), "{case}");
+    assert!(output.stderr.is_empty(), "{case}");
+}
 
-    let invalid = run(&["--language", "xx"], b"{}");
-    assert_eq!(invalid.status.code(), Some(2));
-    assert!(invalid.stdout.is_empty() && !invalid.stderr.is_empty());
+#[test]
+fn command_is_silent_and_succeeds_on_unusable_input() {
+    for input in [
+        "",
+        "not json",
+        "{}",
+        r#"{"context_window":{"current_usage":-1}}"#,
+    ] {
+        assert_silent_success(&run(&[], input.as_bytes()), input);
+    }
+}
+
+#[test]
+fn command_is_silent_and_succeeds_on_bad_options() {
+    let input = br#"{"context_window":{"current_usage":5000}}"#;
+    for args in [
+        &["--language", "xx"][..],
+        &["--role", "missing"],
+        &["--budget-tokens", "many"],
+        &["--other"],
+    ] {
+        assert_silent_success(&run(args, input), &args.join(" "));
+    }
+}
+
+#[test]
+fn command_refuses_input_above_the_limit() {
+    let mut input = br#"{"context_window":{"current_usage":5000}}"#.to_vec();
+    // Valid JSON even when cut at the limit, so only the size can refuse it.
+    input.resize((1 << 20) + 1, b' ');
+    assert_silent_success(&run(&[], &input), "above the limit");
+    input.pop();
+    assert_eq!(
+        run(&[], &input).stdout,
+        b"context 5k/250k | switch in 245k\n"
+    );
+}
+
+#[test]
+fn command_ends_when_the_input_never_closes() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-status-line"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(b"{\"context_window\":").expect("write");
+    let limit = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().expect("wait").is_none() {
+        if Instant::now() > limit {
+            child.kill().expect("kill");
+            child.wait().expect("wait");
+            panic!("the command kept waiting for its input");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("output");
+    drop(stdin);
+    assert_silent_success(&output, "open input");
+}
+
+#[test]
+fn read_within_bounds_size_and_time() {
+    let wait = Duration::from_secs(20);
+    assert_eq!(read_within(&b"1234"[..], 4, wait), Some(b"1234".to_vec()));
+    assert_eq!(read_within(&b"12345"[..], 4, wait), None);
+    assert_eq!(read_within(std::io::repeat(b' '), 4, wait), None);
+
+    struct Stuck;
+    impl Read for Stuck {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+    assert_eq!(read_within(Stuck, 4, Duration::from_millis(10)), None);
+}
+
+#[test]
+fn enormous_numbers_never_wrap() {
+    let max = u64::MAX;
+    for window in [
+        format!(r#"{{"current_usage":{max}}}"#),
+        format!(r#"{{"used_percentage":100,"context_window_size":{max}}}"#),
+    ] {
+        let line = line(&format!(r#"{{"context_window":{window}}}"#)).expect("line");
+        assert!(line.ends_with("k/250k | switch now"), "{line}");
+    }
+    for window in [
+        format!(r#"{{"current_usage":{max}0}}"#),
+        format!(r#"{{"current_usage":{{"input_tokens":{max},"cache_read_input_tokens":1}}}}"#),
+        r#"{"used_percentage":-1,"context_window_size":200000}"#.to_owned(),
+        r#"{"used_percentage":50,"context_window_size":-200000}"#.to_owned(),
+        r#"{"current_usage":{"input_tokens":-1}}"#.to_owned(),
+    ] {
+        assert_eq!(line(&format!(r#"{{"context_window":{window}}}"#)), None);
+    }
+}
+
+#[test]
+fn past_the_budget_asks_to_switch() {
+    let input = r#"{"context_window":{"current_usage":312000}}"#;
+    assert_eq!(
+        line(input).as_deref(),
+        Some("context 312k/250k | switch now")
+    );
+}
+
+#[test]
+fn line_names_no_file_folder_or_session() {
+    let input = r#"{"session_id":"session-x","session_name":"name-x",
+        "transcript_path":"/folder-x/file-x.jsonl","cwd":"/folder-x",
+        "workspace":{"current_dir":"/folder-x","project_dir":"/folder-x"},
+        "model":{"id":"model-x","display_name":"Model A"},
+        "context_window":{"current_usage":173000}}"#;
+    assert_eq!(
+        line(input).as_deref(),
+        Some("Model A | context 173k/250k | switch in 77k")
+    );
 }
