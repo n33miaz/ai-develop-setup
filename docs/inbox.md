@@ -4,7 +4,7 @@ Lista de ações que só o dono pode fazer (aprovar um pedido de administrador, 
 
 ## Comandos
 
-`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX]]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff` ou `notify`.
+`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX]]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff`, `notify`, `scheduled` ou `schedule register|remove [--dry-run|--yes]`.
 
 `--config`, `--store`, `--markdown` e `--lock` vêm antes do comando. `add`, `done`, `drop`, `render` e `check` importam primeiro as edições do arquivo e depois o renderizam; `list` considera as edições sem gravar o armazenamento nem o markdown. `check` fecha os itens cuja condição passou: o caminho existe ou, com `--check-pattern`, o arquivo contém a expressão regular. As condições são avaliadas fora da trava. Código de saída: 0 ok, 1 recusa ou falha, 2 erro de uso.
 
@@ -28,7 +28,7 @@ Owner inbox: 4 open, 1 overdue, 1 due soon; urgent 1, normal 3
 
 `notify` mostra no máximo uma notificação do Windows por dia, com as contagens no título e os primeiros `notify.max_items` itens. Com `notify.toast = "urgent"` só conta a prioridade mais alta (a primeira de `items.priorities`); com `"all"`, qualquer item aberto; com `"off"`, nada é enviado. Antes de `notify.earliest_hour` (hora local) nada é enviado.
 
-- O comando não cria tarefa agendada: quem quiser o aviso diário agenda `python tools/inbox.py notify`, de preferência várias vezes ao dia, porque uma execução repetida não avisa de novo.
+- `notify` não cria tarefa agendada; para rodar sozinho, veja [Tarefa agendada](#tarefa-agendada).
 - O dia em que o envio foi feito fica em `<armazenamento>.notified`, gravado por troca atômica só depois que o envio deu certo; `<armazenamento>.notify-lock` impede dois envios simultâneos. O armazenamento e o markdown não são alterados. Se o registro não puder ser gravado antes do envio, nada é enviado; se a gravação falhar depois do envio, a saída de erro diz que a notificação saiu e que uma execução seguinte pode repeti-la (código 1).
 - O envio usa um processo filho do Windows PowerShell 5.1, sem janela de console e com um ambiente mínimo. A notificação aparece em nome de "Windows PowerShell".
 - O texto dos itens é dado: vai como JSON pela entrada padrão, nunca dentro do script; caracteres de controle e de formatação invisível saem, e cada linha é cortada em `notify.max_text_chars` caracteres.
@@ -36,6 +36,20 @@ Owner inbox: 4 open, 1 overdue, 1 due soon; urgent 1, normal 3
 - Sem nada a enviar, a saída padrão diz o motivo e o código é 0. Fora do Windows o comando não faz nada e avisa.
 
 Limites em [Notificação da caixa de entrada perdida ou repetida](risks.md#notificação-da-caixa-de-entrada-perdida-ou-repetida).
+
+## Tarefa agendada
+
+Opcional e só no Windows: nenhum outro comando cria tarefa. `scheduled` roda `check` e depois `notify` (a falha de um não impede o outro; sem caixa criada, não faz nada). `schedule register` registra essa execução a cada `schedule.interval_minutes` minutos, para o usuário atual, sem privilégio elevado e sem janela (`pythonw.exe`).
+
+```text
+python tools/inbox.py schedule register          # mostra a definição e o comando; não muda nada (igual a --dry-run)
+python tools/inbox.py schedule register --yes    # aplica
+python tools/inbox.py schedule remove --yes      # remove; sem --yes, só mostra
+```
+
+- `--config`, `--store`, `--markdown` e `--lock` passados ao registrar vão para a tarefa com caminho absoluto. A tarefa aponta para este clone e este Python: se um deles mudar de lugar, registre de novo.
+- Uma tarefa de mesmo nome que não rode `inbox.py` nunca é trocada nem removida. Antes de trocar ou remover a própria, a definição anterior é salva como `scheduled-task-<data>.xml` na pasta do armazenamento.
+- A execução não mostra saída: a falha aparece como "Último resultado" 1 no Agendador de Tarefas. Para ver o motivo, rode `python tools/inbox.py scheduled` num terminal.
 
 ## O que o dono pode fazer no arquivo
 
@@ -62,7 +76,7 @@ O arquivo só tem itens abertos. Cada linha não vazia, fora o cabeçalho, é um
 
 ## Parâmetros
 
-Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para outro arquivo. Chave de `handoff` ou `notify` ausente nele usa o padrão.
+Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para outro arquivo. Chave de `handoff`, `notify` ou `schedule` ausente nele usa o padrão.
 
 | Chave | Padrão | Para quê |
 |---|---|---|
@@ -81,5 +95,8 @@ Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para
 | `notify.max_items` | 3 | Itens listados na notificação; de 1 a 4. |
 | `notify.max_text_chars` | 120 | Máximo de caracteres por linha da notificação; de 20 a 160. |
 | `notify.timeout_seconds` | 30 | Espera pelo processo de envio; de 1 a 300. |
+| `schedule.task_name` | `ai-develop-setup inbox` | Nome da tarefa agendada. |
+| `schedule.interval_minutes` | 60 | Intervalo entre execuções; de 1 a 1439. |
+| `schedule.time_limit_minutes` | 10 | Duração máxima de uma execução antes de o Windows encerrá-la; de 1 a 1439. |
 | `check.max_file_bytes` | 1048576 | Bytes lidos numa condição de conteúdo. |
 | `check.denied_path_pattern` | ver o TOML | Caminhos que a condição nunca lê. |

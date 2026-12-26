@@ -27,6 +27,11 @@ max_items = 3
 max_text_chars = 120
 timeout_seconds = 30
 
+[schedule]
+task_name = "ai-develop-setup inbox"
+interval_minutes = 60
+time_limit_minutes = 10
+
 [check]
 max_file_bytes = 1048576
 denied_path_pattern = "(credential|auth|token|secret|keychain|\\.env|\\.claude\\.json|id_rsa|id_ed25519)"
