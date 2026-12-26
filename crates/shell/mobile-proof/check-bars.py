@@ -5,6 +5,8 @@ import re
 import sys
 
 BOX = r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]"
+# The page rounds its size up to a whole CSS pixel, 2.625 pixels on this screen; the window cuts what passes its edge.
+ROUNDING = 3
 AREAS = {"statusBars", "navigationBars", "displayCutout"}
 
 layouts = {}
@@ -26,7 +28,7 @@ for name, (areas, texts) in layouts.items():
         problems.append(f"{name}: no text")
     for (left, top, right, bottom), words in drawn:
         for area, (x1, y1, x2, y2) in areas.items():
-            if left < x2 and x1 < right and top < y2 and y1 < bottom:
+            if min(right, x2) - max(left, x1) >= ROUNDING and min(bottom, y2) - max(top, y1) >= ROUNDING:
                 problems.append(f"{name}: {area} covers [{left},{top}][{right},{bottom}] {words}")
 for problem in problems:
     print(f"::error::{problem}")
