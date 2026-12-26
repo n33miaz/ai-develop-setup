@@ -163,6 +163,91 @@ fn attached_value(arg: &str) -> &str {
     value.unwrap_or(arg)
 }
 
+/// Whether a command may keep a value for a later one, as a variable does.
+fn keeps_value(words: &[String]) -> bool {
+    const KEEPERS: [&str; 15] = [
+        "-v",
+        ":",
+        "declare",
+        "export",
+        "for",
+        "foreach",
+        "local",
+        "mapfile",
+        "read",
+        "readarray",
+        "readonly",
+        "select",
+        "set-variable",
+        "sv",
+        "typeset",
+    ];
+    words.iter().any(|w| {
+        is_assignment(w)
+            || w.ends_with('=')
+            || (w.starts_with('$') && w.contains('='))
+            || KEEPERS.contains(&program(w).as_str())
+    })
+}
+
+/// Output longer than this is cut: a repeated format grows with the square of the command.
+const PRINTED_MAX: usize = 1 << 20;
+
+/// What `printf` or `echo` would write, so a field composed from parts is read whole.
+fn printed(words: &[String]) -> Option<String> {
+    let at = words
+        .iter()
+        .position(|w| matches!(program(w).as_str(), "printf" | "echo" | "write-output"))?;
+    let mut args = &words[at + 1..];
+    if program(&words[at]) != "printf" {
+        while args
+            .first()
+            .is_some_and(|a| matches!(a.as_str(), "-n" | "-e" | "-E"))
+        {
+            args = &args[1..];
+        }
+        return Some(args.join(" "));
+    }
+    let (format, args) = after_marker(args).split_first()?;
+    let format = format.replace("\\n", "\n");
+    let mut args = args.iter();
+    let mut out = String::new();
+    loop {
+        let left = args.len();
+        fill(&mut out, &format, &mut args);
+        if args.len() == 0 || args.len() == left || out.len() > PRINTED_MAX {
+            return Some(out);
+        }
+    }
+}
+
+/// One pass of a `printf` format; each conversion takes the next argument as text.
+fn fill(out: &mut String, format: &str, args: &mut std::slice::Iter<'_, String>) {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        for c in chars.by_ref() {
+            match c {
+                '-' | '+' | ' ' | '#' | '.' | '0'..='9' => {}
+                '*' => {
+                    args.next();
+                }
+                '%' => {
+                    out.push('%');
+                    break;
+                }
+                _ => {
+                    out.push_str(args.next().map_or("", String::as_str));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The arguments of a builtin after its end-of-options marker, when it has one.
 fn after_marker(args: &[String]) -> &[String] {
     match args {
@@ -374,14 +459,16 @@ impl RolePolicy {
         };
         let script = parse(input, dialect, DEPTH);
         *unread |= script.incomplete;
-        // What substitutions run: all commands but the top-level ones.
-        let mut substituted = script.commands.clone();
-        for top in parse(input, dialect, 0).commands {
-            if let Some(at) = substituted.iter().position(|c| *c == top) {
-                substituted.remove(at);
-            }
-        }
-        for words in &script.commands {
+        // A value kept by one command may reach the message of a later one.
+        let kept: Vec<usize> = script
+            .commands
+            .iter()
+            .zip(&script.fed)
+            .filter(|(words, _)| keeps_value(words))
+            .flat_map(|(_, fed)| fed.clone())
+            .chain(script.loose.iter().copied())
+            .collect();
+        for (words, fed) in script.commands.iter().zip(&script.fed) {
             let words = bare(words);
             let Some(first) = words.first() else {
                 continue;
@@ -396,7 +483,9 @@ impl RolePolicy {
                 let words = bare(&words[start..]);
                 let rule = self
                     .command(session, words)
-                    .or_else(|| self.commit(words, &script, &substituted))
+                    .or_else(|| {
+                        self.commit(words, &script, fed.clone().chain(kept.iter().copied()))
+                    })
                     .or_else(|| {
                         self.nested(session, words, &script.bodies, dialect, depth, unread)
                     });
@@ -476,7 +565,7 @@ impl RolePolicy {
         &self,
         words: &[String],
         script: &Script,
-        substituted: &[Vec<String>],
+        substituted: impl Iterator<Item = usize>,
     ) -> Option<Rule> {
         let args = self.arguments(words, &["git".to_owned(), "commit".to_owned()])?;
         let mut rest = args.iter();
@@ -504,13 +593,15 @@ impl RolePolicy {
         }
         // A message built by a pipe or a substitution is in another command or in a body.
         // `printf` and `echo -e` turn a written `\n` into a line break.
-        let written = |commands: &[Vec<String>]| {
-            commands
+        let written = |words: &Vec<String>| {
+            let composed = printed(words);
+            words
                 .iter()
-                .flatten()
+                .chain(composed.as_ref())
                 .any(|w| self.has_trailer(&w.replace("\\n", "\n")))
         };
-        let built = (from_stdin && written(&script.commands)) || written(substituted);
+        let mut substituted = substituted.map(|i| &script.commands[i]);
+        let built = (from_stdin && script.commands.iter().any(written)) || substituted.any(written);
         (built
             || args
                 .iter()

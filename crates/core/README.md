@@ -41,7 +41,7 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 ## Conferência de papel
 
-[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: o gancho que a chama não existe. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos.
+[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: o gancho que a chama não existe. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos. O trailer de coautor é lido no texto escrito e no que `printf` e `echo` imprimiriam; mensagem montada por outro meio (`-f` do PowerShell, `tr`, arquivo) não é reconhecida.
 
 ## Organização de pasta
 

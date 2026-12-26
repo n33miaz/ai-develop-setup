@@ -399,3 +399,51 @@ fn every_path_component_is_normalized() {
         assert_eq!(rule(decision), Some(Rule::CoordinatorProductEdit), "{path}");
     }
 }
+
+#[test]
+fn composed_trailers_are_read_as_printed() {
+    for_every_role(
+        &[
+            "git commit -m \"$(printf '%s: %s' Co-authored-by A)\"",
+            "git commit -m \"$(printf 'fix: x\n\nCo-authored-%s: %s' by A)\"",
+            "git commit -m \"$(printf '%s\n' 'fix: x' '' Co-authored-by:A)\"",
+            "git commit -m \"$(echo Co-authored-by : A)\"",
+            "printf '%s: %s' Co-authored-by A | git commit -F -",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["git commit -m \"$(printf '%s %s' Co-authored-by A)\""],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_commit_reads_only_the_substitutions_that_reach_it() {
+    for_every_role(
+        &[
+            "echo \"$(echo 'Co-authored-by: A')\"; git commit -m summary",
+            "git commit -m summary && echo \"$(echo 'Co-authored-by: A')\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &[
+            "git commit -m \"$(echo \"$(echo 'Co-authored-by: A')\")\"",
+            "m=$(echo 'Co-authored-by: A'); git commit -m \"${m}\"",
+            "export m=\"$(echo 'Co-authored-by: A')\"; git commit -m \"$m\"",
+            "for m in \"$(echo 'Co-authored-by: A')\"; do git commit -m \"$m\"; done",
+            "git commit -F - <<EOF\n$(echo 'Co-authored-by: A')\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["$m = \"$(Write-Output 'Co-authored-by: A')\"; git commit -m $m"],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+}
