@@ -413,7 +413,7 @@ fn a_folder_that_cannot_be_resolved_is_dropped() {
 }
 
 /// The same table as in `tools/test_memory_capture_guard.py`.
-const CITED: [&str; 17] = [
+const CITED: [&str; 24] = [
     "see C:\\work\\Acme\\src\\a.py",
     "C:/work/Acme/src",
     r#"{"cwd": "C:\\work\\Acme\\src"}"#,
@@ -431,9 +431,16 @@ const CITED: [&str; 17] = [
     "c:\\WORK\\acme",
     "file:///C:/work/Acme",
     "it is in C:\\work\\Acme.",
+    "C:/work./Acme/src",
+    r#"{"cwd": "C:\\work.\\Acme"}"#,
+    "/mnt/c/work./Acme",
+    "C:/work/./Acme/src",
+    "C:/work /Acme/src",
+    r#"{"cwd": "C:\\work . \\Acme"}"#,
+    "/mnt/c/work /Acme",
 ];
 
-const LOOKALIKES: [&str; 9] = [
+const LOOKALIKES: [&str; 12] = [
     "C:\\work\\Acme2\\x",
     "C:/work/Acme-old/x",
     "C:\\\\work\\\\Acme_copy",
@@ -443,6 +450,9 @@ const LOOKALIKES: [&str; 9] = [
     "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
+    "C:/work.old/Acme",
+    "C:/work old/Acme",
+    "C:/work/../Acme",
 ];
 
 #[test]
@@ -595,8 +605,65 @@ fn a_work_folder_is_recognized_in_every_spelling() {
     );
 }
 
+/// Folders judged with the entry `/corp`, which names no drive. The same table as in
+/// `tools/test_memory_capture_guard.py`.
+const WITHOUT_DRIVE: [(&str, bool); 11] = [
+    ("/corp", true),
+    ("/corp/app", true),
+    ("C:/corp", true),
+    ("d:\\Corp\\app", true),
+    ("C:/corp./app", true),
+    ("\\\\?\\C:\\corp\\app", true),
+    ("C:/corp2", false),
+    ("C:/corp-old/app", false),
+    ("C:/dev/corp", false),
+    ("/srv/corp", false),
+    ("/mnt/c/dev/corp", false),
+];
+
+#[test]
+fn a_listed_folder_without_a_drive_covers_that_folder_on_any_drive() {
+    let work = recording("deny", "[]", "['/corp']");
+    for (folder, inside) in WITHOUT_DRIVE {
+        assert_eq!(work.in_work_folder(folder), inside, "{folder}");
+        assert_eq!(work.drops_mention(folder), inside, "{folder}");
+    }
+    // With the entry in the list of the capture, a network path is compared by its names.
+    let listed = recording("deny", "['/corp']", "[]");
+    for (folder, inside) in [
+        ("C:/corp/app", true),
+        ("/c/corp", true),
+        ("/mnt/c/corp/app", true),
+        ("/mnt/host/c/corp", true),
+        ("/cygdrive/d/corp", true),
+        ("/run/desktop/mnt/host/c/corp", true),
+        ("\\\\host\\c$\\corp\\app", true),
+        ("/cc/corp", false),
+        ("/srv/c/corp", false),
+        ("C:/d/corp", false),
+        ("/mnt/data/corp", false),
+        ("/mnt/host/corp", false),
+    ] {
+        let expected = if inside {
+            dropped(DropReason::FolderNotAllowed)
+        } else {
+            CaptureDecision::Keep
+        };
+        assert_eq!(
+            listed.capture_decision(folder, "text"),
+            expected,
+            "{folder}"
+        );
+    }
+    // An entry on a drive stays on that drive.
+    let drive = recording("deny", "[]", "['C:/corp']");
+    for folder in ["D:/corp", "/corp", "D:/c/corp"] {
+        assert!(!drive.in_work_folder(folder), "{folder}");
+    }
+}
+
 /// Spellings of one folder as an entry of a list.
-const ENTRIES: [&str; 9] = [
+const ENTRIES: [&str; 11] = [
     "C:/work/Acme",
     " c:\\WORK\\.\\acme\\ ",
     "\\\\?\\C:\\work\\Acme",
@@ -606,7 +673,65 @@ const ENTRIES: [&str; 9] = [
     "/mnt/c/work/Acme",
     "/cygdrive/c/work/Acme",
     "/mnt/host/c/work/Acme",
+    "C:\\work.\\Acme.",
+    "C:\\work \\Acme",
 ];
+
+#[test]
+fn a_folder_name_that_ends_in_a_space_matches_itself() {
+    for folder in ["/srv/a /corp", "/srv/a . /corp"] {
+        let policy = recording("deny", "[]", &format!("['{folder}']"));
+        for text in [folder, "/srv/a /corp/app", "/srv/a/corp"] {
+            assert!(policy.in_work_folder(text), "{folder} {text}");
+            assert!(policy.drops_mention(text), "{folder} {text}");
+        }
+        assert!(!policy.drops_mention("/srv/a b/corp"), "{folder}");
+    }
+}
+
+/// A folder, a text and whether the text has the dashed name of the folder, as written or without
+/// the final dots and spaces. The same table as in `tools/test_memory_capture_guard.py`.
+const DASHED: [(&str, &str, bool); 9] = [
+    (
+        "/home/u/Acme Inc./app",
+        "/home/u/.tool/projects/-home-u-Acme-Inc--app",
+        true,
+    ),
+    (
+        "/home/u/Acme Inc./app",
+        "/home/u/.tool/projects/-home-u-Acme-Inc-app",
+        true,
+    ),
+    ("/srv/a /corp", "-srv-a--corp", true),
+    ("/srv/a /corp", "-srv-a-corp", true),
+    ("/srv/a /corp", "-srv-a--corp-src", true),
+    ("C:/work./Acme", "D:/projects/C--work--Acme", true),
+    ("/srv/a /corp", "-srv-a--corp2", false),
+    ("/srv/a /corp", "-srv-a---corp", false),
+    ("/srv/a/corp", "-srv-a--corp", false),
+];
+
+#[test]
+fn the_dashed_name_of_a_folder_is_read_as_written_and_without_final_dots() {
+    for (folder, text, cited) in DASHED {
+        let work = recording("deny", "[]", &format!("['{folder}']"));
+        assert_eq!(work.drops_mention(text), cited, "{folder} {text}");
+        // A session folder is absolute.
+        let session = format!("/projects/{}", text.rsplit('/').next().unwrap());
+        assert_eq!(work.in_work_folder(&session), cited, "{folder} {session}");
+        let listed = recording("deny", &format!("['{folder}']"), "[]");
+        let expected = if cited {
+            dropped(DropReason::FolderNotAllowed)
+        } else {
+            CaptureDecision::Keep
+        };
+        assert_eq!(
+            listed.capture_decision(&session, "text"),
+            expected,
+            "{folder} {session}"
+        );
+    }
+}
 
 /// The folder is judged alone: the recorder and the capture list do not change the answer.
 #[test]
@@ -634,6 +759,13 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("//?/UNC/server/share", true),
         ("\\??\\UNC\\server\\share", true),
         ("/home/u/.tool/projects/C--work-Acme", true),
+        ("C:/work./Acme/x", true),
+        ("C:\\work\\Acme.\\x", true),
+        ("/mnt/c/work./Acme", true),
+        ("C:/work/Acme /x", true),
+        ("C:/work/Acme:stream", true),
+        ("/run/desktop/mnt/host/c/work/Acme", true),
+        ("D:/projects/C--work-Acme-src/x", true),
         ("C--work-Acme-src", true),
         ("D:/dev/link/../x", true),
         ("/srv/link/../x", true),
@@ -645,6 +777,11 @@ fn a_work_folder_is_judged_with_the_recorder_on_and_off() {
         ("  ", true),
         ("C:/work/Acme2", false),
         ("C:/work/Acme-old", false),
+        ("C:/work/Acme backup/x", false),
+        ("C:/work/Acme (old)", false),
+        ("C:/work/Acme, old/x", false),
+        ("/mnt/c/work/Acme backup", false),
+        ("C:/work.old/Acme", false),
         ("/mnt/c/work/Acmeish", false),
         ("/home/u/.tool/projects/C--work-Acme2", false),
         ("D:/dev", false),

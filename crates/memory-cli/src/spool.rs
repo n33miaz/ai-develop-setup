@@ -1,19 +1,22 @@
 //! Events that found the store busy: one encrypted file each, until a later hook stores them.
 
 use std::cell::Cell;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_memory::store::{MemoryError, Record, Store};
-use ads_private_dir::ControlDir;
-use ads_storage::cipher::{AssociatedData, Ciphertext, KeyProvider, decrypt, encrypt};
+use ads_private_dir::{ControlDir, is_held};
+use ads_storage::cipher::{
+    AssociatedData, Ciphertext, DATA_TAG_BYTES, KeyProvider, decrypt, encrypt,
+};
 use zeroize::Zeroizing;
 
-use crate::hook::{MemoryKey, Reason, count, write_kept};
+use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, count, write_kept};
 
 /// Folder of the waiting events, inside the private folder of the user.
 pub const FOLDER: &str = "memory-spool";
@@ -23,6 +26,12 @@ pub const DRAINED_PER_CALL: usize = 8;
 const LOOKED_AT_PER_CALL: usize = 256;
 
 const LABEL: &[u8] = b"urn:ads:memory:spool:1";
+/// What `seal` adds to the texts: the nonce, the tag, the id, the kind, the time and the marks of
+/// the list.
+const ENVELOPE_BYTES: usize = 24 + DATA_TAG_BYTES + 256;
+/// Largest file of an event, written or read. A text takes in the payload at least the bytes that
+/// it takes here, because both are JSON.
+const MAX_SEALED_BYTES: usize = MAX_INPUT_BYTES + ENVELOPE_BYTES;
 /// A small file, even an empty one, still counts as a block of the disk.
 const BLOCK: u64 = 4096;
 /// A temporary file this old was left by a process that ended while writing it.
@@ -86,8 +95,27 @@ pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
     };
     let names = entries.map(|entry| Some(entry.ok()?.file_name()));
     let names = names.collect::<Option<Vec<_>>>()?;
-    let unfinished = |name: &OsString| name.to_string_lossy().ends_with(".tmp");
     Some(names.iter().filter(|name| !unfinished(name)).count())
+}
+
+/// The folder of the waiting events, when it or an entry in it cannot be opened now nor later: a
+/// subfolder, for example, or a file that another account may reach.
+pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
+    let path = home.path().join(FOLDER);
+    let never = |error: &io::Error| error.kind() != io::ErrorKind::NotFound && !is_held(error);
+    let blocked = match ControlDir::open_user_owned(&path, false) {
+        Err(error) => never(&error),
+        Ok(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
+            let name = entry.file_name();
+            let opened = name.to_str().map(|name| folder.open_private_file(name));
+            !unfinished(&name) && opened.is_none_or(|file| file.is_err_and(|error| never(&error)))
+        }),
+    };
+    blocked.then_some(path)
+}
+
+fn unfinished(name: &OsStr) -> bool {
+    name.to_string_lossy().ends_with(".tmp")
 }
 
 /// Whether an event may wait here; also when the folder cannot be read.
@@ -169,8 +197,13 @@ fn waiting(folder: &ControlDir) -> impl Iterator<Item = (String, Vec<u8>)> {
         }
         let mut sealed = Vec::new();
         // Another hook may be storing it; a later one tries again.
-        let mut file = folder.open_private_file(&name).ok()?;
-        file.read_to_end(&mut sealed).ok()?;
+        let file = folder.open_private_file(&name).ok()?;
+        let limit = MAX_SEALED_BYTES as u64 + 1;
+        file.take(limit).read_to_end(&mut sealed).ok()?;
+        if sealed.len() > MAX_SEALED_BYTES {
+            // No event is this large, so what is left does not open.
+            sealed.clear();
+        }
         Some((name, sealed))
     })
 }
@@ -191,7 +224,9 @@ fn seal(key: &MemoryKey, record: &Record) -> Option<Vec<u8>> {
     let text = Zeroizing::new(serde_json::to_vec(&fields).ok()?);
     let data = AssociatedData(&[Some(LABEL), Some(id.as_bytes())]);
     let sealed = encrypt(key, &data, &text).ok()?;
-    Some([&sealed.nonce[..], &sealed.bytes].concat())
+    let sealed = [&sealed.nonce[..], &sealed.bytes].concat();
+    // Only marks of replaced secrets, longer than the secrets, can make it larger.
+    (sealed.len() <= MAX_SEALED_BYTES).then_some(sealed)
 }
 
 fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
@@ -222,6 +257,35 @@ fn open(key: &MemoryKey, name: &str, sealed: &[u8]) -> Option<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_larger_than_any_event_is_not_read_whole_and_does_not_open() {
+        let path = std::env::temp_dir().join(format!("ads-memory-spool-{}", std::process::id()));
+        let folder = ControlDir::open_user_owned(&path, true).unwrap();
+        let key = MemoryKey::new([7; 32]);
+        for (id, bytes, opens) in [
+            ("fits", MAX_SEALED_BYTES, true),
+            ("larger", MAX_SEALED_BYTES + 1, false),
+        ] {
+            let sealed = |title: &str| {
+                let fields = (id, "session", "claude", "tool", 1, "C:/dev", title, "");
+                let text = serde_json::to_vec(&fields).unwrap();
+                let data = AssociatedData(&[Some(LABEL), Some(id.as_bytes())]);
+                let sealed = encrypt(&key, &data, &text).unwrap();
+                [&sealed.nonce[..], &sealed.bytes].concat()
+            };
+            let file = sealed(&"x".repeat(bytes - sealed("").len()));
+            assert_eq!(file.len(), bytes);
+            assert!(open(&key, id, &file).is_some());
+            folder.publish(id, &file).unwrap();
+            let (name, read) = waiting(&folder).next().unwrap();
+            assert_eq!(name, id);
+            assert_eq!(open(&key, &name, &read).is_some(), opens, "{id}");
+            fs::remove_file(path.join(id)).unwrap();
+        }
+        drop(folder);
+        fs::remove_dir(&path).unwrap();
+    }
 
     #[test]
     fn a_file_with_the_id_of_another_event_is_refused() {

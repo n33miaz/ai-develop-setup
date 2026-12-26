@@ -1074,3 +1074,11 @@ fn rejects_invalid_settings() {
         assert!(RefusalPolicy::from_toml(text).is_err(), "{text}");
     }
 }
+
+#[test]
+fn an_acceptance_later_than_the_record_is_refused() {
+    let late = consent(ACCEPTED, |event| {
+        event["ts"] = json!("2030-01-02T03:04:11Z")
+    });
+    assert_record_refused(&record(), &late, ConsentError::AfterRecord);
+}

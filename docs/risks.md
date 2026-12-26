@@ -51,6 +51,7 @@ Estado da mitigação, em cada risco:
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
 | [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: parâmetros e conferências testados; nenhum gravador ligado |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
+| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: ligar e desfazer implementados e testados; programa do hook e comando pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -455,6 +456,16 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Gravação interrompida.** Gatilho: queda de energia ou processo encerrado durante a gravação no próprio arquivo. Consequência: o arquivo fica com parte do texto novo. Teto: um arquivo; a cópia do texto anterior já está completa e sincronizada antes de a gravação começar. Um arquivo criado pela metade fica com marcador sem par e é recusado até ser corrigido à mão; uma cópia interrompida fica com o nome, porque cópias nunca são apagadas.
 - **Plano B.** Restaurar a cópia feita antes da escrita e desligar a gravação (condição de reversão da ADR 0031). Para a janela residual: aplicar com as ferramentas e editores do arquivo fechados; uma edição perdida volta pelo histórico do editor ou é refeita sobre a cópia. Para a gravação interrompida: restaurar a cópia do dia ou, num arquivo criado, apagar o bloco pela metade à mão.
 - **O que falta.** O comando que liga a renderização, a lista de alvos da configuração e a confirmação sobre essa lista (R6); o portão real que responde a cada passo de `apply` (hoje só os testes respondem); o registro de alvo, resultado e hash.
+
+### Compactação de saída nas configurações do agente
+
+- **Descrição.** A opção troca uma configuração do usuário, esconde trechos de diff ou vale numa pasta restrita.
+- **Impacto.** Configuração perdida, revisão feita sobre saída incompleta ou código de terceiro lendo saída restrita.
+- **Dono.** Mantenedor e o módulo `compaction` do `ads-adapter-fs`.
+- **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
+- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora.
+- **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
+- **O que falta.** O programa do hook que consulta `decide` a cada comando (o filtro da ferramenta não barra `git log -p` nem comando encadeado); o comando que liga a opção com a varredura de segurança do compactador; conferir se `env` chega ao processo do hook; a medição antes e depois.
 
 ## Repositório e processo
 

@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+import memory_capture_guard as guard  # noqa: E402
+
 GUARD = Path(__file__).with_name("memory_capture_guard.py")
 
 FAKE_HOOK = """\
@@ -40,6 +43,13 @@ CITED = [
     "c:\\WORK\\acme",
     "file:///C:/work/Acme",
     "it is in C:\\work\\Acme.",
+    "C:/work./Acme/src",
+    r'{"cwd": "C:\\work.\\Acme"}',
+    "/mnt/c/work./Acme",
+    "C:/work/./Acme/src",
+    "C:/work /Acme/src",
+    r'{"cwd": "C:\\work . \\Acme"}',
+    "/mnt/c/work /Acme",
 ]
 
 LOOKALIKES = [
@@ -52,6 +62,53 @@ LOOKALIKES = [
     "/home/u/.tool/projects/C--work-Acme2/s.jsonl",
     "XC:\\work\\Acme",
     "C:/work/Acme.old",
+    "C:/work.old/Acme",
+    "C:/work old/Acme",
+    "C:/work/../Acme",
+]
+
+# Folders judged with the entry `/corp`, which names no drive.
+WITHOUT_DRIVE = [
+    ("/corp", True),
+    ("/corp/app", True),
+    ("C:/corp", True),
+    ("d:\\Corp\\app", True),
+    ("C:/corp./app", True),
+    ("\\\\?\\C:\\corp\\app", True),
+    ("C:/corp2", False),
+    ("C:/corp-old/app", False),
+    ("C:/dev/corp", False),
+    ("/srv/corp", False),
+    ("/mnt/c/dev/corp", False),
+]
+
+# A folder, a text and whether the text has the dashed name of the folder, as written or without
+# the final dots and spaces.
+DASHED = [
+    ("/home/u/Acme Inc./app", "/home/u/.tool/projects/-home-u-Acme-Inc--app", True),
+    ("/home/u/Acme Inc./app", "/home/u/.tool/projects/-home-u-Acme-Inc-app", True),
+    ("/srv/a /corp", "-srv-a--corp", True),
+    ("/srv/a /corp", "-srv-a-corp", True),
+    ("/srv/a /corp", "-srv-a--corp-src", True),
+    ("C:/work./Acme", "D:/projects/C--work--Acme", True),
+    ("/srv/a /corp", "-srv-a--corp2", False),
+    ("/srv/a /corp", "-srv-a---corp", False),
+    ("/srv/a/corp", "-srv-a--corp", False),
+]
+
+# Spellings of the guarded folder itself.
+ENTRIES = [
+    "C:/work/Acme",
+    " c:\\WORK\\.\\acme\\ ",
+    "\\\\?\\C:\\work\\Acme",
+    " \\\\?\\c:\\work\\acme\\",
+    "//?/C:/work/Acme",
+    "/c/work/Acme",
+    "/mnt/c/work/Acme",
+    "/cygdrive/c/work/Acme",
+    "/mnt/host/c/work/Acme",
+    "C:\\work.\\Acme.",
+    "C:\\work \\Acme",
 ]
 
 
@@ -143,6 +200,50 @@ class GuardTest(unittest.TestCase):
                 if self.log.exists():
                     self.log.unlink()
                 self.assert_forwarded(text)
+
+    def test_every_spelling_of_the_guarded_folder_is_the_same_folder(self):
+        for entry in ENTRIES:
+            matchers = guard.build_matchers([entry])
+            for text in CITED:
+                with self.subTest(entry=entry, text=text):
+                    self.assertTrue(guard.mentions(matchers, guard.event_text(text.encode())))
+            for text in LOOKALIKES:
+                with self.subTest(entry=entry, text=text):
+                    self.assertFalse(guard.mentions(matchers, guard.event_text(text.encode())))
+
+    def test_a_guarded_folder_without_a_drive_covers_that_folder_on_any_drive(self):
+        matchers = guard.build_matchers(["/corp"])
+        for folder, inside in WITHOUT_DRIVE:
+            with self.subTest(folder=folder):
+                self.assertEqual(guard.inside(matchers, folder), inside)
+
+    def test_a_folder_name_that_ends_in_a_space_matches_itself(self):
+        for folder in ["/srv/a /corp", "/srv/a . /corp"]:
+            matchers = guard.build_matchers([folder])
+            for text in [folder, "/srv/a /corp/app", "/srv/a/corp"]:
+                with self.subTest(folder=folder, text=text):
+                    self.assertTrue(guard.mentions(matchers, text))
+            self.assertFalse(guard.mentions(matchers, "/srv/a b/corp"))
+
+    def test_the_dashed_name_of_a_folder_is_read_as_written_and_without_final_dots(self):
+        for folder, text, cited in DASHED:
+            with self.subTest(folder=folder, text=text):
+                self.assertEqual(guard.mentions(guard.build_matchers([folder]), text), cited)
+
+    def test_a_drive_root_covers_its_mount_forms(self):
+        for entry in ["C:\\", "C:/", "\\\\?\\C:\\", "/c", "/mnt/c/"]:
+            matchers = guard.build_matchers([entry])
+            for text in ["C:\\dev", "/mnt/c", "/c", "/cygdrive/c/dev", "/mnt/host/c", "\\\\host\\c$"]:
+                with self.subTest(entry=entry, text=text):
+                    self.assertTrue(guard.mentions(matchers, text))
+            for text in ["D:\\dev", "/mnt/d", "/mnt/cache", "/dev/c"]:
+                with self.subTest(entry=entry, text=text):
+                    self.assertFalse(guard.mentions(matchers, text))
+
+    def test_a_guarded_folder_that_the_policy_refuses_drops_every_event(self):
+        for entry in ["\\\\.\\C:\\corp", "\\??\\C:\\corp", "\\\\?\\UNC\\server\\share", "C:/.."]:
+            with self.subTest(entry=entry):
+                self.assert_dropped(event(prompt="x"), folders=entry)
 
     def test_lookalike_current_directory_is_not_dropped(self):
         look = self.base / "work" / "Acme2"

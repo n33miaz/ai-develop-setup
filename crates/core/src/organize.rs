@@ -16,6 +16,7 @@ use ads_contracts::{
 };
 use serde::Deserialize;
 
+use crate::cli_login::{is_config_dir, is_credential_file};
 use crate::gate::{AbsPath, GatePolicy, PathStyle, Protection, same_name_loosely};
 
 pub mod portable;
@@ -24,11 +25,6 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/organize.toml")
 
 /// Most entries each list of the record holds.
 const MAX_LIST: usize = 10_000;
-
-// Not a parameter: these hold the login of AI CLIs, which the product never copies or moves.
-const CLI_CONFIG_DIRS: [&str; 5] = [".claude", ".codex", ".copilot", ".gemini", ".qwen"];
-// A profile folder may have any name: these files give it away.
-const CLI_CREDENTIAL_FILES: [&str; 3] = [".credentials.json", "auth.json", "oauth_creds.json"];
 
 /// What a chosen folder is checked against, besides its own text and listing.
 #[derive(Clone, Copy, Debug)]
@@ -152,7 +148,7 @@ impl OrganizePolicy {
             // parent, is never one it fills.
             if !portable_name(name)
                 || same_name_loosely(name, ".git")
-                || is_cli_config_dir(name)
+                || is_config_dir(name)
                 || is_credential_file(name)
             {
                 return Err(PolicyError::FolderName(name.to_owned()));
@@ -329,21 +325,6 @@ impl fmt::Display for VerifyError {
 
 impl Error for VerifyError {}
 
-/// Whether a folder of this name holds the login of an AI CLI. By prefix: a second profile is
-/// often named after the first, as in `.codex-work`.
-fn is_cli_config_dir(name: &str) -> bool {
-    let (lower, upper) = (name.to_lowercase(), name.to_uppercase());
-    CLI_CONFIG_DIRS
-        .iter()
-        .any(|dir| lower.starts_with(dir) || upper.starts_with(&dir.to_uppercase()))
-}
-
-fn is_credential_file(name: &str) -> bool {
-    CLI_CREDENTIAL_FILES
-        .iter()
-        .any(|file| same_name_loosely(name, file))
-}
-
 /// Whether `name` is the same text for the contract and for the file system under `root`.
 fn movable_name(root: &AbsPath, name: &str) -> bool {
     let separator = match root.style() {
@@ -389,7 +370,7 @@ fn check_root(
         .cli_profiles
         .iter()
         .any(|profile| root.is_loosely_within(profile) || profile.is_loosely_within(root));
-    let config_dir = root.components().iter().any(|c| is_cli_config_dir(c));
+    let config_dir = root.components().iter().any(|c| is_config_dir(c));
     if in_profile || config_dir || entries.iter().any(|e| is_credential_file(&e.name)) {
         return Err(PlanError::RootIsCliConfig);
     }

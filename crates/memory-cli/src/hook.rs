@@ -238,8 +238,7 @@ fn apply(policy: &MemoryLayersPolicy, record: &mut Record) -> Result<(), Reason>
     if !capture.events.contains(&record.kind) {
         return Err(Reason::KindNotCaptured);
     }
-    let text = format!("{}\n{}", record.title, record.body);
-    decide(policy, record.folder.as_deref().unwrap_or_default(), &text)?;
+    decide(policy, record)?;
     if record.kind == CaptureEvent::Stop && !capture.assistant {
         record.body.clear();
     }
@@ -263,11 +262,14 @@ fn apply(policy: &MemoryLayersPolicy, record: &mut Record) -> Result<(), Reason>
         }
     }
     (record.title, record.body) = (event.title, event.body);
-    Ok(())
+    // A cut name or a replaced secret may leave the name of a work folder.
+    decide(policy, record)
 }
 
-fn decide(policy: &MemoryLayersPolicy, folder: &str, text: &str) -> Result<(), Reason> {
-    let CaptureDecision::Drop(reason) = policy.capture_decision(folder, text) else {
+fn decide(policy: &MemoryLayersPolicy, record: &Record) -> Result<(), Reason> {
+    let folder = record.folder.as_deref().unwrap_or_default();
+    let text = format!("{}\n{}", record.title, record.body);
+    let CaptureDecision::Drop(reason) = policy.capture_decision(folder, &text) else {
         return Ok(());
     };
     Err(match reason {

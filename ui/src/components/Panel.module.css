@@ -5,7 +5,7 @@
 
 .panel summary {
   min-height: 2.75rem;
-  padding: 0.625rem 1rem;
+  padding: 0.625rem calc(1rem + var(--safe-right)) 0.625rem calc(1rem + var(--safe-left));
   cursor: pointer;
 }
 
@@ -14,9 +14,9 @@
 }
 
 .content {
-  max-height: 50dvh;
+  max-height: calc(var(--visible-height) / 2);
   overflow: auto;
-  padding: 0.5rem 1rem 1rem;
+  padding: 0.5rem calc(1rem + var(--safe-right)) 1rem calc(1rem + var(--safe-left));
   overflow-wrap: anywhere;
 }
 

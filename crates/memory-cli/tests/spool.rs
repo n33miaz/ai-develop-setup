@@ -6,7 +6,7 @@ use std::fs;
 
 use ads_core::memory_layers::CaptureEvent;
 use ads_memory::delete::Selection;
-use ads_memory_cli::hook::{Outcome, Reason};
+use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, Reason};
 use ads_memory_cli::spool::{DRAINED_PER_CALL, FOLDER as SPOOL};
 use rusqlite::Connection;
 use serde_json::json;
@@ -120,6 +120,30 @@ fn an_event_that_comes_back_to_the_spool_is_stored_once_and_not_after_deletion()
     fixture.hook(&prompt(FOLDER, "next"));
     assert_eq!(bodies(&fixture, SENTINEL), 0);
     assert!(fixture.spooled().is_empty());
+}
+
+/// No text grows when it is written as JSON again, so the largest payload fits in the read limit.
+#[test]
+fn the_largest_event_waits_and_comes_back() {
+    let fixture = fixture("");
+    let tool = |name: &str| {
+        json!({
+            "session_id": "waiting", "cwd": FOLDER, "hook_event_name": "PostToolUse",
+            "tool_name": name,
+        })
+        .to_string()
+    };
+    // One byte that takes six in JSON, in the only text that is not cut.
+    let name = "\u{1}".repeat((MAX_INPUT_BYTES - tool("").len()) / 6);
+    let payload = tool(&name);
+    assert!(payload.len() > MAX_INPUT_BYTES - 6);
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&payload), Outcome::Spooled);
+    });
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert!(fixture.spooled().is_empty());
+    let stored = fixture.store().session("waiting").unwrap();
+    assert!(stored.len() == 1 && stored[0].title == name);
 }
 
 #[test]
