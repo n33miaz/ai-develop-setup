@@ -211,13 +211,12 @@ impl AgentSettings {
         } else {
             serde_json::to_string_pretty(&removed).unwrap_or_default()
         };
-        Ok(plan(
-            Change::Enable,
-            pretty(&added),
-            removed,
-            reformats,
-            after,
-        ))
+        let added = if added.is_empty() {
+            String::new()
+        } else {
+            pretty(&added)
+        };
+        Ok(plan(Change::Enable, added, removed, reformats, after))
     }
 
     /// Puts the copy back, byte for byte. Refused when the file is not the one `apply` wrote,
@@ -397,8 +396,6 @@ fn merge(
         }
     }
     let group = group(&filters, hook);
-    // Written before the git commands shared one filter: ours, so it is replaced.
-    let earlier = self::group(&rules.commands, hook);
     let groups = object(&mut settings, "hooks")?
         .entry(EVENT)
         .or_insert_with(|| json!([]))
@@ -408,13 +405,13 @@ fn merge(
     for other in groups.iter() {
         if *other == group {
             present = true;
-        } else if *other != earlier && sees_shell(other)? {
+        } else if !is_ours(other, hook) && sees_shell(other)? {
             return Err(Error::Foreign(format!("hooks.{EVENT}")));
         }
     }
     let mut removed = Vec::new();
     groups.retain(|other| {
-        let keep = *other == group || *other != earlier;
+        let keep = *other == group || !is_ours(other, hook);
         if !keep {
             removed.push(other.clone());
         }
@@ -428,10 +425,11 @@ fn merge(
 }
 
 /// The hook group with one handler for each filter.
-fn group(filters: &[&str], hook: &Hook) -> Value {
+fn group<S: AsRef<str>>(filters: &[S], hook: &Hook) -> Value {
     let handlers: Vec<Value> = filters
         .iter()
         .map(|command| {
+            let command = command.as_ref();
             json!({
                 "type": "command",
                 "if": format!("{SHELL_TOOL}({command} *)"),
@@ -441,6 +439,24 @@ fn group(filters: &[&str], hook: &Hook) -> Value {
         })
         .collect();
     json!({ "matcher": SHELL_TOOL, "hooks": handlers })
+}
+
+/// Whether the group is exactly what `group` writes for this hook, for any command list: an
+/// earlier list of the policy, or the form with one filter per git command.
+fn is_ours(other: &Value, hook: &Hook) -> bool {
+    let prefix = format!("{SHELL_TOOL}(");
+    let filters: Option<Vec<&str>> = other["hooks"].as_array().and_then(|handlers| {
+        handlers
+            .iter()
+            .map(|one| {
+                one["if"]
+                    .as_str()?
+                    .strip_prefix(&prefix)?
+                    .strip_suffix(" *)")
+            })
+            .collect()
+    });
+    filters.is_some_and(|filters| !filters.is_empty() && *other == group(&filters, hook))
 }
 
 fn object<'a>(settings: &'a mut Object, key: &str) -> Result<&'a mut Object, Error> {

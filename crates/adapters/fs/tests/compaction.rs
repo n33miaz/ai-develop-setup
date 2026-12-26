@@ -702,3 +702,69 @@ fn a_group_with_one_filter_per_command_is_replaced_and_can_be_restored() {
     let result = plan_with(&enabled(), &other, &file, &[]);
     assert!(matches!(result, Err(Error::Foreign(_))), "{result:?}");
 }
+
+fn command_group(commands: &[&str]) -> Value {
+    let handlers: Vec<Value> = commands
+        .iter()
+        .map(|command| {
+            json!({
+                "type": "command",
+                "if": format!("Bash({command} *)"),
+                "command": PROGRAM,
+                "args": ["--hook"],
+            })
+        })
+        .collect();
+    json!({"matcher": "Bash", "hooks": handlers})
+}
+
+fn with_groups(groups: &[Value]) -> String {
+    json!({"env": {"COMPACT_TELEMETRY": "0"}, "hooks": {"PreToolUse": groups}}).to_string()
+}
+
+#[test]
+fn a_plan_that_only_removes_a_group_adds_nothing() {
+    let sandbox = Sandbox::new("compaction-removal-only");
+    let file = settings(&sandbox, &with_groups(&[]));
+    let first = plan(&file).unwrap();
+    adapter().apply(&first, DAY, |_| Decision::Allowed).unwrap();
+    let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let current = written["hooks"]["PreToolUse"][0].clone();
+    let earlier = command_group(&["git status", "git log", "ls"]);
+    fs::write(&file, with_groups(&[earlier, current])).unwrap();
+
+    let again = plan(&file).unwrap();
+
+    assert_eq!(again.change(), Change::Enable);
+    assert_eq!(again.added(), "");
+    assert!(again.removed().contains("Bash(git status *)"));
+}
+
+#[test]
+fn a_group_written_for_another_command_list_is_replaced() {
+    let sandbox = Sandbox::new("compaction-other-list");
+    let file = settings(&sandbox, &with_groups(&[command_group(&["cargo test"])]));
+
+    let again = plan(&file).unwrap();
+
+    assert_eq!(again.change(), Change::Enable);
+    assert!(again.removed().contains("Bash(cargo test *)"));
+}
+
+#[test]
+fn a_group_with_anything_the_product_does_not_write_is_refused() {
+    let sandbox = Sandbox::new("compaction-edited-group");
+    let mut timed = command_group(&["ls"]);
+    timed["hooks"][0]["timeout"] = json!(5);
+    let mut unfiltered = command_group(&["ls"]);
+    unfiltered["hooks"][0].as_object_mut().unwrap().remove("if");
+    for group in [timed, unfiltered, command_group(&[])] {
+        let text = with_groups(&[group]);
+        let file = settings(&sandbox, &text);
+        let result = plan(&file);
+        assert!(
+            matches!(result, Err(Error::Foreign(_))),
+            "{text}: {result:?}"
+        );
+    }
+}
