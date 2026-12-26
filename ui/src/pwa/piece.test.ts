@@ -33,6 +33,16 @@ it.each([
   ['reloads for another version', serves('index-b.js'), 1],
   ['stays on the same version', serves('index-a.js'), 0],
   ['stays when another page answers', () => Promise.resolve(new Response('<p>sign in</p>')), 0],
+  [
+    'stays when a sign-in page with its own script answers',
+    () => Promise.resolve(new Response('<script type="module" src="/sign-in.js"></script>')),
+    0,
+  ],
+  [
+    'stays when a sign-in page with its own manifest answers',
+    serves('sign-in.js', '/sign-in.webmanifest'),
+    0,
+  ],
   ['stays when the page fails', () => Promise.resolve(new Response(null, { status: 503 })), 0],
   ['stays without a network', () => Promise.reject(new TypeError('offline')), 0],
 ])('%s when the file is still missing', async (_name, answer, reloads) => {

@@ -82,6 +82,7 @@ export function Terminal({
   const retried = useRef(false)
 
   useEffect(() => {
+    retried.current = false
     if (sessionId === undefined) {
       return whenIdle(() => void terminalEngine.load(), preloadTimeoutMs)
     }
@@ -309,6 +310,7 @@ export function Terminal({
       >
         {status === 'failed' && sessionId !== undefined && (
           <PieceNotice
+            key={sessionId}
             piece={terminalEngine}
             onRetry={() => {
               retried.current = true

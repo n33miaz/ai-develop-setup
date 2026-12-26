@@ -53,8 +53,12 @@ export function usePiece<T>(piece: Piece<T>): PieceState<T> {
 
 /** O primeiro script de uma página do build. O nome muda com qualquer arquivo que ele carrega. */
 export function entryScript(page: Document = document): string | undefined {
-  const src = page.querySelector('script[type="module"][src]')?.getAttribute('src')
-  return src ? new URL(src, document.baseURI).href : undefined
+  return page.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src
+}
+
+/** O manifesto diz se uma página é desta interface: a de entrada de um proxy também tem scripts. */
+function manifest(page: Document): string | undefined {
+  return page.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.href
 }
 
 /**
@@ -68,7 +72,8 @@ export async function retryPiece<T>(piece: Piece<T>, signal: AbortSignal): Promi
   const html = await fetch(window.location.pathname, { cache: 'no-store', signal })
     .then((response) => (response.ok ? response.text() : ''))
     .catch(() => '')
-  const served = entryScript(new DOMParser().parseFromString(html, 'text/html'))
+  const page = new DOMParser().parseFromString(html, 'text/html')
+  const served = manifest(page) && manifest(page) === manifest(document) && entryScript(page)
   if (served && served !== entryScript() && failed()) window.location.reload()
 }
 

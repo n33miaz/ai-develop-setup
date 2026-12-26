@@ -38,7 +38,7 @@ afterEach(() => {
   document.head.innerHTML = ''
 })
 
-function tree(sessionId?: string) {
+function tree(sessionId?: string, autoFocus = true) {
   return (
     <I18nContext value={createTranslator('en')}>
       <button>elsewhere</button>
@@ -47,6 +47,7 @@ function tree(sessionId?: string) {
         label="terminal"
         sessionId={sessionId}
         onInput={onInput}
+        autoFocus={autoFocus}
         preloadTimeoutMs={50}
       />
     </I18nContext>
@@ -160,4 +161,36 @@ it('does not reload after the terminal left while the attempt was pending', asyn
   reply(new Response(html('index-b.js')))
   await act(() => new Promise((done) => setTimeout(done)))
   expect(reload).not.toHaveBeenCalled()
+})
+
+it('ends the attempt of a session when another one is shown', async () => {
+  let reply: (response: Response) => void = () => undefined
+  const { fetchPage, reload } = openPage(() => new Promise((resolve) => (reply = resolve)))
+  const { rerender } = render(tree('session-a'))
+  await fail()
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await fail()
+  await waitFor(() => {
+    expect(fetchPage).toHaveBeenCalledOnce()
+  })
+  rerender(tree('session-b'))
+  await fail()
+  reply(new Response(html('index-b.js')))
+  await act(() => new Promise((done) => setTimeout(done)))
+  expect(reload).not.toHaveBeenCalled()
+
+  const again = screen.getByRole('button', { name: 'Try again' })
+  expect(again).toHaveAttribute('aria-disabled', 'false')
+  fireEvent.click(again)
+  expect(fetchEngine).toHaveBeenCalledTimes(4)
+})
+
+it('does not take the focus in a session for an attempt made in another one', async () => {
+  const { rerender } = render(tree('session-a', false))
+  await fail()
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  rerender(tree('session-b', false))
+  await arrive()
+  expect(input()).toBeInTheDocument()
+  expect(input()).not.toHaveFocus()
 })

@@ -117,8 +117,9 @@ da página:
   tela, então nada muda de lugar quando ele chega.
 
 Se uma parte não chega, um aviso traz o botão **Tentar de novo**. Se ela continua faltando e o
-servidor já entrega outra versão, a página recarrega para trazer os nomes novos. Na mesma versão ou
-sem rede, o aviso fica.
+servidor já entrega outra versão desta interface, a página recarrega para trazer os nomes novos. Na
+mesma versão, sem rede ou quando outra página responde (como a de entrada de um proxy, que não tem o
+mesmo manifesto), o aviso fica. A tentativa termina quando outra sessão ou conexão é mostrada.
 
 O build falha quando o primeiro script, com o que ele importa de saída, passa de 900 kB antes da
 compressão. `UI_FIRST_SCRIPT_LIMIT_KB` troca o limite, em kB de 1000 bytes; vazio, zero, negativo ou

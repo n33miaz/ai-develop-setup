@@ -13,7 +13,9 @@ export function openPage(answer: () => Promise<Response>, entry = 'index-a.js') 
   return { fetchPage, reload }
 }
 
-export const html = (entry: string) =>
-  `<script type="module" crossorigin src="./assets/${entry}"></script>`
+export const html = (entry: string, manifest = './manifest.webmanifest') =>
+  `<link rel="manifest" href="${manifest}" />
+   <script type="module" crossorigin src="./assets/${entry}"></script>`
 
-export const serves = (entry: string) => () => Promise.resolve(new Response(html(entry)))
+export const serves = (entry: string, manifest?: string) => () =>
+  Promise.resolve(new Response(html(entry, manifest)))
