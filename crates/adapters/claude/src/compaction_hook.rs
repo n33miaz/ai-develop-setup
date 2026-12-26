@@ -2,6 +2,7 @@
 //! runs through the configured compactor. In any other case there is no answer, and the command
 //! runs as it was written.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ const EVENT: &str = "PreToolUse";
 const SHELL_TOOL: &str = "Bash";
 /// Largest payload or configuration file read; a larger one leaves the command unchanged.
 pub const MAX_BYTES: u64 = 1 << 20;
+/// Most entries read while looking for links; a larger tree leaves the command unchanged.
+const MAX_ENTRIES: usize = 100_000;
 
 /// Why the command stays as it is. It never carries the command, a path or the payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,10 +134,53 @@ impl Settings {
         for repository in &repositories {
             folders.extend(metadata(repository).or(Err(Unchanged::Folder))?);
         }
+        let mut words = command.split_ascii_whitespace();
+        if words.next() == Some("git") && words.any(|word| word == "status") {
+            self.check_links(&repositories)?;
+        }
         folders.extend(repositories);
         let folders: Option<Vec<&str>> = folders.iter().map(|folder| folder.to_str()).collect();
         let folders = folders.ok_or(Unchanged::Folder)?;
         self.decide(command, folders[0], &folders)
+    }
+
+    /// `git status` lists what is behind a junction, also one that took the place of a tracked
+    /// folder, and the arguments do not show that there is one. Every link below the repositories
+    /// is checked before the folder it leads to is read.
+    fn check_links(&self, repositories: &[PathBuf]) -> Result<(), Unchanged> {
+        let unknown = |_| Unchanged::Folder;
+        let mut pending = repositories.to_vec();
+        let mut seen = HashSet::new();
+        let mut left = MAX_ENTRIES;
+        while let Some(folder) = pending.pop() {
+            if !seen.insert(folder.clone()) {
+                continue;
+            }
+            for entry in fs::read_dir(&folder).map_err(unknown)? {
+                let entry = entry.map_err(unknown)?;
+                left = left.checked_sub(1).ok_or(Unchanged::Folder)?;
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                let kind = entry.file_type().map_err(unknown)?;
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if kind.is_symlink() {
+                    let target = match resolve(&entry.path()) {
+                        Ok(target) => target,
+                        // A broken link lists nothing.
+                        Err(ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
+                        Err(_) => return Err(Unchanged::Folder),
+                    };
+                    let text = target.to_str().ok_or(Unchanged::Folder)?;
+                    self.decide("git status", text, &[text])?;
+                    if target.is_dir() {
+                        pending.push(target);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -230,10 +276,14 @@ fn resolve(path: &Path) -> Result<PathBuf, ErrorKind> {
     Ok(plain.unwrap_or(resolved))
 }
 
-/// The folders git reads for the repository at `root`: the one `.git` is or names, the one shared
-/// by linked worktrees and the ones objects are borrowed from. Any of them may be outside `root`.
+/// The folders git reads for the repository at `root`: the one `.git` is or names, or `root` itself
+/// when it is bare, the one shared by linked worktrees and the ones objects are borrowed from. Any
+/// of them may be outside `root`.
 fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
-    let dot = resolve(&root.join(".git"))?;
+    let dot = match resolve(&root.join(".git")) {
+        Err(ErrorKind::NotFound) if is_bare(root) => root.to_path_buf(),
+        found => found?,
+    };
     let git = if dot.is_dir() {
         dot
     } else {
@@ -245,6 +295,11 @@ fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
         Some(path) => follow(&git, path.trim())?,
         None => git.clone(),
     };
+    for config in [common.join("config"), git.join("config.worktree")] {
+        if moves_worktree(&read_line_file(&config)?.unwrap_or_default()) {
+            return Err(ErrorKind::InvalidData);
+        }
+    }
     let mut objects = Vec::new();
     match resolve(&common.join("objects")) {
         Ok(path) => objects.push(path),
@@ -275,6 +330,24 @@ fn metadata(root: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
     Ok(objects)
 }
 
+/// Whether the configuration sets `core.worktree`, which makes git list another folder, or
+/// includes a file that could. Any key with that name counts.
+fn moves_worktree(config: &str) -> bool {
+    config.trim_start_matches('\u{feff}').lines().any(|line| {
+        let mut line = line.trim_start();
+        while let Some(header) = line.strip_prefix('[') {
+            if header.to_ascii_lowercase().starts_with("include") {
+                return true;
+            }
+            line = header
+                .split_once(']')
+                .map_or("", |(_, rest)| rest.trim_start());
+        }
+        let key = line.split(|c: char| c == '=' || c.is_whitespace()).next();
+        key.is_some_and(|key| key.eq_ignore_ascii_case("worktree"))
+    })
+}
+
 /// A path written in a file of git, resolved. A network path is not contacted.
 fn follow(base: &Path, path: &str) -> Result<PathBuf, ErrorKind> {
     if path.starts_with("//") || path.starts_with(r"\\") {
@@ -301,6 +374,13 @@ fn read_line_file(path: &Path) -> Result<Option<String>, ErrorKind> {
 
 fn repository(folder: &Path) -> Option<PathBuf> {
     let mut around = folder.ancestors();
-    let root = around.find(|above| fs::symlink_metadata(above.join(".git")).is_ok());
+    let root =
+        around.find(|above| fs::symlink_metadata(above.join(".git")).is_ok() || is_bare(above));
     root.map(Path::to_path_buf)
+}
+
+/// What git takes for a repository without a `.git` entry.
+fn is_bare(folder: &Path) -> bool {
+    let has = |name: &str| folder.join(name).exists();
+    has("HEAD") && (has("commondir") || has("objects") && has("refs"))
 }

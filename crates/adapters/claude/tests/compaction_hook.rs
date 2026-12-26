@@ -285,6 +285,101 @@ fn git_metadata_in_a_restricted_folder_stops_the_rewrite() {
     sandbox.unchanged("git log", "open/broken", "Folder");
 }
 
+/// A junction on Windows, which needs no privilege, and a symbolic link elsewhere.
+fn link(target: &Path, link: &Path) {
+    // What a previous run left: removing a link does not touch its target.
+    let _ = fs::remove_dir(link).or_else(|_| fs::remove_file(link));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J", &text(link), &text(target)])
+            .stdout(Stdio::null())
+            .status();
+        assert!(made.unwrap().success());
+    }
+}
+
+#[test]
+fn a_link_below_a_repository_into_a_restricted_folder_stops_git_status() {
+    let sandbox = Sandbox::new("link-below");
+    for folder in ["open/kept", "open/deep", "elsewhere"] {
+        fs::create_dir_all(sandbox.root.join(folder)).unwrap();
+    }
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    link(&at("elsewhere"), &at("open/deep/out"));
+    link(&at("open"), &at("elsewhere/back"));
+    let restricted = at("restricted/repo");
+
+    // Where a tracked folder was, and behind a link that leads out of the repository.
+    for place in ["open/data", "elsewhere/data"] {
+        link(&at("open/kept"), &at(place));
+        sandbox.rewritten("git status --short", "open");
+        link(&restricted, &at(place));
+        for command in ["git status --short", "git -C sub status"] {
+            sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");
+        }
+        sandbox.rewritten("git log", "open");
+        link(&at("open/kept"), &at(place));
+    }
+}
+
+#[test]
+fn a_bare_repository_that_borrows_restricted_objects_is_not_rewritten() {
+    let sandbox = Sandbox::new("bare");
+    for folder in [
+        "open/bare.git/objects/info",
+        "open/bare.git/refs",
+        "restricted/repo/objects",
+    ] {
+        fs::create_dir_all(sandbox.root.join(folder)).unwrap();
+    }
+    fs::write(
+        sandbox.root.join("open/bare.git/HEAD"),
+        "ref: refs/heads/main\n",
+    )
+    .unwrap();
+    let alternates = sandbox.root.join("open/bare.git/objects/info/alternates");
+    fs::write(&alternates, "").unwrap();
+    sandbox.rewritten("git log --oneline", "open/bare.git");
+
+    fs::write(&alternates, sandbox.path("restricted/repo/objects")).unwrap();
+    for cwd in ["open/bare.git", "open/bare.git/refs"] {
+        sandbox.unchanged("git log --oneline", cwd, "Refused(RestrictedFolder)");
+    }
+    let through_option = "git -C bare.git log";
+    sandbox.unchanged(through_option, "open", "Refused(RestrictedFolder)");
+}
+
+#[test]
+fn a_repository_that_moves_its_worktree_is_not_rewritten() {
+    let sandbox = Sandbox::new("moved-worktree");
+    let git = sandbox.root.join("open/.git");
+    let config = |name: &str, text: &str| {
+        for other in ["config", "config.worktree"] {
+            fs::write(git.join(other), "").unwrap();
+        }
+        fs::write(git.join(name), text).unwrap();
+    };
+    config(
+        "config",
+        "[core]\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n",
+    );
+    sandbox.rewritten("git status", "open");
+
+    let moved = sandbox.path("restricted/repo").replace('\\', "/");
+    for (name, text) in [
+        ("config", format!("[core]\n\tWorkTree = {moved}\n")),
+        ("config", format!("\u{feff}[core] worktree={moved}\n")),
+        ("config", "[include]\n\tpath = other\n".to_owned()),
+        ("config.worktree", format!("[core]\r\nworktree={moved}\r\n")),
+    ] {
+        config(name, &text);
+        sandbox.unchanged("git status", "open", "Folder");
+    }
+}
+
 #[test]
 fn a_file_the_system_cannot_run_is_not_a_compactor() {
     let mut sandbox = Sandbox::new("compactor");

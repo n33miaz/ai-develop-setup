@@ -343,7 +343,7 @@ fn join(base: &str, path: &str) -> Option<String> {
 }
 
 /// Whether the command lists what is behind the links it finds: `ls -RL`, and `git status` with
-/// all untracked files, which on Windows goes into junctions.
+/// all untracked or the ignored files, which on Windows goes into junctions.
 fn walks_links(parsed: &Parsed<'_>) -> bool {
     let has = |short: char, long: &str| {
         parsed.args.iter().any(|arg| {
@@ -353,7 +353,10 @@ fn walks_links(parsed: &Parsed<'_>) -> bool {
     };
     match parsed.command {
         Some(Command::Ls) => has('R', "--recursive") && has('L', "--dereference"),
-        Some(Command::GitStatus) => parsed.args.iter().any(|arg| lists_all_untracked(arg)),
+        Some(Command::GitStatus) => parsed
+            .args
+            .iter()
+            .any(|arg| abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg)),
         _ => false,
     }
 }
@@ -524,6 +527,9 @@ mod tests {
             "git status -suall",
             "git status --untracked-files",
             "git status --untracked=all",
+            "git status --short --ignored",
+            "git status --ignored=matching",
+            "git status --ign",
         ] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
