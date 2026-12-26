@@ -19,6 +19,7 @@ Estado da mitigação, em cada risco:
 | [Salvamento do editor perdido na lista do dono](#salvamento-do-editor-perdido-na-lista-do-dono) | caixa de entrada do dono (`tools/inbox.py`) | parcial: janela mínima restante, sem coordenação com o editor |
 | [Notificação da caixa de entrada perdida ou repetida](#notificação-da-caixa-de-entrada-perdida-ou-repetida) | caixa de entrada do dono (`tools/inbox.py`) | parcial: uma por dia testada; o Windows não confirma a exibição |
 | [Tarefa agendada da caixa de entrada parada ou indesejada](#tarefa-agendada-da-caixa-de-entrada-parada-ou-indesejada) | caixa de entrada do dono (`tools/inbox.py`) | parcial: testada com o Agendador simulado |
+| [Contagens da caixa de entrada desatualizadas no painel](#contagens-da-caixa-de-entrada-desatualizadas-no-painel) | caixa de entrada do dono (`tools/inbox.py`) | parcial: contagem antiga só some depois do teto |
 | [Licença de execução usada duas vezes](#licença-de-execução-usada-duas-vezes) | portão, executor e armazenamento | implementada e testada com o `EventLog` ancorado; execução pela API local pendente |
 | [Desinstalação depende de transação do NTFS](#desinstalação-depende-de-transação-do-ntfs) | lançador e pasta privada | implementada e testada: sem suporte, nada é removido; volumes reais sem teste |
 | [Perda de sessões de terminal](#perda-de-sessões-de-terminal) | host de terminais | implementada e testada; host supervisionado pelo [lançador](../crates/launcher/README.md) |
@@ -120,6 +121,16 @@ Estado da mitigação, em cada risco:
 - **Mitigação existente (implementada e testada).** Só `schedule register --yes` cria a tarefa; tarefa alheia de mesmo nome não é tocada; a definição anterior é salva antes de trocar ou remover.
 - **Plano B.** `schedule remove --yes`, ou desativar a tarefa no Agendador de Tarefas.
 - **O que falta.** Registro real no Windows sem teste automatizado e registro das falhas das execuções sem janela.
+
+### Contagens da caixa de entrada desatualizadas no painel
+
+- **Descrição.** O painel mostra o arquivo de contagens gravado pelos comandos da caixa de entrada. Ele fica para trás quando a lista é editada à mão, quando a execução agendada para, ou quando o armazenamento muda de lugar e `inbox_counts_file` não.
+- **Impacto.** A tela mostra números antigos ou nenhum número, e um item novo ou vencido pode passar despercebido.
+- **Dono.** Caixa de entrada do dono ([`docs/inbox.md`](inbox.md#contagens-no-painel)).
+- **Teto.** `inbox_counts_max_age_minutes` ([`defaults/daemon.toml`](../defaults/daemon.toml)) limita a idade de uma contagem exibida.
+- **Mitigação existente (implementada e testada).** A tela mostra o horário da contagem; sem arquivo, com arquivo fora do contrato ou com contagem mais antiga que o teto, mostra o texto de indisponível.
+- **Plano B.** Rodar um comando da caixa que grava as contagens, como `inbox.py render`; depois de mover o armazenamento, ajustar `inbox_counts_file`. A lista continua sendo a referência.
+- **O que falta.** Atualizar as contagens assim que a lista é editada à mão e avisar quando o caminho configurado não é o do armazenamento em uso.
 
 ### Licença de execução usada duas vezes
 
