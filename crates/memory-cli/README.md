@@ -22,6 +22,17 @@ A chave é criada no cofre no primeiro evento, só enquanto não existe nenhum b
 
 `hook` sai com 0 em silêncio até quando o código dele entra em pânico, para nunca atrapalhar a sessão da ferramenta. Há um só aviso, de uma linha na saída de erro e também com 0: a pasta privada existe, mas foi recusada (outra conta a alcança, por exemplo), e por isso nada é gravado nem contado. Comando ausente ou desconhecido mostra o uso na saída de erro, sem repetir o que foi digitado, e sai com 2.
 
+### Latência do `hook`
+
+Windows 11, i7-12650H, 26/12/2026, compilação `--release`, 200 inícios com 50 000 eventos já gravados, em duas execuções:
+
+| Processo | p50 | p95 |
+|---|---|---|
+| `hook` | 58 e 63 ms | 281 e 166 ms |
+| vazio | 19 e 21 ms | 121 e 122 ms |
+
+O p95 varia bastante entre execuções numa máquina em uso. O processo medido é o do teste, que chama o mesmo código do `hook` com uma entrada de teste do cofre. Para repetir: `cargo test --release -p ads-memory-cli --test hook_latency`; o CI falha se o p95 passar de 1000 ms (`ADS_HOOK_LATENCY_P95_MS`).
+
 ## Comandos do dono
 
 Funcionam com o daemon parado e com o gravador desligado, e leem a mesma política do `hook`. Os exemplos vêm de um armazenamento sintético.
