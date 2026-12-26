@@ -181,8 +181,13 @@ pub fn export_outside(
     let mut partial = Partial::create(&folder)?;
     let done = write_file(store, policy, filter, page_events, &partial.file)
         .and_then(|exported| partial.publish(name).map(|()| exported));
-    if done.is_err() {
-        partial.remove().map_err(file_left)?;
+    if done.is_err()
+        && let Err(error) = partial.remove()
+    {
+        return Err(match done {
+            Err(named @ ExportError::FileLeft(Some(_))) => named,
+            _ => file_left(error),
+        });
     }
     done
 }

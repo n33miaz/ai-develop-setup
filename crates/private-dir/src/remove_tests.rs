@@ -207,3 +207,24 @@ fn another_rename_failure_leaves_the_file() {
         assert_eq!(folder.names(), [NAME], "{label}");
     }
 }
+
+/// Removing asks for rights on the folder, not for reading the file. The user of the test must not
+/// be root, which reads everything.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_without_read_permission_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    PIN_BY_OPENING.set(true);
+    for mode in [0o200, 0o000] {
+        let folder = Folder::new(&format!("unreadable-{mode}"));
+        let file = folder.0.create_new_file(NAME).unwrap();
+        let id = created_id(&file).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .unwrap();
+        assert!(File::open(folder.path(NAME)).is_err(), "run as a user");
+        let (info, held) = folder.0.hold_entry(NAME).unwrap();
+        assert_eq!((info.id, held.is_some()), (id, mode == 0o200), "{mode:o}");
+        assert!(folder.0.remove_file(NAME, id).unwrap(), "{mode:o}");
+        assert!(folder.names().is_empty(), "{mode:o}");
+    }
+}

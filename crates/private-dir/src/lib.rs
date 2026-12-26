@@ -506,7 +506,8 @@ impl ControlDir {
     }
 
     /// `entry_info` and, on Unix, the entry held open: while it is, no other file gets its
-    /// identity, so it can be given to `remove_file` later. Windows does not use an identity
+    /// identity, so it can be given to `remove_file` later. Outside Linux, what is not a plain
+    /// file, or may be neither read nor written, is not held. Windows does not use an identity
     /// again, and an open file there would refuse the removal.
     pub fn hold_entry(&self, name: &str) -> io::Result<(EntryInfo, Option<File>)> {
         self.check_name(name)?;
@@ -514,9 +515,8 @@ impl ControlDir {
         return Ok((self.entry_info(name)?, None));
         #[cfg(unix)]
         {
-            let entry = unix::pin(&self.dir, name)?;
-            let info = unix::info(&unix::stat(&entry)?)?;
-            Ok((info, Some(File::from(entry))))
+            let (entry, held) = unix::pin_if_allowed(&self.dir, name)?;
+            Ok((unix::info(&entry)?, held.map(File::from)))
         }
     }
 
@@ -680,8 +680,7 @@ impl ControlDir {
         });
         // Held open until it is gone, so that no other file gets its identity meanwhile.
         #[cfg(unix)]
-        let removed = unix::pin(&self.dir, name).and_then(|held| {
-            let entry = unix::stat(&held)?;
+        let removed = unix::pin_if_allowed(&self.dir, name).and_then(|(entry, _held)| {
             self.check_plain(name, unix::kind(&entry))?;
             check_same(unix::info(&entry)?.id == id)?;
             self.remove_checked(name, &entry)
@@ -1025,6 +1024,8 @@ thread_local! {
     /// failure that leaves it there.
     pub static ASIDE_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
+    /// While set on Linux, an entry is held by opening it for reading, as other Unix systems do.
+    pub static PIN_BY_OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Returned once by the next `has_entry`, to stand in for a failed look.
     pub static HAS_ENTRY_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
