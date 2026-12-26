@@ -274,17 +274,25 @@ async function checkKeyboardShortcuts({ send, evaluate, text, hasText }) {
 async function checkSafeArea({ send, evaluate }) {
   // Each part returns the elements that must be inside the free area.
   const header = `[...document.querySelectorAll('header button')].filter((b) => b.offsetWidth)`
+  const title = `[document.querySelector('h1')]`
   const lastLine = `[document.querySelector('.xterm-rows > div:last-child')]`
   const menu = `[[...document.querySelectorAll('nav button')].at(-1)]`
 
-  async function check(name, [width, height], insets, parts, scrollTop = 0) {
+  // `reported` is what the system tells the page, when it differs from the area it covers.
+  async function check(
+    name,
+    [width, height],
+    insets,
+    parts,
+    { scrollTop = 0, reported = insets } = {},
+  ) {
     await send('Emulation.setDeviceMetricsOverride', {
       width,
       height,
       deviceScaleFactor: 1,
       mobile: true,
     })
-    await send('Emulation.setSafeAreaInsetsOverride', { insets })
+    await send('Emulation.setSafeAreaInsetsOverride', { insets: reported })
     let problems
     // The terminal fits its lines to the new size a moment later.
     const clear = async () => {
@@ -299,7 +307,7 @@ async function checkSafeArea({ send, evaluate }) {
               box.width > 0 && box.height > 0 &&
               box.top >= ${insets.top} && box.bottom <= innerHeight - ${insets.bottom} &&
               box.left >= ${insets.left} && box.right <= innerWidth - ${insets.right}
-            const small = element.closest('header') && Math.min(box.width, box.height) < 44
+            const small = element.matches('button') && Math.min(box.width, box.height) < 44
             const middle = [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
             const covered =
               element.closest('header') && !element.contains(document.elementFromPoint(...middle))
@@ -384,7 +392,22 @@ async function checkSafeArea({ send, evaluate }) {
     lastLine,
   ])
   await check('Phone turned sideways', [844, 390], sideways, [header])
-  await check('End of the page sideways', [844, 390], sideways, [lastLine], 9999)
+  await check('End of the page sideways', [844, 390], sideways, [lastLine], { scrollTop: 9999 })
+  const underBars = { top: 28, right: 0, bottom: 24, left: 52 }
+  await check('Sideways under a status bar', [914, 411], underBars, [header, title])
+  await check('End of the page over a navigation bar', [914, 411], underBars, [lastLine], {
+    scrollTop: 9999,
+  })
+  // After a turn the iPhone still reports the distances of the upright window.
+  await check(
+    'Turned with upright distances',
+    [874, 402],
+    { ...upright, right: 47, left: 47 },
+    [title, header],
+    {
+      reported: upright,
+    },
+  )
 
   await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
   await send('Emulation.clearDeviceMetricsOverride')
