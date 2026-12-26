@@ -20,6 +20,8 @@ const MAX_CLOCK_DRIFT_SECS: u16 = 300;
 const DEFAULT_DOCUMENT_BYTES: u32 = 8192;
 const MIN_DOCUMENT_BYTES: u32 = 256;
 const MAX_DOCUMENT_BYTES: u32 = 1_048_576;
+const DEFAULT_REFERENCED_FILES: u8 = 2;
+const MAX_REFERENCED_FILES: u8 = 50;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -45,6 +47,11 @@ pub struct HandoffPolicy {
         deserialize_with = "deserialize_document_bytes"
     )]
     max_state_document_bytes: u32,
+    #[serde(
+        default = "default_referenced_files",
+        deserialize_with = "deserialize_referenced_files"
+    )]
+    max_referenced_files: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +89,10 @@ impl HandoffPolicy {
 
     pub fn max_state_document_bytes(&self) -> u32 {
         self.max_state_document_bytes
+    }
+
+    pub fn max_referenced_files(&self) -> u8 {
+        self.max_referenced_files
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
@@ -274,6 +285,23 @@ fn deserialize_document_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Res
     } else {
         Err(de::Error::custom(format!(
             "max_state_document_bytes must be between {MIN_DOCUMENT_BYTES} and {MAX_DOCUMENT_BYTES}"
+        )))
+    }
+}
+
+fn default_referenced_files() -> u8 {
+    DEFAULT_REFERENCED_FILES
+}
+
+fn deserialize_referenced_files<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u8, D::Error> {
+    let files = u8::deserialize(deserializer)?;
+    if files <= MAX_REFERENCED_FILES {
+        Ok(files)
+    } else {
+        Err(de::Error::custom(format!(
+            "max_referenced_files must be between 0 and {MAX_REFERENCED_FILES}"
         )))
     }
 }
