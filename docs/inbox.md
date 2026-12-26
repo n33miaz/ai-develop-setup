@@ -93,7 +93,7 @@ Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para
 | `sync.max_removed_lines` | 3 | Teto de exclusões importadas por vez. |
 | `sync.lock_timeout_seconds` | 10 | Espera pela trava. |
 | `sync.write_attempts` | 5 | Tentativas de troca e de renderização. |
-| `handoff.max_lines` | 8 | Máximo de linhas do bloco de passagem, com a de contagens; pelo menos 1. |
+| `handoff.max_lines` | 8 | Máximo de linhas do bloco de passagem, com a de contagens; de 1 a 8. |
 | `handoff.max_line_chars` | 160 | Máximo de caracteres por linha do bloco; pelo menos 20. |
 | `handoff.due_soon_days` | 3 | Dias à frente em que um item conta como a vencer; 0 é só hoje. |
 | `counts.recent_days` | 7 | Idade, em dias, até a qual um item aparece como recente no painel; de 1 a 3650. |

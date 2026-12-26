@@ -26,6 +26,28 @@ export function previousResponse(request, scope, caches, prefix) {
   })()
 }
 
+/**
+ * A tela abre sempre pela rede, para nunca mostrar uma versão antiga; sem rede, mostra um aviso em
+ * vez do erro do navegador. O idioma segue a regra da interface: fora do inglês, pt-BR.
+ */
+export function navigationResponse(request, scope, language, texts) {
+  const { method, mode, url } = request
+  if (method !== 'GET' || mode !== 'navigate' || !url.startsWith(scope)) return undefined
+  return fetch(request).catch(() => {
+    const lang = language?.toLowerCase().startsWith('en') ? 'en' : 'pt-BR'
+    const { title, body, retry } = texts[lang]
+    const page = `<!doctype html><html lang="${lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${title}</title><h1>${title}</h1><p>${body}</p><p><a href="">${retry}</a></p>`
+    return new Response(page, {
+      status: 503,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy': "default-src 'none'",
+      },
+    })
+  })
+}
+
 if (typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWorkerGlobalScope) {
   const scope = self.registration.scope
   const prefix = 'ads-static:' + encodeURIComponent(scope) + ':'
@@ -61,7 +83,8 @@ if (typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWo
   self.addEventListener('fetch', (event) => {
     const response =
       staticResponse(event.request, allowed, caches, cacheName) ??
-      previousResponse(event.request, scope, caches, prefix)
+      previousResponse(event.request, scope, caches, prefix) ??
+      navigationResponse(event.request, scope, self.navigator.language, offlineTexts)
     if (response) event.respondWith(response)
   })
 }

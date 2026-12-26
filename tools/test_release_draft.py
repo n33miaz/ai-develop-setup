@@ -417,6 +417,17 @@ def repack(files, archived=None, edit=lambda raw: raw, **header):
     return change
 
 
+def rewrite(old, new):
+    """Replaces the first `old` in the raw update manifest, keeping spellings that json.dumps would normalize."""
+    def change(folder):
+        path = folder / "package" / MANIFEST
+        text = path.read_text(encoding="utf-8")
+        if old not in text:
+            raise AssertionError(f"{old!r} is not in the update manifest")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+    return change
+
+
 def openssl_with_ed25519():
     if not shutil.which("openssl"):
         return False
@@ -576,7 +587,8 @@ class SignStepTest(unittest.TestCase):
                 self.assert_refused(repack(files, archived), "the archive entries do not match the update manifest")
 
     def test_entry_names_the_launcher_accepts_are_read_literally(self):
-        names = ("-x", "-dash.txt", "ads-daemon.exe", "a..b/..c", ".con", "com10", "bin/console.txt", "a" * 260)
+        names = ("-x", "-dash.txt", "ads-daemon.exe", "a..b/..c", ".con", "com10", "bin/console.txt", "a" * 255,
+                 "dir/" + "b" * 255, "c/" + "d" * 128 + "/" + "e" * 129)
         result, folder = self.sign(self.key("ed25519.pem"), tamper=repack([(name, name.encode()) for name in names]))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((folder / "assets" / SIGNATURE).exists())
@@ -600,6 +612,32 @@ class SignStepTest(unittest.TestCase):
                               (f"ads-{VERSION}.manifest.json", "does not describe this archive and version")):
             with self.subTest(file=name):
                 self.assert_refused(prefixed(name, b'{"files":[]}'), message)
+
+    def test_version_that_is_not_the_integer_1_signs_nothing(self):
+        for value in ("1.0", "1e0", "10E-1", "01", "2", '"1"'):
+            with self.subTest(version=value):
+                self.assert_refused(rewrite('"version": 1', f'"version": {value}'),
+                                    "does not follow the update-manifest contract")
+
+    def test_integer_version_is_signed_whatever_the_spacing(self):
+        for value in ('"version":1', '"version" \t\n:\r\n 1 \n'):
+            with self.subTest(version=value):
+                result, _ = self.sign(self.key("ed25519.pem"), tamper=rewrite('"version": 1', value))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_repeated_keys_sign_nothing(self):
+        # jq keeps the last value, so the valid one comes last; the launcher refuses any repetition.
+        for name, old, new in (
+            ("version", "{", '{"version": 1,'),
+            ("other value", "{", '{"commit": "other",'),
+            ("escaped name", "{", r'{"\u0062uild": "other",'),
+            ("empty list", "{", '{"files": [],'),
+            ("object value", "{", '{"build": {"a": 1},'),
+            ("file path", '"path":', '"path": "other", "path":'),
+            ("file hash", '"sha256":', '"sha256": null, "sha256":'),
+        ):
+            with self.subTest(case=name):
+                self.assert_refused(rewrite(old, new), "does not follow the update-manifest contract")
 
     def test_created_at_that_is_not_a_real_time_signs_nothing(self):
         files = [("ads-daemon.exe", b"daemon")]
@@ -630,6 +668,22 @@ class SignStepTest(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assert_refused(repack([(path, b"daemon") for path in paths]),
                                     "does not follow the update-manifest contract")
+
+    def test_path_that_is_both_file_and_folder_signs_nothing(self):
+        for paths in (["bin", "bin/daemon"], ["a/b/c/d", "a/b"], ["BIN", "bin/daemon"]):
+            with self.subTest(paths=paths):
+                self.assert_refused(repack([(path, b"daemon") for path in paths]),
+                                    "does not follow the update-manifest contract")
+
+    def test_paths_that_only_share_leading_text_are_signed(self):
+        names = ("bin", "bin-x/daemon", "bin.d/daemon", "binary", "lib/bin/daemon", "lib/bin.txt")
+        result, _ = self.sign(self.key("ed25519.pem"), tamper=repack([(name, b"daemon") for name in names]))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_path_component_longer_than_windows_allows_signs_nothing(self):
+        for path in ("a" * 256, "bin/" + "a" * 256, "a" * 256 + "/b"):
+            with self.subTest(length=len(path)):
+                self.assert_refused(repack([(path, b"daemon")]), "does not follow the update-manifest contract")
 
     def test_file_comparison_does_not_depend_on_the_locale(self):
         files = [(name, name.encode()) for name in ("ads", "ads.exe", "ads-cli.exe", "README.txt")]

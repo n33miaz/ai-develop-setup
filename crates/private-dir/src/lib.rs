@@ -24,6 +24,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(test, unix))]
+mod remove_tests;
+
+#[cfg(unix)]
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
 #[cfg(any(test, feature = "test-support"))]
@@ -277,6 +283,55 @@ pub struct EntryInfo {
     pub id: [u64; 3],
 }
 
+/// The name, in its folder, under which a failed removal left an entry. It is made here, so it
+/// tells nothing of the user. Nothing removes such an entry later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftName {
+    process: u32,
+    stamp: u128,
+    next: u64,
+}
+
+impl std::fmt::Display for LeftName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            process,
+            stamp,
+            next,
+        } = self;
+        write!(f, ".ads-remove-{process}-{stamp}-{next}.tmp")
+    }
+}
+
+/// The entry that the removal which gave `error` left, if it left one.
+pub fn left_name(error: &io::Error) -> Option<LeftName> {
+    let left = error.get_ref()?.downcast_ref::<Left>()?;
+    Some(left.name)
+}
+
+#[derive(Debug)]
+struct Left {
+    name: LeftName,
+    source: io::Error,
+}
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} was left: {}", self.name, self.source)
+    }
+}
+
+impl std::error::Error for Left {}
+
+/// `error`, of the kind it had, now naming the entry that stayed. A missing entry did not stay.
+#[cfg(unix)]
+fn leaving(name: LeftName, source: io::Error) -> io::Error {
+    match source.kind() {
+        io::ErrorKind::NotFound => source,
+        kind => io::Error::new(kind, Left { name, source }),
+    }
+}
+
 /// The control folder, open and held for as long as the value lives.
 pub struct ControlDir {
     #[cfg(windows)]
@@ -450,6 +505,21 @@ impl ControlDir {
         unix::info(&unix::stat_at(&self.dir, name)?)
     }
 
+    /// `entry_info` and, on Unix, the entry held open: while it is, no other file gets its
+    /// identity, so it can be given to `remove_file` later. Windows does not use an identity
+    /// again, and an open file there would refuse the removal.
+    pub fn hold_entry(&self, name: &str) -> io::Result<(EntryInfo, Option<File>)> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        return Ok((self.entry_info(name)?, None));
+        #[cfg(unix)]
+        {
+            let entry = unix::pin(&self.dir, name)?;
+            let info = unix::info(&unix::stat(&entry)?)?;
+            Ok((info, Some(File::from(entry))))
+        }
+    }
+
     /// The names in the folder that is held, wherever its path leads by now.
     pub fn names(&self) -> io::Result<Vec<OsString>> {
         let real = self.real_path()?;
@@ -608,11 +678,13 @@ impl ControlDir {
             check_same(win::file_id(&entry)? == id)?;
             win::remove(&entry)
         });
+        // Held open until it is gone, so that no other file gets its identity meanwhile.
         #[cfg(unix)]
-        let removed = unix::stat_at(&self.dir, name).and_then(|entry| {
+        let removed = unix::pin(&self.dir, name).and_then(|held| {
+            let entry = unix::stat(&held)?;
             self.check_plain(name, unix::kind(&entry))?;
             check_same(unix::info(&entry)?.id == id)?;
-            unix::remove(&self.dir, name)
+            self.remove_checked(name, &entry)
         });
         match removed {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -657,8 +729,80 @@ impl ControlDir {
         #[cfg(unix)]
         {
             self.check_is(file, name)?;
-            unix::remove(&self.dir, name)
+            self.remove_checked(name, &unix::stat_file(file)?)
         }
+    }
+
+    /// Removes the entry `name`, which was just seen to be `file`. Unix cannot remove by handle, and
+    /// the name may be taken meanwhile: the entry is first moved to a name that only this call
+    /// uses, and checked there. Another one is put back. A full disk skips the move.
+    #[cfg(unix)]
+    fn remove_checked(&self, name: &str, file: &rustix::fs::Stat) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = AFTER_CHECK.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let left = LeftName {
+            process: std::process::id(),
+            stamp,
+            next: NEXT.fetch_add(1, Ordering::Relaxed),
+        };
+        let aside = left.to_string();
+        #[cfg(any(test, feature = "test-support"))]
+        let renamed = match RENAME_FAILURE.with(|failure| failure.borrow_mut().take()) {
+            Some(error) => Err(error),
+            None => unix::rename(&self.dir, name, &aside),
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let renamed = unix::rename(&self.dir, name, &aside);
+        match renamed {
+            // A full disk may have no room for the new name. An unlink needs none, so the name
+            // is checked again and removed as it is.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                check_same(unix::same(file, &unix::stat_at(&self.dir, name)?))?;
+                return unix::remove(&self.dir, name);
+            }
+            renamed => renamed?,
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = ASIDE_FAILURE.with(|failure| failure.borrow_mut().take()) {
+            return Err(leaving(left, error));
+        }
+        let moved = unix::stat_at(&self.dir, &aside).map_err(|error| leaving(left, error))?;
+        if unix::same(file, &moved) {
+            return unix::remove(&self.dir, &aside).map_err(|error| leaving(left, error));
+        }
+        let back = self.put_back(&aside, name, unix::kind(&moved));
+        back.map_err(|error| leaving(left, error))?;
+        check_same(false)
+    }
+
+    /// Gives the entry `aside` its `name` again, never over another file. When it cannot, the
+    /// entry stays as `aside`, and the error says so.
+    #[cfg(unix)]
+    fn put_back(&self, aside: &str, name: &str, kind: Kind) -> io::Result<()> {
+        let back = match kind {
+            // A folder has no second name, and its rename replaces nothing but an empty folder.
+            Kind::Dir => unix::rename(&self.dir, aside, name),
+            _ => unix::link(&self.dir, aside, name).and_then(|()| unix::remove(&self.dir, aside)),
+        };
+        back.map_err(|error| {
+            let kept = self.path.join(aside);
+            io::Error::other(format!(
+                "another file had this name and is now {}: {error}",
+                kept.display()
+            ))
+        })
     }
 
     /// Unix names and removes by name, so another file under that name is left alone.
@@ -840,7 +984,7 @@ impl ControlDir {
                         "the signal changed while it was checked; left in place",
                     ));
                 }
-                unix::remove(&self.dir, name)?;
+                self.remove_checked(name, &checked)?;
             }
             Ok(signal)
         }
@@ -856,6 +1000,10 @@ thread_local! {
     /// to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once on Unix after the next file to be removed was checked under its name, to stand
+    /// in for a race.
+    pub static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -868,6 +1016,14 @@ thread_local! {
     /// Returned once by the next `name_new_file` (on Windows, also `reopen_new_file`), to stand in
     /// for a failure of naming the file.
     pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once by the next rename that moves a file aside on Unix, to stand in for a full
+    /// disk.
+    pub static RENAME_FAILURE: std::cell::RefCell<Option<io::Error>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once on Unix after the next file to be removed was set aside, to stand in for a
+    /// failure that leaves it there.
+    pub static ASIDE_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `has_entry`, to stand in for a failed look.
     pub static HAS_ENTRY_FAILURE: std::cell::RefCell<Option<io::Error>> =

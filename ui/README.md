@@ -295,6 +295,10 @@ HTTPS, incluindo o manifesto, os ícones e o service worker.
   adicionar à tela inicial. No iPhone, abra no Safari e toque em
   **Compartilhar** e **Adicionar à Tela de Início**.
 
+Sem rede, o aplicativo instalado abre um aviso de falta de conexão, no idioma do
+aparelho, com um link para tentar de novo. Nenhuma tela é guardada para uso sem rede:
+a abertura sempre vem do servidor.
+
 Ao receber o aviso de atualização, recarregue a página. O aviso continua ao trocar de
 conexão, e a versão nova só passa a valer quando uma página é aberta ou recarregada. Os arquivos da
 versão anterior ficam guardados enquanto uma janela ainda pode pedi-los e saem quando a única janela
