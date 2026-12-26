@@ -15,7 +15,9 @@ use std::{
 };
 
 use ads_contracts::RecordUpdateManifestV1;
-use ads_private_dir::{ControlDir, Identity, create_dir, is_held};
+use ads_private_dir::{
+    ControlDir, Identity, create_dir, is_held, product_root, same_name, starts_with,
+};
 use serde::Deserialize;
 
 mod copy;
@@ -133,37 +135,10 @@ impl Layout {
         self.root(&data_dir.join(&self.product_dir_name), protected)
     }
 
-    /// Accepts only an absolute, normalized path that ends in the product folder name and is
-    /// neither a drive root, nor a protected folder (such as the user profile), nor an ancestor of one.
+    /// The product root at `path`, if `product_root` accepts it.
     pub(crate) fn root(&self, path: &Path, protected: &[PathBuf]) -> io::Result<ProductRoot> {
-        let refuse = |why: &str| Err(io::Error::other(format!("refused product root: {why}")));
-        if path.as_os_str().is_empty() {
-            return refuse("empty");
-        }
-        if !path.is_absolute() {
-            return refuse("not absolute");
-        }
-        let mut normals = 0;
-        for component in path.components() {
-            match component {
-                Component::Normal(_) => normals += 1,
-                Component::ParentDir | Component::CurDir => return refuse("not normalized"),
-                _ => {}
-            }
-        }
-        // A drive or filesystem root has no normal component; the product folder plus its parent make two.
-        if normals < 2 || path.parent().is_none() {
-            return refuse("too close to the filesystem root");
-        }
-        let last = path.file_name().and_then(|name| name.to_str());
-        if !last.is_some_and(|name| same_name(name, &self.product_dir_name)) {
-            return refuse("not the product folder name");
-        }
-        if protected.iter().any(|guard| starts_with(guard, path)) {
-            return refuse("is or contains a protected folder");
-        }
         Ok(ProductRoot {
-            path: path.components().collect(),
+            path: product_root(path, &self.product_dir_name, protected)?,
             layout: self.clone(),
         })
     }
@@ -274,14 +249,7 @@ fn xdg_data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Opti
 
 /// Folders no product root may equal or contain.
 pub(crate) fn protected_folders() -> Vec<PathBuf> {
-    let mut folders = Vec::new();
-    for name in ["USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA"] {
-        if let Some(value) = env::var_os(name).filter(|value| !value.is_empty()) {
-            folders.push(PathBuf::from(value));
-        }
-    }
-    folders.extend(local_data_dir());
-    folders
+    ads_private_dir::protected_folders(local_data_dir())
 }
 
 /// Whether a failed check of an installed version may still succeed by asking again: the deadline
@@ -1140,27 +1108,6 @@ fn safe_name(name: &str, max: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn same_name(a: &str, b: &str) -> bool {
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
-/// Component-wise prefix test, case-insensitive on Windows.
-fn starts_with(path: &Path, prefix: &Path) -> bool {
-    let mut path = path.components();
-    prefix.components().all(|want| {
-        path.next().is_some_and(|got| {
-            same_name(
-                &got.as_os_str().to_string_lossy(),
-                &want.as_os_str().to_string_lossy(),
-            )
-        })
-    })
-}
-
 #[cfg(test)]
 mod transient_tests {
     #[test]
@@ -1168,6 +1115,19 @@ mod transient_tests {
         for code in [32, 33, 303] {
             let error = std::io::Error::from_raw_os_error(code);
             assert_eq!(super::is_transient(&error), cfg!(windows), "{code}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod root_rule_tests {
+    /// `ads-memory hooks-print` runs the same list.
+    #[test]
+    fn the_shared_data_folders_are_accepted_or_refused() {
+        let layout = super::Layout::load().unwrap();
+        for (data, accepted) in ads_private_dir::data_folder_cases(&std::env::temp_dir()) {
+            let root = layout.root_in(&data, &[]);
+            assert_eq!(root.is_ok(), accepted, "{data:?}");
         }
     }
 }

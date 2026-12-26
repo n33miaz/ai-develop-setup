@@ -14,8 +14,9 @@ use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_memory_cli::commands::{BAD_ARGUMENT, DONE, FAILED, REFUSED, Report};
 use ads_memory_cli::hook::Setup;
 use ads_memory_cli::hooks_print::answer;
+use ads_private_dir::{ControlDir, data_folder_cases};
 use serde_json::Value;
-use support::Fixture;
+use support::{FakeVault, Fixture};
 
 const TOOLS: [&str; 2] = ["claude", "codex"];
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ads-memory");
@@ -69,11 +70,28 @@ fn data_folder(fixture: &Fixture) -> PathBuf {
     data
 }
 
-/// The program at `path`, without a copy: a file just written may still be open in a process that
-/// another test starts.
-fn install(path: &Path) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::hard_link(PROGRAM, path).unwrap();
+/// The program where the installer puts it, which only the user can reach. On Unix another process
+/// writes the copy: a file written here may still be open in a process that another test starts.
+fn install(data: &Path) {
+    let program = stable(data);
+    let root = private_root(data);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        drop(root);
+        let copied = Command::new("cp").arg(PROGRAM).arg(&program).status();
+        assert!(copied.unwrap().success());
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let name = program.file_name().unwrap().to_str().unwrap();
+        root.publish(name, &fs::read(PROGRAM).unwrap()).unwrap();
+    }
+}
+
+fn private_root(data: &Path) -> ControlDir {
+    ControlDir::open_user_owned(stable(data).parent().unwrap(), true).unwrap()
 }
 
 fn stable(data: &Path) -> PathBuf {
@@ -114,7 +132,9 @@ fn shells(line: &str) -> Vec<Command> {
     let mut powershell = Command::new("powershell.exe");
     let script = format!("{line}\nif ($?) {{ exit 0 }}\nexit 1");
     powershell.args(["-NoProfile", "-Command", &script]);
-    vec![cmd, powershell]
+    let mut delayed = Command::new("cmd.exe");
+    delayed.args(["/V:ON", "/C"]).raw_arg(format!("\"{line}\""));
+    vec![cmd, powershell, delayed]
 }
 
 #[test]
@@ -185,7 +205,9 @@ fn the_program_is_the_stable_one_even_when_a_version_prints_it() {
     let stable = stable(&data);
     let name = stable.file_name().unwrap();
     let version = stable.with_file_name("versions").join("1.2.3").join(name);
-    install(&version);
+    private_root(&data);
+    fs::create_dir_all(version.parent().unwrap()).unwrap();
+    fs::hard_link(PROGRAM, &version).unwrap();
     for tool in TOOLS {
         let output = print(&version, tool, &data);
         let text = printed(&output);
@@ -197,7 +219,7 @@ fn the_program_is_the_stable_one_even_when_a_version_prints_it() {
     for (_, handler) in handlers(&claude) {
         assert_eq!(handler["command"], stable.to_str().unwrap());
     }
-    install(&stable);
+    install(&data);
     assert!(print(&version, "claude", &data).stderr.is_empty());
 }
 
@@ -205,9 +227,25 @@ fn the_program_is_the_stable_one_even_when_a_version_prints_it() {
 fn the_printed_commands_run_from_a_folder_with_a_space() {
     let fixture = Fixture::empty();
     let data = data_folder(&fixture);
-    install(&stable(&data));
+    install(&data);
+    run_printed(&data);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_printed_commands_run_when_the_data_folder_has_slashes() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    install(&data);
+    let root = fixture.root.to_str().unwrap();
+    run_printed(Path::new(&data.to_str().unwrap().replace('\\', "/")));
+    run_printed(Path::new(&format!("{root}/data folder")));
+}
+
+/// Starts what each tool would start for the data folder as `data` spells it.
+fn run_printed(data: &Path) {
     let mut commands = Vec::new();
-    for (_, handler) in handlers(&printed(&print(PROGRAM, "claude", &data))) {
+    for (_, handler) in handlers(&printed(&print(PROGRAM, "claude", data))) {
         let args = handler["args"].as_array().unwrap();
         let args: Vec<&str> = args.iter().map(|arg| arg.as_str().unwrap()).collect();
         assert_eq!(args, ["hook", "--tool", "claude"]);
@@ -215,18 +253,184 @@ fn the_printed_commands_run_from_a_folder_with_a_space() {
         command.args(args);
         commands.push(command);
     }
-    let codex = handlers(&printed(&print(PROGRAM, "codex", &data)));
+    let codex = handlers(&printed(&print(PROGRAM, "codex", data)));
     let line = codex[0].1["command"].as_str().unwrap();
     assert!(line.ends_with(" hook --tool codex"), "{line}");
     assert!(codex.iter().all(|(_, one)| one["command"] == line));
     commands.extend(shells(line));
     // `hook` is silent and exits with 0; a shell that does not find the program is not.
     for command in commands {
-        let output = with_data(command, &data).output().unwrap();
+        let output = with_data(command, data).output().unwrap();
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
     }
+}
+
+/// Asks for `tool` when the data folder of the user is `data`.
+fn ask_in(data: &Path, tool: &str) -> Result<Report, Report> {
+    let setup = Setup {
+        home: &data.join("ads"),
+        vault: &FakeVault::default(),
+    };
+    answer(&setup, &["--tool".into(), tool.into()], 0)
+}
+
+fn refused(data: &Path, reason: &str) {
+    for tool in TOOLS {
+        let output = print(PROGRAM, tool, data);
+        assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(text.contains(reason), "{text}");
+    }
+}
+
+const NOT_PRIVATE: &str = "only your account may have access to the program and its folder";
+
+/// Lets other accounts read `path`.
+fn share(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let mut icacls = Command::new("icacls");
+        icacls.arg(path).args(["/grant", "*S-1-1-0:RX"]);
+        assert!(icacls.output().unwrap().status.success());
+    }
+}
+
+fn link_folder(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `mklink` reads `/` as an option.
+        let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let mut mklink = Command::new("cmd.exe");
+        mklink.args(["/C", "mklink", "/J"]);
+        mklink.arg(native(link)).arg(native(target));
+        assert!(mklink.output().unwrap().status.success());
+    }
+}
+
+#[test]
+fn a_product_folder_that_the_installer_refuses_is_refused() {
+    let fixture = Fixture::empty();
+    let shared = data_folder(&fixture);
+    install(&shared);
+    for tool in TOOLS {
+        printed(&print(PROGRAM, tool, &shared));
+    }
+    share(stable(&shared).parent().unwrap());
+    refused(&shared, NOT_PRIVATE);
+
+    let target = fixture.root.join("target");
+    fs::create_dir(&target).unwrap();
+    install(&target);
+    let linked = fixture.root.join("linked");
+    fs::create_dir(&linked).unwrap();
+    let real = stable(&target);
+    let link = stable(&linked);
+    link_folder(link.parent().unwrap(), real.parent().unwrap());
+    refused(&linked, NOT_PRIVATE);
+}
+
+#[test]
+fn a_program_that_is_shared_or_a_link_is_refused() {
+    let fixture = Fixture::empty();
+    let shared = data_folder(&fixture);
+    install(&shared);
+    share(&stable(&shared));
+    refused(&shared, NOT_PRIVATE);
+
+    let linked = fixture.root.join("linked");
+    fs::create_dir(&linked).unwrap();
+    drop(private_root(&linked));
+    link_folder(&stable(&linked), &fixture.home);
+    refused(&linked, NOT_PRIVATE);
+
+    #[cfg(unix)]
+    {
+        let target = fixture.root.join("target");
+        fs::create_dir(&target).unwrap();
+        install(&target);
+        fs::remove_file(stable(&linked)).unwrap();
+        link_folder(&stable(&linked), &stable(&target));
+        refused(&linked, NOT_PRIVATE);
+    }
+}
+
+/// The installer runs the same list.
+#[test]
+fn the_shared_data_folders_are_accepted_or_refused() {
+    let fixture = Fixture::empty();
+    for (data, accepted) in data_folder_cases(&fixture.root) {
+        for tool in TOOLS {
+            match ask_in(&data, tool) {
+                Ok(_) => assert!(accepted, "{data:?}"),
+                Err(refused) => {
+                    assert!(!accepted, "{data:?}: {}", refused.text);
+                    assert_eq!(refused.code, FAILED);
+                    assert!(refused.text.contains("refused product root"), "{data:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_product_folder_that_holds_the_user_folder_is_refused() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    for tool in TOOLS {
+        let mut command = with_data(Command::new(PROGRAM), &data);
+        command.env("HOME", stable(&data).with_file_name("user"));
+        let output = command.args(["hooks-print", "--tool", tool]).output();
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(text.contains("refused product root"), "{text}");
+    }
+}
+
+#[test]
+fn a_path_with_a_placeholder_of_the_tool_is_refused() {
+    let fixture = Fixture::empty();
+    for name in ["${CLAUDE_PROJECT_DIR}", "a ${user_config.x} b", "a${"] {
+        for tool in TOOLS {
+            let refused = ask_in(&fixture.root.join(name), tool).unwrap_err();
+            assert_eq!(refused.code, FAILED, "{name}");
+            assert!(refused.text.contains("would change"), "{}", refused.text);
+        }
+    }
+}
+
+/// With delayed expansion, cmd takes `!` as the sign of a variable even inside quotes.
+#[cfg(windows)]
+#[test]
+fn a_path_that_delayed_expansion_changes_is_refused_for_a_shell() {
+    use std::os::windows::process::CommandExt;
+    let fixture = Fixture::empty();
+    let data = fixture.root.join("a!x! b");
+    fs::create_dir(&data).unwrap();
+    install(&data);
+    let (root, exe) = (fixture.root.to_str().unwrap(), stable(&data));
+    let exe = exe.file_name().unwrap().to_str().unwrap();
+    let line = format!(r#"{root}\"a!x! b"\ai-develop-setup\{exe} hook --tool codex"#);
+    for (mode, runs) in [("/V:OFF", true), ("/V:ON", false)] {
+        let mut cmd = with_data(Command::new("cmd.exe"), &data);
+        let output = cmd.args([mode, "/C"]).raw_arg(format!("\"{line}\""));
+        let output = output.output().unwrap();
+        assert_eq!(output.status.success(), runs, "{mode}: {output:?}");
+    }
+    let refused = ask_in(&data, "codex").unwrap_err();
+    assert_eq!(refused.code, FAILED);
+    assert!(refused.text.contains("would change"), "{}", refused.text);
+    assert!(ask_in(&data, "claude").is_ok());
 }
 
 /// Whether reading a file here changes its access time, which not every system keeps.

@@ -16,6 +16,11 @@ mod unix;
 #[path = "platform/win.rs"]
 mod win;
 
+mod product;
+#[cfg(any(test, feature = "test-support"))]
+pub use product::data_folder_cases;
+pub use product::{product_root, protected_folders, same_name, starts_with};
+
 use std::{
     ffi::OsString,
     fs::{self, File},
