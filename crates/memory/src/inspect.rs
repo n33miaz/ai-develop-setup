@@ -376,6 +376,25 @@ mod tests {
         assert_eq!((waited, pauses), (Ok(()), 1));
     }
 
+    #[test]
+    fn a_short_read_of_the_header_is_looked_at_again() {
+        let folder = folder("short");
+        put(&folder, NAME, &header(OURS));
+        let (mut reads, mut pauses) = (0, 0);
+        let read = |folder: &ControlDir, name: &str| {
+            reads += 1;
+            if reads > 1 {
+                return first_bytes(folder, name);
+            }
+            start_of(|bytes| {
+                bytes[..68].copy_from_slice(&header(OURS)[..68]);
+                Ok(68)
+            })
+        };
+        let waited = wait_with(&folder, NAME, far(), read, || pauses += 1);
+        assert_eq!((waited, pauses), (Ok(()), 1));
+    }
+
     /// The files that are looked at are of the held folder, wherever its path leads by now.
     #[test]
     fn a_link_that_changes_does_not_move_the_look() {
