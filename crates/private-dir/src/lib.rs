@@ -632,6 +632,10 @@ impl ControlDir {
         self.check_name(to)?;
         #[cfg(windows)]
         {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(error) = LINK_FAILURE.with(|failure| failure.borrow_mut().take()) {
+                return Err(error);
+            }
             win::rename(file, &self.dir, to, false)
         }
         #[cfg(unix)]
@@ -861,7 +865,8 @@ thread_local! {
     /// Runs once before the next `create_new_file`, with the path of the file.
     pub static BEFORE_CREATE: std::cell::RefCell<Option<PathHook>> =
         const { std::cell::RefCell::new(None) };
-    /// Returned once by the next `name_new_file` on Unix, to stand in for a disk without hard links.
+    /// Returned once by the next `name_new_file` (on Windows, also `reopen_new_file`), to stand in
+    /// for a failure of naming the file.
     pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `has_entry`, to stand in for a failed look.

@@ -998,6 +998,42 @@ fn a_target_name_that_windows_reads_as_another_is_refused() {
 }
 
 #[test]
+fn a_target_written_as_a_folder_is_refused() {
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let before = names(&folder);
+    for end in ["/", "//", "/."] {
+        let mut target = folder.join("out.jsonl").into_os_string();
+        target.push(end);
+        let (policy, all) = (policy(true, &[]), Filter::default());
+        let done = export(&store, &policy, &all, Path::new(&target), PAGE);
+        assert_eq!(done, Err(MemoryError::InvalidPath.into()), "{end}");
+        assert_eq!(names(&folder), before, "{end}");
+    }
+}
+
+/// Windows renames the file, so no answer of that step is about hard links.
+#[cfg(windows)]
+#[test]
+fn a_failed_rename_is_not_reported_as_a_disk_without_hard_links() {
+    const INVALID_FUNCTION: i32 = 1;
+    let folder = folder();
+    let mut store = open(&folder);
+    store.write(&many()).unwrap();
+    let before = names(&folder);
+    let failure = std::io::Error::from_raw_os_error(INVALID_FUNCTION);
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let (policy, all) = (policy(true, &[]), Filter::default());
+    let done = export(&store, &policy, &all, &folder.join("out.jsonl"), PAGE);
+    assert!(
+        matches!(done, Err(ExportError::Store(MemoryError::Storage(_)))),
+        "{done:?}"
+    );
+    assert_eq!(names(&folder), before);
+}
+
+#[test]
 fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
     let folder = folder();
     let mut store = open(&folder);
