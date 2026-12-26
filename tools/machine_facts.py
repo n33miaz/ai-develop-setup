@@ -5,6 +5,7 @@ console of the human gets from the Windows registry. The sheet never carries a p
 user name. Parameters live in `defaults/machine-facts.toml`; see `docs/machine-facts.md`.
 
   python tools/machine_facts.py [--out FILE] [--max-bytes N] [--binary NAME]...
+  python tools/machine_facts.py compose --kind executor|coordination --sheet FILE < PROMPT
 """
 
 import argparse
@@ -20,6 +21,7 @@ CONFIG = Path(__file__).resolve().parent.parent / "defaults" / "machine-facts.to
 UNKNOWN = "unknown"
 OMITTED = "(lines omitted: size cap)"
 PROBE_ARG = "/ads-probe"
+POINTER = "Machine facts: read %s before writing shell commands for this machine."
 PS_PROBE = "'{0} {1}' -f $PSVersionTable.PSVersion, [Console]::OutputEncoding.WebName"
 REGISTRY_PATHS = (
     ("HKEY_LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
@@ -220,6 +222,19 @@ def render(lines, max_bytes):
     return "".join(line + "\n" for line in kept + [OMITTED])
 
 
+def compose(prompt, kind, sheet, max_bytes):
+    """`prompt` plus the sheet block (executor) or a pointer to it (coordination)."""
+    try:
+        lines = Path(sheet).read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except FileNotFoundError:
+        return prompt
+    if not lines:
+        return prompt
+    block = render(lines, max_bytes) if kind == "executor" else POINTER % sheet + "\n"
+    head = prompt.rstrip("\r\n")
+    return head + "\n\n" + block if head else block
+
+
 def positive(value):
     number = int(value)
     if number <= 0:
@@ -227,7 +242,34 @@ def positive(value):
     return number
 
 
+def compose_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="machine_facts.py compose",
+        description="Read a prompt from stdin and write it with the sheet to stdout.",
+    )
+    parser.add_argument("--kind", choices=("executor", "coordination"), required=True)
+    parser.add_argument("--sheet", required=True, help="sheet file; missing changes nothing")
+    parser.add_argument("--config", type=Path, default=CONFIG)
+    parser.add_argument("--max-bytes", type=positive)
+    args = parser.parse_args(argv)
+
+    config = load_config(args.config)
+    inject = config.get("prompt", {}).get("inject", True)
+    if not isinstance(inject, bool):
+        parser.error("prompt.inject must be true or false")
+    # surrogateescape: bytes that are not UTF-8 come out as they went in.
+    prompt = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+    if inject:
+        max_bytes = args.max_bytes or config["sheet"]["max_bytes"]
+        prompt = compose(prompt, args.kind, args.sheet, max_bytes)
+    sys.stdout.buffer.write(prompt.encode("utf-8", "surrogateescape"))
+    return 0
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["compose"]:
+        return compose_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, default=CONFIG)
     parser.add_argument("--out", type=Path, help="write the sheet here instead of stdout")
