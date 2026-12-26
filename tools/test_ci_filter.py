@@ -7,8 +7,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import ci_reuse
 from workflow_testkit import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_jobs
@@ -145,6 +147,7 @@ class PathFilterTest(unittest.TestCase):
             "tools/start-web-terminal.ps1": {"shell"},
             ".github/scripts/run-unelevated.ps1": {"shell"},
             "tools/test-start-web-terminal.ps1": {"shell"},
+            "tools/test_ci_unelevated.py": {"shell"},
             "tools/check_script.py": {"launcher"},
             "tools/check_script.ps1": {"launcher"},
             "tools/machine_facts.py": {"launcher"},
@@ -173,19 +176,21 @@ class PathFilterTest(unittest.TestCase):
 
 SHA = "a" * 40
 RUN_ID = 100
+PULL = "7"
+REPOSITORY = 500
 
 
 def ci_run(number, conclusion="success", **changes):
     run = {
         "id": number, "event": "pull_request", "head_sha": SHA, "head_branch": "ci/x", "run_attempt": 1,
-        "status": "completed", "conclusion": conclusion,
+        "status": "completed", "conclusion": conclusion, "head_repository": {"id": REPOSITORY},
     }
     run.update(changes)
     return run
 
 
-def ci_jobs(base="develop", verdict="success", rust="success", secrets="success", changes="success"):
-    steps = [{"name": "Set up job"}, {"name": ci_reuse.STEP_NAME % base, "conclusion": "success"}]
+def ci_jobs(base="develop", pull=PULL, verdict="success", rust="success", secrets="success", changes="success"):
+    steps = [{"name": "Set up job"}, {"name": ci_reuse.STEP_NAME % (pull, base), "conclusion": "success"}]
     results = {"rust": rust, "secrets": secrets, "ci-ok": verdict}
     return [{"name": "changes", "conclusion": changes, "steps": steps}] + [
         {"name": name, "conclusion": result, "steps": []} for name, result in results.items()
@@ -197,12 +202,12 @@ def reused_jobs(**changes):
 
 
 class ReuseTest(unittest.TestCase):
-    def decide(self, runs, jobs=None, edit="true", base="develop", total=None, listed=None, attempt="1"):
+    def decide(self, runs, jobs=None, edit="true", base="develop", total=None, listed=None, attempt="1", **values):
         """Answer of the script, its log and the paths it asked the API for."""
         jobs = {1: ci_jobs()} if jobs is None else jobs
         asked = []
 
-        def fetch(path):
+        def fetch(path, timeout):
             asked.append(path)
             if path.startswith("actions/workflows/"):
                 if isinstance(runs, Exception):
@@ -213,8 +218,9 @@ class ReuseTest(unittest.TestCase):
 
         env = {
             "SAME_COMMIT_EDIT": edit, "HEAD_SHA": SHA, "HEAD_REF": "ci/x", "BASE_REF": base, "GITHUB_RUN_ID": str(RUN_ID),
-            "GITHUB_RUN_ATTEMPT": attempt,
+            "GITHUB_RUN_ATTEMPT": attempt, "PR_NUMBER": PULL, "HEAD_REPO_ID": str(REPOSITORY),
         }
+        env.update(values)
         log = io.StringIO()
         return ci_reuse.decide(env, fetch, log), log.getvalue(), asked
 
@@ -264,6 +270,70 @@ class ReuseTest(unittest.TestCase):
         ):
             with self.subTest(label):
                 self.assertFalse(self.decide(runs, jobs)[0])
+
+    def test_a_run_of_another_pull_request_is_no_proof(self):
+        self.assertFalse(self.decide([ci_run(1)], {1: ci_jobs(pull="8")})[0])
+        # The number is compared whole.
+        self.assertFalse(self.decide([ci_run(1)], {1: ci_jobs(pull="77")})[0])
+        self.assertFalse(self.decide([ci_run(2), ci_run(1)], {1: ci_jobs(), 2: ci_jobs(pull="8")})[0])
+
+    def test_two_forks_with_the_same_branch_name_do_not_share_a_run(self):
+        other = ci_run(2, head_repository={"id": REPOSITORY + 1})
+        jobs = {1: ci_jobs(), 2: ci_jobs()}
+        self.assertFalse(self.decide([other], jobs)[0])
+        reuse, log, asked = self.decide([other, ci_run(1)], jobs)
+        self.assertTrue(reuse, log)
+        self.assertIn("execução 1 verde", log)
+        self.assertNotIn("actions/runs/2/jobs?per_page=100", asked)
+
+    def test_everything_runs_when_the_pull_request_is_unknown(self):
+        for values in ({"PR_NUMBER": ""}, {"HEAD_REPO_ID": ""}):
+            with self.subTest(values):
+                self.assertFalse(self.decide([ci_run(1)], {1: ci_jobs(pull="")}, **values)[0])
+        self.assertFalse(self.decide([ci_run(1, head_repository=None)])[0])
+
+    def decide_slowly(self, delay, reuses):
+        """Answer after `reuses` text edits of one green run, and the seconds that a fake clock counted."""
+        now = [1000.0]
+        runs = [ci_run(number) for number in range(1, reuses + 2)]
+
+        def fetch(path, timeout):
+            now[0] += min(delay, timeout)
+            if delay > timeout:
+                raise TimeoutError
+            if path.startswith("actions/workflows/"):
+                return {"total_count": len(runs), "workflow_runs": runs}
+            found = ci_jobs() if path.split("/")[2] == "1" else reused_jobs()
+            return {"total_count": len(found), "jobs": found}
+
+        env = {
+            "SAME_COMMIT_EDIT": "true", "HEAD_SHA": SHA, "HEAD_REF": "ci/x", "BASE_REF": "develop", "PR_NUMBER": PULL,
+            "HEAD_REPO_ID": str(REPOSITORY), "GITHUB_RUN_ID": str(RUN_ID), "GITHUB_RUN_ATTEMPT": "1",
+        }
+        with mock.patch("time.monotonic", lambda: now[0]):
+            return ci_reuse.decide(env, fetch, io.StringIO()), now[0] - 1000
+
+    def test_the_whole_search_has_one_deadline(self):
+        for delay in (1, 7, 14, 1000):
+            with self.subTest(delay):
+                reuse, spent = self.decide_slowly(delay, reuses=98)
+                self.assertFalse(reuse)
+                self.assertLessEqual(spent, ci_reuse.SEARCH_SECONDS)
+        self.assertEqual(self.decide_slowly(0.1, reuses=98)[0], True)
+
+    def test_the_deadline_leaves_most_of_the_job_to_the_path_filter(self):
+        job = workflow_jobs(WORKFLOWS / "ci.yml")[1]["changes"]
+        minutes = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", job)[1])
+        self.assertLessEqual(ci_reuse.SEARCH_SECONDS * 2, minutes * 60)
+
+    def test_a_request_that_never_ends_is_left_behind(self):
+        never = threading.Event()
+        self.addCleanup(never.set)
+        with self.assertRaises(TimeoutError):
+            ci_reuse.within(0.01, never.wait)
+        self.assertEqual(ci_reuse.within(5, lambda: "answer"), "answer")
+        with self.assertRaises(KeyError):
+            ci_reuse.within(5, lambda: {}["gone"])
 
     def test_runs_that_did_nothing_do_not_hide_the_green_one(self):
         runs = [ci_run(3, "cancelled"), ci_run(2, "skipped"), ci_run(1)]
@@ -326,7 +396,7 @@ class ReuseTest(unittest.TestCase):
             output = Path(folder) / "output"
             env = dict(
                 os.environ, SAME_COMMIT_EDIT="true", HEAD_SHA=SHA, HEAD_REF="x", BASE_REF="develop", GITHUB_RUN_ID="9",
-                GITHUB_RUN_ATTEMPT="1", GITHUB_OUTPUT=str(output), GITHUB_API_URL="http://127.0.0.1:9", GITHUB_REPOSITORY="a/b",
+                GITHUB_RUN_ATTEMPT="1", PR_NUMBER=PULL, HEAD_REPO_ID=str(REPOSITORY), GITHUB_OUTPUT=str(output), GITHUB_API_URL="http://127.0.0.1:9", GITHUB_REPOSITORY="a/b",
                 GITHUB_TOKEN="synthetic", no_proxy="*",
             )
             subprocess.run([sys.executable, str(ROOT / "tools/ci_reuse.py")], env=env, check=True, capture_output=True)
@@ -374,7 +444,9 @@ class RepeatedRunLayoutTest(unittest.TestCase):
 
     def test_the_answer_reaches_every_job_that_depends_only_on_the_commit(self):
         changes = self.jobs["changes"]
-        self.assertIn("      - name: %s\n" % (ci_reuse.STEP_NAME % "${{ github.base_ref }}"), changes)
+        self.assertIn("      - name: %s\n" % (ci_reuse.STEP_NAME % ("${{ github.event.pull_request.number }}", "${{ github.base_ref }}")), changes)
+        self.assertIn("          PR_NUMBER: ${{ github.event.pull_request.number }}\n", changes)
+        self.assertIn("          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", changes)
         self.assertIn("      reuse: ${{ steps.reuse.outputs.reuse }}\n", changes)
         self.assertIn("          SAME_COMMIT_EDIT: ${{ %s }}\n" % SAME_COMMIT_EDIT, changes)
         # Without the filter step every output is empty, and an empty output selects no job.

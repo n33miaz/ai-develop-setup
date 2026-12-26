@@ -1,30 +1,75 @@
 """Decide whether a text edit of a pull request may reuse a green CI run of the same commit.
 
 Writes `reuse=true` or `reuse=false` to GITHUB_OUTPUT. The answer is true only for an edit that keeps the base, when the
-newest earlier full run of the same commit, branch and base branch ended green and no full run failed when started again.
-A run that was itself a reuse is no proof, and a run started again always runs everything. In any doubt the answer is false and everything runs.
+newest earlier full run of the same commit, pull request and base branch ended green and no full run failed when started again.
+A run that was itself a reuse is no proof, and a run started again always runs everything. The whole search has one time
+limit. In any doubt the answer is false and everything runs.
 """
 
 import json
 import os
 import sys
+import threading
+import time
 import urllib.parse
 import urllib.request
 
-# The API shows the current base of a pull request, not the one a run used. This step name records it in each run.
-STEP_NAME = "Reaproveitar a execução verde deste commit (base %s)"
+# The API shows the current base of a pull request, not the one a run used, and names no pull request for a run of a
+# fork. This step name records both, the number and the base, in each run.
+STEP_NAME = "Reaproveitar a execução verde deste commit (PR %s, base %s)"
 # Jobs that every full run has and a reuse skips.
 PROOF_JOBS = ("rust", "secrets")
+# Limit of one request and of the whole search. The job `changes` still has to filter the paths after it.
 TIMEOUT_SECONDS = 15
+SEARCH_SECONDS = 60
 
 
-def api(path):
+def within(seconds, action):
+    """Result of the action, or TimeoutError after the time. The limit of `urlopen` covers each read, not the sum."""
+    ended = []
+
+    def run():
+        try:
+            ended.append((action(), None))
+        except Exception as error:
+            ended.append((None, error))
+
+    # A thread left behind does not hold the end of the script.
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not ended:
+        raise TimeoutError
+    result, error = ended[0]
+    if error:
+        raise error
+    return result
+
+
+def with_deadline(fetch):
+    """The same question to the API, with one deadline for all the requests together."""
+    end = time.monotonic() + SEARCH_SECONDS
+
+    def ask(path):
+        left = end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return fetch(path, min(left, TIMEOUT_SECONDS))
+
+    return ask
+
+
+def api(path, timeout):
     request = urllib.request.Request(
         f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
         headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"},
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
-        return json.load(answer)
+
+    def load():
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return json.load(answer)
+
+    return within(timeout, load)
 
 
 def jobs_of(run, fetch):
@@ -47,6 +92,8 @@ def is_reuse(jobs):
 def green_run(env, fetch):
     """The full run to reuse, or None, and the reason."""
     sha, branch, current = env["HEAD_SHA"], env["HEAD_REF"], int(env["GITHUB_RUN_ID"])
+    # Two forks may use the same branch name, and one branch may have had another pull request.
+    pull, repository = int(env["PR_NUMBER"]), int(env["HEAD_REPO_ID"])
     query = urllib.parse.urlencode({"event": "pull_request", "head_sha": sha, "per_page": 100})
     answer = fetch(f"actions/workflows/ci.yml/runs?{query}")
     if answer["total_count"] != len(answer["workflow_runs"]):
@@ -56,6 +103,7 @@ def green_run(env, fetch):
         for run in answer["workflow_runs"]
         if run["id"] != current
         and (run["head_sha"], run["head_branch"], run["event"]) == (sha, branch, "pull_request")
+        and run["head_repository"]["id"] == repository
     ]
     proof = None
     for run in sorted(runs, key=lambda run: run["id"], reverse=True):
@@ -84,8 +132,8 @@ def green_run(env, fetch):
             if results.get(name) != "success":
                 return None, f"{label} sem {name} verde"
         steps = [step["name"] for job in jobs if job["name"] == "changes" for step in job["steps"]]
-        if STEP_NAME % env["BASE_REF"] not in steps:
-            return None, f"{label} não registra a mesma base"
+        if STEP_NAME % (pull, env["BASE_REF"]) not in steps:
+            return None, f"{label} não registra o mesmo PR e a mesma base"
         proof = run
     if proof:
         return proof, f"execução {proof['id']} verde"
@@ -101,7 +149,7 @@ def decide(env, fetch, log):
         print("Execução iniciada de novo: roda tudo.", file=log)
         return False
     try:
-        run, reason = green_run(env, fetch)
+        run, reason = green_run(env, with_deadline(fetch))
     except Exception as error:  # Any failure of the question means "run everything", never "skip".
         run, reason = None, f"a pergunta à API falhou ({type(error).__name__})"
     print(f"{reason}: {'reaproveita' if run else 'roda tudo'}.", file=log)

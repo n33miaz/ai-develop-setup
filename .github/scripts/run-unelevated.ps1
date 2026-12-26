@@ -31,7 +31,10 @@ Set-Content -Encoding ascii -LiteralPath $command -Value @(
     "move /y `"$code.tmp`" `"$code`" > nul"
 )
 
-runas.exe /trustlevel:0x20000 "cmd.exe /d /c $command"
+# O caminho pode ter espaco. O `runas` recebe `\"` como aspas; o `cmd /s` tira o par de fora e fica com o de dentro.
+# O PowerShell 7 escaparia essas barras de novo; o 5.1 ignora a variavel.
+$PSNativeCommandArgumentPassing = 'Legacy'
+runas.exe /trustlevel:0x20000 "cmd.exe /d /s /c \`"\`"$command\`"\`""
 if ($LASTEXITCODE -ne 0) { throw "runas falhou com o codigo $LASTEXITCODE." }
 $timer = [Diagnostics.Stopwatch]::StartNew()
 while (!(Test-Path -LiteralPath $code) -and $timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {

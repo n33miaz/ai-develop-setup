@@ -212,14 +212,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # O nome do passo registra a base de cada execução; tools/ci_reuse.py o procura.
-      - name: Reaproveitar a execução verde deste commit (base ${{ github.base_ref }})
+      # O nome do passo registra o PR e a base de cada execução; tools/ci_reuse.py o procura.
+      - name: Reaproveitar a execução verde deste commit (PR ${{ github.event.pull_request.number }}, base ${{ github.base_ref }})
         id: reuse
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SAME_COMMIT_EDIT: ${{ github.event.action == 'edited' && !github.event.changes.base }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
         run: python3 tools/ci_reuse.py
       # Sem este passo as saídas ficam vazias e nenhum job condicional roda.
@@ -235,7 +237,7 @@ jobs:
           PUSH_AFTER_SHA: ${{ github.sha }}
           # O núcleo embute arquivos de `defaults/`: os cinco jobs que o compilam aceitam a pasta inteira, sem lista de nomes.
           # Casca: janela, interface, processos do teste, iniciador do terminal web, dependências e entradas da compilação.
-          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|ui/|tools/(smoke_desktop|check_web_terminal_origin)\.py$|tools/(test-)?start-web-terminal\.ps1$|\.github/scripts/run-unelevated\.ps1$|crates/contracts/|crates/e2e/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          SHELL_PATHS: '^(crates/(shell|launcher|daemon|ptyhost)/|crates/(child-env|core|storage|testkit|private-dir)/|crates/adapters/(api|antigravity|claude|codex|vault|fs)/|ui/|tools/(smoke_desktop|check_web_terminal_origin)\.py$|tools/(test-)?start-web-terminal\.ps1$|tools/test_ci_unelevated\.py$|\.github/scripts/run-unelevated\.ps1$|crates/contracts/|crates/e2e/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Interface: ela mesma e o que ela lê dos contratos (tipos gerados e os Schemas do teste de contrato).
           UI_PATHS: '^(ui/|contracts/generated/|contracts/schemas/)'
           # Contratos: os Schemas e as ferramentas, os tipos Rust gerados deles e o que muda a forma como o rustfmt os escreve.
@@ -408,6 +410,8 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+      - name: Testar o script que roda testes sem elevação
+        run: python -B -m unittest discover -s tools -p 'test_ci_unelevated.py' -v
       - name: Testar os bloqueios do iniciador do terminal web
         shell: powershell
         run: .github/scripts/run-unelevated.ps1 -Script tools/test-start-web-terminal.ps1 -LastLine 'Only the effective Vite origin reaches the build step.'
