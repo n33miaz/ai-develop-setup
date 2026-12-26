@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, de};
 
-use super::shell::{Dialect, parse};
+use super::shell::{Dialect, Script, parse};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
@@ -374,6 +374,13 @@ impl RolePolicy {
         };
         let script = parse(input, dialect, DEPTH);
         *unread |= script.incomplete;
+        // What substitutions run: all commands but the top-level ones.
+        let mut substituted = script.commands.clone();
+        for top in parse(input, dialect, 0).commands {
+            if let Some(at) = substituted.iter().position(|c| *c == top) {
+                substituted.remove(at);
+            }
+        }
         for words in &script.commands {
             let words = bare(words);
             let Some(first) = words.first() else {
@@ -389,7 +396,7 @@ impl RolePolicy {
                 let words = bare(&words[start..]);
                 let rule = self
                     .command(session, words)
-                    .or_else(|| self.commit(words, &script.commands, &script.bodies))
+                    .or_else(|| self.commit(words, &script, &substituted))
                     .or_else(|| {
                         self.nested(session, words, &script.bodies, dialect, depth, unread)
                     });
@@ -465,7 +472,12 @@ impl RolePolicy {
         })
     }
 
-    fn commit(&self, words: &[String], all: &[Vec<String>], bodies: &[String]) -> Option<Rule> {
+    fn commit(
+        &self,
+        words: &[String],
+        script: &Script,
+        substituted: &[Vec<String>],
+    ) -> Option<Rule> {
         let args = self.arguments(words, &["git".to_owned(), "commit".to_owned()])?;
         let mut rest = args.iter();
         let mut from_stdin = false;
@@ -490,15 +502,21 @@ impl RolePolicy {
                 }
             }
         }
-        // A message built by a substitution or a pipe is in a body or in another command.
+        // A message built by a pipe or a substitution is in another command or in a body.
         // `printf` and `echo -e` turn a written `\n` into a line break.
-        let piped = from_stdin
-            && all
+        let written = |commands: &[Vec<String>]| {
+            commands
                 .iter()
                 .flatten()
-                .any(|w| self.has_trailer(&w.replace("\\n", "\n")));
-        (piped || args.iter().chain(bodies).any(|t| self.has_trailer(t)))
-            .then_some(Rule::CoauthorTrailer)
+                .any(|w| self.has_trailer(&w.replace("\\n", "\n")))
+        };
+        let built = (from_stdin && written(&script.commands)) || written(substituted);
+        (built
+            || args
+                .iter()
+                .chain(&script.bodies)
+                .any(|t| self.has_trailer(t)))
+        .then_some(Rule::CoauthorTrailer)
     }
 
     /// Commands handed to another shell, to `eval` or run from a script file.

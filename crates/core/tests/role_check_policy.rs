@@ -166,6 +166,38 @@ fn coauthor_trailers_are_denied_for_every_role() {
 }
 
 #[test]
+fn coauthor_trailers_from_substitutions_are_denied() {
+    for_every_role(
+        &[
+            "git commit -m \"$(echo 'Co-authored-by: A <a@example.com>')\"",
+            "git commit -m 'fix: x' -m \"$(printf 'Co-authored-by: A')\"",
+            "git commit -m \"fix: x$(printf '\\n\\nCo-authored-by: A')\"",
+            "git commit -m 'fix: x' $(echo 'Co-authored-by: A <a@example.com>')",
+            "git commit -m \"`echo 'Co-authored-by: A'`\"",
+            "git commit --trailer=\"$(echo Co-authored-by: A)\" -m x",
+            "git commit -F <(echo 'Co-authored-by: A')",
+            "bash -c 'git commit -m \"$(echo Co-authored-by: A)\"'",
+            "echo 'Co-authored-by: A'; git commit -m \"$(echo 'Co-authored-by: A')\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["git commit -m \"$(Write-Output 'Co-authored-by: A')\""],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &[
+            "git commit -m \"$(cat notes.txt)\"",
+            "git log --grep 'Co-authored-by:' && git commit -m \"$(date)\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
 fn forbidden_commit_flags_are_denied() {
     for_every_role(
         &[
