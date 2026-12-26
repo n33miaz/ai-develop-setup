@@ -8,16 +8,8 @@ const NO_HOME: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-home");
 /// Absolute on every system; never written.
 const TARGET: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/none.jsonl");
 
-const UNFINISHED: [&str; 7] = [
-    "spool",
-    "hooks-print",
-    "prune",
-    "backup",
-    "restore",
-    "health",
-    "import",
-];
-const READY: [&str; 3] = ["search", "export", "delete"];
+const UNFINISHED: [&str; 5] = ["spool", "hooks-print", "backup", "restore", "import"];
+const READY: [&str; 5] = ["search", "export", "delete", "health", "prune"];
 
 fn run(args: &[&str], input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))

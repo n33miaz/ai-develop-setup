@@ -15,10 +15,10 @@ fn main() -> ExitCode {
         Some("search") => commands::run(commands::search::answer, &args),
         Some("export") => commands::run(commands::export::answer, &args),
         Some("delete") => commands::run(commands::delete::answer, &args),
-        Some("prune") => commands::prune::run(&args),
+        Some("prune") => commands::run(commands::prune::answer, &args),
         Some("backup") => commands::backup::run(&args),
         Some("restore") => commands::restore::run(&args),
-        Some("health") => commands::health::run(&args),
+        Some("health") => commands::run(commands::health::answer, &args),
         Some("import") => commands::import::run(&args),
         _ => ads_memory_cli::usage(),
     }
