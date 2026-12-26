@@ -51,9 +51,13 @@ wait_drawn() {
   done
   drawn="between $((10#${before:-0})) and $((10#$(basename "$found" .png))) ms"
   sleep 2
-  shot "$work/$shape.png"
-  sips -r "$turned" "$work/$shape.png" --out "$out/$shape.png" >/dev/null
-  layout "$shape"
+  # `wait_drawn ... || fail` turns `set -e` off in here.
+  if ! { shot "$work/$shape.png" &&
+    sips -r "$turned" "$work/$shape.png" --out "$out/$shape.png" >/dev/null &&
+    layout "$shape"; }; then
+    report "no picture in $shape"
+    return 1
+  fi
 }
 launch() { pid=$(xcrun simctl launch "$device" "$app" | awk '{ print $NF }'); }
 # Turns the device with the menu of the Simulator, which needs a window and permission to drive it.
@@ -98,12 +102,12 @@ report "package: $(($(du -sk "$bundle" | cut -f 1) * 1024)) bytes, $(stat -f %z 
 xcrun simctl install "$device" "$bundle"
 start=$(now)
 launch
-wait_drawn portrait "$start" "$limit" || fail "the interface text did not appear in $limit s"
+wait_drawn portrait "$start" "$limit" || fail "the interface text or its picture did not appear in $limit s"
 report "start to drawn interface: $drawn"
 sleep 5
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (portrait)"
 
 rotate >/dev/null || fail "the simulator did not turn"
-wait_drawn landscape "$(now)" "$limit" || fail "the interface text did not appear in landscape"
+wait_drawn landscape "$(now)" "$limit" || fail "the interface text or its picture did not appear in landscape"
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (end of the run)"
 report "OPENED"
