@@ -154,6 +154,48 @@ fn a_full_disk_keeps_a_file_that_takes_the_name_after_the_check() {
     }
 }
 
+fn fail_after_the_move() {
+    let failure = io::ErrorKind::PermissionDenied.into();
+    ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+}
+
+#[test]
+fn a_removal_that_fails_after_the_move_names_what_it_left() {
+    for (label, remove) in REMOVALS {
+        let folder = Folder::new(label);
+        let file = folder.0.create_new_file(NAME).unwrap();
+        fail_after_the_move();
+        let error = remove(&folder.0, &file).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{label}");
+        let left = left_name(&error).expect(label).to_string();
+        assert!(error.to_string().contains(&left), "{label}");
+        assert_eq!(folder.names(), [left.as_str()], "{label}");
+    }
+}
+
+/// Whether this process has the file at `path` open.
+#[cfg(target_os = "linux")]
+fn is_open(path: &Path) -> bool {
+    let handles = fs::read_dir("/proc/self/fd").unwrap();
+    let mut targets = handles.filter_map(|handle| fs::read_link(handle.ok()?.path()).ok());
+    targets.any(|target| target == path)
+}
+
+/// An open file keeps its identity to itself, so the check cannot pass for a later file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_is_held_open_from_its_check_to_its_removal() {
+    let folder = Folder::new("held");
+    let id = created_id(&folder.0.create_new_file(NAME).unwrap()).unwrap();
+    let path = folder.path(NAME);
+    let held = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = held.clone();
+    let look = move || seen.set(is_open(&path));
+    AFTER_CHECK.with(|hook| *hook.borrow_mut() = Some(Box::new(look)));
+    assert!(folder.0.remove_file(NAME, id).unwrap());
+    assert!(held.get());
+}
+
 #[test]
 fn another_rename_failure_leaves_the_file() {
     for (label, remove) in REMOVALS {
