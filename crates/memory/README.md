@@ -60,7 +60,7 @@ Com `backup.recovery_code = "required"`, só um código confirmado libera a cóp
 
 `restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
-Só uma restauração por vez mexe na chave: da primeira leitura do cofre até o fim, `restore` segura `memory-key.lock` na pasta privada do usuário, a mesma trava com que o `hook` cria a chave e com que ele e os comandos a leem. Quem não consegue a trava em cerca de 200 ms é recusado; o evento de um `hook` nesse intervalo é contado como perdido. Se o cofre já tem a chave, a restauração nunca a retira e divide a trava com essas leituras: nenhum evento se perde.
+Só uma restauração roda por vez: `restore` segura `memory-restore.lock`, na pasta privada do usuário, até o fim. Da primeira leitura do cofre até o fim, segura também `memory-key.lock`, na mesma pasta, a trava com que o `hook` cria a chave e com que ele e os comandos a leem. Quem não consegue a trava em cerca de 200 ms é recusado; o evento de um `hook` nesse intervalo é contado como perdido. Se o cofre já tem a chave, a restauração nunca a retira e, depois da primeira leitura do cofre, divide `memory-key.lock` com essas leituras. Só durante essa primeira leitura um `hook` ainda espera, e perde o evento se ela passar dos 200 ms.
 
 A cópia temporária que não pôde ser removida é o erro `NotUndone`. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
 

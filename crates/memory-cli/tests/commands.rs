@@ -168,7 +168,7 @@ fn a_key_that_a_restore_may_take_back_is_not_used() {
     let restoring = lock::hold(&fixture.folder(), KEY_LOCK).unwrap();
     let (code, message) = call(&fixture, search::answer, &["word"]);
     assert_eq!(code, FAILED, "{message}");
-    assert!(message.contains("vault"), "{message}");
+    assert!(message.contains("in use, try again"), "{message}");
     drop(restoring);
     let (code, message) = call(&fixture, search::answer, &["word"]);
     assert_eq!(code, DONE, "{message}");

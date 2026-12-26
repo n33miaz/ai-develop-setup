@@ -1,6 +1,6 @@
 //! Backup copies: writing, checking, rotating and restoring them.
 
-use crate::lock::{self, KEY_LOCK};
+use crate::lock::{self, KEY_LOCK, RESTORE_LOCK};
 use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
 use crate::store::{MemoryError, Store, location, open_held};
@@ -503,10 +503,10 @@ pub struct Restored {
 /// `.tmp` file, which a later restore of `target` removes when it is old, or the key; the same call
 /// then works.
 ///
-/// `home` is the private folder of the user. Its `KEY_LOCK` is held from the first look at the
-/// vault to the end, so another restore, or a hook that needs the key, waits for a short time and
-/// is refused: here with `Busy`. When the vault already has the key, this never removes it, and the
-/// lock is shared with the hooks meanwhile. The new file holds what the copy holds, so events deleted
+/// `home` is the private folder of the user. One restore runs in it at a time: another one waits
+/// for a short time and is refused with `Busy`. `KEY_LOCK` is held from the first look at the vault
+/// to the end, so a hook that needs the key waits and is refused too. When the vault already has the
+/// key, this never removes it, and shares that lock with the hooks after the first look. The new file holds what the copy holds, so events deleted
 /// after the copy was made are there again.
 pub fn restore(
     home: &ControlDir,
@@ -537,6 +537,7 @@ fn restore_with(
         io::ErrorKind::TimedOut => StorageError::Busy.into(),
         _ => io_error(error),
     };
+    let _alone = lock::hold(home, RESTORE_LOCK).map_err(lock_error)?;
     let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
     let held = read()?;

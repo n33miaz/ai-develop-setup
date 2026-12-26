@@ -364,13 +364,13 @@ impl MemoryKey {
     }
 
     /// Waits for a restore that may still take the key back.
-    pub(crate) fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, Reason> {
+    fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, Reason> {
         let _lock = lock::share(home, KEY_LOCK).or(Err(Reason::VaultUnavailable))?;
         Self::entry(vault)
     }
 
     /// The caller holds `KEY_LOCK`.
-    fn entry(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
+    pub(crate) fn entry(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
         let secret = vault.read(SecretName::MemoryKey);
         let Some(secret) = secret.map_err(|_| Reason::VaultUnavailable)? else {
             return Ok(None);
