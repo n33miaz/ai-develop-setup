@@ -12,6 +12,8 @@ use super::*;
 mod anchor_edges;
 #[path = "audit_tests/database_paths.rs"]
 mod database_paths;
+#[path = "audit_tests/walk_mutation.rs"]
+mod walk_mutation;
 
 #[path = "audit_tests/gate_mutation.rs"]
 mod gate_mutation;

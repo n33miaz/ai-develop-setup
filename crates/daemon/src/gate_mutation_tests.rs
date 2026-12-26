@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "gate_license_tests.rs"]
+mod license;
+
 /// A log whose `effects/*` streams hold a fixed number of rows of a fixed size.
 struct Sized(Vec<usize>);
 
