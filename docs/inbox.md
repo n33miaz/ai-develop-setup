@@ -95,7 +95,7 @@ Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para
 | `sync.write_attempts` | 5 | Tentativas de troca e de renderização. |
 | `handoff.max_lines` | 8 | Máximo de linhas do bloco de passagem, com a de contagens; de 1 a 8. |
 | `handoff.max_line_chars` | 160 | Máximo de caracteres por linha do bloco; pelo menos 20. |
-| `handoff.due_soon_days` | 3 | Dias à frente em que um item conta como a vencer; 0 é só hoje. |
+| `handoff.due_soon_days` | 3 | Dias à frente em que um item conta como a vencer, de 0 (só hoje) a 1000000. |
 | `counts.recent_days` | 7 | Idade, em dias, até a qual um item aparece como recente no painel; de 1 a 3650. |
 | `notify.toast` | `urgent` | O que gera a notificação diária: `off`, `urgent` ou `all`. |
 | `notify.earliest_hour` | 9 | Primeira hora do dia (0 a 23, hora local) em que ela pode sair. |

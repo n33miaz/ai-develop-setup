@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import io
 import json
+import re
 from unittest import mock
 
 import inbox
@@ -66,6 +67,23 @@ class Counts(InboxCase):
                 "recent_days": 7,
             },
         )
+
+    def test_due_soon_window_stops_at_the_contract_maximum(self):
+        schema = ROOT / "contracts" / "schemas" / "record.inbox-counts.v1.schema.json"
+        limit = json.loads(schema.read_text(encoding="utf-8"))["properties"]["due_soon_days"]["maximum"]
+        text = inbox.CONFIG.read_text(encoding="utf-8")
+        path = self.folder / "window.toml"
+        for days in (limit, limit + 1):
+            changed, count = re.subn(r"(?m)^due_soon_days = .*$", "due_soon_days = %d" % days, text)
+            self.assertEqual(count, 1)
+            path.write_text(changed, encoding="utf-8")
+            with self.subTest(days=days):
+                if days == limit:
+                    config = inbox.load_config(path, overrides=self.paths)
+                    self.assertEqual(inbox.inbox_counts({"items": []}, config, NOW)["due_soon_days"], limit)
+                else:
+                    with self.assertRaisesRegex(inbox.InboxError, "due_soon_days must be at most %d" % limit):
+                        inbox.load_config(path, overrides=self.paths)
 
     def test_the_file_has_the_contract_fields_and_no_item_text(self):
         self.assertEqual(self.run_main("add", "Renew the certificate", "--priority", "urgent")[0], 0)
