@@ -26,8 +26,9 @@ export async function sendCommand(
   client: Pick<CoreClient, 'send'>,
   command: CommandRequestV1,
 ): Promise<LocalCommandReply & { error?: never }> {
+  const { id } = command
   const response = await client.send(command)
-  if (response.id !== command.id) throw new Error('unexpected response id')
+  if (response.id !== id) throw new Error('unexpected response id')
   if (response.error) throw new CommandRefusal(response.error.code)
   return response as LocalCommandReply & { error?: never }
 }

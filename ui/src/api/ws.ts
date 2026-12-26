@@ -35,7 +35,8 @@ export interface WsClientOptions {
   socketFactory?: (url: string) => CoreSocket
   /**
    * Prazo de cada leitura e de `auth.hello` (padrão 10000). Ao vencer, a leitura falha e a resposta
-   * tardia é descartada; sem resposta ao `auth.hello`, a tentativa de conexão falha.
+   * tardia é descartada; sem resposta ao `auth.hello`, a tentativa de conexão falha. Um valor acima de
+   * 2147483647 vale 2147483647.
    */
   answerTimeoutMs?: number
   /** Nome anterior de `answerTimeoutMs`, usado quando ele falta. */
@@ -72,6 +73,9 @@ const EXPIRING = new Set([
   'usage.get',
   'inbox.get',
 ])
+
+/** Acima disto, o temporizador do navegador dispara quase sem intervalo. */
+const MAX_TIMER_MS = 2_147_483_647
 
 /** Quantos ids vencidos são lembrados para descartar a resposta tardia. */
 const EXPIRED_IDS = 32
@@ -112,6 +116,7 @@ export function createCoreClient(
   }: Omit<WsClientOptions, 'url' | 'token' | 'socketFactory'> & { reconnectOnDrop?: boolean },
   token?: string,
 ): CoreClient {
+  const answerDeadline = Math.min(answerTimeoutMs, MAX_TIMER_MS)
   const replayEvents = replayLimit(configuredEvents, DEFAULT_REPLAY_EVENTS)
   const replayBytes = replayLimit(configuredBytes, DEFAULT_REPLAY_BYTES)
   let state: ConnectionState = 'disconnected'
@@ -204,16 +209,18 @@ export function createCoreClient(
   }
   function transmit(command: CommandRequestV1): Promise<Reply> {
     if (!isLocalCommand(command)) return Promise.reject(new Error('invalid local command'))
-    if (pending.has(command.id)) return Promise.reject(new Error('duplicate request id'))
+    // Quem chamou pode mudar o objeto depois do envio; o pedido segue pelo id enviado.
+    const { id } = command
+    if (pending.has(id)) return Promise.reject(new Error('duplicate request id'))
     // Enviado de novo, o id volta a ter quem espere a resposta.
-    expired.delete(command.id)
+    expired.delete(id)
     return new Promise((resolve, reject) => {
       const timer = EXPIRING.has(command.method)
         ? setTimeout(() => {
-            expire(command.id)
-          }, answerTimeoutMs)
+            expire(id)
+          }, answerDeadline)
         : undefined
-      pending.set(command.id, { method: command.method, resolve, reject, timer })
+      pending.set(id, { method: command.method, resolve, reject, timer })
       try {
         socket?.send(JSON.stringify(command))
       } catch {
