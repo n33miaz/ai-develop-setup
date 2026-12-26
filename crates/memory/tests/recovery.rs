@@ -570,7 +570,7 @@ fn a_key_that_could_not_be_removed_is_reported() {
         ..TestVault::acting(|| Err(VaultError::Unavailable))
     };
     let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
-    assert_eq!(result.unwrap_err(), CopyError::NotUndone);
+    assert_eq!(result.unwrap_err(), CopyError::NotUndone(None));
     assert!(names(&folder).is_empty() && vault.key().is_some());
 }
 

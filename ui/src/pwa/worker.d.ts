@@ -11,3 +11,10 @@ export function previousResponse(
   caches: Pick<CacheStorage, 'keys' | 'match'>,
   prefix: string,
 ): Promise<Response> | undefined
+
+export function navigationResponse(
+  request: Pick<Request, 'url' | 'method' | 'mode'>,
+  scope: string,
+  language: string | undefined,
+  texts: Record<'pt-BR' | 'en', { title: string; body: string; retry: string }>,
+): Promise<Response> | undefined
