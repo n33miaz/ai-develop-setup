@@ -24,6 +24,8 @@ pub struct Script {
     pub fed: Vec<Range<usize>>,
     /// For each command, whether its words may hold a value set elsewhere, as `$m` does.
     pub expands: Vec<bool>,
+    /// Whether a heredoc body or a here-string that is not literal expands something.
+    pub body_expands: bool,
     /// Commands substituted by heredoc bodies, which belong to no single command.
     pub loose: Vec<usize>,
     /// Part of the input was not split, or shells read it differently: callers must fail closed.
@@ -38,6 +40,7 @@ impl Script {
         let moved = |r: Range<usize>| r.start + by..r.end + by;
         self.fed.extend(inner.fed.into_iter().map(moved));
         self.expands.extend(inner.expands);
+        self.body_expands |= inner.body_expands;
         self.loose.extend(inner.loose.into_iter().map(|i| i + by));
         self.incomplete |= inner.incomplete;
     }
@@ -53,6 +56,27 @@ pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
     let mut lexer = Lexer::new(src, 0, dialect, depth, 0);
     lexer.run();
     lexer.out
+}
+
+/// Whether a `$` before `next` expands something.
+fn names_value(next: char) -> bool {
+    next.is_alphanumeric() || "_#?@*!-$^({".contains(next)
+}
+
+/// Whether text that is not quoted data, as an unquoted heredoc body, expands something.
+fn has_expansion(text: &str, dialect: Dialect) -> bool {
+    let posix = dialect == Dialect::Posix;
+    let escape = if posix { '\\' } else { '`' };
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == escape {
+            chars.next();
+        } else if (posix && c == '`') || (c == '$' && chars.peek().is_some_and(|&n| names_value(n)))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Deepest nesting of substitutions, quotes and expansions that is still scanned.
@@ -221,8 +245,8 @@ struct Lexer {
     words: Vec<String>,
     /// Commands from here on were substituted into the command being read.
     fed_from: usize,
-    /// The command being read has a `${...}`, which leaves nothing in its word.
-    has_braced: bool,
+    /// The command being read expands a value that was set elsewhere.
+    has_value: bool,
     plain: Vec<bool>,
     word: Option<String>,
     /// Quotes, escapes or expansions made part of the word.
@@ -273,7 +297,7 @@ impl Lexer {
             out: Script::default(),
             words: Vec::new(),
             fed_from: 0,
-            has_braced: false,
+            has_value: false,
             plain: Vec::new(),
             word: None,
             quoted: false,
@@ -621,8 +645,8 @@ impl Lexer {
         self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
         if !self.words.is_empty() {
             let splats = self.dialect == Dialect::Powershell;
-            let expands = std::mem::take(&mut self.has_braced)
-                || (self.words.iter()).any(|w| w.contains('$') || (splats && w.starts_with('@')));
+            let expands = std::mem::take(&mut self.has_value)
+                || (splats && self.words.iter().any(|w| w.starts_with('@')));
             self.out.expands.push(expands);
             self.out.fed.push(self.fed_from..self.out.commands.len());
             self.out.commands.push(std::mem::take(&mut self.words));
@@ -1248,6 +1272,10 @@ impl Lexer {
                     self.pos -= 1;
                     self.dollar_in(true);
                 }
+                '$' => {
+                    self.has_value |= self.peek(self.skip_cont(0)).is_some_and(names_value);
+                    self.push(c);
+                }
                 _ => self.push(c),
             }
         }
@@ -1302,15 +1330,18 @@ impl Lexer {
             // bash still reads the old `$[...]` as arithmetic.
             Some('[') if self.dialect == Dialect::Posix => {
                 self.out.incomplete = true;
+                self.has_value = true;
                 self.push('$');
                 self.pos += 1;
             }
             // The process id; the next char starts nothing with it.
             Some('$') if self.dialect == Dialect::Posix => {
+                self.has_value = true;
                 self.push_text("$$");
                 self.pos += 2;
             }
-            _ => {
+            next => {
+                self.has_value |= next.is_some_and(names_value);
                 self.push('$');
                 self.pos += 1;
             }
@@ -1345,7 +1376,7 @@ impl Lexer {
 
     /// Text after the `{` of a `${...}` at the cursor.
     fn braced(&mut self, in_double_quotes: bool) {
-        self.has_braced = true;
+        self.has_value = true;
         if self.nest >= NEST_LIMIT {
             self.skipped(false);
             self.pos = self.src.len();
@@ -1673,6 +1704,7 @@ impl Lexer {
             }
             self.skipped(ended);
             if doc.expands {
+                self.out.body_expands |= has_expansion(&body, self.dialect);
                 self.scan_heredoc(&body, &unjoined);
             }
             self.out.bodies.push(body);
@@ -1849,6 +1881,7 @@ impl Lexer {
         let body: String = self.src[start..self.pos].iter().collect();
         self.pos = (self.pos + 3).min(self.src.len());
         if quote == '"' {
+            self.has_value |= has_expansion(&body, self.dialect);
             self.scan_substitutions(&body);
         }
         self.out.bodies.push(body);

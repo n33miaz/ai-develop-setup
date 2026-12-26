@@ -674,3 +674,68 @@ fn unknown_rule_role_and_mode_names_are_refused() {
     let text = DEFAULT_POLICY.replace("\npublish = \"deny\"", "\npublish = \"block\"");
     assert!(RolePolicy::from_toml(&text).is_err());
 }
+
+/// A commit followed by a substitution that prints a trailer and reaches nothing.
+fn before_an_unrelated_trailer(command: &str) -> String {
+    format!("{command}; echo \"$(echo 'Co-authored-by: A')\"")
+}
+
+#[test]
+fn a_literal_value_does_not_take_up_an_unrelated_trailer() {
+    for command in [
+        "git commit -m 'budget $5'",
+        "git commit -m \"budget \\$5\"",
+        "git commit -am '-Fix typo'",
+        "git commit -am'-Fix typo'",
+        "git commit --message '-Fix typo'",
+        "git commit -m resumo; cat <<< '$5'",
+        "git commit -m resumo; cat <<'END'\n$m\nEND\ntrue",
+    ] {
+        let command = before_an_unrelated_trailer(command);
+        for_every_role(&[&command], Dialect::Posix, None);
+    }
+    for_every_role(
+        &["git commit -m 'budget $5'; echo \"$(echo 'Co-authored-by: A')\""],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn an_argument_that_names_printf_prints_nothing() {
+    for_every_role(
+        &["git commit -m \"$(true printf '%s: %s' Co-authored-by A)\""],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn printed_output_is_joined_cut_to_precision_and_read_from_clusters() {
+    for_every_role(
+        &[
+            "git commit -m \"$(printf Co-authored-by; printf ': A')\"",
+            "git commit -m \"$(echo -n Co-authored-by && printf ': A')\"",
+            "git commit -m \"$(printf '%.14s: %s' Co-authored-byEXTRA A)\"",
+            "git commit -m \"$(printf '%.*s: %s' 14 Co-authored-byEXTRA A)\"",
+            "git commit -m \"$(timeout 5 printf '%s: %s' Co-authored-by A)\"",
+            "printf '%s: %s' Co-authored-by A | git commit -aF-",
+            "printf '%s: %s' Co-authored-by A | git commit -aF -",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["git commit -m \"$(Write-Output Co-authored-by; Write-Output ': A')\""],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+}
+
+#[test]
+fn output_too_long_to_read_in_full_is_unread() {
+    let format = format!("{}%s: %s", "x".repeat(8000));
+    let filler = " a".repeat(280);
+    let command = format!("git commit -m \"$(printf '{format}\\n'{filler} Co-authored-by A)\"");
+    for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+}
