@@ -1,6 +1,7 @@
 //! Instruction manifest: checks what the manifest of `defaults/instructions.toml`
 //! (`urn:ads:manifest:instructions:1`) cannot say in its Schema and renders the common text.
 
+use crate::gate::same_name_loosely;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -297,8 +298,18 @@ fn drive_components(path: &str) -> Vec<String> {
     found
 }
 
-fn carries(value: &[String], restricted: &[String]) -> bool {
-    restricted.is_empty() || value.windows(restricted.len()).any(|run| run == restricted)
+fn carries(value: &[String], restricted: &[String], fold_case: bool) -> bool {
+    let same = |(mine, theirs): (&String, &String)| {
+        if fold_case {
+            same_name_loosely(mine, theirs)
+        } else {
+            mine == theirs
+        }
+    };
+    restricted.is_empty()
+        || value
+            .windows(restricted.len())
+            .any(|run| run.iter().zip(restricted).all(same))
 }
 
 /// True when `value` is `restricted`, is inside it or carries it whole: the restricted components
@@ -311,6 +322,7 @@ fn overlaps(value: &str, restricted: &str) -> bool {
     if carries(
         &components(value, fold_case),
         &components(restricted, fold_case),
+        fold_case,
     ) {
         return true;
     }
@@ -318,7 +330,7 @@ fn overlaps(value: &str, restricted: &str) -> bool {
     restricted
         .first()
         .is_some_and(|first| is_windows_path(first))
-        && carries(&drive_components(value), &restricted)
+        && carries(&drive_components(value), &restricted, true)
 }
 
 /// Refuses a path value that would close its code span or print a restricted path the target
