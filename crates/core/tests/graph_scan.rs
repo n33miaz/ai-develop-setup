@@ -10,6 +10,7 @@ use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, Nod
 #[derive(Default)]
 struct Fake {
     files: BTreeMap<&'static str, &'static str>,
+    unreadable: usize,
     listed: RefCell<Vec<String>>,
     read: RefCell<Vec<String>>,
 }
@@ -46,6 +47,7 @@ impl Tree for Fake {
         Some(Listing {
             examined: entries.len(),
             entries,
+            unreadable: self.unreadable,
             more,
         })
     }
@@ -379,4 +381,20 @@ fn empty_folders_are_in_the_graph() {
     assert_eq!((empty.kind, empty.date), (NodeKind::Folder, None));
     assert!(has(&result, "a.md", "docs/empty", LinkKind::Link));
     assert_eq!(result.graph.omitted, Default::default());
+}
+
+#[test]
+fn counts_the_entries_a_listing_could_not_read() {
+    let tree = Fake {
+        files: BTreeMap::from([("a.md", "")]),
+        unreadable: 2,
+        ..Fake::default()
+    };
+    let policy = GraphPolicy::from_toml(DEFAULT_POLICY).expect("policy");
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("scan policy");
+    let place = Place {
+        root: &abs("/work/space"),
+        cli_profiles: &[],
+    };
+    assert_eq!(scan(&policy, &rules, place, &tree).skipped.unreadable, 2);
 }

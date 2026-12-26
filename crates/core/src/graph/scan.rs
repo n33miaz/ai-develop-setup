@@ -144,6 +144,8 @@ pub struct Listing {
     pub entries: Vec<Listed>,
     /// Entries looked at, the ones left out of `entries` included.
     pub examined: usize,
+    /// Entries without a readable name or metadata. Links are not among them.
+    pub unreadable: usize,
     /// Whether the listing stopped at the limit with something left.
     pub more: bool,
 }
@@ -274,6 +276,7 @@ fn walk(
             skipped.unreadable += 1;
             continue;
         };
+        skipped.unreadable += listing.unreadable;
         let mut listed = listing.entries;
         let partial = listing.more || listed.len() > budget;
         listed.truncate(budget);

@@ -51,7 +51,11 @@ impl Tree for Workspace {
         let mut listing = Listing::default();
         for entry in entries.by_ref().take(limit) {
             listing.examined += 1;
-            listing.entries.extend(entry.ok().as_ref().and_then(listed));
+            match entry.ok().as_ref().and_then(listed) {
+                Some(Some(entry)) => listing.entries.push(entry),
+                Some(None) => {}
+                None => listing.unreadable += 1,
+            }
         }
         listing.more = entries.next().is_some();
         Some(listing)
@@ -72,7 +76,9 @@ impl Tree for Workspace {
     }
 }
 
-fn listed(entry: &fs::DirEntry) -> Option<Listed> {
+/// `None` when the entry cannot be read, `Some(None)` for a link or any other
+/// thing that is neither a file nor a folder.
+fn listed(entry: &fs::DirEntry) -> Option<Option<Listed>> {
     // Does not follow links.
     let metadata = entry.metadata().ok()?;
     let kind = if metadata.is_dir() {
@@ -80,17 +86,17 @@ fn listed(entry: &fs::DirEntry) -> Option<Listed> {
     } else if metadata.is_file() {
         ListedKind::File
     } else {
-        return None;
+        return Some(None);
     };
     let date = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|age| i64::try_from(age.as_secs()).ok());
-    Some(Listed {
+    Some(Some(Listed {
         name: entry.file_name().into_string().ok()?,
         kind,
         date,
         size: (kind == ListedKind::File).then_some(metadata.len()),
-    })
+    }))
 }

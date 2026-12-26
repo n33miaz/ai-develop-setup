@@ -87,3 +87,17 @@ fn a_wide_root_is_listed_only_up_to_the_limit() {
         assert_eq!((listing.examined, listing.more), (limit.min(50), more));
     }
 }
+
+/// Only Linux takes a name that is not UTF-8 on every file system.
+#[cfg(target_os = "linux")]
+#[test]
+fn counts_unreadable_entries_but_not_links() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let root = scratch("unreadable");
+    fs::write(root.join(OsStr::from_bytes(b"\xff.md")), "").expect("file");
+    fs::write(root.join("a.md"), "").expect("file");
+    link_folder(&scratch("elsewhere"), &root.join("way"));
+    let listing = Workspace::new(root).list("", 10).expect("root");
+    assert_eq!((listing.entries.len(), listing.unreadable), (1, 1));
+    assert_eq!(listing.examined, 3);
+}
