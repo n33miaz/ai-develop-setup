@@ -17,6 +17,7 @@ mod unix;
 mod win;
 
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -75,6 +76,15 @@ pub fn check_child_name(name: &str) -> io::Result<()> {
         return Err(io::Error::other("expected one file name"));
     }
     Ok(())
+}
+
+/// Whether `name` is one entry of a folder that, on Windows, ordinary programs find under it. No
+/// file can have any other name.
+pub fn is_plain_name(name: &str) -> bool {
+    #[cfg(windows)]
+    return check_child_name(name).is_ok();
+    #[cfg(unix)]
+    return !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
 }
 
 /// Who runs the launcher. On Windows, security identifiers in text form; on Unix, the
@@ -256,6 +266,17 @@ fn is_loop(error: &io::Error) -> bool {
     error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
 }
 
+/// One entry of a held folder, as it was when it was looked at. A link is not followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryInfo {
+    /// A plain file, not a folder, a link or anything else.
+    pub plain: bool,
+    pub len: u64,
+    pub modified: SystemTime,
+    /// The volume and the file. On Unix, the device, the inode and a zero.
+    pub id: [u64; 3],
+}
+
 /// The control folder, open and held for as long as the value lives.
 pub struct ControlDir {
     #[cfg(windows)]
@@ -347,38 +368,109 @@ impl ControlDir {
         let real = unix::path_of(&self.dir)?;
         #[cfg(not(target_os = "linux"))]
         let real = self.path.canonicalize()?;
+        self.check_path(&real)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = AFTER_REAL_PATH.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+        Ok(real)
+    }
+
+    /// Refuses `path` unless it leads to the folder that is held right now.
+    pub fn check_path(&self, path: &Path) -> io::Result<()> {
         #[cfg(unix)]
         let same = unix::same(
-            &unix::stat(&unix::open_dir(&real)?)?,
+            &unix::stat(&unix::open_dir(path)?)?,
             &unix::stat(&self.dir)?,
         );
         #[cfg(windows)]
-        let same = win::file_id(&win::open_dir(&real)?)? == win::file_id(&self.dir)?;
+        let same = win::file_id(&win::open_dir(path)?)? == win::file_id(&self.dir)?;
         if !same {
             return Err(io::Error::other("the path leads to another folder by now"));
         }
-        Ok(real)
+        Ok(())
+    }
+
+    /// Where the held folder is now: the given path while it still leads there, or the real one.
+    pub fn current_path(&self) -> io::Result<PathBuf> {
+        match self.check_path(&self.path) {
+            Ok(()) => Ok(self.path.clone()),
+            Err(_) => self.real_path(),
+        }
     }
 
     /// Requires an existing file to belong to the current user and grant access only to
     /// that user and SYSTEM. An absent entry is allowed. The name is relative to this folder.
     #[cfg(windows)]
     pub fn check_user_owned_file_if_present(&self, name: &str) -> io::Result<()> {
-        let refuse = |reason| refusal("file", &self.path.join(name), reason);
-        self.check_name(name)?;
-        let file = match win::open_for_inspection(&self.dir, name) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        if win::kind(&file)? != Kind::File {
-            return Err(refuse("is not a plain file"));
-        }
-        check_windows_private(&self.local, &win::security(&file)?, true).map_err(refuse)
+        self.has_private_file(name).map(drop)
     }
 
-    /// Opens a plain, user-owned file relative to this private folder.
+    /// Whether the file `name` is there. It is refused unless it is a plain file that only the
+    /// user, and SYSTEM, can reach. On Unix it is not opened: closing a second handle would
+    /// release the locks this process has on it.
+    pub fn has_private_file(&self, name: &str) -> io::Result<bool> {
+        let refuse = |reason| refusal("file", &self.path.join(name), reason);
+        self.check_name(name)?;
+        #[cfg(windows)]
+        let found = win::open_for_inspection(&self.dir, name);
+        #[cfg(unix)]
+        let found = unix::stat_at(&self.dir, name);
+        let found = match found {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            found => found?,
+        };
+        #[cfg(windows)]
+        let kind = win::kind(&found)?;
+        #[cfg(unix)]
+        let kind = unix::kind(&found);
+        self.check_plain(name, kind)?;
+        #[cfg(windows)]
+        let private = check_windows_private(&self.local, &win::security(&found)?, true);
+        #[cfg(unix)]
+        let private = unix_private(&self.local, found.st_uid, found.st_mode);
+        private.map(|()| true).map_err(refuse)
+    }
+
+    /// What `name` is right now. Like `has_private_file`, it opens nothing on Unix.
+    pub fn entry_info(&self, name: &str) -> io::Result<EntryInfo> {
+        self.check_name(name)?;
+        #[cfg(windows)]
+        {
+            let entry = win::open_for_inspection(&self.dir, name)?;
+            let meta = entry.metadata()?;
+            Ok(EntryInfo {
+                plain: win::kind(&entry)? == Kind::File,
+                len: meta.len(),
+                modified: meta.modified()?,
+                id: win::file_id(&entry)?,
+            })
+        }
+        #[cfg(unix)]
+        unix::info(&unix::stat_at(&self.dir, name)?)
+    }
+
+    /// The names in the folder that is held, wherever its path leads by now.
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
+        let real = self.real_path()?;
+        let names = fs::read_dir(&real)?.map(|entry| Ok(entry?.file_name()));
+        let names = names.collect::<io::Result<_>>()?;
+        self.check_path(&real)?;
+        Ok(names)
+    }
+
+    /// Opens a plain, user-owned file relative to this private folder. On Windows nobody can
+    /// rename or remove it while it is open.
     pub fn open_private_file(&self, name: &str) -> io::Result<File> {
+        self.open_checked(name, false)
+    }
+
+    /// `open_private_file` for a file that another program may rename or remove meanwhile.
+    pub fn open_shared_file(&self, name: &str) -> io::Result<File> {
+        self.open_checked(name, true)
+    }
+
+    fn open_checked(&self, name: &str, _shared: bool) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
         self.check_name(name)?;
         #[cfg(unix)]
@@ -387,7 +479,7 @@ impl ControlDir {
         }
         #[cfg(windows)]
         {
-            let file = win::open_for_read(&self.dir, name)?;
+            let file = win::open_for_read(&self.dir, name, _shared)?;
             if win::kind(&file)? != Kind::File {
                 return Err(refuse("is not a plain file"));
             }
@@ -447,11 +539,7 @@ impl ControlDir {
     /// Refuses a name that is not one entry of this folder or, on Windows, that ordinary programs
     /// would not find under it.
     fn check_name(&self, name: &str) -> io::Result<()> {
-        #[cfg(windows)]
-        let plain = check_child_name(name).is_ok();
-        #[cfg(unix)]
-        let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
-        plain.then_some(()).ok_or_else(|| {
+        is_plain_name(name).then_some(()).ok_or_else(|| {
             let path = self.path.join(name);
             refusal("file", &path, "does not have a plain file name")
         })
@@ -460,6 +548,10 @@ impl ControlDir {
     /// Whether something has this name in the folder, a link included.
     pub fn has_entry(&self, name: &str) -> io::Result<bool> {
         self.check_name(name)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = HAS_ENTRY_FAILURE.with(|failure| failure.borrow_mut().take()) {
+            return Err(error);
+        }
         #[cfg(windows)]
         let found = win::open_for_inspection(&self.dir, name).map(drop);
         #[cfg(unix)]
@@ -479,10 +571,58 @@ impl ControlDir {
     /// rename or remove it while it is open.
     pub fn create_new_file(&self, name: &str) -> io::Result<File> {
         self.check_name(name)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = BEFORE_CREATE.with(|hook| hook.borrow_mut().take()) {
+            hook(&self.path.join(name));
+        }
         #[cfg(windows)]
         return win::create_new(&self.dir, name, &self.local);
         #[cfg(unix)]
         unix::create_new(&self.dir, name)
+    }
+
+    /// Opens the private file `name`, created here, again for `name_new_file`. On Windows another
+    /// program can write to it by its path only while no such handle is open.
+    pub fn reopen_new_file(&self, name: &str) -> io::Result<File> {
+        #[cfg(windows)]
+        {
+            let refuse = |reason| refusal("file", &self.path.join(name), reason);
+            self.check_name(name)?;
+            let file = win::open_to_remove(&self.dir, name)?;
+            self.check_plain(name, win::kind(&file)?)?;
+            check_windows_private(&self.local, &win::security(&file)?, true).map_err(refuse)?;
+            Ok(file)
+        }
+        #[cfg(unix)]
+        self.open_private_file(name)
+    }
+
+    /// Removes the plain file `name`, whoever created it, if it is still the file `id`, as
+    /// `EntryInfo` and `created_id` give it; `false` when the name is already gone.
+    pub fn remove_file(&self, name: &str, id: [u64; 3]) -> io::Result<bool> {
+        self.check_name(name)?;
+        before_remove();
+        #[cfg(windows)]
+        let removed = win::open_to_remove(&self.dir, name).and_then(|entry| {
+            self.check_plain(name, win::kind(&entry)?)?;
+            check_same(win::file_id(&entry)? == id)?;
+            win::remove(&entry)
+        });
+        #[cfg(unix)]
+        let removed = unix::stat_at(&self.dir, name).and_then(|entry| {
+            self.check_plain(name, unix::kind(&entry))?;
+            check_same(unix::info(&entry)?.id == id)?;
+            unix::remove(&self.dir, name)
+        });
+        match removed {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            removed => removed.map(|()| true),
+        }
+    }
+
+    fn check_plain(&self, name: &str, kind: Kind) -> io::Result<()> {
+        let plain = (kind == Kind::File).then_some(());
+        plain.ok_or_else(|| refusal("file", &self.path.join(name), "is not a plain file"))
     }
 
     /// Gives `file`, created here as `from`, its final name, never over another file. On Unix it
@@ -520,10 +660,10 @@ impl ControlDir {
     /// Unix names and removes by name, so another file under that name is left alone.
     #[cfg(unix)]
     fn check_is(&self, file: &File, name: &str) -> io::Result<()> {
-        if unix::same(&unix::stat_file(file)?, &unix::stat_at(&self.dir, name)?) {
-            return Ok(());
-        }
-        Err(io::Error::other("another file has this name by now"))
+        check_same(unix::same(
+            &unix::stat_file(file)?,
+            &unix::stat_at(&self.dir, name)?,
+        ))
     }
 
     /// Flushes directory entries created in this folder.
@@ -704,19 +844,45 @@ impl ControlDir {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+type PathHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Runs once between the check of a signal and its removal, to stand in for a race.
+    /// Runs once between the check of a signal and its removal, or before the next `remove_file`,
+    /// to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once after the next `real_path` found its answer, to stand in for a race.
+    pub static AFTER_REAL_PATH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once before the next `create_new_file`, with the path of the file.
+    pub static BEFORE_CREATE: std::cell::RefCell<Option<PathHook>> =
+        const { std::cell::RefCell::new(None) };
     /// Returned once by the next `name_new_file` on Unix, to stand in for a disk without hard links.
     pub static LINK_FAILURE: std::cell::RefCell<Option<io::Error>> =
+        const { std::cell::RefCell::new(None) };
+    /// Returned once by the next `has_entry`, to stand in for a failed look.
+    pub static HAS_ENTRY_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
     /// Returned once by the next `sync_directory`, to stand in for a failed flush.
     pub static SYNC_DIRECTORY_FAILURE: std::cell::RefCell<Option<io::Error>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn check_same(same: bool) -> io::Result<()> {
+    let changed = || io::Error::other("another file has this name by now");
+    same.then_some(()).ok_or_else(changed)
+}
+
+/// The volume and the file of a file from `create_new_file`, as in `EntryInfo::id`.
+pub fn created_id(file: &File) -> io::Result<[u64; 3]> {
+    #[cfg(windows)]
+    return win::file_id(file);
+    #[cfg(unix)]
+    Ok(unix::info(&unix::stat_file(file)?)?.id)
 }
 
 fn before_remove() {
