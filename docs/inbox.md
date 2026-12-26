@@ -76,7 +76,7 @@ O arquivo só tem itens abertos. Cada linha não vazia, fora o cabeçalho, é um
 
 ## Contagens no painel
 
-Todo comando, menos `list`, grava ao lado do armazenamento o arquivo `<armazenamento>.counts` ([`record.inbox-counts:1`](../contracts/README.md)): total em aberto, contagens por prioridade, vencidos, a vencer e por idade (hoje, até `counts.recent_days` dias, mais antigo, sem data). Leva só números e nomes de prioridade, nunca o texto dos itens. Se a caixa não puder ser lida, o arquivo é removido. Uma edição feita à mão no markdown entra nas contagens no próximo comando; a [tarefa agendada](#tarefa-agendada) as mantém em dia sem uso manual.
+Todo comando, menos `list`, `handoff`, `notify` e `schedule`, grava ao lado do armazenamento o arquivo `<armazenamento>.counts` ([`record.inbox-counts:1`](../contracts/README.md)): total em aberto, contagens por prioridade, vencidos, a vencer e por idade (hoje, até `counts.recent_days` dias, mais antigo, sem data). Leva só números e nomes de prioridade, nunca o texto dos itens. Se a caixa não puder ser lida, o arquivo é removido. Uma edição feita à mão no markdown entra nas contagens no próximo comando; a [tarefa agendada](#tarefa-agendada) as mantém em dia sem uso manual.
 
 O daemon só lê esse arquivo, pelo comando `inbox.get`, e o painel mostra as contagens acima de uso, fila e aprovações. Sem arquivo, com arquivo fora do contrato ou com contagem mais antiga que `inbox_counts_max_age_minutes` ([`defaults/daemon.toml`](../defaults/daemon.toml)), a tela mostra indisponível. Se o armazenamento mudar de lugar, ajuste `inbox_counts_file` no mesmo arquivo.
 

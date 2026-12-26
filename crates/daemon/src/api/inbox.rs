@@ -73,14 +73,14 @@ mod tests {
     #[test]
     fn counts_are_current_only_within_the_configured_age() {
         let folder = new_folder();
-        let path = folder.join("inbox.json.counts");
+        let path = folder.join("inbox.counts");
         std::fs::write(
             &path,
             include_str!("../../../../contracts/golden/record.inbox-counts.v1/valid/01-base.json"),
         )
         .unwrap();
         let config = ApiConfig {
-            inbox_counts_file: "~/inbox.json.counts".into(),
+            inbox_counts_file: "~/inbox.counts".into(),
             inbox_counts_max_age_minutes: 60,
             ..ApiConfig::from_toml_str("").unwrap()
         };
@@ -107,11 +107,11 @@ mod tests {
 
     #[test]
     fn only_home_or_literal_absolute_paths_are_configurable() {
-        for path in ["", "~/inbox/inbox.json.counts"] {
+        for path in ["", "~/inbox/inbox.counts"] {
             assert!(valid_path(path), "{path}");
         }
         for path in [
-            "inbox.json.counts",
+            "inbox.counts",
             "~",
             "~/",
             "../inbox",

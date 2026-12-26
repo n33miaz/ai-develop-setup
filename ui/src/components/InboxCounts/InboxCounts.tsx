@@ -6,7 +6,7 @@ import styles from './InboxCounts.module.css'
 /** `null`: não há contagem que valha mostrar. */
 export type InboxCountsValue = CommandInboxGetResponseV1['result']['counts'] | 'loading'
 
-// O nome é configurável em defaults/inbox.toml; fora destes, aparece como foi configurado.
+// O nome vem da configuração da caixa; fora destes, aparece como foi configurado.
 const PRIORITY = new Map<string, MessageKey>([
   ['urgent', 'inbox.urgent'],
   ['high', 'inbox.high'],

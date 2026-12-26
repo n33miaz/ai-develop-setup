@@ -448,7 +448,7 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:command:organize.apply.response:1` | Resposta aceita de `organize.apply`: os itens movidos, o que falhou e o que não foi tentado. |
 | `urn:ads:command:usage.get:1` | Pede, só para leitura, o uso e a cota observados por conta e o estado do orçamento mensal. |
 | `urn:ads:command:usage.get.response:1` | Resposta aceita de `usage.get`: perfis com os metadados de status permitidos e a última janela de cota, mais o guarda de gasto em micro-dólares; nunca a pasta de configuração nem credencial. |
-| `urn:ads:record:inbox-counts:1` | Contagens da [caixa de entrada](../docs/inbox.md#contagens-para-o-painel) por urgência e idade. O gravador da caixa escreve o arquivo e o núcleo o lê; nunca leva o texto dos itens. |
+| `urn:ads:record:inbox-counts:1` | Contagens da [caixa de entrada](../docs/inbox.md#contagens-no-painel) por urgência e idade. O gravador da caixa escreve o arquivo e o núcleo o lê; nunca leva o texto dos itens. |
 | `urn:ads:command:inbox.get:1` | Pede, só para leitura, as contagens da caixa de entrada do dono. |
 | `urn:ads:command:inbox.get.response:1` | Resposta aceita de `inbox.get`: o registro `record.inbox-counts:1`, ou `null` quando ele falta, não pode ser lido, foge do contrato ou é antigo demais. |
 | `urn:ads:command:queue.create:1` | O dono cria a fila parada com a política padrão pela interface local. A resposta usa `command.response:2`. Um novo pedido para uma fila existente recebe `QUEUE_ALREADY_CREATED`. |
