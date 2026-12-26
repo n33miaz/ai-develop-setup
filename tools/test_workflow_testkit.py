@@ -79,6 +79,47 @@ class WorkflowJobsTest(unittest.TestCase):
         self.assertEqual(header, f"# first\n\n{ON}\n# note: a")
         self.assertEqual(jobs, BODIES)
 
+    def test_a_job_key_with_a_comment_is_a_job(self):
+        for label, old in {"first": "  a:", "middle": "  b:"}.items():
+            with self.subTest(label):
+                text = ON + JOBS.replace(old, f"{old} # note") + "  c:\n    runs-on: z\n"
+                self.assertEqual(self.read(text)[1], {**BODIES, "c": "    runs-on: z"})
+
+    def test_a_job_with_another_indent_is_refused(self):
+        self.assert_refused(f"{ON}jobs:\n    a:\n        runs-on: x\n", "one.yml:4:     a:")
+        for line in (" c:", "   c:", "    c:\n        runs-on: z", "\tc:", "  \tc:"):
+            with self.subTest(line):
+                self.assert_refused(f"{ON}jobs:\n{line}\n  a:\n    runs-on: x\n", line.split("\n")[0])
+        for line in (" c:", "   c:", "\tc:", "  \tc:"):
+            with self.subTest(line, place="after a job"):
+                self.assert_refused(f"{ON}{JOBS}{line}\n    runs-on: z\n", f"one.yml:8: {line}")
+
+    def test_a_job_key_that_is_not_plain_is_refused(self):
+        keys = ('"c":', "'c':", '"\\x63":', "c :", "c:# note", "c: {runs-on: z}", "c: &c", "1c:", "? c", "- c", "<<: *c")
+        for line in keys:
+            with self.subTest(line):
+                self.assert_refused(f"{ON}{JOBS}  {line}\n    runs-on: z\n", f"one.yml:8:   {line}")
+
+    def test_a_repeated_job_is_refused(self):
+        self.assert_refused(f"{ON}{JOBS}  a:\n    runs-on: z\n", "one.yml:8:   a:")
+
+    def test_jobs_without_any_job_are_refused(self):
+        for body in ("", "  # a:\n\n"):
+            with self.subTest(body):
+                self.assert_refused(f"{ON}jobs:\n{body}", "one.yml:3: jobs:")
+
+    def test_a_key_of_a_job_that_is_not_plain_is_refused(self):
+        for line in ('"env":', "'if': x", '"\\x65nv":', "needs : a", "? env", "<<: *c", "\tenv:", "runs-on: z"):
+            with self.subTest(line):
+                self.assert_refused(f"{ON}{JOBS}    {line}\n", f"one.yml:8:     {line}")
+
+    def test_the_keys_of_a_job_with_another_indent_are_refused(self):
+        self.assert_refused(f"{ON}{JOBS}  c:\n      runs-on: z\n", "one.yml:9:       runs-on: z")
+
+    def test_comments_and_deeper_lines_of_a_job_are_kept(self):
+        body = "    # note\n\n  # other: b\n    runs-on: x\n    steps:\n      - run: |\n          \"env\":\n          \tb"
+        self.assertEqual(self.read(f"{ON}jobs:\n  # first\n  a:\n{body}\n")[1], {"a": body})
+
 
 if __name__ == "__main__":
     unittest.main()

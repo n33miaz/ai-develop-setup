@@ -16,50 +16,54 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 _WRITE_GRANT = re.compile(r"""(?<![\w-])["']?([\w-]+)["']?[ \t]*:[ \t]*["']?write(?![\w-])""")
 _WRITE_ALL = re.compile(r"(?<![\w-])write-all(?![\w-])")
 
-# The keys that GitHub documents for the top level of a workflow.
-_TOP_LEVEL_KEYS = ("name", "run-name", "on", "permissions", "env", "defaults", "concurrency", "jobs")
+# The only lines accepted at each level: a key that GitHub documents, the name of a job, and any plain key of a job.
+_TOP_LEVEL_KEY = re.compile(r"(name|run-name|on|permissions|env|defaults|concurrency|jobs):(?:[ \t]|$)")
+_JOB_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?:$|(?<=[ \t])#)")
+_JOB_KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]|$)")
 
 
 def workflow_files():
     return sorted(WORKFLOWS.glob("*.y*ml"))
 
 
-def _top_level(path):
-    """Lines of each top-level key of a workflow, by key and in order; None holds what comes before the first key.
+def _sections(path, lines, key, width, inner):
+    """Numbered lines of each key indented by `width`, by key and in order; None holds what comes before the first key.
 
-    A line in column 0 that is not a comment and not a plain, documented and new key raises ValueError.
+    A line with less indent than `inner` that is not empty, a comment or a new `key` raises ValueError, and so does
+    a deeper line before the first key.
     """
     sections = {None: []}
-    lines = sections[None]
-    for number, line in enumerate(path.read_text(encoding="utf-8-sig").removesuffix("\n").split("\n"), 1):
-        if line.strip(" \t") and line[0] not in " \t#":
-            key = re.match(r"([A-Za-z0-9_-]+):(?:[ \t]|$)", line)
-            if not key or key[1] not in _TOP_LEVEL_KEYS:
-                raise ValueError(f"unsupported top-level line in {path.name}:{number}: {line}")
-            if key[1] in sections:
-                raise ValueError(f"repeated top-level key in {path.name}:{number}: {line}")
-            lines = sections[key[1]] = []
-        lines.append(line)
+    name = None
+    for number, line in lines:
+        text = line.strip(" \t")
+        if text and text[0] != "#" and (name is None or _indent(line) < inner):
+            found = key.match(line, width) if _indent(line) == width else None
+            if not found:
+                raise ValueError(f"unsupported line in {path.name}:{number}: {line}")
+            name = found[1]
+            if name in sections:
+                raise ValueError(f"repeated key in {path.name}:{number}: {line}")
+            sections[name] = []
+        sections[name].append((number, line))
     return sections
 
 
 def workflow_jobs(path):
-    """Top level of a workflow without `jobs`, and body of each job, split by the two-column indent under it."""
-    sections = _top_level(path)
-    if "jobs" not in sections:
+    """Top level of a workflow without `jobs`, and body of each job. A form it cannot read raises ValueError."""
+    lines = path.read_text(encoding="utf-8-sig").removesuffix("\n").split("\n")
+    top = _sections(path, enumerate(lines, 1), _TOP_LEVEL_KEY, 0, 1)
+    if "jobs" not in top:
         raise ValueError(f"no top-level `jobs` in {path.name}")
-    first, *body = sections.pop("jobs")
-    if _strip_yaml_comments(first).strip() != "jobs:":
-        raise ValueError(f"unsupported value of `jobs` in {path.name}: {first}")
-    jobs, name = {}, None
-    for line in body:
-        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
-            name = line.strip()[:-1]
-            jobs[name] = []
-        elif name:
-            jobs[name].append(line)
-    header = "\n".join(line for lines in sections.values() for line in lines)
-    return header, {key: "\n".join(lines) for key, lines in jobs.items()}
+    (number, first), *block = top.pop("jobs")
+    jobs = _sections(path, block, _JOB_NAME, 2, 4)
+    del jobs[None]
+    if _strip_yaml_comments(first).strip() != "jobs:" or not jobs:
+        raise ValueError(f"`jobs` is not a block of jobs in {path.name}:{number}: {first}")
+    for _, *body in jobs.values():
+        # The entries of a list may have the same indent as its key.
+        _sections(path, [entry for entry in body if not entry[1].startswith("    - ")], _JOB_KEY, 4, 5)
+    header = "\n".join(line for lines in top.values() for _, line in lines)
+    return header, {name: "\n".join(line for _, line in body) for name, (_, *body) in jobs.items()}
 
 
 def run_bodies(text):

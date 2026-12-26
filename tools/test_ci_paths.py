@@ -36,7 +36,7 @@ def windows_unsafe_crates(packages, metadata):
 
 def windows_jobs(jobs):
     """The text of each of the `jobs` of a workflow that runs on Windows."""
-    return [job for job in jobs.values() if "    runs-on: windows-latest\n" in job]
+    return [job for job in jobs.values() if re.search(r"(?m)^    runs-on: windows-latest$", job)]
 
 
 def run_commands(job):
@@ -133,7 +133,17 @@ def missing_windows_cargo(jobs, crates):
 
 
 def job_named(jobs, name):
-    return next(job for job in windows_jobs(jobs) if f"    name: {name}\n" in job)
+    return next(job for job in windows_jobs(jobs) if re.search(rf"(?m)^    name: {re.escape(name)}$", job))
+
+
+class WindowsJobSearchTest(unittest.TestCase):
+    def test_a_windows_job_that_ends_with_its_runner_is_found(self):
+        job = "    name: a\n    runs-on: windows-latest"
+        self.assertEqual(windows_jobs({"a": job, "b": "    runs-on: ubuntu-latest"}), [job])
+
+    def test_a_windows_job_that_ends_with_its_name_is_found(self):
+        job = "    runs-on: windows-latest\n    name: a"
+        self.assertEqual(job_named({"b": f"{job}-b", "a": job}, "a"), job)
 
 
 class WindowsJobLayoutTest(unittest.TestCase):
@@ -301,7 +311,7 @@ class WindowsPathFiltersTest(unittest.TestCase):
         crates = windows_unsafe_crates(packages, metadata) | {"ads-launcher"}
         self.assertEqual(missing_windows_cargo(every_job, crates), [])
 
-        shell_job = next(job for job in jobs if "    name: shell-check\n" in job)
+        shell_job = job_named(every_job, "shell-check")
         self.assertRegex(
             shell_job,
             r"(?m)^        run: cargo clippy --locked -p ads-shell --all-targets -j 2 -- -D warnings$",
