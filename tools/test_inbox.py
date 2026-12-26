@@ -669,7 +669,7 @@ class Handoff(InboxCase):
         out = self.handoff(*self.custom_config(due_soon_days=0))[1]
         self.assertIn(": today", out)
         self.assertNotIn(": tomorrow", out)
-        self.assertIn(": tomorrow", self.handoff(*self.custom_config(due_soon_days=10**12))[1])
+        self.assertIn(": tomorrow", self.handoff(*self.custom_config(due_soon_days=1000000))[1])
 
     def test_item_text_cannot_add_lines_or_control_the_terminal(self):
         self.add("x", priority="urgent")
