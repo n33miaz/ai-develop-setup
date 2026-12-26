@@ -1,7 +1,7 @@
 //! Walks a workspace through the [`Tree`] port and turns it into the graph.
 //! What may be listed or read is decided here; the disk belongs to the caller.
 
-use std::collections::VecDeque;
+use std::{borrow::Cow, collections::VecDeque};
 
 use serde::{Deserialize, Deserializer, de};
 
@@ -396,6 +396,91 @@ fn fence(line: &str) -> Option<Fence> {
     })
 }
 
+/// What a code block is inside of, from the outermost.
+enum Container {
+    Quote,
+    /// A list item and the column, counted from the container around it, where
+    /// its text starts.
+    Item(usize),
+}
+
+struct Block {
+    inside: Vec<Container>,
+    opening: Fence,
+}
+
+/// Takes the marks of quotes and list items off the start of a line without tabs.
+fn containers(line: &str) -> (Vec<Container>, &str) {
+    const MAX_NESTED: usize = 32;
+    let mut inside = Vec::new();
+    let mut rest = line;
+    while inside.len() < MAX_NESTED {
+        let text = rest.trim_start_matches(' ');
+        if let Some(quoted) = text.strip_prefix('>') {
+            rest = quoted.strip_prefix(' ').unwrap_or(quoted);
+            inside.push(Container::Quote);
+        } else if let Some(item) = item_text(text) {
+            inside.push(Container::Item(rest.len() - item.len()));
+            rest = item;
+        } else {
+            break;
+        }
+    }
+    (inside, rest)
+}
+
+/// The text of a list item. More than four spaces after the mark make it
+/// indented code.
+fn item_text(line: &str) -> Option<&str> {
+    let after = line.strip_prefix(['-', '*', '+']).or_else(|| {
+        let after = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let digits = line.len() - after.len();
+        let after = after.strip_prefix(['.', ')'])?;
+        (1..=9).contains(&digits).then_some(after)
+    })?;
+    let text = after.trim_start_matches(' ');
+    (1..=4)
+        .contains(&(after.len() - text.len()))
+        .then_some(text)
+}
+
+/// The part of a line that belongs to the containers of an open block; `None`
+/// when one of them has ended, and the block with it.
+fn within<'a>(line: &'a str, inside: &[Container]) -> Option<&'a str> {
+    let mut rest = line;
+    for container in inside {
+        let text = rest.trim_start_matches(' ');
+        rest = match container {
+            Container::Quote => {
+                let quoted = text.strip_prefix('>')?;
+                quoted.strip_prefix(' ').unwrap_or(quoted)
+            }
+            Container::Item(_) if text.is_empty() => text,
+            Container::Item(column) if rest.len() - text.len() >= *column => &rest[*column..],
+            Container::Item(_) => return None,
+        };
+    }
+    Some(rest)
+}
+
+/// Turns tabs into spaces up to the next multiple of four, as Markdown does.
+fn without_tabs(line: &str) -> Cow<'_, str> {
+    if !line.contains('\t') {
+        return Cow::Borrowed(line);
+    }
+    let mut spaced = String::with_capacity(line.len() + 8);
+    let mut column = 0;
+    for c in line.chars() {
+        let width = if c == '\t' { 4 - column % 4 } else { 1 };
+        match c {
+            '\t' => spaced.extend(std::iter::repeat_n(' ', width)),
+            c => spaced.push(c),
+        }
+        column += width;
+    }
+    Cow::Owned(spaced)
+}
+
 /// Markdown links, cited paths and names, and pull request or issue mentions.
 /// Fenced code blocks are examples, not citations.
 fn references(source: &str, text: &str, limit: usize) -> Citations {
@@ -403,17 +488,25 @@ fn references(source: &str, text: &str, limit: usize) -> Citations {
         limit,
         ..Citations::default()
     };
-    let mut open: Option<Fence> = None;
+    let mut open: Option<Block> = None;
     for line in text.lines() {
-        let fence = fence(line);
-        if let Some(opening) = &open {
-            if fence.is_some_and(|fence| fence.closes(opening)) {
+        let spaced = without_tabs(line);
+        if let Some(block) = &open {
+            let content = within(&spaced, &block.inside);
+            let closed = content
+                .and_then(fence)
+                .is_some_and(|fence| fence.closes(&block.opening));
+            let ended = content.is_none();
+            if closed || ended {
                 open = None;
             }
-            continue;
+            if !ended {
+                continue;
+            }
         }
-        if fence.is_some() {
-            open = fence;
+        let (inside, content) = containers(&spaced);
+        if let Some(opening) = fence(content) {
+            open = Some(Block { inside, opening });
             continue;
         }
         let mut prose = String::new();

@@ -391,6 +391,36 @@ fn a_code_block_ends_only_at_its_own_kind_of_fence() {
 }
 
 #[test]
+fn code_blocks_inside_lists_and_quotes_are_examples() {
+    let all = ["in.md", "out.md"];
+    for text in [
+        "- ```\n  [a](in.md)\n  ```\n[a](out.md)",
+        "* ```md\n\n  [a](in.md)\n  ```\n* [a](out.md)",
+        "+ ~~~\n  [a](in.md)\n  ~~~\n+ [a](out.md)",
+        "1. ```\n   [a](in.md)\n   ```\n2. [a](out.md)",
+        "10) ```\n    [a](in.md)\n    ```\n[a](out.md)",
+        "-\t```\n\t[a](in.md)\n\t```\n[a](out.md)",
+        "> ```\n> [a](in.md)\n> ```\n> [a](out.md)",
+        ">```\n>[a](in.md)\n>```\n[a](out.md)",
+        "> - ```\n>   [a](in.md)\n>   ```\n> [a](out.md)",
+        "- a\n  - > ```\n    > [a](in.md)\n    > ```\n  - [a](out.md)",
+        "> > 1) ```\n>>    [a](in.md)\n> >    ```\n[a](out.md)",
+        // A marker inside the block is part of the example.
+        "- ```\n  - ```\n  [a](in.md)\n  ```\n[a](out.md)",
+        "```\n> ```\n- ```\n[a](in.md)\n```\n[a](out.md)",
+        // The block ends with the item or the quote that holds it.
+        "- ```\n  [a](in.md)\n- [a](out.md)",
+        "> ```\n> [a](in.md)\n\n[a](out.md)",
+        "- ```\n  [a](in.md)\n- ```\n  [a](in.md)\n  ```\n[a](out.md)",
+        // Not a list item, or code by its indentation: no block opens.
+        "-```\n[a](out.md)",
+        "-      ```\n[a](out.md)",
+    ] {
+        assert_eq!(linked(text, &all), ["out.md"], "{text}");
+    }
+}
+
+#[test]
 fn links_accept_balanced_and_escaped_parentheses() {
     let all = ["plan(v2).md", "half(.md", "z.md"];
     for (text, found) in [
