@@ -32,9 +32,10 @@ export type { RecordUsageEventV1 } from '../../../contracts/generated/ts/record.
 export type { CommandRequestV1 } from '../../../contracts/generated/ts/command.request.v1'
 export type { CommandResponseV2 } from '../../../contracts/generated/ts/command.response.v2'
 export type { CommandHarnessListResponseV2 }
-export type { ContractLocalApiServerMessageV13 } from '../../../contracts/generated/ts/contract.local-api.server-message.v13'
+export type { ContractLocalApiServerMessageV14 } from '../../../contracts/generated/ts/contract.local-api.server-message.v14'
 export type { CommandQueueGetResponseV3 } from '../../../contracts/generated/ts/command.queue.get.response.v3'
 export type { CommandQueueConfiguredResponseV1 } from '../../../contracts/generated/ts/command.queue.configured.response.v1'
+export type { CommandInboxGetResponseV1 } from '../../../contracts/generated/ts/command.inbox.get.response.v1'
 export type { CommandUsageGetResponseV1 } from '../../../contracts/generated/ts/command.usage.get.response.v1'
 export type { CommandOrganizePlanResponseV1 } from '../../../contracts/generated/ts/command.organize.plan.response.v1'
 export type { CommandOrganizeApplyResponseV1 } from '../../../contracts/generated/ts/command.organize.apply.response.v1'

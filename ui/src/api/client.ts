@@ -5,6 +5,7 @@ import {
   type CommandRequestV1,
   type CommandQueueConfiguredResponseV1,
   type CommandQueueGetResponseV3,
+  type CommandInboxGetResponseV1,
   type CommandUsageGetResponseV1,
   type CommandOrganizePlanResponseV1,
   type CommandOrganizeApplyResponseV1,
@@ -19,6 +20,7 @@ export type LocalCommandReply =
   | ((
       | CommandQueueGetResponseV3
       | CommandQueueConfiguredResponseV1
+      | CommandInboxGetResponseV1
       | CommandUsageGetResponseV1
       | CommandApprovalListResponseV4
       | CommandOrganizePlanResponseV1

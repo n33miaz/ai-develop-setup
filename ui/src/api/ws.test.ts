@@ -11,6 +11,7 @@ import {
   INTERNAL_ERROR,
 } from '../../../contracts/generated/ts/contract.local-api.error-code.v6.constants'
 import { queueApprovals } from './queueApprovals'
+import { inboxApi } from './inbox'
 import { usageApi } from './usage'
 import { LOCAL_METHODS } from './wire'
 import { createWsCoreClient } from './ws'
@@ -39,7 +40,7 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event('close'))
   }
   receive(message: unknown) {
-    valid('urn:ads:contract:local-api.server-message:13', message)
+    valid('urn:ads:contract:local-api.server-message:14', message)
     this.receiveRaw(message)
   }
   /** Entrega sem conferir: simula um núcleo que manda o que o contrato não aceita. */
@@ -786,6 +787,11 @@ describe('deadline of reads and sign-in', () => {
       read: (client: CoreClient) => usageApi(client).get(),
       result: { tools: [], budget: null },
     },
+    {
+      method: 'inbox.get',
+      read: (client: CoreClient) => inboxApi(client).get(),
+      result: { counts: null },
+    },
   ]
   /** Vence o pedido sem travar o teste quando ele nunca termina. */
   async function outcome(request: Promise<unknown>) {
@@ -1105,6 +1111,7 @@ describe('answer kind by request method', () => {
     'queue.get': { queue_id, state: 'stopped', policy: null, tasks: [], more_tasks: false },
     'queue.configured': { queue_id },
     'usage.get': { tools: [], budget: null },
+    'inbox.get': { counts: null },
     'approval.list': { approvals: [], more: false, unreadable: 0 },
     'organize.plan': {
       version: 1,
@@ -1135,6 +1142,7 @@ describe('answer kind by request method', () => {
       decision: 'deny',
     },
     'usage.get': {},
+    'inbox.get': {},
     'session.open': { session_id, harness: 'codex', workdir_alias: 'docs', cols: 80, rows: 24 },
     'session.write': { session_id, data: 'YQ==' },
     'session.resize': { session_id, cols: 80, rows: 24 },

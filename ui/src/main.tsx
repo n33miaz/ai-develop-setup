@@ -46,6 +46,11 @@ const configuredDebounce = Number(import.meta.env.VITE_CORE_RESIZE_DEBOUNCE_MS ?
 const resizeDebounceMs =
   Number.isFinite(configuredDebounce) && configuredDebounce >= 0 ? configuredDebounce : 150
 
+const configuredRefresh = Number(import.meta.env.VITE_INBOX_REFRESH_MS ?? 60000)
+
+const inboxRefreshMs =
+  Number.isFinite(configuredRefresh) && configuredRefresh >= 1000 ? configuredRefresh : 60000
+
 function render(root: HTMLElement) {
   const replay = replaySettings(
     import.meta.env.VITE_CORE_REPLAY_EVENTS,
@@ -66,6 +71,7 @@ function render(root: HTMLElement) {
       harnesses={harnesses}
       workdir={workdir}
       resizeDebounceMs={resizeDebounceMs}
+      inboxRefreshMs={inboxRefreshMs}
     />
   )
   // Sem conexão, os exemplos chegam antes da tela; um link novo troca tudo, mesmo no meio disso.

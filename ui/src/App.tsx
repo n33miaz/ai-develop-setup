@@ -37,6 +37,8 @@ import { QueuePanel } from './components/QueuePanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
 import panel from './components/Panel.module.css'
 import { ignoreHeldPress } from './components/usePanelRequest'
+import { InboxCounts } from './components/InboxCounts/InboxCounts'
+import { useInboxCounts } from './components/InboxCounts/useInboxCounts'
 import { UsagePanel, type UsageQueryState } from './components/UsagePanel/UsagePanel'
 import { servedUsage } from './components/UsagePanel/served'
 import { eventByteSource, staticByteSource } from './components/Terminal/byteSource'
@@ -168,6 +170,9 @@ interface AppProps {
 
   resizeDebounceMs?: number
 
+  /** Intervalo entre as consultas das contagens da caixa de entrada. */
+  inboxRefreshMs?: number
+
   /** Quanto esperar a resposta de `session.close`; depois disso o botão volta e a repetição usa a mesma chave. */
   closeTimeoutMs?: number
 
@@ -194,6 +199,8 @@ export function App({
   workdir = 'default',
 
   resizeDebounceMs = 150,
+
+  inboxRefreshMs = 60000,
 
   closeTimeoutMs = 10000,
 
@@ -439,6 +446,8 @@ export function App({
       current = false
     }
   }, [client, live, connection, generation])
+
+  const inboxCounts = useInboxCounts(client, live, connection, generation, inboxRefreshMs)
 
   const [usageOpened, setUsageOpened] = useState(0)
   const [usageAnswer, setUsageAnswer] = useState<{
@@ -820,6 +829,7 @@ export function App({
       )}
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
       <UpdateNotice className={styles.notice} />
+      <InboxCounts counts={live ? inboxCounts : (sample?.sampleInbox ?? null)} />
       <UsagePanel
         tools={live ? (liveUsage?.tools ?? null) : (sample?.sampleUsage ?? null)}
         budget={live ? (liveUsage?.budget ?? null) : null}

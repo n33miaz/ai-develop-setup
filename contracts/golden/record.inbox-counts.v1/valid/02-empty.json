@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "counted_at": "2030-01-02T03:04:05Z",
+  "open": 0,
+  "by_priority": [],
+  "other_priority": 0,
+  "overdue": 0,
+  "due_soon": 0,
+  "due_soon_days": 0,
+  "by_age": {
+    "today": 0,
+    "recent": 0,
+    "older": 0,
+    "undated": 0
+  },
+  "recent_days": 7
+}

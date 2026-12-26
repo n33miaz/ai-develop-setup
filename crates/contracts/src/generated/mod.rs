@@ -16,6 +16,8 @@ pub mod command_events_subscribe_v1;
 pub mod command_harness_list_response_v1;
 pub mod command_harness_list_response_v2;
 pub mod command_harness_list_v1;
+pub mod command_inbox_get_response_v1;
+pub mod command_inbox_get_v1;
 pub mod command_organize_apply_response_v1;
 pub mod command_organize_apply_v1;
 pub mod command_organize_plan_response_v1;
@@ -71,6 +73,7 @@ pub mod contract_local_api_server_message_v10;
 pub mod contract_local_api_server_message_v11;
 pub mod contract_local_api_server_message_v12;
 pub mod contract_local_api_server_message_v13;
+pub mod contract_local_api_server_message_v14;
 pub mod contract_local_api_server_message_v2;
 pub mod contract_local_api_server_message_v3;
 pub mod contract_local_api_server_message_v4;
@@ -160,6 +163,7 @@ pub mod record_approval_v1;
 pub mod record_first_run_status_v1;
 pub mod record_host_event_v1;
 pub mod record_host_sample_v1;
+pub mod record_inbox_counts_v1;
 pub mod record_organize_plan_v1;
 pub mod record_organize_portable_v1;
 pub mod record_parameter_v1;
@@ -188,6 +192,8 @@ pub use command_events_subscribe_v1::*;
 pub use command_harness_list_response_v1::*;
 pub use command_harness_list_response_v2::*;
 pub use command_harness_list_v1::*;
+pub use command_inbox_get_response_v1::*;
+pub use command_inbox_get_v1::*;
 pub use command_organize_apply_response_v1::*;
 pub use command_organize_apply_v1::*;
 pub use command_organize_plan_response_v1::*;
@@ -251,6 +257,7 @@ pub use contract_local_api_server_message_v10::*;
 pub use contract_local_api_server_message_v11::*;
 pub use contract_local_api_server_message_v12::*;
 pub use contract_local_api_server_message_v13::*;
+pub use contract_local_api_server_message_v14::*;
 pub use contract_pty_host_frame_v1::*;
 pub use contract_pty_host_notification_v1::*;
 pub use contract_pty_host_request_v1::*;
@@ -332,6 +339,7 @@ pub use record_approval_v1::*;
 pub use record_first_run_status_v1::*;
 pub use record_host_event_v1::*;
 pub use record_host_sample_v1::*;
+pub use record_inbox_counts_v1::*;
 pub use record_organize_plan_v1::*;
 pub use record_organize_portable_v1::*;
 pub use record_parameter_v1::*;
@@ -392,6 +400,11 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         "urn:ads:command:harness.list.response:2",
     ),
     ("command.harness.list.v1", "urn:ads:command:harness.list:1"),
+    (
+        "command.inbox.get.response.v1",
+        "urn:ads:command:inbox.get.response:1",
+    ),
+    ("command.inbox.get.v1", "urn:ads:command:inbox.get:1"),
     (
         "command.organize.apply.response.v1",
         "urn:ads:command:organize.apply.response:1",
@@ -536,6 +549,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "contract.local-api.server-message.v13",
         "urn:ads:contract:local-api.server-message:13",
+    ),
+    (
+        "contract.local-api.server-message.v14",
+        "urn:ads:contract:local-api.server-message:14",
     ),
     (
         "contract.local-api.server-message.v2",
@@ -812,6 +829,7 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ),
     ("record.host_event.v1", "urn:ads:record:host_event:1"),
     ("record.host_sample.v1", "urn:ads:record:host_sample:1"),
+    ("record.inbox-counts.v1", "urn:ads:record:inbox-counts:1"),
     ("record.organize-plan.v1", "urn:ads:record:organize-plan:1"),
     (
         "record.organize-portable.v1",
@@ -958,6 +976,10 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
             support::reencode::<CommandHarnessListResponseV2>(value)
         }
         "urn:ads:command:harness.list:1" => support::reencode::<CommandHarnessListV1>(value),
+        "urn:ads:command:inbox.get.response:1" => {
+            support::reencode::<CommandInboxGetResponseV1>(value)
+        }
+        "urn:ads:command:inbox.get:1" => support::reencode::<CommandInboxGetV1>(value),
         "urn:ads:command:organize.apply.response:1" => {
             support::reencode::<CommandOrganizeApplyResponseV1>(value)
         }
@@ -1054,6 +1076,9 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         }
         "urn:ads:contract:local-api.server-message:13" => {
             support::reencode::<ContractLocalApiServerMessageV13>(value)
+        }
+        "urn:ads:contract:local-api.server-message:14" => {
+            support::reencode::<ContractLocalApiServerMessageV14>(value)
         }
         "urn:ads:contract:local-api.server-message:2" => {
             support::reencode::<ContractLocalApiServerMessageV2>(value)
@@ -1192,6 +1217,7 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:record:first-run-status:1" => support::reencode::<RecordFirstRunStatusV1>(value),
         "urn:ads:record:host_event:1" => support::reencode::<RecordHostEventV1>(value),
         "urn:ads:record:host_sample:1" => support::reencode::<RecordHostSampleV1>(value),
+        "urn:ads:record:inbox-counts:1" => support::reencode::<RecordInboxCountsV1>(value),
         "urn:ads:record:organize-plan:1" => support::reencode::<RecordOrganizePlanV1>(value),
         "urn:ads:record:organize-portable:1" => {
             support::reencode::<RecordOrganizePortableV1>(value)

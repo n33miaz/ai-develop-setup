@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:record:inbox-counts:1",
+  "title": "Contagens da caixa de entrada do dono",
+  "description": "Quantos itens abertos a caixa de entrada tem, por urgência e por idade, na data local de quem contou. Só números e nomes de prioridade: o texto, o id e as datas dos itens nunca entram. O gravador da caixa escreve este arquivo e o núcleo só o lê. As contagens de by_priority mais other_priority somam open, e as de by_age também; overdue e due_soon contam itens que já estão numa prioridade.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "counted_at",
+    "open",
+    "by_priority",
+    "other_priority",
+    "overdue",
+    "due_soon",
+    "due_soon_days",
+    "by_age",
+    "recent_days"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "counted_at": {
+      "$ref": "urn:ads:common:timestamp:1"
+    },
+    "open": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000,
+      "description": "Total de itens abertos."
+    },
+    "by_priority": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "description": "Uma entrada por prioridade configurada, na ordem de exibição, inclusive as zeradas.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "priority",
+          "count"
+        ],
+        "properties": {
+          "priority": {
+            "$ref": "urn:ads:common:id:1"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          }
+        }
+      }
+    },
+    "other_priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000,
+      "description": "Itens com prioridade que saiu da configuração."
+    },
+    "overdue": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000,
+      "description": "Itens com prazo antes da data da contagem."
+    },
+    "due_soon": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000,
+      "description": "Itens que vencem em até due_soon_days dias, contando o dia da contagem."
+    },
+    "due_soon_days": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "by_age": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "today",
+        "recent",
+        "older",
+        "undated"
+      ],
+      "properties": {
+        "today": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Criados no dia da contagem."
+        },
+        "recent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Criados há no máximo recent_days dias, sem o dia da contagem."
+        },
+        "older": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Criados há mais de recent_days dias."
+        },
+        "undated": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Sem data de criação válida."
+        }
+      }
+    },
+    "recent_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000
+    }
+  },
+  "examples": [
+    {
+      "version": 1,
+      "counted_at": "2030-01-02T03:04:05Z",
+      "open": 6,
+      "by_priority": [
+        {
+          "priority": "urgent",
+          "count": 1
+        },
+        {
+          "priority": "high",
+          "count": 2
+        },
+        {
+          "priority": "normal",
+          "count": 2
+        },
+        {
+          "priority": "low",
+          "count": 0
+        },
+        {
+          "priority": "waiting",
+          "count": 1
+        }
+      ],
+      "other_priority": 0,
+      "overdue": 1,
+      "due_soon": 2,
+      "due_soon_days": 3,
+      "by_age": {
+        "today": 1,
+        "recent": 2,
+        "older": 2,
+        "undated": 1
+      },
+      "recent_days": 7
+    }
+  ]
+}

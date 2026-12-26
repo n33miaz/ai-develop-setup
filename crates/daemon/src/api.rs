@@ -41,6 +41,7 @@ use ads_ptyhost::wire::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+pub use inbox::{DisabledInbox, InboxFile, InboxSource};
 use queue_text::PendingText;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -231,6 +232,11 @@ pub struct ApiConfig {
     /// Whether the daemon presses Enter after typing the task text, and the wait before it does.
     pub queue_text_submit: bool,
     pub queue_text_submit_delay_ms: u64,
+    /// The counts file the owner inbox publishes: absolute, `~/` for the user's folder or empty
+    /// for none.
+    pub inbox_counts_file: String,
+    /// Older counts are served as unavailable.
+    pub inbox_counts_max_age_minutes: u32,
 }
 
 /// The highest `approval_list_max_bytes`: half of the 16 MiB frame the desktop client takes,
@@ -291,6 +297,8 @@ impl ApiConfig {
             .any(|n| *n == 0 || *n > 300_000)
             || self.queue_text_quiet_ms > self.queue_text_max_wait_ms
             || !valid_ui_base(&self.ui_base_url)
+            || !inbox::valid_path(&self.inbox_counts_file)
+            || !(1..=525_600).contains(&self.inbox_counts_max_age_minutes)
             || CommandSessionOpenV1ParamsCols::new(self.queue_session_cols).is_err()
             || CommandSessionOpenV1ParamsRows::new(self.queue_session_rows).is_err()
             || self.allowed_origins.is_empty()
@@ -483,6 +491,7 @@ struct Service {
     approvals: Arc<dyn ApprovalControl>,
     organize: Option<Arc<OrganizeService>>,
     usage: Arc<dyn UsageSource>,
+    inbox: Arc<dyn InboxSource>,
     config: ApiConfig,
     log: Arc<Mutex<EventLog>>,
     sessions: HashMap<String, Session>,
@@ -1651,6 +1660,7 @@ impl LocalApi {
             approvals: Arc::new(DisabledApprovals),
             organize: None,
             usage: Arc::new(DisabledUsage),
+            inbox: Arc::new(DisabledInbox),
             config: config.clone(),
             log,
             sessions: HashMap::new(),
@@ -1705,6 +1715,11 @@ impl LocalApi {
         self.service.usage = usage;
         self
     }
+    /// Serves `inbox.get` from `inbox`; without it the answer has no counts.
+    pub fn with_inbox(mut self, inbox: Arc<dyn InboxSource>) -> Self {
+        self.service.inbox = inbox;
+        self
+    }
     #[doc(hidden)]
     pub fn test_hooks(&self) -> Arc<TestHooks> {
         self.hooks.clone()
@@ -1745,6 +1760,7 @@ impl LocalApi {
         let approvals = service.approvals.clone();
         let organize = service.organize.clone();
         let usage = service.usage.clone();
+        let inbox = service.inbox.clone();
         let permits = Arc::new(Semaphore::new(config.max_connections));
         let admitter = Admitter {
             listener: &listener,
@@ -1832,10 +1848,10 @@ impl LocalApi {
                 }
                 admission = &mut accepting => {
                     accepting.set(admitter.admit());
-                    let (token, config, commands, log, hooks, catalog, queue, approvals, organize, usage) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone(), usage.clone());
+                    let (token, config, commands, log, hooks, catalog, queue, approvals, organize, usage, inbox) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone(), usage.clone(), inbox.clone());
                     let authenticated = permits.clone();
                     connections.spawn(async move {
-                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage)).await;
+                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox)).await;
                     });
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => (),
@@ -1918,6 +1934,7 @@ fn validate_command(value: Value) -> Result<Value, ApiError> {
             | "organize.plan"
             | "organize.apply"
             | "usage.get"
+            | "inbox.get"
     ) {
         return Err(ApiError::Method);
     }
@@ -1942,6 +1959,7 @@ type Shared = (
     Arc<dyn ApprovalControl>,
     Option<Arc<OrganizeService>>,
     Arc<dyn UsageSource>,
+    Arc<dyn InboxSource>,
 );
 
 #[allow(clippy::result_large_err)] // A assinatura do callback é definida pela biblioteca WebSocket.
@@ -1952,7 +1970,7 @@ async fn connection(
     config: Arc<ApiConfig>,
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
-    (authenticated, hooks, catalog, queue, approvals, organize, usage): Shared,
+    (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox): Shared,
 ) -> Result<(), ApiError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
     let ws_config = WebSocketConfig::default()
@@ -2122,6 +2140,25 @@ async fn connection(
                         };
                         let reply = match result {
                             Ok(reply) => reply,
+                            Err(error) => response(&id, Err(error)),
+                        };
+                        send(&mut ws, reply, &config).await?;
+                        continue;
+                    }
+                    if command["method"] == "inbox.get" {
+                        // Só leitura, como usage.get: sem contagem que valha, a resposta é null, não um erro.
+                        let result = if command["params"]["_meta"]["origin"] == "local" {
+                            let inbox = inbox.clone();
+                            tokio::task::spawn_blocking(move || inbox.counts())
+                                .await
+                                .map_err(|_| ApiError::Storage)
+                        } else {
+                            Err(ApiError::Remote)
+                        };
+                        let reply = match result {
+                            Ok(counts) => {
+                                json!({"jsonrpc": "2.0", "id": id, "result": {"counts": counts}})
+                            }
                             Err(error) => response(&id, Err(error)),
                         };
                         send(&mut ws, reply, &config).await?;
@@ -2352,7 +2389,7 @@ async fn send<S>(ws: &mut S, value: Value, config: &ApiConfig) -> Result<(), Api
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    let value = checked("urn:ads:contract:local-api.server-message:13", value)?;
+    let value = checked("urn:ads:contract:local-api.server-message:14", value)?;
     timeout(
         Duration::from_millis(config.send_timeout_ms),
         ws.send(Message::Text(value.to_string().into())),
@@ -2362,6 +2399,7 @@ where
     .map_err(|_| ApiError::Unavailable)
 }
 
+mod inbox;
 mod queue_text;
 mod usage;
 
