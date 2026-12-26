@@ -2,13 +2,13 @@
 
 Linha de comando da memória: o binário `ads-memory`, sobre a biblioteca [`ads-memory`](../memory/README.md).
 
-Estado: `main` distribui todos os comandos; `hook`, `search`, `export` e `delete` têm comportamento.
+Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export` e `delete` têm comportamento.
 
 | Comando | Trabalho | Hoje |
 |---|---|---|
 | `hook` | Recebe um evento da ferramenta (`--tool claude` ou `codex`). | Implementado e testado; o cofre só existe no Windows, e nos outros sistemas o evento aceito é contado e descartado. |
 | `spool` | Leva ao banco os eventos que o `hook` deixou em espera. | Avisa e sai com 2. |
-| `hooks-print` | Mostra a configuração dos ganchos para o dono colar; nunca a instala. | Avisa e sai com 2. |
+| `hooks-print` | Mostra a configuração dos ganchos para o dono colar (`--tool claude` ou `codex`); nunca a instala. | Implementado e testado ([abaixo](#configuração-dos-ganchos)); o instalador ainda não põe o programa no caminho impresso. |
 | `search`, `export`, `delete` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
 | `prune`, `backup`, `restore`, `health`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
 
@@ -32,6 +32,35 @@ Windows 11, i7-12650H, 26/12/2026, compilação `--release`, 200 inícios com 50
 | vazio | 19 e 21 ms | 121 e 122 ms |
 
 O p95 varia bastante entre execuções numa máquina em uso. O processo medido é o do teste, que chama o mesmo código do `hook` com uma entrada de teste do cofre. Para repetir: `cargo test --release -p ads-memory-cli --test hook_latency`; o CI falha se o p95 passar de 1000 ms (`ADS_HOOK_LATENCY_P95_MS`).
+
+## Configuração dos ganchos
+
+`ads-memory hooks-print --tool codex` escreve na saída padrão um JSON com um grupo por evento nativo da ferramenta:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "C:\\Data\\ai-develop-setup\\ads-memory.exe hook --tool codex",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- **Onde colar.** No `settings.json` da ferramenta Claude ou no `hooks.json` da Codex, na pasta de configuração dela. Se o arquivo já tem `hooks`, junte os eventos aos que existem. O comando não abre, não lê nem altera nenhum arquivo da ferramenta.
+- **Eventos.** Os de `capture.events` da [política](../../docs/memory-layers.md), com os valores do usuário; os nomes nativos vêm do adaptador de cada ferramenta. Quem muda `capture.events` imprime e cola de novo. O tipo que a ferramenta não tem (`failure` na Codex) fica de fora; se não sobra nenhum, o comando diz isso e sai com 1.
+- **Programa.** Sempre `ads-memory` na [raiz do produto](../launcher/README.md#layout-de-instalação-por-usuário-e-desinstalação) (`%LOCALAPPDATA%\ai-develop-setup\ads-memory.exe` no Windows), nunca em `versions/<versão>`, que muda a cada atualização. O pacote ainda não traz esse programa: enquanto ele não está lá, um aviso sai na saída de erro.
+- **Caminho com espaço.** A Claude recebe programa e argumentos separados, sem shell. A Codex recebe uma linha de shell: no Windows, só as partes com espaço ficam entre aspas (`C:\"My Data"\ads-memory.exe`), porque essa forma vale no `cmd` e no PowerShell; o Git Bash não a aceita. Um caminho do Windows com `%`, `$`, crase ou aspas duplas é recusado.
+- **Saídas.** 0, impresso; 1, nenhum evento a imprimir; 2, ferramenta desconhecida, valor ausente ou argumento a mais, sem repetir o que foi digitado; 3, política, pasta ou caminho que não dá para usar.
+
+Formato da Codex lido no [código da ferramenta](https://github.com/openai/codex/blob/f8cc658d4616a071489aa0d2d67a04b57cb20412/codex-rs/protocol/src/hooks.rs), no commit que o [adaptador](../adapters/codex/README.md#captura-de-eventos) usa; o da Claude, na [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 26/12/2026. Colar numa sessão real das ferramentas ainda não foi exercitado.
 
 ## Comandos do dono
 

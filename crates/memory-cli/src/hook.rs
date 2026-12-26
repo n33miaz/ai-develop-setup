@@ -73,6 +73,36 @@ pub enum Outcome {
     Spooled,
 }
 
+/// The tools whose events are recorded, each defined by its adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Claude,
+    Codex,
+}
+
+impl Tool {
+    pub(crate) const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Claude => ads_adapter_claude::HARNESS_ID,
+            Self::Codex => ads_adapter_codex::HARNESS_ID,
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.id() == id)
+    }
+
+    /// The names that the tool gives to the events that may produce `kind`.
+    pub(crate) fn native_events(self, kind: CaptureEvent) -> Vec<&'static str> {
+        match self {
+            Self::Claude => ads_adapter_claude::native_events(kind).collect(),
+            Self::Codex => ads_adapter_codex::native_events(kind).collect(),
+        }
+    }
+}
+
 /// What the hook works with. `home` is the private folder of the user.
 pub struct Setup<'a> {
     pub home: &'a Path,
@@ -307,10 +337,9 @@ fn parse(tool: &str, input: &[u8], now: SystemTime) -> Result<Option<MemoryEvent
     let time = OffsetDateTime::from(now).replace_nanosecond(0);
     let time = time.or(Err(invalid))?.format(&Rfc3339).or(Err(invalid))?;
     let time = time.try_into().or(Err(invalid))?;
-    match tool {
-        ads_adapter_claude::HARNESS_ID => ads_adapter_claude::parse(input, time).or(Err(invalid)),
-        ads_adapter_codex::HARNESS_ID => ads_adapter_codex::parse(input, time).or(Err(invalid)),
-        _ => Err(Reason::ToolUnknown),
+    match Tool::from_id(tool).ok_or(Reason::ToolUnknown)? {
+        Tool::Claude => ads_adapter_claude::parse(input, time).or(Err(invalid)),
+        Tool::Codex => ads_adapter_codex::parse(input, time).or(Err(invalid)),
     }
 }
 
