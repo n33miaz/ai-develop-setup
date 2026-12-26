@@ -1,7 +1,7 @@
 //! Read-only [`Tree`] over one folder of the disk. Symbolic links and junctions
-//! are neither listed nor read through, the root included; a link above the root
-//! is up to the caller. The check and the open are two steps:
-//! something that swaps a folder for a link in between is not caught.
+//! are neither listed nor read through, the root included, and only their names
+//! are reported; a link above the root is up to the caller. The check and the
+//! open are two steps: something that swaps a folder for a link in between is not caught.
 
 use std::{
     fs,
@@ -51,10 +51,21 @@ impl Tree for Workspace {
         let mut listing = Listing::default();
         for entry in entries.by_ref().take(limit) {
             listing.examined += 1;
-            match entry.ok().as_ref().and_then(listed) {
-                Some(Some(entry)) => listing.entries.push(entry),
-                Some(None) => {}
-                None => listing.unreadable += 1,
+            let Ok(entry) = entry else {
+                listing.unreadable += 1;
+                continue;
+            };
+            let name = entry.file_name().into_string().ok();
+            // Does not follow links.
+            match (name, entry.metadata()) {
+                (name, Ok(metadata)) if !metadata.is_dir() && !metadata.is_file() => {
+                    listing.left_out.extend(name);
+                }
+                (Some(name), Ok(metadata)) => listing.entries.push(listed(name, &metadata)),
+                (name, _) => {
+                    listing.unreadable += 1;
+                    listing.left_out.extend(name);
+                }
             }
         }
         listing.more = entries.next().is_some();
@@ -76,27 +87,21 @@ impl Tree for Workspace {
     }
 }
 
-/// `None` when the entry cannot be read, `Some(None)` for a link or any other
-/// thing that is neither a file nor a folder.
-fn listed(entry: &fs::DirEntry) -> Option<Option<Listed>> {
-    // Does not follow links.
-    let metadata = entry.metadata().ok()?;
-    let kind = if metadata.is_dir() {
-        ListedKind::Folder
-    } else if metadata.is_file() {
-        ListedKind::File
-    } else {
-        return Some(None);
+/// `metadata` is of a file or a folder.
+fn listed(name: String, metadata: &fs::Metadata) -> Listed {
+    let kind = match metadata.is_dir() {
+        true => ListedKind::Folder,
+        false => ListedKind::File,
     };
     let date = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|age| i64::try_from(age.as_secs()).ok());
-    Some(Some(Listed {
-        name: entry.file_name().into_string().ok()?,
+    Listed {
+        name,
         kind,
         date,
         size: (kind == ListedKind::File).then_some(metadata.len()),
-    }))
+    }
 }

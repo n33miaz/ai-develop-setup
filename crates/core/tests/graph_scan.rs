@@ -10,6 +10,8 @@ use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, Nod
 #[derive(Default)]
 struct Fake {
     files: BTreeMap<&'static str, &'static str>,
+    /// Paths listed by name only, as links are, and whether they count as unreadable.
+    left_out: BTreeMap<&'static str, bool>,
     unreadable: usize,
     listed: RefCell<Vec<String>>,
     read: RefCell<Vec<String>>,
@@ -44,10 +46,22 @@ impl Tree for Fake {
                 size: Some(2),
             })
             .collect();
+        let left_out: Vec<(String, bool)> = self
+            .left_out
+            .iter()
+            .filter_map(|(path, unreadable)| Some((path.strip_prefix(&prefix)?, *unreadable)))
+            .filter(|(name, _)| !name.contains('/'))
+            .map(|(name, unreadable)| (name.to_owned(), unreadable))
+            .collect();
         Some(Listing {
-            examined: entries.len(),
+            examined: entries.len() + left_out.len(),
             entries,
-            unreadable: self.unreadable,
+            unreadable: self.unreadable
+                + left_out
+                    .iter()
+                    .filter(|(_, unreadable)| *unreadable)
+                    .count(),
+            left_out: left_out.into_iter().map(|(name, _)| name).collect(),
             more,
         })
     }
@@ -232,6 +246,36 @@ fn applies_the_shared_name_guards() {
     assert_eq!(result.skipped.secrets, 3);
     let ids: Vec<&str> = result.graph.nodes.iter().map(|n| n.id.as_str()).collect();
     assert_eq!(ids, ["a.md"]);
+}
+
+#[test]
+fn applies_the_name_guards_to_links_and_unreadable_entries() {
+    for unreadable in [false, true] {
+        let tree = Fake {
+            files: BTreeMap::from([
+                ("a.md", ""),
+                ("plain/n.md", ""),
+                ("second/n.md", ""),
+                ("second/sub/more.md", ""),
+            ]),
+            left_out: BTreeMap::from([("plain/way", unreadable), ("second/Auth.json", unreadable)]),
+            ..Fake::default()
+        };
+        let policy = GraphPolicy::from_toml(DEFAULT_POLICY).expect("policy");
+        let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("scan policy");
+        let place = Place {
+            root: &abs("/work/space"),
+            cli_profiles: &[],
+        };
+        let result = scan(&policy, &rules, place, &tree);
+        assert_eq!(*tree.listed.borrow(), ["", "plain", "second"]);
+        assert_eq!(*tree.read.borrow(), ["a.md", "plain/n.md"]);
+        let ids: Vec<&str> = result.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a.md", "plain", "plain/n.md"]);
+        assert_eq!(result.skipped.secrets, 1);
+        assert_eq!(result.skipped.unreadable, 2 * usize::from(unreadable));
+        assert_eq!(result.skipped.over_limit, 0);
+    }
 }
 
 #[test]

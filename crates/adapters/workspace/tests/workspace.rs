@@ -58,6 +58,22 @@ fn never_goes_through_a_link() {
 }
 
 #[test]
+fn reports_a_link_by_name_only() {
+    let outside = scratch("pointed");
+    fs::write(outside.join("far.md"), "far").expect("file");
+    let root = scratch("named");
+    fs::write(root.join("a.md"), "").expect("file");
+    link_folder(&outside, &root.join("auth.json"));
+    let workspace = Workspace::new(root);
+    let listing = workspace.list("", 10).expect("root");
+    assert_eq!(listing.left_out, ["auth.json"]);
+    assert_eq!((listing.entries.len(), listing.examined), (1, 2));
+    assert_eq!((listing.unreadable, listing.more), (0, false));
+    assert!(workspace.list("auth.json", 10).is_none());
+    assert_eq!(workspace.read("auth.json/far.md", 100), None);
+}
+
+#[test]
 fn never_starts_from_a_root_that_is_a_link() {
     let outside = scratch("target");
     fs::write(outside.join("far.md"), "far").expect("file");
@@ -96,8 +112,11 @@ fn counts_unreadable_entries_but_not_links() {
     let root = scratch("unreadable");
     fs::write(root.join(OsStr::from_bytes(b"\xff.md")), "").expect("file");
     fs::write(root.join("a.md"), "").expect("file");
-    link_folder(&scratch("elsewhere"), &root.join("way"));
+    for way in [OsStr::new("way"), OsStr::from_bytes(b"\xffway")] {
+        link_folder(&scratch("elsewhere"), &root.join(way));
+    }
     let listing = Workspace::new(root).list("", 10).expect("root");
     assert_eq!((listing.entries.len(), listing.unreadable), (1, 1));
-    assert_eq!(listing.examined, 3);
+    assert_eq!(listing.examined, 4);
+    assert_eq!(listing.left_out, ["way"]);
 }

@@ -142,6 +142,9 @@ pub struct Listed {
 #[derive(Clone, Debug, Default)]
 pub struct Listing {
     pub entries: Vec<Listed>,
+    /// Names of the entries left out of `entries`: links, things that are neither
+    /// a file nor a folder, and entries without readable metadata.
+    pub left_out: Vec<String>,
     /// Entries looked at, the ones left out of `entries` included.
     pub examined: usize,
     /// Entries without a readable name or metadata. Links are not among them.
@@ -151,7 +154,7 @@ pub struct Listing {
 }
 
 /// Read-only view of a workspace. Paths are relative, `/`-separated, and empty
-/// for the root. An implementation must not follow links.
+/// for the root. An implementation must not follow links, only name them.
 pub trait Tree {
     /// Looks at no more than `limit` entries, in any order. `None` when the
     /// folder cannot be listed.
@@ -280,10 +283,15 @@ fn walk(
         let mut listed = listing.entries;
         let partial = listing.more || listed.len() > budget;
         listed.truncate(budget);
-        budget = budget.saturating_sub(listing.examined.max(listed.len()));
+        let seen = listed.len() + listing.left_out.len();
+        budget = budget.saturating_sub(listing.examined.max(seen));
         skipped.over_limit += usize::from(partial);
-        // A profile may have any name: a credential file in it gives it away.
-        if listed.iter().any(|item| is_credential_file(&item.name)) {
+        // A profile may have any name: a credential file in it gives it away,
+        // even as a link or without readable metadata.
+        let mut names = listed.iter().map(|item| &item.name);
+        if names.any(|n| is_credential_file(n))
+            || listing.left_out.iter().any(|n| is_credential_file(n))
+        {
             skipped.secrets += 1;
             continue;
         }
