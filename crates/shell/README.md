@@ -40,5 +40,8 @@ A biblioteca `ads_shell_lib` (`src/lib.rs`) tem a janela, usada pelo binário do
 desktop e pela entrada dos celulares. A bandeja, a entrada padrão e a ponte em
 loopback ficam só no binário do desktop. No celular, `tauri.android.conf.json` e
 `tauri.ios.conf.json` desligam `withGlobalTauri`; sem a ponte, a interface abre
-com os dados de exemplo. É uma prova, não um produto: veja
+com os dados de exemplo. No Android, `android/system-bars.patch` muda a
+`MainActivity` gerada: a janela deixa a página fora das barras do sistema, do
+recorte da câmera e do teclado e informa essas distâncias a ela como 0, para
+nenhuma contar duas vezes. É uma prova, não um produto: veja
 [como ela roda e o que mostrou](../../docs/mobile-proof.md).

@@ -65,6 +65,8 @@ jobs:
           export NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           tauri="$RUNNER_TEMP/tauri-cli/node_modules/@tauri-apps/cli/tauri.js"
           node "$tauri" android init --ci --skip-targets-install
+          # Só este passo muda o projeto gerado; o git recusa se o arquivo não for o esperado.
+          git apply android/system-bars.patch
           node "$tauri" android build --ci --debug --apk --target x86_64
       - name: Instalar o emulador e liberar a aceleração
         run: |
@@ -80,6 +82,8 @@ jobs:
           mapfile -t apks < <(find crates/shell/gen/android/app/build/outputs/apk -name '*.apk')
           [ "${#apks[@]}" = 1 ] || { echo "::error::esperava um pacote, achei ${#apks[@]}."; exit 1; }
           bash crates/shell/mobile-proof/android.sh "${apks[0]}" "$SYSTEM_IMAGE" "$RUNNER_TEMP/proof"
+      - name: Conferir que nenhuma barra do sistema cobre a interface
+        run: python3 crates/shell/mobile-proof/check-bars.py "$RUNNER_TEMP/proof/result.txt"
       - name: Resumir
         if: always()
         run: cat "$RUNNER_TEMP/proof/result.txt" >> "$GITHUB_STEP_SUMMARY"
