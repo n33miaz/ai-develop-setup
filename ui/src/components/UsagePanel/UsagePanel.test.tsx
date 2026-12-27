@@ -58,6 +58,12 @@ describe('UsagePanel', () => {
 })
 
 describe('UsagePanel with served data', () => {
+  const budget = {
+    month: '2026-12',
+    enabled: true,
+    monthly_cap_micro_usd: 50_000_000,
+    spent_micro_usd: 1_250_000,
+  }
   const served = servedUsage({
     tools: [
       {
@@ -69,16 +75,11 @@ describe('UsagePanel with served data', () => {
             plan_type: 'max',
             quota: { five_hour_pct: 42.5, weekly_pct: null },
           },
-          { account_alias: 'acct-02', logged_in: false, quota: null },
+          { account_alias: 'acct-02', logged_in: false, provider: 'provider-a', quota: null },
         ],
       },
     ],
-    budget: {
-      month: '2026-12',
-      enabled: true,
-      monthly_cap_micro_usd: 50_000_000,
-      spent_micro_usd: 1_250_000,
-    },
+    budget,
   })
 
   async function open(translator: ReturnType<typeof createTranslator>, node: React.ReactNode) {
@@ -122,5 +123,51 @@ describe('UsagePanel with served data', () => {
   it('says nothing is connected when the core serves no tool and no budget', async () => {
     await open(createTranslator('en'), <UsagePanel tools={[]} budget={null} />)
     expect(screen.getByText('No tool or spend budget is connected to the core.')).toBeVisible()
+  })
+
+  it.each([
+    [0, '$0.00'],
+    [1, '<$0.01'],
+    [4_999, '<$0.01'],
+    [9_999, '<$0.01'],
+    [10_000, '$0.01'],
+    [Number.MAX_SAFE_INTEGER - 1, '$9,007,199,254.74'],
+    [Number.MAX_SAFE_INTEGER, '≥$9,007,199,254.74'],
+  ])('shows %d micro-dollars spent as %s', async (spent_micro_usd, text) => {
+    await open(
+      createTranslator('en'),
+      <UsagePanel tools={[]} budget={{ ...budget, spent_micro_usd }} />,
+    )
+    expect(screen.getByText(`Spend for 2026-12 — ${text} of $50.00`)).toBeVisible()
+  })
+
+  it.each([
+    [0, '$0.00'],
+    [1, '<$0.01'],
+    [9_999, '<$0.01'],
+    [10_000, '$0.01'],
+  ])('shows a cap of %d micro-dollars as %s', async (monthly_cap_micro_usd, text) => {
+    await open(
+      createTranslator('en'),
+      <UsagePanel tools={[]} budget={{ ...budget, monthly_cap_micro_usd }} />,
+    )
+    expect(screen.getByText(`Spend for 2026-12 — $1.25 of ${text}`)).toBeVisible()
+  })
+
+  it('does not call an account signed out when its login was not observed', async () => {
+    const { tools } = servedUsage({
+      tools: [
+        {
+          harness: 'claude',
+          profiles: [{ account_alias: 'acct-01', logged_in: false, quota: null }],
+        },
+      ],
+      budget: null,
+    })
+    await open(createTranslator('en'), <UsagePanel tools={tools} />)
+    const tool = screen.getByRole('region', { name: 'claude' })
+    expect(within(tool).getByRole('heading', { name: 'acct-01' })).toBeVisible()
+    expect(within(tool).getAllByText('No observation in this window.')).toHaveLength(2)
+    expect(within(tool).queryByText(/Signed/)).toBeNull()
   })
 })

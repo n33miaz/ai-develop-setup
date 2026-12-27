@@ -86,10 +86,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         let max_list_bytes = config.approval_list_max_bytes;
         let inbox = InboxFile::from_config(&config, std::env::home_dir().as_deref());
         let api = LocalApi::bind(config, host, Arc::new(launcher)).await?;
-        let api = match api_calls {
-            Some(calls) => api.with_usage(calls),
-            None => api,
-        };
+        let api = api.with_usage(ads_daemon::api_calls::startup_usage(&tools, api_calls));
         let api = match inbox {
             Some(file) => api.with_inbox(Arc::new(file)),
             None => api,

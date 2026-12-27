@@ -1,5 +1,6 @@
 use ads_core::spend::{
-    CapAboveMaximum, MAX_MONTHLY_CAP_MICRO_USD, Month, Refusal, SpendGuard, SpendLimit,
+    CapAboveMaximum, MAX_MONTHLY_CAP_MICRO_USD, MAX_SPENT_MICRO_USD, Month, Refusal, SpendGuard,
+    SpendLimit,
 };
 
 fn month(m: u8) -> Month {
@@ -174,4 +175,27 @@ fn reading_the_spend_of_a_later_month_is_empty_and_changes_nothing() {
     assert_eq!(guard.spent_in(month(6)), (month(6), 0));
     assert_eq!(guard.spent_in(month(5)), (month(5), 700));
     assert_eq!(guard.spent_in(month(4)), (month(5), 700));
+}
+
+#[test]
+fn a_month_total_stops_at_the_largest_amount_the_contract_carries() {
+    const LIMIT: u64 = 9_007_199_254_740_991;
+    assert_eq!(MAX_SPENT_MICRO_USD, LIMIT);
+    for (first, second) in [(1, LIMIT - 1), (1, LIMIT), (LIMIT, u64::MAX)] {
+        let mut guard = SpendGuard::new(capped(MAX_MONTHLY_CAP_MICRO_USD), month(1), 0);
+        let one = guard.authorize(month(1), 1).unwrap();
+        let two = guard.authorize(month(1), 1).unwrap();
+        guard.settle(one, first).unwrap();
+        guard.settle(two, second).unwrap();
+        assert_eq!(guard.spent_micro_usd(), LIMIT, "{first} + {second}");
+        assert_eq!(guard.spent_in(month(1)), (month(1), LIMIT));
+        assert_eq!(
+            guard.authorize(month(1), 0).unwrap_err(),
+            Refusal::CapReached
+        );
+    }
+    let below = SpendGuard::new(capped(1), month(1), LIMIT - 1);
+    assert_eq!(below.spent_micro_usd(), LIMIT - 1);
+    let above = SpendGuard::new(capped(1), month(1), LIMIT + 1);
+    assert_eq!(above.spent_micro_usd(), LIMIT);
 }
