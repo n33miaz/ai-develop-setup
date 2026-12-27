@@ -80,11 +80,11 @@ const POWERSHELL: &[(&str, &[&[&str]])] = &[
     ("<# git push #> git status", &[&["git", "status"]]),
     (
         "$b = @'\ngit push\n'@\ngit status",
-        &[&["$b", "=", ""], &["git", "status"]],
+        &[&["$b", "=", "git push"], &["git", "status"]],
     ),
     (
         "$b = @\"\n$(git push)\n\"@",
-        &[&["git", "push"], &["$b", "=", ""]],
+        &[&["git", "push"], &["$b", "=", "$(git push)"]],
     ),
     ("git log 2>$null", &[&["git", "log"]]),
 ];
@@ -122,16 +122,17 @@ fn heredoc_bodies_are_data() {
         quoted,
         Script {
             commands: words(&[&["cat"], &["git", "commit", "-F", "-"], &["git", "status"]]),
-            bodies: vec!["git push\n$(git push)\n".to_owned()],
+            bodies: vec![vec!["git push\n$(git push)\n".to_owned()], vec![], vec![]],
             literal: vec![vec![true], vec![true; 4], vec![true; 2]],
             input: vec![Some(true), None, None],
+            feeds: true,
             writes: false,
             incomplete: false,
         }
     );
     let tabs = parse("cat <<-EOF\n\tgit push\n\tEOF\necho", Dialect::Posix, 3);
     assert_eq!(tabs.commands, words(&[&["cat"], &["echo"]]));
-    assert_eq!(tabs.bodies, vec!["git push\n".to_owned()]);
+    assert_eq!(tabs.bodies, [vec!["git push\n".to_owned()], vec![]]);
 }
 
 #[test]
@@ -367,14 +368,14 @@ fn process_substitution_can_be_a_redirection_target() {
 fn escaped_heredoc_delimiter_characters_stay_together() {
     let script = parse("cat <<E\\;OF\nbody\nE;OF\ngit push", Dialect::Posix, 3);
     assert_eq!(script.commands, words(&[&["cat"], &["git", "push"]]));
-    assert_eq!(script.bodies, vec!["body\n".to_owned()]);
+    assert_eq!(script.bodies, [vec!["body\n".to_owned()], vec![]]);
 }
 
 #[test]
 fn escaped_powershell_substitutions_stay_literal() {
     assert_eq!(
         commands("$b = @\"\n`$(git push)\n\"@", Dialect::Powershell),
-        words(&[&["$b", "=", ""]])
+        words(&[&["$b", "=", "`$(git push)"]])
     );
 }
 
@@ -1208,7 +1209,7 @@ fn continued_heredoc_lines_are_joined_before_the_delimiter() {
     ] {
         let script = parse(input, Dialect::Posix, 3);
         assert_eq!(script.commands, words(&[&["cat"]]), "{input:?}");
-        assert_eq!(script.bodies, [body], "{input:?}");
+        assert_eq!(script.bodies, [[body]], "{input:?}");
         assert!(!script.incomplete, "{input:?}");
     }
 }
@@ -1519,16 +1520,69 @@ fn unterminated_text_is_reported() {
 }
 
 #[test]
-fn here_strings_are_bodies() {
-    for (input, dialect) in [
-        ("bash <<< 'git push'", Dialect::Posix),
-        ("$x = @'\ngit push\n'@", Dialect::Powershell),
-        ("$x = @\"\ngit push\n\"@", Dialect::Powershell),
+fn a_here_string_is_a_body_in_posix_and_a_word_in_powershell() {
+    let posix = parse("bash <<< 'git push'", Dialect::Posix, 3);
+    assert!(!posix.incomplete);
+    assert_eq!(posix.bodies, [["git push"]]);
+    for input in [
+        "$x = @'\ngit push\n'@",
+        "$x = @\"\ngit push\n\"@",
+        "$x = @' \r\ngit push\r\n'@",
     ] {
-        let script = parse(input, dialect, 3);
+        let script = parse(input, Dialect::Powershell, 3);
         assert!(!script.incomplete, "{input:?}");
-        assert_eq!(script.bodies.len(), 1, "{input:?}");
-        assert_eq!(script.bodies[0].trim(), "git push", "{input:?}");
+        assert_eq!(script.commands, words(&[&["$x", "=", "git push"]]));
+        assert_eq!(script.bodies, [[""; 0]], "{input:?}");
+    }
+}
+
+#[test]
+fn a_body_is_kept_with_its_command() {
+    for (input, bodies) in [
+        (
+            "a <<'A' $(b <<< x); c <<'C' <<< y\n1\nA\n2\nC\nd",
+            &[&["x"][..], &["1\n"], &["y", "2\n"], &[]][..],
+        ),
+        // The input of a group has no command of its own.
+        ("(a) <<< x; b", &[&[], &["x"], &[]]),
+        ("(a) <<'A'; b\n1\nA", &[&[], &["1\n"], &[]]),
+        // The text of a whole quoted `cat` goes to the command around it.
+        (
+            "a \"$(cat <<'A'\n1\nA\n)\"; b \"$(cat <<'A'\n2\nA\n) c\"",
+            &[&[], &["1\n"], &["2\n"], &[]],
+        ),
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert!(!script.incomplete, "{input:?}");
+        assert_eq!(script.bodies, bodies, "{input:?}");
+        assert_eq!(script.commands.len(), bodies.len(), "{input:?}");
+        assert_eq!(script.input.len(), bodies.len(), "{input:?}");
+        assert_eq!(script.literal.len(), bodies.len(), "{input:?}");
+    }
+}
+
+#[test]
+fn an_input_given_by_a_pipe_or_a_redirection_is_noted() {
+    let feeds = |input: &&str| parse(input, Dialect::Posix, 3).feeds;
+    for input in [
+        "a | b",
+        "a |& b",
+        "(a) < x",
+        "a 0>&3",
+        "a > >(b)",
+        "x=$(a | b)",
+    ] {
+        assert!(feeds(&input), "{input:?}");
+    }
+    for input in [
+        "a || b",
+        "a && b",
+        "a > x 2>&1",
+        "a >| x",
+        "a '|' b",
+        "a; b &",
+    ] {
+        assert!(!feeds(&input), "{input:?}");
     }
 }
 

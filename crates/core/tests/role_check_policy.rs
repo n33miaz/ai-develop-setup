@@ -213,7 +213,7 @@ fn forbidden_commit_flags_are_denied() {
 fn a_forbidden_flag_is_compared_with_the_full_name() {
     let list = |flag: &str| format!("forbidden_commit_flags = [\"{flag}\"]");
     for (flag, command, denied) in [
-        ("--no-verify", "git commit --no-v -m fix", true),
+        ("--no-verify", "git commit --no-veri -m fix", true),
         ("--no-verify", "git commit --no-verify -m fix", true),
         ("--amend", "git commit --am -m fix", true),
         ("--message", "git commit --m=fix", true),
@@ -961,7 +961,6 @@ fn a_script_that_is_not_literal_is_unread_whatever_it_holds() {
             "$script | iex",
             "iex $script",
             "pwsh -Command $script",
-            "pwsh -Command @'\ngit commit -m fix\n'@",
         ],
         Dialect::Powershell,
         Some(Rule::UnparsedCommand),
@@ -1409,7 +1408,6 @@ fn a_device_is_not_an_ordinary_file_however_it_is_written() {
     for_every_role(
         &[
             "git commit -F /dev//stdin <<'EOF'\nfix: $x\nEOF",
-            "git commit -F dev/stdin",
             "git commit -F ../notes",
             "bash ./dev/check.sh",
             "bash /dev/stdin <<'EOF'\ngit status\nEOF",
@@ -2172,6 +2170,245 @@ fn an_option_with_one_slash_is_unread_in_posix() {
             "cmd /c cmd /c ver",
         ],
         Dialect::Powershell,
+        None,
+    );
+}
+
+/// Every row that is not answered by `expected`, so that a failure names them all.
+fn all_answer(commands: &[&str], dialect: Dialect, expected: Option<Rule>) {
+    let other: Vec<_> = (commands.iter())
+        .map(|command| (command, run(Role::Worker, false, command, dialect)))
+        .filter(|(_, found)| *found != expected)
+        .collect();
+    assert!(other.is_empty(), "{other:#?}");
+    for_every_role(commands, dialect, expected);
+}
+
+#[test]
+fn a_call_of_cmd_from_posix_is_unread_when_it_is_given_an_input() {
+    all_answer(
+        &[
+            "echo 'gh pr merge 1' | cmd //c ver",
+            "echo 'gh pr merge 1' |& cmd //c ver",
+            "echo 'gh pr merge 1' | { cmd //c ver; }",
+            "echo 'gh pr merge 1' | (cmd //c ver)",
+            "echo 'gh pr merge 1' | bash -c 'cmd //c ver'",
+            "echo 'gh pr merge 1' > >(cmd //c ver)",
+            "cmd //c ver <<< 'gh pr merge 1'",
+            "cmd //c ver <<'EOF'\ngh pr merge 1\nEOF",
+            "cmd //c ver < notes",
+            "cmd //c ver 0<&3",
+            "(cmd //c ver) < notes",
+            "exec < notes; cmd //c ver",
+            "cmd //d //C ver < notes",
+            "cmd //k ver < notes",
+            "echo 'gh pr merge 1' | cmd //k ver",
+            "bash <<'EOF'\ncmd //c ver\ngit status\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "cmd //c \"git status\"",
+            "cmd //k \"git status\"",
+            "cd src && cmd //c \"git status\"",
+            "cmd //c \"git status\" || echo failed",
+            "cmd //c \"git status\" > notes 2>&1",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    all_answer(
+        &["echo a | cmd /c \"git status\""],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn a_message_file_that_a_commit_writes_is_unread_after_another_command() {
+    let mut refused = Vec::new();
+    for option in ["-F ", "--file=", "-t ", "--template="] {
+        for file in [
+            ".git/COMMIT_EDITMSG",
+            "./.GIT/COMMIT_EDITMSG",
+            "../repo/.git/worktrees/a/COMMIT_EDITMSG",
+            "\"$(pwd)\"/.git/COMMIT_EDITMSG",
+            ".git/other",
+        ] {
+            refused.push(format!(
+                "git commit --allow-empty -m one && git commit --allow-empty {option}{file}"
+            ));
+        }
+        refused.push(format!("git add a.rs && git commit {option}.git/other"));
+        // The folder may be reached without its name.
+        refused.push(format!(
+            "git commit -m one; cd .git; git commit {option}COMMIT_EDITMSG"
+        ));
+        refused.push(format!(
+            "git --git-dir=meta commit -m one; git commit {option}meta/commit_editmsg"
+        ));
+    }
+    let refused: Vec<_> = refused.iter().map(String::as_str).collect();
+    all_answer(&refused, Dialect::Posix, Some(Rule::UnparsedCommand));
+    all_answer(
+        &["git commit -m one; git commit -F .git\\COMMIT_EDITMSG"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "git commit -m one && git commit -F notes",
+            "git commit -m one && git commit -t notes",
+            "git add .gitignore && git commit -F .github/notes",
+            "git commit -F .git/COMMIT_EDITMSG",
+            "git commit -F .git/COMMIT_EDITMSG && git status",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_body_belongs_to_the_command_that_receives_it() {
+    all_answer(
+        &[
+            "cat <<'EOF'\nCo-authored-by: Example\nEOF\ngit commit -m ok",
+            "cat <<'EOF' > notes; git commit -m ok\nCo-authored-by: Example\nEOF",
+            "git commit -m ok; cat <<< 'Co-authored-by: Example'",
+            "cat <<'A'; git commit -F - <<'B'\nCo-authored-by: Example\nA\nok\nB",
+            "cat <<'A'; bash <<'B'\ngh pr merge 1\nA\ngit status\nB",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    all_answer(
+        &["echo @'\nCo-authored-by: Example\n'@; git commit -m ok"],
+        Dialect::Powershell,
+        None,
+    );
+    for_every_role(
+        &[
+            "cat <<'A'; git commit -F - <<'B'\nok\nA\nCo-authored-by: Example\nB",
+            "git commit -m ok -m \"$(cat <<'EOF'\nCo-authored-by: Example\nEOF\n)\"",
+            "cat <<'EOF' | git commit -F -\nCo-authored-by: Example\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &[
+            "cat <<'A'; bash <<'B'\ngit status\nA\ngh pr merge 1\nB",
+            "bash <<< \"$(cat <<'EOF'\ngh pr merge 1\nEOF\n)\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    // The input of a group reaches a command that is not known here.
+    for_every_role(
+        &[
+            "(bash) <<< 'gh pr merge 1'",
+            "(bash) <<'EOF'\ngh pr merge 1\nEOF",
+            "(bash) < notes",
+            "(git commit -F -) <<'EOF'\nok\nEOF",
+            "(bash) <<'A'; git commit -F -\nok\nA",
+            "cat <<'EOF' | bash\ngh pr merge 1\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_literal_here_string_is_the_value_of_its_word() {
+    all_answer(
+        &[
+            "pwsh -Command @'\ngit status\n'@",
+            "pwsh -Command @'\r\ngit commit -m fix\r\n'@",
+            "pwsh -NoProfile -c @\"\ngit status\n\"@",
+            "powershell @'\ngit status\n'@",
+            "iex @'\ngit status\n'@",
+            "git commit -F @'\nnotes\n'@",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+    all_answer(
+        &["pwsh -Command @'\ngit status\ngh pr merge 1\n'@"],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+    all_answer(
+        &[
+            "pwsh -Command @\"\ngit status $x\n\"@",
+            "pwsh -Command @'\ngit commit -m $x\n'@",
+            "pwsh -Command @'\n'@",
+            "date; git commit -F @'\nnotes\n'@",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_relative_path_into_a_device_folder_is_not_an_ordinary_file() {
+    for file in [
+        "dev/stdin",
+        "./dev/stdin",
+        ".//dev/./fd/0",
+        "proc/self/fd/0",
+        "DEV/stdin",
+        "dev/check.sh",
+        "./dev/../dev/stdin",
+    ] {
+        for command in [
+            format!("git status --short | git commit -F {file}"),
+            format!("git commit -F {file}"),
+            format!("git commit -F {file} <<'EOF'\nfix\nEOF"),
+            format!("git commit -t {file}"),
+            format!("date | bash {file}"),
+            format!("source {file}"),
+        ] {
+            all_answer(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+    }
+    all_answer(
+        &[
+            "git commit -F devel/stdin",
+            "git commit -F notes/dev/stdin",
+            "bash ./dev/check.sh",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_short_name_is_compared_with_every_option_of_git_commit() {
+    all_answer(
+        &[
+            "git commit --pa=notes",
+            "git commit --pathspec-f=notes",
+            "git commit -m fix --i",
+            "git commit -m fix --no-v",
+            "git commit -m fix --no-ver",
+            "git commit -m fix --ver",
+            "git commit -m fix --edit",
+            "git commit -m fix --st",
+            "git commit -m fix --interactive",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "git commit --pathspec-from=notes",
+            "git commit -m fix --inc",
+            "git commit -m fix --no-veri",
+            "git commit -m fix --verb",
+        ],
+        Dialect::Posix,
         None,
     );
 }

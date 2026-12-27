@@ -14,15 +14,19 @@ pub enum Dialect {
     Powershell,
 }
 
-/// Simple commands and heredoc bodies of one script, substitutions included.
+/// Simple commands of one script, substitutions included, each with the texts that it receives.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Script {
+    /// A command without words holds the input of a group or of nothing.
     pub commands: Vec<Vec<String>>,
-    pub bodies: Vec<String>,
+    /// For each command, its heredocs, its here-strings and the text of each `"$(cat <<'EOF' ...)"`.
+    pub bodies: Vec<Vec<String>>,
     /// For each word of each command, whether it is literal text; see `is_literal`.
     pub literal: Vec<Vec<bool>>,
     /// For each command with its input redirected, whether that is one literal heredoc or string.
     pub input: Vec<Option<bool>>,
+    /// Whether a pipe or a redirection gives an input to some command.
+    pub feeds: bool,
     /// Whether a redirection writes into a file.
     pub writes: bool,
     /// Part of the input was not split, or shells read it differently: callers must fail closed.
@@ -35,6 +39,7 @@ impl Script {
         self.bodies.extend(inner.bodies);
         self.literal.extend(inner.literal);
         self.input.extend(inner.input);
+        self.feeds |= inner.feeds;
         self.writes |= inner.writes;
         self.incomplete |= inner.incomplete;
     }
@@ -281,6 +286,8 @@ struct Lexer {
     start: usize,
     /// Entry of `Script::input` for the command being read.
     input: Option<bool>,
+    /// The same for `Script::bodies`; a heredoc is added when its lines are read.
+    bodies: Vec<String>,
     plain: Vec<bool>,
     word: Option<String>,
     /// Quotes, escapes or expansions made part of the word.
@@ -333,6 +340,7 @@ impl Lexer {
             literal: Vec::new(),
             start: pos,
             input: None,
+            bodies: Vec::new(),
             plain: Vec::new(),
             word: None,
             quoted: false,
@@ -630,11 +638,16 @@ impl Lexer {
         // PowerShell reads what touches a closing quote as an expression.
         let touches = self.start > 0 && "'\"@".contains(self.src[self.start - 1]);
         let mut literal = !touches && is_literal(source, self.dialect);
+        if self.dialect == Dialect::Posix && is_quoted_cat(&source.iter().collect::<String>()) {
+            // Its `cat` is the last command that was read.
+            let of_cat = self.out.bodies.last_mut().and_then(Vec::pop);
+            self.bodies.extend(of_cat);
+        }
         if self.skip_word {
             self.skip_word = false;
             if std::mem::take(&mut self.here_word) {
                 self.input = self.input.map(|one| one && literal);
-                self.out.bodies.push(word);
+                self.bodies.push(word);
             }
             return;
         }
@@ -697,9 +710,11 @@ impl Lexer {
         for doc in &mut self.pending {
             doc.command.get_or_insert(self.out.commands.len());
         }
-        if !self.words.is_empty() {
+        let bodies = std::mem::take(&mut self.bodies);
+        if !self.words.is_empty() || input.is_some() {
             self.out.literal.push(literal);
             self.out.input.push(input);
+            self.out.bodies.push(bodies);
             self.out.commands.push(std::mem::take(&mut self.words));
         }
     }
@@ -931,6 +946,9 @@ impl Lexer {
                 ';' | '&' | '|' => {
                     // No pattern holds one of these.
                     self.skipped(!self.in_pattern() || self.esac_first());
+                    let or = self.peek(self.nth(1)) == Some('|')
+                        || (self.pos > 0 && self.src[self.pos - 1] == '|');
+                    self.out.feeds |= c == '|' && !or;
                     self.end_command();
                     self.invoked = !posix && c == '&';
                     self.pos += 1;
@@ -1561,7 +1579,8 @@ impl Lexer {
             }
         }
         if posix && next == Some('(') {
-            // Like `$(...)`, it is part of the word around it.
+            // Like `$(...)`, it is part of the word around it. A `>(...)` reads what is written.
+            self.out.feeds |= c == '>';
             self.pos += self.nth(1);
             let (body, _) = self.paren_body();
             self.substitute(&body);
@@ -1583,6 +1602,7 @@ impl Lexer {
         let one = self.input.is_none() && stream.is_none();
         if c == '<' || stream.as_deref() == Some("0") {
             self.input = Some(false);
+            self.out.feeds = true;
         }
         if posix && c == '<' && next == Some('<') {
             if self.peek(self.nth(2)) == Some('<') {
@@ -1769,15 +1789,17 @@ impl Lexer {
                     text.push('\n');
                 }
             }
-            self.skipped(ended);
+            let at = (doc.command).filter(|&at| at < self.out.commands.len());
+            self.skipped(ended && at.is_some());
             if doc.expands {
-                let input = doc.command.and_then(|at| self.out.input.get_mut(at));
-                if let Some(input) = input.filter(|_| unjoined.contains(['$', '`', '\\'])) {
-                    *input = Some(false);
+                if let Some(at) = at.filter(|_| unjoined.contains(['$', '`', '\\'])) {
+                    self.out.input[at] = Some(false);
                 }
                 self.scan_heredoc(&body, &unjoined);
             }
-            self.out.bodies.push(body);
+            if let Some(at) = at {
+                self.out.bodies[at].push(body);
+            }
         }
     }
 
@@ -1818,11 +1840,10 @@ impl Lexer {
         self.scan_substitutions(unjoined);
         let dash = std::mem::replace(&mut self.out, before);
         let commands = self.out.commands.len();
-        let bodies = self.out.bodies.len();
         self.scan_substitutions(joined);
         self.out.incomplete |= dash.incomplete
             || self.out.commands[commands..] != dash.commands[..]
-            || self.out.bodies[bodies..] != dash.bodies[..];
+            || self.out.bodies[commands..] != dash.bodies[..];
     }
 
     /// Substitutions inside text that otherwise stays data (unquoted heredocs, here-strings).
@@ -1947,7 +1968,9 @@ impl Lexer {
         if quote == '"' {
             self.scan_substitutions(&body);
         }
-        self.out.bodies.push(body);
-        self.touch();
+        // The value starts after the line of the opening and ends before the last line end.
+        let value = body.split_once('\n').map_or("", |(_, value)| value);
+        self.push_text(value.strip_suffix('\r').unwrap_or(value));
+        self.quoted = true;
     }
 }

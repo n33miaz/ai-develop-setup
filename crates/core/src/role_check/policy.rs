@@ -220,14 +220,26 @@ fn components(path: &str) -> Vec<&str> {
 }
 
 /// `file` when it is an ordinary one, `-` for the standard input and nothing for another device.
+/// The current folder is not known and may be `/`, so a relative path into `dev` or `proc` is
+/// ordinary only when it starts with `./` and its name has a dot, which no such device has.
 fn source(file: &str) -> Option<&str> {
     let path = file.replace('\\', "/").to_lowercase();
     let parts = components(&path);
     let device = matches!(parts.first(), Some(&("dev" | "proc")));
-    if !device || !(path.starts_with('/') || path.split('/').any(|part| part == "..")) {
+    let here = path.starts_with("./") && !path.split('/').any(|part| part == "..");
+    if !device || (here && parts.last().is_some_and(|name| name.contains('.'))) {
         return Some(file);
     }
-    INPUTS.contains(&parts.join("/").as_str()).then_some("-")
+    let input = path.starts_with('/') && INPUTS.contains(&parts.join("/").as_str());
+    input.then_some("-")
+}
+
+/// Whether `git commit` may write `file`: it is in the git folder, or has the name of the message
+/// file there, as that folder may be the current one or have another name.
+fn is_git_file(file: &str) -> bool {
+    let path = file.replace('\\', "/").to_lowercase();
+    path.split('/')
+        .any(|part| part == ".git" || part.starts_with("commit_editmsg"))
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -260,9 +272,11 @@ enum Takes {
     File,
     /// A template file or another commit; `-` has no meaning of its own.
     Other,
+    /// Not read. It is listed because a shortened name may fit it too.
+    Refused,
 }
 
-/// The options of `git commit` that are known; a commit with any other one is not read.
+/// Every long option of `git commit`, and the short ones that are read.
 const COMMIT: &[(Takes, &str)] = &[
     (
         Takes::Nothing,
@@ -278,6 +292,18 @@ const COMMIT: &[(Takes, &str)] = &[
     (Takes::File, "-F --file"),
     (Takes::Other, "-C --reuse-message -c --reedit-message"),
     (Takes::Other, "--fixup --squash -t --template"),
+    (
+        Takes::Refused,
+        "--ahead-behind --branch --edit --interactive --long --null --patch \
+         --pathspec-file-nul --porcelain --post-rewrite --short --status --verify \
+         --no-ahead-behind --no-all --no-allow-empty --no-allow-empty-message --no-amend \
+         --no-author --no-branch --no-cleanup --no-date --no-dry-run --no-file --no-fixup \
+         --no-include --no-interactive --no-long --no-message --no-null --no-only \
+         --no-patch --no-pathspec-file-nul --no-pathspec-from-file --no-porcelain \
+         --no-post-rewrite --no-quiet --no-reedit-message --no-reset-author \
+         --no-reuse-message --no-short --no-signoff --no-squash --no-status --no-template \
+         --no-untracked-files --no-verbose",
+    ),
 ];
 
 /// The same for `env`. `-S` is not here: it splits one argument into a command line.
@@ -300,6 +326,7 @@ fn read_option<'a>(
         let exact = fits.iter().find(|(known, _)| *known == name);
         let only = fits.first().filter(|_| fits.len() == 1);
         let (known, takes) = exact.or(only).copied().unzip();
+        let takes = takes.filter(|takes| *takes != Takes::Refused);
         (known.unwrap_or(name).to_owned(), takes)
     };
     if arg.starts_with("--") {
@@ -530,7 +557,7 @@ struct Scope {
     outer: Option<bool>,
     /// The commands outside `QUIET`, which may write a file.
     loud: Vec<usize>,
-    /// Some command has a trailer among its words.
+    /// Some command has a trailer among its words or bodies.
     trailer: bool,
 }
 
@@ -623,7 +650,8 @@ impl RolePolicy {
             loud: (commands.filter(|(_, words)| !quiet(bare(words))))
                 .map(|(i, _)| i)
                 .collect(),
-            trailer: (script.commands.iter().flatten()).any(|w| self.has_trailer(w)),
+            trailer: (script.commands.iter().chain(&script.bodies).flatten())
+                .any(|w| self.has_trailer(w)),
             script,
         };
         let script = &scope.script;
@@ -745,7 +773,7 @@ impl RolePolicy {
         let file = scope.outer.is_none() && !script.writes && scope.loud.iter().all(|&i| i == at);
         let input = script.input[at] == Some(true);
         let mut unread = given || scope.outer == Some(true) || script.literal[at].contains(&false);
-        let text = args.iter().chain(&script.bodies);
+        let text = args.iter().chain(&script.bodies[at]);
         let mut text: Vec<&str> = text.map(String::as_str).collect();
         // Read as git does, so that the value of one option is never taken for another.
         let mut rest = args.iter().map(String::as_str);
@@ -762,7 +790,9 @@ impl RolePolicy {
                 (None, _) | (Some(Takes::Text), None) => true,
                 (Some(Takes::File | Takes::Other), None | Some("")) => true,
                 (Some(Takes::File), Some(from)) if source(from) == Some("-") => !input,
-                (Some(Takes::File | Takes::Other), from) => !file || from.and_then(source) != from,
+                (Some(Takes::File | Takes::Other), Some(from)) => {
+                    !file || source(from) != Some(from) || (at > 0 && is_git_file(from))
+                }
                 _ => arg.is_empty(),
             };
             text.extend(value);
@@ -800,6 +830,12 @@ impl RolePolicy {
             }
             "cmd" => {
                 let operand = cmd_operand(args, dialect, &mut others, unread);
+                // A shell that turns `//c` into `/c` makes `cmd` run the argument. One that keeps
+                // `//c` makes it run its standard input, which then has to be the one that the
+                // whole script was started with: nothing in the script gives it a text.
+                *unread |= dialect == Dialect::Posix
+                    && matches!(operand, Operand::Text(_))
+                    && (script.feeds || scope.outer.is_some());
                 (Dialect::Powershell, operand)
             }
             "eval" | "iex" | "invoke-expression" => {
@@ -859,9 +895,8 @@ impl RolePolicy {
                     let literal = script.input[at] == Some(true);
                     // A shell that is the whole command, as in `bash --version`, is given no script.
                     let given_script = scope.outer.is_some() || script.commands.len() > 1;
-                    let given_input = script.input[at].is_some() || !script.bodies.is_empty();
-                    call.unread |= !literal && (given_script || given_input);
-                    for body in &script.bodies {
+                    call.unread |= !literal && (given_script || script.input[at].is_some());
+                    for body in &script.bodies[at] {
                         self.script(call, body, inner, depth, Some(expands || !literal), cmd);
                     }
                 }
