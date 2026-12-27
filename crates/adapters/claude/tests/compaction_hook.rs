@@ -393,6 +393,8 @@ fn a_link_below_the_folder_ls_lists_does_not_stop_the_rewrite() {
     for command in ["ls", "ls -la deep", "ls -R"] {
         sandbox.rewritten(command, "open");
     }
+    // What the link leads to is shown without entering it.
+    sandbox.unchanged("ls -lL deep", "open", "Refused(Unrecognized)");
     sandbox.unchanged("ls deep/data", "open", "Refused(RestrictedFolder)");
 }
 

@@ -161,7 +161,7 @@ impl OutputCompactionPolicy {
         }
 
         // What a link below a folder points to is only known on the disk, while the command runs.
-        if !request.restricted_folders.is_empty() && walks_links(&parsed) {
+        if !request.restricted_folders.is_empty() && follows_links(&parsed) {
             return Err(Refusal::Unrecognized);
         }
 
@@ -370,23 +370,18 @@ fn join(base: &str, path: &str) -> Option<String> {
     })
 }
 
-/// Whether the command lists what is behind the links it finds: `ls -RL`, and `git status` with
-/// all untracked or the ignored files, which on Windows goes into junctions.
-fn walks_links(parsed: &Parsed<'_>) -> bool {
-    let has = |short: char, long: &str| {
-        parsed.args.iter().any(|arg| {
-            abbreviates(arg, &[long])
-                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(short))
-        })
-    };
-    match parsed.command {
-        Some(Command::Ls) => has('R', "--recursive") && has('L', "--dereference"),
-        Some(Command::GitStatus) => parsed
-            .args
-            .iter()
-            .any(|arg| abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg)),
+/// Whether the command shows what is behind the links it finds: `ls` with `-L`, `-H` or a long form
+/// of them, all of which start the longest one, and `git status` with all untracked or the ignored
+/// files, which on Windows goes into junctions.
+fn follows_links(parsed: &Parsed<'_>) -> bool {
+    parsed.args.iter().any(|arg| match parsed.command {
+        Some(Command::Ls) => {
+            abbreviates(arg, &["--dereference-command-line-symlink-to-dir"])
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['L', 'H']))
+        }
+        Some(Command::GitStatus) => abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg),
         _ => false,
-    }
+    })
 }
 
 fn lists_all_untracked(arg: &str) -> bool {
@@ -544,12 +539,8 @@ mod tests {
     }
 
     #[test]
-    fn listings_that_follow_links_below_a_folder_are_refused() {
+    fn a_status_that_enters_the_folders_below_is_refused() {
         for command in [
-            "ls -RL",
-            "ls -L -a -R sub",
-            "ls --recursive --dereference",
-            "ls --recur -L",
             "git status -u",
             "git status -uall",
             "git status -suall",
@@ -565,13 +556,7 @@ mod tests {
                 "{command}"
             );
         }
-        for command in [
-            "ls -R",
-            "ls -lL",
-            "ls -R --dereference-command-line",
-            "git status -uno",
-            "git status --untracked-files=normal",
-        ] {
+        for command in ["git status -uno", "git status --untracked-files=normal"] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
                 Ok(()),

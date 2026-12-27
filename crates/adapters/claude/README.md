@@ -92,12 +92,12 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   `git log` também percorre a árvore de trabalho e, acima do limite de entradas, não é
   compactado. Só no `git status` confere também os repositórios que encontra ali. Nada é
   aberto antes dessa comparação.
-- **O que deixa o comando como está**, com alguma pasta restrita configurada: `ls -RL`,
-  `git status -uall` ou `--ignored`; configuração do repositório, ou de qualquer worktree
-  dele, com uma chave fora de `HARMLESS_SETTINGS`
-  ([lista](src/compaction_hook.rs)), seção sem fim ou valor que continua na linha seguinte;
-  pasta do `git` com outro nome que não `.git` sem `core.bare = true` no `config`, ou com
-  outro valor na configuração de uma worktree (a worktree principal não fica registrada);
+- **O que deixa o comando como está**, com alguma pasta restrita configurada: `ls` que segue
+  links (`-L`, `-H` e as formas longas `--dereference*`), `git status -uall` ou `--ignored`;
+  configuração do repositório, ou de qualquer worktree dele, com uma chave fora de
+  `HARMLESS_SETTINGS` ([lista](src/compaction_hook.rs)), seção sem fim ou valor que continua na
+  linha seguinte; pasta do `git` com outro nome que não `.git` sem `core.bare = true` no
+  `config`, ou com outro valor na configuração de uma worktree (a principal não fica registrada);
   mais de 100 mil caminhos e entradas conferidos; arquivo do `git` que não é um arquivo comum
   ou passa de 1 MiB; pasta que não se resolve; e caminho de rede, inclusive num valor de opção
   ou no destino de um link, que não chega a ser contatado. Por usar `core.worktree`, um

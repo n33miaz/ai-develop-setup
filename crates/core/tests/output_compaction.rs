@@ -303,6 +303,29 @@ fn arguments_cannot_reach_a_restricted_folder() {
 }
 
 #[test]
+fn listings_that_follow_links_are_refused() {
+    let decide = |command| decide_in(&executor(), command, "/srv/open", &[], &["/srv/restricted"]);
+    for command in [
+        "ls -L",
+        "ls -H",
+        "ls -lL",
+        "ls -Ll",
+        "ls -lH sub",
+        "ls -RL",
+        "ls sub -a -L",
+        "ls --dereference",
+        "ls -l --dereference-command-line sub",
+        "ls -l --dereference-command-line-symlink-to-dir sub",
+        "ls -R --deref",
+    ] {
+        assert_eq!(decide(command), Err(Refusal::Unrecognized), "{command}");
+    }
+    for command in ["ls", "ls -la", "ls -R", "ls -lh sub", "ls --recursive"] {
+        assert_eq!(decide(command), Ok(()), "{command}");
+    }
+}
+
+#[test]
 fn a_command_gives_the_paths_it_names() {
     for (command, expected) in [
         ("ls sub/a", &["/srv/open/sub/a"][..]),
