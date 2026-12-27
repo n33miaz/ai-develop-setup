@@ -99,7 +99,7 @@ class PackageWorkflowTest(unittest.TestCase):
 
 
 class CleanPcWorkflowTest(unittest.TestCase):
-    SCRIPT_TESTS = ("test_clean_pc_*.py", "test_update_rehearsal.py", "test_bootstrap.py")
+    SCRIPT_TESTS = ("test_clean_pc_*.py", "test_update_rehearsal.py", "test_bootstrap_*.py")
 
     def setUp(self):
         self.text = (WORKFLOWS / "clean-pc.yml").read_text(encoding="utf-8")
