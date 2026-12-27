@@ -41,7 +41,7 @@ use ads_ptyhost::wire::{
     Notification, OpenParams, ResizeParams, SessionId, SessionParams, WriteParams,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::{FutureExt, SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 pub use inbox::{DisabledInbox, InboxFile, InboxSource};
 use queue_text::PendingText;
 use serde::Deserialize;
@@ -405,23 +405,18 @@ async fn close_leftovers(
                 }
                 let mut refused = false;
                 for entry in alive {
-                    let id = entry.session_id.as_str().to_owned();
-                    let mut close = Box::pin(host.close(SessionParams {
-                        session_id: entry.session_id,
-                    }));
+                    let place = host.reserve().await.map_err(host_error)?;
                     // Sent under the lock: a later open with this id reaches the host after it.
-                    let sent = {
+                    let close = {
                         let ids = lock_ids(&ids);
-                        if !ids.contains(&id) {
+                        if !ids.contains(entry.session_id.as_str()) {
                             continue;
                         }
-                        close.as_mut().now_or_never()
+                        place.close(SessionParams {
+                            session_id: entry.session_id,
+                        })
                     };
-                    let closed = match sent {
-                        Some(closed) => closed,
-                        None => close.await,
-                    };
-                    match closed.map_err(host_error) {
+                    match close.await.map_err(host_error) {
                         Ok(_) => (),
                         Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
                         // Unknown though listed: its terminal is still being created.

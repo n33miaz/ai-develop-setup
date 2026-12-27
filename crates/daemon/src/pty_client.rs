@@ -119,6 +119,25 @@ pub(crate) struct PtyCommands {
     commands: mpsc::Sender<Command>,
     failure: watch::Receiver<Option<ClientError>>,
 }
+/// A place in the queue of commands, given back when dropped.
+pub(crate) struct Place<'a>(mpsc::Permit<'a, Command>);
+impl Place<'_> {
+    /// Queues the close before it returns; the future only waits for the answer.
+    pub fn close(
+        self,
+        params: SessionParams,
+    ) -> impl Future<Output = Result<Closed, ClientError>> + use<> {
+        let (reply, answer) = oneshot::channel();
+        let call = Call::Close(params);
+        self.0.send(Command { call, reply });
+        async move {
+            match answer.await.unwrap_or(Err(ClientError::Disconnected))? {
+                ResultBody::Closed(closed) => Ok(closed),
+                _ => Err(ClientError::Protocol),
+            }
+        }
+    }
+}
 impl Drop for PtyClient {
     fn drop(&mut self) {
         self.worker.abort();
@@ -357,6 +376,11 @@ impl PtyCommands {
         }
         answer.await.unwrap_or(Err(ClientError::Disconnected))
     }
+    /// Waits for a place in the queue. Whoever checks a state before sending reserves first.
+    pub async fn reserve(&self) -> Result<Place<'_>, ClientError> {
+        let place = self.commands.reserve().await;
+        place.map(Place).map_err(|_| ClientError::Disconnected)
+    }
     pub async fn open(&self, params: OpenParams) -> Result<(), ClientError> {
         match self.call(Call::Open(params)).await? {
             ResultBody::Empty(_) => Ok(()),
@@ -390,10 +414,7 @@ impl PtyCommands {
         }
     }
     pub async fn close(&self, params: SessionParams) -> Result<Closed, ClientError> {
-        match self.call(Call::Close(params)).await? {
-            ResultBody::Closed(closed) => Ok(closed),
-            _ => Err(ClientError::Protocol),
-        }
+        self.reserve().await?.close(params).await
     }
     pub async fn list(&self) -> Result<SessionList, ClientError> {
         match self.call(Call::List(wire::NoParams {})).await? {

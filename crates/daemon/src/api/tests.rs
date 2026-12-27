@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt;
 
 #[test]
 fn the_approval_list_ceiling_stays_within_the_desktop_frame() {
@@ -1876,6 +1877,63 @@ async fn the_cleaning_keeps_a_session_opened_by_hand_between_its_rounds() {
     host_answer(&mut far, asked.id, Ok(live_sessions(&ids[..1]))).await;
     let cleaned = api.service.leftovers.join_next().await;
     cleaned.unwrap().unwrap().unwrap();
+    api.service.active("task-0-1").unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cleaning_that_waits_for_a_place_keeps_the_session_opened_before_it() {
+    use ads_ptyhost::wire::{Call, Empty, ResultBody};
+    let (mut api, mut far) = hand_driven_service().await;
+    api.service.launcher = Arc::new(FakeLauncher);
+    let ids = api.service.leftover_ids.clone();
+    lock_ids(&ids).insert("task-0-1".into());
+    let host = api.service.host.commands();
+    let retry = Duration::from_secs(1);
+    let mut cleaning = Box::pin(close_leftovers(host.clone(), ids, retry, Listing::new()));
+    assert!(cleaning.as_mut().now_or_never().is_none());
+    let asked = host_request(&mut far).await;
+    host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+    // The answer has arrived once the runtime is idle.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    // Eight commands fill the queue, so the cleaning waits for a place.
+    let mut queued: Vec<_> = (0..8).map(|_| Box::pin(host.list())).collect();
+    for command in &mut queued {
+        assert!(command.as_mut().now_or_never().is_none());
+    }
+    assert!(cleaning.as_mut().now_or_never().is_none());
+    for _ in 0..8 {
+        let asked = host_request(&mut far).await;
+        assert!(matches!(asked.call, Call::List(_)));
+        host_answer(&mut far, asked.id, Ok(live_sessions(&[]))).await;
+    }
+    // Idle again: no command is in flight, and the open finds a place.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    // The user opens a session with the id before the cleaning has its turn.
+    let open = open_by_hand("task-0-1");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (opened, ()) = tokio::join!(
+        api.service.execute("session.open", &open, None, deadline),
+        async {
+            let open = host_request(&mut far).await;
+            assert!(matches!(open.call, Call::Open(_)));
+            host_answer(&mut far, open.id, Ok(ResultBody::Empty(Empty {}))).await;
+            let subscribe = host_request(&mut far).await;
+            assert!(matches!(subscribe.call, Call::Subscribe(_)));
+            let bounds = serde_json::from_value(json!({"oldest_seq": 1, "next_seq": 1})).unwrap();
+            host_answer(&mut far, subscribe.id, Ok(ResultBody::ReplayBounds(bounds))).await;
+        }
+    );
+    opened.unwrap();
+    let (cleaned, ()) = tokio::join!(cleaning, async {
+        let asked = host_request(&mut far).await;
+        assert!(
+            matches!(asked.call, Call::List(_)),
+            "the new session is not closed: {:?}",
+            asked.call
+        );
+        host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+    });
+    cleaned.unwrap();
     api.service.active("task-0-1").unwrap();
 }
 
