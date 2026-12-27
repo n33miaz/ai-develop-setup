@@ -337,7 +337,7 @@ Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e 
 
 ## Compactação de saída
 
-`compaction::AgentSettings` liga e desfaz, num arquivo JSON de configurações de agente (chaves `hooks` e `env`), a opção que a [política do núcleo](../../core/README.md#compactação-de-saída-de-comandos) permitir. Nada no produto o chama ainda, e nenhum compactador é distribuído, instalado ou executado.
+`compaction::AgentSettings` liga e desfaz, num arquivo JSON de configurações de agente (chaves `hooks` e `env`), a opção que a [política do núcleo](../../core/README.md#compactação-de-saída-de-comandos) permitir. Quem a chama é o [comando](#comando-que-liga-e-desfaz) abaixo; nenhum compactador é distribuído ou instalado.
 
 ```
 AgentSettings::new(Settings::defaults(), pastas_de_conta)
@@ -353,6 +353,35 @@ settings.plan_undo(&receipt) -> Plan                                            
 - **Formatação.** Ligar regrava o JSON com chaves em ordem alfabética e recuo padrão; `reformats` avisa quando isso muda o resto do arquivo. Os valores não mudam.
 - **Desfazer.** Devolve byte a byte a cópia registrada no `Receipt`, que quem chama guarda. É recusado se o arquivo foi editado depois (`Changed`) ou se a cópia não é a registrada (`BadBackup`); nesses casos, restaure a cópia à mão. Não consulta a política: desligar é sempre permitido. Por isso o recibo de um desfazer é recusado (`UndoReceipt`): para ligar de novo, use `plan_enable`, que consulta a política.
 - **Limite.** A regra `if` olha só o começo do comando, e a ferramenta executa o hook quando não consegue separar a linha. Por isso o programa do hook precisa consultar `decide` a cada comando: é ele que barra `git log -p`, `git status && git diff` e argumento em pasta restrita. Esse programa é o [`ads-compaction-hook`](../claude/README.md#hook-de-compactação-de-saída). Quem roda o compactador é o shell da ferramenta, não o hook: ainda não está verificado se `env` chega a ele.
+
+### Comando que liga e desfaz
+
+`ads-compaction-setting` liga a opção para as sessões de um papel e a desfaz pelo recibo.
+
+```
+ads-compaction-setting enable --role R --policy F --instructions F --settings F --receipt F --scan F
+                              --hook P --compactor P --work-folder D... [--account-folder D]...
+                              [--telemetry-off NOME=VALOR]... [--confirm CÓDIGO]
+ads-compaction-setting undo   --receipt F [--account-folder D]... [--confirm CÓDIGO]
+```
+
+- Todos os caminhos são absolutos. Sem `--confirm` é um ensaio: mostra o que muda e o código que confirma exatamente essa mudança; nada é gravado.
+- `enable` recusa antes do ensaio: registro de varredura ausente ou reprovado pela [política](../../core/README.md#compactação-de-saída-de-comandos) (o hash é calculado sobre o arquivo de `--compactor`), papel que não optou (`enabled_roles` vem vazia) e pasta restrita de `--instructions`, comparada por texto e com os links resolvidos.
+- `--receipt` tem de ser um arquivo novo, criado antes da gravação; é o que `undo` usa. A cópia `.antes-AAAA-MM-DD` leva o dia em UTC.
+- O comando não repete as regras de permissão do usuário para o comando reescrito, e o hash só é conferido ao ligar: trocar o arquivo do compactador depois não é detectado.
+
+O registro de `--scan` é um TOML preenchido por quem fez a varredura:
+
+```toml
+binary_sha256 = "<64 dígitos hex>"     # do binário construído do commit varrido ou publicado para ele
+source_commit = "<id completo>"
+binary_origin = "built_from_source"    # ou "published_checksum"
+reported = 1                           # itens que a varredura apontou; 0 é aprovação
+reads_session_stores = false
+[[accepted]]                           # um por item apontado
+item = "..."
+reason = "..."
+```
 
 ## Organização de pasta
 
