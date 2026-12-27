@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+use ads_private_dir::ControlDir;
 use serde::Serialize;
 
 use crate::{
@@ -104,13 +105,17 @@ fn only_control_files(folder: &Path, control: &ControlFiles) -> bool {
         })
 }
 
+/// The launcher in the product root, still open, and its digest.
+pub(crate) fn open_launcher(root: &ControlDir) -> io::Result<(fs::File, String)> {
+    let file = root.open_shared_file(LAUNCHER_FILE)?;
+    let digest = install::digest_of(file.try_clone()?)?;
+    Ok((file, digest))
+}
+
 /// The digest of the launcher in the product root; `None` when there is none.
 pub(crate) fn launcher_digest(root: &Path) -> io::Result<Option<String>> {
-    let found = ads_private_dir::ControlDir::open_user_owned(root, false)
-        .and_then(|dir| dir.open_private_file(LAUNCHER_FILE))
-        .and_then(install::digest_of);
-    match found {
-        Ok(digest) => Ok(Some(digest)),
+    match journal::open(root).and_then(|dir| open_launcher(&dir)) {
+        Ok((_, digest)) => Ok(Some(digest)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }

@@ -346,3 +346,112 @@ async fn a_server_whose_process_cannot_be_opened_is_refused() {
 async fn a_server_whose_token_cannot_be_opened_is_refused() {
     restricted_server("token", crate::win::PipeQuery::OpenToken).await;
 }
+
+/// A folder with the socket path `sock`, removed with what is in it.
+#[cfg(unix)]
+struct SocketFolder(std::path::PathBuf);
+
+#[cfg(unix)]
+impl SocketFolder {
+    fn new(label: &str) -> Self {
+        let name = format!("ads-ptyhost-unit-{}-{label}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, name: &str) -> String {
+        let path = self.0.join(name);
+        path.into_os_string().into_string().unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(&self.0).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SocketFolder {
+    fn drop(&mut self) {
+        for name in self.names() {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_replaces_a_stale_socket_is_kept() {
+    let folder = SocketFolder::new("stale");
+    let [endpoint, moved] = ["sock", "moved"].map(|name| folder.path(name));
+    drop(std::os::unix::net::UnixListener::bind(&endpoint).unwrap());
+    let replace = || {
+        std::fs::rename(&endpoint, &moved).unwrap();
+        std::fs::write(&endpoint, "other").unwrap();
+    };
+    let bound = Listener::bind_with(&endpoint, replace, || {});
+    assert_eq!(bound.err().unwrap().kind(), io::ErrorKind::AddrInUse);
+    assert_eq!(std::fs::read_to_string(&endpoint).unwrap(), "other");
+    assert_eq!(folder.names(), ["moved", "sock"]);
+}
+
+/// A new file may get the number of one that is gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_socket_with_the_number_of_a_stale_one_is_kept() {
+    let folder = SocketFolder::new("number");
+    let endpoint = folder.path("sock");
+    drop(std::os::unix::net::UnixListener::bind(&endpoint).unwrap());
+    let mut other = None;
+    let replace = || {
+        std::fs::remove_file(&endpoint).unwrap();
+        other = Some(tokio::net::UnixListener::bind(&endpoint).unwrap());
+    };
+    let bound = Listener::bind_with(&endpoint, replace, || {});
+    assert_eq!(bound.err().unwrap().kind(), io::ErrorKind::AddrInUse);
+    assert!(connect(&endpoint).await.is_ok());
+    assert_eq!(folder.names(), ["sock"]);
+}
+
+/// The other file comes after the socket was made and before it was looked at.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_takes_the_path_of_a_new_socket_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = SocketFolder::new("new");
+    let [endpoint, moved] = ["sock", "moved"].map(|name| folder.path(name));
+    let take = || {
+        let _ = std::fs::rename(&endpoint, &moved);
+        std::fs::write(&endpoint, "other").unwrap();
+        let open = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(&endpoint, open).unwrap();
+    };
+    let bound = Listener::bind_with(&endpoint, || {}, take);
+    assert_eq!(bound.err().unwrap().kind(), io::ErrorKind::AddrInUse);
+    assert_eq!(std::fs::read_to_string(&endpoint).unwrap(), "other");
+    let mode = std::fs::metadata(&endpoint).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+    assert_eq!(folder.names(), ["sock"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_listener_keeps_the_socket_of_the_next_one() {
+    let folder = SocketFolder::new("next");
+    let [endpoint, moved] = ["sock", "moved"].map(|name| folder.path(name));
+    let first = Listener::bind(&endpoint).unwrap();
+    std::fs::rename(&endpoint, &moved).unwrap();
+    let next = Listener::bind(&endpoint).unwrap();
+    drop(first);
+    assert!(connect(&endpoint).await.is_ok());
+    assert_eq!(folder.names(), ["moved", "sock"]);
+    drop(next);
+    assert_eq!(folder.names(), ["moved"]);
+}

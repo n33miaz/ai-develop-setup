@@ -7,6 +7,7 @@ use std::{
     path::Path,
 };
 
+use ads_private_dir::{ControlDir, created_id};
 use serde::Serialize;
 
 use crate::{
@@ -105,9 +106,8 @@ pub(crate) fn run_command(
 
     let dir = journal::open(&root)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
-    let completed = journal::completed(&dir, &config.apply_journal_file)
-        .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
-    let launchers = journal::completion_details(&dir, &config.apply_journal_file, LAUNCHER_STEP)
+    // Held until the end: the journal that is removed is the one that was read here.
+    let (journal, completed, launchers) = read_journal(&dir, &config.apply_journal_file)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
     let control = ControlFiles::defaults()?;
     let folders = crate::plan::user_folders(root.clone(), env.app_data, env.user_profile);
@@ -132,12 +132,26 @@ pub(crate) fn run_command(
             .items
             .push(remove_launcher(&root, &launchers, needed));
     }
-    if installed {
+    if let Some(journal) = journal.filter(|_| installed) {
         let has = |status| report.items.iter().any(|item| item.status == status);
-        let last = remove_root(&config, &root, has(Status::Preserved), has(Status::Blocked));
+        let (preserved, blocked) = (has(Status::Preserved), has(Status::Blocked));
+        let last = remove_root(&config, &root, journal, preserved, blocked);
         report.items.push(last);
     }
     Ok(report)
+}
+
+/// The journal, still open, the steps it completed and the launchers it recorded.
+fn read_journal(
+    dir: &ControlDir,
+    file: &str,
+) -> io::Result<(Option<fs::File>, Vec<String>, Vec<String>)> {
+    let Some(journal) = journal::Journal::read(dir, file)? else {
+        return Ok(Default::default());
+    };
+    let completed = journal.completed()?;
+    let launchers = journal.completion_details(LAUNCHER_STEP)?;
+    Ok((Some(journal.file), completed, launchers))
 }
 
 /// The recorded folders, which are only reported, and the shortcuts already handled.
@@ -188,7 +202,7 @@ fn remove_control_with(
 ) -> Option<Item> {
     let folder = root.join(&control.folder);
     let blocked = |reason: &str| Some(item(CONTROL_ITEM, Status::Blocked, &folder, Some(reason)));
-    let dir = match ads_private_dir::ControlDir::open_user_owned(&folder, false) {
+    let dir = match ControlDir::open_user_owned(&folder, false) {
         Ok(dir) => dir,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => return blocked(&error.to_string()),
@@ -209,13 +223,11 @@ fn remove_control_with(
             Err(TryLockError::Error(error)) => return blocked(&error.to_string()),
         }
     }
-    // The launcher's lock, the first thing a start takes, goes last.
-    let [launcher_lock, daemon_lock] = &control.locks;
-    for name in control.others.iter().chain([daemon_lock, launcher_lock]) {
-        let path = folder.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() && !uninstall::is_link_metadata(&meta) => {
-                if let Err(error) = fs::remove_file(&path) {
+    // Nothing reads or locks these, so there is no open file to take the identity from.
+    for name in &control.others {
+        match dir.hold_entry(name) {
+            Ok((info, _held)) if info.plain => {
+                if let Err(error) = dir.remove_file(name, info.id) {
                     return blocked(&format!("{name} could not be removed: {error}"));
                 }
                 removed(name);
@@ -226,8 +238,15 @@ fn remove_control_with(
             Err(error) => return blocked(&error.to_string()),
         }
     }
+    // The launcher's lock, the first thing a start takes, goes last.
+    for (name, lock) in control.locks.iter().zip(&held).rev() {
+        if let Err(error) = created_id(lock).and_then(|id| dir.remove_file(name, id)) {
+            return blocked(&format!("{name} could not be removed: {error}"));
+        }
+        removed(name);
+    }
     drop((held, dir));
-    if fs::symlink_metadata(folder.join(launcher_lock)).is_ok_and(|meta| meta.is_file()) {
+    if fs::symlink_metadata(folder.join(&control.locks[0])).is_ok_and(|meta| meta.is_file()) {
         // A start came right after the last removal and owns what is there now.
         return blocked(RUNNING);
     }
@@ -250,9 +269,16 @@ fn remove_control_with(
 fn remove_launcher(root: &Path, recorded: &[String], needed: bool) -> Item {
     let path = root.join(LAUNCHER_FILE);
     let blocked = |reason: &str| item(LAUNCHER_STEP, Status::Blocked, &path, Some(reason));
-    let digest = match uninstall::launcher_digest(root) {
-        Ok(Some(digest)) => digest,
-        Ok(None) => return item(LAUNCHER_STEP, Status::AlreadyAbsent, &path, None),
+    // Open until the removal, so that only the file whose digest was read is removed.
+    let found = journal::open(root).and_then(|dir| {
+        let (file, digest) = uninstall::open_launcher(&dir)?;
+        Ok((dir, created_id(&file)?, file, digest))
+    });
+    let (dir, id, _file, digest) = match found {
+        Ok(found) => found,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return item(LAUNCHER_STEP, Status::AlreadyAbsent, &path, None);
+        }
         Err(error) => return blocked(&error.to_string()),
     };
     if !recorded.contains(&digest) {
@@ -261,13 +287,14 @@ fn remove_launcher(root: &Path, recorded: &[String], needed: bool) -> Item {
     if needed {
         return blocked("kept so that the uninstall can run again after the blocked items");
     }
-    match fs::remove_file(&path) {
-        Ok(()) => item(LAUNCHER_STEP, Status::Removed, &path, None),
+    match dir.remove_file(LAUNCHER_FILE, id) {
+        Ok(true) => item(LAUNCHER_STEP, Status::Removed, &path, None),
+        Ok(false) => item(LAUNCHER_STEP, Status::AlreadyAbsent, &path, None),
         Err(_) if is_running_program(&path) => blocked(&format!(
             "a running program cannot remove itself: close it and delete {}",
             path.display()
         )),
-        Err(error) => blocked(&format!("{} is in use: {error}", path.display())),
+        Err(error) => blocked(&format!("{} could not be removed: {error}", path.display())),
     }
 }
 
@@ -280,7 +307,7 @@ fn is_running_program(path: &Path) -> bool {
 /// shortcut that cannot be proven to be the installer's own is left in place and reported blocked.
 fn remove_shortcuts(
     config: &InstallerConfig,
-    dir: &ads_private_dir::ControlDir,
+    dir: &ControlDir,
     folders: Option<&UserFolders>,
     completed: &[String],
 ) -> Vec<Item> {
@@ -293,7 +320,7 @@ fn remove_shortcuts(
 
 fn remove_shortcut(
     config: &InstallerConfig,
-    dir: &ads_private_dir::ControlDir,
+    dir: &ControlDir,
     folders: Option<&UserFolders>,
     step: &str,
     rest: &str,
@@ -334,7 +361,7 @@ fn remove_shortcut(
 #[cfg(windows)]
 fn remove_shortcut_file(
     config: &InstallerConfig,
-    dir: &ads_private_dir::ControlDir,
+    dir: &ControlDir,
     step: &str,
     location: ShortcutLocation,
     path: std::path::PathBuf,
@@ -360,7 +387,7 @@ fn remove_shortcut_file(
 #[cfg(not(windows))]
 fn remove_shortcut_file(
     _config: &InstallerConfig,
-    _dir: &ads_private_dir::ControlDir,
+    _dir: &ControlDir,
     step: &str,
     _location: ShortcutLocation,
     path: std::path::PathBuf,
@@ -408,7 +435,14 @@ fn remove_package(
     }
 }
 
-fn remove_root(config: &InstallerConfig, root: &Path, preserved: bool, any_blocked: bool) -> Item {
+/// `journal` is the file that was read, the only one with that name that is removed.
+fn remove_root(
+    config: &InstallerConfig,
+    root: &Path,
+    journal: fs::File,
+    preserved: bool,
+    any_blocked: bool,
+) -> Item {
     let id = "install_folder";
     let blocked = |reason: &str| item(id, Status::Blocked, root, Some(reason));
     if preserved {
@@ -437,17 +471,16 @@ fn remove_root(config: &InstallerConfig, root: &Path, preserved: bool, any_block
         Ok(true) => return blocked("the install folder contains unrecorded entries"),
         Err(()) => return blocked("the install folder contents could not be verified"),
     }
-    let journal_file = root.join(&config.apply_journal_file);
-    match fs::symlink_metadata(&journal_file) {
-        Ok(metadata) if metadata.is_file() && !uninstall::is_link_metadata(&metadata) => {
-            if fs::remove_file(&journal_file).is_err() {
-                return blocked("the installation journal could not be removed");
-            }
-        }
-        Ok(_) => return blocked("the installation journal is not a plain file"),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return blocked("the installation journal could not be inspected"),
+    let Ok(dir) = journal::open(root) else {
+        return blocked("the install folder could not be inspected");
+    };
+    let removed =
+        created_id(&journal).and_then(|id| dir.remove_file(&config.apply_journal_file, id));
+    if removed.is_err() {
+        return blocked("the installation journal could not be removed");
     }
+    // Windows does not remove a folder that is held, nor always one whose file was.
+    drop((dir, journal));
     match fs::remove_dir(root) {
         Ok(()) => item(id, Status::Removed, root, None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

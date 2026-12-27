@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_memory::store::{MemoryError, Record, Store};
-use ads_private_dir::{ControlDir, is_held};
+use ads_private_dir::{ControlDir, created_id, is_held};
 use ads_storage::cipher::{
     AssociatedData, Ciphertext, DATA_TAG_BYTES, KeyProvider, decrypt, encrypt,
 };
@@ -22,8 +22,9 @@ use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, count, write_kept};
 pub const FOLDER: &str = "memory-spool";
 /// Waiting events that one hook stores, so that no call pays for a long queue.
 pub const DRAINED_PER_CALL: usize = 8;
-/// Files with the name of an event, finished or not, that one hook looks at to find them.
-const LOOKED_AT_PER_CALL: usize = 256;
+/// Files with the name of an event that one hook looks at to find them, and as many unfinished ones,
+/// counted apart so that those that stay never hold an event.
+pub const LOOKED_AT_PER_CALL: usize = 256;
 
 const LABEL: &[u8] = b"urn:ads:memory:spool:1";
 /// What `seal` adds to the texts: the nonce, the tag, the id, the kind, the time and the marks of
@@ -157,9 +158,14 @@ pub(crate) fn drain(
     let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
         return (0, 0);
     };
+    let events: Vec<_> = waiting(&folder).take(DRAINED_PER_CALL).collect();
     let (taken, dropped) = (Cell::new(0), Cell::new(0));
     let remove = |id: &str, lost: Option<Reason>| {
-        let removed = fs::remove_file(folder.path().join(id)).is_ok();
+        let read = events.iter().find(|event| event.name == id);
+        let removed = read.is_some_and(|event| {
+            let removed = created_id(&event.file).and_then(|file| folder.remove_file(id, file));
+            removed.is_ok_and(|was_there| was_there)
+        });
         taken.set(taken.get() + usize::from(removed));
         if let Some(reason) = lost.filter(|_| removed) {
             count(home, reason);
@@ -167,10 +173,10 @@ pub(crate) fn drain(
         }
     };
     let mut records = Vec::new();
-    for (name, sealed) in waiting(&folder).take(DRAINED_PER_CALL) {
-        match open(key, &name, &sealed) {
+    for event in &events {
+        match open(key, &event.name, &event.sealed) {
             Some(record) => records.push(record),
-            None => remove(&name, Some(Reason::SpoolUnreadable)),
+            None => remove(&event.name, Some(Reason::SpoolUnreadable)),
         }
     }
     let mut batches = vec![records];
@@ -197,33 +203,47 @@ pub(crate) fn drain(
     (taken.get(), dropped.get())
 }
 
+/// A file with the name of an event, as it was read.
+struct Waiting {
+    name: String,
+    sealed: Vec<u8>,
+    /// The file that was read, open until the removal, so that only this one is removed.
+    file: fs::File,
+}
+
 /// The files with the name of an event, with their content. An abandoned temporary file of an
 /// event is removed.
-fn waiting(folder: &ControlDir) -> impl Iterator<Item = (String, Vec<u8>)> {
+fn waiting(folder: &ControlDir) -> impl Iterator<Item = Waiting> {
     let entries = fs::read_dir(folder.path()).into_iter().flatten();
-    let named = entries.filter_map(|entry| {
-        let entry = entry.ok()?;
-        let name = entry.file_name().into_string().ok()?;
-        (is_event(&name) || is_unfinished(&name)).then_some((entry, name))
+    let (mut events, mut unfinished) = (0, 0);
+    let named = entries.filter_map(move |entry| {
+        let name = entry.ok()?.file_name().into_string().ok()?;
+        let looked_at = match (is_event(&name), is_unfinished(&name)) {
+            (true, _) => &mut events,
+            (_, true) => &mut unfinished,
+            _ => return None,
+        };
+        *looked_at += 1;
+        (*looked_at <= LOOKED_AT_PER_CALL).then_some(name)
     });
-    named.take(LOOKED_AT_PER_CALL).filter_map(|(entry, name)| {
+    named.filter_map(|name| {
+        // Another hook may have stored it meanwhile.
+        let file = folder.open_shared_file(&name).ok()?;
         if is_unfinished(&name) {
-            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            let modified = file.metadata().and_then(|meta| meta.modified()).ok()?;
             if modified.elapsed().is_ok_and(|age| age > ABANDONED) {
-                let _ = fs::remove_file(entry.path());
+                let _ = created_id(&file).and_then(|id| folder.remove_file(&name, id));
             }
             return None;
         }
         let mut sealed = Vec::new();
-        // Another hook may be storing it; a later one tries again.
-        let file = folder.open_private_file(&name).ok()?;
         let limit = MAX_SEALED_BYTES as u64 + 1;
-        file.take(limit).read_to_end(&mut sealed).ok()?;
+        (&file).take(limit).read_to_end(&mut sealed).ok()?;
         if sealed.len() > MAX_SEALED_BYTES {
             // No event is this large, so what is left does not open.
             sealed.clear();
         }
-        Some((name, sealed))
+        Some(Waiting { name, sealed, file })
     })
 }
 
@@ -298,9 +318,9 @@ mod tests {
             assert_eq!(file.len(), bytes);
             assert!(open(&key, id, &file).is_some());
             folder.publish(id, &file).unwrap();
-            let (name, read) = waiting(&folder).next().unwrap();
-            assert_eq!(name, id);
-            assert_eq!(open(&key, &name, &read).is_some(), opens, "{id}");
+            let read = waiting(&folder).next().unwrap();
+            assert_eq!(read.name, id);
+            assert_eq!(open(&key, id, &read.sealed).is_some(), opens, "{id}");
             fs::remove_file(path.join(id)).unwrap();
         }
         drop(folder);

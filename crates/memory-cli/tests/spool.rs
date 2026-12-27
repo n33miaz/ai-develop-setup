@@ -7,7 +7,7 @@ use std::fs;
 use ads_core::memory_layers::CaptureEvent;
 use ads_memory::delete::Selection;
 use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, Reason};
-use ads_memory_cli::spool::{DRAINED_PER_CALL, FOLDER as SPOOL};
+use ads_memory_cli::spool::{DRAINED_PER_CALL, FOLDER as SPOOL, LOOKED_AT_PER_CALL};
 use rusqlite::Connection;
 use serde_json::json;
 use support::*;
@@ -216,6 +216,113 @@ fn an_unfinished_file_is_removed_only_when_it_is_old() {
     fixture.hook(&prompt(FOLDER, "next"));
     assert_eq!(fixture.spooled(), [new]);
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 0);
+}
+
+/// Runs a hook that finds `name` in the spool, and puts another file there before its removal.
+fn replaced_before_the_removal(fixture: &Fixture, name: &str) {
+    let (path, moved) = (
+        fixture.home.join(SPOOL).join(name),
+        fixture.home.join("moved"),
+    );
+    let replaced = path.clone();
+    let swap = move || {
+        fs::rename(&replaced, moved).unwrap();
+        fs::write(&replaced, "other").unwrap();
+    };
+    ads_private_dir::BEFORE_REMOVE.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(fs::read_to_string(path).unwrap(), "other");
+}
+
+#[test]
+fn a_file_that_replaces_a_stored_event_is_kept() {
+    let fixture = fixture("");
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Spooled);
+    });
+    replaced_before_the_removal(&fixture, &fixture.spooled().remove(0));
+    assert_eq!(bodies(&fixture, SENTINEL), 1);
+}
+
+#[test]
+fn a_file_that_replaces_an_abandoned_one_is_kept() {
+    let fixture = fixture("");
+    let spool = fixture.home.join(SPOOL);
+    let folder = ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    let name = format!("{}.1-1.tmp", "a".repeat(32));
+    folder.publish(&name, b"half").unwrap();
+    let file = fs::File::options().write(true).open(spool.join(&name));
+    let two_hours = std::time::Duration::from_secs(7200);
+    let old = std::time::SystemTime::now() - two_hours;
+    file.unwrap().set_modified(old).unwrap();
+    replaced_before_the_removal(&fixture, &name);
+}
+
+/// Another file has the name of the event only while the content is read.
+#[test]
+fn an_event_is_not_removed_for_the_content_of_another_file() {
+    let fixture = fixture("");
+    while_busy(&fixture, || {
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Spooled);
+    });
+    let spool = fixture.home.join(SPOOL);
+    let path = spool.join(fixture.spooled().remove(0));
+    let folder = ads_private_dir::ControlDir::open_user_owned(&spool, false).unwrap();
+    folder.publish("other", b"does not open").unwrap();
+    let [event, other] = ["event", "other"].map(|name| spool.join(name));
+    let swap = |from: &std::path::Path, aside: &std::path::Path| {
+        let (from, aside, path) = (from.to_owned(), aside.to_owned(), path.clone());
+        Box::new(move || {
+            fs::rename(&path, aside).unwrap();
+            fs::rename(from, &path).unwrap();
+        })
+    };
+    ads_private_dir::BEFORE_READ
+        .with(|hook| *hook.borrow_mut() = Some((path.clone(), swap(&other, &event))));
+    ads_private_dir::BEFORE_REMOVE.with(|hook| *hook.borrow_mut() = Some(swap(&event, &other)));
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 0);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "last")), Outcome::Stored);
+    assert_eq!(bodies(&fixture, SENTINEL), 1);
+    assert!(!path.exists());
+}
+
+/// What has the name of an unfinished event and is not a plain file is never removed.
+#[test]
+fn names_that_stay_do_not_hold_an_event() {
+    let fixture = fixture("");
+    let spool = fixture.home.join(SPOOL);
+    ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    let stay = |numbers: std::ops::Range<usize>| {
+        for number in numbers {
+            let path = spool.join(format!("{number:032x}.1-1.tmp"));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("nowhere", path).unwrap();
+            // A link needs a privilege there.
+            #[cfg(windows)]
+            fs::create_dir(path).unwrap();
+        }
+    };
+    let batch = LOOKED_AT_PER_CALL * 2;
+    // Before and after the event, since a folder may list the oldest or the newest name first.
+    stay(0..batch);
+    let mut rest = batch..batch * 2;
+    // Or in an order that comes from the names: then another event takes the place of this one.
+    loop {
+        while_busy(&fixture, || {
+            assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Spooled);
+        });
+        stay(std::mem::take(&mut rest));
+        let names = fixture.spooled();
+        let place = names.iter().position(|name| name.len() == 32).unwrap();
+        if place >= LOOKED_AT_PER_CALL {
+            break;
+        }
+        fs::remove_file(spool.join(&names[place])).unwrap();
+    }
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(bodies(&fixture, SENTINEL), 1);
+    assert_eq!(fixture.spooled().len(), batch * 2);
 }
 
 /// Only the names that the hook gives are its own to remove, also for an unfinished file.
