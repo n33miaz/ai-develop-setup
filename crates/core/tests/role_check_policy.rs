@@ -210,6 +210,35 @@ fn forbidden_commit_flags_are_denied() {
 }
 
 #[test]
+fn a_forbidden_flag_is_compared_with_the_full_name() {
+    let list = |flag: &str| format!("forbidden_commit_flags = [\"{flag}\"]");
+    for (flag, command, denied) in [
+        ("--no-verify", "git commit --no-v -m fix", true),
+        ("--no-verify", "git commit --no-verify -m fix", true),
+        ("--amend", "git commit --am -m fix", true),
+        ("--message", "git commit --m=fix", true),
+        ("-n", "git commit -anm fix", true),
+        ("-n", "git commit -nm fix", true),
+        ("-m", "git commit -am fix", true),
+        ("-S", "git commit -aSkey -m fix", true),
+        ("-n", "git commit -an --unknown", true),
+        ("--unknown", "git commit --unknown -m fix", true),
+        ("-n", "git commit -am n", false),
+        ("-n", "git commit -amn", false),
+        ("-n", "git commit --no-verify -m fix", false),
+        ("--all", "git commit --allow-empty -m fix", false),
+        ("--all", "git commit -m fix -- --all", false),
+    ] {
+        let policy = DEFAULT_POLICY.replacen(&list("--author"), &list(flag), 1);
+        let policy = RolePolicy::from_toml(&policy).expect("policy");
+        let found =
+            policy.evaluate_command(policy.session(Role::Worker, None), command, Dialect::Posix);
+        let expected = denied.then_some(Rule::CommitFlag);
+        assert_eq!(rule(found), expected, "{flag} {command}");
+    }
+}
+
+#[test]
 fn unread_commands_fail_closed_unless_configured() {
     for_every_role(&["echo 'open"], Dialect::Posix, Some(Rule::UnparsedCommand));
     for_every_role(
@@ -333,16 +362,53 @@ fn trailer_fields_are_told_from_text_that_mentions_them() {
 }
 
 #[test]
-fn cmd_carets_do_not_hide_a_command() {
-    for command in ["cmd /c git ^push", "cmd /c 'git pu^sh'", "cmd /c git push"] {
-        let denied = Some(Rule::Publish);
-        assert_eq!(
-            run(Role::Worker, false, command, Dialect::Powershell),
-            denied,
-            "{command}"
-        );
+fn text_for_cmd_is_read_only_without_special_characters() {
+    for c in "'\"\u{2019}\u{201d}#`^%!@()<>".chars() {
+        for text in [
+            format!("echo a {c}b{c} c"),
+            format!("echo a{c}b{c}"),
+            format!("echo {c}"),
+        ] {
+            let command = format!("cmd <<'EOF'\n{text}\nEOF");
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
     }
-    for_every_role(&["cmd /c echo \"a^b\""], Dialect::Powershell, None);
+    for_every_role(
+        &[
+            "cmd /c git ^status",
+            "cmd /c echo \"a^b\"",
+            "cmd /c 'git commit -m \"fix: x\"'",
+            "cmd /c 'bash -c \"git status\"'",
+            "cmd /c 'echo a # b'",
+            // A word with a blank reaches `cmd` in quotes.
+            "cmd /c git commit -m 'fix: x'",
+            "cmd /c 'my tools\\run' status",
+            // `cmd` drops these before the name of a program.
+            "cmd /c ',git status'",
+            "cmd /c '=git status'",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "cmd /c git status",
+            "cmd /c 'git status'",
+            "cmd /c git commit -m fix",
+            "cmd /c 'git add a.rs & git commit -m fix'",
+            "cmd /c 'bash tools/check.sh'",
+            "cmd /c 'env A=1 git status'",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+    for_every_role(
+        &["cmd /c git status", "cmd <<'EOF'\ngit status\nEOF"],
+        Dialect::Posix,
+        None,
+    );
+    let push = run(Role::Worker, false, "cmd /c git push", Dialect::Powershell);
+    assert_eq!(push, Some(Rule::Publish));
 }
 
 #[test]
@@ -374,7 +440,7 @@ fn shell_option_values_are_not_taken_for_the_script() {
     for_every_role(
         &[
             "pwsh -ExecutionPolicy Bypass -Command 'gh pr merge'",
-            "powershell -ep Bypass -w Hidden -c 'gh pr merge'",
+            "powershell -NoProfile -NonInteractive -NoLogo -c 'gh pr merge'",
         ],
         Dialect::Powershell,
         Some(Rule::DirectMerge),
@@ -1053,7 +1119,7 @@ fn literal_commit_text_is_allowed() {
             "git commit -m @'\nfix: $x\n\nbody\n'@",
             "$out = git commit -m 'fix: x' 2>&1",
             "if ($ready) { git commit -m 'fix: x' }",
-            "cmd /c 'git commit -m \"fix: x\"'",
+            "git commit -m \"fix: text\"",
         ],
         Dialect::Powershell,
         None,
@@ -1407,6 +1473,92 @@ fn every_start_of_a_powershell_option_is_read() {
 }
 
 #[test]
+fn a_powershell_option_is_read_only_by_its_full_name() {
+    for program in ["pwsh", "powershell"] {
+        for options in [
+            "-NoProfile -File script.ps1",
+            "-NoProfile -Command 'git status'",
+            "-noprofile -c 'git status'",
+            "-NoLogo -NonInteractive -ExecutionPolicy Bypass -File script.ps1 -i",
+        ] {
+            let command = format!("{program} {options}");
+            for dialect in [Dialect::Posix, Dialect::Powershell] {
+                for_every_role(&[&command], dialect, None);
+            }
+        }
+        for option in [
+            "-nop",
+            "-NoProf",
+            "-noni",
+            "-nol",
+            "-ep Bypass",
+            "-ex Bypass",
+            "-i",
+            "-in Text",
+            "-Interactive",
+            "-Login",
+            "-NoExit",
+            "-Sta",
+            "-Mta",
+            "-Help",
+            "-Version 5.1",
+            "-w Hidden",
+            "-WindowStyle Hidden",
+            "-wd src",
+            "-WorkingDirectory src",
+            "-InputFormat Text",
+            "-OutputFormat Text",
+            "-CustomPipeName a",
+            "-ConfigurationName a",
+            "-ConfigurationFile a.pssc",
+            "-SettingsFile a.json",
+            "-PSConsoleFile a.psc1",
+            "-EncodedCommand AAAA",
+        ] {
+            let command = format!("{program} {option} -Command 'git status'");
+            for_every_role(
+                &[&command],
+                Dialect::Powershell,
+                Some(Rule::UnparsedCommand),
+            );
+        }
+        for option in ["-comm 'git status'", "-f script.ps1", "-Fil script.ps1"] {
+            let command = format!("{program} {option}");
+            for_every_role(
+                &[&command],
+                Dialect::Powershell,
+                Some(Rule::UnparsedCommand),
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_assignment_to_a_plain_variable_is_dropped_before_a_commit() {
+    for_every_role(
+        &[
+            "& $x = git commit -m fix",
+            "$x '=' git commit -m fix",
+            "$x \"=\" git commit -m fix",
+            "\"$x\" = git commit -m fix",
+            "$x$y = git commit -m fix",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "$x = git commit -m fix",
+            "$x += git commit -m fix",
+            "$env:OUT = git commit -m fix",
+            "$x.out[0] = git commit -m fix",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
 fn the_command_parameter_of_invoke_expression_is_read() {
     for name in ["iex", "Invoke-Expression"] {
         for option in ["-Command", "-c", "-comm"] {
@@ -1630,18 +1782,11 @@ fn a_nested_command_that_cmd_expands_is_unread() {
                 Some(Rule::UnparsedCommand),
             );
         }
-        let command = format!("cmd /c 'echo {value}'");
-        for_every_role(&[&command], Dialect::Powershell, None);
         let body = format!("cmd <<'EOF'\nbash \"{value}\"\nEOF");
         for_every_role(&[&body], Dialect::Posix, Some(Rule::UnparsedCommand));
     }
     for_every_role(
-        &[
-            "cmd /c 'bash -c \"git status\"'",
-            "cmd /c 'bash tools/check.sh'",
-            "cmd /c 'env A=1 git status'",
-            "bash -c 'bash \"tools/%X%.sh\"'",
-        ],
+        &["bash -c 'bash \"tools/%X%.sh\"'"],
         Dialect::Powershell,
         None,
     );

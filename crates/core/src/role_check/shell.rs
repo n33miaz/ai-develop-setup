@@ -114,7 +114,7 @@ fn is_quoted_cat(word: &str) -> bool {
 const NEST_LIMIT: u32 = 32;
 
 /// PowerShell treats typographic quotes as the ASCII ones.
-fn ascii_quote(c: char) -> char {
+pub(super) fn ascii_quote(c: char) -> char {
     match c {
         '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
         '\u{201c}' | '\u{201d}' | '\u{201e}' => '"',
@@ -653,7 +653,12 @@ impl Lexer {
         let opens_test =
             word == "[[" && !quoted && posix && !self.in_region() && !self.in_pattern();
         let ends_test = word == "]]" && !quoted && self.in_test();
-        if !posix && self.words.len() == 1 && ASSIGN.contains(&word.as_str()) {
+        let assigns = !posix && !quoted && !self.invoked && ASSIGN.contains(&word.as_str());
+        if assigns
+            && let [target] = &self.words[..]
+            && self.plain[0]
+            && target.strip_prefix('$').is_some_and(is_variable)
+        {
             (self.literal[0], literal) = (true, true);
         }
         self.words.push(word);

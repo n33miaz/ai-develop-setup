@@ -45,7 +45,13 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 ## Conferência de papel
 
-[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: o gancho que a chama não existe. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos. O trailer de coautor é lido no texto escrito e no que `printf` e `echo` imprimiriam; mensagem montada por outro meio (`-f` do PowerShell, `tr`, arquivo) não é reconhecida.
+[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: o gancho que a chama não existe. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos. O que não está nas listas abaixo não é lido e cai na regra `unparsed_command`:
+
+- **Mensagem de commit:** só texto literal no próprio comando, ou `-F <arquivo>`, cujo conteúdo não é conferido. O que `printf`, `echo` ou outro comando imprimiria não é calculado: um commit com a mensagem montada assim não é lido. O trailer de coautor é procurado no texto escrito; se aparece em qualquer comando ao lado de um commit não lido, a resposta é `coauthor_trailer`.
+- **Opções de `git commit`:** uma tabela fechada. As opções de `forbidden_commit_flags` são comparadas com o nome completo de cada opção lida, também quando ela vem abreviada ou num grupo de letras. A forma curta e a longa de uma opção são nomes diferentes.
+- **`pwsh` e `powershell`:** `-NoProfile`, `-NonInteractive`, `-NoLogo`, `-ExecutionPolicy <valor>`, `-Command` (ou `-c`) e `-File`, com o nome inteiro e sem diferenciar maiúsculas. Abreviação e qualquer outra opção não são lidas.
+- **Texto para `cmd`:** só sem aspas, `#`, crase, `^`, `%`, `!`, `@`, parênteses, `<` e `>`, com o nome de cada programa literal. Entre várias palavras, uma com espaço chega ao `cmd` entre aspas e também não é lida.
+- **Atribuição do PowerShell:** `$x = git commit ...` é lida quando o alvo é uma variável sem aspas, o operador não tem aspas e nada chama o comando com `&` ou `.`.
 
 ## Organização de pasta
 

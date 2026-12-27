@@ -7,7 +7,7 @@ use std::ops::Range;
 use serde::{Deserialize, Deserializer, de};
 
 use super::event::EventSettings;
-use super::shell::{Dialect, PREFIX, Script, parse};
+use super::shell::{Dialect, PREFIX, Script, ascii_quote, parse};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
@@ -268,35 +268,39 @@ const ENV: &[(Takes, &str)] = &[
     (Takes::Text, "-u --unset -C --chdir"),
 ];
 
-/// Name, kind and attached value of the option `arg`; no kind when `known` does not have it.
+/// Full name of each option in `arg`, then the kind and attached value of the last one. An option
+/// that `known` does not have keeps the name as written, without a kind.
 fn read_option<'a>(
     arg: &'a str,
     known: &[(Takes, &str)],
-) -> (&'a str, Option<Takes>, Option<&'a str>) {
+) -> (Vec<String>, Option<Takes>, Option<&'a str>) {
     // A long option may be cut short; one that is not exact and fits several is not known.
-    let takes = |name: &str| {
+    let full = |name: &str| {
         let names =
             (known.iter()).flat_map(|(takes, names)| names.split(' ').map(move |n| (n, *takes)));
         let fits: Vec<_> = names.filter(|(known, _)| known.starts_with(name)).collect();
         let exact = fits.iter().find(|(known, _)| *known == name);
         let only = fits.first().filter(|_| fits.len() == 1);
-        exact.or(only).map(|(_, takes)| *takes)
+        let (known, takes) = exact.or(only).copied().unzip();
+        (known.unwrap_or(name).to_owned(), takes)
     };
     if arg.starts_with("--") {
         let (name, value) = arg.split_once('=').unzip();
-        let name = name.unwrap_or(arg);
-        let takes = takes(name).filter(|t| value.is_none() || *t != Takes::Nothing);
-        return (name, takes, value);
+        let (name, takes) = full(name.unwrap_or(arg));
+        let takes = takes.filter(|t| value.is_none() || *t != Takes::Nothing);
+        return (vec![name], takes, value);
     }
+    let mut names = Vec::new();
     // The rest of a cluster is the value of the first option that takes one.
     for (at, c) in arg.char_indices().skip(1).filter(|_| arg.starts_with('-')) {
-        let option = takes(&format!("-{c}"));
+        let (name, option) = full(&format!("-{c}"));
+        names.push(name);
         if option != Some(Takes::Nothing) {
             let value = &arg[at + c.len_utf8()..];
-            return (arg, option, Some(value).filter(|value| !value.is_empty()));
+            return (names, option, Some(value).filter(|value| !value.is_empty()));
         }
     }
-    (arg, Some(Takes::Nothing), None)
+    (names, Some(Takes::Nothing), None)
 }
 
 /// The arguments of a builtin after its end-of-options marker, when it has one.
@@ -419,38 +423,9 @@ fn powershell_option(arg: &str) -> Option<String> {
     Some(name.strip_prefix(DASHES).unwrap_or(name).to_owned())
 }
 
+/// The options are those that `pwsh` and `powershell` read in the same way, by their full names.
 /// `runs_text`: an operand without an option is a command and not a file.
 fn powershell_operand(args: &[String], runs_text: bool, unread: &mut bool) -> Operand {
-    // Each name with the shortest prefix PowerShell takes for it.
-    const VALUED: [(&str, usize); 15] = [
-        ("configurationfile", 14),
-        ("configurationname", 6),
-        ("custompipename", 3),
-        ("ep", 2),
-        ("executionpolicy", 2),
-        ("if", 2),
-        ("inputformat", 3),
-        ("of", 2),
-        ("outputformat", 1),
-        ("psconsolefile", 3),
-        ("settingsfile", 2),
-        ("version", 1),
-        ("wd", 2),
-        ("windowstyle", 1),
-        ("workingdirectory", 2),
-    ];
-    const SWITCHES: [(&str, usize); 10] = [
-        ("?", 1),
-        ("help", 1),
-        ("interactive", 1),
-        ("login", 1),
-        ("mta", 3),
-        ("noexit", 3),
-        ("nologo", 3),
-        ("noninteractive", 4),
-        ("noprofile", 3),
-        ("sta", 3),
-    ];
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let at = args.len() - rest.len();
@@ -462,23 +437,17 @@ fn powershell_operand(args: &[String], runs_text: bool, unread: &mut bool) -> Op
                 Operand::File(at - 1)
             };
         };
-        let is = |&(name, shortest): &(&str, usize)| {
-            option.len() >= shortest && name.starts_with(&option)
-        };
-        if is(&("command", 1)) {
-            return match rest.as_slice() {
-                [text] if text == "-" => Operand::Input,
-                _ => Operand::Text(at..args.len()),
-            };
-        } else if is(&("file", 1)) {
-            return (rest.next()).map_or(Operand::Input, |_| Operand::File(at));
-        } else if is(&("encodedcommand", 1)) || option == "ec" {
-            *unread = true;
-            rest.next();
-        } else if VALUED.iter().any(is) {
-            rest.next();
-        } else if !SWITCHES.iter().any(is) {
-            *unread = true;
+        match option.as_str() {
+            "command" | "c" => {
+                return match rest.as_slice() {
+                    [text] if text == "-" => Operand::Input,
+                    _ => Operand::Text(at..args.len()),
+                };
+            }
+            "file" => return (rest.next()).map_or(Operand::Input, |_| Operand::File(at)),
+            "executionpolicy" => _ = rest.next(),
+            "nologo" | "noninteractive" | "noprofile" => {}
+            _ => *unread = true,
         }
     }
     Operand::Input
@@ -584,11 +553,11 @@ impl RolePolicy {
             call.unread = true;
             return;
         };
-        let mut script = parse(input, dialect, DEPTH);
-        // `cmd` expands `%NAME%` and `!NAME!` before it splits the text, so no word is certain.
-        if cmd && input.contains(['%', '!']) {
-            script.literal.iter_mut().flatten().for_each(|l| *l = false);
-        }
+        let script = parse(input, dialect, DEPTH);
+        // `cmd` has its own meaning for these, and drops a `,` or `=` before a program.
+        let differs = |c| "'\"#`^%!@()<>".contains(ascii_quote(c));
+        let unnamed = |literal: &Vec<bool>| literal.first() == Some(&false);
+        call.unread |= cmd && (input.contains(differs) || script.literal.iter().any(unnamed));
         call.unread |= script.incomplete;
         let patterns = QUIET.map(|c| c.split(' ').map(str::to_owned).collect());
         let quiet = |words: &[String]| {
@@ -715,12 +684,8 @@ impl RolePolicy {
         // Read as git does, so that the value of one option is never taken for another.
         let mut rest = args.iter().map(String::as_str);
         while let Some(arg) = rest.next().filter(|arg| *arg != "--") {
-            let (name, option, mut value) = read_option(arg, COMMIT);
-            // git accepts a long option cut short.
-            let is = |flag: &String| {
-                name == flag || (name.len() > 3 && name.starts_with("--") && flag.starts_with(name))
-            };
-            if self.forbidden_commit_flags.iter().any(is) {
+            let (names, option, mut value) = read_option(arg, COMMIT);
+            if (names.iter()).any(|name| self.forbidden_commit_flags.contains(name)) {
                 self.found(call, Rule::CommitFlag);
             }
             if let Some(Takes::Text | Takes::File | Takes::Other) = option {
@@ -802,14 +767,11 @@ impl RolePolicy {
                 Operand::Command(_) => {}
                 Operand::Text(range) => {
                     let text = args[range.clone()].join(" ");
-                    let empty = args[range].iter().any(String::is_empty);
-                    call.unread |= text.is_empty() || empty;
+                    // One of several words for `cmd` is in quotes when it has a blank.
+                    let quoted = cmd && range.len() > 1;
+                    let unsure = |a: &String| a.is_empty() || (quoted && a.contains([' ', '\t']));
+                    call.unread |= text.is_empty() || args[range].iter().any(unsure);
                     self.script(call, &text, inner, depth, Some(expands), cmd);
-                    // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
-                    if cmd && text.contains('^') {
-                        let text = text.replace('^', "");
-                        self.script(call, &text, inner, depth, Some(expands), cmd);
-                    }
                 }
                 Operand::File(at) if source(&args[at]) != Some("-") => {
                     let file = &args[at];
