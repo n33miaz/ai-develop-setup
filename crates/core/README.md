@@ -453,7 +453,7 @@ Em `decide`, só passa um comando simples: aspas, escape, encadeamento, redireci
 
 Limites: a comparação é textual e não resolve links, junções, montagens nem nomes curtos do Windows; o repositório que envolve a pasta atual só é conhecido se vier em `work_folders`; apelidos de shell e a configuração do `git` não são lidos.
 
-[`output_measurement`](src/output_measurement.rs) mede o efeito: `session_bytes` soma os tamanhos das saídas de uma sessão e `LaunchProfile::with_measurement` registra, no perfil de lançamento de um papel, a mediana de bytes por sessão antes (sem compactação) e depois (com ela). Sem sessões num dos lados não há comparação. Quem chama fornece os tamanhos; nada aqui lê sessões nem grava o perfil.
+[`output_measurement`](src/output_measurement.rs) mede o efeito: `session_bytes` soma os tamanhos das saídas de uma sessão e `LaunchProfile::with_measurement` registra, no perfil de lançamento de um papel, a mediana de bytes por sessão antes (sem compactação) e depois (com ela). Sem sessões num dos lados não há comparação. Quem chama fornece os tamanhos; nada aqui lê sessões nem grava o perfil. Quem os coleta é o [`ads-output-size`](../adapters/claude/README.md#tamanho-das-saídas).
 
 ## Uma chave em arquivo de configuração
 
