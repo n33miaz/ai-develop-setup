@@ -2,9 +2,9 @@
 
 use crate::lock::{self, BACKUP_LOCK, KEY_LOCK, RESTORE_LOCK};
 use crate::recovery::{self, Code, KeyFields, RecoveryError};
-use crate::schema;
+use crate::schema::{self, APPLICATION_ID, COPY_ID};
 use crate::store::{
-    MemoryError, Store, check_held_place, check_reserved, open_held, place, unseal,
+    MemoryError, Store, check_held_place, check_reserved, open_held, place, read_key, unseal,
 };
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{Secret, SecretName, Vault};
@@ -132,9 +132,10 @@ pub struct Backup {
     pub left: Vec<LeftName>,
 }
 
-/// What a copy must have in common with its source.
+/// What a file has in common with the one it is made from, but for what `publish` changes.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Contents {
+    mark: i64,
     events: i64,
     tombstones: i64,
     pub(crate) key: KeyFields,
@@ -145,10 +146,12 @@ pub(crate) fn contents(c: &Connection) -> Result<Contents, MemoryError> {
     if !schema::exists(c)? {
         return Err(MemoryError::NotAMemoryFile);
     }
+    let mark = schema::mark(c)?;
     let (key, sealed_key) = (recovery::key_fields(c)?, recovery::sealed_key(c)?);
     let sql = "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM tombstone)";
     Ok(c.query_row(sql, [], |row| {
         Ok(Contents {
+            mark,
             events: row.get(0)?,
             tombstones: row.get(1)?,
             key,
@@ -194,13 +197,39 @@ fn damage(error: MemoryError) -> CopyError {
     }
 }
 
-/// Reads every event of a copy as a search does, and keeps none.
-fn check_events(c: &Connection, id: &KeyId, keys: &dyn KeyProvider) -> Result<(), CopyError> {
+/// Gives the key of a copy, whatever name the copy has for it.
+struct CopyKey<F>(F);
+
+impl<F: Fn() -> Result<SecretKey, CipherError>> KeyProvider for CopyKey<F> {
+    fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+        Err(CipherError::KeyUnavailable)
+    }
+    fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
+        self.0()
+    }
+}
+
+/// The only answer to whether a copy can be restored with this key: the name of its key, its key
+/// mark and every event, read as a search does. The caller already checked its structure.
+fn check_restorable(
+    c: &Connection,
+    key: impl Fn() -> Result<SecretKey, CipherError>,
+) -> Result<(), CopyError> {
+    let key = CopyKey(key);
     let sql_error = |error: rusqlite::Error| damage(error.into());
+    let (id, _) = read_key(c, &key)
+        .map_err(|error| match error {
+            // `key` always gives one, so the copy names none or its mark is cut.
+            MemoryError::Storage(StorageError::KeyUnavailable | StorageError::Tampered) => {
+                CopyError::Damaged
+            }
+            other => damage(other),
+        })?
+        .ok_or(CopyError::Damaged)?;
     let mut query = c.prepare("SELECT * FROM event").map_err(sql_error)?;
     let mut rows = query.query([]).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        unseal(row, id, keys).map_err(|_| CopyError::Damaged)?;
+        unseal(row, &id, &key).map_err(|_| CopyError::Damaged)?;
     }
     Ok(())
 }
@@ -227,8 +256,8 @@ fn copy_name(now_ms: i64) -> Result<String, MemoryError> {
     is_copy_name(&name).then_some(name).ok_or(invalid)
 }
 
-/// Whether the rotation takes a file with this name for a copy, if it is one of its store.
-pub(crate) fn is_copy_name(name: &str) -> bool {
+/// Whether the rotation looks at a file with this name. The file itself says whether it is a copy.
+fn is_copy_name(name: &str) -> bool {
     let time = name.strip_prefix(PREFIX);
     let time = time.and_then(|name| name.strip_suffix(SUFFIX));
     time.is_some_and(|time| {
@@ -244,14 +273,14 @@ enum Found {
     /// A copy of it that `restore` accepts, with its identity and, on Unix, the open file: see
     /// `hold_entry`.
     Copy([u64; 3], Option<File>),
-    /// Not a copy, one that is damaged or has an event that does not open, one of another store, or
-    /// the open store itself.
+    /// Not a copy, one that `restore` refuses, one of another store, or the open store itself.
     Other,
     /// It cannot be told now.
     Unknown(MemoryError),
 }
 
-/// Tells what `name` is to `store`, whose key fields are `key`. Reads every event of a copy.
+/// Tells what `name` is to `store`, whose key fields are `key`: a copy has the mark of one and the
+/// key check of the store. Reads every event of a copy.
 fn look(folder: &ControlDir, name: &str, store: &Store, key: &KeyFields) -> Found {
     let candidate = |info: &EntryInfo| info.plain && info.id != store.file;
     // Only looked at first: outside Linux, to hold the open store and let it go drops its locks.
@@ -270,15 +299,17 @@ fn look(folder: &ControlDir, name: &str, store: &Store, key: &KeyFields) -> Foun
         return Found::Unknown(StorageError::CantOpen.into());
     }
     let own = check_held(folder, name).and_then(|(c, copy)| {
-        let own = copy.key.check == key.check;
+        let own = copy.mark == COPY_ID && copy.key.check == key.check;
         if own {
-            check_events(&c, &store.key.0, &*store.keys)?;
+            check_restorable(&c, || store.keys.by_id(&store.key.0))?;
         }
         Ok(own)
     });
     match own {
         Ok(true) => Found::Copy(id, held),
-        Ok(false) | Err(CopyError::Damaged) => Found::Other,
+        Ok(false) | Err(CopyError::Damaged | CopyError::Memory(MemoryError::WrongKey)) => {
+            Found::Other
+        }
         Err(CopyError::Memory(error)) => Found::Unknown(error),
         Err(_) => Found::Unknown(StorageError::Io.into()),
     }
@@ -443,12 +474,15 @@ fn link_error(error: io::Error) -> CopyError {
     }
 }
 
-/// Takes the sealed key out of a copy, also from its free space.
-fn drop_sealed_key(folder: &ControlDir, name: &str) -> Result<(), MemoryError> {
+/// Gives a new file the mark of `new` and, when `new` has no sealed key, takes it out of the file,
+/// also from its free space.
+fn finish(folder: &ControlDir, name: &str, new: &Contents) -> Result<(), MemoryError> {
     let (c, _) = open_held(folder, name, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let sql = "PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON;
-        DROP TABLE IF EXISTS recovery";
-    Ok(c.execute_batch(sql)?)
+    c.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON")?;
+    if new.sealed_key.is_none() {
+        c.execute_batch("DROP TABLE IF EXISTS recovery")?;
+    }
+    Ok(c.pragma_update(None, "application_id", new.mark)?)
 }
 
 /// Copies `source` to the empty file `name` of the held folder and gives its path. As a URI with
@@ -487,9 +521,10 @@ fn check_free(folder: &ControlDir, name: &str) -> Result<(), CopyError> {
 }
 
 /// Writes all of `source` to the new file `name`, which appears only after it was reopened and
-/// checked. `written` runs on each attempt, before the checks; `ready`, after them, with the open
-/// copy, and before the file gets its name; `flush`, after that. After an error other than
-/// `NotUndone` or `BothLeft` there is no new file.
+/// checked. `change` says what it has other than `source`: its mark, or no sealed key. `written`
+/// runs on each attempt, before the checks; `ready`, after them, with the open copy, and before the
+/// file gets its name; `flush`, after that. After an error other than `NotUndone` or `BothLeft`
+/// there is no new file.
 ///
 /// Only the temporary file of this call is removed. One that an interrupted call left has nothing
 /// but its name to tell it from a file of the person, so it stays.
@@ -497,7 +532,7 @@ fn publish(
     source: &Connection,
     folder: &ControlDir,
     name: &str,
-    with_sealed_key: bool,
+    change: impl Fn(&mut Contents),
     written: impl Fn(&Path),
     ready: impl FnOnce(&Connection, &Contents) -> Result<(), CopyError>,
     flush: impl FnOnce(&ControlDir) -> io::Result<()>,
@@ -506,7 +541,7 @@ fn publish(
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
     let mut part = Part::new(folder, &file);
-    let named = fill(source, &mut part, with_sealed_key, written).and_then(|(copy, contents)| {
+    let named = fill(source, &mut part, change, written).and_then(|(copy, contents)| {
         ready(&copy, &contents)?;
         // Windows gives no other name to a file that is open.
         drop(copy);
@@ -529,7 +564,7 @@ fn publish(
 fn fill(
     source: &Connection,
     part: &mut Part<'_>,
-    with_sealed_key: bool,
+    change: impl Fn(&mut Contents),
     written: impl Fn(&Path),
 ) -> Result<(Connection, Contents), CopyError> {
     let version = || source.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
@@ -539,11 +574,9 @@ fn fill(
         part.create()?;
         let before = version().map_err(MemoryError::from)?;
         let mut expected = contents(source)?;
+        change(&mut expected);
         let path = vacuum_into(source, folder, name)?;
-        if !with_sealed_key {
-            drop_sealed_key(folder, name)?;
-            expected.sealed_key = None;
-        }
+        finish(folder, name, &expected)?;
         written(&path);
         if version().map_err(MemoryError::from)? != before {
             part.remove()?;
@@ -578,21 +611,6 @@ pub struct KeyEntry<'a> {
     /// Whether the empty entry may receive this key: not while something waits for the store that
     /// it does not open. Asked while `KEY_LOCK` is held.
     pub admits: &'a dyn Fn(&Secret) -> bool,
-}
-
-/// The key of a copy.
-struct CopyKey<'a>(&'a Secret);
-
-impl KeyProvider for CopyKey<'_> {
-    fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
-        Err(CipherError::KeyUnavailable)
-    }
-    fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
-        let bytes = self.0.expose().try_into();
-        Ok(SecretKey::new(
-            bytes.map_err(|_| CipherError::KeyUnavailable)?,
-        ))
-    }
 }
 
 /// Restores `copy` to the new file `target`, in a private folder of the user. The memory key is
@@ -642,7 +660,9 @@ fn restore_with(
     let (folder, file) = place(target, home)?;
     // SQLite takes the path as text; refused here, before the folder is created.
     folder.to_str().ok_or(MemoryError::InvalidPath)?;
-    let (source, checked) = open_copy(copy)?;
+    let (source, mut checked) = open_copy(copy)?;
+    let change = |new: &mut Contents| new.mark = APPLICATION_ID;
+    change(&mut checked);
     let _alone = lock::hold(home, RESTORE_LOCK).map_err(lock_error)?;
     let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
@@ -671,8 +691,9 @@ fn restore_with(
         if *restored != checked {
             return Err(CopyError::Damaged);
         }
-        let id = KeyId::new(&checked.key.id).map_err(|_| CopyError::Damaged)?;
-        check_events(copy, &id, &CopyKey(&key))?;
+        let bytes = key.expose().try_into();
+        let bytes = bytes.map_err(|_| MemoryError::WrongKey)?;
+        check_restorable(copy, || Ok(SecretKey::new(bytes)))?;
         // Read again: another process may have put a key there meanwhile.
         match read()? {
             Some(held) => Ok(
@@ -689,7 +710,7 @@ fn restore_with(
     };
     let folder = hold(folder)?;
     check_held_place(&folder, file, home)?;
-    let result = publish(&source, &folder, file, true, |_| {}, ready, flush);
+    let result = publish(&source, &folder, file, change, |_| {}, ready, flush);
     // A store under that name, of another process or not removed, may depend on the key.
     // When that cannot be told, the key stays too, and the answer says so.
     if result.is_err() && stored.get() {
@@ -822,9 +843,12 @@ impl Store {
             &self.connection,
             &folder,
             &name,
-            with_code,
+            |new| {
+                new.mark = COPY_ID;
+                new.sealed_key.take_if(|_| !with_code);
+            },
             written,
-            |copy, _| check_events(copy, &self.key.0, &*self.keys),
+            |copy, _| check_restorable(copy, || self.keys.by_id(&self.key.0)),
             |folder| {
                 folder.sync_directory()?;
                 path = folder.current_path()?.join(&name);

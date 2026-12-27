@@ -1,6 +1,6 @@
 //! Opening the memory database, writing records to it and reading them back.
 
-use crate::{backup, inspect, schema};
+use crate::{inspect, schema};
 use ads_core::memory_layers::CaptureEvent;
 use ads_private_dir::{ControlDir, Identity, is_network_path, same_name};
 use ads_storage::StorageError;
@@ -29,12 +29,14 @@ pub enum MemoryError {
     NetworkPath,
     /// The place is in the private folder of the memory, and is not the usual one of the store.
     Reserved,
-    /// SQLite or the rotation of the backups would take the store for a file of its own.
+    /// SQLite would take the store for a file of its own.
     ManagedName,
     NotPrivate,
     ElevatedSession,
     WrongKey,
     NotAMemoryFile,
+    /// The file has the mark of a backup copy.
+    IsCopy,
     /// The file is missing or empty, and the caller asked for a store that exists.
     NoStore,
     SchemaTooNew {
@@ -57,13 +59,12 @@ impl fmt::Display for MemoryError {
             }
             Self::NetworkPath => "the file must be on a local drive",
             Self::Reserved => "the private folder of the memory takes only its own store",
-            Self::ManagedName => {
-                "SQLite or the backups manage the files with such a name; choose another name"
-            }
+            Self::ManagedName => "SQLite manages the files with such a name; choose another name",
             Self::NotPrivate => "only your account may have access to the folder and its files",
             Self::ElevatedSession => ads_private_dir::ELEVATED_SESSION,
             Self::WrongKey => "the key does not open this file",
             Self::NotAMemoryFile => "the file is not a memory database",
+            Self::IsCopy => "the file is a backup copy; `restore` makes a store from it",
             Self::NoStore => "the file is missing or empty, so there is no store in it",
             Self::SchemaTooNew { found, supported } => {
                 return write!(
@@ -374,7 +375,7 @@ pub(crate) fn place<'a>(
 ) -> Result<(&'a Path, &'a str), MemoryError> {
     let (folder, name) = location(path)?;
     check_reserved(folder, name, home)?;
-    if journal_of(name).is_some() || backup::is_copy_name(name) {
+    if journal_of(name).is_some() {
         return Err(MemoryError::ManagedName);
     }
     Ok((folder, name))
@@ -448,7 +449,7 @@ impl Store {
         let deadline = Instant::now() + busy_timeout;
         // SQLite does not wait for every lock while a file is created or its last user leaves.
         let (folder, file, connection, key) = loop {
-            let opened = location(path).and_then(|(folder, name)| {
+            let opened = place(path, home).and_then(|(folder, name)| {
                 let folder = ControlDir::open_user_owned(folder, create);
                 let folder = folder.map_err(|error| match error.kind() {
                     io::ErrorKind::NotFound if !create => MemoryError::NoStore,
@@ -651,7 +652,10 @@ fn split(key_id: &KeyId, value: &[u8]) -> Result<Ciphertext, MemoryError> {
 type FileKey = (KeyId, SecretKey);
 
 /// The key of an existing file, already checked; `None` for an empty file. Only reads.
-fn read_key(c: &Connection, keys: &dyn KeyProvider) -> Result<Option<FileKey>, MemoryError> {
+pub(crate) fn read_key(
+    c: &Connection,
+    keys: &dyn KeyProvider,
+) -> Result<Option<FileKey>, MemoryError> {
     if !schema::exists(c)? {
         return Ok(None);
     }
@@ -844,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_takes_no_name_that_sqlite_or_the_rotation_manages() {
+    fn a_store_takes_no_name_that_sqlite_manages() {
         let links = crate::links::Links::new("store-managed");
         let home = ControlDir::open_user_owned(&links.second, false).unwrap();
         let managed = Err(MemoryError::ManagedName);
@@ -852,8 +856,7 @@ mod tests {
             ("live.db-journal", managed),
             ("live.db-WAL", managed),
             ("-shm", managed),
-            ("memory-backup-20260115T080000000Z.db", managed),
-            ("memory-backup-old.db", Ok(())),
+            ("memory-backup-20260115T080000000Z.db", Ok(())),
             ("live-wal.db", Ok(())),
             ("journal", Ok(())),
         ] {

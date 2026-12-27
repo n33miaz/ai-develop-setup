@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
+use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::backup::{CopyError, KeyEntry, Restored, restore};
 use ads_memory::store::{MemoryError, Normalize, Record, Store};
 use ads_private_dir::ControlDir;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
@@ -64,6 +66,31 @@ pub fn try_open(path: &Path) -> Result<Store, MemoryError> {
 
 pub fn open(path: &Path) -> Store {
     try_open(path).unwrap()
+}
+
+/// The key of `Keys`, which nothing replaces.
+struct KeyVault;
+
+impl Vault for KeyVault {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        panic!("stored")
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        Secret::new(vec![7; 32]).map(Some)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        panic!("removed")
+    }
+}
+
+/// Restores a copy with the key of its store.
+pub fn restore_to(copy: &Path, target: &Path) -> Result<Restored, CopyError> {
+    let entry = KeyEntry {
+        vault: &KeyVault,
+        name: SecretName::MemoryKey,
+        admits: &|_| false,
+    };
+    restore(&home(), copy, target, &entry, None)
 }
 
 pub fn record(id: &str, time_ms: i64, imported: bool) -> Record {

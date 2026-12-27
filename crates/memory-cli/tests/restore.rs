@@ -596,30 +596,34 @@ fn a_store_is_not_restored_to_the_name_of_a_file_of_another() {
     assert_eq!(found, expected.collect::<Vec<_>>());
 }
 
-/// The rotation of the first store would remove such a store with the events it received.
+/// The file tells a store from a copy: its name does not.
 #[test]
-fn a_store_does_not_get_the_name_of_a_copy() {
+fn a_copy_is_no_store_and_a_store_may_have_the_name_of_one() {
     let source = source();
-    let (fixture, copy) = (&source.fixture, source.copy.to_str().unwrap());
+    let fixture = &source.fixture;
+    let bytes = fs::read(&source.copy).unwrap();
+    let renamed = source.copy.with_file_name("renamed.db");
+    for path in [&source.copy, &renamed] {
+        if path == &renamed {
+            fs::rename(&source.copy, path).unwrap();
+        }
+        fixture.set_policy(&with_store_at(path));
+        let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+        assert_eq!(outcome, Outcome::Dropped(Reason::StoreFailed));
+        let (code, _, text) = shown(search::answer(&setup(fixture), &words(&[SENTINEL]), NOW));
+        assert_eq!(code, FAILED, "{text}");
+        assert!(text.contains("restore"), "{text}");
+        assert!(fs::read(path).unwrap() == bytes);
+    }
+
     let target = source
         .copy
         .with_file_name("memory-backup-20250101T000000000Z.db");
-    let answer = without_code(fixture, &[copy, "--to", target.to_str().unwrap()]);
-    assert_eq!(
-        (answer.0, target.exists()),
-        (REFUSED, false),
-        "{}",
-        answer.2
-    );
-    assert!(answer.2.contains("choose another name"), "{}", answer.2);
-
+    let args = [renamed.to_str().unwrap(), "--to", target.to_str().unwrap()];
+    let (code, _, text) = without_code(fixture, &args);
+    assert_eq!(code, DONE, "{text}");
     fixture.set_policy(&with_store_at(&target));
-    let (code, _, text) = without_code(fixture, &[copy]);
-    assert_eq!(code, FAILED, "{text}");
-    assert!(text.contains("store.path is not accepted"), "{text}");
-    let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
-    assert_eq!(outcome, Outcome::Dropped(Reason::StoreFailed));
-    assert!(!target.exists());
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
 }
 
 /// Runs `act` before the `call`th folder that is opened from now, counted from 1.

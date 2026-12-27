@@ -1,6 +1,6 @@
 //! Looks at the files of a store before SQLite, which would replay or delete some of them.
 
-use crate::schema::{self, APPLICATION_ID, SCHEMA_VERSION};
+use crate::schema::{self, APPLICATION_ID, COPY_ID, SCHEMA_VERSION};
 use crate::store::{MemoryError, check_file, file_error};
 use ads_private_dir::ControlDir;
 use ads_storage::wal::{Frames, WalError};
@@ -131,11 +131,15 @@ fn page_size(start: &Start) -> Result<usize, MemoryError> {
     known.then_some(page).ok_or(MemoryError::NotAMemoryFile)
 }
 
-/// Refuses the marks of another program. The two marks of this product are committed together, so
-/// one of them beside a zero was read, without a lock, while another process wrote the header.
+/// Refuses the marks of another program, and the one of a copy: the only check that keeps a store
+/// from being opened on it. The two marks of this product are committed together, so one of them
+/// beside a zero was read, without a lock, while another process wrote the header.
 fn half_written(start: &Start) -> Result<bool, MemoryError> {
     let integer = |at| i64::from(word(start, at).cast_signed());
     let (id, version) = (integer(68), integer(60));
+    if id == COPY_ID {
+        return Err(MemoryError::IsCopy);
+    }
     if [(APPLICATION_ID, 0), (0, SCHEMA_VERSION)].contains(&(id, version)) {
         return Ok(true);
     }

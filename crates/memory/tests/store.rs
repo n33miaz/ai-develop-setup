@@ -803,3 +803,20 @@ fn a_store_that_has_to_exist_is_never_created() {
     drop(open(&path));
     existing(&path).unwrap();
 }
+
+/// SQLite would take such a store for its own file beside `live.db`, and drop what is in it.
+#[test]
+fn a_store_does_not_take_the_name_of_a_file_of_another() {
+    let folder = private_folder();
+    let live = folder.join("live.db");
+    drop(open(&live));
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let path = folder.join(format!("live.db{suffix}"));
+        for open in [Store::open, Store::open_existing] {
+            let opened = open(&path, &home(), keys(7), folder_names(), PATIENT);
+            assert_eq!(opened.err(), Some(MemoryError::ManagedName), "{suffix}");
+            assert!(!path.exists(), "{suffix}");
+        }
+        open(&live).write(&[record(suffix, "s1", 1)]).unwrap();
+    }
+}

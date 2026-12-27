@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::thread;
 
 use ads_core::memory_layers::MemoryLayersPolicy;
+use ads_core::vault::SecretName;
+use ads_memory::backup::{KeyEntry, restore};
 use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::store::{Filter, Record, Store};
 use ads_memory_cli::commands::backup::{answer, make};
@@ -93,8 +95,7 @@ fn names(fixture: &Fixture) -> Vec<String> {
     names
 }
 
-/// What a copy holds, read as a store with the key of the vault. Opening it leaves files beside it,
-/// so it is read from another folder.
+/// What a copy holds, read from the store that it is restored to with the key of the vault.
 fn read(fixture: &Fixture, copy: &Path) -> Vec<Record> {
     let key = fixture.vault.key.lock().unwrap().clone().unwrap();
     let key = Box::new(MemoryKey::new(key.try_into().unwrap()));
@@ -102,9 +103,15 @@ fn read(fixture: &Fixture, copy: &Path) -> Vec<Record> {
     let rule = folder_rule(MemoryLayersPolicy::from_toml(text).unwrap().into());
     let name = copy.file_name().unwrap().to_str().unwrap();
     let folder = ControlDir::open_user_owned(&fixture.root.join("read"), true).unwrap();
-    folder.publish(name, &fs::read(copy).unwrap()).unwrap();
+    let target = folder.path().join(name);
+    let entry = KeyEntry {
+        vault: &fixture.vault,
+        name: SecretName::MemoryKey,
+        admits: &|_| false,
+    };
+    restore(&fixture.folder(), copy, &target, &entry, None).unwrap();
     let store = Store::open_existing(
-        &folder.path().join(name),
+        &target,
         &fixture.folder(),
         key,
         rule,

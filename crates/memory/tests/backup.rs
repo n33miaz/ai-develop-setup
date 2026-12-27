@@ -36,8 +36,9 @@ fn a_copy_is_dated_private_and_holds_what_the_store_holds() {
             0o600
         );
     }
-    let read = open(&copy.path).session("session-1").unwrap();
-    assert_eq!(read, events);
+    let target = private_folder().join("memory.db");
+    restore_to(&copy.path, &target).unwrap();
+    assert_eq!(open(&target).session("session-1").unwrap(), events);
 }
 
 #[test]
@@ -261,23 +262,33 @@ fn a_store_with_an_event_that_cannot_be_read_gives_no_copy() {
     assert!(names(&folder).is_empty());
 }
 
-/// Alters one event of a copy, whose structure stays sound.
-fn make_an_event_unreadable(copy: &Path) {
+/// Alters one row of a copy, whose structure stays sound.
+fn change(copy: &Path, sql: &str) {
     let raw = rusqlite::Connection::open(copy).unwrap();
-    let changed = raw.execute("UPDATE event SET size = size + 1", []);
-    assert_eq!(changed.unwrap(), 1);
+    assert_eq!(raw.execute(sql, []).unwrap(), 1);
 }
 
-/// `restore` refuses the newer copy, so the older one is the one that can still be used.
 #[test]
 fn a_copy_with_an_unreadable_event_takes_no_place_of_the_rotation() {
+    takes_no_place("UPDATE event SET size = size + 1");
+}
+
+#[test]
+fn a_copy_without_the_name_of_its_key_takes_no_place_of_the_rotation() {
+    takes_no_place("UPDATE file SET key_id = ''");
+}
+
+/// `restore` refuses the newer copy after `harm`, so the older one is the one that can still be
+/// used.
+fn takes_no_place(harm: &str) {
     let mut store = open(&private_folder().join("memory.db"));
     store.write(&[record("a", 1, false)]).unwrap();
     let folder = private_folder();
     let policy = without_code(&folder, 2);
     let older = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
     let newer = store.backup(&policy, PROFILE, None, NOW + 1).unwrap().path;
-    make_an_event_unreadable(&newer);
+    change(&newer, harm);
+    assert!(restore_to(&newer, &private_folder().join("memory.db")).is_err());
     let counts = || {
         let health = store.health(&policy, None, NOW).unwrap();
         (store.count_copies(&policy), health.counts.backups)
@@ -308,4 +319,73 @@ fn the_rotation_reads_no_copy_while_there_are_places_for_all() {
     let made = store.backup(&policy, PROFILE, None, NOW + 1).unwrap();
     assert_eq!((made.removed, made.rotated), (0, true));
     assert!(old.exists());
+}
+
+/// The file says that it is a copy, whatever path leads to it.
+#[test]
+fn a_copy_is_refused_as_a_store_under_any_name() {
+    let mut store = open(&private_folder().join("memory.db"));
+    store.write(&[record("a", 1, false)]).unwrap();
+    let folder = private_folder();
+    let made = store.backup(&without_code(&folder, 4), PROFILE, None, NOW);
+    let copy = made.unwrap().path;
+    let bytes = fs::read(&copy).unwrap();
+    let refused = |path: &Path| {
+        let opened = try_open(path).map(drop);
+        let text = opened.map_err(|error| error.to_string()).unwrap_err();
+        assert!(text.contains("restore"), "{text}");
+        assert_eq!(names(&folder).len(), 1);
+        assert!(fs::read(path).unwrap() == bytes);
+    };
+    refused(&copy);
+    let spelled = folder.join(names(&folder)[0].to_uppercase());
+    // Only where the folder ignores the case of the letters.
+    if spelled.exists() {
+        refused(&spelled);
+    }
+    let renamed = folder.join("renamed.db");
+    fs::rename(&copy, &renamed).unwrap();
+    refused(&renamed);
+}
+
+/// Neither the name of a copy nor the key of the first store makes a copy of it.
+#[test]
+fn a_restored_store_records_and_stays_whatever_its_name() {
+    let mut store = open(&private_folder().join("memory.db"));
+    store.write(&[record("a", 1, false)]).unwrap();
+    let folder = private_folder();
+    let policy = without_code(&folder, 1);
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let path = folder.join("memory-backup-20250101T000000000Z.db");
+    restore_to(&copy, &path).unwrap();
+    let mut restored = open(&path);
+    restored.write(&[record("b", 2, false)]).unwrap();
+    let own = without_code(&private_folder(), 1);
+    let made = restored.backup(&own, PROFILE, None, NOW).unwrap();
+    assert_eq!((made.events, restored.count_copies(&own)), (2, Ok(Some(1))));
+    drop(restored);
+
+    let made = store.backup(&policy, PROFILE, None, NOW + 1).unwrap();
+    assert_eq!((made.removed, made.rotated), (1, true));
+    assert_eq!(store.count_copies(&policy), Ok(Some(1)));
+    assert_eq!(open(&path).session("session-1").unwrap().len(), 2);
+}
+
+/// As the copies were before they had a mark.
+#[test]
+fn a_copy_without_the_mark_is_restored_but_not_rotated() {
+    let store = open(&private_folder().join("memory.db"));
+    let folder = private_folder();
+    let policy = without_code(&folder, 1);
+    let old = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let raw = rusqlite::Connection::open(&old).unwrap();
+    raw.pragma_update(None, "application_id", ads_memory::schema::APPLICATION_ID)
+        .unwrap();
+    drop(raw);
+    assert_eq!(store.count_copies(&policy), Ok(Some(0)));
+    let made = store.backup(&policy, PROFILE, None, NOW + 1).unwrap();
+    assert_eq!((made.removed, made.rotated), (0, true));
+    let target = private_folder().join("memory.db");
+    restore_to(&old, &target).unwrap();
+    open(&target);
 }

@@ -6,6 +6,8 @@ use rusqlite::{Connection, Row};
 
 /// Marks the file as a memory database ("ADSM").
 pub const APPLICATION_ID: i64 = 0x4144_534d;
+/// Takes the place of that mark in a backup copy ("ADSC"), which no store ever has.
+pub const COPY_ID: i64 = 0x4144_5343;
 pub const SCHEMA_VERSION: i64 = 1;
 
 /// `folder`, `title` and `body` hold a nonce followed by the ciphertext. Everything else is clear.
@@ -39,14 +41,13 @@ CREATE TABLE tombstone (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Whether the file already holds this schema; `false` for an empty file. Refuses a file with any
-/// other object, or without the one row of `file` or `recovery`. Only reads.
+/// Whether the file, a store or a copy, already holds this schema; `false` for an empty file.
+/// Refuses a file with any other object, or without the one row of `file` or `recovery`. Only reads.
 pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
-    let integer = |name| c.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
-    let version = integer("user_version")?;
+    let version = c.pragma_query_value(None, "user_version", |row| row.get(0))?;
     // Read once: another process may write the first recovery code meanwhile.
     let objects = objects_of(c)?;
-    if !accepts(integer("application_id")?, version, objects.is_empty())? {
+    if !accepts(mark(c)?, version, objects.is_empty())? {
         return Ok(false);
     }
     let reference = Connection::open_in_memory()?;
@@ -68,6 +69,11 @@ pub(crate) fn exists(c: &Connection) -> Result<bool, MemoryError> {
         .ok_or(StorageError::UnsupportedSchema.into())
 }
 
+/// `APPLICATION_ID` in a store and `COPY_ID` in a copy.
+pub(crate) fn mark(c: &Connection) -> Result<i64, MemoryError> {
+    Ok(c.pragma_query_value(None, "application_id", |row| row.get(0))?)
+}
+
 type Object = (String, String, String, Option<String>);
 
 fn objects_of(c: &Connection) -> Result<Vec<Object>, MemoryError> {
@@ -82,7 +88,7 @@ fn objects_of(c: &Connection) -> Result<Vec<Object>, MemoryError> {
 pub(crate) fn accepts(id: i64, version: i64, no_objects: bool) -> Result<bool, MemoryError> {
     match id {
         0 if version == 0 && no_objects => return Ok(false),
-        APPLICATION_ID if version > 0 => {}
+        APPLICATION_ID | COPY_ID if version > 0 => {}
         _ => return Err(MemoryError::NotAMemoryFile),
     }
     if version > SCHEMA_VERSION {
