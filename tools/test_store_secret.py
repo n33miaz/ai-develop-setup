@@ -138,6 +138,23 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(fake.calls, [])
                 self.assertIn("nothing was stored", out)
 
+    def test_name_that_is_the_secret_is_refused_before_anything_is_sent(self):
+        copied = f" {VALUE}\r\n"
+        for name, clipboard, prefix, trim, reads in (
+            (VALUE, copied, None, True, 1),
+            (VALUE.upper(), copied, None, False, 1),
+            (VALUE, "other text", "tok_", True, 0),
+            (VALUE.upper(), "other text", "Tok_", True, 0),
+        ):
+            with self.subTest(name=name, prefix=prefix, trim=trim):
+                fake = Fake(clipboard=clipboard)
+                code, out = self.store(fake, prefix, name, trim=trim, clear_on_failure=True)
+                self.assertEqual(code, 2)
+                self.assertEqual(len(fake.calls), reads)
+                self.assertEqual((fake.sent(), fake.cleared()), ([], []))
+                self.assertIn("nothing was stored", out)
+                self.assertNotIn("tok_", out.lower())
+
     def test_gh_error_is_reported_without_the_value(self):
         fake = Fake(gh=done(1, stderr=f"bad {VALUE}".encode()))
         code, out = self.store(fake)

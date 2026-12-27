@@ -87,7 +87,11 @@ python tools/store_secret.py <NOME> --repo <dono>/<repo> --prefix <prefixo>
 
 Sem `--repo` vale a variável `GH_REPO` ou, na falta dela, o repositório da pasta atual, que o `git` informa antes de a área de transferência ser lida.
 
-Saída 0: guardado e área de transferência limpa, ou deixada como está porque o conteúdo mudou (a mensagem avisa). 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). Se o `gh` passar do limite de tempo, o resultado é desconhecido: o segredo pode ter sido guardado; confira a data com `gh secret list` ou rode de novo. 2: nome ou parâmetro inválido, repositório não encontrado, falta do `gh` ou do PowerShell, ou área de transferência que não pôde ser lida. A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
+Saída 0: guardado e área de transferência limpa, ou deixada como está porque o conteúdo mudou (a mensagem avisa). 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). 2: nome ou parâmetro inválido, nome que é o próprio segredo, repositório não encontrado, falta do `gh` ou do PowerShell, ou área de transferência que não pôde ser lida, também quando o texto não cabe em UTF-8. 3: o `gh` passou do limite de tempo e o resultado é desconhecido: o segredo pode ter sido guardado; confira a data com `gh secret list` ou rode de novo.
+
+O nome é recusado como o próprio segredo quando é igual ao texto da área de transferência ou começa com o texto de `--prefix`, sem diferenciar maiúsculas. A mensagem não mostra nenhum dos dois, e a área de transferência fica como está.
+
+A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
 
 | Chave | Padrão | Opção | Efeito |
 |---|---|---|---|

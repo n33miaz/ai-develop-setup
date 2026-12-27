@@ -107,6 +107,11 @@ def store(name, repo, prefix, settings, runner=run, git_dir=None):
         print("The secret name must have only letters, digits and underscores and not start "
               "with a digit; nothing was stored.", file=sys.stderr)
         return 2
+    # GitHub ignores the case of the names, so it is ignored here too.
+    if prefix and name.casefold().startswith(prefix.casefold()):
+        print("The secret name starts with the expected prefix of the secret; nothing was stored.",
+              file=sys.stderr)
+        return 2
     read = runner(clipboard_command(READ_CLIPBOARD, settings), settings)
     if read is None or read.returncode != 0:
         print("The clipboard could not be read; nothing was stored.", file=sys.stderr)
@@ -116,6 +121,10 @@ def store(name, repo, prefix, settings, runner=run, git_dir=None):
         value = read.stdout.decode("utf-8")
     except UnicodeDecodeError:
         print("The clipboard text could not be decoded; nothing was stored.", file=sys.stderr)
+        return 2
+    if name.casefold() == value.strip().casefold():
+        print("The secret name is the clipboard text; nothing was stored and the clipboard was "
+              "left as it is.", file=sys.stderr)
         return 2
     if settings["trim"]:
         value = value.strip()
