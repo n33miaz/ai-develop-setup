@@ -1432,6 +1432,75 @@ async fn a_silent_host_holds_the_queue_until_the_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_list_answer_that_arrived_in_time_is_used_after_the_deadline() {
+    use ads_ptyhost::wire::{self, Call, Empty, ErrorBody, ResultBody};
+    use tokio::io::AsyncWriteExt;
+    let response = |id, outcome| {
+        let id = Some(id);
+        wire::encode_json(&wire::Response { id, outcome }).unwrap()
+    };
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.launcher = Arc::new(FakeLauncher);
+    let started = Instant::now();
+    api.service.settle_runs().await.unwrap();
+    let asked = host_request(&mut far).await;
+    assert!(matches!(asked.call, Call::List(_)));
+    tokio::time::sleep(Duration::from_secs(55)).await;
+    // The open of the user holds the loop from before the deadline of 60 s until after it.
+    let open = json!({"session_id": "manual", "harness": "fake", "workdir_alias": "docs", "cols": 80, "rows": 24, "_meta": {"idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAB", "origin": "local"}});
+    let deadline = Instant::now() + Duration::from_millis(api.service.config.host_timeout_ms);
+    let (opened, ()) = tokio::join!(
+        api.service.execute("session.open", &open, None, deadline),
+        async {
+            let held = host_request(&mut far).await;
+            assert!(matches!(held.call, Call::Open(_)));
+            let entry = json!({"session_id": "task-0-1", "running": true, "exit_code": null, "oldest_seq": 1, "next_seq": 1});
+            let list = serde_json::from_value(json!({"sessions": [entry]})).unwrap();
+            let answer = response(asked.id, Ok(ResultBody::SessionList(list)));
+            far.write_all(&answer).await.unwrap();
+            assert!(started.elapsed() < Duration::from_secs(60));
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let refusal = ErrorBody {
+                code: ErrorCode::InternalError,
+                message: "refused".into(),
+                data: None,
+            };
+            far.write_all(&response(held.id, Err(refusal)))
+                .await
+                .unwrap();
+        }
+    );
+    assert_eq!(
+        opened.map(|_| ()),
+        Err(ApiError::Host(ErrorCode::InternalError))
+    );
+    assert!(started.elapsed() > Duration::from_secs(60));
+    // The retry timer wins the turn of the loop over the answer.
+    api.service.queue_retry_due = None;
+    let (settled, ()) = tokio::join!(api.service.settle_runs(), async {
+        while let Ok(request) = timeout(Duration::from_secs(5), host_request(&mut far)).await {
+            let result = match request.call {
+                Call::Resize(_) => ResultBody::Empty(Empty {}),
+                Call::Subscribe(_) => ResultBody::ReplayBounds(
+                    serde_json::from_value(json!({"oldest_seq": 1, "next_seq": 1})).unwrap(),
+                ),
+                call => panic!("the session is not taken over: {call:?}"),
+            };
+            let answer = response(request.id, Ok(result));
+            far.write_all(&answer).await.unwrap();
+        }
+    });
+    settled.unwrap();
+    assert!(queue.finished().is_empty(), "the task is still running");
+    assert!(!api.service.reconcile_pending);
+    assert!(api.service.leftovers.is_empty());
+    api.service.active("task-0-1").unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unanswered_open_leaves_its_task_to_the_restart_recovery() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
     let (api, _far) = hand_driven_service().await;

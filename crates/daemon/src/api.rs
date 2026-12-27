@@ -693,7 +693,8 @@ impl Service {
     ) -> Result<(), ApiError> {
         match answer.map_err(host_error) {
             Ok(list) if self.reconcile_pending => {
-                // The answer ends the wait for the host; `reconcile` arms another one if needed.
+                // The timer may also wait for the storage: that write is then tried earlier, and a
+                // failure arms the timer again.
                 self.queue_retry_due = None;
                 self.reconcile(Some(list)).await
             }
@@ -703,8 +704,9 @@ impl Service {
     }
     /// The host outlives the daemon, so it says which sessions of the previous run still live:
     /// those go on under this daemon, the others end their task. Without its answer in `listed`,
-    /// asks once in the background and only checks the deadline. False while the host is silent.
-    async fn recover_running(&mut self, listed: Option<SessionList>) -> Result<bool, ApiError> {
+    /// takes one that has arrived, or asks once in the background and only checks the deadline.
+    /// False while the host is silent.
+    async fn recover_running(&mut self, mut listed: Option<SessionList>) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
         let started = tokio::task::spawn_blocking(move || queue.started_tasks())
             .await
@@ -723,6 +725,18 @@ impl Service {
             return Ok(true);
         }
         let asked = *self.recovery_asked.get_or_insert_with(Instant::now);
+        if listed.is_none()
+            && let Some(answer) = self.listing.try_join_next()
+        {
+            listed = match answer
+                .map_err(|_| ApiError::Unavailable)?
+                .map_err(host_error)
+            {
+                Ok(list) => Some(list),
+                Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+                Err(_) => None,
+            };
+        }
         if listed.is_none() && self.listing.is_empty() {
             let host = self.host.commands();
             self.listing.spawn(async move { host.list().await });
