@@ -24,13 +24,13 @@ Padrões em `defaults/machine-facts.toml`.
 
 | Chave | Padrão | Opção de linha de comando | Efeito |
 |---|---|---|---|
-| `sheet.max_bytes` | 1600 | `--max-bytes` | Teto da ficha; o corte é por linha inteira e fica marcado. |
+| `sheet.max_bytes` | 1600 | `--max-bytes` | Teto da ficha, de pelo menos 26 bytes, o tamanho da marca de corte; o corte é por linha inteira e fica marcado. |
 | `sheet.timeout_seconds` | 10 | `--timeout` | Limite de cada conferência. |
-| `sheet.git_bash` | vazio | `--git-bash` | `bash.exe` a conferir; vazio procura ao lado do `git`. |
+| `sheet.git_bash` | vazio | `--git-bash` | `bash.exe` a conferir: nome ou caminho absoluto; vazio procura ao lado do `git`. |
 | `binaries.names` | lista no arquivo | `--binary` (repetível) | Binários comparados. |
-| `traps` | lista no arquivo | | `os` (`windows`, `posix` ou `any`), `text`, `source`, `date`. |
+| `traps` | lista no arquivo | | `os` (`windows`, `posix` ou `any`), `text`, `source`, `date`: textos entre aspas, não vazios. |
 
-`--config` troca o arquivo inteiro e `--out` grava em arquivo em vez da saída padrão.
+`--config` lê os parâmetros de outro arquivo: chave ausente nele usa o padrão, e as armadilhas são só as dele. `--out` grava em arquivo em vez da saída padrão.
 
 ## Ficha no prompt
 
@@ -79,13 +79,19 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 
 ## Guarda de segredo pela área de transferência
 
-`tools/store_secret.py` é rodado pelo humano, no Windows, depois de copiar o segredo. Ele confere o tamanho e o prefixo, envia o valor ao `gh secret set` pela entrada padrão e limpa a área de transferência. O valor nunca é impresso nem passa por argumentos, ambiente ou arquivo.
+`tools/store_secret.py` é rodado pelo humano, no Windows, depois de copiar o segredo. Ele confere o tamanho e o prefixo, envia o valor ao `gh secret set` pela entrada padrão e limpa a área de transferência, se ela ainda tiver a cópia lida. O Windows dá um número novo a cada cópia, em qualquer formato: a ferramenta guarda o número junto com o texto e só limpa se ele ainda for o mesmo, conferido enquanto ela segura a área de transferência, sem que outro programa possa mudá-la até a limpeza terminar. Uma cópia nova do mesmo texto fica como está. Se outro programa estiver com a área de transferência aberta, ela tenta de novo por cerca de um segundo; sem acesso, encerra com saída 1 e pede a limpeza à mão. O valor nunca é impresso nem passa por argumentos, ambiente ou arquivo.
 
 ```
 python tools/store_secret.py <NOME> --repo <dono>/<repo> --prefix <prefixo>
 ```
 
-Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). Se o `gh` passar do limite de tempo, o resultado é desconhecido: o segredo pode ter sido guardado; confira a data com `gh secret list` ou rode de novo. 2: falta o `gh` ou o PowerShell, ou a área de transferência não pôde ser lida. A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
+Sem `--repo` vale a variável `GH_REPO` ou, na falta dela, o repositório da pasta atual, que o `git` informa antes de a área de transferência ser lida.
+
+Saída 0: guardado e área de transferência limpa, ou deixada como está porque há outra cópia nela (a mensagem avisa). 1: recusado, falha do `gh` ou falha na limpeza (a mensagem diz qual). 2: nome ou parâmetro inválido, nome que é o próprio segredo, repositório não encontrado, falta do `gh` ou do PowerShell, ou área de transferência que não pôde ser lida, também quando o texto não cabe em UTF-8. 3: o `gh` passou do limite de tempo e o resultado é desconhecido: o segredo pode ter sido guardado; confira a data com `gh secret list` ou rode de novo.
+
+O nome é recusado como o próprio segredo quando é igual ao texto da área de transferência ou começa com o texto de `--prefix`, sem diferenciar maiúsculas. A mensagem não mostra nenhum dos dois, e a área de transferência fica como está.
+
+A limpeza não apaga o histórico da área de transferência do Windows (Win+V) nem cópias sincronizadas; apague por lá se o histórico estiver ligado.
 
 | Chave | Padrão | Opção | Efeito |
 |---|---|---|---|
@@ -98,9 +104,15 @@ Saída 0: guardado e área de transferência limpa. 1: recusado, falha do `gh` o
 
 `--prefix` é opcional e não tem padrão; `--config` troca o arquivo de parâmetros.
 
+## Conferência dos parâmetros
+
+As três ferramentas conferem o tipo e a faixa de cada chave que usam antes de ler a área de transferência, o script ou o prompt. Valor inválido encerra com saída 2 e uma mensagem que diz a chave e o que ela aceita, como `secret.trim must be true or false`. O texto `"false"` não vale como `false`, e tempos e tamanhos têm de ser maiores que zero. Cada armadilha precisa das quatro chaves, e a mensagem traz o nome do arquivo e a chave. Arquivo de `--config` que falta, não pode ser lido ou não é TOML válido também encerra com saída 2 e uma mensagem com o nome dele.
+
 ## Onde os executáveis são procurados
 
-`check_script.py` e `store_secret.py` procuram um nome só nas pastas absolutas do PATH e rodam o caminho encontrado. A pasta atual e entradas relativas do PATH ficam de fora, para um `gh.exe` ou `powershell.exe` deixado ali não rodar nem receber o segredo. Caminho relativo na configuração é recusado como não encontrado.
+`check_script.py`, `store_secret.py` e a chave `sheet.git_bash` procuram um nome só nas pastas absolutas do PATH e rodam o caminho encontrado. A pasta atual e entradas relativas do PATH ficam de fora, e no Windows também as que partem da raiz da unidade atual, como `\tools`, para um `gh.exe` ou `powershell.exe` deixado ali não rodar nem receber o segredo. Caminho relativo na configuração é recusado como não encontrado.
+
+Os processos que `store_secret.py` abre rodam na pasta do próprio executável, com um PATH só de entradas absolutas e com `NoDefaultCurrentDirectoryInExePath` definida, para um programa chamado por eles também não ser procurado na pasta atual.
 
 ## Ainda não coberto
 

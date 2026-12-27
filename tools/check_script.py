@@ -114,11 +114,13 @@ def main(argv=None):
     parser.add_argument("--run", action="store_true", help="run a clean script the way the human would (read-only scripts only)")
     args = parser.parse_args(argv)
 
-    settings = {**facts.load_config()["script_check"], **facts.load_config(args.config).get("script_check", {})}
-    if args.powershell:
-        settings["powershell"] = args.powershell
-    if args.timeout:
-        settings["timeout_seconds"] = args.timeout
+    try:
+        settings = facts.load_table(
+            args.config, "script_check", powershell=args.powershell, timeout_seconds=args.timeout
+        )
+    except ValueError as error:
+        print(f"{error}; nothing was checked.", file=sys.stderr)
+        return 2
     script = args.script.resolve()
     if not script.is_file():
         print(f"missing script: {script}", file=sys.stderr)
