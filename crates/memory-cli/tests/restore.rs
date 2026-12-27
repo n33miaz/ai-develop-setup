@@ -3,9 +3,11 @@
 
 mod support;
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
@@ -15,7 +17,7 @@ use ads_memory_cli::commands::restore::{restore, type_code};
 use ads_memory_cli::commands::{
     BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, backup, delete, health, search,
 };
-use ads_memory_cli::hook::{Outcome, POLICY_FILE, Setup};
+use ads_memory_cli::hook::{Outcome, POLICY_FILE, Reason, Setup};
 use serde_json::{Value, json};
 use support::*;
 
@@ -564,4 +566,110 @@ fn the_waiting_events_are_counted_before_the_copy_is_read() {
     assert_eq!(code, DONE, "{text}");
     assert!(fixture.spooled().is_empty());
     assert!(text.contains("1 events were waiting"), "{text}");
+}
+
+/// The policy of `source`, with the store at `path`.
+fn with_store_at(path: &Path) -> String {
+    format!("{ISOLATION}{QUICK}[store]\n{}\n", path_line("path", path))
+}
+
+/// SQLite would take the restored file for its own beside the live store, and refuse that store.
+#[test]
+fn a_store_is_not_restored_to_the_name_of_a_file_of_another() {
+    let source = source();
+    let (fixture, copy) = (&source.fixture, source.copy.to_str().unwrap());
+    let mut found = Vec::new();
+    for suffix in ["-journal", "-wal", "-shm", "-JOURNAL", "-Wal", "-shM"] {
+        let folder = fixture.root.join(format!("live{suffix}"));
+        let live = folder.join("live.db");
+        ads_private_dir::ControlDir::open_user_owned(&folder, true).unwrap();
+        fixture.set_policy(&with_store_at(&live));
+        assert_eq!(fixture.hook(&prompt(FOLDER, "before")), Outcome::Stored);
+        let target = folder.join(format!("live.db{suffix}"));
+        let (code, ..) = without_code(fixture, &[copy, "--to", target.to_str().unwrap()]);
+        let after = fixture.hook(&prompt(FOLDER, "after"));
+        found.push((suffix, code, target.exists(), after));
+    }
+    let expected = found
+        .iter()
+        .map(|(suffix, ..)| (*suffix, REFUSED, false, Outcome::Stored));
+    assert_eq!(found, expected.collect::<Vec<_>>());
+}
+
+/// The rotation of the first store would remove such a store with the events it received.
+#[test]
+fn a_store_does_not_get_the_name_of_a_copy() {
+    let source = source();
+    let (fixture, copy) = (&source.fixture, source.copy.to_str().unwrap());
+    let target = source
+        .copy
+        .with_file_name("memory-backup-20250101T000000000Z.db");
+    let answer = without_code(fixture, &[copy, "--to", target.to_str().unwrap()]);
+    assert_eq!(
+        (answer.0, target.exists()),
+        (REFUSED, false),
+        "{}",
+        answer.2
+    );
+    assert!(answer.2.contains("choose another name"), "{}", answer.2);
+
+    fixture.set_policy(&with_store_at(&target));
+    let (code, _, text) = without_code(fixture, &[copy]);
+    assert_eq!(code, FAILED, "{text}");
+    assert!(text.contains("store.path is not accepted"), "{text}");
+    let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+    assert_eq!(outcome, Outcome::Dropped(Reason::StoreFailed));
+    assert!(!target.exists());
+}
+
+/// Runs `act` before the `call`th folder that is opened from now, counted from 1.
+fn before_open(call: u32, act: Box<dyn FnOnce()>) {
+    let act = match call {
+        1 => act,
+        _ => Box::new(move || before_open(call - 1, act)),
+    };
+    ads_private_dir::BEFORE_OPEN.with(|next| *next.borrow_mut() = Some(act));
+}
+
+/// The recorder has the earlier key and found the store busy; its event is not in the queue yet.
+#[test]
+fn a_restore_does_not_change_the_key_of_an_event_on_its_way_to_the_queue() {
+    let source = source();
+    let other = Rc::new(Fixture::new(&format!("{ISOLATION}{QUICK}")));
+    assert_eq!(other.hook(&prompt(FOLDER, "stored")), Outcome::Stored);
+    let earlier = key(&other);
+    let target = other.root.join("restored").join("new.db");
+    let answer = Rc::new(RefCell::new(None));
+    let restore = {
+        let (other, target, answer) = (other.clone(), target.clone(), answer.clone());
+        let (copy, code) = (source.copy.clone(), source.code.clone());
+        move || {
+            assert!(other.home.join("memory-spool").exists() && other.spooled().is_empty());
+            other.vault.key.lock().unwrap().take();
+            let args = [copy.to_str().unwrap(), "--to", target.to_str().unwrap()];
+            let code = || Ok(Code::parse(&code).unwrap());
+            *answer.borrow_mut() = Some(run(&other, &other.vault, &args, code));
+        }
+    };
+    let busy = rusqlite::Connection::open(other.database()).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The folders of the program, of the store and of the queue.
+    before_open(3, Box::new(restore));
+    assert_eq!(other.hook(&prompt(FOLDER, "waits")), Outcome::Spooled);
+    busy.execute_batch("ROLLBACK").unwrap();
+
+    let (code, _, text) = answer.take().unwrap();
+    if code == DONE {
+        // What the next recorder of the restored store then does with the event.
+        other.set_policy(&with_store_at(&target));
+        assert_eq!(other.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+        let unreadable = lost(&other.folder(), Reason::SpoolUnreadable);
+        panic!("the key was replaced, and {unreadable} waiting events were removed");
+    }
+    assert_eq!(code, FAILED, "{text}");
+    assert!(text.contains("Busy"), "{text}");
+    assert!(key(&other).is_none() && !target.exists());
+    *other.vault.key.lock().unwrap() = earlier;
+    assert_eq!(other.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(other.stored().len(), 3);
 }

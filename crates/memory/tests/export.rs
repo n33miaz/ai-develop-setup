@@ -66,6 +66,7 @@ fn open_with(folder: &Path, keys: Keys) -> Store {
     let path = folder.join("memory.db");
     Store::open(
         &path,
+        &ControlDir::open_user_owned(folder, false).unwrap(),
         Box::new(keys),
         folder_names(),
         Duration::from_secs(10),

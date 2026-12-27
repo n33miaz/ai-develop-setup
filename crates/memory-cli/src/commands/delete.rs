@@ -161,10 +161,11 @@ mod tests {
     use std::time::Duration;
 
     use ads_core::memory_layers::CaptureEvent;
+    use ads_memory::lock::{self, KEY_LOCK};
     use ads_memory::store::{Record, Store};
 
     use super::*;
-    use crate::hook::{MemoryKey, POLICY_FILE, folder_rule, policy};
+    use crate::hook::{LockedKey, MemoryKey, POLICY_FILE, folder_rule, policy};
 
     /// Counting lists the whole folder, so one count for each batch grows with the square of it.
     #[test]
@@ -179,7 +180,7 @@ mod tests {
         let database = path.join("memory.db");
         let rule = folder_rule(policy.clone());
         let wait = Duration::from_secs(5);
-        let store = Store::open(&database, Box::new(key.clone()), rule, wait).unwrap();
+        let store = Store::open(&database, &home, Box::new(key.clone()), rule, wait).unwrap();
         let events = spool::DRAINED_PER_CALL * 2 + 4;
         for index in 0..events {
             let record = Record {
@@ -195,9 +196,10 @@ mod tests {
             };
             spool::add(&home, &key, &record, 64).ok().unwrap();
         }
+        let _lock = lock::share(&home, KEY_LOCK).unwrap();
         let mut memory = Memory {
             home,
-            key,
+            key: LockedKey { key, _lock },
             policy,
             store,
             waiting: None,

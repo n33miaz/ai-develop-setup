@@ -33,8 +33,10 @@ impl KeyProvider for Keys {
 }
 
 fn open(path: &Path) -> Store {
+    let home = ControlDir::open_user_owned(path.parent().unwrap(), false).unwrap();
     Store::open(
         path,
+        &home,
         Box::new(Keys),
         Box::new(|_| None),
         Duration::from_secs(5),
@@ -811,4 +813,23 @@ fn a_store_and_its_restored_copy_that_meet_leave_a_copy() {
     meet_before_the_rotation(&from.2[0].join("memory.db"), &target);
     remove(&other);
     from.2.iter().for_each(|folder| remove(folder));
+}
+
+/// A link that leads to the private folder of the program only after the look at the given path.
+#[test]
+fn a_backup_folder_that_becomes_the_one_of_the_program_is_refused() {
+    let own = folder("moved-store");
+    let store = open(&own.join("memory.db"));
+    let links = std::rc::Rc::new(Links::new("moved-copies"));
+    let home = ControlDir::open_user_owned(&links.second, false).unwrap();
+    let change = links.clone();
+    ads_private_dir::AFTER_REAL_PATH
+        .with(|next| *next.borrow_mut() = Some(Box::new(move || change.change())));
+    let made = store.backup_outside(&policy(&links.held), PROFILE, None, 0, &home);
+    let made = made.map(|made| made.events);
+    // Not even the lock of a backup.
+    let inside = fs::read_dir(&links.second).unwrap().count();
+    assert_eq!((made, inside), (Err(MemoryError::Reserved.into()), 0));
+    drop((store, home));
+    remove(&own);
 }

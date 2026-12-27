@@ -2,16 +2,19 @@
 
 mod support;
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ads_core::memory_event::MemoryEvent;
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::backup::{self, CopyError};
+use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::recovery::Code;
 use ads_memory::store::{Filter, MemoryError};
 use ads_memory_cli::hook::{MAX_INPUT_BYTES, Outcome, POLICY_FILE, Reason, Setup, record};
@@ -482,6 +485,44 @@ fn first_hooks_at_once_agree_on_one_key() {
         }
     });
     assert_eq!(fixture.stored().len(), 8);
+}
+
+/// Looks at the lock of the key before the first folder that is opened after a key was stored: the
+/// one of the store.
+struct LooksAtTheLock(Rc<Fixture>, Rc<Cell<Option<[bool; 2]>>>);
+
+impl Vault for LooksAtTheLock {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        let (fixture, free) = (self.0.clone(), self.1.clone());
+        let look = move || {
+            let home = fixture.folder();
+            let alone = lock::hold(&home, KEY_LOCK).is_ok();
+            free.set(Some([alone, lock::share(&home, KEY_LOCK).is_ok()]));
+        };
+        ads_private_dir::BEFORE_OPEN.with(|next| *next.borrow_mut() = Some(Box::new(look)));
+        self.0.vault.store(name, secret)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        self.0.vault.read(name)
+    }
+    fn remove(&self, name: SecretName) -> Result<(), VaultError> {
+        self.0.vault.remove(name)
+    }
+}
+
+/// Other hooks may use the new key at once, and no restore may replace it.
+#[test]
+fn the_hook_that_makes_the_key_shares_its_lock_while_it_records() {
+    let fixture = Rc::new(Fixture::new(ISOLATION));
+    let vault = LooksAtTheLock(fixture.clone(), Rc::default());
+    let setup = Setup {
+        home: &fixture.home,
+        vault: &vault,
+    };
+    let payload = prompt(FOLDER, "first");
+    let outcome = record(&setup, "claude", &mut payload.as_bytes());
+    assert_eq!(outcome, Outcome::Stored);
+    assert_eq!(vault.1.get(), Some([false, true]));
 }
 
 /// A copy of a store of another installation, and its recovery code.

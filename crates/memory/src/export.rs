@@ -1,7 +1,7 @@
 //! Exporting records for the owner, to a file of JSON lines that is **not encrypted**.
 
 use crate::store::{
-    Filter, MemoryError, ProjectKey, Record, Store, file_error, is_reserved, location,
+    Filter, MemoryError, ProjectKey, Record, Store, file_error, is_reserved, journal_of, location,
 };
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_private_dir::{
@@ -407,14 +407,6 @@ fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
         .map_err(|_| StorageError::Tampered.into())
 }
 
-/// The name of the database whose journal would have this name.
-fn journal_of(name: &str) -> Option<&str> {
-    let (file, suffix) = name.rsplit_once('-')?;
-    let mut journals = ["journal", "wal", "shm"].iter();
-    let named = journals.any(|known| suffix.eq_ignore_ascii_case(known));
-    (named && !file.is_empty()).then_some(file)
-}
-
 /// Holds the folder of `target` and gives the name of the file in it, after the checks the store
 /// makes for its own. Refuses a folder that the policy excludes, by its given path or by its real
 /// one. The real one is that of the folder already held, so a link that changes meanwhile does not
@@ -444,7 +436,7 @@ fn hold_folder<'a>(
     }
     // A store does not open beside a journal that is not its own. The held folder tells whether the
     // file of that journal is there, so no path to the store is resolved again.
-    if let Some(file) = journal_of(name)
+    if let Some(file) = journal_of(name).filter(|file| !file.is_empty())
         && has_file(&held, file)?
     {
         return Err(MemoryError::InvalidPath.into());

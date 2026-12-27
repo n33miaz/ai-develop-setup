@@ -6,7 +6,8 @@ use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 /// Held by whoever may create, replace or remove the memory key in the vault, and shared by whoever
-/// uses the key it has: a key read without it may be taken back.
+/// uses the key it has, from before it is read until nothing more is written or removed with it: a
+/// key kept without it may be taken back or replaced.
 pub const KEY_LOCK: &str = "memory-key.lock";
 
 /// Held by a restore from before its `KEY_LOCK` to its end, and by nobody else: `KEY_LOCK` is free

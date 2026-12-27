@@ -260,3 +260,52 @@ fn a_store_with_an_event_that_cannot_be_read_gives_no_copy() {
     assert_eq!(made.map(drop), Err(CopyError::Damaged));
     assert!(names(&folder).is_empty());
 }
+
+/// Alters one event of a copy, whose structure stays sound.
+fn make_an_event_unreadable(copy: &Path) {
+    let raw = rusqlite::Connection::open(copy).unwrap();
+    let changed = raw.execute("UPDATE event SET size = size + 1", []);
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// `restore` refuses the newer copy, so the older one is the one that can still be used.
+#[test]
+fn a_copy_with_an_unreadable_event_takes_no_place_of_the_rotation() {
+    let mut store = open(&private_folder().join("memory.db"));
+    store.write(&[record("a", 1, false)]).unwrap();
+    let folder = private_folder();
+    let policy = without_code(&folder, 2);
+    let older = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let newer = store.backup(&policy, PROFILE, None, NOW + 1).unwrap().path;
+    make_an_event_unreadable(&newer);
+    let counts = || {
+        let health = store.health(&policy, None, NOW).unwrap();
+        (store.count_copies(&policy), health.counts.backups)
+    };
+    let before = counts();
+    let made = store.backup(&policy, PROFILE, None, NOW + 2).unwrap();
+    let there = [&older, &newer, &made.path].map(|path| path.exists());
+    assert_eq!(
+        (before, there, counts()),
+        ((Ok(Some(1)), 1), [true; 3], (Ok(Some(2)), 2))
+    );
+    assert_eq!((made.removed, made.rotated), (0, true));
+    // With the places taken by copies that open, the older one leaves as before.
+    let made = store.backup(&policy, PROFILE, None, NOW + 3).unwrap();
+    assert_eq!((made.removed, made.rotated), (1, true));
+    assert!(!older.exists() && newer.exists());
+}
+
+/// Nothing can leave, so no older copy is read: not even one that another program holds.
+#[test]
+fn the_rotation_reads_no_copy_while_there_are_places_for_all() {
+    let store = open(&private_folder().join("memory.db"));
+    let folder = private_folder();
+    let policy = without_code(&folder, 2);
+    let old = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let other = rusqlite::Connection::open(&old).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let made = store.backup(&policy, PROFILE, None, NOW + 1).unwrap();
+    assert_eq!((made.removed, made.rotated), (0, true));
+    assert!(old.exists());
+}

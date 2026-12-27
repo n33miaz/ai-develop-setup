@@ -101,9 +101,11 @@ fn read(fixture: &Fixture, copy: &Path) -> Vec<Record> {
     let text = ads_core::memory_layers::DEFAULT_POLICY;
     let rule = folder_rule(MemoryLayersPolicy::from_toml(text).unwrap().into());
     let name = copy.file_name().unwrap().to_str().unwrap();
-    fixture.write(name, &fs::read(copy).unwrap());
+    let folder = ControlDir::open_user_owned(&fixture.root.join("read"), true).unwrap();
+    folder.publish(name, &fs::read(copy).unwrap()).unwrap();
     let store = Store::open_existing(
-        &fixture.home.join(name),
+        &folder.path().join(name),
+        &fixture.folder(),
         key,
         rule,
         std::time::Duration::from_secs(5),

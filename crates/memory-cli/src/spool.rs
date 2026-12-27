@@ -173,7 +173,7 @@ pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
 
 /// Whether an empty vault may receive `key`: only when it opens everything that waits, because the
 /// drain removes what does not open. What cannot be read, or is no event, is not known to open. The
-/// caller holds `KEY_LOCK`, so no hook has a key to add or drain events with.
+/// caller holds `KEY_LOCK` alone, so no hook has a key to add or drain events with.
 pub(crate) fn admits(home: &ControlDir, key: &MemoryKey) -> bool {
     let folder = match find_folder(home) {
         Found::Gone => return true,

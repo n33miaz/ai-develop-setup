@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::ops::Deref;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -268,6 +269,7 @@ fn capture(
 
     let path = store_path(&policy, home).or(Err(Reason::StoreFailed))?;
     // Only a store that exists can have the code that the policy requires, so a new key is useless.
+    // The key stays locked to the end, so that no restore replaces it before the event is kept.
     let needs_code = policy.recovery_code() == RecoveryCode::Required;
     let key = if needs_code {
         MemoryKey::read(setup.vault, home)?.ok_or(NoKey::Missing)?
@@ -284,7 +286,7 @@ fn capture(
     } else {
         Store::open
     };
-    let opened = open(&path, Box::new(key.clone()), rule, busy_timeout)
+    let opened = open(&path, home, Box::new(key.clone()), rule, busy_timeout)
         .and_then(|store| Ok((recorder(&policy, Some(&store))?, store)));
     let opened = match opened {
         Err(MemoryError::NoStore) => return Ok(Outcome::Ignored),
@@ -463,20 +465,49 @@ impl NoKey {
 #[derive(Clone)]
 pub struct MemoryKey(Zeroizing<[u8; 32]>);
 
+/// The key of the vault with `KEY_LOCK`, shared since before it was read. Nobody replaces the key
+/// while this lives.
+pub(crate) struct LockedKey {
+    pub(crate) key: MemoryKey,
+    pub(crate) _lock: File,
+}
+
+impl Deref for LockedKey {
+    type Target = MemoryKey;
+
+    fn deref(&self) -> &MemoryKey {
+        &self.key
+    }
+}
+
 impl MemoryKey {
     pub fn new(key: [u8; 32]) -> Self {
         Self(Zeroizing::new(key))
     }
 
     /// Reads the key. It is created only while nothing that another key encrypted may exist.
-    pub(crate) fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, NoKey> {
+    pub(crate) fn load(
+        vault: &dyn Vault,
+        home: &ControlDir,
+        store: &Path,
+    ) -> Result<LockedKey, NoKey> {
         if let Some(key) = Self::read(vault, home)? {
             return Ok(key);
         }
         // Two first hooks at once, or one beside a restore, must not create two keys.
-        let _lock = lock::hold(home, KEY_LOCK).map_err(NoKey::of_lock)?;
-        if let Some(key) = Self::entry(vault)? {
-            return Ok(key);
+        match lock::hold(home, KEY_LOCK).map_err(NoKey::of_lock) {
+            Ok(_alone) => Self::create(vault, home, store)?,
+            // Another first hook may share the lock already, with the key that it made.
+            Err(NoKey::InUse) => {}
+            Err(error) => return Err(error),
+        }
+        Self::read(vault, home)?.ok_or(NoKey::InUse)
+    }
+
+    /// Puts a new key into the vault, unless it has one by now. The caller holds `KEY_LOCK` alone.
+    fn create(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<(), NoKey> {
+        if Self::entry(vault)?.is_some() {
+            return Ok(());
         }
         let absent = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
         let default_store = home.path().join(STORE_FILE);
@@ -491,18 +522,18 @@ impl MemoryKey {
         }
         Secret::new(key.0.to_vec())
             .and_then(|secret| vault.store(SecretName::MemoryKey, &secret))
-            .map_err(|_| NoKey::Vault)?;
-        Ok(key)
+            .map_err(|_| NoKey::Vault)
     }
 
     /// Waits for a restore that may still take the key back.
-    fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, NoKey> {
-        let _lock = lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?;
-        Self::entry(vault)
+    pub(crate) fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<LockedKey>, NoKey> {
+        let lock = lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?;
+        let key = Self::entry(vault)?;
+        Ok(key.map(|key| LockedKey { key, _lock: lock }))
     }
 
     /// The caller holds `KEY_LOCK`.
-    pub(crate) fn entry(vault: &dyn Vault) -> Result<Option<Self>, NoKey> {
+    fn entry(vault: &dyn Vault) -> Result<Option<Self>, NoKey> {
         let secret = vault.read(SecretName::MemoryKey);
         let Some(secret) = secret.map_err(|_| NoKey::Vault)? else {
             return Ok(None);

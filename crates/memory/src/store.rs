@@ -1,6 +1,6 @@
 //! Opening the memory database, writing records to it and reading them back.
 
-use crate::{inspect, schema};
+use crate::{backup, inspect, schema};
 use ads_core::memory_layers::CaptureEvent;
 use ads_private_dir::{ControlDir, Identity, is_network_path, same_name};
 use ads_storage::StorageError;
@@ -29,6 +29,8 @@ pub enum MemoryError {
     NetworkPath,
     /// The place is in the private folder of the memory, and is not the usual one of the store.
     Reserved,
+    /// SQLite or the rotation of the backups would take the store for a file of its own.
+    ManagedName,
     NotPrivate,
     ElevatedSession,
     WrongKey,
@@ -55,6 +57,9 @@ impl fmt::Display for MemoryError {
             }
             Self::NetworkPath => "the file must be on a local drive",
             Self::Reserved => "the private folder of the memory takes only its own store",
+            Self::ManagedName => {
+                "SQLite or the backups manage the files with such a name; choose another name"
+            }
             Self::NotPrivate => "only your account may have access to the folder and its files",
             Self::ElevatedSession => ads_private_dir::ELEVATED_SESSION,
             Self::WrongKey => "the key does not open this file",
@@ -343,10 +348,41 @@ pub(crate) fn check_reserved(
     usual.then_some(()).ok_or(MemoryError::Reserved)
 }
 
+/// `check_reserved` for a held folder, by the path it has now: a link in the given path may lead to
+/// another folder since that one was checked. Runs before a file is created or opened in it.
+pub(crate) fn check_held_place(
+    folder: &ControlDir,
+    name: &str,
+    home: &ControlDir,
+) -> Result<(), MemoryError> {
+    check_reserved(&folder.real_path().map_err(access_error)?, name, home)
+}
+
+/// The name of the database whose journal would have this name.
+pub(crate) fn journal_of(name: &str) -> Option<&str> {
+    let (file, suffix) = name.rsplit_once('-')?;
+    let mut journals = ["journal", "wal", "shm"].iter();
+    let named = journals.any(|known| suffix.eq_ignore_ascii_case(known));
+    named.then_some(file)
+}
+
+/// The folder and the name of a store at `path`, given the private folder `home` of the user. The
+/// one check of a path that a store is to have, before anything is created.
+pub(crate) fn place<'a>(
+    path: &'a Path,
+    home: &ControlDir,
+) -> Result<(&'a Path, &'a str), MemoryError> {
+    let (folder, name) = location(path)?;
+    check_reserved(folder, name, home)?;
+    if journal_of(name).is_some() || backup::is_copy_name(name) {
+        return Err(MemoryError::ManagedName);
+    }
+    Ok((folder, name))
+}
+
 /// Refuses a path that no store may have, given the private folder `home` of the user.
 pub fn check_place(path: &Path, home: &ControlDir) -> Result<(), MemoryError> {
-    let (folder, name) = location(path)?;
-    check_reserved(folder, name, home)
+    place(path, home).map(drop)
 }
 
 /// Checks one file of the store and tells whether it exists.
@@ -376,29 +412,33 @@ impl fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens the file, creating it when missing. A refused file is not changed.
+    /// Opens the file, creating it when missing. A refused file is not changed. In `home`, the
+    /// private folder of the user, only the usual place of the store is accepted.
     pub fn open(
         path: &Path,
+        home: &ControlDir,
         keys: Box<dyn KeyProvider + Send>,
         normalize: Normalize,
         busy_timeout: Duration,
     ) -> Result<Self, MemoryError> {
-        Self::open_with(path, keys, normalize, busy_timeout, true)
+        Self::open_with(path, home, keys, normalize, busy_timeout, true)
     }
 
     /// `open` for a store that already exists: a missing or empty file is refused with `NoStore`
     /// and stays as it is.
     pub fn open_existing(
         path: &Path,
+        home: &ControlDir,
         keys: Box<dyn KeyProvider + Send>,
         normalize: Normalize,
         busy_timeout: Duration,
     ) -> Result<Self, MemoryError> {
-        Self::open_with(path, keys, normalize, busy_timeout, false)
+        Self::open_with(path, home, keys, normalize, busy_timeout, false)
     }
 
     fn open_with(
         path: &Path,
+        home: &ControlDir,
         keys: Box<dyn KeyProvider + Send>,
         normalize: Normalize,
         busy_timeout: Duration,
@@ -414,6 +454,7 @@ impl Store {
                     io::ErrorKind::NotFound if !create => MemoryError::NoStore,
                     _ => access_error(error),
                 })?;
+                check_held_place(&folder, name, home)?;
                 let (connection, key) =
                     connect(&folder, name, &*keys, busy_timeout, deadline, create)?;
                 let file = folder.entry_info(name).map_err(file_error)?.id;
@@ -785,6 +826,45 @@ mod tests {
         }
     }
 
+    /// The look at the given path does not decide: the folder that is held does.
+    #[test]
+    fn a_link_that_changes_after_the_place_is_checked_does_not_lead_a_store_into_the_reserved_one()
+    {
+        let links = crate::links::Links::new("store-reserved");
+        let home = ControlDir::open_user_owned(&links.second, false).unwrap();
+        let path = links.held.join("other.db");
+        assert_eq!(check_place(&path, &home), Ok(()));
+        links.change();
+        let wait = Duration::from_secs(5);
+        for open in [Store::open, Store::open_existing] {
+            let opened = open(&path, &home, Box::new(Keys), Box::new(|_| None), wait);
+            assert_eq!(opened.err(), Some(MemoryError::Reserved));
+            assert!(crate::links::names(&links.second).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_store_takes_no_name_that_sqlite_or_the_rotation_manages() {
+        let links = crate::links::Links::new("store-managed");
+        let home = ControlDir::open_user_owned(&links.second, false).unwrap();
+        let managed = Err(MemoryError::ManagedName);
+        for (name, expected) in [
+            ("live.db-journal", managed),
+            ("live.db-WAL", managed),
+            ("-shm", managed),
+            ("memory-backup-20260115T080000000Z.db", managed),
+            ("memory-backup-old.db", Ok(())),
+            ("live-wal.db", Ok(())),
+            ("journal", Ok(())),
+        ] {
+            assert_eq!(
+                check_place(&links.first.join(name), &home),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
     /// Another folder may take the path between the look at the held folder and SQLite.
     #[cfg(target_os = "linux")]
     #[test]
@@ -820,7 +900,8 @@ mod tests {
         let path = links.first.join("a\\b.db");
         for _ in 0..2 {
             let wait = Duration::from_secs(5);
-            let opened = Store::open(&path, Box::new(Keys), Box::new(|_| None), wait);
+            let home = ControlDir::open_user_owned(&links.second, false).unwrap();
+            let opened = Store::open(&path, &home, Box::new(Keys), Box::new(|_| None), wait);
             assert_eq!(opened.err(), Some(MemoryError::InvalidPath));
             assert!(crate::links::names(&links.first).is_empty());
         }

@@ -3,7 +3,9 @@
 use crate::lock::{self, BACKUP_LOCK, KEY_LOCK, RESTORE_LOCK};
 use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
-use crate::store::{MemoryError, Store, check_reserved, location, open_held, unseal};
+use crate::store::{
+    MemoryError, Store, check_held_place, check_reserved, open_held, place, unseal,
+};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{Secret, SecretName, Vault};
 use ads_private_dir::{
@@ -122,8 +124,8 @@ pub struct Backup {
     pub events: u64,
     /// Older copies removed because of `retention.backups_kept`.
     pub removed: u64,
-    /// `false` when the folder could not be listed, a file in it could not be told from an older
-    /// copy, or an older copy could not be removed. The new copy is good anyway.
+    /// `false` when the folder could not be listed, a file that might have to leave could not be
+    /// told from an older copy, or an older copy could not be removed. The new copy is good anyway.
     pub rotated: bool,
     /// Files that a failed removal of those left in the folder of the copy, under a new name.
     /// No later call removes them.
@@ -225,7 +227,8 @@ fn copy_name(now_ms: i64) -> Result<String, MemoryError> {
     is_copy_name(&name).then_some(name).ok_or(invalid)
 }
 
-fn is_copy_name(name: &str) -> bool {
+/// Whether the rotation takes a file with this name for a copy, if it is one of its store.
+pub(crate) fn is_copy_name(name: &str) -> bool {
     let time = name.strip_prefix(PREFIX);
     let time = time.and_then(|name| name.strip_suffix(SUFFIX));
     time.is_some_and(|time| {
@@ -238,17 +241,19 @@ fn is_copy_name(name: &str) -> bool {
 
 /// What a file of the backup folder is to a store.
 enum Found {
-    /// A valid copy of it, with its identity and, on Unix, the open file: see `hold_entry`.
+    /// A copy of it that `restore` accepts, with its identity and, on Unix, the open file: see
+    /// `hold_entry`.
     Copy([u64; 3], Option<File>),
-    /// Not a copy, a damaged one, one of another store, or the open store itself.
+    /// Not a copy, one that is damaged or has an event that does not open, one of another store, or
+    /// the open store itself.
     Other,
     /// It cannot be told now.
     Unknown(MemoryError),
 }
 
-/// Tells what `name` is to the store that has `store` as its contents and `own` as its open file.
-fn look(folder: &ControlDir, name: &str, store: &Contents, own: [u64; 3]) -> Found {
-    let candidate = |info: &EntryInfo| info.plain && info.id != own;
+/// Tells what `name` is to `store`, whose key fields are `key`. Reads every event of a copy.
+fn look(folder: &ControlDir, name: &str, store: &Store, key: &KeyFields) -> Found {
+    let candidate = |info: &EntryInfo| info.plain && info.id != store.file;
     // Only looked at first: outside Linux, to hold the open store and let it go drops its locks.
     let held = folder.entry_info(name).and_then(|info| {
         let held = candidate(&info).then(|| folder.hold_entry(name));
@@ -264,9 +269,16 @@ fn look(folder: &ControlDir, name: &str, store: &Contents, own: [u64; 3]) -> Fou
     if cfg!(unix) && held.is_none() {
         return Found::Unknown(StorageError::CantOpen.into());
     }
-    match check_held(folder, name) {
-        Ok((_, copy)) if copy.key.check == store.key.check => Found::Copy(id, held),
-        Ok(_) | Err(CopyError::Damaged) => Found::Other,
+    let own = check_held(folder, name).and_then(|(c, copy)| {
+        let own = copy.key.check == key.check;
+        if own {
+            check_events(&c, &store.key.0, &*store.keys)?;
+        }
+        Ok(own)
+    });
+    match own {
+        Ok(true) => Found::Copy(id, held),
+        Ok(false) | Err(CopyError::Damaged) => Found::Other,
         Err(CopyError::Memory(error)) => Found::Unknown(error),
         Err(_) => Found::Unknown(StorageError::Io.into()),
     }
@@ -282,22 +294,27 @@ fn copy_names(folder: &ControlDir) -> io::Result<Vec<String>> {
 }
 
 /// Removes the copies that `look` finds in the held folder, except `new` and the `kept` others
-/// whose names come last. One file at a time is held, from its check to its removal. `false` when
-/// the folder or one of its files could not be handled.
+/// whose names come last. One file at a time is held, from its check to its removal. Files are read
+/// only while one of them may have to leave. `false` when the folder or one of the files that were
+/// read could not be handled.
 fn remove_older(
     folder: &ControlDir,
-    store: &Contents,
-    own: [u64; 3],
+    store: &Store,
+    key: &KeyFields,
     new: &str,
-    mut kept: u32,
+    mut kept: usize,
     left: &mut Vec<LeftName>,
 ) -> (u64, bool) {
-    let Ok(names) = copy_names(folder) else {
+    let Ok(mut names) = copy_names(folder) else {
         return (0, false);
     };
+    names.retain(|name| name != new);
     let (mut removed, mut done) = (0, true);
-    for name in names.iter().filter(|name| *name != new) {
-        let (id, _held) = match look(folder, name, store, own) {
+    for (index, name) in names.iter().enumerate() {
+        if names.len() - index <= kept {
+            break;
+        }
+        let (id, _held) = match look(folder, name, store, key) {
             Found::Copy(id, held) => (id, held),
             Found::Other => continue,
             Found::Unknown(_) => {
@@ -591,11 +608,13 @@ impl KeyProvider for CopyKey<'_> {
 /// nothing removes later, or the key; the same call then works.
 ///
 /// `home` is the private folder of the user. In it, `target` may only be the usual place of the
-/// store. One restore runs in it at a time: another one waits
-/// for a short time and is refused with `Busy`. `KEY_LOCK` is held from the first look at the vault
-/// to the end, so a hook that needs the key waits and is refused too. When the vault already has the
-/// key, this never removes it, and shares that lock with the hooks after the first look. The new file holds what the copy holds, so events deleted
-/// after the copy was made are there again.
+/// store. One restore runs in it at a time: another one waits for a short time and is refused with
+/// `Busy`. `KEY_LOCK` is held from the first look at the vault to the end, so a hook that needs the
+/// key waits and is refused too. A hook or a command that already has the key shares that lock until
+/// it ends; a restore waits for it for the same short time and is then refused with `Busy`. When
+/// the vault already has the key, this never removes it, and shares that lock with the hooks after
+/// the first look. The new file holds what the copy holds, so events deleted after the copy was
+/// made are there again.
 pub fn restore(
     home: &ControlDir,
     copy: &Path,
@@ -620,8 +639,7 @@ fn restore_with(
         name,
         admits,
     } = *entry;
-    let (folder, file) = location(target)?;
-    check_reserved(folder, file, home)?;
+    let (folder, file) = place(target, home)?;
     // SQLite takes the path as text; refused here, before the folder is created.
     folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
@@ -670,8 +688,7 @@ fn restore_with(
         }
     };
     let folder = hold(folder)?;
-    // The held folder: a link in the given path may lead to another one by now.
-    check_reserved(&folder.real_path().map_err(io_error)?, file, home)?;
+    check_held_place(&folder, file, home)?;
     let result = publish(&source, &folder, file, true, |_| {}, ready, flush);
     // A store under that name, of another process or not removed, may depend on the key.
     // When that cannot be told, the key stays too, and the answer says so.
@@ -717,8 +734,9 @@ pub(crate) fn refusal(policy: &MemoryLayersPolicy) -> Option<CopyError> {
 }
 
 impl Store {
-    /// How many valid copies of this store the backup folder has now; `None` without a configured
-    /// folder. Reads every copy whole. A folder that `directory` refuses is an error.
+    /// How many copies of this store that `restore` accepts the backup folder has now; `None`
+    /// without a configured folder. Reads every event of every copy. A folder that `directory`
+    /// refuses is an error.
     pub fn count_copies(&self, policy: &MemoryLayersPolicy) -> Result<Option<usize>, MemoryError> {
         let folder = directory(policy);
         let folder = folder.map_err(|_| MemoryError::InvalidField("backup.directory"))?;
@@ -729,10 +747,10 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(0)),
             found => found.map_err(io_error)?,
         };
-        let store = contents(&self.connection)?;
+        let key = recovery::key_fields(&self.connection)?;
         let mut count = 0;
         for name in copy_names(&folder).map_err(io_error)? {
-            match look(&folder, &name, &store, self.file) {
+            match look(&folder, &name, self, &key) {
                 Found::Copy(..) => count += 1,
                 Found::Other => {}
                 Found::Unknown(error) => return Err(error),
@@ -795,6 +813,9 @@ impl Store {
             check_reserved(directory, &name, home)?;
         }
         let folder = hold(directory)?;
+        if let Some(home) = home {
+            check_held_place(&folder, &name, home)?;
+        }
         let _alone = lock::hold(&folder, BACKUP_LOCK).map_err(lock_error)?;
         let mut path = PathBuf::new();
         let copy = publish(
@@ -812,9 +833,9 @@ impl Store {
         );
         let copy = copy?;
         // The new copy counts as kept even when the clock went back and its name is not the last.
-        let kept = policy.retention.backups_kept.saturating_sub(1);
+        let kept = policy.retention.backups_kept.saturating_sub(1) as usize;
         let mut left = Vec::new();
-        let (removed, rotated) = remove_older(&folder, &copy, self.file, &name, kept, &mut left);
+        let (removed, rotated) = remove_older(&folder, self, &copy.key, &name, kept, &mut left);
         // The folder may have moved since.
         let path = folder.current_path().map_or(path, |now| now.join(&name));
         Ok(Backup {

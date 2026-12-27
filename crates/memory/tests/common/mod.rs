@@ -48,12 +48,18 @@ pub fn private_folder() -> PathBuf {
     folder
 }
 
+/// The private folder of the program, apart from the folder of the store.
+fn home() -> ControlDir {
+    ControlDir::open_user_owned(&private_folder(), false).unwrap()
+}
+
 fn absolute() -> Normalize {
     Box::new(|folder| folder.starts_with('/').then(|| folder.to_owned()))
 }
 
 pub fn try_open(path: &Path) -> Result<Store, MemoryError> {
-    Store::open(path, Box::new(Keys), absolute(), Duration::from_secs(10))
+    let wait = Duration::from_secs(10);
+    Store::open(path, &home(), Box::new(Keys), absolute(), wait)
 }
 
 pub fn open(path: &Path) -> Store {

@@ -10,8 +10,7 @@ use ads_storage::StorageError;
 use zeroize::Zeroizing;
 
 use super::{
-    Args, Create, DONE, FAILED, REFUSED, Report, ask_code, failure, open_with, share_key,
-    unbuffered_input,
+    Args, Create, DONE, FAILED, REFUSED, Report, ask_code, failure, open_with, unbuffered_input,
 };
 use crate::hook::Setup;
 
@@ -45,12 +44,11 @@ pub fn create(
     output: &mut dyn Write,
 ) -> Result<Report, Report> {
     let mut memory = open_with(setup, Create::WhenOn)?;
-    let new = {
-        let _lock = share_key(&memory.home)?;
-        let name = SecretName::MemoryKey;
-        memory.store.create_recovery_code(setup.vault, name)
-    };
+    let name = SecretName::MemoryKey;
+    let new = memory.store.create_recovery_code(setup.vault, name);
     let new = new.map_err(|error| failure(FAILED, error))?;
+    // Its lock stays free for as long as the person takes to type.
+    drop(memory.key);
     let replaces = memory.store.has_recovery_code()?;
     show(&new, replaces, output).map_err(terminal)?;
     confirm(&mut memory.store, &new, input, output)

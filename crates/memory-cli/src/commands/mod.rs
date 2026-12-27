@@ -21,7 +21,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_layers::{BackupError, CaptureEvent, MemoryLayersPolicy};
 use ads_memory::backup::CopyError;
-use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::recovery::{Code, RecoveryError};
 use ads_memory::store::{Filter, MemoryError, Store};
 use ads_private_dir::{ControlDir, LeftName};
@@ -32,8 +31,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
 
 use crate::hook::{
-    FOLDER_REFUSED, MemoryKey, NoKey, Recorder, Setup, folder_rule, policy, recorder, store_path,
-    user_home,
+    FOLDER_REFUSED, LockedKey, MemoryKey, NoKey, Recorder, Setup, folder_rule, policy, recorder,
+    store_path, user_home,
 };
 use crate::spool;
 
@@ -67,6 +66,7 @@ impl From<MemoryError> for Report {
             | MemoryError::NotPrivate
             | MemoryError::NetworkPath
             | MemoryError::Reserved
+            | MemoryError::ManagedName
             | MemoryError::NoHardLink => REFUSED,
             _ => FAILED,
         };
@@ -228,7 +228,7 @@ fn parse_time(text: &str) -> Option<i64> {
 /// The open store with what else a command needs.
 struct Memory {
     home: ControlDir,
-    key: MemoryKey,
+    key: LockedKey,
     policy: Arc<MemoryLayersPolicy>,
     store: Store,
     /// Counted before the store was read.
@@ -378,11 +378,6 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     open_with(setup, Create::ForWaiting)
 }
 
-/// Shares the lock of the memory key, to read the key from the vault.
-fn share_key(home: &ControlDir) -> Result<File, Report> {
-    Ok(lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?)
-}
-
 impl From<NoKey> for Report {
     fn from(reason: NoKey) -> Self {
         let text = match reason {
@@ -437,10 +432,7 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &code_note + &waiting_note(waiting)));
     }
-    let lock = share_key(&home)?;
-    let key = MemoryKey::entry(setup.vault)?;
-    drop(lock);
-    let key = match key {
+    let key = match MemoryKey::read(setup.vault, &home)? {
         Some(key) => key,
         None if create == Create::WhenOn && creates => MemoryKey::load(setup.vault, &home, &path)?,
         None => return Err(NoKey::Missing.into()),
@@ -453,6 +445,7 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
     };
     let store = open(
         &path,
+        &home,
         Box::new(key.clone()),
         folder_rule(policy.clone()),
         wait,

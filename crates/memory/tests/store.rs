@@ -66,8 +66,13 @@ fn folder_names() -> Normalize {
 
 const PATIENT: Duration = Duration::from_secs(5);
 
+/// The private folder of the program, apart from the folder of the store.
+fn home() -> ControlDir {
+    ControlDir::open_user_owned(&private_folder(), false).unwrap()
+}
+
 fn open_with(path: &Path, key: u8) -> Result<Store, MemoryError> {
-    Store::open(path, keys(key), folder_names(), PATIENT)
+    Store::open(path, &home(), keys(key), folder_names(), PATIENT)
 }
 
 fn open(path: &Path) -> Store {
@@ -149,7 +154,7 @@ fn a_wrong_key_is_refused_and_the_file_stays_unchanged() {
     assert_eq!(open_with(&path, 8).unwrap_err(), MemoryError::WrongKey);
     let renamed = Box::new(Keys("memory-2", [7; 32]));
     assert_eq!(
-        Store::open(&path, renamed, folder_names(), PATIENT).unwrap_err(),
+        Store::open(&path, &home(), renamed, folder_names(), PATIENT).unwrap_err(),
         MemoryError::Storage(StorageError::KeyUnavailable)
     );
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -288,7 +293,14 @@ fn stores_opened_at_once_in_one_process_lose_nothing() {
 #[test]
 fn a_locked_file_reports_busy_after_the_timeout() {
     let path = database();
-    let mut store = Store::open(&path, keys(7), folder_names(), Duration::from_millis(50)).unwrap();
+    let mut store = Store::open(
+        &path,
+        &home(),
+        keys(7),
+        folder_names(),
+        Duration::from_millis(50),
+    )
+    .unwrap();
     let raw = Connection::open(&path).unwrap();
     raw.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = std::time::Instant::now();
@@ -527,7 +539,13 @@ fn plant(files: &[(&str, &[u8])]) -> PathBuf {
 
 fn assert_refused_untouched(what: &str, path: &Path) {
     let before = folder_of(path);
-    let refused = Store::open(path, keys(7), folder_names(), Duration::from_millis(50));
+    let refused = Store::open(
+        path,
+        &home(),
+        keys(7),
+        folder_names(),
+        Duration::from_millis(50),
+    );
     assert_eq!(refused.unwrap_err(), MemoryError::NotAMemoryFile, "{what}");
     assert!(folder_of(path) == before, "{what}: the folder changed");
 }
@@ -650,7 +668,13 @@ fn a_journal_of_another_creator_is_waited_for() {
 /// The store is busy while `held` lives, and opens when it goes away within the time to retry.
 #[cfg(windows)]
 fn assert_waited_for(what: &str, path: &Path, held: fs::File) {
-    let refused = Store::open(path, keys(7), folder_names(), Duration::from_millis(50));
+    let refused = Store::open(
+        path,
+        &home(),
+        keys(7),
+        folder_names(),
+        Duration::from_millis(50),
+    );
     let busy = MemoryError::Storage(StorageError::Busy);
     assert_eq!(refused.unwrap_err(), busy, "{what}");
     std::thread::scope(|scope| {
@@ -760,7 +784,8 @@ fn damage_found_after_opening_is_reported_as_damage() {
 
 #[test]
 fn a_store_that_has_to_exist_is_never_created() {
-    let existing = |path: &Path| Store::open_existing(path, keys(7), folder_names(), PATIENT);
+    let existing =
+        |path: &Path| Store::open_existing(path, &home(), keys(7), folder_names(), PATIENT);
     let folder = private_folder();
     let path = folder.join("memory.db");
     assert_eq!(existing(&path).unwrap_err(), MemoryError::NoStore);

@@ -170,7 +170,8 @@ mod tests {
         let links = Links::new("reclaim");
         let path = links.first.join("memory.db");
         let wait = Duration::from_secs(5);
-        let mut store = Store::open(&path, Box::new(Keys), Box::new(|_| None), wait).unwrap();
+        let (home, keys) = (links.hold(), Box::new(Keys));
+        let mut store = Store::open(&path, &home, keys, Box::new(|_| None), wait).unwrap();
         let mut reclaim = |refused: fn(AuthAction<'_>) -> bool| {
             let rule = move |context: AuthContext<'_>| match refused(context.action) {
                 true => Authorization::Deny,
