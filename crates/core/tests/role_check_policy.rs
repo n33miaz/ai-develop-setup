@@ -1265,3 +1265,198 @@ fn literal_text_in_an_unusual_form_is_refused() {
         Some(Rule::UnparsedCommand),
     );
 }
+
+#[test]
+fn a_dash_is_the_standard_input_only_for_a_message_file() {
+    for option in ["-C", "-c", "--fixup", "--squash", "-t"] {
+        let command = format!("date; git commit {option} - <<< 'fix'");
+        for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+    }
+    for_every_role(
+        &[
+            "date; git commit -F - <<'EOF'\nfix: $x\nEOF",
+            "date; git commit --file - <<< 'fix'",
+            "git commit -C -",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_script_operand_that_is_not_literal_is_unread() {
+    for_every_role(
+        &[
+            "bash -$(echo c) 'git commit -m \"fix\"'",
+            "bash \"$c\" 'git commit -m \"fix\"'",
+            "date | sh /$(echo dev/stdin)",
+            "source \"$dir/x.sh\"",
+            "env -$(echo S) 'git commit -m \"fix\"'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &["pwsh $c 'git commit -m \"fix\"'", "pwsh -File $c"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "bash tools/check.sh",
+            "bash tools/check.sh \"$label\"",
+            "X=\"$y\" bash tools/check.sh",
+            "source ./x.sh",
+            "env A=\"$x\" ls \"$y\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &["pwsh -File tools/check.ps1", "pwsh tools/check.ps1 $label"],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn a_device_is_not_an_ordinary_file_however_it_is_written() {
+    for file in [
+        "/dev//stdin",
+        "/dev/./stdin",
+        "/dev/fd//0",
+        "/proc/thread-self/fd/0",
+        "/tmp/../dev/stdin",
+        "../../dev/stdin",
+        "/DEV/stdin",
+        "/dev/fd/3",
+    ] {
+        for command in [
+            format!("git status --short | git commit -F {file}"),
+            format!("git status --short | git commit -t {file}"),
+            format!("date | sh {file}"),
+            format!("date | source {file}"),
+            format!("date | bash --rcfile {file} -i -c ls"),
+        ] {
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+    }
+    for_every_role(
+        &[
+            "git commit -F /dev//stdin <<'EOF'\nfix: $x\nEOF",
+            "git commit -F dev/stdin",
+            "git commit -F ../notes",
+            "bash ./dev/check.sh",
+            "bash /dev/stdin <<'EOF'\ngit status\nEOF",
+            "bash --rcfile /dev/null -c ls",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn an_option_is_known_only_when_it_fits_one_name() {
+    for_every_role(
+        &["git commit --u --author=\"Name <a@example.invalid>\""],
+        Dialect::Posix,
+        Some(Rule::CommitFlag),
+    );
+    for_every_role(
+        &[
+            "git commit --u -m fix",
+            "git commit -m fix --=x",
+            "git commit -m fix -a-",
+            "git commit -m fix --all=x",
+            "env --null=x ls",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "git commit --am -m fix",
+            "git commit --all -m fix",
+            "git commit --unt=no -m fix",
+            "env --nul ls",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn every_start_of_a_powershell_option_is_read() {
+    for start in ["/", "'\u{2013}'", "'\u{2014}'", "'\u{2015}'", "' -'"] {
+        let option = match start.strip_suffix('\'') {
+            Some(start) => format!("{start}c'"),
+            None => format!("{start}c"),
+        };
+        let merge = format!("pwsh {option} 'gh pr merge'");
+        for_every_role(&[&merge], Dialect::Powershell, Some(Rule::DirectMerge));
+        let commit = format!("pwsh {option} 'git commit -m $x'");
+        for_every_role(&[&commit], Dialect::Powershell, Some(Rule::UnparsedCommand));
+        let status = format!("pwsh {option} 'git status'");
+        for_every_role(&[&status], Dialect::Powershell, None);
+    }
+    // `powershell` takes a bare operand as a command.
+    for_every_role(
+        &["powershell 'git commit -m $x'"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(&["powershell tools/check.ps1"], Dialect::Powershell, None);
+}
+
+#[test]
+fn the_command_parameter_of_invoke_expression_is_read() {
+    for name in ["iex", "Invoke-Expression"] {
+        for option in ["-Command", "-c", "-comm"] {
+            for (script, expected) in [
+                ("gh pr merge", Some(Rule::DirectMerge)),
+                ("git commit -m $x", Some(Rule::UnparsedCommand)),
+                ("git commit -m fix", None),
+            ] {
+                let command = format!("{name} {option} '{script}'");
+                for_every_role(&[&command], Dialect::Powershell, expected);
+            }
+        }
+    }
+    for_every_role(
+        &["iex -Unknown 'git status'", "iex -Command:'git status'"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(&["iex 'git status'"], Dialect::Powershell, None);
+}
+
+#[test]
+fn every_way_to_give_a_shell_its_script_is_read() {
+    for_every_role(
+        &[
+            "bash +c 'gh pr merge'",
+            "bash -noprofile -c 'gh pr merge'",
+            "bash -posix -c 'gh pr merge'",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &[
+            "date | bash -s x",
+            "xargs -a notes bash",
+            "cmd /cgit commit -m fix",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "bash -s x <<'EOF'\ngit status\nEOF",
+            "bash -norc tools/check.sh",
+            "cmd /d /s /c 'git status'",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
