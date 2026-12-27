@@ -334,7 +334,13 @@ fn env_operand(args: &[String], unread: &mut bool) -> Operand {
 }
 
 /// The options are those that every program known as `shell` reads in the same way.
-fn posix_operand(shell: &str, args: &[String], unread: &mut bool) -> Operand {
+/// `others`: the operands of the other readings of `args`.
+fn posix_operand(
+    shell: &str,
+    args: &[String],
+    others: &mut Vec<Operand>,
+    unread: &mut bool,
+) -> Operand {
     const SWITCHES: &str = "debugger help login noediting noprofile norc posix restricted verbose \
                             version";
     // The letters, then those whose value is the next word. `r` is left out, so that `-rcfile` is
@@ -344,6 +350,18 @@ fn posix_operand(shell: &str, args: &[String], unread: &mut bool) -> Operand {
         "zsh" => ("acefhiklmnpstuvxBCEHOPT", &['o']),
         "ksh" => ("acefhiklmnpsuvxC", &['o']),
         _ => ("acefilmnpsuvxCE", &['o']),
+    };
+    // The operand that ends before `end`, by the letters read so far.
+    let read = |end: usize, runs_text: bool, reads_input: bool, unread: &mut bool| {
+        if runs_text {
+            return Operand::Text(end - 1..end);
+        } else if reads_input {
+            return Operand::Input;
+        }
+        // ksh runs an operand that names no file as text.
+        let path = |c: char| c.is_alphanumeric() || "-_./".contains(c);
+        *unread |= shell == "ksh" && !args[end - 1].chars().all(path);
+        Operand::File(end - 1)
     };
     let mut rest = args.iter();
     let (mut clustered, mut runs_text, mut reads_input) = (false, false, false);
@@ -357,35 +375,39 @@ fn posix_operand(shell: &str, args: &[String], unread: &mut bool) -> Operand {
             operand = Some(arg);
             break;
         }
-        // bash also takes a long name after one dash, but only before the letters.
+        // bash also takes a long name after one dash, but there only before the letters.
         let name = arg.trim_start_matches('-');
         let long = match shell {
-            "bash" => !clustered && SWITCHES.split(' ').any(|switch| switch == name),
+            "bash" => {
+                (!clustered || arg.starts_with("--"))
+                    && SWITCHES.split(' ').any(|switch| switch == name)
+            }
             _ => matches!(arg.as_str(), "--help" | "--version"),
         };
         if !long {
             clustered = true;
             let mut letters = &arg[1..];
             // zsh and ksh take what follows `o` in the word as its value, and ksh may find none.
+            let mut value = None;
             if let Some(before) = letters.strip_suffix(valued) {
                 letters = before;
-                *unread |= rest.next().is_some_and(|v| v.starts_with(['-', '+']));
+                value = rest.next();
+                *unread |= value.is_some_and(|v| v.starts_with(['-', '+']));
             }
             *unread |= !letters.chars().all(|c| known.contains(c));
             runs_text |= letters.contains('c');
             reads_input |= letters.contains('s');
+            // Without a value for `o` the word is the operand, so both readings count.
+            if shell == "ksh" && value.is_some() {
+                let end = args.len() - rest.len();
+                others.push(read(end, runs_text, reads_input, unread));
+            }
         }
     }
     let end = args.len() - rest.len();
     match operand {
-        Some(_) if runs_text => Operand::Text(end - 1..end),
-        Some(file) if !reads_input => {
-            // ksh runs an operand that names no file as text.
-            let path = |c: char| c.is_alphanumeric() || "-_./".contains(c);
-            *unread |= shell == "ksh" && !file.chars().all(path);
-            Operand::File(end - 1)
-        }
-        _ => Operand::Input,
+        Some(_) => read(end, runs_text, reads_input, unread),
+        None => Operand::Input,
     }
 }
 
@@ -735,9 +757,11 @@ impl RolePolicy {
         // The one check of the words up to `end`; every way out of here asks it.
         let computed = |end: usize| literal[..=end].contains(&false);
         let unread = &mut call.unread;
+        let mut others = Vec::new();
         let (inner, operand) = match name.as_str() {
             "bash" | "sh" | "zsh" | "dash" | "ksh" => {
-                (Dialect::Posix, posix_operand(&name, args, unread))
+                let operand = posix_operand(&name, args, &mut others, unread);
+                (Dialect::Posix, operand)
             }
             "pwsh" | "powershell" => (
                 Dialect::Powershell,
@@ -760,47 +784,50 @@ impl RolePolicy {
                 rest => (dialect, Operand::File(args.len() - rest.len())),
             },
             "env" => (dialect, env_operand(args, unread)),
-            // Its options are not known, so only its name is looked at.
-            _ => return *unread |= self.wrappers.contains(&name) && computed(0),
+            // Its options are not known, so only its name is looked at, and `xargs` may give it the
+            // program that it starts.
+            _ => return *unread |= self.wrappers.contains(&name) && (given || computed(0)),
         };
-        // What comes after the operand is given to the script and does not choose it.
-        let end = match &operand {
-            Operand::Text(range) => range.end,
-            Operand::File(at) => at + 1,
-            Operand::Input => args.len(),
-            Operand::Command(end) => *end,
-        };
-        *unread |= given || computed(end);
         let cmd = name == "cmd";
-        match operand {
-            Operand::Command(_) => {}
-            Operand::Text(range) => {
-                let text = args[range.clone()].join(" ");
-                let empty = args[range].iter().any(String::is_empty);
-                *unread |= text.is_empty() || empty;
-                self.script(call, &text, inner, depth, Some(expands), cmd);
-                // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
-                if cmd && text.contains('^') {
-                    let text = text.replace('^', "");
+        for operand in others.into_iter().chain([operand]) {
+            // What comes after the operand is given to the script and does not choose it.
+            let end = match &operand {
+                Operand::Text(range) => range.end,
+                Operand::File(at) => at + 1,
+                Operand::Input => args.len(),
+                Operand::Command(end) => *end,
+            };
+            call.unread |= given || computed(end);
+            match operand {
+                Operand::Command(_) => {}
+                Operand::Text(range) => {
+                    let text = args[range.clone()].join(" ");
+                    let empty = args[range].iter().any(String::is_empty);
+                    call.unread |= text.is_empty() || empty;
                     self.script(call, &text, inner, depth, Some(expands), cmd);
+                    // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
+                    if cmd && text.contains('^') {
+                        let text = text.replace('^', "");
+                        self.script(call, &text, inner, depth, Some(expands), cmd);
+                    }
                 }
-            }
-            Operand::File(at) if source(&args[at]) != Some("-") => {
-                let file = &args[at];
-                *unread |= file.is_empty() || source(file).is_none();
-                if self.is_forbidden_script(file) {
-                    self.found(call, Rule::AgentIdentity);
+                Operand::File(at) if source(&args[at]) != Some("-") => {
+                    let file = &args[at];
+                    call.unread |= file.is_empty() || source(file).is_none();
+                    if self.is_forbidden_script(file) {
+                        self.found(call, Rule::AgentIdentity);
+                    }
                 }
-            }
-            // No script and no text, or a name of the standard input: the shell reads its input.
-            Operand::File(_) | Operand::Input => {
-                let literal = script.input[at] == Some(true);
-                // A shell that is the whole command, as in `bash --version`, is given no script.
-                let given_script = scope.outer.is_some() || script.commands.len() > 1;
-                let given_input = script.input[at].is_some() || !script.bodies.is_empty();
-                *unread |= !literal && (given_script || given_input);
-                for body in &script.bodies {
-                    self.script(call, body, inner, depth, Some(expands || !literal), cmd);
+                // No script and no text, or a name of the standard input: the shell reads its input.
+                Operand::File(_) | Operand::Input => {
+                    let literal = script.input[at] == Some(true);
+                    // A shell that is the whole command, as in `bash --version`, is given no script.
+                    let given_script = scope.outer.is_some() || script.commands.len() > 1;
+                    let given_input = script.input[at].is_some() || !script.bodies.is_empty();
+                    call.unread |= !literal && (given_script || given_input);
+                    for body in &script.bodies {
+                        self.script(call, body, inner, depth, Some(expands || !literal), cmd);
+                    }
                 }
             }
         }

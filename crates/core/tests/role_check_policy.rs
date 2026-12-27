@@ -1703,3 +1703,88 @@ fn an_option_is_read_as_its_own_shell_does() {
         None,
     );
 }
+
+#[test]
+fn a_program_that_xargs_gives_to_a_wrapper_is_unread() {
+    let policy: toml::Table = DEFAULT_POLICY.parse().expect("default policy");
+    let wrappers = policy["wrappers"].as_array().expect("wrappers");
+    assert!(!wrappers.is_empty());
+    for wrapper in wrappers {
+        let wrapper = wrapper.as_str().expect("name");
+        for command in [
+            format!("echo gh | xargs -I % {wrapper} % pr merge 1"),
+            format!("echo 'tools/commit-as-agent.sh' | xargs -I % {wrapper} %"),
+        ] {
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+        let command = format!("{wrapper} git status");
+        for_every_role(&[&command], Dialect::Posix, None);
+    }
+    for_every_role(
+        &[
+            "echo a.rs | xargs git add",
+            "echo a.rs | xargs -I % cp % .",
+            "echo a.rs | sudo xargs git add",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn the_word_after_the_option_letter_of_ksh_is_read_both_ways() {
+    for (command, expected) in [
+        ("ksh -o 'gh pr merge 1'", Rule::UnparsedCommand),
+        ("ksh -o noglob -o 'gh pr merge 1'", Rule::UnparsedCommand),
+        ("ksh -o tools/commit-as-agent.sh", Rule::AgentIdentity),
+        ("ksh +o tools/commit-as-agent.sh", Rule::AgentIdentity),
+        ("ksh -o tools/commit-as-agent.sh -c ls", Rule::AgentIdentity),
+        ("ksh -co 'gh pr merge 1'", Rule::DirectMerge),
+        ("ksh -c -o 'gh pr merge 1' ls", Rule::DirectMerge),
+        ("ksh -eo noglob -c 'gh pr merge 1'", Rule::DirectMerge),
+        ("ksh -co noglob 'gh pr merge 1'", Rule::DirectMerge),
+        (
+            "ksh -o noglob tools/commit-as-agent.sh",
+            Rule::AgentIdentity,
+        ),
+    ] {
+        for_every_role(&[command], Dialect::Posix, Some(expected));
+    }
+    for_every_role(
+        &[
+            "ksh -o noglob -c 'git status'",
+            "ksh -co noglob 'git status'",
+            "ksh -o noglob -o nounset tools/check.sh",
+            "ksh tools/check.sh -o 'gh pr merge 1'",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_long_name_after_two_dashes_is_read_after_the_letters() {
+    for_every_role(
+        &[
+            "bash -i --norc -c 'git status'",
+            "bash -x --posix -c 'git status'",
+            "bash --norc -i -c 'git status'",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &["bash -x --posix -c 'gh pr merge 1'"],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &[
+            "bash -i -norc -c 'git status'",
+            "bash -i --rcfile x -c 'git status'",
+            "dash -x --posix -c 'git status'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
