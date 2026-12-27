@@ -21,6 +21,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+import inbox_github
 import inbox_schedule
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,7 +79,7 @@ def load_config(path=CONFIG, overrides=None):
         # A custom config written before these sections existed keeps working.
         with open(CONFIG, "rb") as fh:
             defaults = tomllib.load(fh)
-        for section in ("handoff", "counts", "notify", "schedule"):
+        for section in ("handoff", "counts", "notify", "schedule", "check"):
             config[section] = {**defaults[section], **config.get(section, {})}
         return _checked_config(config, overrides)
     except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
@@ -140,6 +141,10 @@ def _checked_config(config, overrides):
         raise InboxError("schedule.task_name must be 1 to 100 letters, digits, spaces, dots, dashes or underscores")
     _positive_int(schedule["interval_minutes"], "schedule.interval_minutes", 1, 1439)
     _positive_int(schedule["time_limit_minutes"], "schedule.time_limit_minutes", 1, 1439)
+    command = config["check"]["gh_command"]
+    if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
+        raise InboxError("check.gh_command must be a list of the program and its leading arguments")
+    _positive_int(config["check"]["gh_timeout_seconds"], "check.gh_timeout_seconds", 1, 120)
     re.compile(config["check"]["denied_path_pattern"], re.I)
     return config
 
@@ -230,6 +235,8 @@ def _valid_item(item):
     if "check" not in item:
         return True
     check = item["check"]
+    if isinstance(check, dict) and "github" in check:
+        return inbox_github.stored(check)
     if not isinstance(check, dict) or not isinstance(check.get("path"), str) or not check["path"].strip():
         return False
     return "pattern" not in check or isinstance(check["pattern"], str)
@@ -674,7 +681,7 @@ def print_notify(config_path, overrides):
     return 0
 
 
-def add(config, text, priority=None, due=None, check_path=None, pattern=None):
+def add(config, text, priority=None, due=None, check_path=None, pattern=None, github=None):
     priority = priority or config["items"]["default_priority"]
     text = text.strip()
     if priority not in config["items"]["priorities"]:
@@ -699,6 +706,13 @@ def add(config, text, priority=None, due=None, check_path=None, pattern=None):
             except re.error as error:
                 raise InboxError("invalid pattern: %s" % error) from None
             check["pattern"] = pattern
+    if github is not None:
+        if check is not None:
+            raise InboxError("an item takes only one check")
+        try:
+            check = inbox_github.build(*github)
+        except inbox_github.CheckError as error:
+            raise InboxError(str(error)) from None
     return sync(config, lambda store: new_item(store, text, priority, due, check)["id"])
 
 
@@ -718,6 +732,8 @@ def denied(path, config):
 
 
 def passes(check, config):
+    if "github" in check:
+        return inbox_github.passes(check, config["check"])
     path = check["path"]
     if denied(path, config):
         return False
@@ -735,10 +751,18 @@ def passes(check, config):
 
 
 def run_checks(config):
-    """Evaluate item checks outside the lock, then close the ones that passed."""
+    """Evaluate item checks outside the lock, then close the ones that passed.
+
+    Returns the closed ids, the warnings and how many checks could not be evaluated.
+    """
     store, _ = snapshot(config)
-    checked = [i for i in open_items(store, config) if i.get("check")]
-    passed = {i["id"]: i["check"] for i in checked if passes(i["check"], config)}
+    passed, failures = {}, []
+    for item in (i for i in open_items(store, config) if i.get("check")):
+        try:
+            if passes(item["check"], config):
+                passed[item["id"]] = item["check"]
+        except inbox_github.CheckError as error:
+            failures.append("check of item %d failed: %s" % (item["id"], capped(one_line(str(error)), 200)))
 
     def operation(current):
         closed = []
@@ -748,7 +772,8 @@ def run_checks(config):
                 closed.append(item["id"])
         return closed
 
-    return sync(config, operation)
+    closed, warnings = sync(config, operation)
+    return closed, failures + warnings, len(failures)
 
 
 def print_scheduled(config_path, overrides):
@@ -760,7 +785,8 @@ def print_scheduled(config_path, overrides):
         if not any(config["paths"][key].exists() for key in ("store", "markdown")):
             print("scheduled: no inbox yet")
             return try_publish_counts(config)
-        closed, warnings = run_checks(config)
+        closed, warnings, failed = run_checks(config)
+        code = 1 if failed else 0
         print("closed %d" % len(closed))
         for warning in warnings:
             print("inbox: warning: %s" % warning, file=sys.stderr)
@@ -806,6 +832,8 @@ def build_parser():
     adding.add_argument("--due")
     adding.add_argument("--check-path")
     adding.add_argument("--check-pattern")
+    adding.add_argument("--check-pr-merged", metavar="OWNER/NAME#NUMBER")
+    adding.add_argument("--check-issue-closed", metavar="OWNER/NAME#NUMBER")
     for name in ("done", "drop"):
         commands.add_parser(name).add_argument("id", type=int)
     listing = commands.add_parser("list")
@@ -843,11 +871,17 @@ def main(argv=None):
             print("inbox: %s" % error, file=sys.stderr)
             return 1
         return 0
-    config = None
+    config, code = None, 0
     try:
         config = load_config(args.config, overrides)
         if args.command == "add":
-            ident, warnings = add(config, args.text, args.priority, args.due, args.check_path, args.check_pattern)
+            given = [("pr_merged", args.check_pr_merged), ("issue_closed", args.check_issue_closed)]
+            github = [pair for pair in given if pair[1] is not None]
+            if len(github) > 1:
+                raise InboxError("an item takes only one check")
+            ident, warnings = add(
+                config, args.text, args.priority, args.due, args.check_path, args.check_pattern, *github
+            )
             print("added %d" % ident)
         elif args.command in ("done", "drop"):
             _, warnings = finish(config, args.id, "done" if args.command == "done" else "dropped")
@@ -865,7 +899,8 @@ def main(argv=None):
             _, warnings = sync(config)
             print("rendered %s" % config["paths"]["markdown"])
         else:
-            closed, warnings = run_checks(config)
+            closed, warnings, failed = run_checks(config)
+            code = 1 if failed else 0
             print("closed %d" % len(closed))
     except (InboxError, OSError) as error:
         print("inbox: %s" % error, file=sys.stderr)
@@ -876,7 +911,7 @@ def main(argv=None):
             try_publish_counts(config)
     for warning in warnings:
         print("inbox: warning: %s" % warning, file=sys.stderr)
-    return 0
+    return code
 
 
 if __name__ == "__main__":
