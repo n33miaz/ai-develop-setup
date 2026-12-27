@@ -152,6 +152,6 @@ identificador desta ferramenta. Ela cobre o ambiente do pai envenenado,
 nomes sensíveis em `allow` e `set`, erros sem o conteúdo da entrada e a validação
 de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
-conteúdo da carga. `tests/compaction_hook.rs` executa o programa do hook em pastas
+conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
 próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
 programa do hook de papel com cargas sintéticas.
