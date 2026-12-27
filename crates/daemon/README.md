@@ -336,7 +336,10 @@ texto, mesmo que ele ainda não tivesse sido digitado; o dono escreve nela ou a 
 `queue.stop` não cancela o texto de uma sessão já aberta. O texto da tarefa nunca vai para as
 mensagens de diagnóstico do daemon.
 
-O id da sessão é `queue:<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
+O id da sessão é `queue:<id do evento>`, com o id aleatório do evento
+`queue.task_state_changed:2` que leva a tarefa a `running`, gravado antes do pedido ao host. Ao
+reiniciar, o daemon só procura e fecha ids lidos desse registro; uma sessão com outro id, mesmo com
+o prefixo, fica como está. Um início gravado na versão 1 do evento não nomeia sessão. `queue.get` o
 devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
 `session/<id>`, escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
 das tarefas que o log mostra em `running`, antes de despachar qualquer outra. Sessão viva é

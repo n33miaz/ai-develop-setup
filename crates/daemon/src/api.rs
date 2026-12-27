@@ -6,9 +6,7 @@ use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands, SessionList};
-use crate::queue::{
-    DisabledQueue, QUEUE_SESSION_PREFIX, QueueControl, TaskOutcome, task_session_id,
-};
+use crate::queue::{DisabledQueue, QUEUE_SESSION_PREFIX, QueueControl, TaskOutcome};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
     CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
@@ -555,8 +553,8 @@ struct Service {
     waiting_queues: Vec<CommonIdV1>,
     /// A queue task did not open: the loop reads the waiting commands before another one starts.
     commands_first: bool,
-    /// Tasks already `running` in the log whose session the host had no room for, at most one per
-    /// queue: the same attempt opens later.
+    /// Tasks already `running` in the log whose session the host had no room for, or whose session
+    /// id could not be read, at most one per queue: the same attempt opens later.
     refused_opens: Vec<RecordQueueTaskV3>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
     unrecorded: Vec<((CommonIdV1, CommonIdV1), TaskOutcome)>,
@@ -588,12 +586,18 @@ impl Service {
         let (queue, id) = (self.queue.clone(), queue_id.clone());
         let refused = self.refused_opens.iter().find(|task| task.queue_id == id);
         let (refused, again) = (refused.cloned(), refused.is_some());
-        let claim = move || match refused {
-            Some(task) => Ok(queue.is_enabled(&id)?.then_some(task)),
-            None => queue.dispatch_next(&id),
+        let claim = move || {
+            let task = match refused {
+                Some(task) => queue.is_enabled(&id)?.then_some(task),
+                None => queue.dispatch_next(&id)?,
+            };
+            Ok(task.map(|task| {
+                let session = queue.session_ids().map(|mut ids| ids.remove(&task.id));
+                (task, session)
+            }))
         };
-        let task = match tokio::task::spawn_blocking(claim).await {
-            Ok(Ok(Some(task))) => task,
+        let (task, session) = match tokio::task::spawn_blocking(claim).await {
+            Ok(Ok(Some(claimed))) => claimed,
             Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
             Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
                 // Recoverable: the queue keeps its place and is tried again later.
@@ -608,8 +612,17 @@ impl Service {
             }
         };
         self.refused_opens.retain(|refused| refused.id != task.id);
+        if matches!(session, Err(ApiError::Storage | ApiError::StorageBusy)) {
+            // Claimed and not opened: the same attempt opens once its record is read.
+            eprintln!("ads-daemon: queue dispatch deferred");
+            self.refused_opens.push(task);
+            self.wait_for_dispatch(queue_id);
+            self.arm_queue_retry();
+            return Ok(());
+        }
         let run = (queue_id.clone(), task.id.clone());
-        let opened = match (task_session_id(&task), new_id()) {
+        let session = session.and_then(|id| id.ok_or(ApiError::Invalid));
+        let opened = match (session, new_id()) {
             (Ok(session_id), Ok(key)) => {
                 let session_id = session_id.as_str().to_owned();
                 let params = json!({"session_id": session_id, "harness": task.tool, "workdir_alias": task.workspace_alias, "cols": self.config.queue_session_cols, "rows": self.config.queue_session_rows, "_meta": {"idempotency_key": key, "origin": "local"}});
@@ -738,7 +751,8 @@ impl Service {
     /// while that request waits.
     async fn recover_running(&mut self) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
-        let started = tokio::task::spawn_blocking(move || queue.started_tasks())
+        let read = move || Ok((queue.started_tasks()?, queue.session_ids()?));
+        let (started, mut session_ids) = tokio::task::spawn_blocking(read)
             .await
             .map_err(|_| ApiError::Invalid)??;
         let (tasks, ended): (Vec<_>, Vec<_>) = started
@@ -747,7 +761,7 @@ impl Service {
         // An earlier run may have ended a task without the host confirming its session closed.
         let mut leftovers: Vec<_> = ended
             .iter()
-            .filter_map(|task| task_session_id(task).ok())
+            .filter_map(|task| session_ids.remove(&task.id))
             .filter(|id| !self.sessions.contains_key(id.as_str()))
             .collect();
         if tasks.is_empty() {
@@ -783,7 +797,7 @@ impl Service {
         }
         let mut settled = true;
         for task in tasks {
-            let session_id = task_session_id(&task).ok();
+            let session_id = session_ids.remove(&task.id);
             // Adopted by an earlier attempt that stopped at another task.
             if session_id
                 .as_ref()
