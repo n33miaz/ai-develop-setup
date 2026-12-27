@@ -1,25 +1,7 @@
 //! Builds a private committed image without SQLite accessing the source files.
 use crate::StorageError;
+use crate::wal::{End, FRAME_HEADER, Frames, HEADER, WalError};
 use std::{fs::File, io::Read, path::Path};
-
-fn word(bytes: &[u8]) -> u32 {
-    u32::from_be_bytes(bytes[..4].try_into().unwrap())
-}
-
-fn checksum(bytes: &[u8], mut sum: [u32; 2], big: bool) -> [u32; 2] {
-    for pair in bytes.chunks_exact(8) {
-        let read = |b: &[u8]| {
-            if big {
-                u32::from_be_bytes(b.try_into().unwrap())
-            } else {
-                u32::from_le_bytes(b.try_into().unwrap())
-            }
-        };
-        sum[0] = sum[0].wrapping_add(read(&pair[..4])).wrapping_add(sum[1]);
-        sum[1] = sum[1].wrapping_add(read(&pair[4..])).wrapping_add(sum[0]);
-    }
-    sum
-}
 
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>, StorageError> {
     let file = File::open(path)?;
@@ -68,28 +50,15 @@ fn wal_path(path: &Path) -> std::path::PathBuf {
     wal.into()
 }
 
-/// Validates the 32-byte WAL header; returns checksum byte order and seed.
-fn wal_header(wal: &[u8], page: usize) -> Result<(bool, [u32; 2]), StorageError> {
-    let magic = word(wal);
-    if ![0x377f0682, 0x377f0683].contains(&magic)
-        || word(&wal[4..]) != 3_007_000
-        || word(&wal[8..]) as usize != page
-    {
-        return Err(StorageError::Corrupt);
-    }
-    let big = magic == 0x377f0683;
-    let sum = checksum(&wal[..24], [0, 0], big);
-    if sum != [word(&wal[24..]), word(&wal[28..])] {
-        return Err(StorageError::Corrupt);
-    }
-    Ok((big, sum))
-}
-
-fn fill(reader: &mut impl Read, buffer: &mut [u8]) -> Result<bool, StorageError> {
-    match reader.read_exact(buffer) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(error) => Err(error.into()),
+/// Refuses any header that SQLite would ignore, and pages of another size.
+fn frames<R: Read>(wal: R, page: usize) -> Result<Option<Frames<R>>, StorageError> {
+    match Frames::open(wal) {
+        Ok(Some(frames)) if frames.page_size() != page => Err(StorageError::Corrupt),
+        Ok(frames) => Ok(frames),
+        Err(WalError::Io(error)) => Err(error.into()),
+        Err(WalError::NotALog | WalError::Damaged | WalError::Version { .. }) => {
+            Err(StorageError::Corrupt)
+        }
     }
 }
 
@@ -105,71 +74,42 @@ pub(crate) fn check_product_wal(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let mut reader = std::io::BufReader::new(file);
-    let mut header = [0; 32];
-    if !fill(&mut reader, &mut header)? {
+    let Some(mut frames) = frames(std::io::BufReader::new(file), page)? else {
         return Ok(None);
-    }
-    let (big, mut sum) = wal_header(&header, page)?;
-    let mut frame = vec![0; 24 + page];
+    };
     let mut pending_identity = None;
     let mut committed_identity = None;
-    loop {
-        if !fill(&mut reader, &mut frame)? {
-            return Ok(committed_identity);
-        }
-        let next = checksum(&frame[24..], checksum(&frame[..8], sum, big), big);
-        if next != [word(&frame[16..]), word(&frame[20..])]
-            || word(&frame) == 0
-            || frame[8..16] != header[16..24]
-        {
-            break;
-        }
-        sum = next;
-        if word(&frame) == 1 {
+    while let Some(frame) = frames.read()? {
+        if frame.page == 1 {
             pending_identity = Some((
-                i32::from_be_bytes(frame[92..96].try_into().unwrap()),
-                i32::from_be_bytes(frame[84..88].try_into().unwrap()),
+                i32::from_be_bytes(frame.content[68..72].try_into().unwrap()),
+                i32::from_be_bytes(frame.content[60..64].try_into().unwrap()),
             ));
         }
-        if word(&frame[4..]) != 0 {
+        if frame.commit != 0 {
             committed_identity = pending_identity;
         }
     }
-    while fill(&mut reader, &mut frame)? {
-        // After a break, a current-salt commit marker is evidence of possible loss.
-        if frame[8..16] == header[16..24] && word(&frame[4..]) != 0 {
-            return Err(StorageError::Corrupt);
-        }
+    // After a break, a current-salt commit marker is evidence of possible loss.
+    if frames.commit_after_end()? {
+        return Err(StorageError::Corrupt);
     }
     Ok(committed_identity)
 }
 
 fn overlay(image: &mut Vec<u8>, wal: &[u8], page: usize, limit: usize) -> Result<(), StorageError> {
-    if wal.len() < 32 {
+    let Some(mut frames) = frames(wal, page)? else {
         return Ok(());
+    };
+    let (mut count, mut committed) = (0, None);
+    while let Some(frame) = frames.read()? {
+        count += 1;
+        if frame.commit != 0 {
+            committed = Some((count, frame.commit as usize));
+        }
     }
-    let (big, mut sum) = wal_header(wal, page)?;
-    let mut frames = Vec::new();
-    let mut committed = None;
-    for frame in wal[32..].chunks_exact(24 + page) {
-        if frame[8..16] != wal[16..24] {
-            break;
-        }
-        let next = checksum(&frame[24..], checksum(&frame[..8], sum, big), big);
-        if next != [word(&frame[16..]), word(&frame[20..])] {
-            break;
-        }
-        let number = word(frame) as usize;
-        if number == 0 {
-            return Err(StorageError::Corrupt);
-        }
-        frames.push((number, &frame[24..]));
-        sum = next;
-        let pages = word(&frame[4..]) as usize;
-        if pages != 0 {
-            committed = Some((frames.len(), pages));
-        }
+    if frames.end() == Some(End::PageZero) {
+        return Err(StorageError::Corrupt);
     }
     if let Some((count, pages)) = committed {
         let size = pages
@@ -182,9 +122,10 @@ fn overlay(image: &mut Vec<u8>, wal: &[u8], page: usize, limit: usize) -> Result
                 .map_err(|_| StorageError::Full)?;
         }
         image.resize(size, 0);
-        for (number, bytes) in frames.into_iter().take(count) {
+        for frame in wal[HEADER..].chunks_exact(FRAME_HEADER + page).take(count) {
+            let number = u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize;
             if number <= pages {
-                image[(number - 1) * page..number * page].copy_from_slice(bytes);
+                image[(number - 1) * page..number * page].copy_from_slice(&frame[FRAME_HEADER..]);
             }
         }
     }
