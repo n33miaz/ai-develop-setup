@@ -270,9 +270,11 @@ fn is_device_path(path: &str) -> bool {
 /// Accepts one plain command: no quoting, escaping, chaining, redirection,
 /// expansion or globbing, so that words are the arguments the program gets.
 fn parse(command: &str) -> Option<Parsed<'_>> {
-    if !command
-        .chars()
-        .all(|c| c.is_alphanumeric() || " \t-_./:=+%~".contains(c))
+    // `cmd.exe` replaces what is between two `%`, even in different words.
+    if command.matches('%').count() > 1
+        || !command
+            .chars()
+            .all(|c| c.is_alphanumeric() || " \t-_./:=+%~".contains(c))
     {
         return None;
     }
@@ -309,16 +311,26 @@ fn parse(command: &str) -> Option<Parsed<'_>> {
 }
 
 /// The parts of an argument that may be a path: all of it unless it is an option, the value of
-/// an option, and what follows a colon (`HEAD:file`, `-L1:file`).
+/// an option, and what follows a colon (`HEAD:file`, `-L1:file`). Short options can be grouped
+/// (`-wOfile`), so a joined value may start after any of the first letters.
 fn path_values(arg: &str, only_paths: bool) -> impl Iterator<Item = &str> {
     let option = arg.starts_with('-');
     let whole = (!option || only_paths).then_some(arg);
     let value = arg.split_once('=').filter(|_| option).map(|(_, v)| v);
+    let group = arg.strip_prefix('-').unwrap_or_default();
+    let letters = group.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let joined = (1..=letters)
+        .filter(move |_| !only_paths)
+        .map(move |end| &group[end..]);
     let after_colon = arg
-        .rsplit_once(':')
-        .filter(|(before, _)| !names_drive(before, option))
-        .map(|(_, path)| path);
-    [whole, value, after_colon].into_iter().flatten()
+        .match_indices(':')
+        .filter(move |(at, _)| !names_drive(&arg[..*at], option))
+        .map(|(at, _)| &arg[at + 1..]);
+    whole
+        .into_iter()
+        .chain(value)
+        .chain(joined)
+        .chain(after_colon)
 }
 
 /// Whether the text before a colon ends in a drive, which `join` reads with the path.
@@ -506,7 +518,7 @@ mod tests {
                 "{command}"
             );
         }
-        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:%s"] {
+        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:sub"] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
                 Ok(()),
