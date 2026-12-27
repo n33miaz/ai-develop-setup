@@ -154,7 +154,6 @@ fn coauthor_trailers_are_denied_for_every_role() {
             "git commit --trailer 'Co-authored-by=A <a@example.com>' -m x",
             "git commit -m \"$(cat <<'EOF'\nfix: x\n\nCo-Authored-By: A\nEOF\n)\"",
             "git commit -F - <<'EOF'\nfix: x\n\nCo-authored-by: A\nEOF",
-            "printf 'x\\n\\nCo-authored-by: A' | git commit -F -",
         ],
         Dialect::Posix,
         Some(Rule::CoauthorTrailer),
@@ -172,7 +171,6 @@ fn coauthor_trailers_from_substitutions_are_denied() {
         &[
             "git commit -m \"$(echo 'Co-authored-by: A <a@example.com>')\"",
             "git commit -m 'fix: x' -m \"$(printf 'Co-authored-by: A')\"",
-            "git commit -m \"fix: x$(printf '\\n\\nCo-authored-by: A')\"",
             "git commit -m 'fix: x' $(echo 'Co-authored-by: A <a@example.com>')",
             "git commit -m \"`echo 'Co-authored-by: A'`\"",
             "git commit --trailer=\"$(echo Co-authored-by: A)\" -m x",
@@ -191,10 +189,10 @@ fn coauthor_trailers_from_substitutions_are_denied() {
     for_every_role(
         &[
             "git commit -m \"$(cat notes.txt)\"",
-            "git log --grep 'Co-authored-by:' && git commit -m \"$(date)\"",
+            "git commit -m \"$(date)\"",
         ],
         Dialect::Posix,
-        None,
+        Some(Rule::UnparsedCommand),
     );
 }
 
@@ -407,26 +405,6 @@ fn every_path_component_is_normalized() {
 }
 
 #[test]
-fn composed_trailers_are_read_as_printed() {
-    for_every_role(
-        &[
-            "git commit -m \"$(printf '%s: %s' Co-authored-by A)\"",
-            "git commit -m \"$(printf 'fix: x\n\nCo-authored-%s: %s' by A)\"",
-            "git commit -m \"$(printf '%s\n' 'fix: x' '' Co-authored-by:A)\"",
-            "git commit -m \"$(echo Co-authored-by : A)\"",
-            "printf '%s: %s' Co-authored-by A | git commit -F -",
-        ],
-        Dialect::Posix,
-        Some(Rule::CoauthorTrailer),
-    );
-    for_every_role(
-        &["git commit -m \"$(printf '%s %s' Co-authored-by A)\""],
-        Dialect::Posix,
-        None,
-    );
-}
-
-#[test]
 fn a_commit_reads_only_the_substitutions_that_reach_it() {
     for_every_role(
         &[
@@ -487,7 +465,6 @@ fn a_value_from_another_command_reaches_a_commit_that_expands_or_reads_a_file() 
         &[
             "m=\"$(echo 'Co-authored-by: A')\"; git commit -m summary",
             "export m=\"$(echo 'Co-authored-by: A')\"; git commit -mFix",
-            "echo 'Co-authored-by: A'; git commit -m \"$m\"",
         ],
         Dialect::Posix,
         None,
@@ -702,184 +679,6 @@ fn a_literal_value_does_not_take_up_an_unrelated_trailer() {
 }
 
 #[test]
-fn an_argument_that_names_printf_prints_nothing() {
-    for_every_role(
-        &["git commit -m \"$(true printf '%s: %s' Co-authored-by A)\""],
-        Dialect::Posix,
-        None,
-    );
-}
-
-#[test]
-fn printed_output_is_joined_and_read_from_clusters() {
-    for_every_role(
-        &[
-            "git commit -m \"$(printf Co-authored-by; printf ': A')\"",
-            "git commit -m \"$(echo -n Co-authored-by && printf ': A')\"",
-            "git commit -m \"$(timeout 5 printf '%s: %s' Co-authored-by A)\"",
-            "git commit -m \"$(printf '%b: %s' 'fix\\n\\nCo-authored-by' A)\"",
-            "printf '%s: %s' Co-authored-by A | git commit -aF-",
-            "printf '%s: %s' Co-authored-by A | git commit -aF -",
-        ],
-        Dialect::Posix,
-        Some(Rule::CoauthorTrailer),
-    );
-    for_every_role(
-        &["git commit -m \"$(Write-Output Co-authored-by; Write-Output ': A')\""],
-        Dialect::Powershell,
-        Some(Rule::CoauthorTrailer),
-    );
-}
-
-#[test]
-fn commit_text_outside_the_printf_subset_is_unread() {
-    let conversions = [
-        "%d",
-        "%i",
-        "%o",
-        "%u",
-        "%x",
-        "%X",
-        "%e",
-        "%E",
-        "%f",
-        "%F",
-        "%g",
-        "%G",
-        "%a",
-        "%A",
-        "%c",
-        "%q",
-        "%Q",
-        "%n",
-        "%(%Y)T",
-        "%ls",
-        "%5s",
-        "%-5s",
-        "%05d",
-        "%+d",
-        "% d",
-        "%#x",
-        "%.3s",
-        "%.*s",
-        "%*s",
-        "%.0d",
-        "%.0ld",
-        "%1$s",
-        "%.2b",
-        "%",
-        "\\a",
-        "\\b",
-        "\\c",
-        "\\e",
-        "\\f",
-        "\\r",
-        "\\t",
-        "\\v",
-        "\\\\",
-        "\\\"",
-        "\\072",
-        "\\x3a",
-        "\\u003a",
-        "\\U0000003a",
-        "\\",
-    ];
-    for part in conversions {
-        let command = format!("git commit -m \"$(printf 'fix {part}' 1 A)\"");
-        for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
-    }
-    for_every_role(
-        &[
-            "git commit -m \"$(printf '%.14s: %s' Co-authored-byEXTRA A)\"",
-            "git commit -m \"$(printf '%.*s: %s' 14 Co-authored-byEXTRA A)\"",
-            "git commit -m \"$(printf '%.*s: %s' 0xe Co-authored-byEXTRA A)\"",
-            "git commit -m \"$(printf '%.0d%s: %s' 0 Co-authored-by A)\"",
-            "git commit -m \"$(printf '%.0ld%s: %s' 0 Co-authored-by A)\"",
-            "git commit -m \"$(printf %b 'Co-authored-by\\x3a A')\"",
-            "git commit -m \"$(printf -v m fix)\"",
-            "git commit -m \"$(echo -e 'Co-authored-by\\x3a A')\"",
-        ],
-        Dialect::Posix,
-        Some(Rule::UnparsedCommand),
-    );
-    for_every_role(
-        &[
-            "git commit -m \"$(printf '%s: 100%%\\n' fix)\"",
-            "git commit -m \"$(printf '%s' 'keep a\\tb')\"",
-            "git commit -m \"$(printf -- '%b' 'fix\\n')\"",
-        ],
-        Dialect::Posix,
-        None,
-    );
-}
-
-#[test]
-fn options_of_echo_are_read_or_leave_the_commit_text_unread() {
-    for_every_role(
-        &[
-            "git commit -m \"$(echo -ne Co-authored-by; echo ': A')\"",
-            "git commit -m \"$(echo -en 'Co-authored-by'; echo ': A')\"",
-            "git commit -m \"$(echo -n -E Co-authored-by; echo ': A')\"",
-        ],
-        Dialect::Posix,
-        Some(Rule::CoauthorTrailer),
-    );
-    for_every_role(
-        &["git commit -m \"$(echo - fix; echo -x fix)\""],
-        Dialect::Posix,
-        None,
-    );
-    for_every_role(
-        &[
-            "git commit -m \"$(Write-Output -InputObject Co-authored-by; Write-Output ': A')\"",
-            "git commit -m \"$(echo -InputObject Co-authored-by; echo ': A')\"",
-            "git commit -m \"$(Write-Output \u{2013}InputObject Co-authored-by)\"",
-        ],
-        Dialect::Powershell,
-        Some(Rule::UnparsedCommand),
-    );
-}
-
-#[test]
-fn a_wrapper_with_two_printing_words_leaves_the_commit_text_unread() {
-    for_every_role(
-        &[
-            "git commit -m \"$(env -u echo printf '%s: %s' Co-authored-by A)\"",
-            "git commit -m \"$(env -u printf printf '%s: %s' Co-authored-by A)\"",
-        ],
-        Dialect::Posix,
-        Some(Rule::UnparsedCommand),
-    );
-}
-
-#[test]
-fn unread_output_counts_only_for_a_commit_it_can_reach() {
-    let format = format!("{}%s: %s", "x".repeat(8000));
-    let filler = " a".repeat(280);
-    let long = format!("printf '{format}\\n'{filler} Co-authored-by A");
-    for unread in [long.as_str(), "printf '%5d' 1", "env -u echo printf x"] {
-        for command in [
-            "git commit -m \"$(X)\"",
-            "X | git commit -F -",
-            "X > notes; git commit -F notes",
-            "m=\"$(X)\"; git commit -m \"$m\"",
-            "git commit -F - <<END\n$(X)\nEND",
-        ] {
-            let command = command.replace('X', unread);
-            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
-        }
-        for command in [
-            "X",
-            "X; git commit -m fix",
-            "echo \"$(X)\"; git commit -m \"$(echo fix)\"",
-        ] {
-            let command = command.replace('X', unread);
-            for_every_role(&[&command], Dialect::Posix, None);
-        }
-    }
-}
-
-#[test]
 fn long_commit_options_cut_short_take_their_value() {
     // Each option that takes a value, with the shortest form git accepts.
     for option in [
@@ -913,27 +712,6 @@ fn long_commit_options_cut_short_take_their_value() {
         Dialect::Posix,
         Some(Rule::CommitFlag),
     );
-}
-
-#[test]
-fn a_template_or_a_name_of_standard_input_is_a_source_of_the_message() {
-    let mut commands = Vec::new();
-    for option in ["-t ", "-at", "--te ", "--template=", "-F ", "--fil "] {
-        for writes in [
-            "printf '%s: %s' Co-authored-by A",
-            "echo \"$(printf '%s: %s' Co-authored-by A)\"",
-        ] {
-            commands.push(format!("{writes} > notes; git commit {option}notes"));
-        }
-    }
-    for input in ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] {
-        commands.push(format!(
-            "printf '%s: %s' Co-authored-by A | git commit -F {input}"
-        ));
-    }
-    for command in commands {
-        for_every_role(&[&command], Dialect::Posix, Some(Rule::CoauthorTrailer));
-    }
 }
 
 #[test]
@@ -1002,56 +780,6 @@ fn output_that_enters_a_nested_shell_leaves_its_commit_unread() {
 }
 
 #[test]
-fn an_escape_of_echo_is_unread() {
-    for text in [
-        "Co-authored-by\\072 A",
-        "Co-authored-by\\c",
-        "fix\\tb",
-        "fix\\",
-        "fix\\nmore",
-        "fix\\nCo-authored-by: A",
-    ] {
-        for options in ["", "-n ", "-E ", "-e "] {
-            let command = format!("git commit -m \"$(echo {options}'{text}'; echo ': A')\"");
-            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
-        }
-    }
-    for_every_role(
-        &["sh -c 'git commit -m \"$(echo '\\''Co-authored-by\\072 A'\\'')\"'"],
-        Dialect::Posix,
-        Some(Rule::UnparsedCommand),
-    );
-    for_every_role(&["echo 'a\\tb'; git commit -m fix"], Dialect::Posix, None);
-    for_every_role(
-        &["git commit -m \"$(echo 'fix a\\tb')\""],
-        Dialect::Powershell,
-        None,
-    );
-}
-
-#[test]
-fn output_of_xargs_is_unread() {
-    for_every_role(
-        &[
-            "git commit -m \"$(echo Co-authored-by | xargs printf '%s: A')\"",
-            "git commit -m \"$(echo Co-authored-by | xargs -I{} printf '%s: A' {})\"",
-            "git commit -m \"$(echo Co-authored-by | timeout 5 xargs printf '%s: A')\"",
-            "git commit -m \"$(printf 'Co-authored-by\\n: A' | xargs)\"",
-        ],
-        Dialect::Posix,
-        Some(Rule::UnparsedCommand),
-    );
-    for_every_role(
-        &[
-            "ls | xargs echo; git commit -m fix",
-            "git commit -m \"$(echo xargs)\"",
-        ],
-        Dialect::Posix,
-        None,
-    );
-}
-
-#[test]
 fn a_field_completed_by_the_outer_shell_leaves_the_commit_unread() {
     for_every_role(
         &[
@@ -1104,7 +832,6 @@ fn only_the_command_that_starts_a_nested_shell_counts_for_its_commit() {
         "bash -c \"sh -c 'git commit -m ok'\"",
         "eval 'git commit -m ok'",
         "bash <<'END'\ngit commit -m ok\nEND",
-        "bash -c 'git commit -m \"$(echo ok)\"'",
     ] {
         for command in [format!("{nested}\n{around}"), format!("{around}\n{nested}")] {
             for_every_role(&[&command], Dialect::Posix, None);
@@ -1133,4 +860,255 @@ fn a_nested_script_without_a_commit_may_take_anything() {
         Dialect::Posix,
         None,
     );
+}
+
+const REFUSED: [Option<Rule>; 2] = [Some(Rule::CoauthorTrailer), Some(Rule::UnparsedCommand)];
+
+fn is_refused(commands: &[&str], dialect: Dialect) {
+    for command in commands {
+        for role in ROLES {
+            let found = run(role, true, command, dialect);
+            assert!(REFUSED.contains(&found), "{role:?} {command} {found:?}");
+        }
+    }
+}
+
+#[test]
+fn text_expanded_by_an_outer_here_string_is_refused() {
+    is_refused(
+        &[
+            "@\"\ngit commit -m '${p}by: A'\n\"@ | pwsh -Command -",
+            "@\"\ngit commit -m '${p}by: A'\n\"@ | pwsh",
+            "@\"\ngit commit -m '$(Get-Text)by: A'\n\"@ | bash",
+            "git commit -m @\"\nfix\n\nCo-authored`-by: A\n\"@",
+        ],
+        Dialect::Powershell,
+    );
+}
+
+#[test]
+fn text_printed_by_echo_with_options_is_refused() {
+    is_refused(
+        &[
+            "git commit -m \"$(echo -ne fix; printf Co-authored-; printf 'by: A')\"",
+            "git commit -m \"$(echo -e -n fix; printf Co-authored-; printf 'by: A')\"",
+            "echo -e -n 'fix' | git commit -F -",
+        ],
+        Dialect::Posix,
+    );
+}
+
+#[test]
+fn text_next_to_a_substitution_is_refused() {
+    is_refused(
+        &[
+            "git commit -m \"$(printf Co-authored-)by: A\"",
+            "git commit -m \"fix$(printf '\\n\\n')Co-authored-by: A\"",
+            "git commit -m \"$(cat <<'EOF'\nCo-authored-\nEOF\n)by: A\"",
+            "git commit -m \"Co-authored-$(cat <<'EOF'\nby: A\nEOF\n)\"",
+        ],
+        Dialect::Posix,
+    );
+}
+
+#[test]
+fn text_joined_from_several_commands_is_refused() {
+    is_refused(
+        &[
+            "{ printf Co-authored-; printf 'by: A'; } | git commit -F -",
+            "(printf Co-authored-; printf 'by: A') | git commit -F -",
+            "printf Co-authored- > notes; printf 'by: A' >> notes; git commit -F notes",
+            "printf Co-authored- > notes; printf 'by: A' >> notes; git commit -t notes",
+            "a=$(printf Co-authored-); b=$(printf 'by: A'); git commit -m \"$a$b\"",
+        ],
+        Dialect::Posix,
+    );
+}
+
+#[test]
+fn text_that_cmd_expands_is_refused() {
+    for (command, dialect) in [
+        ("cmd /c 'git commit -m \"%P%by: A\"'", Dialect::Powershell),
+        (
+            "cmd /v:on /c 'git commit -m \"!P!by: A\"'",
+            Dialect::Powershell,
+        ),
+        ("cmd //c 'git commit -m \"%P%by: A\"'", Dialect::Posix),
+        (
+            "cmd <<'EOF'\ngit commit -m \"%P%by: A\"\nEOF",
+            Dialect::Posix,
+        ),
+        ("git commit --% -m \"%P%by: A\"", Dialect::Powershell),
+    ] {
+        is_refused(&[command], dialect);
+    }
+}
+
+#[test]
+fn text_from_a_variable_that_printf_fills_is_refused() {
+    is_refused(
+        &["printf -v m '%s-by: A' Co-authored; git commit -m \"$m\""],
+        Dialect::Posix,
+    );
+}
+
+#[test]
+fn text_from_the_other_name_of_write_output_is_refused() {
+    is_refused(
+        &[
+            "git commit -m \"$(write Co-authored-by; write ': A')\"",
+            "write Co-authored-by ': A' | git commit -F -",
+        ],
+        Dialect::Powershell,
+    );
+}
+
+#[test]
+fn an_option_without_a_literal_value_is_refused() {
+    is_refused(
+        &[
+            "git commit -m (Write-Output 'Co-authored-by: A')",
+            "git commit -m @('fix', 'Co-authored-by: A')",
+            "git commit -m fix (Write-Output '-mCo-authored-by: A')",
+            "git commit -m {Co-authored-by: A}",
+            "git commit -m 'fix','-mCo-authored-by: A'",
+        ],
+        Dialect::Powershell,
+    );
+    for_every_role(
+        &["git commit -m", "git commit -am", "git commit --message"],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn literal_commit_text_is_allowed() {
+    for_every_role(
+        &[
+            "git commit -m 'fix: x'",
+            "git commit -m 'fix: x' -m \"why: it broke\" -m plain",
+            "git commit -m \"$(cat <<'EOF'\nfix: $x `y`\n\nbody\nEOF\n)\"",
+            "git add . && git commit -m \"$(cat <<-\"EOF\"\n\tfix: x\n\tEOF\n)\" && git status",
+            "git commit -F - <<'EOF'\nfix: $x\nEOF",
+            "git commit -F- <<'EOF' 2>&1\nfix: x\nEOF",
+            "git commit --file=- <<< 'fix: x'",
+            "git commit -F - <<EOF\nfix: x\nEOF",
+            "cat <<EOF\n$x\nEOF\ngit commit -F - <<'EOF'\nfix: x\nEOF",
+            "git commit -F notes",
+            "git commit -t notes",
+            "cd repo && git add a && git commit -F notes 2>&1 > /dev/null",
+            "git commit -F notes < other",
+            "git commit -t notes -m 'a\\nCo-authored-by: b'",
+            "git commit -m fix > \"$log\"",
+            "echo fix > notes; git commit -m fix",
+            "> \"$(printf '%5d' 1)\"; git commit -m fix",
+            "case x in \"$(printf '%5d' 1)\") git commit -m fix;; esac",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &[
+            "git commit -m @'\nfix: $x\n\nbody\n'@",
+            "$out = git commit -m 'fix: x' 2>&1",
+            "if ($ready) { git commit -m 'fix: x' }",
+            "cmd /c 'git commit -m \"fix: x\"'",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn only_a_whole_quoted_cat_is_read_in_a_substitution() {
+    for word in [
+        "\"$(cat <<EOF\n$x\nEOF\n)\"",
+        "$(cat <<'EOF'\nfix\nEOF\n)",
+        "\"$(cat <<'EOF' notes\nfix\nEOF\n)\"",
+        "\"$(cat <<'EOF' < notes\nfix\nEOF\n)\"",
+        "\"$(cat <<'EOF' | sed s/a/b/\nfix\nEOF\n)\"",
+        "\"$(cat <<'EOF'\nfix\nEOF\ndate)\"",
+        "\"$(cat <<'EOF'\n--author=A\nEOF\n)\"",
+        "\"$(cat <<'EOF'\nfix\nEOF\n)\"\"$x\"",
+        "\"$x\"\"$(cat <<'EOF'\nfix\nEOF\n)\"",
+    ] {
+        let command = format!("git commit -m {word}");
+        for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+    }
+}
+
+#[test]
+fn standard_input_is_read_only_from_literal_text_of_the_commit() {
+    for_every_role(
+        &[
+            "git commit -F -",
+            "git commit -F - < notes",
+            "git commit -F - <<'EOF' < notes\nfix\nEOF",
+            "date | git commit -F - 3<<'EOF'\nfix\nEOF",
+            "git commit -F - <<EOF\n$x\nEOF",
+            "git commit --fil - <<< \"$x\"",
+            "git commit -F /dev/stdin <<< \"$x\"",
+            "cat <<'EOF' | git commit -F -\nfix\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_message_file_is_not_read_beside_a_command_that_may_write_it() {
+    for option in ["-F ", "-aF", "--file=", "--fil ", "-t ", "-at", "--te "] {
+        for other in [
+            "date > notes",
+            "date >& notes",
+            "cd x 2>> notes",
+            "tee notes",
+            "echo x",
+        ] {
+            let command = format!("{other}; git commit {option}notes");
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+    }
+    for input in ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] {
+        let command = format!("printf '%s: %s' Co-authored-by A | git commit -F {input}");
+        for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+    }
+}
+
+#[test]
+fn a_commit_that_xargs_completes_is_unread() {
+    for_every_role(
+        &[
+            "echo fix | xargs git commit -m",
+            "echo fix | xargs -I{} git commit -m {}",
+            "echo fix | xargs -I{} bash -c 'git commit -m {}'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_seen_trailer_is_named_when_the_rest_is_unread() {
+    for_every_role(
+        &[
+            "git commit -m \"$x\" -m 'Co-authored-by: A'",
+            "echo 'Co-authored-by: A' | git commit -F -",
+            "echo 'Co-authored-by: A' > notes; git commit -F notes",
+        ],
+        Dialect::Posix,
+        Some(Rule::CoauthorTrailer),
+    );
+}
+
+#[test]
+fn an_unread_commit_is_told_how_to_give_its_message() {
+    let policy = policy();
+    let session = policy.session(Role::Worker, None);
+    let decision = policy.evaluate_command(session, "git commit -m \"$(date)\"", Dialect::Posix);
+    let Decision::Deny { reason, .. } = decision else {
+        panic!("{decision:?}");
+    };
+    assert!(reason.contains("literally") && reason.contains("git commit -F <file>"));
 }

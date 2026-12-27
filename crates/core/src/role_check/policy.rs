@@ -13,6 +13,18 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.t
 /// Substitutions and nested shells deeper than this count as unread.
 const DEPTH: u32 = 8;
 
+/// Commands that write no text into a file, so a commit beside them may read its message from one.
+const QUIET: [&str; 8] = [
+    "cd",
+    "git add",
+    "git commit",
+    "git push",
+    "git status",
+    "remove-item",
+    "rm",
+    "set-location",
+];
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -68,7 +80,10 @@ fn guidance(rule: Rule) -> &'static str {
         Rule::CoauthorTrailer => "remove the co-author trailer from the commit message",
         Rule::CommitFlag => "remove the forbidden option from the commit",
         Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
-        Rule::UnparsedCommand => "the command could not be read in full; write it more simply",
+        Rule::UnparsedCommand => {
+            "the command could not be read in full; write it more simply, and a commit message \
+             literally in the command or in a file for `git commit -F <file>`"
+        }
     }
 }
 
@@ -208,8 +223,12 @@ fn bare(mut words: &[String]) -> &[String] {
 struct CommitOptions<'a> {
     /// Each option name as written, without the value.
     names: Vec<&'a str>,
-    /// The message may come from a file, a template or standard input.
+    /// The message comes from a file or a template.
     reads_file: bool,
+    /// The message comes from standard input, as `-F -` says.
+    reads_input: bool,
+    /// The last option takes a value and has none.
+    lacks_value: bool,
 }
 
 /// Read the options as git does, so that the value of one is never taken for another.
@@ -233,23 +252,27 @@ fn commit_options(args: &[String]) -> CommitOptions<'_> {
     ];
     let mut found = CommitOptions::default();
     let mut rest = args.iter().map(String::as_str);
+    let source = |found: &mut CommitOptions, option: &str, value: Option<&str>| {
+        found.lacks_value |= value.is_none();
+        let file = matches!(option, "--file" | "F");
+        let input = file && value == Some("-");
+        found.reads_input |= input;
+        found.reads_file |= !input && (file || matches!(option, "--template" | "t"));
+    };
     while let Some(arg) = rest.next() {
         if arg == "--" {
             break;
         }
         if arg.starts_with("--") {
             let (name, attached) = match arg.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (arg, false),
+                Some((name, value)) => (name, Some(value)),
+                None => (arg, None),
             };
             found.names.push(name);
             let option = (VALUED.iter())
                 .find(|(option, shortest)| name.len() >= *shortest && option.starts_with(name));
             if let Some((option, _)) = option {
-                found.reads_file |= matches!(*option, "--file" | "--template");
-                if !attached {
-                    rest.next();
-                }
+                source(&mut found, option, attached.or_else(|| rest.next()));
             }
         } else {
             found.names.push(arg);
@@ -260,12 +283,10 @@ fn commit_options(args: &[String]) -> CommitOptions<'_> {
             let Some(at) = cluster.find(['m', 'c', 'C', 't', 'F', 'S', 'u', 'U']) else {
                 continue;
             };
-            let option = &cluster[at..=at];
-            found.reads_file |= matches!(option, "F" | "t");
+            let (option, value) = cluster[at..].split_at(1);
             // `-S` and `-u` only take a value written with them.
-            if at + 1 == cluster.len() && !matches!(option, "S" | "u") {
-                rest.next();
-            }
+            let attached = Some(value).filter(|v| !v.is_empty() || matches!(option, "S" | "u"));
+            source(&mut found, option, attached.or_else(|| rest.next()));
         }
     }
     found
@@ -281,92 +302,6 @@ fn attached_value(arg: &str) -> &str {
             .map(|(_, value)| value),
     };
     value.unwrap_or(arg)
-}
-
-/// Output longer than this is not read: a repeated format grows with the square of the command.
-const PRINTED_MAX: usize = 1 << 20;
-
-/// What `printf` or `echo` would write, so a field composed from parts is read whole. Only a
-/// small subset is read, and exactly; `None` is output outside it.
-fn printed(words: &[String], wrappers: &[String], dialect: Dialect) -> Option<String> {
-    let words = bare(words);
-    // Only the program prints; after a wrapper it may be any of the words.
-    let wrapped = (words.first()).is_some_and(|w| wrappers.contains(&program(w)));
-    let places = if wrapped { words.len() } else { 1 };
-    let mut printing = (words.iter().map(|w| program(w)).enumerate().take(places))
-        .filter(|(_, name)| matches!(name.as_str(), "printf" | "echo" | "write-output" | "xargs"));
-    let Some((at, name)) = printing.next() else {
-        return Some(String::new());
-    };
-    // `xargs` builds the arguments, or runs `echo` itself, from input that is not read here.
-    if name == "xargs" || printing.next().is_some() {
-        return None;
-    }
-    let args = &words[at + 1..];
-    if name == "printf" {
-        return formatted(args);
-    }
-    if dialect == Dialect::Powershell {
-        // Quotes are gone here, so any dash, also a typographic one, may start a parameter.
-        let dash = |a: &String| a.starts_with(['-', '\u{2013}', '\u{2014}', '\u{2015}']);
-        return (!args.iter().any(dash)).then(|| args.join(" ") + " ");
-    }
-    let is_option = |a: &&String| {
-        (a.strip_prefix('-')).is_some_and(|o| !o.is_empty() && o.chars().all(|c| "neE".contains(c)))
-    };
-    let (options, args) = args.split_at(args.iter().take_while(is_option).count());
-    let end = if options.concat().contains('n') {
-        ""
-    } else {
-        "\n"
-    };
-    // Shells differ on the escapes they read, with or without `-e`.
-    let text = args.join(" ") + end;
-    (!text.contains('\\')).then_some(text)
-}
-
-/// The output of `printf`: text, `\n`, `%%`, `%s` and `%b`, with nothing between `%` and letter.
-fn formatted(args: &[String]) -> Option<String> {
-    if args
-        .first()
-        .is_some_and(|a| a.starts_with('-') && a != "--")
-    {
-        return None;
-    }
-    let Some((format, args)) = after_marker(args).split_first() else {
-        return Some(String::new());
-    };
-    let format = unescaped(format)?;
-    let mut args = args.iter();
-    let mut out = String::new();
-    loop {
-        let left = args.len();
-        let mut chars = format.chars();
-        while let Some(c) = chars.next() {
-            if c != '%' {
-                out.push(c);
-                continue;
-            }
-            match chars.next()? {
-                '%' => out.push('%'),
-                's' => out.push_str(args.next().map_or("", String::as_str)),
-                'b' => out.push_str(&unescaped(args.next().map_or("", String::as_str))?),
-                _ => return None,
-            }
-        }
-        if args.len() == 0 || args.len() == left {
-            return Some(out);
-        }
-        if out.len() > PRINTED_MAX {
-            return None;
-        }
-    }
-}
-
-/// `text` with each `\n` as a line break; any other escape is not read.
-fn unescaped(text: &str) -> Option<String> {
-    let text = text.replace("\\n", "\n");
-    (!text.contains('\\')).then_some(text)
 }
 
 /// The arguments of a builtin after its end-of-options marker, when it has one.
@@ -503,10 +438,14 @@ fn powershell_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> 
             option.len() >= shortest && name.starts_with(option)
         };
         if is(&("command", 1)) {
-            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+            let text = rest.cloned().collect::<Vec<_>>().join(" ");
+            return if text == "-" {
+                Operand::Input
+            } else {
+                Operand::Text(text)
+            };
         } else if is(&("file", 1)) {
-            return rest
-                .next()
+            return (rest.next().filter(|file| *file != "-"))
                 .map_or(Operand::Input, |file| Operand::File(file));
         } else if is(&("encodedcommand", 1)) || option == "ec" {
             *unread = true;
@@ -534,71 +473,14 @@ fn cmd_operand(args: &[String]) -> Operand<'_> {
     Operand::Input
 }
 
-/// What was seen in the output of some commands.
-#[derive(Clone, Copy, Default)]
-struct Seen {
+/// One script and what its commits need to know about all of its commands.
+struct Scope {
+    script: Script,
+    nested: bool,
+    /// The commands outside `QUIET`, which may write a file.
+    loud: Vec<usize>,
+    /// Some command has a trailer among its words.
     trailer: bool,
-    /// Some of the output was not read.
-    unread: bool,
-}
-
-impl Seen {
-    fn or(self, other: Seen) -> Seen {
-        Seen {
-            trailer: self.trailer || other.trailer,
-            unread: self.unread || other.unread,
-        }
-    }
-}
-
-/// What the commands of a script write, by where it can go.
-struct Outputs {
-    /// Any command, its words included.
-    written: Seen,
-    /// Any substituted command.
-    substituted: Seen,
-    /// For each command, the ones substituted into it.
-    fed: Vec<Seen>,
-}
-
-impl Outputs {
-    fn of(policy: &RolePolicy, script: &Script, dialect: Dialect) -> Self {
-        // `printf` and `echo -e` turn a written `\n` into a line break.
-        let has = |text: &str| policy.has_trailer(&text.replace("\\n", "\n"));
-        let read = |commands: &[usize]| {
-            let mut unread = false;
-            let mut all = String::new();
-            for &i in commands {
-                match printed(&script.commands[i], &policy.wrappers, dialect) {
-                    Some(text) if all.len() + text.len() <= PRINTED_MAX => all.push_str(&text),
-                    _ => unread = true,
-                }
-            }
-            let trailer = has(&all);
-            Seen { trailer, unread }
-        };
-        let written: Vec<Seen> = (script.commands.iter().enumerate())
-            .map(|(i, words)| {
-                let mut seen = read(&[i]);
-                // Whether unread output breaks a line at a written `\n` is not known.
-                let field = |w: &String| policy.has_trailer(w) || (!seen.unread && has(w));
-                seen.trailer |= words.iter().any(field);
-                seen
-            })
-            .collect();
-        // Several commands of one substitution write into the same value.
-        let joined = |commands: &[usize]| {
-            (commands.iter()).fold(read(commands), |seen, &i| seen.or(written[i]))
-        };
-        let fed: Vec<Seen> = (script.fed.iter())
-            .map(|fed| joined(&fed.clone().collect::<Vec<_>>()))
-            .collect();
-        Outputs {
-            written: written.iter().copied().fold(Seen::default(), Seen::or),
-            substituted: fed.iter().copied().fold(joined(&script.loose), Seen::or),
-            fed,
-        }
-    }
 }
 
 impl RolePolicy {
@@ -672,10 +554,24 @@ impl RolePolicy {
         };
         let script = parse(input, dialect, DEPTH);
         call.unread |= script.incomplete;
-        let outputs = Outputs::of(self, &script, dialect);
+        let patterns = QUIET.map(|c| c.split(' ').map(str::to_owned).collect());
+        let quiet = |words: &[String]| {
+            let runs = |c: &Vec<String>| self.arguments(words, c).is_some();
+            words.is_empty() || patterns.iter().any(runs)
+        };
+        let commands = script.commands.iter().enumerate();
+        let scope = Scope {
+            nested: outer.is_some(),
+            loud: (commands.filter(|(_, words)| !quiet(bare(words))))
+                .map(|(i, _)| i)
+                .collect(),
+            trailer: (script.commands.iter().flatten()).any(|w| self.has_trailer(w)),
+            script,
+        };
+        let script = &scope.script;
         for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
-            let given = outer == Some(true) || script.expands[at] || !script.fed[at].is_empty();
+            let mut given = outer == Some(true);
             let Some(first) = words.first() else {
                 continue;
             };
@@ -690,10 +586,19 @@ impl RolePolicy {
                 if call.denied.is_some() {
                     return;
                 }
+                // `xargs` adds words from its input.
+                given |= start > 0 && program(&words[start - 1]) == "xargs";
                 let words = bare(&words[start..]);
                 self.command(call, words);
-                self.commit(call, words, &script, at, &outputs, outer);
-                self.nested(call, words, &script, dialect, depth, Some(given));
+                self.commit(call, words, &scope, at, given);
+                self.nested(
+                    call,
+                    words,
+                    script,
+                    dialect,
+                    depth,
+                    given || script.expands[at],
+                );
             }
         }
     }
@@ -763,21 +668,15 @@ impl RolePolicy {
         })
     }
 
-    /// A commit of a nested script is read only when it expands no value, reads no file or input,
-    /// and no command that starts the script expands or substitutes anything, even if unused, as
-    /// in `bash -c 'git commit -m ok' "$label"`. Other commands around it do not count.
-    fn commit(
-        &self,
-        call: &mut Call,
-        words: &[String],
-        script: &Script,
-        at: usize,
-        outputs: &Outputs,
-        outer: Option<bool>,
-    ) {
+    /// The message of a commit has to be literal text in the command itself; any other is unread.
+    /// This judges the text of a command before it runs: it does not run or simulate a shell, and
+    /// what a file given to `-F` or `-t` holds is not known here.
+    /// `given`: something outside the text of the script may complete it.
+    fn commit(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
             return;
         };
+        let script = &scope.script;
         let options = commit_options(args);
         for name in &options.names {
             // git accepts a long option cut short.
@@ -788,26 +687,20 @@ impl RolePolicy {
                 self.found(call, Rule::CommitFlag);
             }
         }
-        // An expanded value may hold what any command substituted, a file what any one wrote.
-        let fed = script.fed[at].clone();
-        let mut open = script.expands[at]
-            || script.expands[fed.clone()].contains(&true)
-            || (!fed.is_empty() && script.body_expands);
-        let mut built = outputs.fed[at];
-        if options.reads_file {
-            open = true;
-            built = built.or(outputs.written);
-        }
-        if open {
-            built = built.or(outputs.substituted);
-        }
-        call.unread |= built.unread || outer.is_some_and(|given| given || open);
-        if built.trailer
-            || args
-                .iter()
-                .chain(&script.bodies)
-                .any(|t| self.has_trailer(t))
-        {
+        let file = !scope.nested
+            && !script.writes
+            && !script.body_expands
+            && scope.loud.iter().all(|&i| i == at);
+        let input = script.input[at].is_some_and(|quoted| quoted || !script.body_expands);
+        let unread = given
+            || script.expands[at]
+            || options.lacks_value
+            || (options.reads_file && !file)
+            || (options.reads_input && !input);
+        call.unread |= unread;
+        // The commit may take the text of any command when it is not read.
+        let mut text = args.iter().chain(&script.bodies);
+        if (unread && scope.trailer) || text.any(|t| self.has_trailer(t)) {
             self.found(call, Rule::CoauthorTrailer);
         }
     }
@@ -820,7 +713,7 @@ impl RolePolicy {
         script: &Script,
         dialect: Dialect,
         depth: u32,
-        given: Option<bool>,
+        given: bool,
     ) {
         let Some((first, args)) = words.split_first() else {
             return;
@@ -833,10 +726,10 @@ impl RolePolicy {
             "cmd" => (Dialect::Powershell, cmd_operand(args)),
             "eval" => {
                 let text = after_marker(args).join(" ");
-                return self.script(call, &text, dialect, depth, given);
+                return self.script(call, &text, dialect, depth, Some(given));
             }
             "iex" | "invoke-expression" => {
-                return self.script(call, &args.join(" "), dialect, depth, given);
+                return self.script(call, &args.join(" "), dialect, depth, Some(given));
             }
             "source" | "." => {
                 let script = after_marker(args).first();
@@ -852,12 +745,14 @@ impl RolePolicy {
             }
             _ => return,
         };
+        // `cmd` expands `%NAME%` and `!NAME!`.
+        let given = |text: &str| Some(given || (name == "cmd" && text.contains(['%', '!'])));
         match operand {
             Operand::Text(text) => {
-                self.script(call, &text, inner, depth, given);
+                self.script(call, &text, inner, depth, given(&text));
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
                 if name == "cmd" && text.contains('^') {
-                    self.script(call, &text.replace('^', ""), inner, depth, given);
+                    self.script(call, &text.replace('^', ""), inner, depth, given(&text));
                 }
             }
             Operand::File(file) => {
@@ -867,8 +762,8 @@ impl RolePolicy {
             }
             // No script and no text: the shell reads its input.
             Operand::Input => {
-                let given = given.map(|given| given || script.body_expands);
                 for body in &script.bodies {
+                    let given = given(body).map(|given| given || script.body_expands);
                     self.script(call, body, inner, depth, given);
                 }
             }

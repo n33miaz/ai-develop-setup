@@ -123,10 +123,10 @@ fn heredoc_bodies_are_data() {
         Script {
             commands: words(&[&["cat"], &["git", "commit", "-F", "-"], &["git", "status"]]),
             bodies: vec!["git push\n$(git push)\n".to_owned()],
-            fed: vec![0..0, 1..1, 2..2],
             expands: vec![false; 3],
+            input: vec![Some(true), None, None],
             body_expands: false,
-            loose: Vec::new(),
+            writes: false,
             incomplete: false,
         }
     );
