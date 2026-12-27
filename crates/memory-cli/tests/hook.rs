@@ -121,6 +121,42 @@ fn only_a_confirmed_code_lets_the_recorder_write_when_it_is_required() {
     assert_eq!(fixture.stored().len(), 2);
 }
 
+/// A vault without a key; the store goes away when it is asked for one.
+struct LosesTheStore<'a>(&'a Fixture);
+
+impl Vault for LosesTheStore<'_> {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        self.0.vault.store(name, secret)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        for name in ["memory.db", "memory.db-wal", "memory.db-shm"] {
+            let _ = fs::remove_file(self.0.home.join(name));
+        }
+        self.0.vault.read(name)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        unreachable!("the hook removes nothing from the vault")
+    }
+}
+
+/// Without a store there is no confirmed code, so the hook may not make a key for a new one.
+#[test]
+fn a_store_that_goes_away_leaves_the_vault_empty_when_a_code_is_required() {
+    let fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    fixture.set_policy_with_code("required", ISOLATION);
+    *fixture.vault.key.lock().unwrap() = None;
+    let setup = Setup {
+        home: &fixture.home,
+        vault: &LosesTheStore(&fixture),
+    };
+    let payload = prompt(FOLDER, SENTINEL);
+    let outcome = record(&setup, "claude", &mut payload.as_bytes());
+    assert_eq!(outcome, Outcome::Dropped(Reason::VaultUnavailable));
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+    assert!(!fixture.database().exists());
+}
+
 #[test]
 fn a_code_stored_without_confirmation_does_not_let_the_recorder_write() {
     let fixture = Fixture::new(ISOLATION);

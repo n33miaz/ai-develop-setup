@@ -2,15 +2,15 @@
 
 Linha de comando da memória: o binário `ads-memory`, sobre a biblioteca [`ads-memory`](../memory/README.md).
 
-Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health` e `recovery-code` têm comportamento.
+Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health`, `recovery-code` e `backup` têm comportamento.
 
 | Comando | Trabalho | Hoje |
 |---|---|---|
 | `hook` | Recebe um evento da ferramenta (`--tool claude` ou `codex`). | Implementado e testado; o cofre só existe no Windows, e nos outros sistemas o evento aceito é contado e descartado. |
 | `spool` | Leva ao banco os eventos que o `hook` deixou em espera. | Avisa e sai com 2. |
 | `hooks-print` | Mostra a configuração dos ganchos para o dono colar (`--tool claude` ou `codex`); nunca a instala. | Implementado e testado ([abaixo](#configuração-dos-ganchos)); o instalador ainda não põe o programa no caminho impresso. |
-| `search`, `export`, `delete`, `prune`, `health`, `recovery-code` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
-| `backup`, `restore`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
+| `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
+| `restore`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
 
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta, decide de novo sobre o texto que ficou e só então cria a chave ou grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
@@ -92,6 +92,7 @@ Older backup copies still have these events until they rotate out.
 - `delete` recebe `--session`, `--folder` (sem as subpastas) ou `--from` com `--until`. Antes de contar, guarda os eventos em espera; se algum não entra, recusa. Quando a causa é uma entrada que nunca vai abrir (com o nome de um evento, uma subpasta ou um arquivo que outra conta alcança), a recusa mostra o caminho da pasta de espera, para o dono corrigir; nada ali é removido. Os que a política de agora não aceita, ou que não abrem, são descartados, e toda resposta depois disso diz quantos (`waiting_dropped`). Com o gravador desligado, ou à espera de um código de recuperação, nenhum evento em espera é guardado nem descartado: a contagem funciona, e `--confirm` é recusado enquanto houver algum, porque ele poderia voltar; ligue o gravador, ou crie o código, e repita. Se o que resta ali é uma entrada que nunca vai abrir, essa recusa também mostra o caminho da pasta. Um código antigo não apaga nada.
 - Os três dizem quantos eventos esperavam quando contaram e por isso podem não ter entrado na resposta (`waiting`; `null` se não der para contar). Sem banco e sem essa contagem, nenhum cria um.
 - `health` diz também quando nada é gravado por falta do código de recuperação, e qual comando o cria (`needs_recovery_code`); a saída não muda por isso.
+- Com uma `backup.directory` que não é absoluta neste sistema, que não é uma pasta ou que outra conta alcança, `health` não conta cópias, diz o motivo (`backup_directory_refused`; `backups` fica `null`) e faz as outras conferências; a saída não muda por isso. Uma cópia que não dá para ler sai com 3.
 - `--from` inclui a data e `--until` não; valem `2026-01-15` (meia-noite UTC) e RFC 3339, com até 9 dígitos na fração do segundo. Os eventos têm milissegundos inteiros: um limite entre dois deles vale a partir do seguinte.
 - `--json` troca o texto por um objeto numa linha, com `version` (hoje 1) e `command`. Erros continuam em texto, na saída de erro, menos no `delete` depois de tratar os eventos em espera: a recusa também é um objeto na saída padrão, com `error`.
 - Saídas: 0, feito, mesmo sem resultado; 1, recusado (código que não confere, destino não aceito, evento ainda em espera); 2, argumento errado; 3, nada gravado ainda, ou armazenamento, cofre ou política que não dá para usar.
@@ -101,7 +102,25 @@ Older backup copies still have these events until they rotate out.
 `ads-memory recovery-code` cria um código, mostra-o uma vez e pede que seja digitado de volta; só então ele vale.
 
 - Só funciona num terminal: com a entrada ou a saída redirecionada, recusa e não cria nada. Não recebe o código como argumento nem tem `--json`.
-- Texto errado não altera nada e pode ser digitado de novo. Enter sem texto, ou o fim da entrada, sai com 1 e mantém o código que valia.
+- Texto errado não altera nada e pode ser digitado de novo; uma linha com mais de 256 bytes, sem contar o fim de linha, conta como texto errado. Enter sem texto, ou o fim da entrada, sai com 1 e mantém o código que valia.
 - Se já existe um código confirmado, avisa antes de mostrar o novo que ele será substituído. As cópias antigas continuam abrindo só com o código da época.
 - Com o gravador ligado, cria o banco e a chave quando ainda não existem; eles ficam mesmo que o código não seja confirmado. Com o gravador desligado, só funciona sobre um banco que já existe.
 - O código e o que foi digitado são apagados da memória do processo depois do uso. O que o terminal mostrou continua na tela e no histórico dele.
+
+### Cópia de segurança
+
+`ads-memory backup` grava uma cópia do armazenamento em `backup.directory`, reabre-a, confere-a e só depois remove as que passam de `retention.backups_kept`.
+
+```
+$ ads-memory backup
+Backup copy: D:\copies\memory-backup-20260115T080000000Z.db
+2 events in it, 0 older copies removed by the rotation.
+```
+
+- Nunca cria banco nem chave, e funciona com o gravador desligado. A pasta das cópias é criada se só ela falta; a pasta acima tem de existir.
+- Sem `backup.directory`, com ela dentro do perfil do usuário (`USERPROFILE` no Windows, `HOME` nos outros), ou sem o código que `backup.recovery_code = "required"` exige, não grava nada, diz o que configurar ou qual comando rodar e sai com 1. Sem banco, sem a variável do perfil ou com um perfil que não dá para comparar, sai com 3.
+- `backup.directory` relativa ou de dispositivo (`\\.\`, `\??\`, `\\?\UNC\`) faz a política inteira ser recusada, com o gravador ligado ou desligado: os comandos do dono saem com 3 e dizem que o campo é esse. Vazia, só com o gravador ligado; com ele desligado, só o `backup` recusa, com 1. O prefixo `\\?\` antes de uma unidade é aceito, e a pasta é comparada como a mesma sem ele.
+- Uma segunda cópia para a mesma pasta, enquanto a primeira roda, espera cerca de 200 ms, diz `memory: Busy`, sai com 3 e não grava cópia. A trava é o arquivo `memory-backup.lock` dessa pasta, que fica lá. Basta repetir depois.
+- Os eventos em espera não entram na cópia; a resposta diz quantos eram (`waiting`).
+- Uma rotação que não terminou e cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparecem na resposta, que continua com 0 porque a cópia nova está boa. Quando a cópia falha, o erro também traz esses nomes. Nada remove esses arquivos depois: cabe ao dono.
+- `--json` traz `path`, `events`, `removed`, `rotated`, `left` e `waiting`. Os erros não mostram caminho, código nem chave.

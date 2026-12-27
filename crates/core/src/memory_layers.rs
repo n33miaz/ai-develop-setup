@@ -5,6 +5,13 @@ use serde::{Deserialize, Deserializer, de};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/memory-layers.toml");
 
+/// What `from_toml` says of a `backup.directory` that it refuses. It has nothing of the file.
+pub const BACKUP_DIRECTORY_ERRORS: [&str; 3] = [
+    "backup.directory is required when recorder.enabled is true",
+    "backup.directory must be an absolute path",
+    "backup.directory must not be a device path",
+];
+
 const GIB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -209,6 +216,8 @@ pub enum Breach {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupError {
     NotAbsolute,
+    /// The profile folder cannot be compared, so nothing is proven outside of it.
+    ProfileUnknown,
     InsideProfile,
     InsideStoreVolume,
 }
@@ -218,14 +227,14 @@ impl MemoryLayersPolicy {
         let policy: Self = toml::from_str(input)?;
         let directory = policy.backup.directory.trim();
         if policy.recorder.enabled && directory.is_empty() {
-            return Err(de::Error::custom(
-                "backup.directory is required when recorder.enabled is true",
-            ));
+            return Err(de::Error::custom(BACKUP_DIRECTORY_ERRORS[0]));
         }
-        if !directory.is_empty() && split_path(directory, false).is_none() {
-            return Err(de::Error::custom(
-                "backup.directory must be an absolute path",
-            ));
+        if !directory.is_empty() {
+            let plain = comparable(directory)
+                .ok_or_else(|| de::Error::custom(BACKUP_DIRECTORY_ERRORS[2]))?;
+            if split_path(&plain, false).is_none() {
+                return Err(de::Error::custom(BACKUP_DIRECTORY_ERRORS[1]));
+            }
         }
         let store = policy.store.path.trim();
         let remote = store.replace('\\', "/").starts_with("//");
@@ -282,11 +291,8 @@ impl MemoryLayersPolicy {
         if work_folders.is_empty() {
             return false;
         }
-        let text = folder.trim().replace('\\', "/");
-        without_long_prefix(&text).is_none_or(|plain| {
-            plain.starts_with("//")
-                || is_device_path(plain)
-                || self.listed_or_unproven(work_folders, plain)
+        comparable(folder).is_none_or(|plain| {
+            plain.starts_with("//") || self.listed_or_unproven(work_folders, &plain)
         })
     }
 
@@ -298,11 +304,11 @@ impl MemoryLayersPolicy {
             && cites_escaped(&isolation.work_folders, text, isolation.case_sensitive)
     }
 
-    /// The components of an absolute folder without `..`.
+    /// The components of an absolute folder without `..` that is not a device path.
     fn proven_parts(&self, folder: &str) -> Option<Vec<String>> {
-        let text = folder.trim().replace('\\', "/");
-        split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
-            .filter(|_| !text.split('/').any(|part| part.trim() == ".."))
+        let plain = comparable(folder)?;
+        split_path(&plain, self.isolation.case_sensitive)
+            .filter(|_| !plain.split('/').any(|part| part.trim() == ".."))
     }
 
     fn listed_or_unproven(&self, list: &[String], folder: &str) -> bool {
@@ -347,7 +353,8 @@ impl MemoryLayersPolicy {
     /// except at a root, `.` and `..` resolved, and the long path prefix of Windows
     /// (`\\?\`) removed before a drive. Links and mount forms are not resolved.
     /// `None` when the folder is empty or not absolute. A name is not a permission
-    /// to record: that is `capture_decision`.
+    /// to record: that is `capture_decision`. A device path that no check accepts has a
+    /// name too, so that it is never taken for another folder.
     pub fn folder_name(&self, folder: &str) -> Option<String> {
         let text = folder.trim().replace('\\', "/");
         split_path(without_long_prefix(&text)?, self.isolation.case_sensitive)
@@ -383,32 +390,31 @@ impl MemoryLayersPolicy {
     }
 
     /// The backup folder must be outside the user profile and outside the
-    /// volume that holds the store. Comparison is lexical: no disk access.
+    /// volume that holds the store, whatever form each path has (see `comparable`).
+    /// A profile that cannot be compared is an error. No disk access.
     pub fn check_backup_location(
         &self,
         profile: &str,
         store_volume: &str,
     ) -> Result<(), BackupError> {
         let cs = self.isolation.case_sensitive;
-        let backup =
-            split_path(self.backup.directory.trim(), cs).ok_or(BackupError::NotAbsolute)?;
-        for (root, error) in [
-            (profile, BackupError::InsideProfile),
-            (store_volume, BackupError::InsideStoreVolume),
-        ] {
-            let inside = |root: Vec<String>| {
-                backup.len() >= root.len()
-                    && backup.iter().zip(&root).all(|(mine, theirs)| {
-                        if cs {
-                            mine == theirs
-                        } else {
-                            same_name_loosely(mine, theirs)
-                        }
-                    })
-            };
-            if split_path(root, cs).is_some_and(inside) {
-                return Err(error);
-            }
+        let parts = |path: &str| split_path(&comparable(path)?, cs);
+        let backup = parts(&self.backup.directory).ok_or(BackupError::NotAbsolute)?;
+        let inside = |root: Vec<String>| {
+            backup.len() >= root.len()
+                && backup.iter().zip(&root).all(|(mine, theirs)| {
+                    if cs {
+                        mine == theirs
+                    } else {
+                        same_name_loosely(mine, theirs)
+                    }
+                })
+        };
+        if inside(parts(profile).ok_or(BackupError::ProfileUnknown)?) {
+            return Err(BackupError::InsideProfile);
+        }
+        if parts(store_volume).is_some_and(inside) {
+            return Err(BackupError::InsideStoreVolume);
         }
         Ok(())
     }
@@ -439,6 +445,14 @@ fn is_device_path(text: &str) -> bool {
     ["//./", "//?/", "/??/"]
         .iter()
         .any(|prefix| text.starts_with(prefix))
+}
+
+/// The one form in which every check compares a path: trimmed, with `/` as separator and without
+/// the long path prefix of Windows before a drive. `None` for a device path.
+fn comparable(path: &str) -> Option<String> {
+    let text = path.trim().replace('\\', "/");
+    let plain = without_long_prefix(&text).filter(|plain| !is_device_path(plain))?;
+    Some(plain.to_owned())
 }
 
 /// Splits an absolute path (drive or leading slash) into its components,
@@ -800,17 +814,15 @@ fn deserialize_folders<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
     let plain = |folder: String| {
-        let text = folder.trim().replace('\\', "/");
-        let plain = without_long_prefix(&text).filter(|plain| !is_device_path(plain));
-        let plain = plain.ok_or_else(|| {
+        let plain = comparable(&folder).ok_or_else(|| {
             de::Error::custom(
                 "folders must not be device paths; write C:\\folder or \\\\?\\C:\\folder",
             )
         })?;
-        if split_path(plain, false).is_none() {
+        if split_path(&plain, false).is_none() {
             return Err(de::Error::custom("folders must be absolute paths"));
         }
-        Ok(plain.to_owned())
+        Ok(plain)
     };
     let folders = Vec::<String>::deserialize(deserializer)?;
     folders.into_iter().map(plain).collect()

@@ -68,13 +68,13 @@ fn bad(reason: &str) -> Report {
 /// The events of the tool that the policy captures, each one once.
 fn events(home: &Path, tool: Tool) -> Result<Vec<&'static str>, Report> {
     let policy = match ControlDir::open_user_owned(home, false) {
-        Ok(home) => policy(&home, toml::Table::new()).ok(),
+        Ok(home) => policy(&home, toml::Table::new()),
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            MemoryLayersPolicy::from_toml(DEFAULT_POLICY).ok()
+            MemoryLayersPolicy::from_toml(DEFAULT_POLICY).map_err(|error| error.to_string())
         }
         Err(_) => return Err(failure(FAILED, FOLDER_REFUSED)),
     };
-    let policy = policy.ok_or_else(|| failure(FAILED, "memory-layers.toml is not valid"))?;
+    let policy = policy.map_err(|text| failure(FAILED, text))?;
     let mut events = Vec::new();
     for kind in policy.capture.events {
         for event in tool.native_events(kind) {

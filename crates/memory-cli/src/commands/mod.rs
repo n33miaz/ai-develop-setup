@@ -28,7 +28,7 @@ use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::hook::{
-    FOLDER_REFUSED, MemoryKey, Recorder, Setup, folder_rule, policy, recorder, store_path,
+    FOLDER_REFUSED, MemoryKey, NoKey, Recorder, Setup, folder_rule, policy, recorder, store_path,
     user_home,
 };
 use crate::spool;
@@ -259,10 +259,19 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
 
 /// Shares the lock of the memory key, to read the key from the vault.
 fn share_key(home: &ControlDir) -> Result<File, Report> {
-    lock::share(home, KEY_LOCK).map_err(|error| match error.kind() {
-        ErrorKind::TimedOut => failure(FAILED, "the memory key is in use, try again"),
-        _ => failure(FAILED, "the lock of the memory key cannot be opened"),
-    })
+    Ok(lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?)
+}
+
+impl From<NoKey> for Report {
+    fn from(reason: NoKey) -> Self {
+        let text = match reason {
+            NoKey::InUse => "the memory key is in use, try again",
+            NoKey::LockFailed => "the lock of the memory key cannot be opened",
+            NoKey::Vault => "the vault of the system is not available",
+            NoKey::Missing => "the vault has no memory key",
+        };
+        failure(FAILED, text)
+    }
 }
 
 /// The only place where a command opens the store, with the folder rule of the hook. A missing or
@@ -275,8 +284,8 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
         ErrorKind::NotFound => nothing(),
         _ => failure(FAILED, FOLDER_REFUSED),
     })?;
-    let policy = policy(&home, toml::Table::new()).ok();
-    let policy = Arc::new(policy.ok_or_else(fail("memory-layers.toml is not valid"))?);
+    let policy = policy(&home, toml::Table::new()).map_err(|text| failure(FAILED, text))?;
+    let policy = Arc::new(policy);
     let path = store_path(&policy, &home);
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
@@ -298,13 +307,13 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
         return Err(failure(code, text + &code_note + &waiting_note(waiting)));
     }
     let lock = share_key(&home)?;
-    let mut key = MemoryKey::entry(setup.vault).ok();
+    let key = MemoryKey::entry(setup.vault)?;
     drop(lock);
-    if create == Create::WhenOn && creates && matches!(key, Some(None)) {
-        key = Some(MemoryKey::load(setup.vault, &home, &path).ok());
-    }
-    let key = key.ok_or_else(fail("the vault of the system is not available"))?;
-    let key = key.ok_or_else(fail("the vault has no memory key"))?;
+    let key = match key {
+        Some(key) => key,
+        None if create == Create::WhenOn && creates => MemoryKey::load(setup.vault, &home, &path)?,
+        None => return Err(NoKey::Missing.into()),
+    };
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());
     let open = if creates {
         Store::open

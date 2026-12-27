@@ -169,6 +169,18 @@ fn recorder_off(fixture: &Fixture, policy: &str) {
     );
 }
 
+/// A backup folder that is absolute only for another system: a root without a drive on Windows,
+/// and a drive on the other systems.
+fn with_incomplete_folder(fixture: &Fixture) {
+    let folder = if cfg!(windows) {
+        r"\no-such-folder\copies"
+    } else {
+        "D:/copies"
+    };
+    let folder = backup_folder(Path::new(folder));
+    recorder_off(fixture, &format!("[backup]\n{folder}\n"));
+}
+
 /// `count` copies of the store in a new folder, and the policy that names it and keeps one.
 fn with_copies(fixture: &Fixture, count: usize) -> PathBuf {
     let copies = fixture.root.join("copies");
@@ -456,16 +468,47 @@ fn events_that_wait_make_no_store_while_a_code_is_missing() {
     }
 }
 
-/// 1 would say that a limit is crossed.
+/// Lets other accounts reach a folder.
+fn share(folder: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let mut icacls = std::process::Command::new("icacls");
+        icacls.arg(folder).args(["/grant", "*S-1-1-0:RX"]);
+        assert!(icacls.output().unwrap().status.success());
+    }
+}
+
+/// `backup` refuses both folders too.
 #[test]
-fn a_backup_folder_that_cannot_be_read_is_not_a_crossed_limit() {
-    let fixture = fixture("");
-    let file = fixture.root.join("not-a-folder");
-    fs::write(&file, "").unwrap();
-    let section = format!("[backup]\n{}\n", backup_folder(&file));
-    recorder_off(&fixture, &section);
-    let (code, printed, text) = call(&fixture, health::answer, &[]);
-    assert_eq!((code, printed), (FAILED, false), "{text}");
+fn a_backup_folder_that_is_not_private_does_not_stop_the_other_checks() {
+    for shared in [true, false] {
+        for old in [true, false] {
+            let fixture = if old { with_old_events() } else { fixture("") };
+            let folder = fixture.root.join("copies");
+            if shared {
+                share(&with_copies(&fixture, 2));
+            } else {
+                fs::write(&folder, "").unwrap();
+                recorder_off(&fixture, &format!("[backup]\n{}\n", backup_folder(&folder)));
+            }
+            let expected = if old { REFUSED } else { DONE };
+            let (code, printed, text) = call(&fixture, health::answer, &[]);
+            assert_eq!((code, printed), (expected, true), "{text}");
+            let told = "Backup copies: not counted: memory: only your account";
+            assert!(text.contains(told), "{text}");
+            let events = text.contains("StaleObservations: 3 events");
+            assert_eq!(events, old, "{text}");
+            assert!(!text.contains("TooManyBackups"), "{text}");
+            let (_, found) = json_of(&fixture, health::answer, &[]);
+            assert_eq!(found["backups"], Value::Null);
+            assert_eq!(found["backup_directory_refused"], true);
+        }
+    }
 }
 
 #[test]
@@ -483,6 +526,7 @@ fn a_store_within_its_limits_is_healthy() {
     let (code, found) = json_of(&fixture, health::answer, &[]);
     assert_eq!(code, DONE);
     let fields = [
+        "backup_directory_refused",
         "backups",
         "breaches",
         "command",
@@ -545,8 +589,11 @@ fn copies_cross_their_limit_only_above_it() {
 
 /// Makes one of the copies a copy of a newer program: it is whole, but cannot be read here.
 fn make_unreadable(copies: &Path) {
-    let copy = fs::read_dir(copies).unwrap().next().unwrap().unwrap();
-    let copy = Connection::open(copy.path()).unwrap();
+    let mut files = fs::read_dir(copies)
+        .unwrap()
+        .map(|file| file.unwrap().path());
+    let copy = files.find(|file| file.extension().is_some_and(|end| end == "db"));
+    let copy = Connection::open(copy.unwrap()).unwrap();
     copy.pragma_update(None, "user_version", 99).unwrap();
 }
 
@@ -565,7 +612,7 @@ fn a_removal_tells_the_truth_about_the_copies() {
     let some = "2 backup copies of this store exist and may still have these records";
     let unknown = "backup copies of this store could not be counted";
     type Case = (fn(&Fixture), Value, &'static str, &'static str);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (|_| (), 0.into(), none, "cannot be undone"),
         (
             |fixture| drop(with_copies(fixture, 2)),
@@ -582,6 +629,12 @@ fn a_removal_tells_the_truth_about_the_copies() {
         // No folder is configured.
         (
             |fixture| recorder_off(fixture, ""),
+            Value::Null,
+            unknown,
+            "may be impossible to undo",
+        ),
+        (
+            with_incomplete_folder,
             Value::Null,
             unknown,
             "may be impossible to undo",
@@ -637,6 +690,22 @@ fn without_a_backup_folder_no_copies_are_said_to_be_counted() {
     assert!(!text.contains("copies: 0"), "{text}");
     let (_, found) = json_of(&fixture, health::answer, &[]);
     assert_eq!(found["backups"], Value::Null);
+    assert_eq!(found["backup_directory_refused"], false);
+}
+
+#[test]
+fn a_backup_folder_that_backup_refuses_does_not_stop_the_other_checks() {
+    let fixture = with_old_events();
+    with_incomplete_folder(&fixture);
+    let (code, printed, text) = call(&fixture, health::answer, &[]);
+    assert_eq!((code, printed), (REFUSED, true), "{text}");
+    let told = "Backup copies: not counted: memory: set backup.directory to an absolute path";
+    assert!(text.contains(told), "{text}");
+    assert!(text.contains("StaleObservations: 3 events"), "{text}");
+    let (_, found) = json_of(&fixture, health::answer, &[]);
+    assert_eq!(found["backups"], Value::Null);
+    assert_eq!(found["backup_directory_refused"], true);
+    assert_eq!(found["breaches"][0]["name"], "StaleObservations");
 }
 
 #[test]

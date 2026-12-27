@@ -14,7 +14,7 @@ use super::{Args, Create, DONE, FAILED, REFUSED, Report, failure, open_with, sha
 use crate::hook::Setup;
 
 const USAGE: &str = "recovery-code";
-/// More than a code with any usual spacing. The rest of a longer line is ignored.
+/// More than a code with any usual spacing. A longer line is a wrong text.
 const MAX_TYPED_BYTES: usize = 256;
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Report> {
@@ -93,12 +93,16 @@ fn confirm(
         let ask = output.write_all(b"\nType it to confirm, or only Enter to leave: ");
         ask.and_then(|()| output.flush()).map_err(terminal)?;
         let typed = typed_line(input).map_err(terminal)?;
-        if typed.trim_ascii().is_empty() {
+        if typed
+            .as_ref()
+            .is_some_and(|line| line.trim_ascii().is_empty())
+        {
             let reason = "no code was typed, so the new one was not confirmed; nothing was changed";
             return Err(failure(REFUSED, reason));
         }
-        let text = std::str::from_utf8(&typed).map_err(|_| RecoveryError::Mistyped);
+        let text = typed.as_ref().and_then(|line| str::from_utf8(line).ok());
         let confirmed = text
+            .ok_or(RecoveryError::Mistyped)
             .and_then(Code::parse)
             .and_then(|typed| store.confirm_recovery_code(new, &typed));
         let again = match confirmed {
@@ -114,19 +118,26 @@ fn confirm(
     Ok(Report { code: DONE, text })
 }
 
-/// One line, or what comes before the end of the input. Read byte by byte into a buffer of full
-/// size, so that no copy is left behind.
-fn typed_line(input: &mut dyn Read) -> io::Result<Zeroizing<Vec<u8>>> {
-    let mut line = Zeroizing::new(Vec::with_capacity(MAX_TYPED_BYTES));
+/// One line without its ending, or what comes before the end of the input; `None` when it is over
+/// the limit, so that what is left of it is taken neither for a code nor for no text. Read byte by
+/// byte into a buffer of full size, so that no copy is left behind.
+fn typed_line(input: &mut dyn Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_TYPED_BYTES + 1));
     let mut byte = Zeroizing::new([0]);
+    let mut whole = true;
     loop {
         match input.read(&mut *byte) {
-            Ok(0) => return Ok(line),
-            Ok(_) if byte[0] == b'\n' => return Ok(line),
-            Ok(_) if line.len() < MAX_TYPED_BYTES => line.push(byte[0]),
-            Ok(_) => {}
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => {
+                line.pop_if(|last| *last == b'\r');
+                break;
+            }
+            Ok(_) if line.len() <= MAX_TYPED_BYTES => line.push(byte[0]),
+            Ok(_) => whole = false,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
+    whole &= line.len() <= MAX_TYPED_BYTES;
+    Ok(whole.then_some(line))
 }

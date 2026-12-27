@@ -5,6 +5,7 @@ mod support;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, Read, Write};
 
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
@@ -286,6 +287,74 @@ fn a_lost_key_is_not_replaced() {
     assert!(fixture.vault.key.lock().unwrap().is_none());
 }
 
+/// A longer line loses its end, so what is left of it proves nothing.
+#[test]
+fn a_line_over_the_limit_is_a_wrong_text() {
+    let fixture = new_fixture();
+    let spaces = " ".repeat(300);
+    let (answer, shown, asked) = talk(&fixture, &fixture.vault, |question, shown| {
+        assert!(!has_code(&fixture), "question {question}");
+        let right = code(shown);
+        let line = match question {
+            0 => format!("{spaces}{right}"),
+            1 => format!("{right}{spaces}{SENTINEL}"),
+            _ => right,
+        };
+        line + "\n"
+    });
+    assert_eq!((answer.unwrap().code, asked), (DONE, 3));
+    assert_eq!(shown.matches("typing error").count(), 2, "{shown}");
+    assert!(has_code(&fixture));
+}
+
+/// A vault that has no key and cannot keep one.
+struct Full;
+
+impl Vault for Full {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        Err(VaultError::Unavailable)
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        Ok(None)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        unreachable!("no command removes a key")
+    }
+}
+
+/// A vault without a key; from the first look at it on, another program shares the lock.
+struct Shared<'a>(&'a Fixture, RefCell<Option<File>>);
+
+impl Vault for Shared<'_> {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        unreachable!("the lock is not free")
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        let lock = lock::share(&self.0.folder(), KEY_LOCK).unwrap();
+        self.1.borrow_mut().get_or_insert(lock);
+        Ok(None)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        unreachable!("no command removes a key")
+    }
+}
+
+#[test]
+fn the_reason_why_a_key_was_not_made_is_told() {
+    let fixture = new_fixture();
+    let shared = Shared(&fixture, RefCell::default());
+    for (vault, reason) in [
+        (&Full as &dyn Vault, "vault of the system is not available"),
+        (&shared, "memory key is in use, try again"),
+    ] {
+        let (answer, shown, _) = talk(&fixture, vault, |_, _| unreachable!());
+        let refused = answer.unwrap_err();
+        assert_eq!((refused.code, &shown[..]), (FAILED, ""));
+        assert!(refused.text.contains(reason), "{}", refused.text);
+        assert!(!fixture.database().exists());
+    }
+}
+
 /// Neither a code nor `--json` is an argument.
 #[test]
 fn it_takes_no_argument_and_does_not_repeat_it() {
@@ -302,4 +371,22 @@ fn it_takes_no_argument_and_does_not_repeat_it() {
         assert!(!refused.text.contains(SENTINEL));
     }
     assert!(!fixture.database().exists());
+}
+
+/// The limit is of the text: neither ending of the line counts.
+#[test]
+fn a_line_of_the_limit_is_read_with_both_endings() {
+    for ending in ["\n", "\r\n"] {
+        let fixture = new_fixture();
+        let (answer, _, asked) = talk(&fixture, &fixture.vault, |question, shown| {
+            match question {
+                0 => format!("{:257}{ending}", code(shown)),
+                1 => format!("{:256}{ending}", code(shown)),
+                // Leaves.
+                _ => ending.into(),
+            }
+        });
+        let code = answer.unwrap_or_else(|refused| refused).code;
+        assert_eq!((code, asked), (DONE, 2), "{ending:?}");
+    }
 }

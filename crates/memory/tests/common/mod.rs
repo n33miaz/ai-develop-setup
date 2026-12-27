@@ -89,10 +89,12 @@ pub fn directory(folder: &Path) -> String {
     format!("directory = '{}'", folder.display())
 }
 
+/// The names in a folder, without the lock of a backup.
 pub fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).unwrap();
     let name = |entry: std::io::Result<fs::DirEntry>| entry.unwrap().file_name();
     let mut names: Vec<_> = entries.map(|e| name(e).into_string().unwrap()).collect();
+    names.retain(|name| name != "memory-backup.lock");
     names.sort();
     names
 }

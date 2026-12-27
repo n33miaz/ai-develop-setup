@@ -16,7 +16,8 @@ fn a_store_within_its_limits_is_healthy() {
     let absent = path.with_file_name("absent");
     let policy = policy(&[("directory = \"\"", &directory(&absent))]);
 
-    let (counts, breaches) = store.health(&policy, Some(&absent), NOW).unwrap();
+    let found = store.health(&policy, Some(&absent), NOW).unwrap();
+    let (counts, breaches) = (found.counts, found.breaches);
     assert!(breaches.is_empty(), "{breaches:?}");
     let on_disk = |name: &str| fs::metadata(path.with_file_name(name)).unwrap().len();
     assert_eq!(
@@ -52,7 +53,9 @@ fn every_count_comes_from_the_store_and_its_folders() {
     fs::copy(&first, copies.join("memory-backup-20250101T000000000Z.db")).unwrap();
     fs::write(copies.join("memory-backup-20250102T000000000Z.db"), "other").unwrap();
 
-    let (counts, breaches) = store.health(&policy, Some(&logs), NOW).unwrap();
+    let found = store.health(&policy, Some(&logs), NOW).unwrap();
+    let (counts, breaches) = (found.counts, found.breaches);
+    assert_eq!(found.copies, Ok(Some(2)));
     assert_eq!(counts.observations_older_than_limit, 2);
     assert_eq!(counts.log_files_older_than_limit, 1);
     assert_eq!(counts.backups, 2);
@@ -96,7 +99,7 @@ fn a_copy_that_another_program_holds_is_an_error_and_not_a_missing_one() {
     let count = || {
         store
             .health(&policy, None, NOW)
-            .map(|found| found.0.backups)
+            .map(|found| found.counts.backups)
     };
     assert_eq!(count(), Ok(1));
 
