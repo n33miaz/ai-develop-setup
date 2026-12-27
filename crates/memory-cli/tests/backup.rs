@@ -16,13 +16,14 @@ use ads_memory::store::{Filter, Record, Store};
 use ads_memory_cli::commands::backup::{answer, make};
 use ads_memory_cli::commands::{BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, health};
 use ads_memory_cli::hook::{MemoryKey, Outcome, POLICY_FILE, Setup, folder_rule};
-use ads_private_dir::BEFORE_CREATE;
+use ads_private_dir::{BEFORE_CREATE, ControlDir};
 use serde_json::{Value, json};
 use support::*;
 
 /// 2026-01-15, 08:00 UTC.
 const NOW: i64 = 1_768_464_000_000;
 const FIRST: &str = "memory-backup-20260115T080000000Z.db";
+const LOCK: &str = "memory-backup.lock";
 /// Stands for the user profile; no test folder is inside it.
 const PROFILE: &str = if cfg!(windows) {
     r"C:\no-such-profile"
@@ -82,11 +83,12 @@ fn copies(fixture: &Fixture) -> PathBuf {
     fixture.root.join("copies")
 }
 
-/// The names in the folder of the copies, which may not exist.
+/// The names in the folder of the copies, which may not exist, without the lock of a backup.
 fn names(fixture: &Fixture) -> Vec<String> {
     let entries = fs::read_dir(copies(fixture)).into_iter().flatten();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
     let mut names: Vec<_> = names.collect();
+    names.retain(|name| name != LOCK);
     names.sort();
     names
 }
@@ -381,10 +383,11 @@ fn an_empty_folder_is_named_with_the_recorder_on_and_off() {
 #[test]
 fn a_second_backup_is_refused_as_busy() {
     let fixture = fixture("");
-    let _first = lock::hold(&fixture.folder(), "memory-backup.lock").unwrap();
+    let folder = ControlDir::open_user_owned(&copies(&fixture), true).unwrap();
+    let _first = lock::hold(&folder, LOCK).unwrap();
     let text = refused(&fixture, FAILED);
     assert!(text.contains("memory: Busy"), "{text}");
-    assert!(!copies(&fixture).exists());
+    assert!(names(&fixture).is_empty());
 }
 
 #[cfg(unix)]

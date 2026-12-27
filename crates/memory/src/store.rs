@@ -317,7 +317,7 @@ pub struct Store {
     key: FileKey,
     normalize: Normalize,
     /// Held so that the folder is not replaced while the file is open.
-    pub(crate) folder: ControlDir,
+    _folder: ControlDir,
     /// The file that is open, as in `EntryInfo::id`.
     pub(crate) file: [u64; 3],
 }
@@ -388,7 +388,7 @@ impl Store {
             keys,
             key,
             normalize,
-            folder,
+            _folder: folder,
             file,
         })
     }

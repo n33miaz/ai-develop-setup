@@ -118,7 +118,7 @@ Backup copy: D:\copies\memory-backup-20260115T080000000Z.db
 
 - Nunca cria banco nem chave, e funciona com o gravador desligado. A pasta das cópias é criada se só ela falta; a pasta acima tem de existir.
 - Sem `backup.directory`, com ela dentro do perfil do usuário (`USERPROFILE` no Windows, `HOME` nos outros), ou sem o código que `backup.recovery_code = "required"` exige, não grava nada, diz o que configurar ou qual comando rodar e sai com 1. Sem banco, ou sem a variável do perfil, sai com 3. Com o gravador ligado e `backup.directory` vazia ou relativa, a política inteira é recusada: todos os comandos saem com 3 e dizem que o campo é esse.
-- Uma segunda cópia do mesmo banco, enquanto a primeira roda, espera cerca de 200 ms, diz `memory: Busy`, sai com 3 e não grava nada. Basta repetir depois.
+- Uma segunda cópia para a mesma pasta, enquanto a primeira roda, espera cerca de 200 ms, diz `memory: Busy`, sai com 3 e não grava cópia. A trava é o arquivo `memory-backup.lock` dessa pasta, que fica lá. Basta repetir depois.
 - Os eventos em espera não entram na cópia; a resposta diz quantos eram (`waiting`).
 - Uma rotação que não terminou e cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparecem na resposta, que continua com 0 porque a cópia nova está boa. Quando a cópia falha, o erro também traz esses nomes. Nada remove esses arquivos depois: cabe ao dono.
 - `--json` traz `path`, `events`, `removed`, `rotated`, `left` e `waiting`. Os erros não mostram caminho, código nem chave.

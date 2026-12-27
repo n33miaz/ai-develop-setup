@@ -1,5 +1,6 @@
 //! Two private folders and a link in the way to one of them, for the tests of the held folder.
 
+use crate::lock::BACKUP_LOCK;
 use ads_private_dir::ControlDir;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -119,10 +120,12 @@ fn point(link: &Path, to: &Path) {
     }
 }
 
+/// The names in a folder, without the lock of a backup.
 pub(crate) fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
     let mut names: Vec<_> = names.collect();
+    names.retain(|name| name != BACKUP_LOCK);
     names.sort();
     names
 }

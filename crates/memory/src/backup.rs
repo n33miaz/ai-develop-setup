@@ -728,8 +728,8 @@ impl Store {
     /// Writes a new copy to `backup.directory` and, only when it was reopened and found good,
     /// removes the copies of this store over `retention.backups_kept`. `profile` is the folder
     /// of the user profile; `store_volume`, the container volume that holds the store, if any.
-    /// One backup of a store runs at a time: another one waits for a short time and is refused with
-    /// `Busy`.
+    /// One backup runs at a time in that folder, whatever its store: another one waits for a short
+    /// time and is refused with `Busy`. It may have created the folder, but writes no copy.
     pub fn backup(
         &self,
         policy: &MemoryLayersPolicy,
@@ -762,9 +762,9 @@ impl Store {
         if with_code && !self.has_recovery_code()? {
             return Err(CopyError::CodeRequired);
         }
-        let _alone = lock::hold(&self.folder, BACKUP_LOCK).map_err(lock_error)?;
         let name = copy_name(now_ms)?;
         let folder = hold(directory)?;
+        let _alone = lock::hold(&folder, BACKUP_LOCK).map_err(lock_error)?;
         let mut left = Vec::new();
         let cleaned = remove_abandoned(&folder, is_copy_name, &mut left);
         let mut path = PathBuf::new();

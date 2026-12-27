@@ -545,8 +545,11 @@ fn copies_cross_their_limit_only_above_it() {
 
 /// Makes one of the copies a copy of a newer program: it is whole, but cannot be read here.
 fn make_unreadable(copies: &Path) {
-    let copy = fs::read_dir(copies).unwrap().next().unwrap().unwrap();
-    let copy = Connection::open(copy.path()).unwrap();
+    let mut files = fs::read_dir(copies)
+        .unwrap()
+        .map(|file| file.unwrap().path());
+    let copy = files.find(|file| file.extension().is_some_and(|end| end == "db"));
+    let copy = Connection::open(copy.unwrap()).unwrap();
     copy.pragma_update(None, "user_version", 99).unwrap();
 }
 

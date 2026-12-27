@@ -8,7 +8,7 @@ Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-mem
 |---|---|
 | `schema` | Tabelas e versão do banco. |
 | `inspect` | Conferência dos arquivos antes de o SQLite abri-los. |
-| `lock` | Travas em arquivos, como a da chave no cofre e a da cópia de um armazenamento. |
+| `lock` | Travas em arquivos, como a da chave no cofre e a da pasta das cópias. |
 | `store` | Abertura do banco, gravação e leitura. |
 | `delete` | Apagamento, com marca sem conteúdo. |
 | `search` | Busca nos registros cifrados, com limite de tempo. |
@@ -76,7 +76,7 @@ O comando `ads-memory recovery-code` faz os dois passos no terminal. Com `backup
 
 `Store::backup`, que o comando `ads-memory backup` chama, grava uma cópia nova em `backup.directory`, reabre-a e a confere; só então remove as cópias deste armazenamento acima de `retention.backups_kept`. A pasta fica fora do perfil do usuário e do volume de contêiner informado por quem chama; o comando não informa nenhum, porque o armazenamento dele é um arquivo do sistema. `Backup` diz onde a cópia está, quantos eventos tem, quantas antigas saíram, se a rotação terminou (`rotated`) e que arquivos uma remoção que falhou deixou (`left`). Se o armazenamento muda durante a cópia, ela recomeça, até três vezes, e depois é recusada como ocupada.
 
-Só uma cópia de um armazenamento roda por vez: `backup` segura `memory-backup.lock`, na pasta do armazenamento, do nome da cópia até o fim da rotação. A segunda chamada espera cerca de 200 ms, é recusada como ocupada e não grava nada. `count_copies` e a rotação usam a mesma regra para dizer o que cada arquivo é. O armazenamento aberto nunca conta como cópia, seja qual for o nome dele. Um arquivo que não dá para ler agora não é removido: a rotação responde `rotated: false`, e a contagem, um erro. A contagem só lê uma pasta que `backup` aceitaria, isto é, privada do usuário.
+Só uma cópia roda por vez em cada `backup.directory`: `backup` segura `memory-backup.lock`, nessa pasta, de antes do nome da cópia até o fim da rotação. A trava fica ali porque um armazenamento restaurado em outra pasta reconhece como suas as cópias do original. A segunda chamada espera cerca de 200 ms, é recusada como ocupada e não grava cópia, mas pode ter criado a pasta. O arquivo da trava fica na pasta e não conta como cópia. `count_copies` e a rotação usam a mesma regra para dizer o que cada arquivo é. O armazenamento aberto nunca conta como cópia, seja qual for o nome dele. Um arquivo que não dá para ler agora não é removido: a rotação responde `rotated: false`, e a contagem, um erro. A contagem só lê uma pasta que `backup` aceitaria, isto é, privada do usuário.
 
 `restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
