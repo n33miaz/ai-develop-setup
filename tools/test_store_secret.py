@@ -189,6 +189,17 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(self.store(fake)[0], 2)
                 self.assertEqual(fake.sent(), [])
 
+    def test_answer_without_a_number_and_a_line_end_stores_nothing(self):
+        text = VALUE.encode()
+        for answer in (COPY, COPY + text, text, b"\n" + text, b"4x\n" + text, b"-1\n" + text,
+                       b" 41\n" + text, COPY + b"\r\n" + text):
+            with self.subTest(answer=answer.replace(text, b"text")):
+                fake = Fake(read=done(stdout=answer))
+                code, out = self.store(fake, clear_on_failure=True)
+                self.assertEqual(code, 2)
+                self.assertIn("The clipboard could not be read; nothing was stored.", out)
+                self.assertEqual(len(fake.calls), 1)
+
     def test_failed_clear_is_not_reported_as_success(self):
         for clear in (done(1), done(None), None):
             with self.subTest(clear=clear):

@@ -128,8 +128,8 @@ def store(name, repo, prefix, settings, runner=run, git_dir=None):
               file=sys.stderr)
         return 2
     read = runner(clipboard_command(READ_CLIPBOARD, settings), settings)
-    copy, _, data = read.stdout.partition(b"\n") if read else (b"", b"", b"")
-    if not copy or read.returncode != 0:
+    copy, line_end, data = read.stdout.partition(b"\n") if read else (b"", b"", b"")
+    if not line_end or not copy.isdigit() or read.returncode != 0:
         print("The clipboard could not be read; nothing was stored.", file=sys.stderr)
         return 2
     try:
