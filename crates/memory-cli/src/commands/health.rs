@@ -5,14 +5,16 @@ use std::ffi::OsString;
 use ads_core::memory_layers::{Breach, Retention, StoreCounts, exit_code};
 use serde_json::{Map, json};
 
-use super::{Args, DONE, FAILED, REFUSED, Report, blocked_note, failure, open_with};
-use crate::hook::Setup;
+use super::{
+    Args, CODE_ADVICE, Create, DONE, FAILED, REFUSED, Report, blocked_note, failure, open_with,
+};
+use crate::hook::{Recorder, Setup, recorder};
 
 const USAGE: &str = "health [--json]";
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Report, Report> {
     let args = Args::parse(USAGE, args)?;
-    let memory = open_with(setup, false)?;
+    let memory = open_with(setup, Create::Never)?;
     // The program has no log files today.
     let found = memory.store.health(&memory.policy, None, now_ms);
     // As a `Report`, some errors end with 1, which here says that a limit is crossed.
@@ -35,6 +37,10 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     if let Some(note) = &blocked {
         text += &format!("\nNot everything that waits can be stored: {note}.");
     }
+    let needs_code = recorder(&memory.policy, Some(&memory.store))? == Recorder::NeedsCode;
+    if needs_code {
+        text += &format!("\nNothing is recorded: {CODE_ADVICE}.");
+    }
     let mut crossed = Vec::new();
     for breach in &breaches {
         let (name, count, unit, limits) = describe(*breach, &counts, &memory.policy.retention);
@@ -56,6 +62,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
         "backups": copies,
         "breaches": crossed,
         "waiting_blocked": blocked.is_some(),
+        "needs_recovery_code": needs_code,
     });
     let code = if exit_code(&breaches) == 0 {
         DONE

@@ -566,6 +566,30 @@ fn delete_with_the_recorder_off_keeps_every_waiting_event() {
 }
 
 #[test]
+fn delete_keeps_every_waiting_event_while_the_recovery_code_is_missing() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    fixture.set_policy_with_code("required", &format!("{ISOLATION}{QUICK}"));
+    let selection = ["--session", "session-1"];
+    let (code, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!((code, &preview["events"]), (DONE, &1.into()));
+    assert_eq!(preview["waiting"], 1);
+    let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+    let confirmed = [&selection[..], &confirm].concat();
+    let (code, message) = call(&fixture, delete::answer, &confirmed);
+    assert_eq!(code, REFUSED);
+    assert!(message.contains("ads-memory recovery-code"), "{message}");
+    assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 1));
+
+    fixture.confirm_code();
+    let (_, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!(
+        (&preview["events"], &preview["waiting"]),
+        (&2.into(), &0.into())
+    );
+}
+
+#[test]
 fn delete_with_the_recorder_off_and_no_store_creates_none() {
     let fixture = fixture("");
     wait_with(&fixture, "waiting");

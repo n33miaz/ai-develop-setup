@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_event::MemoryEvent;
 use ads_core::memory_layers::{
-    CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason, MemoryLayersPolicy,
+    CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason, MemoryLayersPolicy, RecoveryCode,
 };
 use ads_core::vault::{Secret, SecretName, Vault};
 use ads_memory::lock::{self, KEY_LOCK, patiently};
@@ -62,7 +62,8 @@ pub enum Reason {
 /// What happened to the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The recorder is off, or the adapter does not know this kind of event.
+    /// The recorder is off or waits for a recovery code, or the adapter does not know this kind of
+    /// event.
     Ignored,
     /// The private folder exists, but another account may reach it or it cannot be opened, so the
     /// policy in it is not read and nothing is counted.
@@ -161,15 +162,43 @@ fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outco
         Ok(home) => home,
     };
     let result = policy(&home, toml::Table::new()).and_then(|policy| {
-        if policy.recorder_enabled() {
-            capture(setup, &home, policy, tool, &input?)
-        } else {
-            Ok(Outcome::Ignored)
+        let absent = || matches!(store_path(&policy, &home).try_exists(), Ok(false));
+        match recorder(&policy, None).or(Err(Reason::StoreFailed))? {
+            Recorder::Off => Ok(Outcome::Ignored),
+            Recorder::NeedsCode if absent() => Ok(Outcome::Ignored),
+            _ => capture(setup, &home, policy, tool, &input?),
         }
     });
     result.unwrap_or_else(|reason| {
         count(&home, reason);
         Outcome::Dropped(reason)
+    })
+}
+
+/// Whether the recorder may write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Recorder {
+    Off,
+    /// The policy requires a recovery code, and the store has none confirmed.
+    NeedsCode,
+    On,
+}
+
+/// The only answer to whether the recorder may write to `store`. `None` is a store that does not
+/// exist, which has no code.
+pub(crate) fn recorder(
+    policy: &MemoryLayersPolicy,
+    store: Option<&Store>,
+) -> Result<Recorder, MemoryError> {
+    if !policy.recorder_enabled() {
+        return Ok(Recorder::Off);
+    }
+    let confirmed = policy.recovery_code() == RecoveryCode::Off
+        || store.map_or(Ok(false), Store::has_recovery_code)?;
+    Ok(if confirmed {
+        Recorder::On
+    } else {
+        Recorder::NeedsCode
     })
 }
 
@@ -230,11 +259,29 @@ fn capture(
     let busy_timeout = Duration::from_millis(policy.capture.busy_timeout_ms.into());
     let policy = Arc::new(policy);
     let rule = folder_rule(policy.clone());
-    let written =
-        Store::open(&path, Box::new(key.clone()), rule, busy_timeout).and_then(|mut store| {
-            let (refused, written) = write_kept(&policy, &mut store, &mut records);
-            written.map(|()| (refused, store))
-        });
+    // Only a store that exists can have the code that the policy requires.
+    let needs_code = policy.recovery_code() == RecoveryCode::Required;
+    let open = if needs_code {
+        Store::open_existing
+    } else {
+        Store::open
+    };
+    let opened = open(&path, Box::new(key.clone()), rule, busy_timeout)
+        .and_then(|store| Ok((recorder(&policy, Some(&store))?, store)));
+    let opened = match opened {
+        Err(MemoryError::NoStore) => return Ok(Outcome::Ignored),
+        // Without the answer about the code the event may not even wait.
+        Err(MemoryError::Storage(StorageError::Busy)) if needs_code => {
+            return Err(Reason::StoreBusy);
+        }
+        Ok((Recorder::On, store)) => Ok(store),
+        Ok(_) => return Ok(Outcome::Ignored),
+        Err(error) => Err(error),
+    };
+    let written = opened.and_then(|mut store| {
+        let (refused, written) = write_kept(&policy, &mut store, &mut records);
+        written.map(|()| (refused, store))
+    });
     match written {
         Ok((refused, mut store)) => {
             if let Some((_, reason)) = refused.first() {
@@ -370,7 +417,7 @@ impl MemoryKey {
     }
 
     /// Reads the key. It is created only while nothing that another key encrypted may exist.
-    fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, Reason> {
+    pub(crate) fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, Reason> {
         if let Some(key) = Self::read(vault, home)? {
             return Ok(key);
         }

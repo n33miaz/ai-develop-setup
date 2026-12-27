@@ -19,6 +19,7 @@ fn main() -> ExitCode {
         Some("backup") => commands::backup::run(&args),
         Some("restore") => commands::restore::run(&args),
         Some("health") => commands::run(commands::health::answer, &args),
+        Some("recovery-code") => commands::run(commands::recovery_code::answer, &args),
         Some("import") => commands::import::run(&args),
         _ => ads_memory_cli::usage(),
     }

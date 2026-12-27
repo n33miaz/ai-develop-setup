@@ -16,7 +16,7 @@ use ads_storage::cipher::{
 };
 use zeroize::Zeroizing;
 
-use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, count, write_kept};
+use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, Recorder, count, recorder, write_kept};
 
 /// Folder of the waiting events, inside the private folder of the user.
 pub const FOLDER: &str = "memory-spool";
@@ -182,15 +182,15 @@ pub(crate) fn may_have_events(home: &ControlDir) -> bool {
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
 /// call waits for the store once. The store refuses the ids that were deleted and those it already
 /// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many files
-/// the call removed and how many of them were dropped instead of stored. With the recorder off the
-/// policy keeps nothing, so every event waits on.
+/// the call removed and how many of them were dropped instead of stored. While the recorder may not
+/// write, every event waits on.
 pub(crate) fn drain(
     home: &ControlDir,
     key: &MemoryKey,
     policy: &MemoryLayersPolicy,
     store: &mut Store,
 ) -> (usize, usize) {
-    if !policy.recorder_enabled() {
+    if recorder(policy, Some(store)) != Ok(Recorder::On) {
         return (0, 0);
     }
     let Found::Open(folder) = find_folder(home) else {

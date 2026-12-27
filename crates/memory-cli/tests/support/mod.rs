@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use ads_core::memory_layers::{DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::recovery::Code;
 use ads_memory::store::{Filter, Record, Store};
 use ads_memory_cli::hook::{MemoryKey, Outcome, POLICY_FILE, Reason, Setup, folder_rule, record};
 use ads_private_dir::ControlDir;
+use rusqlite::Connection;
 
 pub const SENTINEL: &str = "heron-sentinel-phrase";
 pub const FOLDER: &str = "C:/dev/app";
@@ -65,10 +67,34 @@ impl Fixture {
         fixture
     }
 
+    /// The recorder on, without a recovery code.
     pub fn set_policy(&self, policy: &str) {
+        self.set_policy_with_code("off", policy);
+    }
+
+    /// The recorder on, with this value of `backup.recovery_code`.
+    pub fn set_policy_with_code(&self, code: &str, policy: &str) {
         let copies = backup_folder(&self.root.join("copies"));
-        let backup = format!("[recorder]\nenabled = true\n[backup]\n{copies}\n");
-        self.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
+        let backup = format!("[backup]\n{copies}\nrecovery_code = \"{code}\"\n");
+        let text = format!("[recorder]\nenabled = true\n{backup}{policy}");
+        self.write(POLICY_FILE, text.as_bytes());
+    }
+
+    /// Makes a recovery code with the library and confirms it.
+    pub fn confirm_code(&self) -> Code {
+        let mut store = self.store();
+        let new = store.create_recovery_code(&self.vault, SecretName::MemoryKey);
+        let new = new.unwrap();
+        let code = Code::parse(&new.groups()).unwrap();
+        store.confirm_recovery_code(&new, &code).unwrap();
+        code
+    }
+
+    /// Leaves the code as a program without confirmation stored it.
+    pub fn take_the_confirmation_back(&self) {
+        let store = Connection::open(self.database()).unwrap();
+        let sql = "UPDATE recovery SET sealed = substr(sealed, 2)";
+        assert_eq!(store.execute(sql, []).unwrap(), 1);
     }
 
     pub fn empty() -> Self {

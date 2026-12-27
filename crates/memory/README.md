@@ -2,7 +2,7 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export` e `delete` têm comando, e `prune`, `health`, `backup` e o código de recuperação ainda não.
+Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export`, `delete`, `prune`, `health` e o código de recuperação (`recovery-code`) têm comando, e `backup` ainda não.
 
 | Módulo | Trabalho |
 |---|---|
@@ -49,7 +49,7 @@ A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da cha
 3. Na mesma transação, cada evento apagado deixa uma marca com o identificador e a data do apagamento, sem conteúdo. Uma falha no meio desfaz tudo.
 4. Depois, o log de escrita é esvaziado, para o texto cifrado não ficar nele. Se outro processo segura o log, os eventos já estão apagados, `log_truncated` volta `false` e `truncate_log` tenta de novo. `truncate_log` só responde `true` quando o log inteiro foi para o arquivo.
 
-`prune` remove as marcas com mais de `delete.keep_tombstones_days`; nenhum comando o chama ainda.
+`prune` remove as marcas com mais de `delete.keep_tombstones_days`; o comando de mesmo nome o chama.
 
 ## Tempo da busca
 
@@ -70,7 +70,7 @@ Medição de `tests/search_speed.rs` publicada com a [busca](https://github.com/
 1. `create_recovery_code` cria um código e não grava nada: o código anterior continua valendo.
 2. `confirm_recovery_code` recebe o código digitado de volta pelo dono e só então guarda a chave selada por ele. Um código errado não altera nada e pode ser digitado de novo.
 
-Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia. Cada cópia abre com o código que valia quando ela foi feita.
+O comando `ads-memory recovery-code` faz os dois passos no terminal. Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia e a gravação pelo `hook` (`has_recovery_code`); uma chave selada por um programa anterior à confirmação não conta. Cada cópia abre com o código que valia quando ela foi feita.
 
 `restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
