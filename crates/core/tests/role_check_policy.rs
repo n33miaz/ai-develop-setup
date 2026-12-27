@@ -952,3 +952,109 @@ fn a_value_of_an_earlier_command_does_not_open_a_commit() {
     let splat = before_an_unrelated_trailer("git commit @user");
     for_every_role(&[&splat], Dialect::Powershell, Some(Rule::CoauthorTrailer));
 }
+
+#[test]
+fn output_that_enters_a_nested_shell_reaches_its_commit() {
+    let format = format!("{}%s\\n", "x".repeat(8000));
+    let long = format!("printf '{format}'{}", " a".repeat(280));
+    for (writes, expected) in [
+        ("printf '%5d' 1", Rule::UnparsedCommand),
+        (long.as_str(), Rule::UnparsedCommand),
+        ("printf '%s: %s' Co-authored-by A", Rule::CoauthorTrailer),
+    ] {
+        for command in [
+            "bash -c \"git commit -m \\\"$(X)\\\"\"",
+            "sh -c \"git commit -m '$(X)'\"",
+            "timeout 5 bash -c \"git commit -m '$(X)'\"",
+            "pwsh -Command \"git commit -m '$(X)'\"",
+            "cmd /c \"git commit -m '$(X)'\"",
+            "eval \"git commit -m \\\"$(X)\\\"\"",
+            "bash -c \"eval \\\"git commit -m '$(X)'\\\"\"",
+            "bash <<< \"git commit -m '$(X)'\"",
+            "bash -c 'git commit -m \"$1\"' _ \"$(X)\"",
+            "m=\"$(X)\"; bash -c \"git commit -m '$m'\"",
+            "export m=\"$(X)\"; bash -c 'git commit -m \"$m\"'",
+            "X > notes; bash -c 'git commit -F notes'",
+            "X | bash -c 'git commit -F -'",
+        ] {
+            let command = command.replace('X', writes);
+            for_every_role(&[&command], Dialect::Posix, Some(expected));
+        }
+        for command in [
+            "bash -c \"echo '$(X)'\"",
+            "echo \"$(X)\"; bash -c 'git commit -m fix'",
+            "bash -c \"echo '$(X)'\"; git commit -m fix",
+        ] {
+            let command = command.replace('X', writes);
+            for_every_role(&[&command], Dialect::Posix, None);
+        }
+    }
+    for_every_role(
+        &[
+            "iex \"git commit -m '$(Write-Output 'Co-authored-by: A')'\"",
+            "Invoke-Expression \"git commit -m '$(echo 'Co-authored-by: A')'\"",
+        ],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["iex \"git commit -m '$(Write-Output -InputObject fix)'\""],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn an_escape_of_echo_without_options_is_unread() {
+    for text in [
+        "Co-authored-by\\072 A",
+        "Co-authored-by\\c",
+        "fix\\tb",
+        "fix\\",
+    ] {
+        for options in ["", "-n ", "-E "] {
+            let command = format!("git commit -m \"$(echo {options}'{text}'; echo ': A')\"");
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+    }
+    for_every_role(
+        &["sh -c 'git commit -m \"$(echo '\\''Co-authored-by\\072 A'\\'')\"'"],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "git commit -m \"$(echo 'fix\\nmore')\"",
+            "echo 'a\\tb'; git commit -m fix",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &["git commit -m \"$(echo 'fix a\\tb')\""],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn output_of_xargs_is_unread() {
+    for_every_role(
+        &[
+            "git commit -m \"$(echo Co-authored-by | xargs printf '%s: A')\"",
+            "git commit -m \"$(echo Co-authored-by | xargs -I{} printf '%s: A' {})\"",
+            "git commit -m \"$(echo Co-authored-by | timeout 5 xargs printf '%s: A')\"",
+            "git commit -m \"$(printf 'Co-authored-by\\n: A' | xargs)\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "ls | xargs echo; git commit -m fix",
+            "git commit -m \"$(echo xargs)\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
