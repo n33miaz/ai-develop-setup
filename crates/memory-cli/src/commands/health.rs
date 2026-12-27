@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 
 use ads_core::memory_layers::{Breach, Retention, StoreCounts, exit_code};
-use ads_memory::backup::{self, CopyError};
+use ads_memory::health::Health;
 use serde_json::{Map, json};
 
 use super::{
@@ -19,17 +19,19 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     // The program has no log files today.
     let found = memory.store.health(&memory.policy, None, now_ms);
     // As a `Report`, some errors end with 1, which here says that a limit is crossed.
-    let (counts, breaches) = found.map_err(|error| failure(FAILED, error))?;
-    let folder = backup::directory(&memory.policy).map_err(CopyError::Location);
-    let copies = matches!(folder, Ok(Some(_))).then_some(counts.backups);
+    let Health {
+        counts,
+        breaches,
+        copies,
+    } = found.map_err(|error| failure(FAILED, error))?;
 
     let mut text = format!(
         "Store: {} bytes\nEvents past their limit: {}\n\
          Log files: not counted, because the program has none\n",
         counts.store_bytes, counts.observations_older_than_limit
     );
-    text += &match &folder {
-        Ok(Some(_)) => format!("Backup copies: {}", counts.backups),
+    text += &match &copies {
+        Ok(Some(count)) => format!("Backup copies: {count}"),
         Ok(None) => "Backup copies: not counted, because no backup folder is configured".to_owned(),
         Err(error) => format!("Backup copies: not counted: {error}"),
     };
@@ -62,8 +64,8 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
         "store_bytes": counts.store_bytes,
         "observations_older_than_limit": counts.observations_older_than_limit,
         "log_files_older_than_limit": null,
-        "backups": copies,
-        "backup_directory_refused": folder.is_err(),
+        "backups": copies.as_ref().ok(),
+        "backup_directory_refused": copies.is_err(),
         "breaches": crossed,
         "waiting_blocked": blocked.is_some(),
         "needs_recovery_code": needs_code,

@@ -57,6 +57,8 @@ fn the_location_is_checked_before_anything_is_written() {
     // An unknown profile would make the check pass without checking anything.
     let unknown = CopyError::Memory(MemoryError::InvalidField("profile"));
     assert_eq!(refused("", None), unknown);
+    let above = if cfg!(windows) { r"C:\.." } else { "/.." };
+    assert_eq!(refused(above, None), inside(BackupError::ProfileUnknown));
     assert!(!copies.exists());
 }
 

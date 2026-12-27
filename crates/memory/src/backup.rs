@@ -51,6 +51,9 @@ impl fmt::Display for CopyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             Self::Location(BackupError::NotAbsolute) => "set backup.directory to an absolute path",
+            Self::Location(BackupError::ProfileUnknown) => {
+                "the user profile is not a folder that backup.directory can be compared with"
+            }
             Self::Location(BackupError::InsideProfile) => {
                 "set backup.directory outside the user profile"
             }
@@ -712,6 +715,17 @@ pub fn directory(policy: &MemoryLayersPolicy) -> Result<Option<&Path>, BackupErr
     }
 }
 
+/// Why `backup` refuses the backup folder as it is now: its path, or who can reach it. `None` also
+/// for one that does not exist or is not configured.
+pub(crate) fn refusal(policy: &MemoryLayersPolicy) -> Option<CopyError> {
+    let folder = match directory(policy) {
+        Err(error) => return Some(CopyError::Location(error)),
+        Ok(folder) => folder?,
+    };
+    let error = io_error(ControlDir::open_user_owned(folder, false).err()?);
+    (error == MemoryError::NotPrivate).then(|| error.into())
+}
+
 impl Store {
     /// How many valid copies of this store the backup folder has now; `None` without a configured
     /// folder. Reads every copy whole. A folder that `directory` refuses is an error.
@@ -760,7 +774,7 @@ impl Store {
         now_ms: i64,
         written: impl Fn(&Path),
     ) -> Result<Backup, CopyError> {
-        // The policy skips a root that is not absolute, so an unknown profile would pass.
+        // The policy compares the paths of every system; the profile has to be one of this system.
         if !Path::new(profile).is_absolute() {
             return Err(MemoryError::InvalidField("profile").into());
         }

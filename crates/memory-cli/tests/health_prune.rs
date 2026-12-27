@@ -468,16 +468,47 @@ fn events_that_wait_make_no_store_while_a_code_is_missing() {
     }
 }
 
-/// 1 would say that a limit is crossed.
+/// Lets other accounts reach a folder.
+fn share(folder: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let mut icacls = std::process::Command::new("icacls");
+        icacls.arg(folder).args(["/grant", "*S-1-1-0:RX"]);
+        assert!(icacls.output().unwrap().status.success());
+    }
+}
+
+/// `backup` refuses both folders too.
 #[test]
-fn a_backup_folder_that_cannot_be_read_is_not_a_crossed_limit() {
-    let fixture = fixture("");
-    let file = fixture.root.join("not-a-folder");
-    fs::write(&file, "").unwrap();
-    let section = format!("[backup]\n{}\n", backup_folder(&file));
-    recorder_off(&fixture, &section);
-    let (code, printed, text) = call(&fixture, health::answer, &[]);
-    assert_eq!((code, printed), (FAILED, false), "{text}");
+fn a_backup_folder_that_is_not_private_does_not_stop_the_other_checks() {
+    for shared in [true, false] {
+        for old in [true, false] {
+            let fixture = if old { with_old_events() } else { fixture("") };
+            let folder = fixture.root.join("copies");
+            if shared {
+                share(&with_copies(&fixture, 2));
+            } else {
+                fs::write(&folder, "").unwrap();
+                recorder_off(&fixture, &format!("[backup]\n{}\n", backup_folder(&folder)));
+            }
+            let expected = if old { REFUSED } else { DONE };
+            let (code, printed, text) = call(&fixture, health::answer, &[]);
+            assert_eq!((code, printed), (expected, true), "{text}");
+            let told = "Backup copies: not counted: memory: only your account";
+            assert!(text.contains(told), "{text}");
+            let events = text.contains("StaleObservations: 3 events");
+            assert_eq!(events, old, "{text}");
+            assert!(!text.contains("TooManyBackups"), "{text}");
+            let (_, found) = json_of(&fixture, health::answer, &[]);
+            assert_eq!(found["backups"], Value::Null);
+            assert_eq!(found["backup_directory_refused"], true);
+        }
+    }
 }
 
 #[test]

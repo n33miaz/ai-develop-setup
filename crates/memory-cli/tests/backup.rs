@@ -226,6 +226,17 @@ fn a_folder_inside_the_profile_is_refused() {
 }
 
 #[test]
+fn a_profile_that_cannot_be_compared_exits_3() {
+    let fixture = fixture("");
+    let above = if cfg!(windows) { r"C:\.." } else { "/.." };
+    let (code, printed, text) = call_in(&fixture, above.as_ref(), &[], NOW);
+    assert_eq!((code, printed), (FAILED, false), "{text}");
+    assert!(text.contains("user profile"), "{text}");
+    assert_silent(&fixture, &text);
+    assert!(!copies(&fixture).exists());
+}
+
+#[test]
 fn an_argument_is_refused_and_not_repeated() {
     let fixture = fixture("");
     let setup = Setup {
@@ -372,6 +383,16 @@ fn an_empty_folder_is_named_with_the_recorder_on_and_off() {
         fixture.write(POLICY_FILE, policy.as_bytes());
         let text = refused(&fixture, code);
         assert!(text.contains("backup.directory"), "{text}");
+    }
+    // The file is read with both states of the recorder, so every command ends the same way.
+    for enabled in [true, false] {
+        for folder in ["copies", r"\\.\C:\copies"] {
+            let policy =
+                format!("[recorder]\nenabled = {enabled}\n[backup]\ndirectory = '{folder}'\n");
+            fixture.write(POLICY_FILE, policy.as_bytes());
+            let text = refused(&fixture, FAILED);
+            assert!(text.contains("backup.directory must"), "{text}");
+        }
     }
     // The parser quotes the line it refuses.
     let policy = format!("[backup]\ndirectory = \"{SENTINEL}\n");

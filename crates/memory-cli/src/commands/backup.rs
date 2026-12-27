@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use ads_core::memory_layers::BackupError;
 use ads_memory::backup::CopyError;
 use ads_memory::store::MemoryError;
 use ads_storage::StorageError;
@@ -84,6 +85,8 @@ fn report(error: CopyError) -> Report {
         }
         CopyError::Memory(error) => error.into(),
         CopyError::CodeRequired => failure(REFUSED, format!("{error}; {CODE_ADVICE}")),
+        // As without a profile folder in the environment.
+        CopyError::Location(BackupError::ProfileUnknown) => failure(FAILED, error),
         CopyError::Location(_) | CopyError::Exists | CopyError::NoHardLink => {
             failure(REFUSED, error)
         }
@@ -102,7 +105,6 @@ fn report(error: CopyError) -> Report {
 
 #[cfg(test)]
 mod tests {
-    use ads_core::memory_layers::BackupError;
     use ads_memory::recovery::RecoveryError;
 
     use super::*;
@@ -121,6 +123,11 @@ mod tests {
                 CopyError::Location(BackupError::InsideStoreVolume),
                 REFUSED,
                 "outside the volume",
+            ),
+            (
+                CopyError::Location(BackupError::ProfileUnknown),
+                FAILED,
+                "user profile",
             ),
             (CopyError::CodeRequired, REFUSED, "ads-memory recovery-code"),
             (CopyError::Damaged, FAILED, "damaged"),
