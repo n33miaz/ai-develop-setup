@@ -259,6 +259,7 @@ fn the_status_line_program_is_installed_and_removed_with_its_version() {
 
     let removed = scratch.run(&["--uninstall-apply", "--consent"]);
 
+    assert!(removed.status.success(), "{removed:?}");
     assert!(!installed.exists(), "{removed:?}");
     assert!(!version.exists(), "{removed:?}");
 }

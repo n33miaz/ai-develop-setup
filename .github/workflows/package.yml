@@ -75,6 +75,17 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      # A árvore pode ser de um commit antigo: vale a lista de programas dela, lida da constante que ela já tem.
+      - name: Ler os programas do pacote
+        shell: bash
+        run: |
+          set -euo pipefail
+          names=$(python -c 'import sys; sys.path.insert(0, "tools/package"); import build_package; print(*build_package.WINDOWS_COMPONENTS, end="")')
+          if [ -z "$names" ]; then
+            echo "::error::WINDOWS_COMPONENTS lists no program."
+            exit 1
+          fi
+          echo "PACKAGE_COMPONENTS=$names" >> "$GITHUB_ENV"
       - name: Instalar a versão fixada em rust-toolchain.toml
         run: rustup toolchain install
       # A casca Tauri embute a interface compilada (frontendDist em crates/shell/tauri.conf.json).
@@ -91,7 +102,10 @@ jobs:
           npm ci --ignore-scripts
           npm run build
       - name: Compilar os binários em release
-        run: cargo build --locked --release -j 2 -p ads-launcher -p ads-daemon -p ads-ptyhost -p ads-shell -p ads-adapter-collectors --bins
+        shell: pwsh
+        run: |
+          $bins = -split $env:PACKAGE_COMPONENTS | ForEach-Object { '--bin', $_ }
+          cargo build --locked --release -j 2 --workspace @bins
       - name: Montar e conferir o pacote Windows
         shell: pwsh
         run: |
@@ -106,8 +120,7 @@ jobs:
           $version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.1.0-ci.$env:GITHUB_RUN_ID+$($commit.Substring(0, 7))" }
           $archive = Join-Path $out "ads-$version.zip"
           $manifest = Join-Path $out "ads-$version.manifest.json"
-          $components = @('--component', 'ads-launcher', '--component', 'ads-daemon',
-            '--component', 'ads-ptyhost', '--component', 'ads-shell', '--component', 'ads-status-line')
+          $components = -split $env:PACKAGE_COMPONENTS | ForEach-Object { '--component', $_ }
           python tools/package/build_package.py stage --source target/release --out $binaries @components
           python tools/package/build_package.py build --source $binaries --version $version --out $out `
             --commit $commit --created-at $createdAt

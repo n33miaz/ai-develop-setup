@@ -1,6 +1,9 @@
+import os
 import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -9,10 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
 import build_package  # noqa: E402
 from workflow_testkit import (  # noqa: E402
     DEVELOP_SAVE,
-    ROOT,
     WORKFLOWS,
+    bash_path,
     missing_trigger_paths,
     repository_files,
+    run_bodies,
     trigger_paths,
     unwritten_rust_caches,
     workflow_files,
@@ -38,20 +42,39 @@ class PackageWorkflowTest(unittest.TestCase):
         [found] = [step for step in self.steps if f"uses: {action}@" in step]
         return found
 
-    def test_windows_package_builds_and_stages_every_component(self):
+    def test_windows_package_takes_every_program_from_the_packager(self):
         job = self.jobs["package-windows"]
-        [build] = re.findall(r"cargo build .*--bins", job)
-        [listed] = re.findall(r"\$components = @\(([^)]*)\)", job)
-        self.assertEqual(tuple(re.findall(r"'(ads-[a-z-]+)'", listed)), build_package.WINDOWS_COMPONENTS)
-        built = re.findall(r"-p (\S+)", build)
         for name in build_package.WINDOWS_COMPONENTS:
-            # A program under src/bin belongs to the crate around it; the others name their crate.
-            sources = list(ROOT.glob(f"crates/**/src/bin/{name}.rs"))
-            crate = name
-            if sources:
-                manifest = (sources[0].parents[2] / "Cargo.toml").read_text(encoding="utf-8")
-                crate = re.search(r'(?m)^name = "([^"]+)"', manifest)[1]
-            self.assertIn(crate, built, name)
+            self.assertNotIn(name, job)
+        for variable, option in (("bins", "--bin"), ("components", "--component")):
+            line = f"${variable} = -split $env:PACKAGE_COMPONENTS | ForEach-Object {{ '{option}', $_ }}"
+            self.assertEqual(re.findall(rf"(?m)^ +(\${variable} = .*)$", job), [line])
+        for command, listed in (
+            ("cargo build", "--workspace @bins"),
+            ("build_package.py stage", "@components"),
+            ("build_package.py inventory", "@components"),
+        ):
+            with self.subTest(command):
+                self.assertRegex(job, rf"(?m)^ .*{re.escape(command)} .*{listed}$")
+
+    @unittest.skipUnless(bash_path(), "requires bash")
+    def test_the_list_is_the_one_of_the_tree_and_never_empty(self):
+        [script] = [body for body in run_bodies(self.jobs["package-windows"]) if "GITHUB_ENV" in body]
+        for names in (("one", "two"), ("one",), ()):
+            with self.subTest(names), tempfile.TemporaryDirectory() as folder:
+                packager = Path(folder) / "tools" / "package" / "build_package.py"
+                packager.parent.mkdir(parents=True)
+                packager.write_text(f"WINDOWS_COMPONENTS = {names!r}\n", encoding="utf-8")
+                written = Path(folder) / "env"
+                written.touch()
+                done = subprocess.run(
+                    [bash_path(), "-c", 'python() { "$PYTHON" "$@"; }\n' + textwrap.dedent(script)],
+                    cwd=folder, env={**os.environ, "PYTHON": sys.executable, "GITHUB_ENV": "env"}, capture_output=True,
+                )
+                self.assertEqual(done.returncode == 0, bool(names), done)
+                self.assertEqual(
+                    written.read_bytes().decode(), f"PACKAGE_COMPONENTS={' '.join(names)}\n" if names else ""
+                )
 
     def test_no_build_restores_a_rust_cache(self):
         self.assertNotIn("rust-cache", self.text)
