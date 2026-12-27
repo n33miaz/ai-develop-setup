@@ -257,7 +257,7 @@ fn open_with(setup: &Setup<'_>, create: bool) -> Result<Memory, Report> {
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
     let key = key.ok_or_else(fail("the vault has no memory key"))?;
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());
-    let open = if create {
+    let open = if creates {
         Store::open
     } else {
         Store::open_existing

@@ -10,9 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_memory::delete::Selection;
-use ads_memory::store::Record;
+use ads_memory::store::{MemoryError, Record};
 use ads_memory_cli::commands::{
-    BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, health, prune,
+    BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, export, health, prune,
+    search,
 };
 use ads_memory_cli::hook::{Outcome, POLICY_FILE, Setup};
 use ads_private_dir::ControlDir;
@@ -268,6 +269,45 @@ fn health_refuses_an_empty_or_cut_store_and_leaves_it_as_it_is() {
         let (code, printed, text) = call(&fixture, health::answer, &[]);
         assert_eq!((code, printed), (FAILED, false), "{size}: {text}");
         assert_eq!(fixture.database().metadata().unwrap().len(), size);
+    }
+}
+
+/// An empty file is not a store: the rule of a missing one decides whether it becomes one.
+#[test]
+fn an_empty_file_becomes_a_store_only_for_events_that_the_recorder_may_store() {
+    for (recorder, waits) in [(false, true), (true, false), (true, true)] {
+        for name in ["prune", "delete", "search", "export"] {
+            let case = format!("{name}, recorder {recorder}, waits {waits}");
+            let fixture = fixture("");
+            if waits {
+                wait_with(&fixture, "waiting");
+            }
+            if !recorder {
+                recorder_off(&fixture, "");
+            }
+            let file = File::options().write(true).open(fixture.database());
+            file.unwrap().set_len(0).unwrap();
+            let folder = fixture.root.join("exports");
+            ControlDir::open_user_owned(&folder, true).unwrap();
+            let target = folder.join("out.jsonl");
+            let (command, args): (Command, &[&str]) = match name {
+                "prune" => (prune::answer, &[]),
+                "delete" => (delete::answer, &["--session", SESSION]),
+                "search" => (search::answer, &["word"]),
+                _ => (export::answer, &["--to", target.to_str().unwrap()]),
+            };
+            let (code, printed, text) = call(&fixture, command, args);
+            let size = fixture.database().metadata().unwrap().len();
+            if recorder && waits {
+                assert_eq!((code, printed), (DONE, true), "{case}: {text}");
+                assert!(size > 0, "{case}");
+            } else {
+                assert_eq!((code, printed), (FAILED, false), "{case}: {text}");
+                assert_eq!(text, MemoryError::NoStore.to_string(), "{case}");
+                assert_eq!(size, 0, "{case}");
+                assert!(!target.exists(), "{case}");
+            }
+        }
     }
 }
 
