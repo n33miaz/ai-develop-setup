@@ -696,6 +696,10 @@ struct StubQueue {
     reconciled: std::sync::atomic::AtomicUsize,
     /// While set, `start` waits for the test to drop the sender.
     start_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// While set, each `add` waits for one message of the test.
+    add_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Replaces the `host_confirm_seconds` of the default policy.
+    host_confirm: Option<Duration>,
 }
 impl StubQueue {
     fn with_tasks(enabled: bool, tools: &[Option<&str>]) -> Arc<Self> {
@@ -721,6 +725,17 @@ impl StubQueue {
     }
 }
 impl QueueControl for StubQueue {
+    fn add(
+        &self,
+        _: &LocalSession,
+        _: &CommandQueueAddV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
+        if let Some(gate) = &*self.add_gate.lock().unwrap() {
+            let _ = gate.recv();
+        }
+        Ok(true)
+    }
     fn state(
         &self,
         _: &LocalSession,
@@ -808,6 +823,9 @@ impl QueueControl for StubQueue {
         Ok(ids)
     }
     fn host_confirm(&self) -> Result<Duration, ApiError> {
+        if let Some(limit) = self.host_confirm {
+            return Ok(limit);
+        }
         let policy: ads_core::queue::QueuePolicy =
             toml::from_str(ads_core::queue::DEFAULT_POLICY).unwrap();
         Ok(Duration::from_secs(policy.host_confirm_seconds.get()))
@@ -883,7 +901,12 @@ async fn queue_command(
     method: &str,
 ) -> Value {
     let id = new_id().unwrap();
-    let command = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"queue_id": "queue-01", "_meta": {"origin": "local", "idempotency_key": id}}});
+    let mut command = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"queue_id": "queue-01", "_meta": {"origin": "local", "idempotency_key": id}}});
+    if method == "queue.add" {
+        command["params"]["title"] = json!("Check the docs");
+        command["params"]["workspace_alias"] = json!("docs");
+        command["params"]["tool"] = json!("tool-a");
+    }
     ws.send(Message::Text(command.to_string().into()))
         .await
         .unwrap();
@@ -1021,6 +1044,42 @@ async fn a_stop_read_after_a_failed_start_leaves_the_backlog_queued() {
         [("task-0".to_owned(), TaskOutcome::Failed)]
     );
     assert_eq!(queue.queued(), 4);
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn commands_that_keep_arriving_do_not_hold_the_next_task() {
+    // No task names a tool, so none of their sessions opens.
+    let queue = StubQueue::with_tasks(true, &[None; 8]);
+    let (release, gate) = std::sync::mpsc::channel();
+    *queue.add_gate.lock().unwrap() = Some(gate);
+    let (api, _backend, _host, peer) = fake_service().await;
+    let api = api.with_queue(queue.clone());
+    let hooks = api.test_hooks();
+    let (port, token) = address(&api);
+    let service = tokio::spawn(api.run());
+    let mut adds = VecDeque::new();
+    for sent in 1..=5 {
+        let mut ws = authenticate(port, &token).await;
+        adds.push_back(tokio::spawn(async move {
+            queue_command(&mut ws, "queue.add").await
+        }));
+        until(|| hooks.queued_commands() == sent).await;
+        // The add before this one ends only now, so one command always waits.
+        if sent > 1 {
+            release.send(()).unwrap();
+            let added = adds.pop_front().unwrap().await.unwrap();
+            assert_eq!(added["result"]["accepted"], true);
+        }
+    }
+    let next = timeout(
+        Duration::from_secs(10),
+        until(|| queue.finished().len() >= 2),
+    );
+    assert!(next.await.is_ok(), "the next task waits for later commands");
+    assert!(!adds[0].is_finished(), "a command still waits");
+    drop(release);
     service.abort();
     peer.abort();
 }
@@ -1449,6 +1508,55 @@ async fn a_restart_takes_over_the_session_the_host_kept() {
     peer.abort();
 }
 
+#[tokio::test]
+async fn an_open_by_hand_leaves_the_place_of_a_session_to_take_back() {
+    // The second time the storage is busy, so the daemon does not know yet which tasks run.
+    for storage_failures in [0, 1] {
+        let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+        let (_backend, host) = leave_a_running_task(&queue).await;
+        queue
+            .reconcile_failures
+            .store(storage_failures, std::sync::atomic::Ordering::SeqCst);
+        let (api, peer) = service_on(&host, "max_sessions = 1").await;
+        let mut api = api.with_queue(queue.clone());
+        api.service.settle_runs().await.unwrap();
+        let opened = execute_by_hand(&mut api, "by-hand").await;
+        assert_eq!(opened, Err(ApiError::Capacity), "the last place was taken");
+        if storage_failures > 0 {
+            api.service.queue_retry_due = None;
+        }
+        recover(&mut api).await;
+        api.service.active("queue:task-0-1").unwrap();
+        assert_eq!(api.service.sessions.len(), 1);
+        assert_eq!(session_ids(&host), ["queue:task-0-1"]);
+        peer.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_list_is_looked_at_again_by_the_deadline() {
+    use ads_ptyhost::wire::Call;
+    let mut queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    Arc::get_mut(&mut queue).unwrap().host_confirm = Some(Duration::from_secs(1));
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.config.queue_retry_ms = 300_000;
+    let started = Instant::now();
+    let service = tokio::spawn(api.run());
+    let asked = host_request(&mut far).await;
+    assert!(matches!(asked.call, Call::List(_)));
+    host_answer(&mut far, asked.id, Err(ErrorCode::InternalError)).await;
+    let settled = timeout(
+        Duration::from_secs(2),
+        until(|| !queue.finished().is_empty()),
+    );
+    assert!(settled.await.is_ok(), "the task outlives the deadline");
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert!(!service.is_finished());
+    service.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_list_that_met_a_busy_storage_is_used_after_the_deadline() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
@@ -1769,8 +1877,8 @@ fn alone<T>(work: impl Future<Output = T>) -> T {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_answer_still_on_its_way_to_the_loop_is_not_silence() {
-    use ads_ptyhost::wire::{Call, Empty, ResultBody};
+async fn a_list_read_at_the_deadline_only_closes_the_session() {
+    use ads_ptyhost::wire::{Call, Closed, ResultBody};
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
     queue.dispatch_next(&queue_01()).unwrap().unwrap();
     let (api, mut far) = hand_driven_service().await;
@@ -1779,29 +1887,25 @@ async fn an_answer_still_on_its_way_to_the_loop_is_not_silence() {
     let asked = host_request(&mut far).await;
     assert!(matches!(asked.call, Call::List(_)));
     tokio::time::sleep(Duration::from_secs(59)).await;
-    // The host answers in time, and the loop looks after the deadline of 60 s, before the task
-    // that asked had its turn.
+    // The clock reaches the deadline of 60 s before the task that asked reads the answer.
     host_answer(&mut far, asked.id, Ok(live_sessions(&["queue:task-0-1"]))).await;
-    let advanced = tokio::time::advance(Duration::from_secs(2)).now_or_never();
+    let advanced = tokio::time::advance(Duration::from_secs(1)).now_or_never();
     assert!(advanced.is_none(), "another task ran");
     api.service.queue_retry_due = None;
     alone(api.service.settle_runs()).unwrap();
-    assert!(queue.finished().is_empty(), "the host answered in time");
-    assert!(api.service.reconcile_pending);
+    assert!(queue.finished().is_empty(), "only the request decides");
     let answer = api.service.listing.join_next().await.unwrap().unwrap();
-    let (settled, ()) = tokio::join!(api.service.host_listed(answer), async {
-        let resize = host_request(&mut far).await;
-        assert!(matches!(resize.call, Call::Resize(_)));
-        host_answer(&mut far, resize.id, Ok(ResultBody::Empty(Empty {}))).await;
-        let subscribe = host_request(&mut far).await;
-        assert!(matches!(subscribe.call, Call::Subscribe(_)));
-        let bounds = serde_json::from_value(json!({"oldest_seq": 1, "next_seq": 1})).unwrap();
-        host_answer(&mut far, subscribe.id, Ok(ResultBody::ReplayBounds(bounds))).await;
-    });
-    settled.unwrap();
-    assert!(!api.service.reconcile_pending);
-    assert!(api.service.leftovers.is_empty());
-    api.service.active("queue:task-0-1").unwrap();
+    assert!(matches!(answer, Ok(HostAnswer::Silent(_))), "it was late");
+    api.service.host_listed(answer).await.unwrap();
+    assert_eq!(
+        queue.finished(),
+        [("task-0".to_owned(), TaskOutcome::Failed)]
+    );
+    // The late list is the first of the cleaning: no other one is asked.
+    let close = host_request(&mut far).await;
+    assert_eq!(closed_session(&close.call), "queue:task-0-1");
+    let closed = ResultBody::Closed(Closed { exit_code: None });
+    host_answer(&mut far, close.id, Ok(closed)).await;
 }
 
 #[tokio::test(start_paused = true)]

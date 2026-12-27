@@ -356,14 +356,18 @@ enum HostAnswer {
 /// At most one `session.list` in flight, waited for in the background.
 type Listing = tokio::task::JoinSet<Result<HostAnswer, ClientError>>;
 
-/// Asks for the sessions of the host. Only this wait decides that the host is silent, and an
-/// answer that has arrived wins over `deadline`.
+/// Asks for the sessions of the host. Only this wait decides that the host is silent: an answer
+/// it reads at `deadline` or after is late. A lost host is an error at any time.
 async fn ask_host(host: PtyCommands, deadline: Instant) -> Result<HostAnswer, ClientError> {
     let mut request: ListRequest = Box::pin(async move { host.list().await });
-    match timeout_at(deadline, &mut request).await {
-        Ok(answer) => answer.map(HostAnswer::Listed),
-        Err(_) => Ok(HostAnswer::Silent(request)),
+    let Ok(answer) = timeout_at(deadline, &mut request).await else {
+        return Ok(HostAnswer::Silent(request));
+    };
+    let lost = |error: &ClientError| host_error(error.clone()) == ApiError::Unavailable;
+    if Instant::now() < deadline || answer.as_ref().is_err_and(lost) {
+        return answer.map(HostAnswer::Listed);
     }
+    Ok(HostAnswer::Silent(Box::pin(std::future::ready(answer))))
 }
 
 /// Closes the sessions in `ids` that the host still lists, until it lists none. Each request
@@ -539,6 +543,9 @@ struct Service {
     opening_queue: Option<CommonIdV1>,
     /// The restart recovery of `running` tasks has not succeeded yet.
     reconcile_pending: bool,
+    /// Places kept for the sessions of those tasks until each is taken back; they count only while
+    /// the recovery is pending.
+    held_places: usize,
     /// Until when the host may stay silent about the sessions of those tasks, a refusal included;
     /// each list it answers starts a new limit.
     recovery_deadline: Option<Instant>,
@@ -551,7 +558,7 @@ struct Service {
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
-    /// A queue task did not open: the loop reads the waiting commands before another one starts.
+    /// A queue task did not open: the commands that wait at that moment go before another one starts.
     commands_first: bool,
     /// Tasks already `running` in the log whose session the host had no room for, or whose session
     /// id could not be read, at most one per queue: the same attempt opens later.
@@ -728,7 +735,8 @@ impl Service {
         }
         Ok(())
     }
-    /// Takes the answer to the request of the recovery. A refusal is asked again at the next retry.
+    /// Takes the answer to the request of the recovery. A refusal is asked again at the next retry,
+    /// or at the deadline of the recovery when that comes first.
     async fn host_listed(
         &mut self,
         answer: Result<HostAnswer, ClientError>,
@@ -742,6 +750,10 @@ impl Service {
                 self.reconcile().await
             }
             Err(ApiError::Unavailable) => Err(ApiError::Unavailable),
+            Err(_) if self.reconcile_pending => {
+                self.queue_retry_due = self.queue_retry_due.min(self.recovery_deadline);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -752,12 +764,19 @@ impl Service {
     async fn recover_running(&mut self) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
         let read = move || Ok((queue.started_tasks()?, queue.session_ids()?));
+        // Until the log is read, one task may be running: a daemon serves one queue.
+        self.held_places = self.held_places.max(1);
         let (started, mut session_ids) = tokio::task::spawn_blocking(read)
             .await
             .map_err(|_| ApiError::Invalid)??;
         let (tasks, ended): (Vec<_>, Vec<_>) = started
             .into_iter()
             .partition(|task| task.state == CommonQueueTaskStateV1::Running);
+        let to_take_back = |task: &&RecordQueueTaskV3| {
+            let id = session_ids.get(&task.id);
+            id.is_some_and(|id| !self.sessions.contains_key(id.as_str()))
+        };
+        self.held_places = tasks.iter().filter(to_take_back).count();
         // An earlier run may have ended a task without the host confirming its session closed.
         let mut leftovers: Vec<_> = ended
             .iter()
@@ -875,6 +894,7 @@ impl Service {
             return Ok(false);
         }
         self.generations += 1;
+        self.held_places = self.held_places.saturating_sub(1);
         self.sessions.insert(
             id.as_str().to_owned(),
             Session {
@@ -920,8 +940,16 @@ impl Service {
         self.queue_retry_due =
             Some(Instant::now() + Duration::from_millis(self.config.queue_retry_ms));
     }
+    /// The only count of places: the live sessions and those the recovery may still take back. The
+    /// service opens one session at a time, so no other opening is on its way when this is asked.
     fn free_slot(&self) -> bool {
-        self.sessions.values().filter(|s| !s.released).count() < self.config.max_sessions
+        let live = self.sessions.values().filter(|s| !s.released).count();
+        let held = if self.reconcile_pending {
+            self.held_places
+        } else {
+            0
+        };
+        live + held < self.config.max_sessions
     }
     /// Records the queue tasks whose session ended; once a slot is free, starts the next task of
     /// each queue that waits for one.
@@ -1113,9 +1141,7 @@ impl Service {
                 if queue_id.is_none() && id.starts_with(QUEUE_SESSION_PREFIX) {
                     return Err(ApiError::Conflict);
                 }
-                if self.sessions.values().filter(|s| !s.released).count()
-                    >= self.config.max_sessions
-                {
+                if !self.free_slot() {
                     return Err(ApiError::Capacity);
                 }
                 // Um id podado nesta execução não volta: um assinante atrasado misturaria os dois streams.
@@ -1777,6 +1803,7 @@ impl LocalApi {
             opening_task: None,
             opening_queue: None,
             reconcile_pending: true,
+            held_places: 0,
             recovery_deadline: None,
             listing: Listing::new(),
             host_answer: None,
@@ -1886,16 +1913,27 @@ impl LocalApi {
         let mut connections = tokio::task::JoinSet::new();
         let mut accepting = Box::pin(admitter.admit());
         let mut pending_mutation: Option<PendingMutation> = None;
-        let mut deferred = VecDeque::new();
+        let mut deferred: VecDeque<(usize, Request)> = VecDeque::new();
+        // Commands are numbered as they are read. `mutation` is the number of the pending one, and
+        // `turn_ends` the last that goes before the next queue task after a failed start.
+        let (mut read, mut mutation) = (0, 0);
+        let mut turn_ends: Option<usize> = None;
         loop {
-            let no_command =
-                pending_mutation.is_none() && deferred.is_empty() && incoming.is_empty();
-            if no_command {
+            // The pending mutation is older than every deferred command, and these are in order.
+            let oldest = match &pending_mutation {
+                Some(_) => Some(mutation),
+                None => deferred.front().map(|(number, _)| *number),
+            };
+            if turn_ends.is_some_and(|last| read >= last && oldest.is_none_or(|n| n > last)) {
+                turn_ends = None;
                 service.commands_first = false;
             }
             if let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.settle_runs().await
             {
                 return Err(ApiError::Unavailable);
+            }
+            if service.commands_first {
+                turn_ends.get_or_insert(read + incoming.len());
             }
             let retry_due = service.retries.iter().map(|r| r.due).min();
             let queue_retry_due = service.queue_retry_due;
@@ -1909,7 +1947,7 @@ impl LocalApi {
                     service.send_queue_text().await?;
                 },
                 // A start failed with no command waiting: the next turn starts another task.
-                _ = tokio::task::yield_now(), if no_command && service.commands_first => (),
+                _ = tokio::task::yield_now(), if service.commands_first && mutation_idle && deferred.is_empty() => (),
                 Some(answer) = service.listing.join_next(), if !service.listing.is_empty() => {
                     service.host_listed(answer.map_err(|_| ApiError::Unavailable)?).await?;
                 },
@@ -1945,18 +1983,21 @@ impl LocalApi {
                         return Err(ApiError::Unavailable);
                     }
                 }
-                Some(request) = async {
+                Some((number, request)) = async {
                     if mutation_idle && let Some(request) = deferred.pop_front() {
                         return Some(request);
                     }
-                    incoming.recv().await
+                    let request = incoming.recv().await?;
+                    read += 1;
+                    Some((read, request))
                 }, if deferred.len() < config.command_queue || mutation_idle => {
                     if let Some(pending) = &pending_mutation && pending.defers(&request.command) {
-                        deferred.push_back(request);
+                        deferred.push_back((number, request));
                         continue;
                     }
                     if matches!(request.command["method"].as_str(), Some("queue.create" | "queue.add" | "queue.start" | "queue.stop" | "approval.answer" | "approval.close")) {
                         pending_mutation = service.dispatch_mutation(request);
+                        mutation = number;
                         continue;
                     }
                     let deadline = Instant::now() + Duration::from_millis(config.host_timeout_ms);

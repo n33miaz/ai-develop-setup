@@ -307,8 +307,9 @@ retirada fica em `running`, sem sessão, e a mesma tentativa abre depois, com no
 espera, essa tarefa vai a `failed`, porque o host não tem a sessão dela. Comando de origem remota é
 recusado antes e não inicia tarefa. A sessão que não abre por outro motivo (ferramenta ou apelido
 desconhecido, outra recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
-tentada depois dos comandos que já esperam: um `queue.stop` entre eles deixa o resto da fila em
-`queued`. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
+tentada depois dos comandos que já esperam na entrada do serviço nesse momento: um `queue.stop`
+entre eles deixa o resto da fila em `queued`, e um comando que chega depois não adia essa próxima
+tarefa. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
 `running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída com
 código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada a
 leva a `failed`, e a fila segue com a próxima.
@@ -351,10 +352,15 @@ retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` 
 segura a fila, com nova pergunta a cada `queue_retry_ms`, até abrir ou falhar. Sessão encerrada ou
 ausente leva a tarefa a `failed` e é fechada no host. Host sem resposta segura só a fila, até
 `host_confirm_seconds` da política: há no máximo um pedido da lista de sessões em andamento, com
-esse prazo nele, e conexões e comandos seguem atendidos. Resposta que chega no prazo vale mesmo que
-o daemon só a leia depois, e serve de novo se o armazenamento falhar no meio da retomada; cada lista
-recebida recomeça o prazo do pedido seguinte. Sem resposta no prazo, a tarefa vai a `cancelled` com
-`host_unconfirmed`, e a resposta tardia só serve para fechar a sessão dela.
+esse prazo nele, e conexões e comandos seguem atendidos. Quem decide é o relógio no momento em que o
+pedido lê a resposta: lida antes do prazo, vale mesmo que o daemon só a trate depois, e serve de
+novo se o armazenamento falhar no meio da retomada; cada lista recebida recomeça o prazo do pedido
+seguinte. Uma recusa não o recomeça: o daemon pergunta de novo depois de `queue_retry_ms` ou no fim
+do prazo, o que vier primeiro. Sem lista no prazo, a tarefa vai a `cancelled` com
+`host_unconfirmed`, e a resposta tardia só serve para fechar a sessão dela. Até a retomada terminar,
+cada sessão a retomar ocupa uma vaga de `max_sessions`, também para o `session.open` do dono, que
+recebe `CAPACITY_EXCEEDED` se só restar essa; enquanto o log da fila não pode ser lido, o daemon
+guarda uma vaga.
 
 A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
 em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
