@@ -197,7 +197,8 @@ class ClearIfSameTests(unittest.TestCase):
         return done.returncode, done.stdout.strip()
 
     def test_same_text_is_cleared(self):
-        for text in ("tok_" + "x" * 20, "\ufeff caf\u00e9 \U0001f511\r\n", "x" * 40000):
+        # The stand-in puts the text in the command line, which Windows limits to 32767 characters.
+        for text in ("tok_" + "x" * 20, "\ufeff caf\u00e9 \U0001f511\r\n", "x" * 20000):
             with self.subTest(length=len(text)):
                 self.assertEqual(self.clear(text, text), (0, b"cleared"))
 
