@@ -1,6 +1,7 @@
 use ads_contracts::RecordUsageEventV1Role as Role;
 use ads_core::output_compaction::{
     DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request, SettingRequest, SettingRules,
+    named_paths,
 };
 
 const ROLES: [Role; 5] = [
@@ -97,6 +98,8 @@ fn listed_commands_are_compactable() {
         "git log --color --pretty=format:%h HEAD~3",
         "git log -Supdate",
         "git log -wGupdate",
+        "git log -n5 -wOorder",
+        "git log --format=%h:sub",
         "git --no-pager log main..topic",
         "git -C sub status",
         "ls -la",
@@ -196,6 +199,11 @@ fn forms_that_cannot_be_checked_are_refused() {
         "git log\ngit diff",
         "ls $HOME",
         "ls %USERPROFILE%",
+        "git log --color=%NAME%",
+        "git log --format=%h:%s",
+        "git log --format=%h --date=%NAME",
+        "git -C -%NAME log --format=%h",
+        "git log -OC:order",
         "ls ~/notes",
         "ls *",
         "ls \"a b\"",
@@ -266,6 +274,19 @@ fn arguments_cannot_reach_a_restricted_folder() {
         "git diff --no-index /srv/restricted/a b",
         "ls --hide=x /srv/restricted",
         "ls ../../../..",
+        "git log -O../../../srv/restricted/order",
+        "git log -O/srv/restricted/order",
+        "git log -wO../../../srv/restricted/order",
+        "git log -zwO/srv/restricted/order",
+        "git log -L1:../../../srv/restricted/a:b",
+        "git log --stat -O --/../../../../srv/restricted/order",
+        "git log --stat -O -1/../../../../srv/restricted/order",
+        "git log --stat -O -./../../../../srv/restricted/order",
+        "git log --stat -O -_/../../../../srv/restricted/order",
+        "git log --stat --output --/../../../../srv/restricted/order",
+        "git log --stat --output -1/../../../../srv/restricted/order",
+        "git log --stat --output -./../../../../srv/restricted/order",
+        "git log --stat --output -_/../../../../srv/restricted/order",
     ] {
         assert_eq!(
             decide_in(
@@ -282,6 +303,36 @@ fn arguments_cannot_reach_a_restricted_folder() {
 }
 
 #[test]
+fn a_command_gives_the_paths_it_names() {
+    for (command, expected) in [
+        ("ls sub/a", &["/srv/open/sub/a"][..]),
+        ("ls /var/a", &["/var/a"]),
+        ("ls C:/var/a", &["C:/var/a"]),
+        ("git log -wOsub/order", &["/srv/open/sub/order"]),
+        ("git log -O -/order", &["/srv/open/-/order"]),
+        ("git log --output=sub/a", &["/srv/open/sub/a"]),
+        ("git log HEAD:sub/a", &["/srv/open/sub/a"]),
+        (
+            "git -C sub -C ../other log -- a",
+            &[
+                "/srv/open/sub",
+                "/srv/open/sub/../other",
+                "/srv/open/sub/../other/a",
+            ],
+        ),
+    ] {
+        let paths = named_paths(command, "/srv/open").unwrap();
+        for path in expected {
+            assert!(paths.iter().any(|found| found == path), "{command}: {path}");
+        }
+    }
+    assert_eq!(named_paths("ls", "/srv/open"), Some(Vec::new()));
+    for command in ["cat a", "ls a; ls b", "ls C:a"] {
+        assert_eq!(named_paths(command, "/srv/open"), None, "{command}");
+    }
+}
+
+#[test]
 fn paths_without_a_drive_cannot_reach_a_restricted_folder() {
     let policy = executor();
     let restricted = ["C:/work/restricted"];
@@ -293,6 +344,10 @@ fn paths_without_a_drive_cannot_reach_a_restricted_folder() {
         "ls /work/restricted",
         "ls /work/open/../restricted",
         "ls /",
+        "git log -O/work/restricted/order",
+        "git log -O../restricted/order",
+        "git log -OC:/work/restricted/order",
+        "git log -wOC:/work/restricted/order",
     ] {
         for cwd in ["C:/work/open", "/c/work/open"] {
             assert_eq!(
@@ -302,7 +357,19 @@ fn paths_without_a_drive_cannot_reach_a_restricted_folder() {
             );
         }
     }
-    for command in ["ls /work/open", "ls /c/work/open", "ls D:/work/restricted"] {
+    for command in [
+        "ls /work/open",
+        "ls /c/work/open",
+        "ls D:/work/restricted",
+        "git log -Oorder",
+        "git log -O../other/order",
+        "git log -OC:/work/other/order",
+        "git log -n5 -20 -Supdate",
+        "git log -n5",
+        "git log --stat",
+        "git status -sb",
+        "ls -la",
+    ] {
         assert_eq!(
             decide_in(&policy, command, "C:/work/open", &[], &restricted),
             Ok(()),

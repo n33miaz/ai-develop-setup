@@ -152,22 +152,12 @@ impl OutputCompactionPolicy {
         }
 
         let parsed = parse(request.command).ok_or(Refusal::Unrecognized)?;
-        let mut base = request.cwd.to_owned();
-        for folder in &parsed.folders {
-            base = join(&base, folder).ok_or(Refusal::Unrecognized)?;
-            if self.touches_restricted(&base, request.restricted_folders) {
-                return Err(Refusal::RestrictedFolder);
-            }
-        }
-        let mut only_paths = false;
-        for arg in &parsed.args {
-            for value in path_values(arg, only_paths) {
-                let path = join(&base, value).ok_or(Refusal::Unrecognized)?;
-                if self.touches_restricted(&path, request.restricted_folders) {
-                    return Err(Refusal::RestrictedFolder);
-                }
-            }
-            only_paths |= *arg == "--";
+        if named_paths(request.command, request.cwd)
+            .ok_or(Refusal::Unrecognized)?
+            .iter()
+            .any(|path| self.touches_restricted(path, request.restricted_folders))
+        {
+            return Err(Refusal::RestrictedFolder);
         }
 
         // What a link below a folder points to is only known on the disk, while the command runs.
@@ -275,9 +265,11 @@ fn is_device_path(path: &str) -> bool {
 /// Accepts one plain command: no quoting, escaping, chaining, redirection,
 /// expansion or globbing, so that words are the arguments the program gets.
 fn parse(command: &str) -> Option<Parsed<'_>> {
-    if !command
-        .chars()
-        .all(|c| c.is_alphanumeric() || " \t-_./:=+%~".contains(c))
+    // `cmd.exe` replaces what is between two `%`, even in different words.
+    if command.matches('%').count() > 1
+        || !command
+            .chars()
+            .all(|c| c.is_alphanumeric() || " \t-_./:=+%~".contains(c))
     {
         return None;
     }
@@ -313,17 +305,47 @@ fn parse(command: &str) -> Option<Parsed<'_>> {
     })
 }
 
-/// The parts of an argument that may be a path: all of it unless it is an option, the value of
-/// an option, and what follows a colon (`HEAD:file`, `-L1:file`).
+/// Every path the command may name, its `-C` folders included, joined to the folder it is relative
+/// to; `None` when the command is not understood. `decide` compares them by their text, and a
+/// caller with disk access follows their links. Some, such as an option read as a path, may not exist.
+#[must_use]
+pub fn named_paths(command: &str, cwd: &str) -> Option<Vec<String>> {
+    let parsed = parse(command)?;
+    let mut base = cwd.to_owned();
+    let mut paths = Vec::new();
+    for folder in parsed.folders {
+        base = join(&base, folder)?;
+        paths.push(base.clone());
+    }
+    let mut only_paths = false;
+    for arg in parsed.args {
+        for value in path_values(arg, only_paths) {
+            paths.push(join(&base, value)?);
+        }
+        only_paths |= arg == "--";
+    }
+    Some(paths)
+}
+
+/// The parts of an argument that may be a path: all of it, since the value of an option may start
+/// with `-` too, the value of an option, and what follows a colon (`HEAD:file`, `-L1:file`). Short
+/// options can be grouped (`-wOfile`), so a joined value may start after any of the first letters.
 fn path_values(arg: &str, only_paths: bool) -> impl Iterator<Item = &str> {
     let option = arg.starts_with('-');
-    let whole = (!option || only_paths).then_some(arg);
     let value = arg.split_once('=').filter(|_| option).map(|(_, v)| v);
+    let group = arg.strip_prefix('-').unwrap_or_default();
+    let letters = group.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let joined = (1..=letters)
+        .filter(move |_| !only_paths)
+        .map(move |end| &group[end..]);
     let after_colon = arg
-        .rsplit_once(':')
-        .filter(|(before, _)| !names_drive(before, option))
-        .map(|(_, path)| path);
-    [whole, value, after_colon].into_iter().flatten()
+        .match_indices(':')
+        .filter(move |(at, _)| !names_drive(&arg[..*at], option))
+        .map(|(at, _)| &arg[at + 1..]);
+    std::iter::once(arg)
+        .chain(value)
+        .chain(joined)
+        .chain(after_colon)
 }
 
 /// Whether the text before a colon ends in a drive, which `join` reads with the path.
@@ -511,7 +533,7 @@ mod tests {
                 "{command}"
             );
         }
-        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:%s"] {
+        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:sub"] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
                 Ok(()),

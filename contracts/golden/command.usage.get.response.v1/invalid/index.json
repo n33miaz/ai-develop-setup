@@ -55,5 +55,14 @@
     "params": {
       "additionalProperty": "token"
     }
+  },
+  "08-spent-above-maximum.json": {
+    "rule": "O gasto cabe num inteiro exato em JavaScript.",
+    "keyword": "maximum",
+    "instancePath": "/result/budget/spent_micro_usd",
+    "params": {
+      "comparison": "<=",
+      "limit": 9007199254740991
+    }
   }
 }

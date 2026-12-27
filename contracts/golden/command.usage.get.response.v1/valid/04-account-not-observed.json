@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAD",
+  "result": {
+    "tools": [
+      {
+        "harness": "tool-a",
+        "profiles": [
+          {
+            "account_alias": "acct-01",
+            "logged_in": false,
+            "quota": null
+          }
+        ]
+      }
+    ],
+    "budget": null
+  }
+}

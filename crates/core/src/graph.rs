@@ -115,7 +115,8 @@ pub enum Source<'a> {
     /// A workspace file, by path relative to the workspace.
     File { path: &'a str, kind: FileKind },
     /// A workspace folder, needed only when no file entry is below it. It has
-    /// no date or size, and one already in the graph is not a duplicate.
+    /// no date or size, and one already in the graph is not a duplicate: its
+    /// references count towards the limit of the same folder.
     Folder { path: &'a str },
     /// A memory page, by its path inside the memory store.
     Memory { path: &'a str },
@@ -277,10 +278,13 @@ fn build_counted<'a>(
         }
     }
     let limit = policy.limits.max_references_per_entry;
+    // Entries that joined the same folder share its limit.
+    let mut left = vec![limit; builder.graph.nodes.len()];
     for (from, references, over) in accepted {
-        builder.graph.omitted.references_over_entry_limit +=
-            over + references.len().saturating_sub(limit);
-        for reference in references.iter().take(limit) {
+        let taken = references.len().min(left[from]);
+        left[from] -= taken;
+        builder.graph.omitted.references_over_entry_limit += over + references.len() - taken;
+        for reference in &references[..taken] {
             builder.add_reference(from, reference);
         }
     }

@@ -411,7 +411,7 @@ impl Serialize for CommandUsageGetResponseV1ResultBudgetMonthlyCapMicroUsd {
     }
 }
 
-/// Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo.
+/// Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo ao teto. O valor máximo quer dizer esse total ou mais.
 ///
 /// `result.budget.spent_micro_usd` in `urn:ads:command:usage.get.response:1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]

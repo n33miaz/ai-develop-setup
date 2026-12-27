@@ -574,3 +574,129 @@ fn a_start_during_the_cleanup_is_refused_or_keeps_its_own_files() {
         assert!(folder.join(name).is_file(), "{name}");
     }
 }
+
+/// Runs `remove` and puts another file under `name` between the check and the removal.
+fn replaced_before_the_removal(dir: &TestDir, name: &str, remove: impl FnOnce(&Path) -> Item) {
+    let root = root(dir);
+    let (path, moved) = (root.join(name), dir.0.join("moved"));
+    let replaced = path.clone();
+    let swap = move || {
+        fs::rename(&replaced, moved).unwrap();
+        fs::write(&replaced, "other").unwrap();
+    };
+    ads_private_dir::BEFORE_REMOVE.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    let item = remove(&root);
+    assert_eq!(item.status, Status::Blocked, "{item:?}");
+    assert_eq!(fs::read_to_string(path).unwrap(), "other");
+}
+
+#[test]
+fn a_file_that_replaces_a_control_file_is_kept() {
+    let dir = TestDir::new();
+    started(&dir);
+    replaced_before_the_removal(&dir, "launcher-control/state.json", |root| {
+        remove_control(root, &ControlFiles::defaults().unwrap()).unwrap()
+    });
+}
+
+#[test]
+fn a_file_that_replaces_the_launcher_is_kept() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let recorded = uninstall::launcher_digest(&root).unwrap().unwrap();
+    replaced_before_the_removal(&dir, LAUNCHER_FILE, |root| {
+        remove_launcher(root, &[recorded], false)
+    });
+}
+
+/// The launcher with the recorded digest has the name only while the digest is taken.
+#[test]
+fn the_launcher_removed_is_the_one_whose_digest_was_read() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let recorded = uninstall::launcher_digest(&root).unwrap().unwrap();
+    let path = root.join(LAUNCHER_FILE);
+    let [own, other] = ["own", "other"].map(|name| dir.0.join(name));
+    fs::rename(&path, &own).unwrap();
+    let folder = journal::open(&root).unwrap();
+    folder.publish(LAUNCHER_FILE, b"other").unwrap();
+    let swap = |from: &Path, aside: &Path| {
+        let (from, aside, path) = (from.to_owned(), aside.to_owned(), path.clone());
+        Box::new(move || {
+            fs::rename(&path, aside).unwrap();
+            fs::rename(from, &path).unwrap();
+        })
+    };
+    ads_private_dir::BEFORE_READ
+        .with(|hook| *hook.borrow_mut() = Some((path.clone(), swap(&own, &other))));
+    ads_private_dir::BEFORE_REMOVE.with(|hook| *hook.borrow_mut() = Some(swap(&other, &own)));
+
+    let item = remove_launcher(&root, &[recorded], false);
+
+    assert_eq!(item.status, Status::Blocked, "{item:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "other");
+}
+
+#[test]
+fn a_launcher_that_is_gone_before_the_removal_is_already_absent() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let recorded = uninstall::launcher_digest(&root).unwrap().unwrap();
+    let (path, moved) = (root.join(LAUNCHER_FILE), dir.0.join("moved"));
+    let take = move || fs::rename(path, moved).unwrap();
+    ads_private_dir::BEFORE_REMOVE.with(|hook| *hook.borrow_mut() = Some(Box::new(take)));
+
+    let item = remove_launcher(&root, &[recorded], false);
+
+    assert_eq!(item.status, Status::AlreadyAbsent, "{item:?}");
+}
+
+/// The file that has the name of a lock may be the lock of another process.
+#[test]
+fn a_lock_that_is_not_the_one_held_is_kept() {
+    for name in ["daemon.lock", "supervisor.lock"] {
+        let dir = TestDir::new();
+        let root = started(&dir);
+        let path = root.join("launcher-control").join(name);
+        let item = remove_control_with(&root, &ControlFiles::defaults().unwrap(), |removed| {
+            if removed == "state.json" {
+                fs::rename(&path, dir.0.join("moved")).unwrap();
+                fs::write(&path, "other").unwrap();
+            }
+        });
+        assert_eq!(item.unwrap().status, Status::Blocked, "{name}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other", "{name}");
+    }
+}
+
+/// The first file removed is one of the control folder, after the journal was read.
+#[test]
+fn a_journal_that_was_not_read_is_kept() {
+    let dir = TestDir::new();
+    let root = started(&dir);
+    let (path, moved) = (root.join(config().apply_journal_file), dir.0.join("moved"));
+    let replaced = path.clone();
+    let swap = move || {
+        fs::rename(&replaced, moved).unwrap();
+        fs::write(&replaced, "other").unwrap();
+    };
+    ads_private_dir::BEFORE_REMOVE.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+
+    let report = apply_to(&dir, true).unwrap();
+
+    assert_eq!(status_of(&report, LAUNCHER_STEP).status, Status::Removed);
+    assert_eq!(status_of(&report, "install_folder").status, Status::Blocked);
+    assert_eq!(fs::read_to_string(path).unwrap(), "other");
+}
+
+#[test]
+fn a_file_that_replaces_the_journal_is_kept() {
+    let dir = TestDir::new();
+    create_root(&dir);
+    write_step(&dir, "install_folder");
+    replaced_before_the_removal(&dir, &config().apply_journal_file, |root| {
+        let journal = journal::open(root).unwrap();
+        let journal = journal.open_shared_file(&config().apply_journal_file);
+        remove_root(&config(), root, journal.unwrap(), false, false)
+    });
+}

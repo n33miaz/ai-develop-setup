@@ -1,6 +1,7 @@
 //! Composição dos comandos da API local autenticada com o host de terminais.
 
 use crate::approvals::{ApprovalControl, DisabledApprovals};
+use crate::audit::HeldLock;
 use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
@@ -1433,6 +1434,7 @@ pub struct LocalApi {
     service: Service,
     pending: Arc<Semaphore>,
     hooks: Arc<TestHooks>,
+    runtime_lock: Option<HeldLock>,
 }
 
 /// Ponto de espera que só um teste fecha; aberto, `pass` retorna na hora.
@@ -1689,6 +1691,7 @@ impl LocalApi {
             catalog: result,
             service,
             hooks,
+            runtime_lock: None,
         })
     }
     /// Serves the queue commands from `queue`; without it they answer
@@ -1720,6 +1723,11 @@ impl LocalApi {
         self.service.inbox = inbox;
         self
     }
+    /// Keeps `lock` until the service ends, for a daemon that runs without its persistent controls.
+    pub(crate) fn with_runtime_lock(mut self, lock: HeldLock) -> Self {
+        self.runtime_lock = Some(lock);
+        self
+    }
     #[doc(hidden)]
     pub fn test_hooks(&self) -> Arc<TestHooks> {
         self.hooks.clone()
@@ -1747,6 +1755,7 @@ impl LocalApi {
             mut service,
             pending,
             hooks,
+            runtime_lock: _runtime_lock,
         } = self;
         let token = Arc::new(token);
         let catalog = Arc::new(catalog);

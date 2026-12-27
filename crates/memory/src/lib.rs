@@ -3,6 +3,9 @@
 pub mod backup;
 pub mod delete;
 pub mod export;
+#[cfg(test)]
+#[path = "../tests/unit/folder.rs"]
+mod folder;
 pub mod health;
 mod inspect;
 #[cfg(test)]

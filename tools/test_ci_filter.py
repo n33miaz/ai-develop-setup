@@ -447,7 +447,7 @@ class RepeatedRunLayoutTest(unittest.TestCase):
         self.assertIn("      - name: %s\n" % (ci_reuse.STEP_NAME % ("${{ github.event.pull_request.number }}", "${{ github.base_ref }}")), changes)
         self.assertIn("          PR_NUMBER: ${{ github.event.pull_request.number }}\n", changes)
         self.assertIn("          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", changes)
-        self.assertIn("      reuse: ${{ steps.reuse.outputs.reuse }}\n", changes)
+        self.assertIn("      reuse: ${{ github.event_name == 'pull_request' && steps.reuse.outputs.reuse }}\n", changes)
         self.assertIn("          SAME_COMMIT_EDIT: ${{ %s }}\n" % SAME_COMMIT_EDIT, changes)
         # Without the filter step every output is empty, and an empty output selects no job.
         self.assertRegex(changes, r"id: filter\n +if: steps\.reuse\.outputs\.reuse != 'true'\n")
@@ -470,13 +470,14 @@ class RepeatedRunLayoutTest(unittest.TestCase):
 class VerdictTest(unittest.TestCase):
     ALWAYS = ("changes", "secrets", "rust")
 
-    def verdict(self, reuse="false", edit="false", others="success skipped", **results):
+    def verdict(self, reuse="false", edit="false", others="success skipped", attempt="1", **results):
         job = workflow_jobs(WORKFLOWS / "ci.yml")[1]["ci-ok"]
         for name in self.ALWAYS:
             self.assertIn("${{ needs.%s.result }}" % name, job)
         always = " ".join(results.get(name, "success") for name in self.ALWAYS)
         env = dict(
             os.environ, RESULTS=f"{always} {others}", ALWAYS=always, REUSE=reuse, SAME_COMMIT_EDIT=edit,
+            GITHUB_RUN_ATTEMPT=attempt,
         )
         script = textwrap.dedent(next(run_bodies(job)))
         return subprocess.run([bash_path(), "-c", script], env=env, capture_output=True).returncode
@@ -503,6 +504,14 @@ class VerdictTest(unittest.TestCase):
         for reuse, edit in (("true", "false"), ("true", ""), ("", "true"), ("", "false"), ("yes", "true")):
             with self.subTest(reuse=reuse, edit=edit):
                 self.assertNotEqual(self.verdict(reuse=reuse, edit=edit), 0)
+
+    def test_the_answer_counts_only_in_the_first_attempt(self):
+        # A job started again alone still receives the answer that `changes` gave in the first attempt.
+        skipped = dict.fromkeys(("secrets", "rust"), "skipped")
+        for attempt in ("2", "11", ""):
+            with self.subTest(attempt):
+                self.assertNotEqual(self.verdict(reuse="true", edit="true", attempt=attempt, **skipped), 0)
+                self.assertEqual(self.verdict(edit="true", attempt=attempt), 0)
 
 
 if __name__ == "__main__":

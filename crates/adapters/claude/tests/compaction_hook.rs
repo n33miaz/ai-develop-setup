@@ -217,7 +217,7 @@ fn a_listed_command_goes_through_the_compactor_and_keeps_its_other_fields() {
             },
         }})
     );
-    for command in ["git status", "ls -la sub", "git -C sub log --format=%h:%s"] {
+    for command in ["git status", "ls -la sub", "git -C sub log --format=%h"] {
         sandbox.rewritten(command, "open");
     }
 }

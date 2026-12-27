@@ -82,7 +82,7 @@ pub enum Notified {
     #[default]
     Nothing,
     Warning,
-    /// Asked to switch; the context size at that request, when it was measured.
+    /// Asked to switch; the smallest context measured since that request, itself included.
     Switch {
         at_tokens: Option<u64>,
     },
@@ -98,7 +98,8 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub action: Action,
-    /// State to store for the next observation. It never moves back, even if the context shrinks.
+    /// State to store for the next observation, also when the action is `Silent`. The stage never
+    /// moves back; only the size in `Notified::Switch` drops when the context shrinks.
     pub notified: Notified,
     /// Tokens left before the switch point, when the role has one and the context was measured.
     pub tokens_to_switch: Option<u64>,
@@ -143,7 +144,8 @@ impl HandoffBudget {
     }
 
     /// Warns once past `warn_tokens`, then asks for a switch past either switch point and
-    /// repeats that request each `repeat_every_tokens` of growth. With handoffs off, stays silent.
+    /// repeats that request each `repeat_every_tokens` of growth over the smallest context measured
+    /// since the last one. With handoffs off, stays silent and leaves the state as it is.
     pub fn plan(
         &self,
         handoff: &HandoffPolicy,
@@ -160,13 +162,19 @@ impl HandoffBudget {
             .switch_tokens
             .zip(tokens)
             .map(|(limit, used)| limit.saturating_sub(used));
-        let silent = Plan {
+        let mut silent = Plan {
             action: Action::Silent,
             notified,
             tokens_to_switch,
         };
         if !handoff.is_enabled() {
             return Ok(silent);
+        }
+        if let Notified::Switch {
+            at_tokens: Some(base),
+        } = &mut silent.notified
+        {
+            *base = tokens.map_or(*base, |used| used.min(*base));
         }
 
         if budget.switch_due(observation) {
@@ -202,7 +210,7 @@ impl HandoffBudget {
             (_, None) => false,
             // The first measured context after an unmeasured request becomes the new base.
             (None, Some(_)) => true,
-            (Some(at), Some(used)) => used >= at.saturating_add(self.repeat_every_tokens),
+            (Some(at), Some(used)) => used.saturating_sub(at) >= self.repeat_every_tokens,
         }
     }
 }

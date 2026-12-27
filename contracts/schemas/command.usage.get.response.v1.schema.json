@@ -56,7 +56,8 @@
                       "$ref": "urn:ads:common:id:1"
                     },
                     "logged_in": {
-                      "type": "boolean"
+                      "type": "boolean",
+                      "description": "true só com login observado. false sem auth_method, provider e plan_type quer dizer que o login não foi observado, e não que a conta está desconectada."
                     },
                     "auth_method": {
                       "$ref": "urn:ads:common:id:1"
@@ -150,7 +151,7 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991,
-                  "description": "Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo."
+                  "description": "Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo ao teto. O valor máximo quer dizer esse total ou mais."
                 }
               }
             },

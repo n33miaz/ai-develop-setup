@@ -128,3 +128,39 @@ async fn run_tool(ws: &mut Socket, tool: &str) -> String {
     }
     String::from_utf8_lossy(&output).into_owned()
 }
+
+#[tokio::test]
+async fn the_binary_serves_the_configured_accounts() {
+    let run = ads_daemon::events::new_id().unwrap();
+    let scratch =
+        temp::Scratch::with_files(&format!("daemon-usage-{run}"), &["host.toml", "user.toml"]);
+    let endpoint = format!(r"\\.\pipe\ads-daemon-usage-{}", std::process::id());
+    let host_config = test_config(
+        &scratch,
+        "host.toml",
+        &format!("channel_path = '{endpoint}'\n"),
+    );
+    let _host = Process::host(&host_config);
+    let user_config = test_config(
+        &scratch,
+        "user.toml",
+        "[accounts.claude.primary]\nprofile_dir = 'C:/profiles/primary'\n",
+    );
+    let mut daemon = Process::start(
+        Command::new(env!("CARGO_BIN_EXE_ads-daemon"))
+            .arg("--config")
+            .arg(&user_config)
+            .arg("--host-config")
+            .arg(host_config)
+            // Never declared in the scratch folder: creating it fails the cleanup.
+            .env("LOCALAPPDATA", scratch.path().join("missing-profile")),
+    );
+    let line = daemon.read_ready();
+    let mut ws = authenticate(&line).await;
+    let reply = exchange(&mut ws, "usage.get", json!({})).await;
+    let primary = json!({"account_alias": "primary", "logged_in": false, "quota": null});
+    assert_eq!(
+        reply["result"],
+        json!({"tools": [{"harness": "claude", "profiles": [primary]}], "budget": null})
+    );
+}

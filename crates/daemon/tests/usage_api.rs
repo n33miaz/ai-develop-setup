@@ -1,13 +1,19 @@
 //! `usage.get` through the authenticated local API: what is served, the refusals and the fields
 //! that never leave the daemon.
 
-use ads_core::spend::SpendLimit;
+#[path = "common/temp.rs"]
+mod temp;
+
+use ads_adapter_vault::OsVault;
+use ads_core::spend::{MAX_SPENT_MICRO_USD, Month, SpendGuard, SpendLimit};
 use ads_daemon::api::{ApiConfig, ApiError, DisabledLauncher, LocalApi};
 use ads_daemon::api::{
     UsageBudget, UsageProfile, UsageQuota, UsageSnapshot, UsageSource, UsageTool,
 };
+use ads_daemon::api_calls::{ApiCalls, startup_usage};
 use ads_daemon::events::new_id;
 use ads_daemon::pty_client::{ClientConfig, PtyClient};
+use ads_daemon::startup::load_config;
 use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
@@ -301,4 +307,92 @@ async fn a_total_above_the_cap_is_served() {
         "{reply}"
     );
     assert_eq!(reply["result"]["budget"]["spent_micro_usd"], cap + 250_000);
+}
+
+/// The answer of `usage.get` for a user file, through the same steps as the daemon startup.
+async fn served_at_startup(user_file: &str) -> Value {
+    let scratch = temp::Scratch::with_files(
+        &format!("daemon-usage-{}", new_id().unwrap()),
+        &["config.toml"],
+    );
+    let path = scratch.path().join("config.toml");
+    std::fs::write(&path, user_file).unwrap();
+    let args = ["--config".to_owned(), path.to_str().unwrap().to_owned()];
+    let (_, _, tools, _, api_adapter) = load_config(args.into_iter()).unwrap();
+    let calls =
+        ApiCalls::over_network(api_adapter, OsVault, time::OffsetDateTime::now_utc()).unwrap();
+    let f = fixture(Some(startup_usage(&tools, calls.map(Arc::new)))).await;
+    let mut ws = authenticated(&f).await;
+    let reply = exchange(&mut ws, &command("usage.get", json!({}))).await;
+    assert!(
+        valid("urn:ads:command:usage.get.response:1", &reply),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains("sentinel"), "{reply}");
+    reply["result"].clone()
+}
+
+const ACCOUNTS: &str = r#"
+[accounts.claude.primary]
+profile_dir = "/profiles/sentinel-a"
+[accounts.claude.secondary]
+profile_dir = "/profiles/sentinel-b"
+[accounts.codex.primary]
+profile_dir = "/profiles/sentinel-c"
+"#;
+
+#[tokio::test]
+async fn startup_serves_each_configured_account_without_an_observation() {
+    let unobserved =
+        |alias: &str| json!({"account_alias": alias, "logged_in": false, "quota": null});
+    let tools = json!([
+        {"harness": "claude", "profiles": [unobserved("primary"), unobserved("secondary")]},
+        {"harness": "codex", "profiles": [unobserved("primary")]},
+    ]);
+    // The accounts do not depend on the direct API calls, which are off by default.
+    let off = served_at_startup(ACCOUNTS).await;
+    assert_eq!(off, json!({"tools": tools, "budget": null}));
+
+    let on = served_at_startup(&format!(
+        "[api_adapter]\nenabled = true\nmonthly_cap_usd = 5.0\n{ACCOUNTS}"
+    ))
+    .await;
+    assert_eq!(on["tools"], tools);
+    assert_eq!(on["budget"]["monthly_cap_micro_usd"], 5_000_000);
+    assert_eq!(on["budget"]["spent_micro_usd"], 0);
+}
+
+#[tokio::test]
+async fn startup_without_accounts_lists_no_tool() {
+    for user_file in ["", "[accounts.claude]\n"] {
+        let result = served_at_startup(user_file).await;
+        assert_eq!(result, json!({"tools": [], "budget": null}), "{user_file}");
+    }
+}
+
+#[tokio::test]
+async fn a_month_total_above_the_safe_integers_keeps_the_answer() {
+    let limit = SpendLimit::new(true, Some(50_000_000)).unwrap();
+    let month = Month::new(2026, 12).unwrap();
+    for (first, second) in [(1, MAX_SPENT_MICRO_USD - 1), (1, MAX_SPENT_MICRO_USD)] {
+        let mut guard = SpendGuard::new(limit, month, 0);
+        let one = guard.authorize(month, 1).unwrap();
+        let two = guard.authorize(month, 1).unwrap();
+        guard.settle(one, first).unwrap();
+        guard.settle(two, second).unwrap();
+        let mut full = snapshot();
+        full.budget = Some(UsageBudget::new(2026, 12, limit, guard.spent_micro_usd()));
+        let f = fixture(Some(Arc::new(Fixed(full)))).await;
+        let mut ws = authenticated(&f).await;
+        let reply = exchange(&mut ws, &command("usage.get", json!({}))).await;
+        let result = &reply["result"];
+        assert_eq!(
+            result["budget"]["spent_micro_usd"], MAX_SPENT_MICRO_USD,
+            "{reply}"
+        );
+        assert_eq!(
+            result["tools"][0]["profiles"][0]["quota"]["five_hour_pct"],
+            42.5
+        );
+    }
 }

@@ -1,13 +1,9 @@
 """Helpers shared by the tests that read or run the GitHub workflow files."""
 
-import functools
 import os
 import re
 import shutil
 import subprocess
-import sys
-import tempfile
-import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,8 +161,8 @@ def _list_entries(lines, at, width, value):
     while at < len(lines) and _indent(lines[at]) >= width and lines[at].lstrip().startswith("- "):
         entries.append(_scalar(lines[at].lstrip()[2:]))
         at += 1
-    # A line deeper than the key that is not an entry belongs to a form this reader does not know.
-    if at < len(lines) and _indent(lines[at]) > width:
+    # A deeper line that is not an entry, or a dash alone in its line, belongs to a form this reader does not know.
+    if at < len(lines) and (_indent(lines[at]) > width or lines[at].lstrip().startswith("-")):
         raise ValueError(f"unsupported YAML sequence: {lines[at].strip()}")
     return entries, at
 
@@ -267,20 +263,17 @@ def _push_reaches_develop(value, lines):
     return listed
 
 
-def _develop_events(header):
-    """Events that surely start the workflow on `develop`, the default branch: a push to it, a schedule or both."""
+def _starts_on_develop(header):
+    """Whether a push to `develop`, the default branch, or a schedule surely starts the workflow there."""
     value, lines = _block(header, 0, "on") or ("", [])
     if value:
-        return []
+        return False
     triggers = "\n".join(lines)
-    events = ["schedule"] if _block(triggers, 2, "schedule") is not None else []
     push = _block(triggers, 2, "push")
     try:
-        if push and _push_reaches_develop(*push):
-            events.append("push")
+        return _block(triggers, 2, "schedule") is not None or bool(push and _push_reaches_develop(*push))
     except ValueError:
-        pass
-    return events
+        return False
 
 
 def _mapping(block):
@@ -304,113 +297,29 @@ def _mapping(block):
     return values
 
 
-# Conditions of a job that hold on `develop`. An output of `changes` counts only with the value that its steps give there.
+# Condition of an event on `develop` that is not a pull request.
+_ON_DEVELOP = "github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'"
+DEVELOP_SAVE = f"${{{{ {_ON_DEVELOP} }}}}"
 _OPEN_PULL_REQUEST = "github.event.pull_request.state != 'closed'"
-_CHANGES_OUTPUT = re.compile(r"needs\.changes\.outputs\.([\w-]+) (==|!=) 'true'")
-_STEP_CONDITION = re.compile(r"(steps\.[\w-]+\.outputs\.[\w-]+) (==|!=) '([^']*)'")
-_SAME_COMMIT_EDIT = "github.event.action == 'edited' && !github.event.changes.base"
-
-# An answer taken from the changed files is not the same in every run, so a call to git ends the evidence.
-_STEP_DOUBLES = """
-git() { : > "$GIT_CALLED"; return 1; }
-python3() { "$PYTHON" -B "$@"; }
-"""
 
 
-def _filled(text, known):
-    """The text with each expression replaced by its known value."""
-    def value(found):
-        expression = found[1].strip()
-        if expression not in known:
-            raise ValueError(f"unknown expression: {expression}")
-        return known[expression]
-
-    if text is None:
-        raise ValueError("unsupported YAML value")
-    return re.sub(r"\$\{\{(.*?)\}\}", value, text)
-
-
-def _holds(value, operator, wanted):
-    """A comparison of texts in an expression, where GitHub ignores the case."""
-    return (value.lower() == wanted.lower()) == (operator == "==")
-
-
-def _run_step(script, env):
-    """Outputs that the script of a step writes. A script that fails or that asks git raises ValueError."""
-    with tempfile.TemporaryDirectory() as folder:
-        output, git_called = Path(folder) / "output", Path(folder) / "git-called"
-        output.touch()
-        inherited = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if name in os.environ}
-        doubles = {"GITHUB_OUTPUT": output.as_posix(), "GIT_CALLED": git_called.as_posix(), "PYTHON": sys.executable}
-        try:
-            subprocess.run(
-                [bash_path(), "-e", "-c", _STEP_DOUBLES + script], cwd=ROOT, env={**inherited, **env, **doubles},
-                capture_output=True, check=True, timeout=60,
-            )
-        except (subprocess.SubprocessError, OSError) as error:
-            raise ValueError(f"the step did not end well: {error}") from error
-        lines = output.read_text(encoding="utf-8").splitlines()
-        if git_called.exists() or not all(re.match(r"[\w-]+=", line) for line in lines):
-            raise ValueError("the outputs of the step are unknown")
-        return dict(line.split("=", 1) for line in lines)
-
-
-@functools.lru_cache(maxsize=None)
-def _outputs_on_develop(header, job, event):
-    """Outputs that the job surely publishes in a run of the event on `develop`, found by running its steps."""
-    # Both keys change what a step does, in the workflow as in the job.
-    levels = ((header, 0), (job, 4))
-    if not bash_path() or any(_block(text, width, key) for text, width in levels for key in ("env", "defaults")):
-        return {}
-    known = {
-        "github.event_name": event, "github.ref": "refs/heads/develop", "github.sha": "2" * 40, "github.token": "",
-        "github.event.before": "1" * 40 if event == "push" else "", "github.base_ref": "", "github.head_ref": "",
-        _SAME_COMMIT_EDIT: "false",
-    }
-    for name in ("number", "base.sha", "head.sha", "head.repo.id"):
-        known[f"github.event.pull_request.{name}"] = ""
-    read = re.findall(r"steps\.[\w-]+\.outputs\.[\w-]+", job)
+def _output_holds_on_develop(changes, condition):
+    """Whether the condition reads an output of the job `changes` whose text alone proves the answer on `develop`."""
+    chosen = re.fullmatch(r"needs\.changes\.outputs\.([\w-]+) == 'true'", condition)
+    if chosen:
+        name, proof = chosen[1], f"${{{{ {_ON_DEVELOP} && 'true' || steps.filter.outputs.{chosen[1]} }}}}"
+    elif condition == "needs.changes.outputs.reuse != 'true'":
+        name, proof = "reuse", "${{ github.event_name == 'pull_request' && steps.reuse.outputs.reuse }}"
+    else:
+        return False
     try:
-        published = _mapping(_block(job, 4, "outputs"))
-        for step, width in _job_steps(job):
-            keys = set(re.findall(rf"""(?m)^{" " * width}["']?([\w-]+)["']?\s*:""", step))
-            if "uses" in keys:
-                continue  # Its outputs stay unknown.
-            script = _block(step, width, "run")
-            if not script or keys - {"name", "id", "if", "env", "run"}:
-                raise ValueError(f"unsupported step: {step.strip()}")
-            condition, written = _block(step, width, "if"), {}
-            wanted = _STEP_CONDITION.fullmatch(condition[0]) if condition and not condition[1] else None
-            if condition and (not wanted or wanted[1] not in known):
-                raise ValueError(f"unknown condition: {condition[0]}")
-            if not condition or _holds(known[wanted[1]], wanted[2], wanted[3]):
-                env = {name: _filled(text, known) for name, text in _mapping(_block(step, width, "env")).items()}
-                if script[0] in ("|", "|-"):
-                    text = textwrap.dedent("\n".join(script[1]))
-                elif not script[1]:
-                    text = _scalar(script[0])
-                else:
-                    raise ValueError(f"unsupported script: {script[0]}")
-                written = _run_step(_filled(text, known), env)
-            name = _block(step, width, "id")
-            if name:
-                prefix = f"steps.{_scalar(name[0])}.outputs."
-                # An output that the step does not write is empty.
-                known.update(dict.fromkeys((entry for entry in read if entry.startswith(prefix)), ""))
-                known.update({prefix + key: value for key, value in written.items()})
+        return _mapping(_block(changes, 4, "outputs")).get(name) == proof
     except ValueError:
-        return {}
-    values = {}
-    for name, text in published.items():
-        try:
-            values[name] = _filled(text, known)
-        except ValueError:
-            continue
-    return values
+        return False
 
 
-def _job_runs_on_develop(header, jobs, name, event, seen=()):
-    """Whether the job surely runs when the event starts the workflow on `develop`: known condition, and so its `needs`."""
+def _job_runs_on_develop(jobs, name, seen=()):
+    """Whether the job surely runs when the workflow starts on `develop`: known condition, and so its `needs`."""
     if name not in jobs or name in seen:
         return False
     needs, condition = _block(jobs[name], 4, "needs"), _block(jobs[name], 4, "if")
@@ -422,16 +331,9 @@ def _job_runs_on_develop(header, jobs, name, event, seen=()):
         except ValueError:
             return False
     if condition and condition != (_OPEN_PULL_REQUEST, []):
-        output = _CHANGES_OUTPUT.fullmatch(condition[0])
-        if not output or condition[1] or "changes" not in needed:
+        if condition[1] or "changes" not in needed or not _output_holds_on_develop(jobs.get("changes", ""), condition[0]):
             return False
-        value = _outputs_on_develop(header, jobs.get("changes", ""), event).get(output[1])
-        if value is None or not _holds(value, output[2], "true"):
-            return False
-    return all(_job_runs_on_develop(header, jobs, other, event, (*seen, name)) for other in needed)
-
-
-DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
+    return all(_job_runs_on_develop(jobs, other, (*seen, name)) for other in needed)
 
 
 def _job_steps(job):
@@ -451,10 +353,20 @@ def _job_steps(job):
     return [("\n".join(step), _indent(step[0])) for step in steps]
 
 
+def _step_action(step, width):
+    """Action that the step calls, or None for a command. A step that shows neither raises ValueError."""
+    uses = _block(step, width, "uses")
+    if uses and not uses[1]:
+        return _scalar(uses[0])
+    if uses or not _block(step, width, "run"):
+        raise ValueError(f"unsupported step: {step.strip()}")
+    return None
+
+
 def _rust_cache_inputs(step, width):
     """Inputs of a Rust cache step. A form or an input that this check does not know raises ValueError."""
     value, lines = _block(step, width, "with") or ("", [])
-    if value or not _block(step, width, "uses"):
+    if value:
         raise ValueError(f"unsupported Rust cache step: {step.strip()}")
     inputs, at = {}, 0
     while at < len(lines):
@@ -470,7 +382,8 @@ def _rust_cache_inputs(step, width):
                 at += 1
             inputs[key[1]] = "\n".join(body)
         else:
-            inputs[key[1]] = _scalar(text)
+            # The action drops the spaces at the ends.
+            inputs[key[1]] = _scalar(text).strip()
     return inputs
 
 
@@ -490,8 +403,8 @@ def _rust_cache_key(header, name, job, step, width):
         variables.update(_mapping(block))
     variables = {key: value for key, value in variables.items() if key.startswith(_RUST_KEY_VARIABLES) and value != ""}
     parts = (
-        inputs.get("shared-key") or f"{name}/{inputs.get('key', '')}", _scalar(runner[0]),
-        _scalar(_block(step, width, "uses")[0]).lower(), inputs.get("workspaces") or ".", *variables.values(),
+        inputs.get("shared-key") or "-".join(filter(None, (inputs.get("key"), name))), _scalar(runner[0]),
+        _step_action(step, width).lower(), inputs.get("workspaces") or ".", *variables.values(),
     )
     # The same expression may have another value in another job or event.
     if any(part is None or "${{" in part for part in parts):
@@ -502,7 +415,7 @@ def _rust_cache_key(header, name, job, step, width):
 def unwritten_rust_caches(paths):
     """`(file, job, key)` of each Rust cache that is restored but that no run on `develop` surely saves.
 
-    A cache step it cannot read raises ValueError, so no cache goes unchecked.
+    A step it cannot read raises ValueError, so no cache goes unchecked.
     """
     restored, written = [], set()
     for path in paths:
@@ -510,17 +423,13 @@ def unwritten_rust_caches(paths):
         for name, job in jobs.items():
             code = _strip_yaml_comments(job)
             for step, width in _job_steps(code):
-                uses = _block(step, width, "uses")
-                # An alias hides the action, which may be a cache.
-                if step.lstrip().startswith("*") or (uses and uses[0].startswith("*")):
-                    raise ValueError(f"unsupported alias in a step: {step.strip()}")
                 # GitHub finds the action in any case.
-                if "swatinem/rust-cache@" not in step.lower():
+                if not (_step_action(step, width) or "").lower().startswith("swatinem/rust-cache@"):
                     continue
                 cache, inputs = _rust_cache_key(header, name, code, step, width)
                 restored.append((path.name, name, cache))
                 saves = not _block(step, width, "if") and inputs.get("save-if", "true") in ("true", DEVELOP_SAVE)
-                if saves and any(_job_runs_on_develop(header, jobs, name, event) for event in _develop_events(header)):
+                if saves and _starts_on_develop(header) and _job_runs_on_develop(jobs, name):
                     written.add(cache)
     return [(file, job, cache[0]) for file, job, cache in restored if cache not in written]
 

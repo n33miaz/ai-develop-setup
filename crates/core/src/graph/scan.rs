@@ -1,7 +1,11 @@
 //! Walks a workspace through the [`Tree`] port and turns it into the graph.
 //! What may be listed or read is decided here; the disk belongs to the caller.
 
-use std::{borrow::Cow, collections::VecDeque};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, VecDeque},
+    ops::Range,
+};
 
 use serde::{Deserialize, Deserializer, de};
 
@@ -282,8 +286,8 @@ fn walk(
         skipped.unreadable += listing.unreadable;
         let mut listed = listing.entries;
         let partial = listing.more || listed.len() > budget;
-        listed.truncate(budget);
         let seen = listed.len() + listing.left_out.len();
+        let allowed = budget;
         budget = budget.saturating_sub(listing.examined.max(seen));
         skipped.over_limit += usize::from(partial);
         // A profile may have any name: a credential file in it gives it away,
@@ -295,6 +299,7 @@ fn walk(
             skipped.secrets += 1;
             continue;
         }
+        listed.truncate(allowed);
         if !folder.is_empty() {
             found.push(Found {
                 path: folder.clone(),
@@ -344,15 +349,17 @@ fn walk(
                 || is_config_dir(&item.name)
                 || place.in_profile(&file.path);
             skipped.secrets += usize::from(secret);
+            // The part not listed could hold the file that gives a profile away.
             if is_folder {
                 match () {
                     () if secret => {}
-                    () if depth + 1 < rules.max_depth => folders.push_back((file.path, depth + 1)),
+                    () if !partial && depth + 1 < rules.max_depth => {
+                        folders.push_back((file.path, depth + 1))
+                    }
                     () => skipped.over_limit += 1,
                 }
                 continue;
             }
-            // The part not listed could hold the file that gives a profile away.
             let readable = !secret && !partial;
             if readable && rules.max_file_bytes > 0 && rules.is_text(&item.name) {
                 match tree.read(&file.path, rules.max_file_bytes) {
@@ -382,9 +389,16 @@ impl Fence {
     }
 }
 
+/// The line without the spaces before its mark. More than three make it
+/// indented code, where nothing is a mark.
+fn unindented(line: &str) -> Option<&str> {
+    let text = line.trim_start_matches(' ');
+    (line.len() - text.len() <= 3).then_some(text)
+}
+
 /// The mark that opens or closes a code block, when the line is one.
 fn fence(line: &str) -> Option<Fence> {
-    let line = line.trim();
+    let line = unindented(line)?.trim_end();
     let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let rest = line.trim_start_matches(mark);
     let length = line.len() - rest.len();
@@ -396,7 +410,7 @@ fn fence(line: &str) -> Option<Fence> {
     })
 }
 
-/// What a code block is inside of, from the outermost.
+/// What a line is inside of, from the outermost.
 enum Container {
     Quote,
     /// A list item and the column, counted from the container around it, where
@@ -404,18 +418,15 @@ enum Container {
     Item(usize),
 }
 
-struct Block {
-    inside: Vec<Container>,
-    opening: Fence,
-}
-
-/// Takes the marks of quotes and list items off the start of a line without tabs.
-fn containers(line: &str) -> (Vec<Container>, &str) {
+/// Takes the marks of quotes and list items off the start of a line without
+/// tabs, and adds them to what it is inside of.
+fn containers<'a>(line: &'a str, inside: &mut Vec<Container>) -> &'a str {
     const MAX_NESTED: usize = 32;
-    let mut inside = Vec::new();
     let mut rest = line;
     while inside.len() < MAX_NESTED {
-        let text = rest.trim_start_matches(' ');
+        let Some(text) = unindented(rest) else {
+            break;
+        };
         if let Some(quoted) = text.strip_prefix('>') {
             rest = quoted.strip_prefix(' ').unwrap_or(quoted);
             inside.push(Container::Quote);
@@ -426,7 +437,7 @@ fn containers(line: &str) -> (Vec<Container>, &str) {
             break;
         }
     }
-    (inside, rest)
+    rest
 }
 
 /// The text of a list item. More than four spaces after the mark make it
@@ -444,23 +455,27 @@ fn item_text(line: &str) -> Option<&str> {
         .then_some(text)
 }
 
-/// The part of a line that belongs to the containers of an open block; `None`
-/// when one of them has ended, and the block with it.
-fn within<'a>(line: &'a str, inside: &[Container]) -> Option<&'a str> {
+/// How many of the containers go on in this line, from the outermost, and the
+/// part of the line inside them.
+fn within<'a>(line: &'a str, inside: &[Container]) -> (usize, &'a str) {
     let mut rest = line;
-    for container in inside {
+    for (held, container) in inside.iter().enumerate() {
         let text = rest.trim_start_matches(' ');
-        rest = match container {
-            Container::Quote => {
-                let quoted = text.strip_prefix('>')?;
-                quoted.strip_prefix(' ').unwrap_or(quoted)
+        let inner = match container {
+            Container::Quote => unindented(rest)
+                .and_then(|text| text.strip_prefix('>'))
+                .map(|quoted| quoted.strip_prefix(' ').unwrap_or(quoted)),
+            Container::Item(_) if text.is_empty() => Some(text),
+            Container::Item(column) => {
+                (rest.len() - text.len() >= *column).then(|| &rest[*column..])
             }
-            Container::Item(_) if text.is_empty() => text,
-            Container::Item(column) if rest.len() - text.len() >= *column => &rest[*column..],
-            Container::Item(_) => return None,
         };
+        let Some(inner) = inner else {
+            return (held, rest);
+        };
+        rest = inner;
     }
-    Some(rest)
+    (inside.len(), rest)
 }
 
 /// Turns tabs into spaces up to the next multiple of four, as Markdown does.
@@ -488,36 +503,23 @@ fn references(source: &str, text: &str, limit: usize) -> Citations {
         limit,
         ..Citations::default()
     };
-    let mut open: Option<Block> = None;
+    let mut inside = Vec::new();
+    let mut open: Option<Fence> = None;
     for line in text.lines() {
         let spaced = without_tabs(line);
-        if let Some(block) = &open {
-            let content = within(&spaced, &block.inside);
-            let closed = content
-                .and_then(fence)
-                .is_some_and(|fence| fence.closes(&block.opening));
-            let ended = content.is_none();
-            if closed || ended {
-                open = None;
-            }
-            if !ended {
-                continue;
-            }
-        }
-        let (inside, content) = containers(&spaced);
-        if let Some(opening) = fence(content) {
-            open = Some(Block { inside, opening });
+        let (held, content) = within(&spaced, &inside);
+        // A block ends with the container that holds it.
+        if let Some(opening) = open.take_if(|_| held == inside.len()) {
+            let closed = fence(content).is_some_and(|fence| fence.closes(&opening));
+            open = (!closed).then_some(opening);
             continue;
         }
-        let mut prose = String::new();
-        for (position, part) in line.split('`').enumerate() {
-            if position % 2 == 1 {
-                cited.add(code_span(part));
-            } else {
-                prose.push_str(part);
-                prose.push(' ');
-            }
+        inside.truncate(held);
+        open = fence(containers(content, &mut inside));
+        if open.is_some() {
+            continue;
         }
+        let prose = without_code(line, |span| cited.add(code_span(span)));
         let mut rest = prose.as_str();
         while let Some((before, after)) = rest.split_once("](") {
             plain(before, &mut cited);
@@ -532,6 +534,36 @@ fn references(source: &str, text: &str, limit: usize) -> Citations {
         plain(rest, &mut cited);
     }
     cited
+}
+
+/// The line with a space in place of each code span, which goes to `code`. A
+/// span closes at the next run of as many backticks; a run without one is text.
+fn without_code(line: &str, mut code: impl FnMut(&str)) -> String {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (at, _) in line.match_indices('`') {
+        match runs.last_mut() {
+            Some(run) if run.end == at => run.end += 1,
+            _ => runs.push(at..at + 1),
+        }
+    }
+    // Where each length comes last, so that no run looks for a closing in vain.
+    let last: HashMap<usize, usize> = runs.iter().map(|run| (run.len(), run.start)).collect();
+    let mut prose = String::new();
+    let mut done = 0;
+    let mut runs = runs.into_iter();
+    while let Some(opening) = runs.next() {
+        if last[&opening.len()] == opening.start {
+            continue;
+        }
+        if let Some(closing) = runs.find(|run| run.len() == opening.len()) {
+            prose.push_str(&line[done..opening.start]);
+            prose.push(' ');
+            code(&line[opening.end..closing.start]);
+            done = closing.end;
+        }
+    }
+    prose.push_str(&line[done..]);
+    prose
 }
 
 fn plain(text: &str, cited: &mut Citations) {

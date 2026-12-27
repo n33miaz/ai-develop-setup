@@ -36,6 +36,10 @@ pub struct SpendLimit {
 /// One billion USD, in micro-dollars.
 pub const MAX_MONTHLY_CAP_MICRO_USD: u64 = 1_000_000_000_000_000;
 
+/// Largest month total the guard reports, 2^53 - 1: the top of the range `usage.get` carries. A
+/// total at this value means this amount or more.
+pub const MAX_SPENT_MICRO_USD: u64 = (1 << 53) - 1;
+
 impl SpendLimit {
     pub fn new(enabled: bool, monthly_cap_micro_usd: Option<u64>) -> Result<Self, CapAboveMaximum> {
         if monthly_cap_micro_usd.is_some_and(|cap| cap > MAX_MONTHLY_CAP_MICRO_USD) {
@@ -143,7 +147,7 @@ impl SpendGuard {
             enabled: limit.enabled,
             cap: limit.monthly_cap_micro_usd,
             month,
-            spent: spent_micro_usd,
+            spent: spent_micro_usd.min(MAX_SPENT_MICRO_USD),
             reserved: 0,
         }
     }
@@ -210,7 +214,10 @@ impl SpendGuard {
         let reservation = self.check_owner(reservation)?;
         if reservation.month == self.month {
             self.reserved = self.reserved.saturating_sub(reservation.micro_usd);
-            self.spent = self.spent.saturating_add(actual_micro_usd);
+            self.spent = self
+                .spent
+                .saturating_add(actual_micro_usd)
+                .min(MAX_SPENT_MICRO_USD);
         }
         Ok(())
     }
