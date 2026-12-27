@@ -82,6 +82,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.plan.outputs.tag }}
@@ -89,6 +91,7 @@ jobs:
       PREVIOUS: ${{ needs.plan.outputs.previous }}
     steps:
       - name: Reservar a tag e publicar
+        id: publish
         run: |
           set -euo pipefail
           pattern='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[a-z][a-z0-9]*\.[0-9]{8}\.[1-9][0-9]*$'
@@ -113,6 +116,8 @@ jobs:
             echo "::error::a tag $TAG aponta para $target, não para $HEAD_SHA."
             exit 1
           fi
+          # Só aqui a release existe; sem esta saída a poda não espera por ela.
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   prune-plan:
     name: prune-plan
@@ -128,7 +133,7 @@ jobs:
       targets: ${{ steps.plan.outputs.targets }}
     env:
       GH_TOKEN: ${{ github.token }}
-      NEW_TAG: ${{ needs.publish.result == 'success' && needs.plan.outputs.tag || '' }}
+      NEW_TAG: ${{ needs.publish.outputs.tag }}
       WAIT_ATTEMPTS: ${{ needs.plan.outputs.wait_attempts }}
       WAIT_INTERVAL_SECONDS: ${{ needs.plan.outputs.wait_interval_seconds }}
       KEEP: ${{ needs.plan.outputs.keep }}

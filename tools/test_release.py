@@ -351,6 +351,64 @@ class WorkflowContractTest(unittest.TestCase):
         for name in ("plan", "publish", "prune-plan"):
             self.assertNotIn("-X DELETE", self.jobs[name], name)
 
+    def test_prune_requires_only_the_tag_that_publish_reports(self):
+        publish, plan = self.jobs["publish"], self.jobs["prune-plan"]
+        self.assertIn("    outputs:\n      tag: ${{ steps.publish.outputs.tag }}\n", publish)
+        self.assertIn("        id: publish\n", publish)
+        new_tag = [line.strip() for line in plan.splitlines() if line.strip().startswith("NEW_TAG:")]
+        self.assertEqual(new_tag, ["NEW_TAG: ${{ needs.publish.outputs.tag }}"])
+
+
+class PublishWorkflowTest(unittest.TestCase):
+    tag = "v0.1.0-dev.20261120.11"
+
+    def run_step(self, head=SHA, target=SHA, create_status=0):
+        doubles = r'''
+gh() {
+    case "$*" in
+        "api repos/example/project/commits/develop --jq .sha") echo "$DEVELOP_HEAD" ;;
+        "api -X POST repos/example/project/git/refs -f ref=refs/tags/$TAG -f sha=$HEAD_SHA") echo tag >> calls ;;
+        "release create $TAG "*)
+            echo "release, output: $(cat output)" >> calls
+            return "$CREATE_STATUS" ;;
+        "api repos/example/project/git/ref/tags/$TAG --jq .object.sha")
+            echo "check, output: $(cat output)" >> calls
+            echo "$TARGET_SHA" ;;
+        *) echo "unexpected gh call: $*" >&2; return 1 ;;
+    esac
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in ("calls", "output"):
+                (folder / name).touch()
+            env = dict(
+                REPO="example/project", HEAD_SHA=SHA, TAG=self.tag, VERSION=f"{self.tag[1:]}+{SHA[:7]}", PREVIOUS="",
+                DEVELOP_HEAD=head, TARGET_SHA=target, CREATE_STATUS=str(create_status), GITHUB_OUTPUT="output",
+            )
+            result = run_job_script("publish", doubles, folder, env)
+            return result, (folder / "calls").read_text().splitlines(), (folder / "output").read_text()
+
+    def test_reports_the_tag_after_the_release_is_created_and_checked(self):
+        result, calls, output = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["tag", "release, output: ", "check, output: "])
+        self.assertEqual(output, f"tag={self.tag}\n")
+
+    def test_moved_develop_creates_nothing_and_reports_no_tag(self):
+        result, calls, output = self.run_step(head="f" * 40)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(output, "")
+
+    def test_failed_release_or_wrong_tag_target_reports_no_tag(self):
+        for change in ({"create_status": 1}, {"target": "f" * 40}):
+            with self.subTest(**change):
+                result, calls, output = self.run_step(**change)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("release, output: ", calls)
+                self.assertEqual(output, "")
+
 
 class PruneWorkflowTest(unittest.TestCase):
     tag = "v0.1.0-dev.20261120.11"
