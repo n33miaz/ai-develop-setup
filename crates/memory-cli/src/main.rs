@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         Some("export") => commands::run(commands::export::answer, &args),
         Some("delete") => commands::run(commands::delete::answer, &args),
         Some("prune") => commands::run(commands::prune::answer, &args),
-        Some("backup") => commands::backup::run(&args),
+        Some("backup") => commands::run(commands::backup::answer, &args),
         Some("restore") => commands::restore::run(&args),
         Some("health") => commands::run(commands::health::answer, &args),
         Some("recovery-code") => commands::run(commands::recovery_code::answer, &args),

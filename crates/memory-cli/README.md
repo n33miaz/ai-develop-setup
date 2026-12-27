@@ -2,15 +2,15 @@
 
 Linha de comando da memória: o binário `ads-memory`, sobre a biblioteca [`ads-memory`](../memory/README.md).
 
-Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health` e `recovery-code` têm comportamento.
+Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health`, `recovery-code` e `backup` têm comportamento.
 
 | Comando | Trabalho | Hoje |
 |---|---|---|
 | `hook` | Recebe um evento da ferramenta (`--tool claude` ou `codex`). | Implementado e testado; o cofre só existe no Windows, e nos outros sistemas o evento aceito é contado e descartado. |
 | `spool` | Leva ao banco os eventos que o `hook` deixou em espera. | Avisa e sai com 2. |
 | `hooks-print` | Mostra a configuração dos ganchos para o dono colar (`--tool claude` ou `codex`); nunca a instala. | Implementado e testado ([abaixo](#configuração-dos-ganchos)); o instalador ainda não põe o programa no caminho impresso. |
-| `search`, `export`, `delete`, `prune`, `health`, `recovery-code` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
-| `backup`, `restore`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
+| `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
+| `restore`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
 
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta, decide de novo sobre o texto que ficou e só então cria a chave ou grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
@@ -101,7 +101,23 @@ Older backup copies still have these events until they rotate out.
 `ads-memory recovery-code` cria um código, mostra-o uma vez e pede que seja digitado de volta; só então ele vale.
 
 - Só funciona num terminal: com a entrada ou a saída redirecionada, recusa e não cria nada. Não recebe o código como argumento nem tem `--json`.
-- Texto errado não altera nada e pode ser digitado de novo. Enter sem texto, ou o fim da entrada, sai com 1 e mantém o código que valia.
+- Texto errado não altera nada e pode ser digitado de novo; uma linha com mais de 256 bytes conta como texto errado. Enter sem texto, ou o fim da entrada, sai com 1 e mantém o código que valia.
 - Se já existe um código confirmado, avisa antes de mostrar o novo que ele será substituído. As cópias antigas continuam abrindo só com o código da época.
 - Com o gravador ligado, cria o banco e a chave quando ainda não existem; eles ficam mesmo que o código não seja confirmado. Com o gravador desligado, só funciona sobre um banco que já existe.
 - O código e o que foi digitado são apagados da memória do processo depois do uso. O que o terminal mostrou continua na tela e no histórico dele.
+
+### Cópia de segurança
+
+`ads-memory backup` grava uma cópia do armazenamento em `backup.directory`, reabre-a, confere-a e só depois remove as que passam de `retention.backups_kept`.
+
+```
+$ ads-memory backup
+Backup copy: D:\copies\memory-backup-20260115T080000000Z.db
+2 events in it, 0 older copies removed by the rotation.
+```
+
+- Nunca cria banco nem chave, e funciona com o gravador desligado. A pasta das cópias é criada se só ela falta; a pasta acima tem de existir.
+- Sem `backup.directory`, com ela dentro do perfil do usuário (`USERPROFILE` no Windows, `HOME` nos outros), ou sem o código que `backup.recovery_code = "required"` exige, não grava nada, diz o que configurar ou qual comando rodar e sai com 1. Sem banco, ou sem a variável do perfil, sai com 3.
+- Os eventos em espera não entram na cópia; a resposta diz quantos eram (`waiting`).
+- Uma rotação que não terminou e cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparecem na resposta, que continua com 0 porque a cópia nova está boa. Nada remove esses arquivos depois: cabe ao dono.
+- `--json` traz `path`, `events`, `removed`, `rotated`, `left` e `waiting`. Os erros não mostram caminho, código nem chave.

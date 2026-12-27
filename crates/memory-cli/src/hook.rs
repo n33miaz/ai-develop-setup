@@ -253,14 +253,18 @@ fn capture(
     apply(&policy, &mut record)?;
 
     let path = store_path(&policy, home);
-    let key = MemoryKey::load(setup.vault, home, &path)?;
+    // Only a store that exists can have the code that the policy requires, so a new key is useless.
+    let needs_code = policy.recovery_code() == RecoveryCode::Required;
+    let key = if needs_code {
+        MemoryKey::read(setup.vault, home)?.ok_or(NoKey::Missing)?
+    } else {
+        MemoryKey::load(setup.vault, home, &path)?
+    };
     let mut records = vec![record];
     let spool_max_mib = policy.capture.spool_max_mib;
     let busy_timeout = Duration::from_millis(policy.capture.busy_timeout_ms.into());
     let policy = Arc::new(policy);
     let rule = folder_rule(policy.clone());
-    // Only a store that exists can have the code that the policy requires.
-    let needs_code = policy.recovery_code() == RecoveryCode::Required;
     let open = if needs_code {
         Store::open_existing
     } else {
@@ -407,6 +411,31 @@ fn to_record(event: MemoryEvent, now: SystemTime) -> Result<Record, Reason> {
     })
 }
 
+/// Why there is no memory key to use. The hook counts every one as `VaultUnavailable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoKey {
+    InUse,
+    LockFailed,
+    Vault,
+    /// The vault has none, and a new one would not open what exists.
+    Missing,
+}
+
+impl From<NoKey> for Reason {
+    fn from(_: NoKey) -> Self {
+        Self::VaultUnavailable
+    }
+}
+
+impl NoKey {
+    pub(crate) fn of_lock(error: io::Error) -> Self {
+        match error.kind() {
+            ErrorKind::TimedOut => Self::InUse,
+            _ => Self::LockFailed,
+        }
+    }
+}
+
 /// The key of the memory, as the vault keeps it.
 #[derive(Clone)]
 pub struct MemoryKey(Zeroizing<[u8; 32]>);
@@ -417,41 +446,41 @@ impl MemoryKey {
     }
 
     /// Reads the key. It is created only while nothing that another key encrypted may exist.
-    pub(crate) fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, Reason> {
+    pub(crate) fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, NoKey> {
         if let Some(key) = Self::read(vault, home)? {
             return Ok(key);
         }
         // Two first hooks at once, or one beside a restore, must not create two keys.
-        let _lock = lock::hold(home, KEY_LOCK).or(Err(Reason::VaultUnavailable))?;
+        let _lock = lock::hold(home, KEY_LOCK).map_err(NoKey::of_lock)?;
         if let Some(key) = Self::entry(vault)? {
             return Ok(key);
         }
         let absent = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
         let default_store = home.path().join(STORE_FILE);
         if !absent(store) || !absent(&default_store) || spool::may_have_events(home) {
-            return Err(Reason::VaultUnavailable);
+            return Err(NoKey::Missing);
         }
         let mut key = Zeroizing::new([0; 32]);
-        getrandom::fill(&mut *key).map_err(|_| Reason::VaultUnavailable)?;
+        getrandom::fill(&mut *key).map_err(|_| NoKey::Vault)?;
         Secret::new(key.to_vec())
             .and_then(|secret| vault.store(SecretName::MemoryKey, &secret))
-            .map_err(|_| Reason::VaultUnavailable)?;
+            .map_err(|_| NoKey::Vault)?;
         Ok(Self(key))
     }
 
     /// Waits for a restore that may still take the key back.
-    fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, Reason> {
-        let _lock = lock::share(home, KEY_LOCK).or(Err(Reason::VaultUnavailable))?;
+    fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, NoKey> {
+        let _lock = lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?;
         Self::entry(vault)
     }
 
     /// The caller holds `KEY_LOCK`.
-    pub(crate) fn entry(vault: &dyn Vault) -> Result<Option<Self>, Reason> {
+    pub(crate) fn entry(vault: &dyn Vault) -> Result<Option<Self>, NoKey> {
         let secret = vault.read(SecretName::MemoryKey);
-        let Some(secret) = secret.map_err(|_| Reason::VaultUnavailable)? else {
+        let Some(secret) = secret.map_err(|_| NoKey::Vault)? else {
             return Ok(None);
         };
-        let key = <[u8; 32]>::try_from(secret.expose()).map_err(|_| Reason::VaultUnavailable)?;
+        let key = <[u8; 32]>::try_from(secret.expose()).map_err(|_| NoKey::Vault)?;
         Ok(Some(Self::new(key)))
     }
 }

@@ -2,7 +2,7 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export`, `delete`, `prune`, `health` e o código de recuperação (`recovery-code`) têm comando, e `backup` ainda não.
+Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export`, `delete`, `prune`, `health`, `backup` e o código de recuperação (`recovery-code`) têm comando, e a restauração ainda não.
 
 | Módulo | Trabalho |
 |---|---|
@@ -71,6 +71,10 @@ Medição de `tests/search_speed.rs` publicada com a [busca](https://github.com/
 2. `confirm_recovery_code` recebe o código digitado de volta pelo dono e só então guarda a chave selada por ele. Um código errado não altera nada e pode ser digitado de novo.
 
 O comando `ads-memory recovery-code` faz os dois passos no terminal. Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia e a gravação pelo `hook` (`has_recovery_code`); uma chave selada por um programa anterior à confirmação não conta. Cada cópia abre com o código que valia quando ela foi feita.
+
+## Cópia e restauração
+
+`Store::backup`, que o comando `ads-memory backup` chama, grava uma cópia nova em `backup.directory`, reabre-a e a confere; só então remove as cópias deste armazenamento acima de `retention.backups_kept`. A pasta fica fora do perfil do usuário e do volume de contêiner informado por quem chama; o comando não informa nenhum, porque o armazenamento dele é um arquivo do sistema. `Backup` diz onde a cópia está, quantos eventos tem, quantas antigas saíram, se a rotação terminou (`rotated`) e que arquivos uma remoção que falhou deixou (`left`). Se o armazenamento muda durante a cópia, ela recomeça, até três vezes, e depois é recusada como ocupada.
 
 `restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
