@@ -363,11 +363,10 @@ impl Builder<'_> {
                 None => missing.push(prefix),
                 Some(&node) if prefix == leaf => {
                     let folder = NodeKind::Folder;
-                    let known = kind == folder && self.graph.nodes[node].kind == folder;
-                    return if known {
-                        Ok(node)
-                    } else {
-                        Err(Skip::Duplicate)
+                    return match (kind == folder, self.graph.nodes[node].kind == folder) {
+                        (true, true) => Ok(node),
+                        (false, false) => Err(Skip::Duplicate),
+                        _ => Err(Skip::Invalid),
                     };
                 }
                 Some(&node) if self.graph.nodes[node].kind != NodeKind::Folder => {
@@ -528,11 +527,13 @@ fn github_id(text: &str, max: usize) -> Option<String> {
     let (repository, number) = identifier(text, max)?.split_once('#')?;
     let (owner, name) = repository.split_once('/')?;
     let part = |part: &str| {
-        !part.is_empty()
+        !matches!(part, "" | "." | "..")
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
-    let numbered = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+    let numbered = !number.is_empty()
+        && !number.starts_with('0')
+        && number.chars().all(|c| c.is_ascii_digit());
     (part(owner) && part(name) && numbered).then(|| text.to_ascii_lowercase())
 }
