@@ -10,7 +10,7 @@ use ::windows::{
             CredReadW, CredWriteW,
         },
     },
-    core::{Error, HRESULT, PCWSTR, PWSTR},
+    core::{Error, PCWSTR, PWSTR},
 };
 use zeroize::Zeroize;
 
@@ -77,7 +77,7 @@ impl Target {
 }
 
 fn is_missing(error: &Error) -> bool {
-    error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0)
+    error.code() == ERROR_NOT_FOUND.to_hresult()
 }
 
 struct ReadCredential(*mut CREDENTIALW);

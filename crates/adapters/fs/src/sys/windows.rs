@@ -292,7 +292,7 @@ fn system_error(error: windows::core::Error) -> io::Error {
     if (code as u32) >> 16 == 0x8007 {
         io::Error::from_raw_os_error(code & 0xFFFF)
     } else {
-        io::Error::from(error)
+        io::Error::from_raw_os_error(code)
     }
 }
 
