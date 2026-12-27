@@ -457,7 +457,9 @@ Limites: a comparação é textual e não resolve links, junções, montagens ne
 
 ## Uma chave em arquivo de configuração
 
-[`settings_key`](src/settings_key.rs) acrescenta e desfaz uma chave num documento JSON recebido como texto, sem mudar os demais bytes: a primeira fatia de lógica da [ADR 0041](../../docs/adr/0041-status-line-settings-writes.md), que segue proposta. Nada aqui lê nem grava arquivo, e nada o chama ainda. `add_key` nunca troca um valor existente; `remove_key` só retira a chave se o valor ainda é o que foi gravado (comparado como JSON, então reformatar o arquivo não impede desfazer). Documento que não é JSON estrito com objeto na raiz, chave repetida no caminho ou pai que não é objeto são recusados. Um objeto pai criado para uma chave aninhada fica, vazio, depois de desfazer. Formato TOML não é coberto.
+[`settings_key`](src/settings_key.rs) acrescenta e desfaz uma chave num documento JSON recebido como texto, sem mudar os demais bytes: a primeira fatia de lógica da [ADR 0041](../../docs/adr/0041-status-line-settings-writes.md), que segue proposta. Nada aqui lê nem grava arquivo, e nada o chama ainda. `add_key` nunca troca um valor existente; `remove_key` só retira a chave se o valor ainda é o que foi gravado (comparado como JSON, então reformatar o arquivo não impede desfazer). Documento que não é JSON estrito com objeto na raiz, chave repetida no caminho ou pai que não é objeto são recusados. Um objeto pai criado para uma chave aninhada fica, vazio, depois de desfazer.
+
+[`settings_key_toml`](src/settings_key_toml.rs) faz o mesmo em um documento TOML (a chave `tui.status_line` do Codex), também só com texto. A edição só insere ou retira linhas inteiras e só vale se o resultado, lido de novo, for exatamente a mudança pedida: a chave vai para o topo como chave pontuada ou para baixo do cabeçalho da tabela. Ao desfazer, saem as linhas da chave, com os comentários nelas. Uma tabela em linha (`tui = { ... }`) nunca é editada por dentro: acrescentar ou retirar ali é recusado, salvo quando a chave é a única dela e a linha inteira sai; o valor pedido tem de caber em uma linha.
 
 ## Renderização das instruções
 
