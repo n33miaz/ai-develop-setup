@@ -685,9 +685,8 @@ mais profundas que `uninstall_max_depth` impedem a remoção. A pasta de dados
 escolhida pode ter um ancestral redirecionado. O caminho da raiz deve ser
 absoluto, terminar no nome do produto e respeitar as pastas protegidas.
 
-O programa de instalação que chama essas funções, a remoção dos atalhos na desinstalação e a
-assinatura do manifesto no CI são entregas seguintes da
-ADR 0029 (aceita).
+O programa de instalação que chama essas funções e a remoção dos atalhos na desinstalação são
+entregas seguintes da ADR 0029 (aceita).
 
 ## Prontidão do PowerShell
 

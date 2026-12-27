@@ -1,15 +1,20 @@
 import base64
 import hashlib
 import re
+import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflow_testkit import WORKFLOWS, _block, repository_files, workflow_events, workflow_secrets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "release-verification.md"
 CLEAN_PC = ROOT / "docs" / "clean-pc-test.md"
 ACCEPTANCE = ROOT / "docs" / "signed-package-acceptance.md"
-WORKFLOWS = ROOT / ".github" / "workflows"
 RELEASE_KEYS = ROOT / "defaults" / "release-keys.toml"
 
 # Documents that tell the reader whether a package signature can be checked.
@@ -32,6 +37,13 @@ EMPTY_KEY_LIST = re.compile(
 )
 
 PRIVATE_MARKERS = ("PRIVATE KEY", "BEGIN OPENSSH", "BEGIN PGP PRIVATE", "BEGIN RSA")
+
+
+def text_by_workflow(text):
+    """Each workflow name and the text after it, up to the next name or the end of the sentence; None is no name."""
+    for sentence in re.split(r"\n|\. ", text):
+        parts = [None, *re.split(r"`([\w-]+\.ya?ml)`", sentence)]
+        yield from zip(parts[::2], parts[1::2])
 
 
 class ReleaseVerificationDocTest(unittest.TestCase):
@@ -173,27 +185,67 @@ class SignedPackageAcceptanceDocTest(unittest.TestCase):
         self.text = ACCEPTANCE.read_text(encoding="utf-8")
 
     def test_does_not_deny_that_ci_signs(self):
-        for claim in (
-            r"CI (?:ainda )?não assina",
-            r"não há assinatura no CI",
-            r"manual, fora do CI",
-        ):
-            self.assertNotRegex(self.text, "(?i)" + claim)
+        for name in (*KEY_LIST_DOCS, "crates/launcher/README.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            for claim in (
+                r"CI (?:ainda )?não assina",
+                r"não há assinatura no CI",
+                r"manual, fora do CI",
+                r"assinatura do manifesto no CI (?:é|são) entregas? seguintes?",
+            ):
+                with self.subTest(document=name, claim=claim):
+                    self.assertNotRegex(text, "(?i)" + claim)
 
-    def test_names_the_signing_workflow_and_its_secret(self):
+    def test_pairs_each_workflow_with_the_secret_it_reads(self):
         rows = [
             line
             for line in self.text.splitlines()
             if line.startswith("| `ads-<versão>.update.json.sig` |")
         ]
         self.assertEqual(len(rows), 1)
-        source = (WORKFLOWS / "release-draft.yml").read_text(encoding="utf-8")
-        self.assertIn("secrets.UPDATE_SIGNING_KEY", source)
-        self.assertIn("`release-draft.yml`", rows[0])
-        self.assertIn("`UPDATE_SIGNING_KEY`", rows[0])
+        pairs = {name: set(re.findall(r"`([A-Z_]+_KEY)`", text)) for name, text in text_by_workflow(rows[0]) if name}
+        self.assertIn("release-draft.yml", pairs)
+        read = workflow_secrets()
+        for name, secrets in pairs.items():
+            with self.subTest(workflow=name):
+                self.assertEqual(secrets, read[name])
 
-    def test_states_that_only_publishing_is_manual(self):
-        self.assertIn("Só a publicação é manual", self.text)
+    def test_states_the_manual_start_the_signing_and_the_manual_publication(self):
+        source = (WORKFLOWS / "release-draft.yml").read_text(encoding="utf-8")
+        _, trigger = _block(source, 0, "on")
+        self.assertEqual(workflow_events(source), ["workflow_dispatch"])
+        self.assertIsNotNone(_block("\n".join(trigger), 6, "tag"))
+        self.assertRegex(
+            self.text,
+            r"1\. \*\*Início, à mão\.\*\* [^\n]*`release-draft\.yml`[^\n]*\btag\b[^\n]*\n"
+            r" *2\. \*\*Assinatura, durante a execução\.\*\* [^\n]*\n"
+            r" *3\. \*\*Publicação, à mão\.\*\* ",
+        )
+        self.assertNotRegex(self.text, r"(?i)(?:só|somente|apenas) a publicação é manual")
+
+
+class SigningKeyNameTest(unittest.TestCase):
+    def test_every_signing_key_in_a_document_follows_the_workflow_that_reads_it(self):
+        read = workflow_secrets()
+        for name in repository_files():
+            if name.endswith(".md"):
+                for workflow, text in text_by_workflow((ROOT / name).read_text(encoding="utf-8")):
+                    named = set(re.findall(r"`(\w+_SIGNING_KEY)`", text))
+                    with self.subTest(document=name, workflow=workflow):
+                        self.assertEqual(named - read.get(workflow, set()), set())
+
+
+class WorkflowReaderTest(unittest.TestCase):
+    def test_reads_the_secrets_of_the_expressions_of_each_workflow(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("workflow_testkit.WORKFLOWS", Path(folder)):
+            Path(folder, "a.yml").write_text(
+                "run: echo secrets.TEXT ${{ secrets.DOT }} ${{ needs.secrets.result }}\n", encoding="utf-8"
+            )
+            Path(folder, "b.yaml").write_text("key: ${{ secrets['INDEX'] != '' }}\n", encoding="utf-8")
+            self.assertEqual(workflow_secrets(), {"a.yml": {"DOT"}, "b.yaml": {"INDEX"}})
+
+    def test_reads_an_event_written_in_quotes(self):
+        self.assertEqual(workflow_events('on:\n  workflow_dispatch:\n  "push": {}\n'), ["workflow_dispatch", "push"])
 
 
 if __name__ == "__main__":
