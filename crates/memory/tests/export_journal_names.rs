@@ -6,6 +6,8 @@ use ads_memory::export::{ExportError, export};
 use ads_memory::store::{Filter, MemoryError};
 use ads_private_dir::ControlDir;
 use export_support::*;
+#[cfg(unix)]
+use std::fs;
 
 #[test]
 fn a_target_with_the_name_of_a_journal_of_the_store_is_refused() {
