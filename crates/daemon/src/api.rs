@@ -1724,8 +1724,8 @@ impl LocalApi {
         self
     }
     /// Keeps `lock` until the service ends, for a daemon that runs without its persistent controls.
-    pub(crate) fn with_runtime_lock(mut self, lock: Option<HeldLock>) -> Self {
-        self.runtime_lock = lock;
+    pub(crate) fn with_runtime_lock(mut self, lock: HeldLock) -> Self {
+        self.runtime_lock = Some(lock);
         self
     }
     #[doc(hidden)]

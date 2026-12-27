@@ -1,6 +1,7 @@
 //! Leitura dos argumentos e dos arquivos de configuração na partida do daemon.
 
 use crate::api::ApiConfig;
+use crate::product::StartupError;
 use crate::tool_launcher::Workdir;
 use ads_core::gate::AbsPath;
 use ads_core::vault::Vault;
@@ -8,6 +9,7 @@ use ads_ptyhost::HostConfig;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The lock of one installation, held while the daemon runs. Its folder is the launcher
 /// control folder, product state that the session gate protects
@@ -170,15 +172,14 @@ pub fn attach_product_controls(
     workdirs: &[Workdir],
     max_list_bytes: usize,
 ) -> crate::api::LocalApi {
-    attach_controls(api, workdirs, max_list_bytes, |paths, refused| {
+    attach_controls(api, workdirs, max_list_bytes, |paths| {
         let storage = storage?;
-        crate::audit::open_local_product(
+        crate::audit::open_local_product_in(
             &crate::audit::vault_directory()?,
             &storage,
-            vault,
+            Arc::new(vault),
             instance,
             paths,
-            refused,
         )
     })
 }
@@ -189,24 +190,28 @@ pub(crate) fn attach_controls(
     max_list_bytes: usize,
     open: impl FnOnce(
         &[PathBuf],
-        &mut Option<crate::audit::HeldLock>,
     ) -> Result<
         (crate::audit::ProductLog, crate::product::LocalIdentities),
-        crate::product::StartupError,
+        StartupError,
     >,
 ) -> crate::api::LocalApi {
-    let mut refused = None;
     let controls = (|| {
         // The database location must be checked against every configured path.
         let paths: Vec<_> = workdirs.iter().map(|dir| dir.path.clone()).collect();
-        let (log, ids) = open(&paths, &mut refused)?;
+        let (log, ids) = open(&paths)?;
         crate::product::controls(log, ids, workdirs, max_list_bytes)
     })();
     match controls {
         Ok((queue, approvals)) => api.with_queue(queue).with_approvals(approvals),
         Err(error) => {
+            if matches!(error, StartupError::AnchorMismatch(_)) {
+                crate::diagnostic::warn(format_args!("{}", crate::audit::RECOVERY_HINT));
+            }
             eprintln!("ads-daemon: queue and approvals unavailable: {error}");
-            api.with_runtime_lock(refused)
+            match error {
+                StartupError::AnchorMismatch(runtime) => api.with_runtime_lock(runtime),
+                _ => api,
+            }
         }
     }
 }

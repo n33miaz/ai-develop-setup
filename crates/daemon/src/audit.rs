@@ -269,6 +269,12 @@ impl From<LockError> for StorageError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs right after each lock of the private folder is released on this thread.
+    static AFTER_RELEASE: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// A lock of the private folder, released when dropped.
 #[derive(Debug)]
 pub struct HeldLock(File);
@@ -278,6 +284,8 @@ impl Drop for HeldLock {
     // handle, and the lock would last as long as that copy.
     fn drop(&mut self) {
         let _ = self.0.unlock();
+        #[cfg(test)]
+        let _ = AFTER_RELEASE.try_with(|hook| hook.borrow().as_ref().map(|hook| hook()));
     }
 }
 
@@ -527,48 +535,23 @@ fn finish_product<V: Vault + Send + 'static>(
     })
 }
 
-/// Opens the controls of a normal start. `refused` receives the lock of [`refused_start`]: the
-/// daemon goes on without the queue and the approvals, so the lock outlives this call.
-pub(crate) fn open_local_product(
-    directory: &Path,
-    config: &StorageConfig,
-    vault: impl Vault + Send + Sync + 'static,
-    instance: Option<&InstanceLock>,
-    workdirs: &[PathBuf],
-    refused: &mut Option<HeldLock>,
-) -> Result<(ProductLog, crate::product::LocalIdentities), crate::product::StartupError> {
-    use crate::product::StartupError;
-
-    let opened = open_local_product_in(directory, config, Arc::new(vault), instance, workdirs);
-    if let Err(StartupError::Audit(ProductLogError::Storage(error))) = &opened {
-        *refused = refused_start(directory, *error);
-    }
-    opened
-}
-
-/// Tells the owner about the recovery command when `error` is what it repairs, and gives the
-/// lock that keeps the command out while this daemon runs.
-pub fn refused_start(directory: &Path, error: StorageError) -> Option<HeldLock> {
-    if error != StorageError::AnchorMismatch {
-        return None;
-    }
-    crate::diagnostic::warn(format_args!("{RECOVERY_HINT}"));
-    lock_runtime(directory).ok()
-}
-
-/// Opens the audit log as a normal start does, with the given private folder and vault.
+/// Opens the audit log as a normal start does, with the given private folder and vault. When the
+/// anchor and the database differ, the error comes with the runtime lock, still held.
 pub fn open_local_log(
     directory: &Path,
     config: &StorageConfig,
     vault: impl Vault + Send + Sync + 'static,
     workdirs: &[PathBuf],
-) -> Result<ProductLog, StorageError> {
+) -> Result<ProductLog, (StorageError, Option<HeldLock>)> {
     use crate::product::StartupError;
 
     match open_local_product_in(directory, config, Arc::new(vault), None, workdirs) {
         Ok((log, _)) => Ok(log),
-        Err(StartupError::Audit(ProductLogError::Storage(error))) => Err(error),
-        Err(_) => Err(StorageError::Unavailable),
+        Err(StartupError::AnchorMismatch(runtime)) => {
+            Err((StorageError::AnchorMismatch, Some(runtime)))
+        }
+        Err(StartupError::Audit(ProductLogError::Storage(error))) => Err((error, None)),
+        Err(_) => Err((StorageError::Unavailable, None)),
     }
 }
 
@@ -581,7 +564,8 @@ fn lock_runtime(directory: &Path) -> Result<HeldLock, StorageError> {
     Ok(take_runtime(directory)?)
 }
 
-fn open_local_product_in<V: Vault + Send + Sync + 'static>(
+/// Opens the controls of a normal start.
+pub(crate) fn open_local_product_in<V: Vault + Send + Sync + 'static>(
     directory: &Path,
     config: &StorageConfig,
     vault: Arc<V>,
@@ -600,16 +584,23 @@ fn open_local_product_in<V: Vault + Send + Sync + 'static>(
     let runtime = lock_runtime(directory)?;
     let ids = LocalIdentities::load(&private, first_use).map_err(StartupError::Identity)?;
     let keys = VaultKeys::load(vault.as_ref(), first_use)?;
-    let mut log = finish_product(
+    match finish_product(
         directory,
         canonical,
         config,
         Box::new(keys),
         anchor,
         instance,
-    )?;
-    log._local_runtime = Some(runtime);
-    Ok((log, ids))
+    ) {
+        Ok(mut log) => {
+            log._local_runtime = Some(runtime);
+            Ok((log, ids))
+        }
+        Err(ProductLogError::Storage(StorageError::AnchorMismatch)) => {
+            Err(StartupError::AnchorMismatch(runtime))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Prepares a plan against the OS vault. Review its summary before confirming.

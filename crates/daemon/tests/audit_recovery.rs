@@ -15,7 +15,7 @@ use std::{
 
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_daemon::audit::{
-    ProductLog, RECOVERY_COMMAND, RECOVERY_HINT, RecoveryError, open_local_log, refused_start,
+    HeldLock, ProductLog, RECOVERY_COMMAND, RECOVERY_HINT, RecoveryError, open_local_log,
 };
 use ads_private_dir::{Identity, create_dir};
 use ads_storage::{StorageConfig, StorageError};
@@ -93,6 +93,10 @@ impl Fixture {
 
     /// A normal start of the daemon's persistent controls.
     fn start(&self) -> Result<ProductLog, StorageError> {
+        self.start_with_lock().map_err(|(error, _)| error)
+    }
+
+    fn start_with_lock(&self) -> Result<ProductLog, (StorageError, Option<HeldLock>)> {
         open_local_log(&self.home(), &self.config(), self.vault.clone(), &[])
     }
 
@@ -389,12 +393,15 @@ fn a_running_daemon_is_refused_even_after_its_start_was_refused() {
     let fixture = Fixture::new();
     let running = fixture.start().unwrap();
     assert_eq!(fixture.run(None), Err(RecoveryError::Running));
+    let refused = fixture.start_with_lock().err().unwrap();
+    assert!(matches!(refused, (StorageError::Busy, None)));
     drop(running);
 
     let fixture = Fixture::interrupted(2, 1);
     let plan = fixture.plan();
-    assert!(refused_start(&fixture.home(), StorageError::Busy).is_none());
-    let held = refused_start(&fixture.home(), fixture.start().err().unwrap()).unwrap();
+    let (error, held) = fixture.start_with_lock().err().unwrap();
+    assert_eq!(error, StorageError::AnchorMismatch);
+    assert!(held.is_some());
     for confirm in [None, Some(plan.as_str())] {
         assert_eq!(fixture.run(confirm), Err(RecoveryError::Running));
     }

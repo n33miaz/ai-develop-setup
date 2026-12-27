@@ -633,7 +633,7 @@ async fn unavailable_workdir_keeps_queue_and_other_approvals_available(regular_f
     let api = LocalApi::bind(config, client, Arc::new(launcher))
         .await
         .unwrap();
-    let api = attach_controls(api, &workdirs, max_list_bytes, |paths, _| {
+    let api = attach_controls(api, &workdirs, max_list_bytes, |paths| {
         assert_eq!(paths, configured_paths);
         open_local_product_in(
             &fixture.root.join("vault"),
@@ -1457,6 +1457,7 @@ async fn a_refused_start_holds_the_runtime_lock_only_while_the_api_lives() {
     use crate::tool_launcher::ToolLauncher;
     use ads_core::tool_launch::{DiskProbe, HostRules};
     use ads_ptyhost::{FakeBackend, HostConfig, PtyHost, server};
+    use std::{cell::RefCell, rc::Rc};
 
     let fixture = LocalFixture::new();
     let directory = fixture.root.join("vault");
@@ -1489,28 +1490,40 @@ async fn a_refused_start_holds_the_runtime_lock_only_while_the_api_lives() {
         let api = LocalApi::bind(config, client, Arc::new(launcher))
             .await
             .unwrap();
-        let api = attach_controls(api, &[], max_list_bytes, |paths, refused| {
-            open_local_product(
+        // Takes the lock at the first moment it is free, as another process could.
+        let taken = Rc::new(RefCell::new(None));
+        let (slot, folder) = (taken.clone(), directory.clone());
+        AFTER_RELEASE.set(Some(Box::new(move || {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = take_runtime(&folder).ok();
+            }
+        })));
+        let api = attach_controls(api, &[], max_list_bytes, |paths| {
+            open_local_product_in(
                 &directory,
                 &fixture.storage,
                 fixture.vault.clone(),
                 None,
                 paths,
-                refused,
             )
         });
         let held = || matches!(take_runtime(&directory), Err(LockError::Locked));
+        assert!(taken.borrow().is_none(), "the lock was free in between");
         assert!(held(), "served: {served}");
         if served {
             let mut daemon = Box::pin(api.run());
             // One poll takes the API apart and leaves it serving.
             let polled = std::future::poll_fn(|cx| daemon.as_mut().poll(cx).is_pending().into());
             assert!(polled.await);
+            assert!(taken.borrow().is_none(), "the lock was free in between");
             assert!(held(), "the lock ended before the service");
+            AFTER_RELEASE.set(None);
         } else {
+            AFTER_RELEASE.set(None);
             drop(api);
         }
-        assert!(!held(), "served: {served}");
+        drop(take_runtime(&directory).unwrap());
         peer.abort();
         let _ = peer.await;
     }
