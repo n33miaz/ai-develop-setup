@@ -337,10 +337,12 @@ async function checkSafeArea({ send, evaluate }) {
     let problems
     // The terminal fits its lines to the new size a moment later.
     const clear = async () => {
-      problems = await evaluate(`(() => {
+      problems = await evaluate(`(async () => {
         scrollTo(0, ${scrollTop})
         const size = [innerWidth, innerHeight, document.documentElement.scrollWidth].join()
         if (size !== '${width},${height},${width}') return 'window size ' + size
+        // The page hears of a new size only in its next frame.
+        await new Promise(requestAnimationFrame)
         return [${parts.map((part) => `...${part}`).join()}]
           .map((element) => {
             const box = element.getBoundingClientRect()
@@ -365,7 +367,7 @@ async function checkSafeArea({ send, evaluate }) {
     })
   }
   const clickMenu = () => evaluate(`document.querySelector('header button').click()`)
-  // Walks from the focused control to the terminal, or back to the skip link; no stop may be under
+  // Walks with Tab to the terminal, or with Shift+Tab to the skip link; no stop may be under
   // something else.
   async function checkTabOrder(name, modifiers = 0) {
     let inMenu = false
@@ -373,7 +375,7 @@ async function checkSafeArea({ send, evaluate }) {
       const stop = await evaluate(`(() => {
         const element = document.activeElement
         if (!element || element === document.body) return { done: false }
-        if (element.matches('.xterm-helper-textarea')) return { done: true }
+        if (element.matches('.xterm-helper-textarea')) return { done: ${modifiers === 0} }
         const box = element.getBoundingClientRect()
         const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
         return {
@@ -458,6 +460,12 @@ async function checkSafeArea({ send, evaluate }) {
   await check('Wide window', [1280, 720], { top: 0, right: 0, bottom: 0, left: 0 }, [header])
   await focusSkipLink()
   await checkTabOrder('Tab from the skip link in a wide window')
+  await evaluate(`document.querySelector('nav').focus()`)
+  await check('Narrow again', [360, 560], { top: 0, right: 0, bottom: 0, left: 0 }, [header])
+  assert.ok(
+    await evaluate(`document.activeElement === document.querySelector('header button')`),
+    'The focus must go to the menu button when the menu hides',
+  )
 
   await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
   await send('Emulation.clearDeviceMetricsOverride')

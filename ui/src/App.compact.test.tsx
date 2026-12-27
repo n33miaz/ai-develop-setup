@@ -97,6 +97,12 @@ it('closes the menu with Escape and gives focus back to its button', async () =>
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
     expect(menu).toHaveAttribute('aria-expanded', 'false')
     expect(menu).toHaveFocus()
+
+    await user.click(menu)
+    theme.focus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
+    expect(theme).toHaveFocus()
   } finally {
     media.mockRestore()
   }
@@ -157,7 +163,10 @@ it('closes the menu when the focus moves to the terminal area', async () => {
   }
 })
 
-it('keeps the menu closed and the focus in place after a turn to a wide window and back', async () => {
+it.each([
+  ['keeps the focus outside the menu in place', /^Theme/, /^Theme/],
+  ['moves the focus from the hidden menu to its button', /Sample session B/, 'Menu'],
+])('%s after a turn to a wide window and back', async (_, focused, expected) => {
   let compact = true
   const listeners = new Set<() => void>()
   const matchMedia = window.matchMedia.bind(window)
@@ -184,15 +193,14 @@ it('keeps the menu closed and the focus in place after a turn to a wide window a
       </I18nContext>,
     )
     const menu = screen.getByRole('button', { name: 'Menu' })
-    const theme = screen.getByRole('button', { name: /^Theme/ })
     await user.click(menu)
     turn(false)
     expect(screen.getByRole('navigation')).toBeVisible()
-    theme.focus()
+    screen.getByRole('button', { name: focused }).focus()
     turn(true)
     expect(menu).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
-    expect(theme).toHaveFocus()
+    expect(screen.getByRole('button', { name: expected })).toHaveFocus()
   } finally {
     media.mockRestore()
   }

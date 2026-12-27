@@ -219,7 +219,21 @@ export function App({
   const controls = useMemo(() => queueApprovals(client), [client])
   const usage = useMemo(() => usageApi(client), [client])
   const { preference, cycle } = useTheme()
-  const compact = useSyncExternalStore(subscribeCompact, isCompact)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
+  // Antes de esconder o menu: um elemento focado que recebe `hidden` perde o foco na hora.
+  const releaseMenuFocus = useCallback(() => {
+    if (document.getElementById(sidebarId)?.contains(document.activeElement))
+      menuButtonRef.current?.focus()
+  }, [sidebarId])
+  const subscribeWidth = useCallback(
+    (onChange: () => void) =>
+      subscribeCompact(() => {
+        if (isCompact()) releaseMenuFocus()
+        onChange()
+      }),
+    [releaseMenuFocus],
+  )
+  const compact = useSyncExternalStore(subscribeWidth, isCompact)
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuCompact, setMenuCompact] = useState(compact)
   // Ao mudar de largura o menu fecha: reaberto na volta, tomaria o foco.
@@ -251,7 +265,6 @@ export function App({
 
   const mainRef = useRef<HTMLElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   // Assinaturas abertas por `open`, por sessão, até terminarem ou a sessão acabar; uma reconexão as refaz.
   const openedSubscriptions = useRef(new Map<string, OpenSubscription>())
@@ -567,14 +580,14 @@ export function App({
     document.getElementById(sidebarId)?.focus()
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
+      releaseMenuFocus()
       setMenuOpen(false)
-      menuButtonRef.current?.focus()
     }
     document.addEventListener('keydown', closeOnEscape)
     return () => {
       document.removeEventListener('keydown', closeOnEscape)
     }
-  }, [menuCovers, sidebarId])
+  }, [menuCovers, sidebarId, releaseMenuFocus])
 
   if (openingSessionId !== null && sessions.some((item) => item.id === openingSessionId))
     chooseSession(openingSessionId)
@@ -760,6 +773,7 @@ export function App({
           aria-expanded={menuOpen}
           aria-controls={sidebarId}
           onClick={() => {
+            releaseMenuFocus()
             setMenuOpen((open) => !open)
           }}
         >
