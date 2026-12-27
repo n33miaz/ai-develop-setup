@@ -3,7 +3,7 @@
 use ads_private_dir::{ControlDir, FixtureDir, Identity};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) struct Folder {
     /// `None` once the cleanup starts: on Windows this handle keeps the folder from being removed.
@@ -16,10 +16,20 @@ pub(crate) struct Folder {
 
 impl Folder {
     pub(crate) fn new(label: &str) -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let stamp = stamp.as_nanos();
-        let name = format!("ads-memory-{label}-{}-{stamp}", std::process::id());
-        Self::make(name).unwrap()
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self::allocate(label, &NEXT)
+    }
+
+    /// Skips the names that are taken.
+    fn allocate(label: &str, next: &AtomicU64) -> Self {
+        let process = std::process::id();
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            match Self::make(format!("ads-memory-{label}-{process}-{number}")) {
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                made => return made.unwrap(),
+            }
+        }
     }
 
     /// A folder that already has the name is an error and stays as it is.
@@ -92,6 +102,20 @@ fn a_folder_that_already_exists_is_an_error_and_keeps_its_files() {
     assert_eq!(error.kind(), ErrorKind::AlreadyExists);
     assert_eq!(
         contents(folder.path()),
+        FILES.map(|file| Some(file.to_owned()))
+    );
+}
+
+#[test]
+fn folders_with_the_same_label_and_number_get_different_names() {
+    let first = Folder::allocate("same", &AtomicU64::new(0));
+    fill(&first);
+
+    let second = Folder::allocate("same", &AtomicU64::new(0));
+
+    assert_ne!(first.name, second.name);
+    assert_eq!(
+        contents(first.path()),
         FILES.map(|file| Some(file.to_owned()))
     );
 }

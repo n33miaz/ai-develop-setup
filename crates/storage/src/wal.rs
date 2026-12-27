@@ -120,9 +120,10 @@ impl<R: Read> Frames<R> {
         self.end
     }
 
-    /// Whether a commit of this generation of the log follows the frame that ended it.
+    /// Whether a commit of this generation of the log follows the frame that ended it; `false`
+    /// until `read` finds the end.
     pub fn commit_after_end(&mut self) -> io::Result<bool> {
-        if self.end == Some(End::Length) {
+        if matches!(self.end, None | Some(End::Length)) {
             return Ok(false);
         }
         while fill(&mut self.log, &mut self.frame)? {
@@ -164,5 +165,49 @@ fn fill(log: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
     match log.read_exact(bytes) {
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(false),
         read => read.map(|()| true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A log whose frames are the first pages, each one a commit.
+    fn log(frames: u32) -> Vec<u8> {
+        let mut log = Vec::new();
+        for word in [0x377f_0682, VERSION, 512, 0, 1, 2] {
+            log.extend(u32::to_be_bytes(word));
+        }
+        let mut sums = checksum([0; 2], &log, false);
+        log.extend(sums.map(u32::to_be_bytes).as_flattened());
+        for page in 1..=frames {
+            let start = [page, page].map(u32::to_be_bytes);
+            sums = checksum(sums, start.as_flattened(), false);
+            sums = checksum(sums, &[0; 512], false);
+            log.extend(start.as_flattened());
+            log.extend(
+                [1, 2, sums[0], sums[1]]
+                    .map(u32::to_be_bytes)
+                    .as_flattened(),
+            );
+            log.extend([0; 512]);
+        }
+        log
+    }
+
+    #[test]
+    fn no_commit_is_after_the_end_until_the_end_is_known() {
+        let mut log = log(3);
+        // The content of the second frame no longer matches its checksum.
+        log[HEADER + 2 * (FRAME_HEADER + 512) - 1] = 1;
+        let mut frames = Frames::open(&log[..]).unwrap().unwrap();
+
+        assert!(!frames.commit_after_end().unwrap());
+        assert!(frames.read().unwrap().is_some());
+        assert!(!frames.commit_after_end().unwrap());
+        assert!(frames.read().unwrap().is_none());
+
+        assert_eq!(frames.end(), Some(End::Mismatch));
+        assert!(frames.commit_after_end().unwrap());
     }
 }
