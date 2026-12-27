@@ -2,15 +2,14 @@
 
 use std::ffi::OsString;
 
-use ads_memory::prune::Pruning;
+use ads_memory::prune::{Pruning, Reclaimed};
 use ads_memory::store::MemoryError;
 use serde_json::{Value, json};
 
-use super::{Args, Memory, Report, open};
+use super::{Args, Memory, Report, copies, open};
 use crate::hook::Setup;
 
 const USAGE: &str = "prune [--confirm <code>] [--reclaim] [--json]";
-const BACKUPS: &str = "Older backup copies still have these records until they rotate out.";
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Report, Report> {
     let (args, reclaim) = parse(args)?;
@@ -21,7 +20,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     let mut memory = open(setup)?;
     let found = memory.store.preview_prune(&memory.policy, now_ms)?;
     let (text, fields) = match confirm {
-        None => counted(&found),
+        None => counted(&memory, &found),
         Some(code) => remove(&mut memory, &found, &code, reclaim, now_ms)?,
     };
     Ok(args.done(text, fields, memory.waiting))
@@ -47,12 +46,15 @@ fn describe(found: &Pruning) -> String {
     )
 }
 
-fn counted(found: &Pruning) -> (String, Value) {
+fn counted(memory: &Memory, found: &Pruning) -> (String, Value) {
     let empty = found.observations + found.imported + found.tombstones == 0;
-    let (code, notice) = (&found.code, BACKUPS);
+    let code = &found.code;
+    let (mut backups, mut told) = (None, None);
     let text = if empty {
         "Nothing is past its limit, so nothing was removed.".to_owned()
     } else {
+        let (count, notice) = copies(memory);
+        (backups, told) = (count, Some(notice.clone()));
         format!(
             "Past their limits: {}. Nothing was removed yet.\n\
              To remove exactly these, repeat the command with --confirm {code}\n{notice}",
@@ -65,7 +67,8 @@ fn counted(found: &Pruning) -> (String, Value) {
         "imported": found.imported,
         "tombstones": found.tombstones,
         "code": (!empty).then_some(code),
-        "notice": (!empty).then_some(notice),
+        "backups": backups,
+        "notice": told,
     });
     (text, fields)
 }
@@ -83,25 +86,15 @@ fn remove(
     }
     let mut emptied = memory.store.prune(&memory.policy, code, now_ms)?;
     // The removal is done: from here on a failure must not look like its failure.
-    let mut text = format!("Removed: {}.\n{BACKUPS}", describe(found));
-    let mut reclaimed = None;
+    let (backups, notice) = copies(memory);
+    let mut text = format!("Removed: {}.\n{notice}", describe(found));
+    let (mut rewritten, mut reclaimed) = (None, None);
     if reclaim {
-        let rewritten = memory.store.reclaim_space();
-        reclaimed = Some(matches!(rewritten, Ok(true)));
-        emptied = match rewritten {
-            Ok(emptied) => emptied,
-            Err(_) => memory.store.truncate_log().unwrap_or(false),
-        };
-        text += match rewritten {
-            Ok(true) => "\nThe space was given back to the disk.",
-            Ok(false) => {
-                "\nThe space is not given back to the disk while another program uses the store."
-            }
-            Err(_) => {
-                "\nThe space could not be given back to the disk: the file keeps its size, and \
-                 new events use that space. The next removal with --reclaim tries again."
-            }
-        };
+        let done = memory.store.reclaim_space();
+        emptied = done.log_emptied;
+        rewritten = Some(done.rewritten.is_ok());
+        reclaimed = Some(done.rewritten.is_ok() && emptied);
+        text += space(&done);
     }
     if !emptied {
         text += "\nAnother program holds the log of the store: the encrypted bytes of what was \
@@ -113,8 +106,24 @@ fn remove(
         "imported": found.imported,
         "tombstones": found.tombstones,
         "log_emptied": emptied,
+        "file_rewritten": rewritten,
         "space_reclaimed": reclaimed,
-        "notice": BACKUPS,
+        "backups": backups,
+        "notice": notice,
     });
     Ok((text, fields))
+}
+
+fn space(done: &Reclaimed) -> &'static str {
+    match (&done.rewritten, done.log_emptied) {
+        (Ok(()), true) => "\nThe space was given back to the disk.",
+        (Ok(()), false) => {
+            "\nThe file was rewritten without the freed space, but keeps its size until the log \
+             of the store is emptied."
+        }
+        (Err(_), _) => {
+            "\nThe file could not be rewritten: it keeps its size, and new events use the freed \
+             space. The next removal with --reclaim tries again."
+        }
+    }
 }

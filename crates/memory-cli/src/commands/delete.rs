@@ -6,13 +6,12 @@ use ads_memory::delete::Selection;
 use ads_private_dir::ControlDir;
 use serde_json::{Value, json};
 
-use super::{Args, DONE, Memory, REFUSED, Report, failure, open};
+use super::{Args, DONE, Memory, REFUSED, Report, copies, failure, open};
 use crate::hook::Setup;
 use crate::spool;
 
 const USAGE: &str = "delete (--session <id> | --folder <path> | --from <date> --until <date>) \
     [--confirm <code>] [--json]";
-const BACKUPS: &str = "Older backup copies still have these events until they rotate out.";
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Report, Report> {
     let args = Args::parse(USAGE, args)?;
@@ -66,11 +65,18 @@ fn apply(
     let Some(code) = confirm else {
         let preview = memory.store.preview(selection)?;
         let (events, code) = (preview.events, preview.code);
+        let (backups, notice) = copies(memory);
         let text = format!(
             "{events} events would be deleted. Nothing was deleted yet.\n\
-             To delete exactly these, repeat the command with --confirm {code}\n{BACKUPS}"
+             To delete exactly these, repeat the command with --confirm {code}\n{notice}"
         );
-        let fields = json!({ "deleted": false, "events": events, "code": code, "notice": BACKUPS });
+        let fields = json!({
+            "deleted": false,
+            "events": events,
+            "code": code,
+            "backups": backups,
+            "notice": notice,
+        });
         return Ok((text, fields));
     };
     if waiting != Some(0) {
@@ -80,13 +86,19 @@ fn apply(
     }
     let deleted = memory.store.delete(selection, code, now_ms)?;
     let (events, emptied) = (deleted.events, deleted.log_truncated);
-    let mut text = format!("{events} events deleted.\n{BACKUPS}");
+    let (backups, notice) = copies(memory);
+    let mut text = format!("{events} events deleted.\n{notice}");
     if !emptied {
         text += "\nAnother program holds the log of the store: their encrypted bytes may stay in \
             it until that program closes the store.";
     }
-    let fields =
-        json!({ "deleted": true, "events": events, "log_emptied": emptied, "notice": BACKUPS });
+    let fields = json!({
+        "deleted": true,
+        "events": events,
+        "log_emptied": emptied,
+        "backups": backups,
+        "notice": notice,
+    });
     Ok((text, fields))
 }
 

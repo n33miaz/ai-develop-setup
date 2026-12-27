@@ -12,7 +12,7 @@ use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_memory::delete::Selection;
 use ads_memory::store::Record;
 use ads_memory_cli::commands::{
-    BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, health, prune,
+    BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, health, prune,
 };
 use ads_memory_cli::hook::{Outcome, POLICY_FILE, Setup};
 use ads_private_dir::ControlDir;
@@ -256,6 +256,31 @@ fn a_store_vault_or_policy_that_cannot_be_used_exits_3() {
     fails(&fixture, "memory-layers.toml is not valid");
 }
 
+/// The check must neither make a store of an empty file nor take a cut one for a healthy one.
+#[test]
+fn health_refuses_an_empty_or_cut_store_and_leaves_it_as_it_is() {
+    for part in [0, 2] {
+        let fixture = fixture("");
+        let whole = fixture.database().metadata().unwrap().len();
+        let size = whole.checked_div(part).unwrap_or(0);
+        let file = File::options().write(true).open(fixture.database());
+        file.unwrap().set_len(size).unwrap();
+        let (code, printed, text) = call(&fixture, health::answer, &[]);
+        assert_eq!((code, printed), (FAILED, false), "{size}: {text}");
+        assert_eq!(fixture.database().metadata().unwrap().len(), size);
+    }
+}
+
+/// The policy that every test shares may only name folders of the test.
+#[test]
+fn the_shared_policy_keeps_the_backup_folder_inside_the_test() {
+    let fixture = Fixture::new("");
+    let text = fs::read_to_string(fixture.home.join(POLICY_FILE)).unwrap();
+    let policy: toml::Table = text.parse().unwrap();
+    let folder = policy["backup"]["directory"].as_str().unwrap();
+    assert!(Path::new(folder).starts_with(&fixture.root), "{folder}");
+}
+
 /// 1 would say that a limit is crossed.
 #[test]
 fn a_backup_folder_that_cannot_be_read_is_not_a_crossed_limit() {
@@ -341,6 +366,72 @@ fn copies_cross_their_limit_only_above_it() {
     }
 }
 
+/// Makes one of the copies a copy of a newer program: it is whole, but cannot be read here.
+fn make_unreadable(copies: &Path) {
+    let copy = fs::read_dir(copies).unwrap().next().unwrap().unwrap();
+    let copy = Connection::open(copy.path()).unwrap();
+    copy.pragma_update(None, "user_version", 99).unwrap();
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_stops_the_check() {
+    let fixture = fixture("");
+    make_unreadable(&with_copies(&fixture, 2));
+    let (code, printed, text) = call(&fixture, health::answer, &["--json"]);
+    assert_eq!((code, printed), (FAILED, false), "{text}");
+}
+
+/// The preview and the result of both commands say what is known of the copies at that moment.
+#[test]
+fn a_removal_tells_the_truth_about_the_copies() {
+    let none = "no backup copy of this store";
+    let some = "2 backup copies of this store exist and may still have these records";
+    let unknown = "backup copies of this store could not be counted";
+    type Case = (fn(&Fixture), Value, &'static str, &'static str);
+    let cases: [Case; 4] = [
+        (|_| (), 0.into(), none, "cannot be undone"),
+        (
+            |fixture| drop(with_copies(fixture, 2)),
+            2.into(),
+            some,
+            "until they rotate out",
+        ),
+        (
+            |fixture| make_unreadable(&with_copies(fixture, 2)),
+            Value::Null,
+            unknown,
+            "may be impossible to undo",
+        ),
+        // No folder is configured.
+        (
+            |fixture| recorder_off(fixture, ""),
+            Value::Null,
+            unknown,
+            "may be impossible to undo",
+        ),
+    ];
+    let commands: [(Command, &[&str]); 2] = [
+        (prune::answer, &[]),
+        (delete::answer, &["--session", "session-old"]),
+    ];
+    for (prepare, count, known, effect) in cases {
+        for (command, selection) in commands {
+            let fixture = with_old_events();
+            prepare(&fixture);
+            let (_, _, text) = call(&fixture, command, selection);
+            assert!(text.contains(known) && text.contains(effect), "{text}");
+            let (code, preview) = json_of(&fixture, command, selection);
+            assert_eq!((code, &preview["backups"]), (DONE, &count));
+            assert!(text.contains(preview["notice"].as_str().unwrap()), "{text}");
+
+            let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+            let (code, done) = json_of(&fixture, command, &[selection, &confirm].concat());
+            assert_eq!((code, &done["backups"]), (DONE, &count));
+            assert_eq!(done["notice"], preview["notice"]);
+        }
+    }
+}
+
 #[test]
 fn a_store_larger_than_its_limit_is_told() {
     const GIB: u64 = 1 << 30;
@@ -404,6 +495,7 @@ fn prune_counts_first_and_removes_only_with_the_code() {
     assert_private(&text);
     let (_, count) = json_of(&fixture, prune::answer, &[]);
     let fields = [
+        "backups",
         "code",
         "command",
         "imported",
@@ -430,7 +522,9 @@ fn prune_counts_first_and_removes_only_with_the_code() {
     let (done, removed) = json_of(&fixture, prune::answer, &["--confirm", &code]);
     assert_eq!(done, DONE);
     let fields = [
+        "backups",
         "command",
+        "file_rewritten",
         "imported",
         "log_emptied",
         "notice",
@@ -451,6 +545,7 @@ fn prune_counts_first_and_removes_only_with_the_code() {
         (&2.into(), &1.into())
     );
     // Not asked for.
+    assert_eq!(removed["file_rewritten"], Value::Null);
     assert_eq!(removed["space_reclaimed"], Value::Null);
     assert_eq!(ids(&fixture), ["imported-within", "own-within"]);
 }
@@ -534,6 +629,7 @@ fn reclaim_makes_the_file_smaller() {
     let args = ["--confirm", &code, "--reclaim"];
     let (done, removed) = json_of(&fixture, prune::answer, &args);
     assert_eq!((done, &removed["observations"]), (DONE, &500.into()));
+    assert_eq!(removed["file_rewritten"], true);
     assert_eq!(removed["space_reclaimed"], true);
     assert_eq!(removed["log_emptied"], true);
     let after = fixture.database().metadata().unwrap().len();
@@ -557,6 +653,8 @@ fn a_held_log_is_told_after_a_removal_that_is_done() {
         assert!(text.contains("500 events recorded here"), "{text}");
         assert!(text.contains("holds the log"), "{text}");
         assert_eq!(text.contains("space"), reclaim, "{text}");
+        let rewritten = "rewritten without the freed space, but keeps its size";
+        assert_eq!(text.contains(rewritten), reclaim, "{text}");
         reader.execute_batch("ROLLBACK").unwrap();
         drop(reader);
         assert_eq!(fixture.stored().len(), 1);

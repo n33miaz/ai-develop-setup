@@ -757,3 +757,24 @@ fn damage_found_after_opening_is_reported_as_damage() {
         MemoryError::Storage(StorageError::Corrupt)
     );
 }
+
+#[test]
+fn a_store_that_has_to_exist_is_never_created() {
+    let existing = |path: &Path| Store::open_existing(path, keys(7), folder_names(), PATIENT);
+    let folder = private_folder();
+    let path = folder.join("memory.db");
+    assert_eq!(existing(&path).unwrap_err(), MemoryError::NoStore);
+    let missing = folder.join("missing");
+    let refused = existing(&missing.join("memory.db"));
+    assert_eq!(refused.unwrap_err(), MemoryError::NoStore);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+    let held = ControlDir::open_user_owned(&folder, false).unwrap();
+    drop(held.lock_file("memory.db").unwrap());
+    assert_eq!(existing(&path).unwrap_err(), MemoryError::NoStore);
+    assert_eq!(path.metadata().unwrap().len(), 0);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+    drop(open(&path));
+    existing(&path).unwrap();
+}

@@ -5,6 +5,7 @@ mod common;
 use ads_core::memory_layers::Breach;
 use common::*;
 use std::fs::{self, File};
+use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
@@ -61,4 +62,46 @@ fn every_count_comes_from_the_store_and_its_folders() {
         Breach::TooManyBackups,
     ];
     assert_eq!(breaches, expected);
+}
+
+/// Holds a file as a program that lets no other one read it.
+fn hold(path: &Path) -> Box<dyn std::any::Any> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = File::options().read(true).share_mode(0).open(path);
+        Box::new(file.unwrap())
+    }
+    #[cfg(not(windows))]
+    {
+        let copy = rusqlite::Connection::open(path).unwrap();
+        copy.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        Box::new(copy)
+    }
+}
+
+/// Only a damaged copy or one of another store is left out of the count.
+#[test]
+fn a_copy_that_another_program_holds_is_an_error_and_not_a_missing_one() {
+    let store = open(&private_folder().join("memory.db"));
+    let other = open(&private_folder().join("memory.db"));
+    let copies = private_folder();
+    let policy = policy(&[
+        ("directory = \"\"", &directory(&copies)),
+        ("recovery_code = \"required\"", "recovery_code = \"off\""),
+    ]);
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    other.backup(&policy, PROFILE, None, NOW + 1).unwrap();
+    fs::write(copies.join("memory-backup-20250102T000000000Z.db"), "").unwrap();
+    let count = || {
+        store
+            .health(&policy, None, NOW)
+            .map(|found| found.0.backups)
+    };
+    assert_eq!(count(), Ok(1));
+
+    let held = hold(&copy);
+    assert!(count().is_err(), "{:?}", count());
+    drop(held);
+    assert_eq!(count(), Ok(1));
 }

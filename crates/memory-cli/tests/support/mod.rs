@@ -66,7 +66,9 @@ impl Fixture {
     }
 
     pub fn set_policy(&self, policy: &str) {
-        let backup = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n";
+        let copies = self.root.join("copies");
+        let copies = copies.display();
+        let backup = format!("[recorder]\nenabled = true\n[backup]\ndirectory = '{copies}'\n");
         self.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
     }
 

@@ -3,19 +3,16 @@
 use std::ffi::OsString;
 
 use ads_core::memory_layers::{Breach, Retention, StoreCounts, exit_code};
-use ads_private_dir::ControlDir;
 use serde_json::{Map, json};
 
-use super::{Args, DONE, FAILED, REFUSED, Report, failure, open, waiting_note};
-use crate::hook::{Setup, policy, store_path};
-use crate::spool;
+use super::{Args, DONE, FAILED, REFUSED, Report, failure, open_with};
+use crate::hook::Setup;
 
 const USAGE: &str = "health [--json]";
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Report, Report> {
     let args = Args::parse(USAGE, args)?;
-    refuse_to_create(setup)?;
-    let memory = open(setup)?;
+    let memory = open_with(setup, false)?;
     // The program has no log files today.
     let found = memory.store.health(&memory.policy, None, now_ms);
     // As a `Report`, some errors end with 1, which here says that a limit is crossed.
@@ -62,24 +59,6 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     };
     let report = args.done(text, fields, memory.waiting);
     Ok(Report { code, ..report })
-}
-
-/// `open` creates the store that waiting events need, and a check must change nothing. What
-/// cannot be read here is left for `open` to report.
-fn refuse_to_create(setup: &Setup<'_>) -> Result<(), Report> {
-    let Ok(home) = ControlDir::open_user_owned(setup.home, false) else {
-        return Ok(());
-    };
-    let Ok(policy) = policy(&home, toml::Table::new()) else {
-        return Ok(());
-    };
-    match store_path(&policy, &home).try_exists() {
-        Ok(false) => {
-            let note = waiting_note(spool::pending(&home));
-            Err(failure(FAILED, format!("nothing is recorded yet{note}")))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// The name, the count with its unit, and the keys of `[retention]` that set the limit.
