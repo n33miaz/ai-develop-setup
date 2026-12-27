@@ -511,6 +511,9 @@ struct Retry {
 struct Service {
     #[cfg(test)]
     before_setup: Arc<Gate>,
+    /// After the loop counted the commands that go before the next queue task.
+    #[cfg(test)]
+    turn_taken: Arc<Gate>,
     /// Roda com a tentativa automática em curso; `Some` substitui a resposta do host.
     #[cfg(test)]
     during_attempt: Option<fn(&mut Service) -> Option<ApiError>>,
@@ -1780,6 +1783,8 @@ impl LocalApi {
             #[cfg(test)]
             before_setup: Arc::default(),
             #[cfg(test)]
+            turn_taken: Arc::default(),
+            #[cfg(test)]
             during_attempt: None,
             hooks: hooks.clone(),
             in_flight: None,
@@ -1913,32 +1918,29 @@ impl LocalApi {
         let mut connections = tokio::task::JoinSet::new();
         let mut accepting = Box::pin(admitter.admit());
         let mut pending_mutation: Option<PendingMutation> = None;
-        let mut deferred: VecDeque<(usize, Request)> = VecDeque::new();
-        // Commands are numbered as they are read. `mutation` is the number of the pending one, and
-        // `turn_ends` the last that goes before the next queue task after a failed start.
-        let (mut read, mut mutation) = (0, 0);
-        let mut turn_ends: Option<usize> = None;
+        let mut deferred: VecDeque<Request> = VecDeque::new();
+        // After a failed start, how many commands are still to be read before the next queue task.
+        // At zero no other one is read until that task had its turn.
+        let mut turn: Option<usize> = None;
         loop {
-            // The pending mutation is older than every deferred command, and these are in order.
-            let oldest = match &pending_mutation {
-                Some(_) => Some(mutation),
-                None => deferred.front().map(|(number, _)| *number),
-            };
-            if turn_ends.is_some_and(|last| read >= last && oldest.is_none_or(|n| n > last)) {
-                turn_ends = None;
+            if turn == Some(0) && pending_mutation.is_none() && deferred.is_empty() {
+                turn = None;
                 service.commands_first = false;
             }
             if let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.settle_runs().await
             {
                 return Err(ApiError::Unavailable);
             }
-            if service.commands_first {
-                turn_ends.get_or_insert(read + incoming.len());
+            if service.commands_first && turn.is_none() {
+                turn = Some(incoming.len());
+                #[cfg(test)]
+                service.turn_taken.pass().await;
             }
             let retry_due = service.retries.iter().map(|r| r.due).min();
             let queue_retry_due = service.queue_retry_due;
             let queue_text_due = service.queue_text_due();
             let mutation_idle = pending_mutation.is_none();
+            let next_deferred = mutation_idle && !deferred.is_empty();
             tokio::select! {
                 _ = tokio::time::sleep_until(queue_retry_due.unwrap_or_else(Instant::now)), if queue_retry_due.is_some() => {
                     service.queue_retry_due = None;
@@ -1946,8 +1948,8 @@ impl LocalApi {
                 _ = tokio::time::sleep_until(queue_text_due.unwrap_or_else(Instant::now)), if queue_text_due.is_some() => {
                     service.send_queue_text().await?;
                 },
-                // A start failed with no command waiting: the next turn starts another task.
-                _ = tokio::task::yield_now(), if service.commands_first && mutation_idle && deferred.is_empty() => (),
+                // The turn is over: the other events get a pass, and the next one starts a task.
+                _ = tokio::task::yield_now(), if turn == Some(0) && mutation_idle && !next_deferred => (),
                 Some(answer) = service.listing.join_next(), if !service.listing.is_empty() => {
                     service.host_listed(answer.map_err(|_| ApiError::Unavailable)?).await?;
                 },
@@ -1983,21 +1985,20 @@ impl LocalApi {
                         return Err(ApiError::Unavailable);
                     }
                 }
-                Some((number, request)) = async {
-                    if mutation_idle && let Some(request) = deferred.pop_front() {
-                        return Some(request);
+                Some(request) = async {
+                    if next_deferred {
+                        return deferred.pop_front();
                     }
                     let request = incoming.recv().await?;
-                    read += 1;
-                    Some((read, request))
-                }, if deferred.len() < config.command_queue || mutation_idle => {
+                    turn = turn.map(|left| left - 1);
+                    Some(request)
+                }, if next_deferred || turn != Some(0) && deferred.len() < config.command_queue => {
                     if let Some(pending) = &pending_mutation && pending.defers(&request.command) {
-                        deferred.push_back((number, request));
+                        deferred.push_back(request);
                         continue;
                     }
                     if matches!(request.command["method"].as_str(), Some("queue.create" | "queue.add" | "queue.start" | "queue.stop" | "approval.answer" | "approval.close")) {
                         pending_mutation = service.dispatch_mutation(request);
-                        mutation = number;
                         continue;
                     }
                     let deadline = Instant::now() + Duration::from_millis(config.host_timeout_ms);

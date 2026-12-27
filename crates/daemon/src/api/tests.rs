@@ -1,5 +1,6 @@
 use super::*;
 use crate::queue::tests::{add_task, runner_queue, start_without_session};
+use ads_contracts::EventQueueTaskStateChangedV2DataReason;
 use futures_util::FutureExt;
 
 #[test]
@@ -679,6 +680,17 @@ async fn invalidation_during_a_batch_suspends_the_remaining_frames() {
     assert_eq!(stream.poll(after), Poll::Wait);
 }
 
+/// How a task of the stand-in queue ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum End {
+    Outcome(TaskOutcome),
+    /// The recovery after a restart ended it: the recorded state and reason.
+    Recovery(
+        CommonQueueTaskStateV1,
+        Option<EventQueueTaskStateChangedV2DataReason>,
+    ),
+}
+
 /// A queue that hands out its tasks oldest first, one running at a time, and records outcomes.
 #[derive(Default)]
 struct StubQueue {
@@ -686,7 +698,7 @@ struct StubQueue {
     queued: std::sync::Mutex<VecDeque<ads_contracts::RecordQueueTaskV3>>,
     running: std::sync::Mutex<Option<RecordQueueTaskV3>>,
     ended: std::sync::Mutex<Vec<RecordQueueTaskV3>>,
-    finished: std::sync::Mutex<Vec<(String, TaskOutcome)>>,
+    finished: std::sync::Mutex<Vec<(String, End)>>,
     /// Storage failures the next dispatches and outcome writes answer with, before they work.
     dispatch_failures: std::sync::atomic::AtomicUsize,
     finish_failures: std::sync::atomic::AtomicUsize,
@@ -720,8 +732,28 @@ impl StubQueue {
     fn queued(&self) -> usize {
         self.queued.lock().unwrap().len()
     }
-    fn finished(&self) -> Vec<(String, TaskOutcome)> {
+    fn finished(&self) -> Vec<(String, End)> {
         self.finished.lock().unwrap().clone()
+    }
+    fn end(&self, task: &CommonIdV1, end: End) -> Result<bool, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .finish_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
+        let mut running = self.running.lock().unwrap();
+        if running.as_ref().map(|running| &running.id) != Some(task) {
+            return Ok(false);
+        }
+        let mut ended = running.take().unwrap();
+        ended.state = CommonQueueTaskStateV1::Cancelled;
+        self.ended.lock().unwrap().push(ended);
+        let mut finished = self.finished.lock().unwrap();
+        finished.push((task.as_str().to_owned(), end));
+        Ok(true)
     }
 }
 impl QueueControl for StubQueue {
@@ -832,7 +864,7 @@ impl QueueControl for StubQueue {
     }
     fn restore_task(
         &self,
-        queue: &CommonIdV1,
+        _: &CommonIdV1,
         task: &CommonIdV1,
         process: HostProcess,
     ) -> Result<RunningAfterRestart, ApiError> {
@@ -847,11 +879,11 @@ impl QueueControl for StubQueue {
         let policy = toml::from_str(ads_core::queue::DEFAULT_POLICY).unwrap();
         let running = self.running.lock().unwrap().clone().unwrap();
         let restored = ads_core::queue::restore_running_task(&running, process, &policy);
-        if !matches!(
-            restored,
-            RunningAfterRestart::Keep | RunningAfterRestart::AwaitHost
-        ) {
-            self.finish_task(queue, task, TaskOutcome::Failed)?;
+        if let RunningAfterRestart::Fail(change)
+        | RunningAfterRestart::Abandon(change)
+        | RunningAfterRestart::Cancel(change) = &restored
+        {
+            self.end(task, End::Recovery(change.to, change.reason))?;
         }
         Ok(restored)
     }
@@ -861,27 +893,15 @@ impl QueueControl for StubQueue {
         task: &CommonIdV1,
         outcome: TaskOutcome,
     ) -> Result<bool, ApiError> {
-        use std::sync::atomic::Ordering::SeqCst;
-        if self
-            .finish_failures
-            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
-            return Err(ApiError::StorageBusy);
-        }
-        let mut running = self.running.lock().unwrap();
-        if running.as_ref().map(|running| &running.id) != Some(task) {
-            return Ok(false);
-        }
-        let mut ended = running.take().unwrap();
-        ended.state = ads_contracts::CommonQueueTaskStateV1::Cancelled;
-        self.ended.lock().unwrap().push(ended);
-        self.finished
-            .lock()
-            .unwrap()
-            .push((task.as_str().to_owned(), outcome));
-        Ok(true)
+        self.end(task, End::Outcome(outcome))
     }
+}
+
+/// The end of a task whose host stayed silent until the limit of the recovery.
+fn host_unconfirmed(task: &str) -> (String, End) {
+    let reason = EventQueueTaskStateChangedV2DataReason::HostUnconfirmed;
+    let end = End::Recovery(CommonQueueTaskStateV1::Cancelled, Some(reason));
+    (task.to_owned(), end)
 }
 
 fn queue_01() -> CommonIdV1 {
@@ -1041,7 +1061,7 @@ async fn a_stop_read_after_a_failed_start_leaves_the_backlog_queued() {
     .unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Failed))]
     );
     assert_eq!(queue.queued(), 4);
     service.abort();
@@ -1082,6 +1102,77 @@ async fn commands_that_keep_arriving_do_not_hold_the_next_task() {
     drop(release);
     service.abort();
     peer.abort();
+}
+
+/// Fails the first of two tasks with one place for sessions, and sends a `session.open` by hand
+/// once the turn of the commands is counted. With `pending`, that turn has a `queue.add` whose
+/// change lasts until the open had its chance. The second task takes the place.
+async fn open_by_hand_after_the_turn_is_counted(pending: bool) {
+    let queue = StubQueue::with_tasks(false, &[None, Some("tool-a")]);
+    let (start, start_gate) = std::sync::mpsc::channel::<()>();
+    let (add, add_gate) = std::sync::mpsc::channel::<()>();
+    *queue.start_gate.lock().unwrap() = Some(start_gate);
+    *queue.add_gate.lock().unwrap() = Some(add_gate);
+    let (api, _backend, host, peer) = fake_service().await;
+    let api = api.with_queue(queue.clone());
+    let (hooks, turn) = (api.test_hooks(), api.service.turn_taken.clone());
+    let (port, token) = address(&api);
+    let service = tokio::spawn(api.run());
+    let mut owner = authenticate(port, &token).await;
+    let mut other = authenticate(port, &token).await;
+    let mut by_hand = authenticate(port, &token).await;
+    turn.hold();
+    let started = tokio::spawn(async move { queue_command(&mut owner, "queue.start").await });
+    until(|| hooks.queued_commands() == 1).await;
+    let mut sent = 1;
+    let added =
+        pending.then(|| tokio::spawn(async move { queue_command(&mut other, "queue.add").await }));
+    if pending {
+        sent += 1;
+        until(|| hooks.queued_commands() == sent).await;
+    }
+    drop(start);
+    let counted = timeout(Duration::from_secs(30), turn.reached.notified());
+    counted.await.expect("the first task did not fail");
+    assert_eq!(started.await.unwrap()["result"]["accepted"], true);
+    let opened = tokio::spawn(async move {
+        let id = new_id().unwrap();
+        let open = json!({"jsonrpc": "2.0", "id": id, "method": "session.open", "params": open_by_hand("by-hand")});
+        by_hand
+            .send(Message::Text(open.to_string().into()))
+            .await
+            .unwrap();
+        let reply = by_hand.next().await.unwrap().unwrap();
+        serde_json::from_str::<Value>(reply.to_text().unwrap()).unwrap()
+    });
+    until(|| hooks.queued_commands() == sent + 1).await;
+    turn.release();
+    // The loop admits a connection only after it read every command it may read.
+    authenticate(port, &token).await;
+    if let Some(added) = added {
+        assert!(!added.is_finished(), "the change is still pending");
+        drop(add);
+        assert_eq!(added.await.unwrap()["result"]["accepted"], true);
+    }
+    let opened = opened.await.unwrap();
+    assert_eq!(
+        session_ids(&host),
+        ["queue:task-1-1"],
+        "the open went first"
+    );
+    assert_eq!(opened["error"]["message"], "capacity exceeded");
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn an_open_after_an_empty_turn_waits_for_the_next_task() {
+    open_by_hand_after_the_turn_is_counted(false).await;
+}
+
+#[tokio::test]
+async fn an_open_after_a_turn_with_a_pending_change_waits_for_the_next_task() {
+    open_by_hand_after_the_turn_is_counted(true).await;
 }
 
 #[tokio::test]
@@ -1194,7 +1285,7 @@ async fn an_outcome_that_fails_on_storage_is_written_again() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Succeeded)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Succeeded))]
     );
     assert!(api.service.unrecorded.is_empty());
     peer.abort();
@@ -1210,7 +1301,7 @@ async fn a_task_whose_session_does_not_open_is_finished_failed() {
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Failed))]
     );
     assert_eq!(queue.queued(), 2, "the loop reads the commands first");
     // With no command waiting, the loop goes on with the backlog by itself.
@@ -1219,8 +1310,8 @@ async fn a_task_whose_session_does_not_open_is_finished_failed() {
     assert_eq!(
         queue.finished(),
         [
-            ("task-0".to_owned(), TaskOutcome::Failed),
-            ("task-1".to_owned(), TaskOutcome::Failed)
+            ("task-0".to_owned(), End::Outcome(TaskOutcome::Failed)),
+            ("task-1".to_owned(), End::Outcome(TaskOutcome::Failed))
         ]
     );
     assert_eq!(queue.queued(), 0);
@@ -1248,7 +1339,7 @@ async fn a_task_session_that_exits_cleanly_is_finished_for_review() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Succeeded)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Succeeded))]
     );
     // The ended session keeps its slot until the host confirms the close.
     assert_eq!(queue.queued(), 1);
@@ -1278,7 +1369,7 @@ async fn an_exited_task_session_holds_its_queue_until_released() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Succeeded)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Succeeded))]
     );
     assert_eq!(queue.queued(), 1, "the first session is still on the host");
     assert_eq!(host.sessions().len(), 1);
@@ -1304,7 +1395,7 @@ async fn a_failed_outcome_write_in_dispatch_keeps_the_queue_waiting() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Failed))]
     );
     assert_eq!(queue.queued(), 0);
     assert_eq!(host.sessions().len(), 1);
@@ -1348,7 +1439,7 @@ async fn a_task_whose_setup_fails_is_finished_once_after_the_storage_wait() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Failed))]
     );
     assert!(api.service.unrecorded.is_empty());
     peer.abort();
@@ -1374,7 +1465,7 @@ async fn ended_runs_wait_for_the_storage_retry() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Succeeded)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Succeeded))]
     );
     peer.abort();
 }
@@ -1419,7 +1510,7 @@ async fn closing_a_task_session_settles_its_run() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Failed))]
     );
     peer.abort();
 }
@@ -1500,7 +1591,7 @@ async fn a_restart_takes_over_the_session_the_host_kept() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Succeeded)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::Succeeded))]
     );
     api.service.retry_close().await.unwrap();
     api.service.settle_runs().await.unwrap();
@@ -1557,6 +1648,58 @@ async fn a_refused_list_is_looked_at_again_by_the_deadline() {
     service.abort();
 }
 
+/// Recovers a task on a silent host, with a limit of 1 s and a retry of 300 s, while `queue` fails
+/// one storage access. Returns when the task ended.
+async fn cancelled_after(queue: Arc<StubQueue>) -> Duration {
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, _far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.config.queue_retry_ms = 300_000;
+    let started = Instant::now();
+    let service = tokio::spawn(api.run());
+    while queue.finished().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(900),
+            "it never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = started.elapsed();
+    tokio::time::sleep(Duration::from_secs(900)).await;
+    assert_eq!(queue.finished(), [host_unconfirmed("task-0")]);
+    assert!(!service.is_finished());
+    service.abort();
+    ended
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_host_ends_the_wait_of_an_earlier_storage_error() {
+    let mut queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let stub = Arc::get_mut(&mut queue).unwrap();
+    stub.host_confirm = Some(Duration::from_secs(1));
+    // The first access to the task, right after the request to the host.
+    stub.restore_failures = 1.into();
+    let ended = cancelled_after(queue.clone()).await;
+    assert_eq!(
+        queue
+            .restore_failures
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!((1..300).contains(&ended.as_secs()), "{ended:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_storage_error_after_the_silence_waits_for_the_retry() {
+    let mut queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let stub = Arc::get_mut(&mut queue).unwrap();
+    stub.host_confirm = Some(Duration::from_secs(1));
+    // Only the write of the end meets it, and that one comes with the silence.
+    stub.finish_failures = 1.into();
+    let ended = cancelled_after(queue).await;
+    assert!((301..600).contains(&ended.as_secs()), "{ended:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_list_that_met_a_busy_storage_is_used_after_the_deadline() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
@@ -1593,7 +1736,10 @@ async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
     recover(&mut api).await;
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [(
+            "task-0".to_owned(),
+            End::Recovery(CommonQueueTaskStateV1::Failed, None)
+        )]
     );
     let closed = api.service.leftovers.join_next().await;
     closed.unwrap().unwrap().unwrap();
@@ -1614,7 +1760,10 @@ async fn the_session_id_of_a_running_task_is_not_opened_by_hand() {
     recover(&mut api).await;
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
+        [(
+            "task-0".to_owned(),
+            End::Recovery(CommonQueueTaskStateV1::Failed, None)
+        )]
     );
     assert!(!api.service.reconcile_pending);
     peer.abort();
@@ -1790,10 +1939,7 @@ async fn a_silent_host_holds_the_queue_until_the_deadline() {
         api.service.settle_runs().await.unwrap();
     }
     assert!(started.elapsed() >= Duration::from_secs(60));
-    assert_eq!(
-        queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
-    );
+    assert_eq!(queue.finished(), [host_unconfirmed("task-0")]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1897,10 +2043,7 @@ async fn a_list_read_at_the_deadline_only_closes_the_session() {
     let answer = api.service.listing.join_next().await.unwrap().unwrap();
     assert!(matches!(answer, Ok(HostAnswer::Silent(_))), "it was late");
     api.service.host_listed(answer).await.unwrap();
-    assert_eq!(
-        queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::Failed)]
-    );
+    assert_eq!(queue.finished(), [host_unconfirmed("task-0")]);
     // The late list is the first of the cleaning: no other one is asked.
     let close = host_request(&mut far).await;
     assert_eq!(closed_session(&close.call), "queue:task-0-1");

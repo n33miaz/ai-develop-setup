@@ -151,7 +151,7 @@ async fn a_failed_write_fails_the_task_with_its_reason_and_is_not_repeated() {
         tokio::time::sleep(LATER).await;
         assert_eq!(
             queue.finished(),
-            [("task-0".to_owned(), TaskOutcome::TextNotSent)]
+            [("task-0".to_owned(), End::Outcome(TaskOutcome::TextNotSent))]
         );
         assert_eq!(input(&inner, 0), reached);
         assert!(inner.terminals()[0].was_killed(), "its session is closed");
@@ -218,7 +218,7 @@ async fn a_session_that_ends_before_its_text_fails_the_task() {
     api.service.settle_runs().await.unwrap();
     assert_eq!(
         queue.finished(),
-        [("task-0".to_owned(), TaskOutcome::TextNotSent)]
+        [("task-0".to_owned(), End::Outcome(TaskOutcome::TextNotSent))]
     );
     peer.abort();
 }

@@ -308,8 +308,8 @@ espera, essa tarefa vai a `failed`, porque o host não tem a sessão dela. Coman
 recusado antes e não inicia tarefa. A sessão que não abre por outro motivo (ferramenta ou apelido
 desconhecido, outra recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
 tentada depois dos comandos que já esperam na entrada do serviço nesse momento: um `queue.stop`
-entre eles deixa o resto da fila em `queued`, e um comando que chega depois não adia essa próxima
-tarefa. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
+entre eles deixa o resto da fila em `queued`, e um comando que chega depois só é lido quando essa
+próxima tarefa já teve a sua vez. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
 `running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída com
 código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada a
 leva a `failed`, e a fila segue com a próxima.
