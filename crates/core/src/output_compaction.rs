@@ -365,7 +365,8 @@ fn join(base: &str, path: &str) -> Option<String> {
     Some(if path.starts_with('/') {
         path.to_owned()
     } else {
-        format!("{base}/{path}")
+        // After a root, one more separator would make it a network path.
+        format!("{}/{path}", base.strip_suffix('/').unwrap_or(base))
     })
 }
 

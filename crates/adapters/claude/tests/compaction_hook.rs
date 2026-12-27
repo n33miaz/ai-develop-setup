@@ -1017,6 +1017,128 @@ fn a_link_to_a_restricted_folder_is_followed() {
     sandbox.unchanged("ls", "restricted/repo", "Refused(RestrictedFolder)");
 }
 
+/// The values and the folders that only an option names.
+#[test]
+fn a_link_in_the_value_of_an_option_is_followed() {
+    let sandbox = Sandbox::new("option-link");
+    fs::create_dir_all(sandbox.root.join("open/kept")).unwrap();
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    for (target, restricted) in [("open/kept", false), ("restricted/repo", true)] {
+        link(&at(target), &at("open/link"));
+        link(&at(target), &at("open/sub/inner"));
+        // None of the files exists, so only the folder they would be in tells where they are.
+        for command in [
+            "git log -Olink/order",
+            "git log -wOlink/order",
+            "git log --output=link/out",
+            "git log --output=link/new/file",
+            "git log topic:link/file",
+            "git -C sub log -Oinner/order",
+            "git -C sub log --output=inner/out",
+            "git -C sub log inner/file",
+        ] {
+            if restricted {
+                sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");
+            } else if cfg!(windows) && command.contains("O") {
+                // Any of the letters may be the option, and `/order` alone names no drive.
+                sandbox.unchanged(command, "open", "Folder");
+            } else {
+                sandbox.rewritten(command, "open");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_network_path_in_the_value_of_an_option_is_not_contacted() {
+    let sandbox = Sandbox::new("option-network");
+    for command in [
+        "git log -O//server/share/order",
+        "git log --output=//server/share/out",
+        "git log topic://server/share/file",
+        "git -C sub log -O//server/share/order",
+    ] {
+        sandbox.unchanged(command, "open", "Folder");
+    }
+}
+
+#[test]
+fn the_repository_a_chain_of_folders_reaches_is_checked() {
+    let sandbox = Sandbox::new("chain");
+    fs::create_dir_all(sandbox.root.join("plain/sub")).unwrap();
+    fs::create_dir_all(sandbox.root.join("restricted/repo/objects")).unwrap();
+    sandbox.git_folder("other/.git", "[core]\n\tbare = false\n");
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    let alternates = "other/.git/objects/info/alternates";
+    let borrowed = sandbox.path("restricted/repo/objects");
+    for (target, objects, restricted) in [
+        ("other", "", false),
+        ("other", borrowed.as_str(), true),
+        ("restricted/repo", "", true),
+    ] {
+        sandbox.write(alternates, objects);
+        link(&at(target), &at("plain/sub/link"));
+        for command in ["git -C sub -C link log", "git -C sub -C link status"] {
+            if restricted {
+                sandbox.unchanged(command, "plain", "Refused(RestrictedFolder)");
+            } else {
+                sandbox.rewritten(command, "plain");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_repository_around_a_file_that_does_not_exist_is_checked() {
+    let sandbox = Sandbox::new("missing-file");
+    sandbox.git_folder("other/.git", "[core]\n\tbare = false\n");
+    for folder in ["other/sub", "other/secret"] {
+        fs::create_dir_all(sandbox.root.join(folder)).unwrap();
+    }
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    link(&at("other/sub"), &at("open/link"));
+    let command = "git log --output=link/new/file";
+    sandbox.rewritten(command, "open");
+    sandbox.restrict(&["other/secret"]);
+    sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");
+}
+
+/// The hook runs in `open/sub`, where each of these paths leads to the repository in `open/kept`.
+/// Git starts from the folder that has the file, and reads another one.
+#[cfg(windows)]
+#[test]
+fn a_path_that_depends_on_the_current_folder_of_the_hook_stops_the_rewrite() {
+    let sandbox = Sandbox::new("partial-path");
+    sandbox.git_folder("open/kept/.git", "[core]\n\tbare = false\n");
+    let whole = sandbox.path("open/kept/.git");
+    let (drive, rooted) = whole.split_at(2);
+    let without_root = format!("{drive}../kept/.git");
+    for (name, start) in [
+        ("open/case/.git/objects/info/alternates", ""),
+        ("open/case/.git/commondir", ""),
+        ("open/case/.git/worktrees/wt/gitdir", ""),
+        ("open/file/.git", "gitdir: "),
+    ] {
+        let cwd = name.split("/.git").next().unwrap();
+        let call = |path: &str| {
+            let _ = fs::remove_dir_all(sandbox.root.join("open/case"));
+            sandbox.git_folder("open/case/.git", "[core]\n\tbare = false\n");
+            sandbox.write(name, &format!("{start}{path}\n"));
+            let mut hook = Command::new(env!("CARGO_BIN_EXE_ads-compaction-hook"));
+            without_git_variables(&mut hook);
+            hook.args(sandbox.args());
+            hook.current_dir(sandbox.root.join("open/sub"));
+            let input = payload("git log", &sandbox.path(cwd)).to_string();
+            finish(&mut hook, input.as_bytes())
+        };
+        answer(&call(&whole));
+        for path in [&without_root, rooted, &rooted.replace('\\', "/")] {
+            eprintln!("{name}: {path}");
+            assert_unchanged(&call(path), "Folder");
+        }
+    }
+}
+
 #[test]
 fn a_folder_that_cannot_be_resolved_changes_nothing() {
     let sandbox = Sandbox::new("unresolved");

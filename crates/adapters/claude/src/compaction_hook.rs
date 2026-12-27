@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 
 use ads_contracts::{ManifestInstructionsV1, RecordUsageEventV1Role as Role};
-use ads_core::output_compaction::{Command, OutputCompactionPolicy, Refusal, Request};
+use ads_core::output_compaction::{Command, OutputCompactionPolicy, Refusal, Request, named_paths};
 use serde_json::{Value, json};
 
 const EVENT: &str = "PreToolUse";
@@ -158,9 +158,9 @@ impl Settings {
         self.policy.decide(&request).map_err(Unchanged::Refused)
     }
 
-    /// The decision of the core compares paths by their text. Here the folders of the command are
-    /// also resolved on the disk, with the repositories around them, which git reads whole, and the
-    /// folders where git keeps their history.
+    /// The decision of the core compares paths by their text. Here the same paths are also resolved
+    /// on the disk, with the repositories around them, which git reads whole, and the folders where
+    /// git keeps their history.
     fn check_resolved(&self, command: &str, cwd: &str) -> Result<(), Unchanged> {
         if self.restricted_folders.is_empty() {
             return Ok(());
@@ -175,16 +175,16 @@ impl Settings {
             seen: HashSet::new(),
             entries: 0,
         };
-        let cwd = reader.folder(Path::new(cwd), "")?;
+        let cwd = reader.folder(Path::new(""), cwd)?;
+        let cwd_text = cwd.to_str().ok_or(Unchanged::Folder)?;
         let mut folders = vec![cwd.clone()];
         for folder in &self.work_folders {
-            folders.push(reader.folder(Path::new(folder), "")?);
+            folders.push(reader.folder(Path::new(""), folder)?);
         }
-        for word in command.split_ascii_whitespace() {
-            // Most words are not paths, and name nothing.
-            if let (path, true) = reader.locate(&cwd, word)? {
-                folders.push(path);
-            }
+        let named = named_paths(command, cwd_text);
+        for path in named.ok_or(Unchanged::Refused(Refusal::Unrecognized))? {
+            // One that does not exist may still be written, in a repository around it.
+            folders.push(reader.locate(&cwd, path)?.0);
         }
         let mut repositories = Vec::new();
         for folder in &folders {
@@ -208,7 +208,7 @@ impl Settings {
             }
             git_folders.extend(found);
         }
-        self.decide(command, cwd.to_str().ok_or(Unchanged::Folder)?, &[])?;
+        self.decide(command, cwd_text, &[])?;
         if git != Command::Ls {
             reader.check_links(git_folders)?;
         }
@@ -238,18 +238,15 @@ impl Reader<'_> {
         self.settings.decide(self.command.words(), text, &[])
     }
 
-    /// `path`, relative to `base`, without links, and whether it exists. Joined to `base` it could
-    /// stop looking like a network path, so it is checked before.
+    /// `path`, relative to `base`, without links, and whether it exists.
     fn locate(
         &mut self,
         base: &Path,
         path: impl AsRef<Path>,
     ) -> Result<(PathBuf, bool), Unchanged> {
         self.count()?;
-        if is_network(path.as_ref()) {
-            return Err(Unchanged::Folder);
-        }
-        let found = resolve(&base.join(path)).ok_or(Unchanged::Folder)?;
+        let path = join(base, path.as_ref()).ok_or(Unchanged::Folder)?;
+        let found = resolve(&path).ok_or(Unchanged::Folder)?;
         self.compare(&found.0)?;
         Ok(found)
     }
@@ -434,9 +431,18 @@ fn read_file(path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // `O_NONBLOCK`: opening a pipe would wait for its other end.
-        let linux = cfg!(any(target_os = "linux", target_os = "android"));
-        options.custom_flags(if linux { 0o4000 } else { 4 });
+        // `O_NONBLOCK`: opening a pipe would wait for its other end. The number is not the same on
+        // every system and processor.
+        #[cfg(not(any(
+            target_vendor = "apple",
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        compile_error!("check the number of O_NONBLOCK for this target");
+        let apple = cfg!(target_vendor = "apple");
+        options.custom_flags(if apple { 4 } else { 0o4000 });
     }
     let file = options.read(true).open(path).ok()?;
     let found = file.metadata().ok()?;
@@ -490,6 +496,16 @@ fn is_program(path: &Path, found: &fs::Metadata) -> bool {
     found.is_file() && (executable || script())
 }
 
+/// `path` where it is complete, or after `base` where it is relative to it. `None` for a network path
+/// and, on Windows, for a drive without a root (`C:dir`) or a root without a drive (`\dir`): the rest
+/// would come from the current folder of this process, which is not where git starts from. Joined to
+/// `base` they could stop looking like what they are, so they are checked before.
+fn join(base: &Path, path: &Path) -> Option<PathBuf> {
+    let drive = matches!(path.components().next(), Some(Component::Prefix(_)));
+    let partial = cfg!(windows) && drive != path.has_root();
+    (!partial && !is_network(path)).then(|| base.join(path))
+}
+
 /// The path without links, and whether it exists: what is missing is added to the part that is there.
 /// `None` for a network path, also one a link leads to: resolving it would contact its server before
 /// the user allows the command.
@@ -510,7 +526,7 @@ fn resolve(path: &Path) -> Option<(PathBuf, bool)> {
                 }
                 Component::Normal(name) => match fs::symlink_metadata(at.join(name)) {
                     Ok(found) if found.is_symlink() => {
-                        path = at.join(without_prefix(fs::read_link(at.join(name)).ok()?));
+                        path = join(&at, &without_prefix(fs::read_link(at.join(name)).ok()?))?;
                         path.extend(parts);
                         continue 'links;
                     }

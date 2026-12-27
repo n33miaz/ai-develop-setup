@@ -327,6 +327,8 @@ fn a_command_gives_the_paths_it_names() {
         }
     }
     assert_eq!(named_paths("ls", "/srv/open"), Some(Vec::new()));
+    // Two separators at the start would name a server.
+    assert_eq!(named_paths("ls sub", "/"), Some(vec!["/sub".to_owned()]));
     for command in ["cat a", "ls a; ls b", "ls C:a"] {
         assert_eq!(named_paths(command, "/srv/open"), None, "{command}");
     }
