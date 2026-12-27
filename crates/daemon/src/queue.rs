@@ -137,25 +137,30 @@ pub trait QueueControl: Send + Sync + 'static {
 pub(crate) const QUEUE_SESSION_PREFIX: &str = "queue:";
 
 /// The session of an attempt is named after the event that starts it: that id is random and in the
-/// stream before the host is asked for the session. Version 1 of the event names no session.
+/// stream before the host is asked for the session. The last start of a task decides, and version 1
+/// of the event names no session.
 fn recorded_sessions(
     events: &[QueueStreamEvent],
 ) -> Result<HashMap<CommonIdV1, CommonIdV1>, ApiError> {
-    let starts = events.iter().filter_map(|event| match event {
-        QueueStreamEvent::TaskStateChangedV2(change)
-            if change.data.to == CommonQueueTaskStateV1::Running =>
-        {
-            Some(change)
+    let mut sessions = HashMap::new();
+    for event in events {
+        match event {
+            QueueStreamEvent::TaskStateChangedV2(start)
+                if start.data.to == CommonQueueTaskStateV1::Running =>
+            {
+                let id = format!("{QUEUE_SESSION_PREFIX}{}", start.id.as_str());
+                let id = CommonIdV1::new(id).map_err(|_| ApiError::Storage)?;
+                sessions.insert(start.data.task_id.clone(), id);
+            }
+            QueueStreamEvent::TaskStateChanged(start)
+                if start.data.to == CommonQueueTaskStateV1::Running =>
+            {
+                sessions.remove(&start.data.task_id);
+            }
+            _ => {}
         }
-        _ => None,
-    });
-    starts
-        .map(|start| {
-            let id = format!("{QUEUE_SESSION_PREFIX}{}", start.id.as_str());
-            let id = CommonIdV1::new(id).map_err(|_| ApiError::Storage)?;
-            Ok((start.data.task_id.clone(), id))
-        })
-        .collect()
+    }
+    Ok(sessions)
 }
 
 /// The recorded policy, or the bundled one for a queue created before any was recorded.
@@ -1339,12 +1344,12 @@ pub(crate) mod tests {
     /// Records the start of a queued task as version 1 of the event, which names no session.
     pub(crate) fn start_without_session(logged: &LoggedQueue, queue: &CommonIdV1) -> CommonIdV1 {
         let mut inner = logged.lock(queue).unwrap();
-        let task = inner.replay().unwrap().tasks.remove(0).id;
-        let data = json!({"queue_id": queue, "task_id": task, "from": "queued", "to": "running", "attempts": 1});
+        let task = inner.replay().unwrap().tasks.remove(0);
+        let data = json!({"queue_id": queue, "task_id": task.id, "from": "queued", "to": "running", "attempts": task.attempts.get() + 1});
         inner
             .append("task_state_changed:1", false, data, None)
             .unwrap();
-        task
+        task.id
     }
 
     fn task_states(
@@ -1538,6 +1543,28 @@ pub(crate) mod tests {
             .finish_task(&queue, &task.id, TaskOutcome::Succeeded)
             .unwrap();
         assert_eq!(shown(), None);
+    }
+
+    #[test]
+    fn a_start_that_names_no_session_replaces_the_recorded_one() {
+        let (_folder, logged, queue, session) = runner_queue("queue-last-start", true);
+        add_task(&logged, &session, &queue, "First");
+        let first = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert!(logged.session_ids().unwrap().contains_key(&first.id));
+        logged
+            .finish_task(&queue, &first.id, TaskOutcome::Failed)
+            .unwrap();
+        {
+            let mut inner = logged.lock(&queue).unwrap();
+            let failed = inner.replay().unwrap().tasks.remove(0);
+            let retry =
+                runner_task_change(&inner.record, &failed, CommonQueueTaskStateV1::Queued, None);
+            inner.append_task_change(retry.unwrap()).unwrap();
+        }
+        assert_eq!(start_without_session(&logged, &queue), first.id);
+        let shown = logged.get(&session, &queue).unwrap().running_session_id;
+        let recorded = logged.session_ids().unwrap();
+        assert_eq!((shown, recorded.get(&first.id)), (None, None));
     }
 
     #[test]
