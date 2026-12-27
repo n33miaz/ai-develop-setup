@@ -12,7 +12,8 @@ on:
       - ".github/workflows/clean-pc.yml"
       - "docs/installer.md"
       - "tools/bootstrap.ps1"
-      - "tools/test_bootstrap.py"
+      - "tools/bootstrap_testkit.py"
+      - "tools/test_bootstrap_*.py"
       - "tools/clean_pc_check.py"
       - "tools/test_clean_pc_check.py"
       - "tools/clean_pc_e2e.py"
@@ -49,7 +50,7 @@ jobs:
       - name: Testes do ensaio de atualização
         run: python -B -m unittest discover -s tools -p 'test_update_rehearsal.py' -v
       - name: Testes do script de partida
-        run: python -B -m unittest discover -s tools -p 'test_bootstrap.py' -v
+        run: python -B -m unittest discover -s tools -p 'test_bootstrap_*.py' -v
 
   # Sem cache Rust: este workflow não roda em push, então nada o salvaria.
   clean-pc:
