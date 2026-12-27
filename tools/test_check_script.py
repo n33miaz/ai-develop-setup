@@ -197,19 +197,22 @@ class ClipboardScriptTests(unittest.TestCase):
         settings = {"powershell": facts.find_program("powershell.exe"), "timeout_seconds": 60}
         return ss.run(ss.clipboard_command(script, settings), settings, data)
 
-    def with_number(self, script, number):
-        """`script` with a stand-in for the number that Windows gives to each copy."""
-        self.assertEqual(script.count(ss.COPY_NUMBER), 1)
-        return "class Clip { static [uint32]$Number = %d; static [uint32] GetClipboardSequenceNumber() " \
-            "{ return [Clip]::Number } }; %s" % (number, script.replace(ss.COPY_NUMBER, "$clip = [Clip]; "))
+    def with_number(self, script, number, before=""):
+        """`script` with a stand-in for the functions of the Windows clipboard."""
+        self.assertEqual(script.count(ss.CLIPBOARD_TYPE), 1)
+        stand_in = (
+            "class Clip { static [uint32]$Number = %d; static [int]$Busy = 0; static [int]$OnOpen = 0; "
+            "static [uint32] GetClipboardSequenceNumber() { return [Clip]::Number } "
+            "static [bool] OpenClipboard([IntPtr]$owner) { if ([Clip]::Busy-- -gt 0) { return $false }; "
+            "[Clip]::Number += [Clip]::OnOpen; [Console]::Write('open '); return $true } "
+            "static [bool] EmptyClipboard() { [Console]::Write('empty '); return $true } "
+            "static [bool] CloseClipboard() { [Console]::Write('close '); return $true } }; "
+        ) % number
+        return stand_in + before + script.replace(ss.CLIPBOARD_TYPE, "$clip = [Clip]; ")
 
-    def clear(self, before, now):
-        real = "[Windows.Forms.Clipboard]::Clear()"
-        self.assertEqual(ss.CLEAR_IF_SAME.count(real), 1)
-        forms = "Add-Type -AssemblyName System.Windows.Forms; "
-        self.assertEqual(ss.CLEAR_IF_SAME.count(forms), 1)
-        script = ss.CLEAR_IF_SAME.replace(forms, "").replace(real, "'cleared'")
-        done = self.run_script(self.with_number(script, now), str(before).encode("ascii"))
+    def clear(self, copy, now, before=""):
+        script = self.with_number(ss.CLEAR_IF_SAME, now, before)
+        done = self.run_script(script, str(copy).encode("ascii"))
         return done.returncode, done.stdout.strip()
 
     def read(self, text, number=41, on_first_read=""):
@@ -219,26 +222,35 @@ class ClipboardScriptTests(unittest.TestCase):
             on_first_read, codes, ss.READ_CLIPBOARD)
         return self.run_script(self.with_number(script, number))
 
-    def test_number_of_the_copy_comes_from_windows(self):
+    def test_clipboard_functions_come_from_windows(self):
         if os.name != "nt":
             self.skipTest("needs user32.dll")
-        # Prelink finds the function in the library without calling it.
-        done = self.run_script(ss.COPY_NUMBER + "[Runtime.InteropServices.Marshal]::Prelink("
-                               "$clip.GetMethod('GetClipboardSequenceNumber')); 'found'")
+        # Prelink finds each function in the library without calling it.
+        done = self.run_script(ss.CLIPBOARD_TYPE + "foreach ($name in 'GetClipboardSequenceNumber', "
+                               "'OpenClipboard', 'EmptyClipboard', 'CloseClipboard') "
+                               "{ [Runtime.InteropServices.Marshal]::Prelink($clip.GetMethod($name)) }; 'found'")
         self.assertEqual((done.returncode, done.stdout.strip()), (0, b"found"))
 
     def test_same_copy_is_cleared(self):
         for number in (1, 2**32 - 1):
             with self.subTest(number=number):
-                self.assertEqual(self.clear(number, number), (0, b"cleared"))
+                self.assertEqual(self.clear(number, number), (0, b"open empty close"))
 
     def test_other_copy_is_left(self):
         for now in (42, 40):
             with self.subTest(now=now):
-                self.assertEqual(self.clear(41, now), (ss.CHANGED, b""))
+                self.assertEqual(self.clear(41, now), (ss.CHANGED, b"open close"))
 
     def test_clipboard_without_access_is_not_taken_as_another_copy(self):
-        self.assertEqual(self.clear(41, 0), (1, b""))
+        self.assertEqual(self.clear(41, 0), (1, b"open close"))
+
+    def test_copy_made_before_the_clipboard_is_held_is_left(self):
+        self.assertEqual(self.clear(41, 41, "[Clip]::OnOpen = 1; "), (ss.CHANGED, b"open close"))
+
+    def test_clipboard_held_by_another_program_is_tried_again_up_to_a_limit(self):
+        for busy, result in ((2, (0, b"open empty close")), (10**6, (1, b""))):
+            with self.subTest(busy=busy):
+                self.assertEqual(self.clear(41, 41, f"[Clip]::Busy = {busy}; "), result)
 
     def test_text_is_read_unchanged_after_the_number_of_its_copy(self):
         for text in ("", "tok_x\r\n", "\ufeff caf\u00e9 \U0001f511 \ufffd"):

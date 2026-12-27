@@ -79,7 +79,7 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 
 ## Guarda de segredo pela área de transferência
 
-`tools/store_secret.py` é rodado pelo humano, no Windows, depois de copiar o segredo. Ele confere o tamanho e o prefixo, envia o valor ao `gh secret set` pela entrada padrão e limpa a área de transferência, se ela ainda tiver a cópia lida. O Windows dá um número novo a cada cópia, em qualquer formato: a ferramenta guarda o número junto com o texto e só limpa se ele ainda for o mesmo, conferido na mesma chamada do PowerShell que limpa. Uma cópia nova do mesmo texto fica como está. O valor nunca é impresso nem passa por argumentos, ambiente ou arquivo.
+`tools/store_secret.py` é rodado pelo humano, no Windows, depois de copiar o segredo. Ele confere o tamanho e o prefixo, envia o valor ao `gh secret set` pela entrada padrão e limpa a área de transferência, se ela ainda tiver a cópia lida. O Windows dá um número novo a cada cópia, em qualquer formato: a ferramenta guarda o número junto com o texto e só limpa se ele ainda for o mesmo, conferido enquanto ela segura a área de transferência, sem que outro programa possa mudá-la até a limpeza terminar. Uma cópia nova do mesmo texto fica como está. Se outro programa estiver com a área de transferência aberta, ela tenta de novo por cerca de um segundo; sem acesso, encerra com saída 1 e pede a limpeza à mão. O valor nunca é impresso nem passa por argumentos, ambiente ou arquivo.
 
 ```
 python tools/store_secret.py <NOME> --repo <dono>/<repo> --prefix <prefixo>

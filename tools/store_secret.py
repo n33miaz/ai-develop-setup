@@ -25,16 +25,16 @@ UNKNOWN_OUTCOME = 3
 SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Windows gives a new number to every copy, whatever its formats.
-COPY_NUMBER = (
-    "$clip = Add-Type -PassThru -Namespace Ads -Name Clip -MemberDefinition "
-    "'[DllImport(\"user32.dll\")] public static extern uint GetClipboardSequenceNumber();'; "
-)
+CLIPBOARD_TYPE = "$clip = Add-Type -PassThru -Namespace Ads -Name Clip -MemberDefinition '%s'; " % " ".join(
+    f'[DllImport("user32.dll")] public static extern {function};' for function in (
+        "uint GetClipboardSequenceNumber()", "bool OpenClipboard(IntPtr owner)",
+        "bool EmptyClipboard()", "bool CloseClipboard()"))
 # Writes the number of the copy, a line feed and the text. The first read makes the program that
 # copied deliver a text it only promised, which raises the number; a copy made after the number is
 # taken counts as another one. The number 0 means no access to the clipboard.
 # The strict encoder runs over the whole text at once: a console writer would hold back an
 # unpaired surrogate at the end instead of failing.
-READ_CLIPBOARD = COPY_NUMBER + (
+READ_CLIPBOARD = CLIPBOARD_TYPE + (
     "$null = Get-Clipboard -Raw; "
     "$copy = $clip::GetClipboardSequenceNumber(); if ($copy -eq 0) { exit 1 }; "
     "$bytes = (New-Object Text.UTF8Encoding $false, $true).GetBytes("
@@ -42,12 +42,15 @@ READ_CLIPBOARD = COPY_NUMBER + (
     "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)"
 )
 CHANGED = 10
-# The number of the copy that was read comes through stdin.
-CLEAR_IF_SAME = COPY_NUMBER + (
-    "Add-Type -AssemblyName System.Windows.Forms; $before = [uint32](@($input) -join ''); "
-    "$now = $clip::GetClipboardSequenceNumber(); if ($now -eq 0) { exit 1 }; "
+# The number of the copy that was read comes through stdin. While the script holds the clipboard no
+# other program can change it, so the copy that is compared is the one that is cleared.
+CLEAR_IF_SAME = CLIPBOARD_TYPE + (
+    "$before = [uint32](@($input) -join ''); $tries = 1; "
+    "while (-not $clip::OpenClipboard([IntPtr]::Zero)) "
+    "{ if ($tries++ -ge 10) { exit 1 }; Start-Sleep -Milliseconds 100 }; "
+    "try { $now = $clip::GetClipboardSequenceNumber(); if ($now -eq 0) { exit 1 }; "
     f"if ($now -ne $before) {{ exit {CHANGED} }}; "
-    "[Windows.Forms.Clipboard]::Clear()"
+    "if (-not $clip::EmptyClipboard()) { exit 1 } } finally { $null = $clip::CloseClipboard() }"
 )
 
 
