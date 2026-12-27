@@ -45,7 +45,8 @@ CHANGED = 10
 # The number of the copy that was read comes through stdin.
 CLEAR_IF_SAME = COPY_NUMBER + (
     "Add-Type -AssemblyName System.Windows.Forms; $before = [uint32](@($input) -join ''); "
-    f"if ($clip::GetClipboardSequenceNumber() -ne $before) {{ exit {CHANGED} }}; "
+    "$now = $clip::GetClipboardSequenceNumber(); if ($now -eq 0) { exit 1 }; "
+    f"if ($now -ne $before) {{ exit {CHANGED} }}; "
     "[Windows.Forms.Clipboard]::Clear()"
 )
 

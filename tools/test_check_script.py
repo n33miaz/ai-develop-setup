@@ -233,9 +233,12 @@ class ClipboardScriptTests(unittest.TestCase):
                 self.assertEqual(self.clear(number, number), (0, b"cleared"))
 
     def test_other_copy_is_left(self):
-        for now in (42, 40, 0):
+        for now in (42, 40):
             with self.subTest(now=now):
                 self.assertEqual(self.clear(41, now), (ss.CHANGED, b""))
+
+    def test_clipboard_without_access_is_not_taken_as_another_copy(self):
+        self.assertEqual(self.clear(41, 0), (1, b""))
 
     def test_text_is_read_unchanged_after_the_number_of_its_copy(self):
         for text in ("", "tok_x\r\n", "\ufeff caf\u00e9 \U0001f511 \ufffd"):
