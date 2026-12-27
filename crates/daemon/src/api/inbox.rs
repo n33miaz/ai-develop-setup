@@ -5,6 +5,7 @@ use super::ApiConfig;
 use crate::startup::read_config_file;
 use ads_contracts::RecordInboxCountsV1;
 use ads_core::gate::AbsPath;
+use std::collections::HashSet;
 use std::path::Path;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -53,9 +54,16 @@ impl InboxFile {
     }
 }
 
-/// The contract bounds each number alone; the breakdowns also have to add up to the open items.
+/// The contract bounds each number alone; the breakdowns also have to add up to the open items,
+/// with each priority (the key clients index by) counted once.
 fn totals_agree(counts: &RecordInboxCountsV1) -> bool {
     let open = u64::from(counts.open.get());
+    let mut priorities = HashSet::new();
+    let unique = counts
+        .by_priority
+        .as_slice()
+        .iter()
+        .all(|entry| priorities.insert(entry.priority.as_str()));
     let by_priority: u64 = counts
         .by_priority
         .as_slice()
@@ -69,7 +77,8 @@ fn totals_agree(counts: &RecordInboxCountsV1) -> bool {
         age.older.get(),
         age.undated.get(),
     ];
-    by_priority + u64::from(counts.other_priority.get()) == open
+    unique
+        && by_priority + u64::from(counts.other_priority.get()) == open
         && by_age.map(u64::from).iter().sum::<u64>() == open
         && u64::from(counts.overdue.get()) + u64::from(counts.due_soon.get()) <= open
 }
@@ -81,9 +90,13 @@ impl InboxSource for InboxFile {
 }
 
 pub(super) fn valid_path(path: &str) -> bool {
-    path.is_empty()
-        || path.strip_prefix("~/").is_some_and(|rest| !rest.is_empty())
-        || AbsPath::parse(path).is_ok()
+    let Some(rest) = path.strip_prefix("~/") else {
+        return path.is_empty() || AbsPath::parse(path).is_ok();
+    };
+    // A rooted rest would replace the home folder in the join.
+    let root = if cfg!(windows) { r"C:\" } else { "/" };
+    !rest.starts_with(['/', '\\'])
+        && AbsPath::parse(&format!("{root}{rest}")).is_ok_and(|path| !path.is_root())
 }
 
 #[cfg(test)]
@@ -165,6 +178,13 @@ mod tests {
             "~/",
             "../inbox",
             r"\\server\share\counts",
+            "~/.",
+            "~/../inbox.counts",
+            "~/a*b",
+            "~/$NAME/inbox.counts",
+            "~//tmp/x",
+            r"~/\tmp\x",
+            r"~/C:\x",
         ] {
             assert!(!valid_path(path), "{path}");
         }
