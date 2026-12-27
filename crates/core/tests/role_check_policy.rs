@@ -759,13 +759,14 @@ fn long_commit_options_cut_short_take_their_value() {
         "-aU",
     ] {
         for value in ["'-Fix typo'", "--author"] {
-            let command = before_an_unrelated_trailer(&format!("git commit {option} {value}"));
+            let command =
+                before_an_unrelated_trailer(&format!("git commit -m fix {option} {value}"));
             for_every_role(&[&command], Dialect::Posix, None);
         }
     }
     for option in ["--fix", "--ree", "--reu", "--sq"] {
         for value in ["'-Fix typo'", "--author"] {
-            let command = format!("git commit {option} {value}");
+            let command = format!("git commit --no-edit {option} {value}");
             for_every_role(&[&command], Dialect::Posix, None);
         }
     }
@@ -1101,8 +1102,7 @@ fn literal_commit_text_is_allowed() {
             "git commit -F - <<EOF\nfix: x\nEOF",
             "cat <<EOF\n$x\nEOF\ngit commit -F - <<'EOF'\nfix: x\nEOF",
             "git commit -F notes",
-            "git commit -t notes",
-            "cd repo && git add a && git commit -F notes 2>&1 > /dev/null",
+            "git -C repo commit -F notes 2>&1 > /dev/null",
             "git commit -F notes < other",
             "git commit -t notes -m 'a\\nCo-authored-by: b'",
             "git commit -m fix > \"$log\"",
@@ -1216,6 +1216,7 @@ fn an_unread_commit_is_told_how_to_give_its_message() {
         panic!("{decision:?}");
     };
     assert!(reason.contains("literally") && reason.contains("git commit -F <file>"));
+    assert!(reason.contains("in a call of its own"));
 }
 
 #[test]
@@ -1278,14 +1279,13 @@ fn a_commit_on_the_closed_list_is_allowed() {
             "git commit -F - <<'EOF'\nfix: $x\nEOF",
             "git commit -F /dev/stdin <<'EOF'\nfix: $x\nEOF",
             "git commit -F file",
-            "git add a.rs && git commit -F file",
             "git commit --amend --no-edit",
             "git commit -C HEAD",
-            "git add a.rs && git commit --fixup=HEAD",
+            "git commit --fixup=HEAD",
             "> /dev/null; git commit -m fix",
             "case x in x) git commit -m fix;; esac",
             "{ ! git commit -m fix; }",
-            "git status > /dev/null; git commit -F file",
+            "git commit -F file > /dev/null",
         ],
         Dialect::Posix,
         None,
@@ -1295,7 +1295,7 @@ fn a_commit_on_the_closed_list_is_allowed() {
             "git -C C:\\repo commit -m 'fix: x'",
             "git commit -m @'\nfix: it's $x\n'@",
             "git commit -m @\"\nfix: \"x\"\n\"@",
-            "git status > $null; git commit -F file",
+            "git commit -F file > $null",
         ],
         Dialect::Powershell,
         None,
@@ -2276,18 +2276,11 @@ fn a_message_file_that_a_commit_writes_is_unread_after_another_command() {
     all_answer(
         &[
             "git commit -m one && git commit -m two",
-            "git add . && git commit -F notes.txt && git status",
-            "git status && git commit -t notes",
-            "git status && git commit -F COMMIT_EDITMSG-notes.txt",
-            "git add .gitignore && git commit -F .github/notes",
             "git commit -F .git/COMMIT_EDITMSG",
-            "git commit -F .git/COMMIT_EDITMSG && git status",
         ],
         Dialect::Posix,
         None,
     );
-    let published = "git add . && git commit -F notes.txt && git push";
-    assert_eq!(run(Role::Worker, true, published, Dialect::Posix), None);
 }
 
 #[test]
@@ -2524,7 +2517,7 @@ fn a_short_name_is_compared_with_every_option_of_git_commit() {
     );
     all_answer(
         &[
-            "git commit --pathspec-from=notes",
+            "git commit -m fix --pathspec-from=notes",
             "git commit -m fix --inc",
             "git commit -m fix --no-veri",
             "git commit -m fix --verb",
@@ -2532,4 +2525,173 @@ fn a_short_name_is_compared_with_every_option_of_git_commit() {
         Dialect::Posix,
         None,
     );
+}
+
+#[test]
+fn a_message_from_the_disk_is_read_only_in_a_call_of_its_own() {
+    all_answer(
+        &[
+            "GIT_TRACE2_EVENT=/tmp/events.json git status && git commit -F /tmp/events.json",
+            "GIT_TRACE2_EVENT=/tmp/e git commit -F /tmp/e",
+            "env X=1 git commit -F notes",
+            "timeout 5 git commit -F notes",
+            "git -c a.b=c commit -F notes",
+            "git -C repo -C sub commit -F notes",
+            "git --no-pager commit -F notes",
+            "env -C git commit -F notes",
+            "! git commit -F notes",
+            "{ git commit -F notes; }",
+            "(git commit -F notes) < other",
+            "x=$(git commit -F notes)",
+            "git add . && git commit -F notes.txt",
+            "git add . && git commit -F notes.txt && git status",
+            "git add a.rs && git commit --fixup=HEAD",
+            "git add a.rs && git commit -C HEAD",
+            "git add a.rs && git commit -t notes -m fix",
+            "git status > /dev/null; git commit -F file",
+            "cd repo && git commit -F notes",
+            "git commit -F notes && git status",
+            "git commit -F .git/COMMIT_EDITMSG && git status",
+            "git commit -F notes > log",
+            "bash -c 'git commit -F notes'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "git status > $null; git commit -F file",
+            "$x = git commit -F notes",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "GIT_TRACE2_EVENT=/tmp/events.json git status && git commit -m fix",
+            "GIT_TRACE2_EVENT=/tmp/e git commit -m fix",
+            "env X=1 git commit -m fix",
+            "timeout 5 git commit -m fix",
+            "git -c a.b=c commit -m fix",
+            "git commit -F /tmp/e",
+            "git -C repo commit -F notes",
+            "/usr/bin/git commit -F notes",
+            "(git commit -F notes)",
+            "git commit -F notes 2>&1",
+            "git commit --fixup=HEAD",
+            "git commit -t notes -m fix",
+            "git add . && git commit -F - <<'EOF'\nfix: x\nEOF",
+            "bash -c 'git commit -m fix'",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    all_answer(
+        &["git commit -F notes", "$x = git commit -m fix"],
+        Dialect::Powershell,
+        None,
+    );
+    for (message, expected) in [
+        ("-F notes.txt", Some(Rule::UnparsedCommand)),
+        ("-m fix", None),
+    ] {
+        let published = format!("git add . && git commit {message} && git push");
+        let found = run(Role::Worker, true, &published, Dialect::Posix);
+        assert_eq!(found, expected, "{published}");
+    }
+}
+
+#[test]
+fn a_commit_without_a_source_of_its_message_is_unread() {
+    in_both_dialects(
+        &[
+            "git commit",
+            "git commit -a",
+            "git commit --amend",
+            "git commit --dry-run",
+            "git commit --trailer x:y",
+            "git commit --cleanup=strip",
+            "git commit --date=now",
+            "git commit --pathspec-from-file=notes",
+            "git commit -- -m fix",
+            "git commit -t notes",
+            "git commit -c HEAD",
+            "git commit --squash=HEAD",
+            "git commit --fixup=amend:HEAD",
+            "git commit --fixup reword:HEAD",
+            "git add . && git commit",
+            "bash -c 'git commit'",
+        ],
+        Some(Rule::UnparsedCommand),
+    );
+    in_both_dialects(
+        &[
+            "git commit -m fix",
+            "git commit -am fix",
+            "git commit --amend -m fix",
+            "git commit --amend --no-edit",
+            "git commit --dry-run -m fix",
+            "git commit --trailer x:y -m fix",
+            "git commit --cleanup=strip -m fix",
+            "git commit --date=now -m fix",
+            "git commit -m fix -- a.rs",
+            "git commit -t notes -m fix",
+            "git commit -c HEAD --no-edit",
+            "git commit --squash=HEAD -m fix",
+            "git commit --fixup=amend:HEAD --no-edit",
+            "git commit --fixup=HEAD",
+            "git commit --fixup amending",
+            "git commit --reuse-message=HEAD",
+            "git add . && git commit -m fix",
+            "bash -c 'git commit -m fix'",
+        ],
+        None,
+    );
+    // `--author` is a forbidden option by default, so its own rule answers unless that is lifted.
+    let list = "forbidden_commit_flags = [\"--author\"]";
+    assert!(DEFAULT_POLICY.contains(list));
+    let policy = DEFAULT_POLICY.replacen(list, "forbidden_commit_flags = []", 1);
+    let policy = RolePolicy::from_toml(&policy).expect("policy");
+    for (command, expected) in [
+        ("git commit --author=x", Some(Rule::UnparsedCommand)),
+        ("git commit --author=x -m fix", None),
+    ] {
+        let session = policy.session(Role::Worker, None);
+        let found = rule(policy.evaluate_command(session, command, Dialect::Posix));
+        assert_eq!(found, expected, "{command}");
+        let found = run(Role::Worker, false, command, Dialect::Posix);
+        assert_eq!(found, Some(Rule::CommitFlag), "{command}");
+    }
+}
+
+#[test]
+fn a_word_that_starts_with_an_equals_sign_is_literal_in_powershell() {
+    let commands = ["git commit -m =ok", "git commit -m =ok -- =a.rs"];
+    all_answer(&commands, Dialect::Posix, Some(Rule::UnparsedCommand));
+    all_answer(&commands, Dialect::Powershell, None);
+    all_answer(&["git commit -m '=ok'"], Dialect::Posix, None);
+    all_answer(
+        &["git commit -m =$x"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_line_end_with_a_carriage_return_is_read_in_text_for_cmd() {
+    calls_of_cmd(
+        &[
+            "cmd /d /c \"ver\r\n\"",
+            "cmd /c \"ver\r\ngit status\"",
+            "cmd /c \"ver\n\"",
+        ],
+        None,
+    );
+    calls_of_cmd(
+        &["cmd /c \"ver\r\ngh pr merge 1\""],
+        Some(Rule::DirectMerge),
+    );
+    let alone = ["cmd /c \"a\rb\"", "cmd /c \"ver\r\"", "cmd /c \"ver\rver\""];
+    calls_of_cmd(&alone, Some(Rule::UnparsedCommand));
+    in_both_dialects(&alone, Some(Rule::UnparsedCommand));
 }

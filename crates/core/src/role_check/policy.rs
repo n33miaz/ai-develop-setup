@@ -17,17 +17,6 @@ const DEPTH: u32 = 8;
 /// The devices that are read as the standard input; any other one is unread.
 const INPUTS: [&str; 3] = ["dev/stdin", "dev/fd/0", "proc/self/fd/0"];
 
-/// Commands that write no text into a file, so a commit beside them may read its message from one.
-const QUIET: [&str; 7] = [
-    "cd",
-    "git add",
-    "git push",
-    "git status",
-    "remove-item",
-    "rm",
-    "set-location",
-];
-
 /// What may start a command in the text for `cmd`, beside the programs of the configuration: the
 /// builtins that start nothing, then the programs with rules of their own here.
 const CMD_BUILTINS: [&str; 10] = [
@@ -103,7 +92,7 @@ fn guidance(rule: Rule) -> &'static str {
         Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
         Rule::UnparsedCommand => {
             "the command could not be read in full; write it more simply, and a commit message \
-             literally in the command or in a file for `git commit -F <file>`"
+             literally in the command or in a file for `git commit -F <file>` in a call of its own"
         }
     }
 }
@@ -263,11 +252,15 @@ enum Takes {
     Nothing,
     /// A value only when it is written with the option.
     Attached,
-    /// Text of the command itself.
+    /// Text of the command itself that is not the message.
     Text,
+    /// The message.
+    Message,
     /// The file of the message, or standard input as `-`.
     File,
-    /// A template file or another commit; `-` has no meaning of its own.
+    /// Another commit whose message is taken; `-` has no meaning of its own.
+    Commit,
+    /// A template file or another commit that git gives to the editor.
     Other,
     /// Not read. It is listed because a shortened name may fit it too.
     Refused,
@@ -283,12 +276,13 @@ const COMMIT: &[(Takes, &str)] = &[
     (Takes::Attached, "-S --gpg-sign -u --untracked-files"),
     (
         Takes::Text,
-        "--author --cleanup --date --inter-hunk-context -m --message --pathspec-from-file \
+        "--author --cleanup --date --inter-hunk-context --pathspec-from-file \
          --trailer -U --unified",
     ),
+    (Takes::Message, "-m --message"),
     (Takes::File, "-F --file"),
-    (Takes::Other, "-C --reuse-message -c --reedit-message"),
-    (Takes::Other, "--fixup --squash -t --template"),
+    (Takes::Commit, "-C --reuse-message --fixup"),
+    (Takes::Other, "-c --reedit-message --squash -t --template"),
     (
         Takes::Refused,
         "--ahead-behind --branch --edit --interactive --long --null --patch \
@@ -552,8 +546,8 @@ struct Scope {
     depth: u32,
     /// For a nested script, whether a command that starts it expands or substitutes.
     outer: Option<bool>,
-    /// The commands outside `QUIET`, which may write a file.
-    loud: Vec<usize>,
+    /// The script is one command and no other shell starts it.
+    alone: bool,
     /// Some command has a trailer among its words or bodies.
     trailer: bool,
 }
@@ -630,23 +624,15 @@ impl RolePolicy {
         };
         let script = parse(input, dialect, DEPTH);
         // `cmd` gives any other character a meaning of its own, or may do so.
-        let plain = |c: char| c.is_alphanumeric() || " \t\n&|-_./:+\\*?~".contains(c);
+        let plain = |c: char| c.is_alphanumeric() || " \t\r\n&|-_./:+\\*?~".contains(c);
         call.unread |= cmd
             && !(input.chars().all(plain) && script.commands.iter().all(|c| self.starts_known(c)));
         call.unread |= script.incomplete;
-        let patterns = QUIET.map(|c| c.split(' ').map(str::to_owned).collect());
-        let quiet = |words: &[String]| {
-            let runs = |c: &Vec<String>| self.arguments(words, c).is_some();
-            words.is_empty() || patterns.iter().any(runs)
-        };
-        let commands = script.commands.iter().enumerate();
         let scope = Scope {
             dialect,
             depth,
             outer,
-            loud: (commands.filter(|(_, words)| !quiet(bare(words))))
-                .map(|(i, _)| i)
-                .collect(),
+            alone: outer.is_none() && script.commands.len() == 1,
             trailer: (script.commands.iter().chain(&script.bodies).flatten())
                 .any(|w| self.has_trailer(w)),
             script,
@@ -767,35 +753,47 @@ impl RolePolicy {
             return;
         };
         let script = &scope.script;
-        let file = scope.outer.is_none() && !script.writes && scope.loud.iter().all(|&i| i == at);
+        // As it is written: an assignment, a wrapper or another option may make git write the file.
+        let written = &script.commands[at];
+        let before = &written[..written.len() - args.len()];
+        let folder = before.len() == 4 && program(&before[0]) == "git" && before[1] == "-C";
+        let file = scope.alone && !script.writes && (before.len() == 2 || folder);
         let input = script.input[at] == Some(true);
         let mut unread = given || scope.outer == Some(true) || script.literal[at].contains(&false);
         let text = args.iter().chain(&script.bodies[at]);
         let mut text: Vec<&str> = text.map(String::as_str).collect();
         // Read as git does, so that the value of one option is never taken for another.
         let mut rest = args.iter().map(String::as_str);
+        // Without a source of the message git opens an editor.
+        let mut sourced = false;
         while let Some(arg) = rest.next().filter(|arg| *arg != "--") {
             let (names, option, mut value) = read_option(arg, COMMIT);
             if (names.iter()).any(|name| self.forbidden_commit_flags.contains(name)) {
                 self.found(call, Rule::CommitFlag);
             }
-            if let Some(Takes::Text | Takes::File | Takes::Other) = option {
+            if !matches!(option, None | Some(Takes::Nothing | Takes::Attached)) {
                 value = value.or_else(|| rest.next());
             }
+            sourced |= match option {
+                Some(Takes::Message | Takes::File) => true,
+                // These two forms of `--fixup` open the editor.
+                Some(Takes::Commit) => {
+                    !value.is_some_and(|v| v.starts_with("amend:") || v.starts_with("reword:"))
+                }
+                _ => names.iter().any(|name| name == "--no-edit"),
+            };
             // An empty word may stand for a text that is only in `bodies`.
             unread |= match (option, value) {
-                (None, _) | (Some(Takes::Text), None) => true,
-                (Some(Takes::File | Takes::Other), None | Some("")) => true,
+                (None, _) | (Some(Takes::Text | Takes::Message), None) => true,
                 (Some(Takes::File), Some(from)) if source(from) == Some("-") => !input,
-                (Some(Takes::File | Takes::Other), Some(from)) => {
-                    let git = |part: &str| part.eq_ignore_ascii_case(".git");
-                    let git = at > 0 && from.split(['/', '\\']).any(git);
-                    !file || git || source(from) != Some(from)
+                (Some(Takes::File | Takes::Commit | Takes::Other), from) => {
+                    !file || from.is_none_or(|from| from.is_empty() || source(from) != Some(from))
                 }
                 _ => arg.is_empty(),
             };
             text.extend(value);
         }
+        unread |= !sourced;
         call.unread |= unread;
         // The commit may take the text of any command when it is not read.
         if (unread && scope.trailer) || text.iter().any(|t| self.has_trailer(t)) {
@@ -817,7 +815,6 @@ impl RolePolicy {
         // The one check of the words up to `end`; every way out of here asks it.
         let computed = |end: usize| literal[..=end].contains(&false);
         let unread = &mut call.unread;
-        let alone = scope.outer.is_none() && script.commands.len() == 1;
         let mut others = Vec::new();
         let (inner, operand) = match name.as_str() {
             "bash" | "sh" | "zsh" | "dash" | "ksh" => {
@@ -834,7 +831,7 @@ impl RolePolicy {
                 // be the one that the whole script was started with.
                 *unread |= dialect == Dialect::Posix
                     && matches!(operand, Operand::Text(_))
-                    && (!alone || script.input[at].is_some());
+                    && (!scope.alone || script.input[at].is_some());
                 (Dialect::Powershell, operand)
             }
             "eval" | "iex" | "invoke-expression" => {
@@ -893,7 +890,7 @@ impl RolePolicy {
                 Operand::File(_) | Operand::Input => {
                     let literal = script.input[at] == Some(true);
                     // A shell that is the whole command, as in `bash --version`, is given no script.
-                    call.unread |= !literal && (!alone || script.input[at].is_some());
+                    call.unread |= !literal && (!scope.alone || script.input[at].is_some());
                     for body in &script.bodies[at] {
                         self.script(call, body, inner, depth, Some(expands || !literal), cmd);
                     }

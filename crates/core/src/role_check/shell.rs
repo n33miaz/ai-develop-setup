@@ -98,7 +98,7 @@ fn is_literal(source: &[char], dialect: Dialect) -> bool {
         }
     }
     // zsh replaces a word that starts with `=`.
-    !text.starts_with('=')
+    !(posix && text.starts_with('='))
 }
 
 /// Whether a word is `"$(cat <<'EOF' ... EOF)"` and nothing else, so the body is its value. A body

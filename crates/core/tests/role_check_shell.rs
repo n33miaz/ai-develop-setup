@@ -197,6 +197,7 @@ fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
     let powershell = [
         "fix",
         "C:\\a-1_./:=+",
+        "=ok",
         "'a $x `y`'",
         "'it''s'",
         "\"a \"\"b\"\" 'c' \\\"",
@@ -205,6 +206,7 @@ fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
     ];
     let powershell_not = [
         "$x",
+        "=$x",
         "\"$x\"",
         "\"a`tb\"",
         "a`tb",
