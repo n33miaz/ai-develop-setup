@@ -140,7 +140,8 @@ fn reclaiming_space_shrinks_the_file_and_keeps_the_rest() {
     store.prune(&policy, &code, NOW).unwrap();
     let before = path.metadata().unwrap().len();
 
-    assert!(store.reclaim_space().unwrap());
+    let done = store.reclaim_space();
+    assert_eq!((done.rewritten, done.log_emptied), (Ok(()), true));
     assert!(path.metadata().unwrap().len() < before / 2);
     assert_eq!(
         store.session("session-1").unwrap(),

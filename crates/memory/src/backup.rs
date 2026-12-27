@@ -253,7 +253,8 @@ fn remove_abandoned(
     done
 }
 
-/// The valid copies of the store that has `store` as its contents, newest name first.
+/// The valid copies of the store that has `store` as its contents, newest name first. Only a copy
+/// proven damaged or of another store is left out: one that cannot be read is an error.
 pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, MemoryError> {
     let mut found = Vec::new();
     for entry in entries(folder)? {
@@ -264,8 +265,16 @@ pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, Me
         }
     }
     found.sort_unstable_by(|a, b| b.cmp(a));
-    found.retain(|path| check_copy(path).is_ok_and(|copy| copy.key.check == store.key.check));
-    Ok(found)
+    let mut valid = Vec::new();
+    for path in found {
+        match check_copy(&path) {
+            Ok(copy) if copy.key.check == store.key.check => valid.push(path),
+            Ok(_) | Err(CopyError::Damaged) => {}
+            Err(CopyError::Memory(error)) => return Err(error),
+            Err(_) => return Err(StorageError::Io.into()),
+        }
+    }
+    Ok(valid)
 }
 
 /// Removes the valid copies of the store that has `store` as its contents in the held folder,
@@ -669,6 +678,16 @@ fn restore_with(
 }
 
 impl Store {
+    /// How many valid copies of this store the backup folder has now; `None` without a configured
+    /// folder. Reads every copy whole.
+    pub fn count_copies(&self, policy: &MemoryLayersPolicy) -> Result<Option<usize>, MemoryError> {
+        let Some(folder) = policy.backup_directory() else {
+            return Ok(None);
+        };
+        let found = copies(Path::new(folder), &contents(&self.connection)?)?;
+        Ok(Some(found.len()))
+    }
+
     /// Writes a new copy to `backup.directory` and, only when it was reopened and found good,
     /// removes the copies of this store over `retention.backups_kept`. `profile` is the folder
     /// of the user profile; `store_volume`, the container volume that holds the store, if any.

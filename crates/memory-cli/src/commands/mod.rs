@@ -202,9 +202,34 @@ struct Memory {
     waiting: Option<usize>,
 }
 
-/// The only place where a command opens the store, with the folder rule of the hook. Creates
-/// neither a key nor, unless events wait for it and the recorder is on, a store.
+/// What is known of the backup copies now, for a removal: how many valid ones this store has,
+/// `None` when that is not known, and what it means for the removed records.
+fn copies(memory: &Memory) -> (Option<usize>, String) {
+    let count = memory.store.count_copies(&memory.policy).ok().flatten();
+    let notice = match count {
+        Some(0) => "The backup folder has no backup copy of this store, so the removal cannot be \
+            undone."
+            .to_owned(),
+        Some(count) => format!(
+            "{count} backup copies of this store exist and may still have these records until \
+             they rotate out."
+        ),
+        None => "The backup copies of this store could not be counted, so the removal may be \
+            impossible to undo."
+            .to_owned(),
+    };
+    (count, notice)
+}
+
+/// Opens the store and creates no key. Creates a store only when events wait for it and the
+/// recorder is on.
 fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
+    open_with(setup, true)
+}
+
+/// The only place where a command opens the store, with the folder rule of the hook. Without
+/// `create`, a missing or empty store is refused and stays as it is.
+fn open_with(setup: &Setup<'_>, create: bool) -> Result<Memory, Report> {
     let fail = |text| move || failure(FAILED, text);
     let nothing = fail("nothing is recorded yet");
     let home = ControlDir::open_user_owned(setup.home, false);
@@ -218,7 +243,8 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
     let waiting = spool::pending(&home);
-    if !exists && (waiting.is_none_or(|events| events == 0) || !policy.recorder_enabled()) {
+    let creates = create && policy.recorder_enabled() && waiting.is_some_and(|events| events > 0);
+    if !exists && !creates {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &waiting_note(waiting)));
     }
@@ -231,7 +257,12 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
     let key = key.ok_or_else(fail("the vault has no memory key"))?;
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());
-    let store = Store::open(
+    let open = if creates {
+        Store::open
+    } else {
+        Store::open_existing
+    };
+    let store = open(
         &path,
         Box::new(key.clone()),
         folder_rule(policy.clone()),

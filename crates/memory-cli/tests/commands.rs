@@ -452,7 +452,7 @@ fn delete_counts_first_and_applies_only_with_the_code() {
             text.contains("1 events would") && text.contains("--confirm"),
             "{text}"
         );
-        assert!(text.contains("backup copies"), "{text}");
+        assert!(text.contains("no backup copy"), "{text}");
         assert_eq!(fixture.stored().len(), 2);
 
         let (_, preview) = json(&fixture, delete::answer, &selection);
@@ -468,7 +468,7 @@ fn delete_counts_first_and_applies_only_with_the_code() {
             (DONE, &true.into(), &1.into())
         );
         assert_eq!(done["log_emptied"], true);
-        assert!(done["notice"].as_str().unwrap().contains("backup copies"));
+        assert!(done["notice"].as_str().unwrap().contains("no backup copy"));
         let left: Vec<_> = fixture.stored().into_iter().map(|r| r.id).collect();
         assert_eq!(left, ["a"]);
     }
