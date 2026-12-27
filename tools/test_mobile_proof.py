@@ -84,6 +84,8 @@ else
   [ -n "$SCREEN_TEXT" ] && echo "$3 0"
 fi
 """
+# Goes before the reader: the first look finds no text and leaves a mark.
+FIRST_LOOK = '[ "$1" = --layout ] || [ -e "$STATE/looked" ] || { : >"$STATE/looked"; exit 1; }\n'
 SIPS = r"""
 [ -z "$NO_TURN" ] || exit "$NO_TURN"
 cp "$3" "$5"
@@ -256,10 +258,28 @@ class ProofScriptTest(unittest.TestCase):
 
     def test_ios_counts_the_limit_only_with_its_own_clock(self):
         # That clock stands still while the first look, without the text, crosses a second of the machine.
-        clock = f'[[ "$*" != *time.time* ]] || {{ echo 1000; exit; }}\nexec "{sys.executable}" "$@"'
+        clock = f'[[ "$*" != *time.monotonic* ]] || {{ echo 1000; exit; }}\nexec "{sys.executable}" "$@"'
         second_look = '[ "$1" = --layout ] || [ -e "$STATE/looked" ] || { : >"$STATE/looked"; /bin/sleep 1; exit 1; }\n'
         code, result, _ = self.ios(reader=second_look, tools={"python3": clock}, **SHORT)
         self.assertEqual((code, result[-1]), (0, "OPENED"), result)
+
+    def test_ios_limit_ignores_a_change_of_the_time_of_day(self):
+        # The time of day jumps one hour ahead between the first look and the second.
+        clock = f"""exec "{sys.executable}" -c 'import os, sys, time
+real = time.time
+time.time = lambda: real() + 3600 * os.path.exists(os.environ["STATE"] + "/looked")
+exec(sys.argv[1])' "$2\""""
+        code, result, _ = self.ios(reader=FIRST_LOOK, tools={"python3": clock})
+        self.assertEqual((code, result[-1]), (0, "OPENED"), result)
+
+    def test_ios_ends_when_the_clock_gives_no_time(self):
+        for moment, broken in (("first use", "true"), ("after the first look", '[ -e "$STATE/looked" ]')):
+            for answer, status in (("fails", 1), ("is empty", 0)):
+                with self.subTest(moment, answer=answer):
+                    clock = f'[[ "$*" != *"import time"* ]] || ! {broken} || exit {status}\nexec "{sys.executable}" "$@"'
+                    self.assert_failed(
+                        self.ios(reader=FIRST_LOOK, tools={"python3": clock}), "the clock of the proof gave no time"
+                    )
 
     def test_android_interval_starts_at_zero_without_a_look_that_missed(self):
         slow = '[[ "$*" != *"am start"* ]] || /bin/sleep 1\n'

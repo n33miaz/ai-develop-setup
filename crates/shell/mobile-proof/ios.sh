@@ -10,7 +10,6 @@ work=$(mktemp -d)
 mkdir -p "$out"
 : >"$out/result.txt"
 
-now() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 report() { echo "$1" | tee -a "$out/result.txt"; }
 fail() {
   echo "::error::$1"
@@ -23,6 +22,12 @@ verdict() {
   grep -qE '^(OPENED$|FAILED: )' "$out/result.txt" || (fail "stopped at: $command") || true
 }
 trap verdict EXIT
+# Leaves the time in `ms`: printed for a `$( ... )`, a failed reading would not end the script.
+now() {
+  if ! ms=$(python3 -c 'import time; print(int(time.monotonic() * 1000))') || [ -z "$ms" ]; then
+    fail "the clock of the proof gave no time"
+  fi
+}
 
 text=${PROOF_TEXT:?}
 limit=${PROOF_LIMIT_SECONDS:?}
@@ -38,13 +43,15 @@ wait_drawn() {
   frames=$(mktemp -d "$work/$shape.XXXX")
   # Pictures first, reading later: reading one takes longer than taking it.
   # The first look always happens, even when the launch took the whole limit.
-  while [ -z "$found" ] && { [ -z "$at" ] || [ $(($(now) - start)) -lt $(($3 * 1000)) ]; }; do
+  while [ -z "$found" ] && { [ -z "$at" ] || { now; [ $((ms - start)) -lt $(($3 * 1000)) ]; }; }; do
     local batch=()
     for _ in 1 2 3 4 5; do
-      at=$(printf '%06d' $(($(now) - start)))
+      now
+      at=$(printf '%06d' $((ms - start)))
       shot "$frames/$at.png" || continue
       # Named `<asked>_<taken>`: the screen showed some time between the two.
-      frame=$frames/${at}_$(printf '%06d' $(($(now) - start))).png
+      now
+      frame=$frames/${at}_$(printf '%06d' $((ms - start))).png
       mv "$frames/$at.png" "$frame"
       batch+=("$frame")
     done
@@ -118,18 +125,21 @@ finish() {
   [ -z "$booted" ] || xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
 }
 trap finish EXIT
-boot=$(now)
+now
+boot=$ms
 xcrun simctl boot "$device"
 booted=1
 xcrun simctl bootstatus "$device" -b >/dev/null
 report "simulator: $model"
-report "simulator start: $(($(now) - boot)) ms"
+now
+report "simulator start: $((ms - boot)) ms"
 
 ditto -c -k --keepParent "$bundle" "$work/app.zip"
 report "package: $(($(du -sk "$bundle" | cut -f 1) * 1024)) bytes, $(stat -f %z "$work/app.zip") bytes zipped"
 
 xcrun simctl install "$device" "$bundle"
-start=$(now)
+now
+start=$ms
 launch
 wait_drawn portrait "$start" "$limit" || fail "the interface text or its picture did not appear in $limit s"
 report "start to drawn interface: $drawn"
@@ -137,6 +147,7 @@ sleep 5
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (portrait)"
 
 rotate >/dev/null || fail "the simulator did not turn"
-wait_drawn landscape "$(now)" "$limit" || fail "the interface text or its picture did not appear in landscape"
+now
+wait_drawn landscape "$ms" "$limit" || fail "the interface text or its picture did not appear in landscape"
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself (end of the run)"
 report "OPENED"
