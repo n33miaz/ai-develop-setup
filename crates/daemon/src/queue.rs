@@ -128,10 +128,14 @@ pub trait QueueControl: Send + Sync + 'static {
     }
 }
 
+/// Starts the id of every session the queue opens, and of no other session.
+pub(crate) const QUEUE_SESSION_PREFIX: &str = "queue:";
+
 /// Id of the session that runs an attempt of a task. It derives from what the queue stream
 /// records, so a restarted daemon finds the session on the host without another record.
 pub(crate) fn task_session_id(task: &RecordQueueTaskV3) -> Result<CommonIdV1, ApiError> {
-    CommonIdV1::new(format!("{}-{}", task.id.as_str(), task.attempts.get()))
+    let (task, attempt) = (task.id.as_str(), task.attempts.get());
+    CommonIdV1::new(format!("{QUEUE_SESSION_PREFIX}{task}-{attempt}"))
         .map_err(|_| ApiError::Invalid)
 }
 
@@ -1473,7 +1477,7 @@ mod tests {
         assert_eq!(shown().unwrap(), task_session_id(&task).unwrap());
         assert_eq!(
             shown().unwrap().as_str(),
-            format!("{}-1", task.id.as_str()),
+            format!("queue:{}-1", task.id.as_str()),
             "the first attempt is counted"
         );
         logged

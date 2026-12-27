@@ -6,7 +6,9 @@ use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
 use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands, SessionList};
-use crate::queue::{DisabledQueue, QueueControl, TaskOutcome, task_session_id};
+use crate::queue::{
+    DisabledQueue, QUEUE_SESSION_PREFIX, QueueControl, TaskOutcome, task_session_id,
+};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
     CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
@@ -366,19 +368,12 @@ async fn ask_host(host: PtyCommands, deadline: Instant) -> Result<HostAnswer, Cl
     }
 }
 
-/// Ids of the sessions a previous run left. The service takes one out before it opens a session
-/// with it.
-type LeftoverIds = Arc<std::sync::Mutex<HashSet<String>>>;
-fn lock_ids(ids: &LeftoverIds) -> std::sync::MutexGuard<'_, HashSet<String>> {
-    ids.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Closes the sessions in `ids` that the host still lists, until it lists none, and then empties
-/// `ids`. Each request waits for its answer without a deadline, so a silent host never piles them
-/// up; one still in flight in `listing` is the first. Only a lost host is an error.
+/// Closes the sessions in `ids` that the host still lists, until it lists none. Each request
+/// waits for its answer without a deadline, so a silent host never piles them up; one still in
+/// flight in `listing` is the first. Only a lost host is an error.
 async fn close_leftovers(
     host: PtyCommands,
-    ids: LeftoverIds,
+    ids: HashSet<String>,
     retry: Duration,
     mut listing: Listing,
 ) -> Result<(), ApiError> {
@@ -395,27 +390,15 @@ async fn close_leftovers(
         let refused = match listed.map_err(host_error) {
             Ok(list) => {
                 let mut alive = list.sessions;
-                {
-                    let mut ids = lock_ids(&ids);
-                    alive.retain(|entry| ids.contains(entry.session_id.as_str()));
-                    if alive.is_empty() {
-                        ids.clear();
-                        return Ok(());
-                    }
+                alive.retain(|entry| ids.contains(entry.session_id.as_str()));
+                if alive.is_empty() {
+                    return Ok(());
                 }
                 let mut refused = false;
                 for entry in alive {
-                    let place = host.reserve().await.map_err(host_error)?;
-                    // Sent under the lock: a later open with this id reaches the host after it.
-                    let close = {
-                        let ids = lock_ids(&ids);
-                        if !ids.contains(entry.session_id.as_str()) {
-                            continue;
-                        }
-                        place.close(SessionParams {
-                            session_id: entry.session_id,
-                        })
-                    };
+                    let close = host.close(SessionParams {
+                        session_id: entry.session_id,
+                    });
                     match close.await.map_err(host_error) {
                         Ok(_) => (),
                         Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
@@ -568,8 +551,6 @@ struct Service {
     /// Closing, in the background, the sessions of ended tasks that the host may still hold;
     /// no queue task starts before the host confirms.
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
-    /// The sessions that task still has to close.
-    leftover_ids: LeftoverIds,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
     /// A queue task did not open: the loop reads the waiting commands before another one starts.
@@ -803,27 +784,22 @@ impl Service {
         let mut settled = true;
         for task in tasks {
             let session_id = task_session_id(&task).ok();
-            let known = session_id
-                .as_ref()
-                .and_then(|id| self.sessions.get(id.as_str()));
             // Adopted by an earlier attempt that stopped at another task.
-            if known.is_some_and(|s| s.queue_id.as_ref() == Some(&task.queue_id)) {
+            if session_id
+                .as_ref()
+                .is_some_and(|id| self.sessions.contains_key(id.as_str()))
+            {
                 continue;
             }
-            // Opened by hand under the same id: the host no longer had the session of the task.
-            let replaced = known.is_some();
             let sessions = match &self.host_answer {
                 Some(HostAnswer::Listed(list)) => list.sessions.as_slice(),
                 _ => &[],
             };
             let entry = sessions.iter().find(|entry| {
-                !replaced
-                    && session_id.as_ref().map(CommonIdV1::as_str)
-                        == Some(entry.session_id.as_str())
+                session_id.as_ref().map(CommonIdV1::as_str) == Some(entry.session_id.as_str())
             });
             let entry = entry.cloned();
             let process = match (&self.host_answer, &entry) {
-                _ if replaced => HostProcess::Lost,
                 (None, _) => HostProcess::Unconfirmed { waited_seconds: 0 },
                 // The request already waited for the limit of the policy.
                 (Some(HostAnswer::Silent(_)), _) => HostProcess::Unconfirmed {
@@ -843,7 +819,6 @@ impl Service {
                     settled &= self.adopt(&task, entry.session_id).await?;
                 }
                 (RunningAfterRestart::Keep, None) => (),
-                _ if replaced => (),
                 // The task is over, but the host holds its session or did not say.
                 _ => leftovers.extend(session_id),
             }
@@ -853,21 +828,16 @@ impl Service {
         }
         Ok(settled)
     }
-    /// Adds `ids` to the cleaning, which runs while it has any.
+    /// Starts the cleaning of `ids`, if there is any.
     fn close_leftovers(&mut self, ids: Vec<CommonIdV1>) {
-        let empty = {
-            let mut waiting = lock_ids(&self.leftover_ids);
-            waiting.extend(ids.iter().map(|id| id.as_str().to_owned()));
-            waiting.is_empty()
-        };
-        if !empty && self.leftovers.is_empty() {
+        if !ids.is_empty() {
             let retry = Duration::from_millis(self.config.queue_retry_ms);
             if let Some(HostAnswer::Silent(request)) = self.host_answer.take() {
                 self.listing
                     .spawn(async move { request.await.map(HostAnswer::Listed) });
             }
             let listing = std::mem::take(&mut self.listing);
-            let ids = self.leftover_ids.clone();
+            let ids = ids.iter().map(|id| id.as_str().to_owned()).collect();
             self.leftovers
                 .spawn(close_leftovers(self.host.commands(), ids, retry, listing));
         }
@@ -1126,6 +1096,9 @@ impl Service {
             "session.open" => {
                 let task_id = self.opening_task.take();
                 let queue_id = self.opening_queue.take();
+                if queue_id.is_none() && id.starts_with(QUEUE_SESSION_PREFIX) {
+                    return Err(ApiError::Conflict);
+                }
                 if self.sessions.values().filter(|s| !s.released).count()
                     >= self.config.max_sessions
                 {
@@ -1146,13 +1119,7 @@ impl Service {
                 {
                     return Err(ApiError::Invalid);
                 }
-                let leftover = lock_ids(&self.leftover_ids).remove(id);
-                let opened = self.wait_host(host.open(open), deadline).await;
-                if leftover && matches!(opened, Err(ApiError::Host(_) | ApiError::Capacity)) {
-                    // Nothing opened: a session with this id is still the one left behind.
-                    self.close_leftovers(vec![request.session_id.clone()]);
-                }
-                opened?;
+                self.wait_host(host.open(open), deadline).await?;
                 self.generations += 1;
                 self.sessions.insert(
                     id.to_owned(),
@@ -1800,7 +1767,6 @@ impl LocalApi {
             listing: Listing::new(),
             host_answer: None,
             leftovers: tokio::task::JoinSet::new(),
-            leftover_ids: LeftoverIds::default(),
             waiting_queues: Vec::new(),
             commands_first: false,
             refused_opens: Vec::new(),
@@ -1935,8 +1901,6 @@ impl LocalApi {
                 },
                 Some(closed) = service.leftovers.join_next(), if !service.leftovers.is_empty() => {
                     closed.map_err(|_| ApiError::Unavailable)??;
-                    // An id that came back after the last round starts another one.
-                    service.close_leftovers(Vec::new());
                 },
                 _ = async {
                     tokio::time::sleep_until(retry_due.unwrap_or_else(Instant::now)).await;

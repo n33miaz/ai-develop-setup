@@ -336,28 +336,27 @@ texto, mesmo que ele ainda não tivesse sido digitado; o dono escreve nela ou a 
 `queue.stop` não cancela o texto de uma sessão já aberta. O texto da tarefa nunca vai para as
 mensagens de diagnóstico do daemon.
 
-O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
+O id da sessão é `queue:<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
 devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
 `session/<id>`, escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
 das tarefas que o log mostra em `running`, antes de despachar qualquer outra. Sessão viva é
 retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` por
 `queue_session_rows`, e o fim dela decide a tarefa. Sessão cujo terminal o host ainda está criando
 segura a fila, com nova pergunta a cada `queue_retry_ms`, até abrir ou falhar. Sessão encerrada ou
-ausente leva a tarefa a `failed` e é fechada no host. Sessão que o dono abriu com o mesmo id antes
-da retomada não é a da tarefa: a tarefa vai a `failed` e a sessão continua aberta. Host sem resposta
-segura só a fila, até `host_confirm_seconds` da política: há no máximo um pedido da lista de sessões
-em andamento, com esse prazo nele, e conexões e comandos seguem atendidos. Resposta que chega no
-prazo vale mesmo que o daemon só a leia depois, e serve de novo se o armazenamento falhar no meio da
-retomada; cada lista recebida recomeça o prazo do pedido seguinte. Sem resposta no prazo, a tarefa
-vai a `cancelled` com `host_unconfirmed`, e a resposta tardia só serve para fechar a sessão dela.
+ausente leva a tarefa a `failed` e é fechada no host. Host sem resposta segura só a fila, até
+`host_confirm_seconds` da política: há no máximo um pedido da lista de sessões em andamento, com
+esse prazo nele, e conexões e comandos seguem atendidos. Resposta que chega no prazo vale mesmo que
+o daemon só a leia depois, e serve de novo se o armazenamento falhar no meio da retomada; cada lista
+recebida recomeça o prazo do pedido seguinte. Sem resposta no prazo, a tarefa vai a `cancelled` com
+`host_unconfirmed`, e a resposta tardia só serve para fechar a sessão dela.
 
 A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
 em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
 última tentativa de cada tarefa encerrada, fecha as que o host ainda lista, inclusive a que ainda
 está abrindo, e repete a cada `queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o
 host confirmar que não resta nenhuma; com o host em silêncio, a fila espera sem prazo.
-O `session.open` do dono com um desses ids o tira da limpeza antes de o pedido chegar ao host, então
-a sessão nova não é fechada; se o host recusar a abertura, o id volta à limpeza.
+Os ids que começam com `queue:` são só da fila: o `session.open` do dono com um deles recebe
+`CONFLICT` antes de qualquer pedido ao host.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a

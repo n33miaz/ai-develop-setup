@@ -155,7 +155,7 @@ async fn a_failed_write_fails_the_task_with_its_reason_and_is_not_repeated() {
         );
         assert_eq!(input(&inner, 0), reached);
         assert!(inner.terminals()[0].was_killed(), "its session is closed");
-        assert_eq!(session_ids(&host), ["task-1-1"], "the queue goes on");
+        assert_eq!(session_ids(&host), ["queue:task-1-1"], "the queue goes on");
         assert_eq!(writes.load(SeqCst), if submit { 4 } else { 2 });
         service.abort();
         peer.abort();
@@ -175,7 +175,11 @@ async fn a_restart_never_types_the_text_again() {
     tokio::time::sleep(LATER).await;
     assert!(!service.is_finished());
     assert_eq!(input(&backend, 0), "Check the docs");
-    assert_eq!(session_ids(&host), ["task-0-1"], "the session goes on");
+    assert_eq!(
+        session_ids(&host),
+        ["queue:task-0-1"],
+        "the session goes on"
+    );
     assert!(queue.finished().is_empty());
     service.abort();
     peer.abort();
@@ -189,7 +193,7 @@ async fn a_restart_before_the_text_was_typed_leaves_the_session_to_the_owner() {
     let service = serve(api, &queue);
     tokio::time::sleep(LATER).await;
     assert_eq!(input(&backend, 0), "");
-    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert_eq!(session_ids(&host), ["queue:task-0-1"]);
     assert!(queue.finished().is_empty());
     service.abort();
     peer.abort();

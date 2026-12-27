@@ -1117,7 +1117,7 @@ async fn a_task_whose_session_does_not_open_is_finished_failed() {
     assert_eq!(queue.queued(), 2, "the loop reads the commands first");
     // With no command waiting, the loop goes on with the backlog by itself.
     let service = tokio::spawn(api.run());
-    until(|| session_ids(&host) == ["task-2-1"]).await;
+    until(|| session_ids(&host) == ["queue:task-2-1"]).await;
     assert_eq!(
         queue.finished(),
         [
@@ -1381,8 +1381,13 @@ async fn a_restart_takes_over_the_session_the_host_kept() {
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
     assert_eq!(queue.queued(), 1, "no second tool beside the first");
     assert_eq!(host.sessions().len(), 1);
-    api.service.active("task-0-1").unwrap();
-    let events = api.service.log.lock().await.after("session/task-0-1", 0);
+    api.service.active("queue:task-0-1").unwrap();
+    let events = api
+        .service
+        .log
+        .lock()
+        .await
+        .after("session/queue:task-0-1", 0);
     assert_eq!(events.unwrap()[0]["data"]["task_id"], "task-0");
     // Its real end decides the task and frees the queue.
     backend.terminals()[0].exit(0);
@@ -1424,8 +1429,8 @@ async fn a_list_that_met_a_busy_storage_is_used_after_the_deadline() {
     assert!(queue.finished().is_empty(), "the task is still running");
     assert!(!api.service.reconcile_pending);
     assert!(api.service.leftovers.is_empty());
-    api.service.active("task-0-1").unwrap();
-    assert_eq!(session_ids(&host), ["task-0-1"]);
+    api.service.active("queue:task-0-1").unwrap();
+    assert_eq!(session_ids(&host), ["queue:task-0-1"]);
     peer.abort();
 }
 
@@ -1434,7 +1439,7 @@ async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
     let (backend, host) = leave_a_running_task(&queue).await;
     backend.terminals()[0].exit(0);
-    let id = SessionId::new("task-0-1").unwrap();
+    let id = SessionId::new("queue:task-0-1").unwrap();
     host.wait_exit(&id).await.unwrap();
     let (api, peer) = service_on(&host, "max_sessions = 1").await;
     let mut api = api.with_queue(queue.clone());
@@ -1450,28 +1455,77 @@ async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
 }
 
 #[tokio::test]
-async fn a_session_opened_by_hand_does_not_count_as_recovered() {
+async fn the_session_id_of_a_running_task_is_not_opened_by_hand() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
     queue.dispatch_next(&queue_01()).unwrap().unwrap();
-    // The host lost the session of the task, and its id was opened again by hand.
+    // The host lost the session of the task, so nothing there holds its id.
     let (api, _backend, host, peer) = fake_service().await;
     let mut api = api.with_queue(queue.clone());
-    let open = json!({"session_id": "task-0-1", "harness": "fake", "workdir_alias": "docs", "cols": 80, "rows": 24, "_meta": {"idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAB", "origin": "local"}});
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let opened = api.service.execute("session.open", &open, None, deadline);
-    opened.await.unwrap();
-    api.service.settle_runs().await.unwrap();
+    let opened = execute_by_hand(&mut api, "queue:task-0-1").await;
+    assert_eq!(opened, Err(ApiError::Conflict));
+    assert!(host.sessions().is_empty());
+    recover(&mut api).await;
     assert_eq!(
         queue.finished(),
         [("task-0".to_owned(), TaskOutcome::Failed)]
     );
     assert!(!api.service.reconcile_pending);
-    assert!(
-        api.service.leftovers.is_empty(),
-        "the session opened by hand is not closed"
-    );
-    assert_eq!(session_ids(&host), ["task-0-1"]);
-    api.service.active("task-0-1").unwrap();
+    peer.abort();
+}
+
+/// Restarts the daemon on `host`, with every task ended, and waits for the end of the cleaning.
+async fn restart_and_clean(
+    host: &Arc<ads_ptyhost::PtyHost>,
+    queue: &Arc<StubQueue>,
+) -> (LocalApi, tokio::task::JoinHandle<()>) {
+    let (api, peer) = service_on(host, "max_sessions = 2").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    let cleaned = api.service.leftovers.join_next().await;
+    cleaned.unwrap().unwrap().unwrap();
+    (api, peer)
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_sessions_opened_by_hand_after_a_task_ended() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    let task = queue.started_tasks().unwrap().remove(0);
+    let id = task_session_id(&task).unwrap();
+    host.close(&SessionId::new(id.as_str()).unwrap())
+        .await
+        .unwrap();
+    queue
+        .finish_task(&queue_01(), &task.id, TaskOutcome::Succeeded)
+        .unwrap();
+    let (mut api, peer) = restart_and_clean(&host, &queue).await;
+    let reused = execute_by_hand(&mut api, id.as_str()).await;
+    execute_by_hand(&mut api, "by-hand").await.unwrap();
+    let opened = session_ids(&host);
+    drop(api);
+    peer.abort();
+    let (_api, peer) = restart_and_clean(&host, &queue).await;
+    assert_eq!(session_ids(&host), opened, "the restart closed a session");
+    assert_eq!(reused, Err(ApiError::Conflict));
+    assert_eq!(opened, ["by-hand"]);
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_restart_closes_only_the_session_the_ended_task_left() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    let task = queue.started_tasks().unwrap().remove(0);
+    queue
+        .finish_task(&queue_01(), &task.id, TaskOutcome::Failed)
+        .unwrap();
+    let (mut api, peer) = service_on(&host, "max_sessions = 2").await;
+    execute_by_hand(&mut api, "by-hand").await.unwrap();
+    assert_eq!(host.sessions().len(), 2);
+    drop(api);
+    peer.abort();
+    let (_api, peer) = restart_and_clean(&host, &queue).await;
+    assert_eq!(session_ids(&host), ["by-hand"]);
     peer.abort();
 }
 
@@ -1526,7 +1580,7 @@ async fn a_list_answer_that_arrived_in_time_is_used_after_the_deadline() {
         async {
             let held = host_request(&mut far).await;
             assert!(matches!(held.call, Call::Open(_)));
-            let entry = json!({"session_id": "task-0-1", "running": true, "exit_code": null, "oldest_seq": 1, "next_seq": 1});
+            let entry = json!({"session_id": "queue:task-0-1", "running": true, "exit_code": null, "oldest_seq": 1, "next_seq": 1});
             let list = serde_json::from_value(json!({"sessions": [entry]})).unwrap();
             let answer = response(asked.id, Ok(ResultBody::SessionList(list)));
             far.write_all(&answer).await.unwrap();
@@ -1566,7 +1620,7 @@ async fn a_list_answer_that_arrived_in_time_is_used_after_the_deadline() {
     assert!(queue.finished().is_empty(), "the task is still running");
     assert!(!api.service.reconcile_pending);
     assert!(api.service.leftovers.is_empty());
-    api.service.active("task-0-1").unwrap();
+    api.service.active("queue:task-0-1").unwrap();
 }
 
 /// Runs `work` to its end while no other task of the runtime runs.
@@ -1593,7 +1647,7 @@ async fn an_answer_still_on_its_way_to_the_loop_is_not_silence() {
     tokio::time::sleep(Duration::from_secs(59)).await;
     // The host answers in time, and the loop looks after the deadline of 60 s, before the task
     // that asked had its turn.
-    host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+    host_answer(&mut far, asked.id, Ok(live_sessions(&["queue:task-0-1"]))).await;
     let advanced = tokio::time::advance(Duration::from_secs(2)).now_or_never();
     assert!(advanced.is_none(), "another task ran");
     api.service.queue_retry_due = None;
@@ -1613,7 +1667,7 @@ async fn an_answer_still_on_its_way_to_the_loop_is_not_silence() {
     settled.unwrap();
     assert!(!api.service.reconcile_pending);
     assert!(api.service.leftovers.is_empty());
-    api.service.active("task-0-1").unwrap();
+    api.service.active("queue:task-0-1").unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -1673,7 +1727,7 @@ async fn a_restart_takes_over_the_session_of_an_unanswered_open() {
     assert_eq!(host.sessions().len(), 1, "no second tool beside the first");
     assert_eq!(queue.queued(), 1);
     assert!(queue.finished().is_empty());
-    api.service.active("task-0-1").unwrap();
+    api.service.active("queue:task-0-1").unwrap();
     peer.abort();
 }
 
@@ -1721,10 +1775,10 @@ async fn a_host_back_after_the_deadline_closes_the_old_session_first() {
     until(|| !queue.finished().is_empty()).await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(queue.queued(), 1, "the old session may still be alive");
-    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert_eq!(session_ids(&host), ["queue:task-0-1"]);
     assert!(!service.is_finished());
     silent.send(false).unwrap();
-    until(|| queue.queued() == 0 && session_ids(&host) == ["task-1-1"]).await;
+    until(|| queue.queued() == 0 && session_ids(&host) == ["queue:task-1-1"]).await;
     for task in [answers.abort_handle(), requests.abort_handle()] {
         task.abort();
     }
@@ -1746,8 +1800,8 @@ async fn a_restart_closes_the_session_an_ended_task_left_on_the_host() {
     api.service.waiting_queues.push(queue_01());
     let service = tokio::spawn(api.run());
     until(|| queue.queued() == 0 && !session_ids(&host).is_empty()).await;
-    until(|| session_ids(&host).contains(&"task-1-1".to_owned())).await;
-    assert_eq!(session_ids(&host), ["task-1-1"]);
+    until(|| session_ids(&host).contains(&"queue:task-1-1".to_owned())).await;
+    assert_eq!(session_ids(&host), ["queue:task-1-1"]);
     service.abort();
     peer.abort();
 }
@@ -1772,7 +1826,7 @@ async fn a_refused_close_of_a_leftover_session_is_tried_again() {
         let request = wire::Request::parse(&payload).unwrap();
         let outcome = match request.call {
             Call::List(_) => {
-                let entry = json!({"session_id": "task-0-1", "running": false, "exit_code": 0, "oldest_seq": 1, "next_seq": 1});
+                let entry = json!({"session_id": "queue:task-0-1", "running": false, "exit_code": 0, "oldest_seq": 1, "next_seq": 1});
                 let sessions = if closes < 2 { vec![entry] } else { vec![] };
                 Ok(ResultBody::SessionList(
                     serde_json::from_value(json!({"sessions": sessions})).unwrap(),
@@ -1845,54 +1899,46 @@ fn open_by_hand(id: &str) -> Value {
     json!({"session_id": id, "harness": "fake", "workdir_alias": "docs", "cols": 80, "rows": 24, "_meta": {"idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAB", "origin": "local"}})
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_cleaning_keeps_a_session_opened_by_hand_between_its_rounds() {
-    use ads_ptyhost::wire::{Call, Closed, Empty, ResultBody};
-    let ids = ["task-0-1", "task-1-1"];
-    let (mut api, mut far) = cleaning_between_rounds(&ids).await;
-    // The first session is closed, so its id is free for the user.
-    let open = open_by_hand("task-0-1");
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let (opened, ()) = tokio::join!(
-        api.service.execute("session.open", &open, None, deadline),
-        async {
-            let open = host_request(&mut far).await;
-            assert!(matches!(open.call, Call::Open(_)));
-            host_answer(&mut far, open.id, Ok(ResultBody::Empty(Empty {}))).await;
-            let subscribe = host_request(&mut far).await;
-            assert!(matches!(subscribe.call, Call::Subscribe(_)));
-            let bounds = serde_json::from_value(json!({"oldest_seq": 1, "next_seq": 1})).unwrap();
-            host_answer(&mut far, subscribe.id, Ok(ResultBody::ReplayBounds(bounds))).await;
-        }
-    );
-    opened.unwrap();
-    let asked = host_request(&mut far).await;
-    assert!(matches!(asked.call, Call::List(_)));
-    host_answer(&mut far, asked.id, Ok(live_sessions(&ids))).await;
-    let close = host_request(&mut far).await;
-    assert_eq!(closed_session(&close.call), "task-1-1");
-    let closed = ResultBody::Closed(Closed { exit_code: None });
-    host_answer(&mut far, close.id, Ok(closed)).await;
-    let asked = host_request(&mut far).await;
-    host_answer(&mut far, asked.id, Ok(live_sessions(&ids[..1]))).await;
-    let cleaned = api.service.leftovers.join_next().await;
-    cleaned.unwrap().unwrap().unwrap();
-    api.service.active("task-0-1").unwrap();
+async fn execute_by_hand(api: &mut LocalApi, id: &str) -> Result<(), ApiError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let open = open_by_hand(id);
+    let opened = api.service.execute("session.open", &open, None, deadline);
+    opened.await.map(|_| ())
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cleaning_that_waits_for_a_place_keeps_the_session_opened_before_it() {
-    use ads_ptyhost::wire::{Call, Empty, ResultBody};
+async fn an_id_the_cleaning_closed_is_not_opened_by_hand_between_its_rounds() {
+    use ads_ptyhost::wire::{Call, Closed, ResultBody};
+    let ids = ["queue:task-0-1", "queue:task-1-1"];
+    let (mut api, mut far) = cleaning_between_rounds(&ids).await;
+    // The host no longer holds the first session, and its id still belongs to the queue.
+    let opened = execute_by_hand(&mut api, ids[0]).await;
+    assert_eq!(opened, Err(ApiError::Conflict));
+    let asked = host_request(&mut far).await;
+    assert!(matches!(asked.call, Call::List(_)), "the open went out");
+    host_answer(&mut far, asked.id, Ok(live_sessions(&ids[1..]))).await;
+    let close = host_request(&mut far).await;
+    assert_eq!(closed_session(&close.call), ids[1]);
+    let closed = ResultBody::Closed(Closed { exit_code: None });
+    host_answer(&mut far, close.id, Ok(closed)).await;
+    let asked = host_request(&mut far).await;
+    host_answer(&mut far, asked.id, Ok(live_sessions(&[]))).await;
+    let cleaned = api.service.leftovers.join_next().await;
+    cleaned.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cleaning_that_waits_for_a_place_closes_the_old_session_after_a_refused_open() {
+    use ads_ptyhost::wire::{Call, Closed, ResultBody};
     let (mut api, mut far) = hand_driven_service().await;
     api.service.launcher = Arc::new(FakeLauncher);
-    let ids = api.service.leftover_ids.clone();
-    lock_ids(&ids).insert("task-0-1".into());
+    let ids = HashSet::from(["queue:task-0-1".to_owned()]);
     let host = api.service.host.commands();
     let retry = Duration::from_secs(1);
     let mut cleaning = Box::pin(close_leftovers(host.clone(), ids, retry, Listing::new()));
     assert!(cleaning.as_mut().now_or_never().is_none());
     let asked = host_request(&mut far).await;
-    host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+    host_answer(&mut far, asked.id, Ok(live_sessions(&["queue:task-0-1"]))).await;
     // The answer has arrived once the runtime is idle.
     tokio::time::sleep(Duration::from_millis(1)).await;
     // Eight commands fill the queue, so the cleaning waits for a place.
@@ -1906,66 +1952,34 @@ async fn a_cleaning_that_waits_for_a_place_keeps_the_session_opened_before_it() 
         assert!(matches!(asked.call, Call::List(_)));
         host_answer(&mut far, asked.id, Ok(live_sessions(&[]))).await;
     }
-    // Idle again: no command is in flight, and the open finds a place.
+    // Idle again: no command is in flight, so the client has room for the close.
     tokio::time::sleep(Duration::from_millis(1)).await;
-    // The user opens a session with the id before the cleaning has its turn.
-    let open = open_by_hand("task-0-1");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let (opened, ()) = tokio::join!(
-        api.service.execute("session.open", &open, None, deadline),
-        async {
-            let open = host_request(&mut far).await;
-            assert!(matches!(open.call, Call::Open(_)));
-            host_answer(&mut far, open.id, Ok(ResultBody::Empty(Empty {}))).await;
-            let subscribe = host_request(&mut far).await;
-            assert!(matches!(subscribe.call, Call::Subscribe(_)));
-            let bounds = serde_json::from_value(json!({"oldest_seq": 1, "next_seq": 1})).unwrap();
-            host_answer(&mut far, subscribe.id, Ok(ResultBody::ReplayBounds(bounds))).await;
-        }
-    );
-    opened.unwrap();
+    let opened = execute_by_hand(&mut api, "queue:task-0-1").await;
+    assert_eq!(opened, Err(ApiError::Conflict));
     let (cleaned, ()) = tokio::join!(cleaning, async {
+        let close = host_request(&mut far).await;
+        assert_eq!(closed_session(&close.call), "queue:task-0-1");
+        let closed = ResultBody::Closed(Closed { exit_code: None });
+        host_answer(&mut far, close.id, Ok(closed)).await;
         let asked = host_request(&mut far).await;
-        assert!(
-            matches!(asked.call, Call::List(_)),
-            "the new session is not closed: {:?}",
-            asked.call
-        );
-        host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+        assert!(matches!(asked.call, Call::List(_)));
+        host_answer(&mut far, asked.id, Ok(live_sessions(&[]))).await;
     });
     cleaned.unwrap();
-    api.service.active("task-0-1").unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_refused_open_by_hand_leaves_the_old_session_to_the_cleaning() {
     use ads_ptyhost::wire::Call;
-    let (mut api, mut far) = cleaning_between_rounds(&["task-0-1"]).await;
-    let open = open_by_hand("task-0-1");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let (opened, ()) = tokio::join!(
-        api.service.execute("session.open", &open, None, deadline),
-        async {
-            let open = host_request(&mut far).await;
-            assert!(matches!(open.call, Call::Open(_)));
-            // A whole round of the cleaning passes before the host refuses the open.
-            let asked = host_request(&mut far).await;
-            assert!(matches!(asked.call, Call::List(_)));
-            host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            host_answer(&mut far, open.id, Err(ErrorCode::SessionExists)).await;
-        }
-    );
-    assert_eq!(
-        opened.map(|_| ()),
-        Err(ApiError::Host(ErrorCode::SessionExists))
-    );
+    let (mut api, mut far) = cleaning_between_rounds(&["queue:task-0-1"]).await;
+    let opened = execute_by_hand(&mut api, "queue:task-0-1").await;
+    assert_eq!(opened, Err(ApiError::Conflict));
     let service = tokio::spawn(api.run());
     let asked = host_request(&mut far).await;
-    assert!(matches!(asked.call, Call::List(_)));
-    host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+    assert!(matches!(asked.call, Call::List(_)), "the open went out");
+    host_answer(&mut far, asked.id, Ok(live_sessions(&["queue:task-0-1"]))).await;
     let close = host_request(&mut far).await;
-    assert_eq!(closed_session(&close.call), "task-0-1");
+    assert_eq!(closed_session(&close.call), "queue:task-0-1");
     service.abort();
 }
 
@@ -2004,8 +2018,8 @@ async fn a_full_host_keeps_the_task_until_a_slot_is_free() {
     host.close(&other).await.unwrap();
     api.service.queue_retry_due = None;
     api.service.settle_runs().await.unwrap();
-    assert_eq!(session_ids(&host), ["task-0-1"]);
-    api.service.active("task-0-1").unwrap();
+    assert_eq!(session_ids(&host), ["queue:task-0-1"]);
+    api.service.active("queue:task-0-1").unwrap();
     assert!(queue.finished().is_empty());
     assert_eq!(queue.queued(), 2);
     peer.abort();
@@ -2029,7 +2043,7 @@ async fn a_task_a_full_host_refused_does_not_open_while_the_queue_is_stopped() {
     // Enabled again, the queue goes on with the same task and the same attempt.
     queue.enabled.store(true, SeqCst);
     api.service.dispatch_queue(&queue_01(), None).await.unwrap();
-    assert_eq!(session_ids(&host), ["task-0-1"]);
+    assert_eq!(session_ids(&host), ["queue:task-0-1"]);
     assert_eq!(queue.queued(), 1);
     peer.abort();
 }
@@ -2096,8 +2110,8 @@ async fn a_restart_waits_for_a_session_still_being_opened() {
     opening.await.unwrap().unwrap();
     recover(&mut api).await;
     assert!(!api.service.reconcile_pending);
-    api.service.active("task-0-1").unwrap();
-    assert_eq!(session_ids(&host), ["task-0-1"]);
+    api.service.active("queue:task-0-1").unwrap();
+    assert_eq!(session_ids(&host), ["queue:task-0-1"]);
     assert_eq!(queue.queued(), 1);
     assert!(queue.finished().is_empty());
     peer.abort();
@@ -2120,7 +2134,7 @@ async fn a_leftover_session_still_being_opened_is_closed_first() {
     assert!(!service.is_finished());
     drop(release);
     opening.await.unwrap().unwrap();
-    until(|| queue.queued() == 0 && session_ids(&host) == ["task-1-1"]).await;
+    until(|| queue.queued() == 0 && session_ids(&host) == ["queue:task-1-1"]).await;
     service.abort();
     peer.abort();
 }
