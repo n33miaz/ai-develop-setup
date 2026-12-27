@@ -363,7 +363,6 @@ fn end_of_options_marker_is_skipped_by_builtins() {
 fn shell_option_values_are_not_taken_for_the_script() {
     for_every_role(
         &[
-            "bash --rcfile /dev/null -c 'gh pr merge'",
             "bash -o pipefail -c 'gh pr merge'",
             "bash -eo pipefail -c 'gh pr merge'",
             "bash -c -x 'gh pr merge'",
@@ -1307,7 +1306,7 @@ fn a_script_operand_that_is_not_literal_is_unread() {
             "bash tools/check.sh \"$label\"",
             "X=\"$y\" bash tools/check.sh",
             "source ./x.sh",
-            "env A=\"$x\" ls \"$y\"",
+            "env A=1 ls \"$y\"",
         ],
         Dialect::Posix,
         None,
@@ -1348,7 +1347,6 @@ fn a_device_is_not_an_ordinary_file_however_it_is_written() {
             "git commit -F ../notes",
             "bash ./dev/check.sh",
             "bash /dev/stdin <<'EOF'\ngit status\nEOF",
-            "bash --rcfile /dev/null -c ls",
         ],
         Dialect::Posix,
         None,
@@ -1456,6 +1454,117 @@ fn every_way_to_give_a_shell_its_script_is_read() {
             "bash -norc tools/check.sh",
             "cmd /d /s /c 'git status'",
         ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_program_word_that_is_not_literal_is_unread() {
+    for_every_role(
+        &[
+            "bash$(printf ' -c') 'gh pr merge 1'",
+            "bash${x} 'gh pr merge 1'",
+            "env$(printf ' -S') 'gh pr merge 1'",
+            "source$(printf ' tools/commit-as-agent.sh')",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "bash -c 'git status'",
+            "bash tools/check.sh \"$x\"",
+            "bash -c 'bash tools/check.sh' _ \"$x\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn every_word_of_env_up_to_its_command_is_literal() {
+    for_every_role(
+        &[
+            "env -u $(printf 'FOO gh pr merge 1')",
+            "env -C $(printf '. gh pr merge 1')",
+            "env A=$(printf '1 gh pr merge 1')",
+            "env a.b=1 A=$(printf '1 gh pr merge 1')",
+            "env -- A=$(printf '1 gh pr merge 1')",
+            "env A=\"$x\" ls",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "env -u FOO git status",
+            "env -C . git status",
+            "env A=1 git status",
+            "env a.b=1 git status",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_double_dash_ends_the_options_of_env() {
+    for_every_role(
+        &["env -- ls", "env -- git status", "env -i -- A=1 git status"],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &["env -- gh pr merge 1", "env -- A=1 gh pr merge 1"],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+}
+
+#[test]
+fn a_shell_or_wrapper_that_xargs_completes_is_unread() {
+    for_every_role(
+        &[
+            "echo 'gh pr merge 1' | xargs -I % sh -c %",
+            "echo 'tools/commit-as-agent.sh' | xargs -I % bash %",
+            "echo '; gh pr merge 1' | xargs pwsh -Command echo",
+            "echo 'gh pr merge 1' | xargs env A=1",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "echo a.rs | xargs git add",
+            "echo a.rs | xargs -I % cp % .",
+            "sh -c 'git status'",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &["pwsh -File tools/check.ps1", "pwsh -Command echo"],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn a_startup_file_is_not_on_the_list_of_a_shell() {
+    for name in ["--rcfile", "-rcfile", "--init-file", "-init-file"] {
+        for script in ["git status", "gh pr merge"] {
+            let command = format!("bash {name} /dev/null -i -c '{script}'");
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+        // The file is still named when it is a forbidden script.
+        let command = format!("bash {name} tools/commit-as-agent.sh -i -c 'git status'");
+        let found = run(Role::Worker, true, &command, Dialect::Posix);
+        let refused = [Some(Rule::AgentIdentity), Some(Rule::UnparsedCommand)];
+        assert!(refused.contains(&found), "{command} {found:?}");
+    }
+    for_every_role(
+        &["bash -i -c 'git status'", "bash --norc -c 'git status'"],
         Dialect::Posix,
         None,
     );

@@ -307,32 +307,37 @@ fn after_marker(args: &[String]) -> &[String] {
     }
 }
 
-/// Whether `env` has an option that is not known or not literal.
-fn env_unread(args: &[String], literal: &[bool]) -> bool {
-    let mut rest = args.iter().zip(literal);
-    while let Some((arg, literal)) = rest.next() {
-        match read_option(arg, ENV) {
-            _ if is_assignment(arg) => {}
-            (_, None, _) => return true,
-            _ if !literal => return true,
-            (_, Some(Takes::Text), None) => _ = rest.next(),
-            _ if arg.starts_with('-') => {}
-            _ => break,
-        }
-    }
-    false
-}
-
-/// What a shell was asked to run, by its place in the arguments.
+/// What a program was asked to run, by its place in the arguments.
 enum Operand {
     Text(Range<usize>),
     File(usize),
     Input,
+    /// A command that is read on its own; the arguments up to here choose it.
+    Command(usize),
+}
+
+fn env_operand(args: &[String], unread: &mut bool) -> Operand {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            rest.find(|arg| !arg.contains('='));
+            break;
+        }
+        match read_option(arg, ENV) {
+            (_, None, _) => *unread = true,
+            (_, Some(Takes::Text), None) => _ = rest.next(),
+            _ if arg.starts_with('-') || arg.contains('=') => {}
+            _ => break,
+        }
+    }
+    Operand::Command(args.len() - rest.len())
 }
 
 fn posix_operand(args: &[String], unread: &mut bool) -> Operand {
     const SWITCHES: &str = "debugger help login noediting noprofile norc posix restricted verbose \
                             version";
+    // `r` is left out, so that `-rcfile` is not taken for a cluster.
+    const LETTERS: &str = "acefhiklmnopstuvxBCEHOPT";
     let mut rest = args.iter();
     let (mut runs_text, mut reads_input) = (false, false);
     let mut operand = None;
@@ -347,15 +352,12 @@ fn posix_operand(args: &[String], unread: &mut bool) -> Operand {
         }
         // bash also takes a long name after one dash.
         let name = arg.trim_start_matches('-');
-        if matches!(name, "rcfile" | "init-file") {
-            let ordinary = |file: &String| file == "/dev/null" || source(file) == Some(file);
-            *unread |= !rest.next().is_some_and(ordinary);
-        } else if arg.starts_with("--") || SWITCHES.split(' ').any(|switch| switch == name) {
-            *unread |= SWITCHES.split(' ').all(|switch| switch != name);
-        } else {
-            runs_text |= name.contains('c');
-            reads_input |= name.contains('s');
-            for _ in name.chars().filter(|&c| c == 'o' || c == 'O') {
+        if SWITCHES.split(' ').all(|switch| switch != name) {
+            let letters = &arg[1..];
+            *unread |= !letters.chars().all(|c| LETTERS.contains(c));
+            runs_text |= letters.contains('c');
+            reads_input |= letters.contains('s');
+            for _ in letters.matches(['o', 'O']) {
                 rest.next();
             }
         }
@@ -463,7 +465,8 @@ struct Scope {
     dialect: Dialect,
     /// How much deeper the scripts it starts may go.
     depth: u32,
-    nested: bool,
+    /// For a nested script, whether a command that starts it expands or substitutes.
+    outer: Option<bool>,
     /// The commands outside `QUIET`, which may write a file.
     loud: Vec<usize>,
     /// Some command has a trailer among its words.
@@ -526,7 +529,7 @@ impl RolePolicy {
         call.decision()
     }
 
-    /// `outer`: for a nested script, whether a command that starts it expands or substitutes.
+    /// `outer`: see `Scope`.
     fn script(
         &self,
         call: &mut Call,
@@ -550,7 +553,7 @@ impl RolePolicy {
         let scope = Scope {
             dialect,
             depth,
-            nested: outer.is_some(),
+            outer,
             loud: (commands.filter(|(_, words)| !quiet(bare(words))))
                 .map(|(i, _)| i)
                 .collect(),
@@ -560,7 +563,7 @@ impl RolePolicy {
         let script = &scope.script;
         for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
-            let mut given = outer == Some(true);
+            let mut given = false;
             let Some(first) = words.first() else {
                 continue;
             };
@@ -652,15 +655,15 @@ impl RolePolicy {
     /// This judges the text of a command before it runs: it does not run or simulate a shell, and
     /// what the file of `-F` or `-t`, or the other commit of `-C`, `-c`, `--fixup` or `--squash`,
     /// holds is not known here.
-    /// `given`: something outside the text of the script may complete it.
+    /// `given`: `xargs` adds or replaces words of it.
     fn commit(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
             return;
         };
         let script = &scope.script;
-        let file = !scope.nested && !script.writes && scope.loud.iter().all(|&i| i == at);
+        let file = scope.outer.is_none() && !script.writes && scope.loud.iter().all(|&i| i == at);
         let input = script.input[at] == Some(true);
-        let mut unread = given || script.literal[at].contains(&false);
+        let mut unread = given || scope.outer == Some(true) || script.literal[at].contains(&false);
         let text = args.iter().chain(&script.bodies);
         let mut text: Vec<&str> = text.map(String::as_str).collect();
         // Read as git does, so that the value of one option is never taken for another.
@@ -694,8 +697,8 @@ impl RolePolicy {
         }
     }
 
-    /// Commands handed to another shell, to `eval` or run from a script file. A script that is not
-    /// literal text is unread, whatever it seems to hold.
+    /// Commands handed to a shell, `eval` or `env`, or in a script file. They are read only when each
+    /// word up to the operand is literal, `xargs` completes none and every option is on its list.
     fn nested(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some((first, args)) = words.split_first() else {
             return;
@@ -703,19 +706,15 @@ impl RolePolicy {
         let (script, dialect, depth) = (&scope.script, scope.dialect, scope.depth);
         let name = program(first);
         let literal = &script.literal[at];
-        let completed = given;
-        let given = given || literal.contains(&false);
-        let literal = &literal[literal.len() - args.len()..];
+        let expands = scope.outer == Some(true) || literal.contains(&false);
+        let literal = &literal[literal.len() - words.len()..];
         let unread = &mut call.unread;
         let (inner, operand) = match name.as_str() {
             "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
-            "pwsh" | "powershell" => {
-                let runs_text = name == "powershell";
-                (
-                    Dialect::Powershell,
-                    powershell_operand(args, runs_text, unread),
-                )
-            }
+            "pwsh" | "powershell" => (
+                Dialect::Powershell,
+                powershell_operand(args, name == "powershell", unread),
+            ),
             "cmd" => (Dialect::Powershell, cmd_operand(args, unread)),
             "eval" | "iex" | "invoke-expression" => {
                 let mut text = after_marker(args);
@@ -728,13 +727,11 @@ impl RolePolicy {
                 (dialect, Operand::Text(args.len() - text.len()..args.len()))
             }
             "source" | "." => match after_marker(args) {
-                [] => return,
+                // Without a file `.` is mostly the folder given to another command.
+                [] => return *unread |= !literal[0],
                 rest => (dialect, Operand::File(args.len() - rest.len())),
             },
-            "env" => {
-                *unread |= env_unread(args, literal);
-                return;
-            }
+            "env" => (dialect, env_operand(args, unread)),
             _ => return,
         };
         // What comes after the operand is given to the script and does not choose it.
@@ -742,19 +739,21 @@ impl RolePolicy {
             Operand::Text(range) => range.end,
             Operand::File(at) => at + 1,
             Operand::Input => args.len(),
+            Operand::Command(end) => *end,
         };
-        *unread |= literal[..end].contains(&false);
+        *unread |= given || literal[..=end].contains(&false);
         // `cmd` expands `%NAME%` and `!NAME!`.
-        let given = |text: &str| Some(given || (name == "cmd" && text.contains(['%', '!'])));
+        let outer = |text: &str| Some(expands || (name == "cmd" && text.contains(['%', '!'])));
         match operand {
+            Operand::Command(_) => {}
             Operand::Text(range) => {
                 let text = args[range.clone()].join(" ");
                 let empty = args[range].iter().any(String::is_empty);
                 *unread |= text.is_empty() || empty;
-                self.script(call, &text, inner, depth, given(&text));
+                self.script(call, &text, inner, depth, outer(&text));
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
                 if name == "cmd" && text.contains('^') {
-                    self.script(call, &text.replace('^', ""), inner, depth, given(&text));
+                    self.script(call, &text.replace('^', ""), inner, depth, outer(&text));
                 }
             }
             Operand::File(at) if source(&args[at]) != Some("-") => {
@@ -768,12 +767,12 @@ impl RolePolicy {
             Operand::File(_) | Operand::Input => {
                 let literal = script.input[at] == Some(true);
                 // A shell that is the whole command, as in `bash --version`, is given no script.
-                let given_script = scope.nested || script.commands.len() > 1;
+                let given_script = scope.outer.is_some() || script.commands.len() > 1;
                 let given_input = script.input[at].is_some() || !script.bodies.is_empty();
-                *unread |= completed || !literal && (given_script || given_input);
+                *unread |= !literal && (given_script || given_input);
                 for body in &script.bodies {
-                    let given = given(body).map(|given| given || !literal);
-                    self.script(call, body, inner, depth, given);
+                    let outer = outer(body).map(|expands| expands || !literal);
+                    self.script(call, body, inner, depth, outer);
                 }
             }
         }
