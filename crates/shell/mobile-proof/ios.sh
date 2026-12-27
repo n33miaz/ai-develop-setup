@@ -34,10 +34,11 @@ layout() {
 # Waits until the text shows with the shape `$1`, portrait or landscape, counting from `$2`. Leaves the picture,
 # upright, in `$1.png` and the time in `drawn`. The screenshot of a turned device comes sideways.
 wait_drawn() {
-  local shape=$1 start=$2 deadline=$((SECONDS + $3)) frames found="" turned frame before="" at took status=0
+  local shape=$1 start=$2 frames found="" turned frame before="" at="" took status=0
   frames=$(mktemp -d "$work/$shape.XXXX")
   # Pictures first, reading later: reading one takes longer than taking it.
-  while [ -z "$found" ] && [ "$SECONDS" -lt "$deadline" ]; do
+  # The first look always happens, even when the launch took the whole limit.
+  while [ -z "$found" ] && { [ -z "$at" ] || [ $(($(now) - start)) -lt $(($3 * 1000)) ]; }; do
     local batch=()
     for _ in 1 2 3 4 5; do
       at=$(printf '%06d' $(($(now) - start)))

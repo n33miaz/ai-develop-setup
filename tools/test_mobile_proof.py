@@ -16,6 +16,8 @@ from workflow_testkit import ROOT, WORKFLOWS
 
 SCRIPTS = ROOT / "crates/shell/mobile-proof"
 TEXT = "To open real terminals"
+# For the cases that wait for the limit to pass. The others get one that no machine reaches, under the 60 s of a run.
+SHORT = {"PROOF_LIMIT_SECONDS": "1"}
 
 
 def png():
@@ -110,7 +112,7 @@ class ProofScriptTest(unittest.TestCase):
             env = {
                 "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": folder, "TMPDIR": str(root / "tmp"),
                 "STATE": folder, "ANDROID_HOME": str(root / "sdk"), "RUNNER_TEMP": str(root / "tmp"),
-                "PROOF_TEXT": TEXT, "PROOF_LIMIT_SECONDS": "1", "SCREEN_TEXT": f"Sample. {TEXT}, start", **env,
+                "PROOF_TEXT": TEXT, "PROOF_LIMIT_SECONDS": "30", "SCREEN_TEXT": f"Sample. {TEXT}, start", **env,
             }
             arguments = [str(root / argument) for argument in arguments]
             done = subprocess.run(
@@ -125,11 +127,11 @@ class ProofScriptTest(unittest.TestCase):
         env = {"CAPTURE": capture, "BREAK_FROM": str(break_from), "CLOSE_FROM": "99", "NO_SIZE": "", "BROKEN": "none", "BAD_TREE": "", **env}
         return self.run_proof("android.sh", ["app.apk", "image"], {"adb": before + ADB}, **env)
 
-    def ios(self, before="", reader="", **env):
+    def ios(self, before="", reader="", tools=None, **env):
         swiftc = f"cat >\"${{!#}}\" <<'READER'\n#!/usr/bin/env bash\n{reader}{READER}READER\nchmod +x \"${{!#}}\""
         tools = {
             "xcrun": before + XCRUN, "swiftc": swiftc, "sips": SIPS, "stat": "echo 1",
-            **dict.fromkeys(("ditto", "open", "perl", "osascript"), ""),
+            **dict.fromkeys(("ditto", "open", "perl", "osascript"), ""), **(tools or {}),
         }
         env = {
             "APP_PID": str(os.getpid()), "NO_SHOT": "none", "NO_TURN": "", "BLIND": "1", "BROKEN": "none",
@@ -176,7 +178,7 @@ class ProofScriptTest(unittest.TestCase):
         for capture in ("fails", "empty", "text", "signature", "cut", "damaged"):
             with self.subTest(capture):
                 self.assert_failed(
-                    self.android(capture, SCREEN_TEXT="x"), "the interface text did not appear in 1 s"
+                    self.android(capture, SCREEN_TEXT="x", **SHORT), "the interface text did not appear in 1 s"
                 )
                 self.assert_failed(self.android(capture), "no picture in portrait")
                 self.assert_failed(self.android(capture, 2), "no picture in landscape")
@@ -209,7 +211,9 @@ class ProofScriptTest(unittest.TestCase):
                 self.assert_stopped_at(self.ios(**env), command)
 
     def test_ios_says_when_the_reader_fails(self):
-        answer = self.ios(READ_ERROR="1")
+        # The limit is over before the first look, which happens all the same.
+        late = '[[ "$*" != *"simctl launch"* ]] || /bin/sleep 1\n'
+        answer = self.ios(before=late, READ_ERROR="1", **SHORT)
         self.assertIn("the reader of the pictures failed (2)", answer[1])
         self.assert_failed(answer, "the interface text or its picture did not appear in 1 s")
 
@@ -231,7 +235,7 @@ class ProofScriptTest(unittest.TestCase):
         self.assertEqual(self.ios(NO_TURN="0")[0], 1)
 
     def test_ios_says_when_the_text_never_shows(self):
-        self.assert_failed(self.ios(SCREEN_TEXT=""), "the interface text or its picture did not appear in 1 s")
+        self.assert_failed(self.ios(SCREEN_TEXT="", **SHORT), "the interface text or its picture did not appear in 1 s")
 
     def interval(self, result):
         line = next(line for line in result if line.startswith("start to drawn interface: "))
@@ -243,21 +247,28 @@ class ProofScriptTest(unittest.TestCase):
 
     def test_android_rejects_a_text_seen_after_the_limit(self):
         slow = '[[ "$*" != *"cat /sdcard/ui.xml"* ]] || /bin/sleep 2\n'
-        self.assert_failed(self.android(before=slow), "the interface text did not appear in 1 s")
+        self.assert_failed(self.android(before=slow, **SHORT), "the interface text did not appear in 1 s")
 
     def test_ios_rejects_a_picture_taken_after_the_limit(self):
         slow = '[[ "$*" != *screenshot* ]] || /bin/sleep 2\n'
-        self.assert_failed(self.ios(before=slow), "the interface text or its picture did not appear in 1 s")
+        self.assert_failed(self.ios(before=slow, **SHORT), "the interface text or its picture did not appear in 1 s")
+
+    def test_ios_counts_the_limit_only_with_its_own_clock(self):
+        # That clock stands still while the first look, without the text, crosses a second of the machine.
+        clock = f'[[ "$*" != *time.time* ]] || {{ echo 1000; exit; }}\nexec "{sys.executable}" "$@"'
+        second_look = '[ "$1" = --layout ] || [ -e "$STATE/looked" ] || { : >"$STATE/looked"; /bin/sleep 1; exit 1; }\n'
+        code, result, _ = self.ios(reader=second_look, tools={"python3": clock}, **SHORT)
+        self.assertEqual((code, result[-1]), (0, "OPENED"), result)
 
     def test_android_interval_starts_at_zero_without_a_look_that_missed(self):
         slow = '[[ "$*" != *"am start"* ]] || /bin/sleep 1\n'
-        code, result, _ = self.android(before=slow, PROOF_LIMIT_SECONDS="10")
+        code, result, _ = self.android(before=slow)
         self.assertEqual(code, 0, result)
         self.assertEqual(self.interval(result)[0], 0, result)
 
     def test_ios_interval_ends_when_the_picture_was_taken(self):
         slow = '[[ "$*" != *screenshot* ]] || /bin/sleep 0.5\n'
-        code, result, _ = self.ios(before=slow, PROOF_LIMIT_SECONDS="10")
+        code, result, _ = self.ios(before=slow)
         self.assertEqual(code, 0, result)
         self.assertGreaterEqual(self.interval(result)[1], 500, result)
 
@@ -287,7 +298,7 @@ class ProofScriptTest(unittest.TestCase):
             '[[ "$*" != *screenshot*/portrait.????/* ]] || [ -e "$STATE/failed" ] || '
             '{ : >"$STATE/failed"; echo >"${!#}"; exit 1; }\n'
         )
-        code, result, _ = self.ios(before=late + failed_once, PROOF_LIMIT_SECONDS="10")
+        code, result, _ = self.ios(before=late + failed_once)
         self.assertEqual(code, 0, result)
         self.assertEqual(self.interval(result)[0], 0, result)
 
