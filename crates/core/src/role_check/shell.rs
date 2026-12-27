@@ -114,7 +114,7 @@ fn is_quoted_cat(word: &str) -> bool {
 const NEST_LIMIT: u32 = 32;
 
 /// PowerShell treats typographic quotes as the ASCII ones.
-pub(super) fn ascii_quote(c: char) -> char {
+fn ascii_quote(c: char) -> char {
     match c {
         '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
         '\u{201c}' | '\u{201d}' | '\u{201e}' => '"',

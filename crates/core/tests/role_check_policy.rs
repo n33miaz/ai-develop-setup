@@ -397,7 +397,7 @@ fn text_for_cmd_is_read_only_without_special_characters() {
             "cmd /c git commit -m fix",
             "cmd /c 'git add a.rs & git commit -m fix'",
             "cmd /c 'bash tools/check.sh'",
-            "cmd /c 'env A=1 git status'",
+            "cmd /c 'env -i git status'",
         ],
         Dialect::Powershell,
         None,
@@ -1450,12 +1450,8 @@ fn an_option_is_known_only_when_it_fits_one_name() {
 }
 
 #[test]
-fn every_start_of_a_powershell_option_is_read() {
-    for start in ["/", "'\u{2013}'", "'\u{2014}'", "'\u{2015}'", "' -'"] {
-        let option = match start.strip_suffix('\'') {
-            Some(start) => format!("{start}c'"),
-            None => format!("{start}c"),
-        };
+fn both_starts_of_a_powershell_option_are_read() {
+    for option in ["-c", "/c"] {
         let merge = format!("pwsh {option} 'gh pr merge'");
         for_every_role(&[&merge], Dialect::Powershell, Some(Rule::DirectMerge));
         let commit = format!("pwsh {option} 'git commit -m $x'");
@@ -1505,7 +1501,6 @@ fn a_powershell_option_is_read_only_by_its_full_name() {
             "-w Hidden",
             "-WindowStyle Hidden",
             "-wd src",
-            "-WorkingDirectory src",
             "-InputFormat Text",
             "-OutputFormat Text",
             "-CustomPipeName a",
@@ -1930,6 +1925,191 @@ fn a_long_name_after_two_dashes_is_read_after_the_letters() {
             "dash -x --posix -c 'git status'",
         ],
         Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+fn in_both_dialects(commands: &[&str], expected: Option<Rule>) {
+    for dialect in [Dialect::Posix, Dialect::Powershell] {
+        for_every_role(commands, dialect, expected);
+    }
+}
+
+#[test]
+fn the_accepted_calls_of_cmd_are_read() {
+    in_both_dialects(
+        &[
+            "cmd",
+            "cmd /c git status",
+            "cmd.exe /C 'git status'",
+            "cmd /k git status",
+            "cmd /d /s /c 'git status'",
+            "cmd /a /q /u /c git status",
+            "cmd /e:on /f:off /V:ON /c git status",
+        ],
+        None,
+    );
+    in_both_dialects(
+        &["cmd /d /s /c 'gh pr merge 1'", "cmd /k gh pr merge 1"],
+        Some(Rule::DirectMerge),
+    );
+    // Git Bash turns a doubled slash into one.
+    for_every_role(&["cmd //d //c 'git status'"], Dialect::Posix, None);
+}
+
+#[test]
+fn any_other_call_of_cmd_is_unread() {
+    in_both_dialects(
+        &[
+            "cmd foo /c 'git status'",
+            "cmd foo /k 'git status'",
+            "cmd foo",
+            "cmd tools/check.cmd",
+            "cmd -c 'git status'",
+            "cmd /a:/c 'git status'",
+            "cmd /d/c 'git status'",
+            "cmd /cgit status",
+            "cmd '/c git status'",
+            "cmd '/d ' /c 'git status'",
+            "cmd /a:on /c 'git status'",
+            "cmd /e /c 'git status'",
+            "cmd /e:/c 'git status'",
+            "cmd /v:onx /c 'git status'",
+            "cmd /t:0a /c 'git status'",
+            "cmd /x /c 'git status'",
+            "cmd / /c 'git status'",
+            "cmd ///c 'git status'",
+            "cmd '' /c 'git status'",
+            // `/k` goes on to read the standard input.
+            "echo 'gh pr merge 1' | cmd /k ver",
+        ],
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &["cmd //c 'git status'"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn the_accepted_commands_in_text_for_cmd_are_read() {
+    for text in [
+        "echo a",
+        "ECHO a & ver",
+        "cd src && dir /b *.rs",
+        "type notes.txt | git status",
+        "git status",
+        "C:\\tools\\git.exe status",
+        "gh pr view 1",
+        "timeout 5 git status",
+        "cmd /c git status",
+        "powershell -NoProfile -File check.ps1",
+    ] {
+        in_both_dialects(&[&format!("cmd /c '{text}'")], None);
+    }
+    in_both_dialects(
+        &[
+            "cmd /c 'cd src & gh pr merge 1'",
+            "cmd /c 'cmd /c gh pr merge 1'",
+        ],
+        Some(Rule::DirectMerge),
+    );
+}
+
+#[test]
+fn any_other_command_in_text_for_cmd_is_unread() {
+    for text in [
+        "cmd= /c git status",
+        "cmd.exe= /c git status",
+        "cmd.exe=/c git status",
+        "cmd.exe/c git status",
+        "git, status",
+        "git; status",
+        "git status a=b",
+        "call git status",
+        "if exist . git status",
+        "if a.b==a.b git status",
+        "if git status",
+        "for git status",
+        "start git status",
+        "start/b git status",
+        "start/d/git gh pr merge 1",
+        "echo a & call git status",
+        "echo.a",
+        "set a",
+        "unknown-tool a",
+        "echo ${a & gh pr merge 1}",
+        "echo {a & ver}",
+        "echo $a",
+        "echo a\u{a0}b",
+    ] {
+        in_both_dialects(&[&format!("cmd /c '{text}'")], Some(Rule::UnparsedCommand));
+    }
+    in_both_dialects(
+        &["cmd /c call git status", "cmd /c cmd= /c git status"],
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn the_accepted_options_of_each_powershell_are_read() {
+    for program in ["powershell", "pwsh", "powershell.exe"] {
+        for options in [
+            "-NoProfile -Command 'git status'",
+            "-NoProfile -File tools/check.ps1 -Any --value",
+            "/NoProfile /NonInteractive /NoLogo /c 'git status'",
+            "-ExecutionPolicy Bypass -NoProfile -c git status",
+        ] {
+            in_both_dialects(&[&format!("{program} {options}")], None);
+        }
+        let merge = format!("{program} -NoProfile -Command 'gh pr merge 1'");
+        in_both_dialects(&[&merge], Some(Rule::DirectMerge));
+    }
+    in_both_dialects(&["pwsh -WorkingDirectory src -File check.ps1"], None);
+}
+
+#[test]
+fn any_other_start_of_a_powershell_option_is_unread() {
+    let starts = [
+        "/-",
+        "//",
+        "--",
+        "-/",
+        "/\u{2013}",
+        "-\u{2013}",
+        "\u{2013}",
+        "\u{2014}",
+        "\u{2015}",
+        " -",
+        " /",
+    ];
+    for program in ["powershell", "pwsh"] {
+        for start in starts {
+            for options in [
+                format!("'{start}ExecutionPolicy' '; git status'"),
+                format!("'{start}File' '; git status'"),
+                format!("'{start}NoLogo' -File 'x; git status'"),
+                format!("'{start}Command' 'git status'"),
+            ] {
+                in_both_dialects(
+                    &[&format!("{program} -NoProfile {options}")],
+                    Some(Rule::UnparsedCommand),
+                );
+            }
+        }
+        // What is seen in a call that is not read is still named first.
+        let merge = format!("{program} /-NoLogo -Command 'gh pr merge 1'");
+        in_both_dialects(&[&merge], Some(Rule::DirectMerge));
+        for option in ["-", "/", "-?", "-1", "-File:x.ps1"] {
+            in_both_dialects(
+                &[&format!("{program} {option} -Command 'git status'")],
+                Some(Rule::UnparsedCommand),
+            );
+        }
+    }
+    in_both_dialects(
+        &["powershell -WorkingDirectory src -File check.ps1"],
         Some(Rule::UnparsedCommand),
     );
 }

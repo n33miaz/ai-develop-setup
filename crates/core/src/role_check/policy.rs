@@ -7,7 +7,7 @@ use std::ops::Range;
 use serde::{Deserialize, Deserializer, de};
 
 use super::event::EventSettings;
-use super::shell::{Dialect, PREFIX, Script, ascii_quote, parse};
+use super::shell::{Dialect, PREFIX, Script, parse};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
@@ -27,6 +27,24 @@ const QUIET: [&str; 8] = [
     "remove-item",
     "rm",
     "set-location",
+];
+
+/// What may start a command in the text for `cmd`, beside the programs of the configuration: the
+/// builtins that start nothing, then the programs with rules of their own here.
+const CMD_BUILTINS: [&str; 10] = [
+    "cd", "chdir", "cls", "dir", "echo", "md", "mkdir", "type", "ver", "vol",
+];
+const PROGRAMS: [&str; 10] = [
+    "bash",
+    "cmd",
+    "dash",
+    "env",
+    "git",
+    "ksh",
+    "powershell",
+    "pwsh",
+    "sh",
+    "zsh",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -415,26 +433,37 @@ fn posix_operand(
     }
 }
 
-/// The name of the PowerShell option `arg`: one start, then at most one more dash.
+/// The name of the PowerShell option `arg`: one `-` or `/`, then a letter. It is empty for any
+/// other word that PowerShell may take for an option.
 fn powershell_option(arg: &str) -> Option<String> {
-    const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '\u{2015}'];
-    let arg = arg.trim().to_ascii_lowercase();
-    let name = arg.strip_prefix(DASHES).or_else(|| arg.strip_prefix('/'))?;
-    Some(name.strip_prefix(DASHES).unwrap_or(name).to_owned())
+    const STARTS: [char; 5] = ['-', '/', '\u{2013}', '\u{2014}', '\u{2015}'];
+    let name =
+        (arg.strip_prefix(['-', '/'])).filter(|n| n.starts_with(|c: char| c.is_alphabetic()));
+    let option = arg.trim_start().starts_with(STARTS);
+    option.then(|| name.unwrap_or_default().to_ascii_lowercase())
 }
 
-/// The options are those that `pwsh` and `powershell` read in the same way, by their full names.
-/// `runs_text`: an operand without an option is a command and not a file.
-fn powershell_operand(args: &[String], runs_text: bool, unread: &mut bool) -> Operand {
+/// `shell`: `pwsh` or `powershell`, each with its own options, by their full names.
+fn powershell_operand(shell: &str, args: &[String], unread: &mut bool) -> Operand {
+    // The options without a value, then those whose value is the next word.
+    let (switches, valued): (&[&str], &[&str]) = match shell {
+        "pwsh" => (
+            &["nologo", "noninteractive", "noprofile"],
+            &["executionpolicy", "workingdirectory"],
+        ),
+        _ => (
+            &["nologo", "noninteractive", "noprofile"],
+            &["executionpolicy"],
+        ),
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let at = args.len() - rest.len();
         let Some(option) = powershell_option(arg) else {
-            let text = Operand::Text(at - 1..args.len());
-            return if runs_text {
-                text
-            } else {
-                Operand::File(at - 1)
+            // Only `pwsh` takes an operand without an option for a file.
+            return match shell {
+                "pwsh" => Operand::File(at - 1),
+                _ => Operand::Text(at - 1..args.len()),
             };
         };
         match option.as_str() {
@@ -445,26 +474,35 @@ fn powershell_operand(args: &[String], runs_text: bool, unread: &mut bool) -> Op
                 };
             }
             "file" => return (rest.next()).map_or(Operand::Input, |_| Operand::File(at)),
-            "executionpolicy" => _ = rest.next(),
-            "nologo" | "noninteractive" | "noprofile" => {}
-            _ => *unread = true,
+            name if valued.contains(&name) => _ = rest.next(),
+            name => *unread |= !switches.contains(&name),
         }
     }
     Operand::Input
 }
 
-fn cmd_operand(args: &[String], unread: &mut bool) -> Operand {
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
+/// `doubled`: the caller is a POSIX shell, where Git Bash turns `//c` into `/c`.
+fn cmd_operand(
+    args: &[String],
+    doubled: bool,
+    others: &mut Vec<Operand>,
+    unread: &mut bool,
+) -> Operand {
+    const SWITCHES: [&str; 11] = [
+        "/a", "/d", "/q", "/s", "/u", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off",
+    ];
+    for (at, arg) in args.iter().enumerate() {
         let flag = arg.to_ascii_lowercase();
-        if matches!(flag.as_str(), "/c" | "/k" | "//c" | "//k") {
-            return Operand::Text(args.len() - rest.len()..args.len());
+        let flag = match flag.strip_prefix('/') {
+            Some(single) if doubled && single.starts_with('/') => single,
+            _ => &flag,
+        };
+        if matches!(flag, "/c" | "/k") {
+            // After the text of `/k` the input is read too.
+            others.extend((flag == "/k").then_some(Operand::Input));
+            return Operand::Text(at + 1..args.len());
         }
-        if !flag.starts_with(['/', '-']) {
-            return Operand::File(args.len() - rest.len() - 1);
-        }
-        let name = flag.trim_start_matches('/').split(':').next();
-        *unread |= !name.is_some_and(|n| n.len() == 1 && "adefqstuv".contains(n));
+        *unread |= !SWITCHES.contains(&flag);
     }
     Operand::Input
 }
@@ -554,10 +592,10 @@ impl RolePolicy {
             return;
         };
         let script = parse(input, dialect, DEPTH);
-        // `cmd` has its own meaning for these, and drops a `,` or `=` before a program.
-        let differs = |c| "'\"#`^%!@()<>".contains(ascii_quote(c));
-        let unnamed = |literal: &Vec<bool>| literal.first() == Some(&false);
-        call.unread |= cmd && (input.contains(differs) || script.literal.iter().any(unnamed));
+        // `cmd` gives any other character a meaning of its own, or may do so.
+        let plain = |c: char| c.is_alphanumeric() || " \t\n&|-_./:+\\*?~".contains(c);
+        call.unread |= cmd
+            && !(input.chars().all(plain) && script.commands.iter().all(|c| self.starts_known(c)));
         call.unread |= script.incomplete;
         let patterns = QUIET.map(|c| c.split(' ').map(str::to_owned).collect());
         let quiet = |words: &[String]| {
@@ -601,6 +639,21 @@ impl RolePolicy {
                 self.nested(call, words, &scope, at, given);
             }
         }
+    }
+
+    /// Whether a command in the text for `cmd` starts with a word that is known there.
+    fn starts_known(&self, words: &[String]) -> bool {
+        let Some(first) = words.first() else {
+            return true;
+        };
+        let name = program(first);
+        let listed = self.merge_commands.iter().chain(&self.publish_commands);
+        // `cmd` ends the name of a builtin at a slash, as in `start/b`.
+        let known = PROGRAMS.contains(&name.as_str())
+            || self.wrappers.contains(&name)
+            || listed.filter_map(|c| c.first()).any(|p| program(p) == name);
+        CMD_BUILTINS.contains(&first.to_ascii_lowercase().as_str())
+            || (known && !first.contains('/'))
     }
 
     /// The arguments after the subcommands of `pattern`, when `words` runs it.
@@ -728,11 +781,12 @@ impl RolePolicy {
                 let operand = posix_operand(&name, args, &mut others, unread);
                 (Dialect::Posix, operand)
             }
-            "pwsh" | "powershell" => (
-                Dialect::Powershell,
-                powershell_operand(args, name == "powershell", unread),
-            ),
-            "cmd" => (Dialect::Powershell, cmd_operand(args, unread)),
+            "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(&name, args, unread)),
+            "cmd" => {
+                let doubled = dialect == Dialect::Posix;
+                let operand = cmd_operand(args, doubled, &mut others, unread);
+                (Dialect::Powershell, operand)
+            }
             "eval" | "iex" | "invoke-expression" => {
                 let mut text = after_marker(args);
                 if dialect == Dialect::Powershell
