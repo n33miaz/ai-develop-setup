@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -527,22 +527,21 @@ fn finish_product<V: Vault + Send + 'static>(
     })
 }
 
+/// Opens the controls of a normal start. `refused` receives the lock of [`refused_start`]: the
+/// daemon goes on without the queue and the approvals, so the lock outlives this call.
 pub(crate) fn open_local_product(
+    directory: &Path,
     config: &StorageConfig,
     vault: impl Vault + Send + Sync + 'static,
     instance: Option<&InstanceLock>,
     workdirs: &[PathBuf],
+    refused: &mut Option<HeldLock>,
 ) -> Result<(ProductLog, crate::product::LocalIdentities), crate::product::StartupError> {
     use crate::product::StartupError;
 
-    // The daemon goes on without the queue and the approvals, so the lock outlives this call.
-    static REFUSED: OnceLock<HeldLock> = OnceLock::new();
-    let directory = vault_directory()?;
-    let opened = open_local_product_in(&directory, config, Arc::new(vault), instance, workdirs);
-    if let Err(StartupError::Audit(ProductLogError::Storage(error))) = &opened
-        && let Some(lock) = refused_start(&directory, *error)
-    {
-        let _ = REFUSED.set(lock);
+    let opened = open_local_product_in(directory, config, Arc::new(vault), instance, workdirs);
+    if let Err(StartupError::Audit(ProductLogError::Storage(error))) = &opened {
+        *refused = refused_start(directory, *error);
     }
     opened
 }
