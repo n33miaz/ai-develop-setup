@@ -159,6 +159,25 @@ fn a_folder_that_the_system_would_complete_is_refused() {
     assert!(!copies.exists() && !Path::new(incomplete).exists());
 }
 
+/// Copies are counted only where `backup` would write them.
+#[test]
+fn a_folder_that_the_system_would_complete_is_not_counted() {
+    let store = open(&private_folder().join("memory.db"));
+    let copies = private_folder();
+    // A root without a drive on Windows, and a drive on the other systems.
+    let incomplete = if cfg!(windows) {
+        &copies.to_str().unwrap()[2..]
+    } else {
+        "D:/copies"
+    };
+    let refused = store.count_copies(&without_code(incomplete.as_ref(), 4));
+    assert_eq!(refused, Err(MemoryError::InvalidField("backup.directory")));
+
+    let absent = without_code(&copies.join("absent"), 4);
+    assert_eq!(store.count_copies(&absent), Ok(Some(0)));
+    assert_eq!(store.count_copies(&policy(&[])), Ok(None));
+}
+
 /// The store has the name of a copy, and the key and the structure of one.
 #[test]
 fn a_store_with_the_name_of_a_copy_stays_and_is_not_counted() {

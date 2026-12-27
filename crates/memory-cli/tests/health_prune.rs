@@ -169,6 +169,18 @@ fn recorder_off(fixture: &Fixture, policy: &str) {
     );
 }
 
+/// A backup folder that is absolute only for another system: a root without a drive on Windows,
+/// and a drive on the other systems.
+fn with_incomplete_folder(fixture: &Fixture) {
+    let folder = if cfg!(windows) {
+        r"\no-such-folder\copies"
+    } else {
+        "D:/copies"
+    };
+    let folder = backup_folder(Path::new(folder));
+    recorder_off(fixture, &format!("[backup]\n{folder}\n"));
+}
+
 /// `count` copies of the store in a new folder, and the policy that names it and keeps one.
 fn with_copies(fixture: &Fixture, count: usize) -> PathBuf {
     let copies = fixture.root.join("copies");
@@ -483,6 +495,7 @@ fn a_store_within_its_limits_is_healthy() {
     let (code, found) = json_of(&fixture, health::answer, &[]);
     assert_eq!(code, DONE);
     let fields = [
+        "backup_directory_refused",
         "backups",
         "breaches",
         "command",
@@ -568,7 +581,7 @@ fn a_removal_tells_the_truth_about_the_copies() {
     let some = "2 backup copies of this store exist and may still have these records";
     let unknown = "backup copies of this store could not be counted";
     type Case = (fn(&Fixture), Value, &'static str, &'static str);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (|_| (), 0.into(), none, "cannot be undone"),
         (
             |fixture| drop(with_copies(fixture, 2)),
@@ -585,6 +598,12 @@ fn a_removal_tells_the_truth_about_the_copies() {
         // No folder is configured.
         (
             |fixture| recorder_off(fixture, ""),
+            Value::Null,
+            unknown,
+            "may be impossible to undo",
+        ),
+        (
+            with_incomplete_folder,
             Value::Null,
             unknown,
             "may be impossible to undo",
@@ -640,6 +659,22 @@ fn without_a_backup_folder_no_copies_are_said_to_be_counted() {
     assert!(!text.contains("copies: 0"), "{text}");
     let (_, found) = json_of(&fixture, health::answer, &[]);
     assert_eq!(found["backups"], Value::Null);
+    assert_eq!(found["backup_directory_refused"], false);
+}
+
+#[test]
+fn a_backup_folder_that_backup_refuses_does_not_stop_the_other_checks() {
+    let fixture = with_old_events();
+    with_incomplete_folder(&fixture);
+    let (code, printed, text) = call(&fixture, health::answer, &[]);
+    assert_eq!((code, printed), (REFUSED, true), "{text}");
+    let told = "Backup copies: not counted: memory: set backup.directory to an absolute path";
+    assert!(text.contains(told), "{text}");
+    assert!(text.contains("StaleObservations: 3 events"), "{text}");
+    let (_, found) = json_of(&fixture, health::answer, &[]);
+    assert_eq!(found["backups"], Value::Null);
+    assert_eq!(found["backup_directory_refused"], true);
+    assert_eq!(found["breaches"][0]["name"], "StaleObservations");
 }
 
 #[test]

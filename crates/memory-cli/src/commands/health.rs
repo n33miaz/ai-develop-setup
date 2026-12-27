@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 
 use ads_core::memory_layers::{Breach, Retention, StoreCounts, exit_code};
+use ads_memory::backup::{self, CopyError};
 use serde_json::{Map, json};
 
 use super::{
@@ -19,16 +20,18 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     let found = memory.store.health(&memory.policy, None, now_ms);
     // As a `Report`, some errors end with 1, which here says that a limit is crossed.
     let (counts, breaches) = found.map_err(|error| failure(FAILED, error))?;
-    let copies = memory.policy.backup_directory().map(|_| counts.backups);
+    let folder = backup::directory(&memory.policy).map_err(CopyError::Location);
+    let copies = matches!(folder, Ok(Some(_))).then_some(counts.backups);
 
     let mut text = format!(
         "Store: {} bytes\nEvents past their limit: {}\n\
          Log files: not counted, because the program has none\n",
         counts.store_bytes, counts.observations_older_than_limit
     );
-    text += &match copies {
-        Some(copies) => format!("Backup copies: {copies}"),
-        None => "Backup copies: not counted, because no backup folder is configured".to_owned(),
+    text += &match &folder {
+        Ok(Some(_)) => format!("Backup copies: {}", counts.backups),
+        Ok(None) => "Backup copies: not counted, because no backup folder is configured".to_owned(),
+        Err(error) => format!("Backup copies: not counted: {error}"),
     };
     if breaches.is_empty() {
         text += "\nNo limit is crossed.";
@@ -60,6 +63,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
         "observations_older_than_limit": counts.observations_older_than_limit,
         "log_files_older_than_limit": null,
         "backups": copies,
+        "backup_directory_refused": folder.is_err(),
         "breaches": crossed,
         "waiting_blocked": blocked.is_some(),
         "needs_recovery_code": needs_code,

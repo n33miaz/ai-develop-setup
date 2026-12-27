@@ -702,14 +702,26 @@ fn restore_with(
     })
 }
 
+/// The backup folder of the policy, `None` when it has none. The policy accepts the paths of every
+/// system, and this one would complete the others, so they are refused.
+pub fn directory(policy: &MemoryLayersPolicy) -> Result<Option<&Path>, BackupError> {
+    let folder = policy.backup_directory().map(Path::new);
+    match folder {
+        Some(folder) if !folder.is_absolute() => Err(BackupError::NotAbsolute),
+        _ => Ok(folder),
+    }
+}
+
 impl Store {
     /// How many valid copies of this store the backup folder has now; `None` without a configured
-    /// folder. Reads every copy whole.
+    /// folder. Reads every copy whole. A folder that `directory` refuses is an error.
     pub fn count_copies(&self, policy: &MemoryLayersPolicy) -> Result<Option<usize>, MemoryError> {
-        let Some(folder) = policy.backup_directory() else {
+        let folder = directory(policy);
+        let folder = folder.map_err(|_| MemoryError::InvalidField("backup.directory"))?;
+        let Some(folder) = folder else {
             return Ok(None);
         };
-        let folder = match ControlDir::open_user_owned(Path::new(folder), false) {
+        let folder = match ControlDir::open_user_owned(folder, false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(0)),
             found => found.map_err(io_error)?,
         };
@@ -752,10 +764,8 @@ impl Store {
         if !Path::new(profile).is_absolute() {
             return Err(MemoryError::InvalidField("profile").into());
         }
-        let directory = policy.backup_directory();
-        // The policy accepts the paths of every system, and this one would complete the others.
-        let directory = directory.map(Path::new).filter(|path| path.is_absolute());
-        let directory = directory.ok_or(CopyError::Location(BackupError::NotAbsolute))?;
+        let directory = directory(policy).and_then(|folder| folder.ok_or(BackupError::NotAbsolute));
+        let directory = directory.map_err(CopyError::Location)?;
         let location = policy.check_backup_location(profile, store_volume.unwrap_or_default());
         location.map_err(CopyError::Location)?;
         let with_code = policy.recovery_code() == RecoveryCode::Required;

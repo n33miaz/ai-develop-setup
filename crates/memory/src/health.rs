@@ -11,7 +11,8 @@ use std::{fs, io};
 impl Store {
     /// Counts for `MemoryLayersPolicy::health`, and the limits it says are crossed. Changes
     /// nothing. `logs` is the folder of the log files, when there is one. Every copy in the
-    /// backup folder is read whole, because only valid ones count.
+    /// backup folder is read whole, because only valid ones count. Without a folder, or with one
+    /// that `backup::directory` refuses, the copies are not counted and `backups` is 0.
     pub fn health(
         &self,
         policy: &MemoryLayersPolicy,
@@ -33,8 +34,10 @@ impl Store {
             let limit = prune::cutoff(now_ms, policy.retention.log_days);
             counts.log_files_older_than_limit = old_files(logs, limit)?;
         }
-        let copies = self.count_copies(policy)?.unwrap_or_default();
-        counts.backups = u32::try_from(copies).unwrap_or(u32::MAX);
+        if backup::directory(policy).is_ok() {
+            let copies = self.count_copies(policy)?.unwrap_or_default();
+            counts.backups = u32::try_from(copies).unwrap_or(u32::MAX);
+        }
         Ok((counts, policy.health(&counts)))
     }
 }
