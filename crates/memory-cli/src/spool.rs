@@ -105,29 +105,67 @@ fn is_unfinished(name: &str) -> bool {
     parts.is_some_and(|(id, _)| is_event(id))
 }
 
-/// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
-pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
-    let entries = match fs::read_dir(home.path().join(FOLDER)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
-        entries => entries.ok()?,
-    };
-    let names = entries.map(|entry| Some(entry.ok()?.file_name()));
-    let names = names.collect::<Option<Vec<_>>>()?;
-    let events = names.iter().filter_map(|name| name.to_str());
-    Some(events.filter(|name| is_event(name)).count())
+/// What opening the folder of the waiting events, or an event in it, finds.
+enum Found<T> {
+    Open(T),
+    /// Another process has it for a moment.
+    Held,
+    Gone,
+    /// It cannot be opened now nor later: a subfolder with the name of an event, for example, or a
+    /// file that another account may reach.
+    Blocked,
 }
 
-/// The folder of the waiting events, when it or an event in it cannot be opened now nor later: a
-/// subfolder with that name, for example, or a file that another account may reach.
+/// The one rule of what can be read as an event, for whoever counts, reports or stores them.
+fn found<T>(opened: io::Result<T>) -> Found<T> {
+    match opened {
+        Ok(open) => Found::Open(open),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Found::Gone,
+        Err(error) if is_held(&error) => Found::Held,
+        Err(_) => Found::Blocked,
+    }
+}
+
+fn find_folder(home: &ControlDir) -> Found<ControlDir> {
+    found(ControlDir::open_user_owned(
+        &home.path().join(FOLDER),
+        false,
+    ))
+}
+
+/// Shared, so that a hook may remove the file meanwhile.
+fn find_file(folder: &ControlDir, name: &str) -> Found<fs::File> {
+    found(folder.open_shared_file(name))
+}
+
+/// How many events wait; `None` when it is not known. Neither an unfinished file nor an entry that
+/// never opens is an event.
+pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
+    let folder = match find_folder(home) {
+        Found::Open(folder) => folder,
+        Found::Gone => return Some(0),
+        Found::Held | Found::Blocked => return None,
+    };
+    let mut events = 0;
+    for entry in fs::read_dir(folder.path()).ok()? {
+        let name = entry.ok()?.file_name();
+        let event = name.to_str().filter(|name| is_event(name));
+        let waits = |name| matches!(find_file(&folder, name), Found::Open(_) | Found::Held);
+        events += usize::from(event.is_some_and(waits));
+    }
+    Some(events)
+}
+
+/// The folder of the waiting events, when it or an event in it never opens.
 pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
     let path = home.path().join(FOLDER);
-    let never = |error: &io::Error| error.kind() != io::ErrorKind::NotFound && !is_held(error);
-    let blocked = match ControlDir::open_user_owned(&path, false) {
-        Err(error) => never(&error),
-        Ok(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
+    let blocked = match find_folder(home) {
+        Found::Blocked => true,
+        Found::Held | Found::Gone => false,
+        Found::Open(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
             let name = entry.file_name();
             let event = name.to_str().filter(|name| is_event(name));
-            event.is_some_and(|name| folder.open_private_file(name).is_err_and(|e| never(&e)))
+            event.is_some_and(|name| matches!(find_file(&folder, name), Found::Blocked))
         }),
     };
     blocked.then_some(path)
@@ -155,7 +193,7 @@ pub(crate) fn drain(
     if !policy.recorder_enabled() {
         return (0, 0);
     }
-    let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
+    let Found::Open(folder) = find_folder(home) else {
         return (0, 0);
     };
     let events: Vec<_> = waiting(&folder).take(DRAINED_PER_CALL).collect();
@@ -228,7 +266,9 @@ fn waiting(folder: &ControlDir) -> impl Iterator<Item = Waiting> {
     });
     named.filter_map(|name| {
         // Another hook may have stored it meanwhile.
-        let file = folder.open_shared_file(&name).ok()?;
+        let Found::Open(file) = find_file(folder, &name) else {
+            return None;
+        };
         if is_unfinished(&name) {
             let modified = file.metadata().and_then(|meta| meta.modified()).ok()?;
             if modified.elapsed().is_ok_and(|age| age > ABANDONED) {

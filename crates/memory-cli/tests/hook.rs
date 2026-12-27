@@ -364,7 +364,7 @@ fn copy_of_another() -> (Fixture, PathBuf, Code) {
     let code = Code::parse(&new.groups()).unwrap();
     store.confirm_recovery_code(&new, &code).unwrap();
     let copies = other.root.join("copies");
-    let list = format!("directory = '{}'", copies.display());
+    let list = backup_folder(&copies);
     let policy = DEFAULT_POLICY.replace("directory = \"\"", &list);
     let policy = MemoryLayersPolicy::from_toml(&policy).unwrap();
     let profile = if cfg!(windows) { "C:\\none" } else { "/none" };
