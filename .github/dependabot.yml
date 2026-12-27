@@ -34,6 +34,11 @@ updates:
     groups:
       ui-minor-patch:
         update-types: [minor, patch]
+    # O TypeScript 7 já roda pelo alias `typescript7`; o pacote `typescript` fica em 6.0 enquanto o
+    # typescript-eslint e o teste de textos de tela precisarem da API dele. Remover quando aceitarem o 7.
+    ignore:
+      - dependency-name: typescript
+        versions: [">=6.1"]
 
   - package-ecosystem: npm
     directory: /contracts

@@ -28,6 +28,7 @@ pub mod refusal;
 pub mod role_check;
 pub mod routing;
 pub mod settings_key;
+pub mod settings_key_toml;
 pub mod spend;
 mod timestamp;
 pub mod tool_launch;

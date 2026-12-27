@@ -108,6 +108,11 @@ impl Plan {
         &self.file
     }
 
+    /// SHA-256 of the file the plan read.
+    pub(crate) fn before(&self) -> &[u8; 32] {
+        &self.before
+    }
+
     pub fn change(&self) -> Change {
         self.change
     }
@@ -308,8 +313,18 @@ impl AgentSettings {
         Ok(())
     }
 
+    /// Creates a file that does not exist yet, private to its owner, under the same refusals
+    /// as the settings file: never in a tool folder and never through a linked folder.
+    pub(crate) fn create_record(&self, file: &Path) -> Result<std::fs::File, Error> {
+        let folder = instructions::open_folder(&self.check(file)?)?;
+        let created = folder.create_private_file(file_name(file)?);
+        Ok(created
+            .map_err(|error: sys::Error| Error::File(error.into()))?
+            .0)
+    }
+
     /// By text, before any access to the disk; links are refused later, when it is opened.
-    fn check(&self, file: &Path) -> Result<AbsPath, Error> {
+    pub(crate) fn check(&self, file: &Path) -> Result<AbsPath, Error> {
         let path = instructions::parse_target(file)?;
         let name = file.file_name().and_then(|name| name.to_str());
         if name.is_some_and(cli_login::is_credential_file) {
@@ -326,7 +341,8 @@ impl AgentSettings {
         Ok(path)
     }
 
-    fn load(&self, file: &Path) -> Result<(String, Identity), Error> {
+    /// The text of a plain file, never a login file and never reached through a link.
+    pub(crate) fn load(&self, file: &Path) -> Result<(String, Identity), Error> {
         let folder = instructions::open_folder(&self.check(file)?)?;
         let opened = folder.open_file(file_name(file)?, false);
         let (mut open, meta) = opened.map_err(|error: sys::Error| Error::File(error.into()))?;
