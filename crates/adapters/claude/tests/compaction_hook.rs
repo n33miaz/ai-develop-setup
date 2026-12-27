@@ -352,7 +352,7 @@ fn link(target: &Path, link: &Path) {
 }
 
 #[test]
-fn a_link_below_a_repository_into_a_restricted_folder_stops_git_status() {
+fn a_link_below_a_repository_into_a_restricted_folder_stops_the_rewrite() {
     let sandbox = Sandbox::new("link-below");
     for folder in ["open/kept", "open/deep", "elsewhere"] {
         fs::create_dir_all(sandbox.root.join(folder)).unwrap();
@@ -361,16 +361,23 @@ fn a_link_below_a_repository_into_a_restricted_folder_stops_git_status() {
     link(&at("elsewhere"), &at("open/deep/out"));
     link(&at("open"), &at("elsewhere/back"));
     let restricted = at("restricted/repo");
+    let commands = [
+        "git status --short",
+        "git -C sub status",
+        "git log",
+        "git log --stat",
+    ];
 
     // Where a tracked folder was, and behind a link that leads out of the repository.
     for place in ["open/data", "elsewhere/data"] {
         link(&at("open/kept"), &at(place));
-        sandbox.rewritten("git status --short", "open");
+        for command in commands {
+            sandbox.rewritten(command, "open");
+        }
         link(&restricted, &at(place));
-        for command in ["git status --short", "git -C sub status"] {
+        for command in commands {
             sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");
         }
-        sandbox.rewritten("git log", "open");
         link(&at("open/kept"), &at(place));
     }
 }
@@ -548,6 +555,9 @@ fn a_worktree_that_is_not_on_the_disk_is_compared_by_its_text() {
     sandbox.restrict(&["unmounted"]);
     let gitdir = "main/.git/worktrees/wt/gitdir";
     sandbox.write(gitdir, &sandbox.path("deleted/wt/.git"));
+    sandbox.rewritten("git log", "main");
+    // The space at the end is a name, so the worktree is not the folder above.
+    sandbox.write(gitdir, &format!("{}/ \n", sandbox.path("deleted")));
     sandbox.rewritten("git log", "main");
     for pointer in [
         sandbox.path("unmounted/wt/.git"),
@@ -873,6 +883,8 @@ fn a_git_folder_whose_main_worktree_is_unknown_is_not_rewritten() {
         "[core \"other\"]\n\tbare = true\n",
         "[core]\n\tbare = true\n\tbare = false\n",
         "[core]\n\tbare = true\n[Core] Bare = no\n",
+        // The value is `= true`, which git refuses.
+        "[core]\n\tbare == true\n",
         // The last line is part of the value before it.
         "[core]\n\tbare = false\n\teditor = a\\\n\tbare = true\n",
     ] {

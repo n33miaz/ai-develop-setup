@@ -190,9 +190,9 @@ impl Settings {
         for folder in &folders {
             add_repositories(folder, &mut repositories);
         }
-        if git == Command::GitStatus {
+        if git != Command::Ls {
             for folder in reader.check_links(repositories.clone())? {
-                if !repositories.contains(&folder) {
+                if git == Command::GitStatus && !repositories.contains(&folder) {
                     repositories.push(folder);
                 }
             }
@@ -277,10 +277,10 @@ impl Reader<'_> {
         Ok(entries)
     }
 
-    /// `git status` lists what is behind a junction, also one that took the place of a tracked
-    /// folder, and any git command reads through the ones inside its own folders. The arguments do
-    /// not show that there is one, so every link below `pending` is checked before the folder it
-    /// leads to is read. Returns the folders that have a `.git`, which `git status` also reads.
+    /// Any git command may read what is behind a link, below the work tree or inside its own
+    /// folders: `git status` lists it and `git log` takes attributes from it. The arguments do not
+    /// show that there is one, so every link below `pending` is checked before the folder it leads
+    /// to is read. Returns the folders that have a `.git`, which only `git status` also reads.
     fn check_links(&mut self, mut pending: Vec<PathBuf>) -> Result<Vec<PathBuf>, Unchanged> {
         let mut repositories = Vec::new();
         while let Some(folder) = pending.pop() {
@@ -336,7 +336,7 @@ impl Reader<'_> {
             let admin = entry.path();
             // The path of the `.git` file of the worktree, which may be deleted or not mounted.
             if let Some(pointer) = self.read(&admin, "gitdir")? {
-                let worktree = Path::new(pointer.trim_end()).parent();
+                let worktree = Path::new(pointer.trim_end_matches(LINE_END)).parent();
                 self.locate(&admin, worktree.ok_or(Unchanged::Folder)?)?;
             }
             bare &= self.core_bare(&admin, "config.worktree")? != Some(false);
@@ -600,7 +600,7 @@ fn listed_bare(config: &str) -> Option<Option<bool>> {
             return None;
         }
         if setting == "core.bare" {
-            bare = Some(value.trim_start().trim_start_matches('=').trim() == "true");
+            bare = Some(value.trim_start().strip_prefix('=').map(str::trim) == Some("true"));
         }
     }
     Some(bare)
