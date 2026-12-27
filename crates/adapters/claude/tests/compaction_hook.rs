@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use ads_adapter_claude::compaction_hook::{HARMLESS_SETTINGS, HARMLESS_VARIABLES};
 use serde_json::{Value, json};
 
 const POLICY: &str = include_str!("../../../../defaults/output-compaction.toml");
@@ -151,31 +152,29 @@ fn payload(command: &str, cwd: &str) -> Value {
     })
 }
 
-/// The variables that make git read another repository or configuration.
-const GIT_VARIABLES: [&str; 8] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-];
-
 fn run(args: &[&str], input: &[u8]) -> Output {
-    run_with(args, input, None)
+    run_with(args, input, &[])
 }
 
-fn run_with(args: &[&str], input: &[u8], variable: Option<(&str, &str)>) -> Output {
+fn run_with(args: &[&str], input: &[u8], variables: &[(&str, &str)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ads-compaction-hook"));
-    // A git hook that runs the tests sets some of them.
-    for name in GIT_VARIABLES {
-        command.env_remove(name);
+    without_git_variables(&mut command);
+    command.args(args).envs(variables.iter().copied());
+    finish(&mut command, input)
+}
+
+/// A git hook or a tool that runs the tests sets some of them.
+fn without_git_variables(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy().to_ascii_uppercase();
+        if text.starts_with("GIT_") || text == "XDG_CONFIG_HOME" {
+            command.env_remove(name);
+        }
     }
+}
+
+fn finish(command: &mut Command, input: &[u8]) -> Output {
     let mut child = command
-        .envs(variable)
-        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -560,23 +559,214 @@ fn a_worktree_that_is_not_on_the_disk_is_compared_by_its_text() {
 }
 
 #[test]
-fn a_variable_that_redirects_git_stops_the_rewrite() {
+fn a_variable_of_git_that_is_not_listed_stops_the_rewrite() {
     let sandbox = Sandbox::new("variables");
-    let call = |command: &str, name: &str| {
+    let value = sandbox.path("restricted/repo");
+    let call = |command: &str, variables: &[(&str, &str)]| {
         let input = payload(command, &sandbox.path("open")).to_string();
-        let value = sandbox.path("restricted/repo");
-        run_with(&sandbox.args(), input.as_bytes(), Some((name, &value)))
+        run_with(&sandbox.args(), input.as_bytes(), variables)
     };
-    for name in GIT_VARIABLES {
+    for name in [
+        "GIT_DIR",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_NOT_KNOWN",
+        "XDG_CONFIG_HOME",
+    ] {
         for command in ["git log", "git status"] {
-            assert_unchanged(&call(command, name), "Environment");
+            assert_unchanged(&call(command, &[(name, &value)]), "Environment");
         }
-        answer(&call("ls", name));
+        answer(&call("ls", &[(name, &value)]));
     }
-    answer(&call("git log", "GIT_PAGER"));
+    for name in HARMLESS_VARIABLES {
+        answer(&call("git log", &[(name, &value)]));
+    }
+    // The names have no case on Windows only.
+    let lower = call("git log", &[("git_dir", &value)]);
+    if cfg!(windows) {
+        assert_unchanged(&lower, "Environment");
+    } else {
+        answer(&lower);
+    }
+    // The folder git uses when the variable is not set.
+    let usual = text(&Path::new(&value).join(".config"));
+    let home = ("HOME", value.as_str());
+    answer(&call("git log", &[home, ("XDG_CONFIG_HOME", &usual)]));
+    answer(&call("git log", &[("XDG_CONFIG_HOME", "")]));
     // Without restricted folders there is nothing to protect.
     sandbox.restrict(&[]);
-    answer(&call("git log", "GIT_DIR"));
+    answer(&call("git log", &[("GIT_DIR", &value)]));
+}
+
+#[test]
+fn a_setting_of_the_repository_that_is_not_listed_stops_the_rewrite() {
+    let sandbox = Sandbox::new("settings");
+    let write = |setting: &str| {
+        let (section, key) = setting.rsplit_once('.').unwrap();
+        let section = section.replace(".*", " \"a.b\"");
+        let text = format!("# a comment\n[{section}] ; another\n\n\t{key} = x\n");
+        sandbox.write("open/.git/config", &text);
+    };
+    for setting in HARMLESS_SETTINGS {
+        write(setting);
+        sandbox.rewritten("git log", "open");
+        // The same key means something else, or nothing, in another section.
+        write(&format!("other.{setting}"));
+        sandbox.unchanged("git log", "open", "Folder");
+    }
+    for setting in [
+        "mailmap.file",
+        "core.attributesfile",
+        "core.*.bare",
+        "log.showsignature",
+        "remote.*.promisor",
+        "not.known",
+    ] {
+        write(setting);
+        for command in ["git log", "git status"] {
+            sandbox.unchanged(command, "open", "Folder");
+        }
+    }
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let mut command = Command::new("git");
+    without_git_variables(&mut command);
+    let user = ["-c", "user.name=a", "-c", "user.email=a@example.invalid"];
+    let local = ["-c", "protocol.file.allow=always"];
+    command
+        .current_dir(folder)
+        .args(user)
+        .args(local)
+        .args(args);
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
+    command.env("GIT_CONFIG_GLOBAL", folder.join("no-such-file"));
+    let output = finish(&mut command, b"");
+    let reason = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git {args:?}: {reason}");
+}
+
+/// What git itself writes, with the version of the machine.
+#[test]
+fn ordinary_repositories_go_through_the_compactor() {
+    let sandbox = Sandbox::new("ordinary");
+    let at = |name: &str| sandbox.root.join(name);
+    // A previous run left the same ones.
+    if !at("ready").exists() {
+        git(&sandbox.root, &["init", "plain"]);
+        git(&at("plain"), &["commit", "--allow-empty", "-m", "a"]);
+        git(&sandbox.root, &["clone", "plain", "clone"]);
+        git(&at("clone"), &["config", "user.name", "a"]);
+        git(&at("clone"), &["config", "user.email", "a@example.invalid"]);
+        git(
+            &at("clone"),
+            &["checkout", "-b", "topic", "--track", "@{u}"],
+        );
+        git(&at("clone"), &["worktree", "add", "../linked"]);
+        git(&sandbox.root, &["clone", "plain", "around"]);
+        git(&at("around"), &["submodule", "add", "../plain", "sub"]);
+        git(&at("around"), &["commit", "-m", "b"]);
+        git(&sandbox.root, &["clone", "around", "initialized"]);
+        git(&at("initialized"), &["submodule", "init"]);
+        sandbox.write("ready", "");
+    }
+    for cwd in ["plain", "clone", "linked", "initialized"] {
+        for command in ["git log", "git status"] {
+            sandbox.rewritten(command, cwd);
+        }
+    }
+    sandbox.rewritten("git log", "around");
+}
+
+/// By the time of the last access, which the answer does not show.
+#[test]
+fn nothing_is_opened_in_a_restricted_folder_a_nested_repository_names() {
+    let sandbox = Sandbox::new("nested-opened");
+    sandbox.git_folder("restricted/repo/.git", "[core]\n\tbare = false\n");
+    sandbox.linked_worktree("restricted/wt", "restricted/repo/.git");
+    let pointer = sandbox.path("restricted/repo/.git");
+    sandbox.write("open/nested/.git", &format!("gitdir: {pointer}\n"));
+    sandbox.write("control", "");
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let accessed = |name: &str| {
+        fs::metadata(sandbox.root.join(name))
+            .unwrap()
+            .accessed()
+            .unwrap()
+    };
+    let files = [
+        "control",
+        "restricted/repo/.git/config",
+        "restricted/repo/.git/HEAD",
+        "restricted/repo/.git/worktrees/wt/gitdir",
+        "restricted/repo/.git/worktrees/wt/commondir",
+    ];
+    for name in files {
+        let file = fs::File::options()
+            .write(true)
+            .open(sandbox.root.join(name));
+        let times = fs::FileTimes::new().set_accessed(old);
+        file.unwrap().set_times(times).unwrap();
+    }
+    let output = sandbox.call("git status", "open");
+    for name in &files[1..] {
+        assert_eq!(accessed(name), old, "{name} was opened");
+    }
+    assert_unchanged(&output, "Refused(RestrictedFolder)");
+    fs::read(sandbox.root.join("control")).unwrap();
+    if accessed("control") == old {
+        eprintln!("this disk does not record reads: only the answer was checked");
+    }
+}
+
+/// Each folder of a worktree costs three: the entry and the two files looked for in it.
+#[test]
+fn the_folders_of_the_worktrees_count_for_the_limit() {
+    let sandbox = Sandbox::new("many-worktrees");
+    let folders = |count: usize| {
+        let folder = sandbox.root.join("open/.git/worktrees");
+        (0..count).map(move |number| folder.join(number.to_string()))
+    };
+    let count = 33_400;
+    for folder in folders(count) {
+        fs::create_dir_all(folder).unwrap();
+    }
+    sandbox.unchanged("git log", "open", "Folder");
+    for folder in folders(count).skip(10) {
+        fs::remove_dir(folder).unwrap();
+    }
+    sandbox.rewritten("git log", "open");
+}
+
+#[test]
+fn a_missing_worktree_below_a_link_is_compared_by_where_the_link_leads() {
+    let sandbox = Sandbox::new("missing-below-link");
+    sandbox.git_folder("main/.git", "[core]\n\tbare = false\n");
+    let gitdir = sandbox.path("moved/deleted/wt/.git");
+    sandbox.write("main/.git/worktrees/wt/gitdir", &gitdir);
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    link(&at("open"), &at("moved"));
+    sandbox.rewritten("git log", "main");
+    link(&at("restricted"), &at("moved"));
+    sandbox.unchanged("git log", "main", "Refused(RestrictedFolder)");
+}
+
+/// A long section name and many lines: one copy for each would not fit in the memory given here.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_configuration_with_many_lines_does_not_take_more_memory() {
+    let sandbox = Sandbox::new("memory");
+    let (name, lines) = ("a".repeat(64 << 10), "\n# a".repeat(10_000));
+    let config = format!("[remote \"{name}\"]{lines}\n\turl = a\n");
+    sandbox.write("open/.git/config", &config);
+    let mut command = Command::new("sh");
+    without_git_variables(&mut command);
+    command.args(["-c", "ulimit -v 262144 && exec \"$0\" \"$@\""]);
+    command.arg(env!("CARGO_BIN_EXE_ads-compaction-hook"));
+    command.args(sandbox.args());
+    let input = payload("git log", &sandbox.path("open")).to_string();
+    answer(&finish(&mut command, input.as_bytes()));
 }
 
 #[test]
@@ -598,28 +788,73 @@ fn an_argument_named_status_does_not_make_the_command_git_status() {
     }
 }
 
-/// Opening a pipe waits for its other end.
+#[cfg(unix)]
+fn make_pipe(path: &Path) {
+    let _ = fs::remove_file(path);
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+/// Opened for both, a pipe does not wait, and whoever waits for its other end goes on.
+#[cfg(unix)]
+fn release_pipe(path: &Path) {
+    drop(fs::File::options().read(true).write(true).open(path));
+}
+
+/// Reading a pipe waits for its other end.
 #[cfg(unix)]
 #[test]
-fn a_pipe_in_the_place_of_a_file_of_git_is_not_opened() {
+fn a_pipe_in_the_place_of_a_file_of_git_is_not_read() {
     let sandbox = Sandbox::new("pipe");
     let pipe = sandbox.root.join("open/.git/config");
-    let _ = fs::remove_file(&pipe);
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .unwrap()
-            .success()
-    );
+    make_pipe(&pipe);
     // It lets a program that opens the pipe go on, so that the test fails instead of waiting.
     let writer = {
         let pipe = pipe.clone();
         std::thread::spawn(move || drop(fs::OpenOptions::new().write(true).open(pipe)))
     };
     sandbox.unchanged("git log", "open", "Folder");
-    drop(fs::File::open(&pipe));
+    release_pipe(&pipe);
     writer.join().unwrap();
+}
+
+/// The entry changes all the time, so in some of the runs it does between any two steps of the hook.
+#[cfg(unix)]
+#[test]
+fn a_file_that_becomes_a_pipe_while_it_is_checked_does_not_hold_the_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let sandbox = Sandbox::new("swapped");
+    let at = |name: &str| sandbox.root.join(name);
+    fs::write(at("file"), "").unwrap();
+    make_pipe(&at("pipe"));
+    let stop = AtomicBool::new(false);
+    let (sender, ended) = std::sync::mpsc::channel();
+    let in_time = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(SeqCst) {
+                for name in ["file", "pipe"] {
+                    let _ = fs::remove_file(at("next"));
+                    fs::hard_link(at(name), at("next")).unwrap();
+                    fs::rename(at("next"), at("open/.git/config")).unwrap();
+                }
+            }
+        });
+        scope.spawn(|| {
+            for _ in 0..500 {
+                if !stop.load(SeqCst) {
+                    sandbox.call("git log", "open");
+                }
+            }
+            sender.send(()).unwrap();
+        });
+        let in_time = ended
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .is_ok();
+        stop.store(true, SeqCst);
+        release_pipe(&at("pipe"));
+        in_time
+    });
+    assert!(in_time, "the hook waited for the pipe");
 }
 
 /// Git does not record where the main worktree of a git folder kept elsewhere is.
