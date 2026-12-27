@@ -2204,6 +2204,14 @@ fn a_call_of_cmd_from_posix_is_unread_when_it_is_given_an_input() {
             "cmd //k ver < notes",
             "echo 'gh pr merge 1' | cmd //k ver",
             "bash <<'EOF'\ncmd //c ver\ngit status\nEOF",
+            // The first bar is a character of the word and the second one a pipe.
+            "echo \\|| cmd //c ver",
+            "echo \\|| cmd //k ver",
+            // Only a call that is the whole script is read.
+            "cd src && cmd //c \"git status\"",
+            "cmd //c \"git status\" || echo failed",
+            "cmd //c ver; cmd //c ver",
+            "bash -c 'cmd //c ver'",
         ],
         Dialect::Posix,
         Some(Rule::UnparsedCommand),
@@ -2212,15 +2220,18 @@ fn a_call_of_cmd_from_posix_is_unread_when_it_is_given_an_input() {
         &[
             "cmd //c \"git status\"",
             "cmd //k \"git status\"",
-            "cd src && cmd //c \"git status\"",
-            "cmd //c \"git status\" || echo failed",
+            "cmd //c \"cd src && git status\"",
             "cmd //c \"git status\" > notes 2>&1",
+            "echo \\|| wc -c",
         ],
         Dialect::Posix,
         None,
     );
     all_answer(
-        &["echo a | cmd /c \"git status\""],
+        &[
+            "echo a | cmd /c \"git status\"",
+            "cd src; cmd /c \"git status\"",
+        ],
         Dialect::Powershell,
         None,
     );
@@ -2249,6 +2260,11 @@ fn a_message_file_that_a_commit_writes_is_unread_after_another_command() {
         refused.push(format!(
             "git --git-dir=meta commit -m one; git commit {option}meta/commit_editmsg"
         ));
+        refused.push(format!(
+            "git --git-dir=meta commit -m one && git commit {option}meta/refs/heads/topic"
+        ));
+        refused.push(format!("git commit -m one && git commit {option}notes"));
+        refused.push(format!("git commit {option}notes && git commit -m two"));
     }
     let refused: Vec<_> = refused.iter().map(String::as_str).collect();
     all_answer(&refused, Dialect::Posix, Some(Rule::UnparsedCommand));
@@ -2259,8 +2275,10 @@ fn a_message_file_that_a_commit_writes_is_unread_after_another_command() {
     );
     all_answer(
         &[
-            "git commit -m one && git commit -F notes",
-            "git commit -m one && git commit -t notes",
+            "git commit -m one && git commit -m two",
+            "git add . && git commit -F notes.txt && git status",
+            "git status && git commit -t notes",
+            "git status && git commit -F COMMIT_EDITMSG-notes.txt",
             "git add .gitignore && git commit -F .github/notes",
             "git commit -F .git/COMMIT_EDITMSG",
             "git commit -F .git/COMMIT_EDITMSG && git status",
@@ -2268,6 +2286,8 @@ fn a_message_file_that_a_commit_writes_is_unread_after_another_command() {
         Dialect::Posix,
         None,
     );
+    let published = "git add . && git commit -F notes.txt && git push";
+    assert_eq!(run(Role::Worker, true, published, Dialect::Posix), None);
 }
 
 #[test]
@@ -2375,9 +2395,110 @@ fn a_relative_path_into_a_device_folder_is_not_an_ordinary_file() {
     }
     all_answer(
         &[
-            "git commit -F devel/stdin",
-            "git commit -F notes/dev/stdin",
+            "git commit -F devel/notes",
+            "git commit -F notes/dev/stdin.txt",
             "bash ./dev/check.sh",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_relative_name_of_a_descriptor_is_not_an_ordinary_file() {
+    let mut refused = Vec::new();
+    for file in [
+        "stdin",
+        "./stdin",
+        "STDIN",
+        "x/../stdin",
+        "0",
+        "./3",
+        "fd/0",
+        "../fd/0",
+        "self/fd/0/",
+        "devel/stdin",
+        "notes/dev/stdin",
+    ] {
+        for command in ["git commit -F", "git commit -t", "bash", "source"] {
+            refused.push(format!("{command} {file}"));
+        }
+    }
+    // Another commit is given in the same way, so one with only digits is not told apart.
+    refused.push("git commit --fixup 1234567".to_owned());
+    let refused: Vec<_> = refused.iter().map(String::as_str).collect();
+    all_answer(&refused, Dialect::Posix, Some(Rule::UnparsedCommand));
+    all_answer(
+        &["git commit -F .\\stdin", "pwsh -File 0"],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "bash gradlew",
+            "git commit -F notes",
+            "git commit -F ./stdin.txt",
+            "git commit -F fd/0a",
+            "git commit --fixup 1234567a",
+            "git commit -F /tmp/12",
+            "source ./env2",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    all_answer(&["git commit -F C:\\notes\\12"], Dialect::Powershell, None);
+}
+
+#[test]
+fn a_carriage_return_alone_leaves_a_powershell_text_unread() {
+    all_answer(
+        &[
+            "git status\rgit status",
+            "git status\r",
+            "git commit -m 'fix\rtext'",
+            "git commit -m @'\rCo-authored-by: Example\r'@",
+            "git commit -m @'\rCo-authored-by: Example\nfix\n'@",
+            "pwsh -Command @'\rgh pr merge 1\ngit status\n'@",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &["pwsh -Command 'git status\rgit status'"],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "git status\r\ngit status\r\n",
+            "git status\ngit status",
+            "git commit -m 'fix\r\ntext'",
+            "git commit -m @'\r\nfix\r\n'@",
+            "git commit -m @'\nfix\n'@",
+            "pwsh -Command @'\r\ngit status\r\ngit status\r\n'@",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+    all_answer(
+        &["pwsh -Command 'git status\r\ngit status'"],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_quoted_cat_given_to_a_shell_that_reads_its_input_counts_as_script() {
+    let script = |text: &str| format!("bash -s \"$(cat <<'EOF'\n{text}\nEOF\n)\" <<< 'git status'");
+    all_answer(
+        &[&script("gh pr merge 1")],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    all_answer(
+        &[
+            &script("git status"),
+            "bash -s 'gh pr merge 1' <<< 'git status'",
         ],
         Dialect::Posix,
         None,

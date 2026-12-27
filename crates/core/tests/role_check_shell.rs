@@ -125,7 +125,6 @@ fn heredoc_bodies_are_data() {
             bodies: vec![vec!["git push\n$(git push)\n".to_owned()], vec![], vec![]],
             literal: vec![vec![true], vec![true; 4], vec![true; 2]],
             input: vec![Some(true), None, None],
-            feeds: true,
             writes: false,
             incomplete: false,
         }
@@ -715,6 +714,26 @@ fn powershell_carriage_returns_end_lines_everywhere() {
         commands("g`\rit push", Dialect::Powershell),
         words(&[&["g\rit", "push"]])
     );
+}
+
+#[test]
+fn a_carriage_return_alone_leaves_a_powershell_script_incomplete() {
+    for input in [
+        "a\rb",
+        "a\r",
+        "a\r\r\nb",
+        "# a\rb",
+        "a 'b\rc'",
+        "$x = @'\ra\r'@",
+        "$x = @'\ra\nb\n'@",
+        "$x = @\"\r\na\rb\r\n\"@",
+    ] {
+        assert!(parse(input, Dialect::Powershell, 3).incomplete, "{input:?}");
+        let paired = input.replace("\r\n", "\n").replace('\r', "\n");
+        for text in [paired.replace('\n', "\r\n"), paired] {
+            assert!(!parse(&text, Dialect::Powershell, 3).incomplete, "{text:?}");
+        }
+    }
 }
 
 #[test]
@@ -1562,27 +1581,25 @@ fn a_body_is_kept_with_its_command() {
 }
 
 #[test]
-fn an_input_given_by_a_pipe_or_a_redirection_is_noted() {
-    let feeds = |input: &&str| parse(input, Dialect::Posix, 3).feeds;
+fn a_command_given_an_input_is_never_alone_without_one() {
+    let alone = |input: &str| parse(input, Dialect::Posix, 3).input == [None];
     for input in [
         "a | b",
         "a |& b",
+        "a \\|| b",
         "(a) < x",
+        "a < x",
         "a 0>&3",
         "a > >(b)",
         "x=$(a | b)",
-    ] {
-        assert!(feeds(&input), "{input:?}");
-    }
-    for input in [
         "a || b",
         "a && b",
-        "a > x 2>&1",
-        "a >| x",
-        "a '|' b",
         "a; b &",
     ] {
-        assert!(!feeds(&input), "{input:?}");
+        assert!(!alone(input), "{input:?}");
+    }
+    for input in ["a", "a > x 2>&1", "a >| x", "a '|' b", "a \\| b", "a &"] {
+        assert!(alone(input), "{input:?}");
     }
 }
 

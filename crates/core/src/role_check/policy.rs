@@ -18,10 +18,9 @@ const DEPTH: u32 = 8;
 const INPUTS: [&str; 3] = ["dev/stdin", "dev/fd/0", "proc/self/fd/0"];
 
 /// Commands that write no text into a file, so a commit beside them may read its message from one.
-const QUIET: [&str; 8] = [
+const QUIET: [&str; 7] = [
     "cd",
     "git add",
-    "git commit",
     "git push",
     "git status",
     "remove-item",
@@ -221,25 +220,23 @@ fn components(path: &str) -> Vec<&str> {
 
 /// `file` when it is an ordinary one, `-` for the standard input and nothing for another device.
 /// The current folder is not known and may be `/`, so a relative path into `dev` or `proc` is
-/// ordinary only when it starts with `./` and its name has a dot, which no such device has.
+/// ordinary only when it starts with `./` and its name has a dot, which no such device has. That
+/// folder may also be `/dev` or one in it, so the relative name of a descriptor is not ordinary.
 fn source(file: &str) -> Option<&str> {
     let path = file.replace('\\', "/").to_lowercase();
     let parts = components(&path);
     let device = matches!(parts.first(), Some(&("dev" | "proc")));
     let here = path.starts_with("./") && !path.split('/').any(|part| part == "..");
+    let relative = !path.starts_with('/') && path.get(1..3) != Some(":/");
+    let digits = |name: &str| name.chars().all(|c| c.is_ascii_digit());
+    if relative && (parts.last()).is_some_and(|name| *name == "stdin" || digits(name)) {
+        return None;
+    }
     if !device || (here && parts.last().is_some_and(|name| name.contains('.'))) {
         return Some(file);
     }
     let input = path.starts_with('/') && INPUTS.contains(&parts.join("/").as_str());
     input.then_some("-")
-}
-
-/// Whether `git commit` may write `file`: it is in the git folder, or has the name of the message
-/// file there, as that folder may be the current one or have another name.
-fn is_git_file(file: &str) -> bool {
-    let path = file.replace('\\', "/").to_lowercase();
-    path.split('/')
-        .any(|part| part == ".git" || part.starts_with("commit_editmsg"))
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -791,7 +788,9 @@ impl RolePolicy {
                 (Some(Takes::File | Takes::Other), None | Some("")) => true,
                 (Some(Takes::File), Some(from)) if source(from) == Some("-") => !input,
                 (Some(Takes::File | Takes::Other), Some(from)) => {
-                    !file || source(from) != Some(from) || (at > 0 && is_git_file(from))
+                    let git = |part: &str| part.eq_ignore_ascii_case(".git");
+                    let git = at > 0 && from.split(['/', '\\']).any(git);
+                    !file || git || source(from) != Some(from)
                 }
                 _ => arg.is_empty(),
             };
@@ -818,6 +817,7 @@ impl RolePolicy {
         // The one check of the words up to `end`; every way out of here asks it.
         let computed = |end: usize| literal[..=end].contains(&false);
         let unread = &mut call.unread;
+        let alone = scope.outer.is_none() && script.commands.len() == 1;
         let mut others = Vec::new();
         let (inner, operand) = match name.as_str() {
             "bash" | "sh" | "zsh" | "dash" | "ksh" => {
@@ -830,12 +830,11 @@ impl RolePolicy {
             }
             "cmd" => {
                 let operand = cmd_operand(args, dialect, &mut others, unread);
-                // A shell that turns `//c` into `/c` makes `cmd` run the argument. One that keeps
-                // `//c` makes it run its standard input, which then has to be the one that the
-                // whole script was started with: nothing in the script gives it a text.
+                // A shell that keeps `//c` as it is makes `cmd` run its standard input, which has to
+                // be the one that the whole script was started with.
                 *unread |= dialect == Dialect::Posix
                     && matches!(operand, Operand::Text(_))
-                    && (script.feeds || scope.outer.is_some());
+                    && (!alone || script.input[at].is_some());
                 (Dialect::Powershell, operand)
             }
             "eval" | "iex" | "invoke-expression" => {
@@ -894,8 +893,7 @@ impl RolePolicy {
                 Operand::File(_) | Operand::Input => {
                     let literal = script.input[at] == Some(true);
                     // A shell that is the whole command, as in `bash --version`, is given no script.
-                    let given_script = scope.outer.is_some() || script.commands.len() > 1;
-                    call.unread |= !literal && (given_script || script.input[at].is_some());
+                    call.unread |= !literal && (!alone || script.input[at].is_some());
                     for body in &script.bodies[at] {
                         self.script(call, body, inner, depth, Some(expands || !literal), cmd);
                     }

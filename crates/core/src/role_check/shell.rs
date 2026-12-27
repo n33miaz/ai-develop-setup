@@ -25,8 +25,6 @@ pub struct Script {
     pub literal: Vec<Vec<bool>>,
     /// For each command with its input redirected, whether that is one literal heredoc or string.
     pub input: Vec<Option<bool>>,
-    /// Whether a pipe or a redirection gives an input to some command.
-    pub feeds: bool,
     /// Whether a redirection writes into a file.
     pub writes: bool,
     /// Part of the input was not split, or shells read it differently: callers must fail closed.
@@ -39,7 +37,6 @@ impl Script {
         self.bodies.extend(inner.bodies);
         self.literal.extend(inner.literal);
         self.input.extend(inner.input);
-        self.feeds |= inner.feeds;
         self.writes |= inner.writes;
         self.incomplete |= inner.incomplete;
     }
@@ -53,6 +50,12 @@ pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
         input.chars().collect()
     };
     let mut lexer = Lexer::new(src, 0, dialect, depth, 0);
+    // A lone `\r` may be a line end or text, so it is not read; `\r\n` is one line end.
+    lexer.out.incomplete = dialect == Dialect::Powershell
+        && input
+            .split('\r')
+            .skip(1)
+            .any(|after| !after.starts_with('\n'));
     lexer.run();
     lexer.out
 }
@@ -946,9 +949,6 @@ impl Lexer {
                 ';' | '&' | '|' => {
                     // No pattern holds one of these.
                     self.skipped(!self.in_pattern() || self.esac_first());
-                    let or = self.peek(self.nth(1)) == Some('|')
-                        || (self.pos > 0 && self.src[self.pos - 1] == '|');
-                    self.out.feeds |= c == '|' && !or;
                     self.end_command();
                     self.invoked = !posix && c == '&';
                     self.pos += 1;
@@ -1579,8 +1579,7 @@ impl Lexer {
             }
         }
         if posix && next == Some('(') {
-            // Like `$(...)`, it is part of the word around it. A `>(...)` reads what is written.
-            self.out.feeds |= c == '>';
+            // Like `$(...)`, it is part of the word around it.
             self.pos += self.nth(1);
             let (body, _) = self.paren_body();
             self.substitute(&body);
@@ -1602,7 +1601,6 @@ impl Lexer {
         let one = self.input.is_none() && stream.is_none();
         if c == '<' || stream.as_deref() == Some("0") {
             self.input = Some(false);
-            self.out.feeds = true;
         }
         if posix && c == '<' && next == Some('<') {
             if self.peek(self.nth(2)) == Some('<') {
