@@ -112,6 +112,10 @@ pub enum LaunchError {
     WorkdirMissing,
     /// A size the terminal host does not accept.
     Size,
+    /// A role is configured and the program that checks it was not found.
+    RoleHookMissing,
+    /// A role is configured and the program or an argument could leave its check out.
+    RoleHookBypassed,
 }
 
 impl fmt::Display for LaunchError {
@@ -123,6 +127,8 @@ impl fmt::Display for LaunchError {
             Self::UnknownWorkdir => "unknown folder alias",
             Self::WorkdirMissing => "configured folder not found",
             Self::Size => "invalid terminal size",
+            Self::RoleHookMissing => "role check program not found",
+            Self::RoleHookBypassed => "configured program or argument could skip the role check",
         })
     }
 }

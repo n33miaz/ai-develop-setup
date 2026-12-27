@@ -25,6 +25,8 @@ pub trait Harness {
     const ARGS_KEY: &'static str;
     const MODE_KEY: &'static str;
     const PROFILE_ENV: Option<&'static str> = None;
+    /// Whether the adapter can hold a session to a role. Without it, a configured role is refused.
+    const ROLE_CHECK: bool = false;
     /// The shipped parameters, which the core's test tool extends with its own table.
     #[cfg(test)]
     const DEFAULTS: &'static str = config::DEFAULTS_TOML;
@@ -42,7 +44,8 @@ pub trait Harness {
 /// ```
 #[macro_export]
 macro_rules! tool_harness {
-    ($(#[$attr:meta])* $name:ident = $id:literal $(, profile_env = $profile_env:literal)?) => {
+    ($(#[$attr:meta])* $name:ident = $id:literal $(, profile_env = $profile_env:literal)?
+        $(, role_check = $role_check:literal)?) => {
         $(#[$attr])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name;
@@ -53,6 +56,7 @@ macro_rules! tool_harness {
             const PROGRAM_KEY: &'static str = concat!("tools.", $id, ".program");
             const ARGS_KEY: &'static str = concat!("tools.", $id, ".args");
             $(const PROFILE_ENV: Option<&'static str> = Some($profile_env);)?
+            $(const ROLE_CHECK: bool = $role_check;)?
             const MODE_KEY: &'static str = concat!("tools.", $id, ".mode");
         }
     };
