@@ -6,7 +6,7 @@ use ads_memory::delete::Selection;
 use ads_private_dir::ControlDir;
 use serde_json::{Value, json};
 
-use super::{Args, DONE, Memory, REFUSED, Report, copies, failure, open};
+use super::{Args, DONE, Memory, REFUSED, Report, blocked_note, copies, failure, open};
 use crate::hook::Setup;
 use crate::spool;
 
@@ -50,16 +50,12 @@ fn apply(
     waiting: Option<usize>,
     now_ms: i64,
 ) -> Result<(String, Value), Report> {
-    if waiting != Some(0) && memory.policy.recorder_enabled() {
+    // Once corrected, an entry that does not open now may be an event of this selection.
+    let blocked = blocked_note(&memory.home);
+    let waits = waiting != Some(0) || blocked.is_some();
+    if waits && memory.policy.recorder_enabled() {
         let reason = "not all waiting events could be stored, so no stored event was deleted";
-        let advice = match spool::blocked(&memory.home) {
-            None => "try again".to_owned(),
-            Some(folder) => format!(
-                "the folder {} or something in it is not a private file of your account and can \
-                 never be opened: look at it, correct or remove it, and repeat",
-                folder.display()
-            ),
-        };
+        let advice = blocked.map_or("try again".to_owned(), |note| note + ", and repeat");
         return Err(failure(REFUSED, format!("{reason}; {advice}")));
     }
     let Some(code) = confirm else {
@@ -79,7 +75,7 @@ fn apply(
         });
         return Ok((text, fields));
     };
-    if waiting != Some(0) {
+    if waits {
         let reason = "the recorder is off, and a waiting event of this selection would come back \
             when it is on again, so nothing was deleted; turn the recorder on and repeat";
         return Err(failure(REFUSED, reason));

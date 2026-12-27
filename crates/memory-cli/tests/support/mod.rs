@@ -66,9 +66,8 @@ impl Fixture {
     }
 
     pub fn set_policy(&self, policy: &str) {
-        let copies = self.root.join("copies");
-        let copies = copies.display();
-        let backup = format!("[recorder]\nenabled = true\n[backup]\ndirectory = '{copies}'\n");
+        let copies = backup_folder(&self.root.join("copies"));
+        let backup = format!("[recorder]\nenabled = true\n[backup]\n{copies}\n");
         self.write(POLICY_FILE, format!("{backup}{policy}").as_bytes());
     }
 
@@ -139,6 +138,11 @@ impl Fixture {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect()
     }
+}
+
+/// The line of the policy that names the folder of the copies.
+pub fn backup_folder(path: &Path) -> String {
+    format!("directory = {}", toml::Value::from(path.to_str().unwrap()))
 }
 
 /// The counter of `reason`, which has to be readable.

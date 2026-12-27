@@ -178,6 +178,17 @@ fn waiting_note(waiting: Option<usize>) -> String {
     }
 }
 
+/// Where to look when an entry of the waiting folder can never be stored, which no count tells.
+fn blocked_note(home: &ControlDir) -> Option<String> {
+    spool::blocked(home).map(|folder| {
+        format!(
+            "the folder {} or something in it is not a private file of your account and can never \
+             be opened: look at it, correct or remove it",
+            folder.display()
+        )
+    })
+}
+
 /// The first whole millisecond that is not before a date, which starts at midnight UTC, or an
 /// RFC 3339 time. Events have whole milliseconds, so as a bound it selects the same ones.
 fn parse_time(text: &str) -> Option<i64> {

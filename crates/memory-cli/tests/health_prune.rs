@@ -16,6 +16,7 @@ use ads_memory_cli::commands::{
     search,
 };
 use ads_memory_cli::hook::{Outcome, POLICY_FILE, Setup};
+use ads_memory_cli::spool::FOLDER as SPOOL;
 use ads_private_dir::ControlDir;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -147,6 +148,13 @@ fn wait_with(fixture: &Fixture, text: &str) {
     other.execute_batch("ROLLBACK").unwrap();
 }
 
+/// An entry with the name of an event that can never be read as one.
+fn add_subfolder(fixture: &Fixture) {
+    let spool = fixture.home.join(SPOOL);
+    ControlDir::open_user_owned(&spool, true).unwrap();
+    fs::create_dir(spool.join("a".repeat(32))).unwrap();
+}
+
 fn remove_store(fixture: &Fixture) {
     for name in ["memory.db", "memory.db-wal", "memory.db-shm"] {
         let _ = fs::remove_file(fixture.home.join(name));
@@ -165,16 +173,13 @@ fn recorder_off(fixture: &Fixture, policy: &str) {
 fn with_copies(fixture: &Fixture, count: usize) -> PathBuf {
     let copies = fixture.root.join("copies");
     ControlDir::open_user_owned(&copies, true).unwrap();
-    let section = format!("[backup]\ndirectory = '{}'\n", copies.display());
+    let section = format!("[backup]\n{}\n", backup_folder(&copies));
     recorder_off(
         fixture,
         &format!("{section}[retention]\nbackups_kept = 1\n"),
     );
     let text = DEFAULT_POLICY
-        .replace(
-            "directory = \"\"",
-            &format!("directory = '{}'", copies.display()),
-        )
+        .replace("directory = \"\"", &backup_folder(&copies))
         .replace("recovery_code = \"required\"", "recovery_code = \"off\"");
     let policy = MemoryLayersPolicy::from_toml(&text).unwrap();
     let store = fixture.store();
@@ -272,6 +277,21 @@ fn health_refuses_an_empty_or_cut_store_and_leaves_it_as_it_is() {
     }
 }
 
+/// `prune`, `delete`, `search` or `export`, and the file that an export would write.
+fn call_named(fixture: &Fixture, name: &str) -> (PathBuf, (u8, bool, String)) {
+    let folder = fixture.root.join("exports");
+    ControlDir::open_user_owned(&folder, true).unwrap();
+    let target = folder.join("out.jsonl");
+    let (command, args): (Command, &[&str]) = match name {
+        "prune" => (prune::answer, &[]),
+        "delete" => (delete::answer, &["--session", SESSION]),
+        "search" => (search::answer, &["word"]),
+        _ => (export::answer, &["--to", target.to_str().unwrap()]),
+    };
+    let answer = call(fixture, command, args);
+    (target, answer)
+}
+
 /// An empty file is not a store: the rule of a missing one decides whether it becomes one.
 #[test]
 fn an_empty_file_becomes_a_store_only_for_events_that_the_recorder_may_store() {
@@ -287,16 +307,7 @@ fn an_empty_file_becomes_a_store_only_for_events_that_the_recorder_may_store() {
             }
             let file = File::options().write(true).open(fixture.database());
             file.unwrap().set_len(0).unwrap();
-            let folder = fixture.root.join("exports");
-            ControlDir::open_user_owned(&folder, true).unwrap();
-            let target = folder.join("out.jsonl");
-            let (command, args): (Command, &[&str]) = match name {
-                "prune" => (prune::answer, &[]),
-                "delete" => (delete::answer, &["--session", SESSION]),
-                "search" => (search::answer, &["word"]),
-                _ => (export::answer, &["--to", target.to_str().unwrap()]),
-            };
-            let (code, printed, text) = call(&fixture, command, args);
+            let (target, (code, printed, text)) = call_named(&fixture, name);
             let size = fixture.database().metadata().unwrap().len();
             if recorder && waits {
                 assert_eq!((code, printed), (DONE, true), "{case}: {text}");
@@ -309,6 +320,71 @@ fn an_empty_file_becomes_a_store_only_for_events_that_the_recorder_may_store() {
             }
         }
     }
+}
+
+#[test]
+fn a_subfolder_with_the_name_of_an_event_creates_no_store() {
+    for name in ["prune", "delete", "search", "export"] {
+        let fixture = fixture("");
+        remove_store(&fixture);
+        add_subfolder(&fixture);
+        let before = files(&fixture.root);
+        let (_, (code, printed, text)) = call_named(&fixture, name);
+        assert_eq!((code, printed), (FAILED, false), "{name}: {text}");
+        assert_eq!(text, "nothing is recorded yet", "{name}");
+        assert_eq!(files(&fixture.root), before, "{name}");
+    }
+}
+
+/// Only Windows refuses a file because another process holds it.
+#[test]
+fn only_the_event_is_counted_beside_a_subfolder_also_while_it_is_held() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    let event = fixture.home.join(SPOOL).join(fixture.spooled().remove(0));
+    add_subfolder(&fixture);
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let held = options.open(event).unwrap();
+    for held in [Some(held), None] {
+        let (code, count) = json_of(&fixture, prune::answer, &[]);
+        let case = held.is_some();
+        assert_eq!((code, &count["waiting"]), (DONE, &1.into()), "held {case}");
+    }
+}
+
+/// Such an entry is not counted, so the check says where it is.
+#[test]
+fn health_names_the_waiting_folder_when_an_entry_never_opens() {
+    let fixture = fixture("");
+    let shown = fixture.home.join(SPOOL).display().to_string();
+    for blocked in [false, true] {
+        if blocked {
+            add_subfolder(&fixture);
+        }
+        let (code, _, text) = call(&fixture, health::answer, &[]);
+        assert_eq!((code, text.contains(&shown)), (DONE, blocked), "{text}");
+        let (_, value) = json_of(&fixture, health::answer, &[]);
+        assert_eq!(value["waiting"], 0);
+        assert_eq!(value["waiting_blocked"], blocked);
+    }
+}
+
+#[test]
+fn a_fixture_works_in_a_folder_with_an_apostrophe() {
+    let root = Fixture::empty().root.join("owner's");
+    let home = root.join("ads");
+    fs::create_dir(&root).unwrap();
+    ControlDir::open_user_owned(&home, true).unwrap();
+    let vault = FakeVault::default();
+    let fixture = Fixture { root, home, vault };
+    fixture.set_policy(&format!("{ISOLATION}{QUICK}"));
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Stored);
+    with_copies(&fixture, 1);
+    let (code, value) = json_of(&fixture, health::answer, &[]);
+    assert_eq!((code, &value["backups"]), (DONE, &1.into()));
 }
 
 /// The policy that every test shares may only name folders of the test.
@@ -327,7 +403,7 @@ fn a_backup_folder_that_cannot_be_read_is_not_a_crossed_limit() {
     let fixture = fixture("");
     let file = fixture.root.join("not-a-folder");
     fs::write(&file, "").unwrap();
-    let section = format!("[backup]\ndirectory = '{}'\n", file.display());
+    let section = format!("[backup]\n{}\n", backup_folder(&file));
     recorder_off(&fixture, &section);
     let (code, printed, text) = call(&fixture, health::answer, &[]);
     assert_eq!((code, printed), (FAILED, false), "{text}");
@@ -356,6 +432,7 @@ fn a_store_within_its_limits_is_healthy() {
         "store_bytes",
         "version",
         "waiting",
+        "waiting_blocked",
     ];
     assert_eq!(keys(&found), fields);
     assert_eq!(found["command"], "health");

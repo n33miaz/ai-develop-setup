@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use ads_core::memory_layers::{Breach, Retention, StoreCounts, exit_code};
 use serde_json::{Map, json};
 
-use super::{Args, DONE, FAILED, REFUSED, Report, failure, open_with};
+use super::{Args, DONE, FAILED, REFUSED, Report, blocked_note, failure, open_with};
 use crate::hook::Setup;
 
 const USAGE: &str = "health [--json]";
@@ -31,6 +31,10 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
     if breaches.is_empty() {
         text += "\nNo limit is crossed.";
     }
+    let blocked = blocked_note(&memory.home);
+    if let Some(note) = &blocked {
+        text += &format!("\nNot everything that waits can be stored: {note}.");
+    }
     let mut crossed = Vec::new();
     for breach in &breaches {
         let (name, count, unit, limits) = describe(*breach, &counts, &memory.policy.retention);
@@ -51,6 +55,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Repor
         "log_files_older_than_limit": null,
         "backups": copies,
         "breaches": crossed,
+        "waiting_blocked": blocked.is_some(),
     });
     let code = if exit_code(&breaches) == 0 {
         DONE
