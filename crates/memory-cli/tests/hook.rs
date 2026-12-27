@@ -500,6 +500,15 @@ fn copy_of_another() -> (Fixture, PathBuf, Code) {
     (other, copy, code)
 }
 
+/// The entry of the memory key, with nothing that waits.
+fn entry(vault: &dyn Vault) -> backup::KeyEntry<'_> {
+    backup::KeyEntry {
+        vault,
+        name: SecretName::MemoryKey,
+        admits: &|_| true,
+    }
+}
+
 /// Runs `beside` once, when the vault is asked for the key for the time `at`. `has_key` says whether
 /// it has one by then.
 struct Meanwhile<'a> {
@@ -532,9 +541,8 @@ fn a_restore_and_a_first_hook_do_not_replace_the_key_of_each_other() {
     let (_other, copy, code) = copy_of_another();
     let target = |fixture: &Fixture| fixture.root.join("restored/memory.db");
     let restore = |fixture: &Fixture, vault: &dyn Vault| {
-        let name = SecretName::MemoryKey;
         let home = fixture.folder();
-        backup::restore(&home, &copy, &target(fixture), vault, name, Some(&code))
+        backup::restore(&home, &copy, &target(fixture), &entry(vault), Some(&code))
     };
 
     // The hook runs between the last look of the restore at the vault and the key it stores.
@@ -614,8 +622,8 @@ fn a_hook_does_not_use_a_key_that_a_restore_takes_back() {
         beside: &hook,
     };
     let target = fixture.root.join("restored/memory.db");
-    let name = SecretName::MemoryKey;
-    let failed = backup::restore(&fixture.folder(), &copy, &target, &vault, name, Some(&code));
+    let entry = entry(&vault);
+    let failed = backup::restore(&fixture.folder(), &copy, &target, &entry, Some(&code));
     assert!(failed.is_err() && !target.exists());
     assert!(fixture.vault.key.lock().unwrap().is_none());
     nothing_stored(&fixture);
@@ -629,8 +637,7 @@ fn a_restore_with_the_key_of_the_vault_does_not_stop_the_hooks() {
     let (other, copy, _) = copy_of_another();
     let restore = |vault: &dyn Vault, file: &str| {
         let target = other.root.join("restored").join(file);
-        let name = SecretName::MemoryKey;
-        backup::restore(&other.folder(), &copy, &target, vault, name, None)
+        backup::restore(&other.folder(), &copy, &target, &entry(vault), None)
     };
     let beside = || {
         assert_eq!(other.hook(&prompt(FOLDER, "beside")), Outcome::Stored);

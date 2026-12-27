@@ -507,3 +507,21 @@ fn a_refused_event_leaves_in_the_same_drain_as_an_invalid_one() {
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 1);
     assert_eq!(bodies(&fixture, SENTINEL), 0);
 }
+
+/// As an event, the store would be removed.
+#[test]
+fn a_store_inside_the_folder_of_the_waiting_events_is_refused() {
+    let fixture = Fixture::empty();
+    let store = fixture
+        .home
+        .join(SPOOL)
+        .join("0123456789abcdef0123456789abcdef");
+    let path = path_line("path", &store);
+    fixture.set_policy(&format!("{ISOLATION}[store]\n{path}\n"));
+    for _ in 0..2 {
+        let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+        assert_eq!(outcome, Outcome::Dropped(Reason::StoreFailed));
+    }
+    assert!(!fixture.home.join(SPOOL).exists());
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+}

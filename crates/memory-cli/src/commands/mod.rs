@@ -66,6 +66,7 @@ impl From<MemoryError> for Report {
             MemoryError::CodeRefused
             | MemoryError::NotPrivate
             | MemoryError::NetworkPath
+            | MemoryError::Reserved
             | MemoryError::NoHardLink => REFUSED,
             _ => FAILED,
         };
@@ -257,6 +258,11 @@ fn copies(memory: &Memory) -> (Option<usize>, String) {
 const CODE_ADVICE: &str = "the recorder waits for a recovery code, which \
     `ads-memory recovery-code` makes";
 
+/// What to do when events wait that a key for the empty vault would not open.
+const QUEUE_ADVICE: &str = "the recorder would remove them, so the key was not put into the vault \
+    and nothing was made: restore a copy of the store they belong to or, to give them up, move \
+    what is in the folder memory-spool of the data folder away, and repeat the command";
+
 /// More than a code with any usual spacing. A longer line is a wrong text.
 const MAX_TYPED_BYTES: usize = 256;
 
@@ -326,13 +332,6 @@ fn copy_failure(
         return report;
     }
     match error {
-        CopyError::WithLeft(error, left) => {
-            let Report { code, mut text } = copy_failure(*error, folder, own);
-            for name in left {
-                text += &left_note(&name, folder);
-            }
-            failure(code, text)
-        }
         CopyError::Memory(error) => error.into(),
         CopyError::CodeRequired => failure(REFUSED, format!("{error}; {CODE_ADVICE}")),
         // As without a profile folder in the environment.
@@ -340,6 +339,7 @@ fn copy_failure(
         CopyError::Location(_) | CopyError::Exists | CopyError::NoHardLink => {
             failure(REFUSED, error)
         }
+        CopyError::KeyNotAdmitted => failure(REFUSED, format!("{error}; {QUEUE_ADVICE}")),
         CopyError::NotUndone(None) => failure(FAILED, error),
         CopyError::NotUndone(Some(_)) | CopyError::BothLeft(..) => {
             failure(FAILED, format!("{error} in {folder}: {REMOVE_IT}"))
@@ -390,9 +390,19 @@ impl From<NoKey> for Report {
             NoKey::LockFailed => "the lock of the memory key cannot be opened",
             NoKey::Vault => "the vault of the system is not available",
             NoKey::Missing => "the vault has no memory key",
+            NoKey::Waiting => {
+                let reason = "events wait that a new memory key would not open";
+                return failure(FAILED, format!("{reason}; {QUEUE_ADVICE}"));
+            }
         };
         failure(FAILED, text)
     }
+}
+
+/// The place of the store. One that the policy may not name is an error of the policy.
+fn store_place(policy: &MemoryLayersPolicy, home: &ControlDir) -> Result<PathBuf, Report> {
+    let refused = |error| failure(FAILED, format!("store.path is not accepted: {error}"));
+    store_path(policy, home).map_err(refused)
 }
 
 /// The only place where a command opens the store, with the folder rule of the hook. A missing or
@@ -407,7 +417,7 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
     })?;
     let policy = policy(&home, toml::Table::new()).map_err(|text| failure(FAILED, text))?;
     let policy = Arc::new(policy);
-    let path = store_path(&policy, &home);
+    let path = store_place(&policy, &home)?;
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
     let waiting = spool::pending(&home);

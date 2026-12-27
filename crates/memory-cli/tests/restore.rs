@@ -168,7 +168,6 @@ fn with_the_key_in_the_vault_no_code_is_asked_for_and_deleted_events_are_back() 
         "events": 1,
         "key_stored": false,
         "deleted_after_copy_restored": true,
-        "left": [],
         "waiting": 0,
     });
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
@@ -400,36 +399,169 @@ fn a_key_that_could_not_be_removed_is_told() {
     assert_eq!(code, DONE, "{text}");
 }
 
-/// The rename of an abandoned file works and its removal does not.
-#[cfg(unix)]
+/// Leaves one event waiting in a store that has another.
+fn spooled(fixture: &Fixture) {
+    assert_eq!(fixture.hook(&prompt(FOLDER, "stored")), Outcome::Stored);
+    let other = rusqlite::Connection::open(fixture.database()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(fixture.hook(&prompt(FOLDER, "waits")), Outcome::Spooled);
+    other.execute_batch("ROLLBACK").unwrap();
+}
+
+/// Two stores with two keys: the key of one would leave the waiting event of the other unreadable.
 #[test]
-fn a_file_left_under_a_new_name_is_told_after_a_restore_and_after_a_failure() {
+fn a_key_that_does_not_open_the_waiting_events_is_not_installed() {
     let source = source();
     let copy = source.copy.to_str().unwrap();
-    for (fails, json) in [(false, false), (false, true), (true, false)] {
-        let new = Fixture::empty();
-        *new.vault.key.lock().unwrap() = key(&source.fixture);
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-        let part = fs::File::create(new.home.join("memory.db.12-345.tmp")).unwrap();
-        part.set_modified(old).unwrap();
-        let failure = std::io::ErrorKind::PermissionDenied.into();
-        ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
-        if fails {
-            fs::write(new.database(), b"").unwrap();
-        }
-        let args = if json { &[copy, "--json"][..] } else { &[copy] };
-        let (code, printed, text) = without_code(&new, args);
-        let expected = if fails { REFUSED } else { DONE };
-        assert_eq!((code, printed), (expected, !fails), "{text}");
-        let names = fs::read_dir(&new.home).unwrap();
-        let mut names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-        let left = names.find(|name| name.starts_with(".ads-remove-")).unwrap();
-        if json {
-            let found: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(found["left"], json!([left]));
-        } else {
-            let told = format!("{left} was left in the folder of the new store");
-            assert!(text.contains(&told), "{text}");
+    let typed = format!("{}\n", source.code);
+    let other = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+    spooled(&other);
+    let own_key = other.vault.key.lock().unwrap().take();
+    let target = other.root.join("restored").join("new.db");
+    let to = target.to_str().unwrap();
+    let (code, printed, text) = typing(&other, &[copy, "--to", to], &typed);
+    assert_eq!((code, printed), (REFUSED, false), "{text}");
+    assert!(text.contains("memory-spool"), "{text}");
+    assert_eq!(key(&other), None);
+    assert!(!target.exists());
+
+    // With its own key back, the event is stored.
+    *other.vault.key.lock().unwrap() = own_key;
+    assert_eq!(other.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(other.stored().len(), 3);
+}
+
+/// The copy of the same store has the key of the events that wait.
+#[test]
+fn a_key_that_opens_the_waiting_events_is_installed() {
+    let source = source();
+    let fixture = &source.fixture;
+    let policy = format!("{ISOLATION}{QUICK}");
+    spooled(fixture);
+    fixture.vault.key.lock().unwrap().take();
+    fs::remove_file(fixture.database()).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(fixture.home.join(format!("memory.db{suffix}")));
+    }
+    let copy = source.copy.to_str().unwrap();
+    let (code, _, text) = typing(fixture, &[copy], &format!("{}\n", source.code));
+    assert_eq!(code, DONE, "{text}");
+    assert!(text.contains("1 events were waiting"), "{text}");
+    fixture.set_policy(&policy);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert!(fixture.stored().iter().any(|event| event.body == "waits"));
+}
+
+/// The recorder takes such a file for an event, and removes it.
+#[test]
+fn a_store_does_not_go_to_the_folders_of_the_program() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let event = "0123456789abcdef0123456789abcdef";
+    for made in [true, false] {
+        for name in [
+            &format!("memory-spool/{event}"),
+            "memory-drops",
+            "new/memory.db",
+        ] {
+            let new = Fixture::empty();
+            *new.vault.key.lock().unwrap() = key(&source.fixture);
+            let spool = new.home.join("memory-spool");
+            if made {
+                ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+            }
+            let target = new.home.join(name);
+            let answer = without_code(&new, &[copy, "--to", target.to_str().unwrap()]);
+            assert_refused(&new, answer, REFUSED, "private folder of the memory");
+            let policy = format!("[store]\n{}\n", path_line("path", &target));
+            new.write(POLICY_FILE, policy.as_bytes());
+            let (code, printed, text) = without_code(&new, &[copy]);
+            assert_eq!((code, printed), (FAILED, false), "{text}");
+            assert!(text.contains("store.path is not accepted"), "{text}");
+            assert!(!text.contains(new.root.to_str().unwrap()), "{text}");
+            assert!(!target.exists() && spool.exists() == made);
         }
     }
+}
+
+/// By the real path of the folder, whatever link leads to it.
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_folder_of_the_waiting_events_is_refused() {
+    let source = source();
+    let new = Fixture::empty();
+    *new.vault.key.lock().unwrap() = key(&source.fixture);
+    let spool = new.home.join("memory-spool");
+    ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    // Outside the folder that is searched afterwards.
+    let link = source.fixture.root.join("link");
+    std::os::unix::fs::symlink(&new.root, &link).unwrap();
+    let target = link.join("ads/memory-spool/0123456789abcdef0123456789abcdef");
+    let args = [
+        source.copy.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+    ];
+    let answer = without_code(&new, &args);
+    assert_refused(&new, answer, REFUSED, "private folder of the memory");
+    assert!(new.spooled().is_empty());
+    // The usual place of the store is allowed by any path.
+    let usual = link.join("ads/memory.db");
+    let (code, _, text) = without_code(&new, &[args[0], "--to", usual.to_str().unwrap()]);
+    assert_eq!(code, DONE, "{text}");
+}
+
+#[test]
+fn a_target_that_does_not_end_with_its_name_is_refused() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    for end in ["/", "/."] {
+        let new = Fixture::empty();
+        *new.vault.key.lock().unwrap() = key(&source.fixture);
+        let target = format!(
+            "{}{end}",
+            new.root.join("restored").join("new.db").display()
+        );
+        let answer = without_code(&new, &[copy, "--to", &target]);
+        assert_refused(&new, answer, BAD_ARGUMENT, "ends with the name");
+        assert!(!new.root.join("restored").exists());
+    }
+}
+
+/// Empties the queue when the library looks at the key: the first look is of the command.
+struct Draining<'a>(&'a Fixture, AtomicBool);
+
+impl Vault for Draining<'_> {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        self.0.vault.store(name, secret)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        if self.1.swap(true, Ordering::Relaxed) {
+            for event in self.0.spooled() {
+                fs::remove_file(self.0.home.join("memory-spool").join(event)).unwrap();
+            }
+        }
+        self.0.vault.read(name)
+    }
+    fn remove(&self, name: SecretName) -> Result<(), VaultError> {
+        self.0.vault.remove(name)
+    }
+}
+
+#[test]
+fn the_waiting_events_are_counted_before_the_copy_is_read() {
+    let source = source();
+    let fixture = &source.fixture;
+    spooled(fixture);
+    let vault = Draining(fixture, AtomicBool::new(false));
+    let target = fixture.root.join("restored").join("new.db");
+    let args = [
+        source.copy.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+    ];
+    let (code, _, text) = run(fixture, &vault, &args, || panic!("a code was asked for"));
+    assert_eq!(code, DONE, "{text}");
+    assert!(fixture.spooled().is_empty());
+    assert!(text.contains("1 events were waiting"), "{text}");
 }

@@ -98,3 +98,13 @@ pub fn names(folder: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+/// A file with the name of a temporary copy of `name`, older than any copy takes to write.
+pub fn old_neighbor(folder: &Path, name: &str) -> PathBuf {
+    let path = folder.join(format!("{name}.12-345.tmp"));
+    fs::write(&path, "mine").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(old).unwrap();
+    path
+}

@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 
 use ads_core::vault::SecretName;
-use ads_memory::backup::{self, CopyError};
+use ads_memory::backup::{self, CopyError, KeyEntry};
 use ads_memory::recovery::{Code, RecoveryError};
 use ads_memory::store::MemoryError;
 use ads_private_dir::{ControlDir, Identity};
@@ -13,9 +13,9 @@ use ads_storage::StorageError;
 use serde_json::json;
 
 use super::{
-    Args, FAILED, REFUSED, Report, ask_code, copy_failure, failure, left_note, unbuffered_input,
+    Args, FAILED, REFUSED, Report, ask_code, copy_failure, failure, store_place, unbuffered_input,
 };
-use crate::hook::{FOLDER_REFUSED, NoKey, Setup, policy, store_path};
+use crate::hook::{FOLDER_REFUSED, MemoryKey, NoKey, Setup, policy};
 use crate::spool;
 
 const USAGE: &str = "restore <copy> [--to <new file>] [--code] [--json]";
@@ -69,20 +69,19 @@ pub fn restore(
     let target = args.absolute_path("--to")?;
     let home = private_folder(setup.home)?;
     let policy = policy(&home, toml::Table::new()).map_err(|text| failure(FAILED, text))?;
-    let target = target.unwrap_or_else(|| store_path(&policy, &home));
+    let target = target.map_or_else(|| store_place(&policy, &home), Ok)?;
     let name = SecretName::MemoryKey;
     // Only to know whether to ask: the library reads the key again and judges it.
     let has_key = || setup.vault.read(name).map(|key| key.is_some());
     let asks = args.code || !has_key().map_err(|_| NoKey::Vault)?;
     let code = asks.then(code).transpose()?;
-    let restored = backup::restore(
-        &home,
-        Path::new(copy),
-        &target,
-        setup.vault,
+    let entry = KeyEntry {
+        vault: setup.vault,
         name,
-        code.as_ref(),
-    );
+        admits: &|key| MemoryKey::of(key).is_some_and(|key| spool::admits(&home, &key)),
+    };
+    let waiting = spool::pending(&home);
+    let restored = backup::restore(&home, Path::new(copy), &target, &entry, code.as_ref());
     let restored = restored.map_err(report)?;
     let path = target.display().to_string();
     let key = if restored.key_stored {
@@ -90,23 +89,18 @@ pub fn restore(
     } else {
         "The vault already had the memory key."
     };
-    let mut text = format!(
+    let text = format!(
         "Restored store: {path}\n{} events in it. {key}\n\
          Events that were deleted after the copy was made are there again.",
         restored.events
     );
-    for name in &restored.left {
-        text += &left_note(name, FOLDER);
-    }
-    let left: Vec<_> = restored.left.iter().map(ToString::to_string).collect();
     let fields = json!({
         "path": path,
         "events": restored.events,
         "key_stored": restored.key_stored,
         "deleted_after_copy_restored": true,
-        "left": left,
     });
-    Ok(args.done(text, fields, spool::pending(&home)))
+    Ok(args.done(text, fields, waiting))
 }
 
 /// The private folder of the user, created when it is missing, as on a new computer.
@@ -174,6 +168,8 @@ mod tests {
             (CopyError::Damaged, FAILED, "damaged"),
             (CopyError::Exists, REFUSED, "--to"),
             (CopyError::NoHardLink, REFUSED, "hard links"),
+            (CopyError::KeyNotAdmitted, REFUSED, "memory-spool"),
+            (memory(MemoryError::Reserved), REFUSED, "private folder"),
             (CopyError::NotUndone(None), FAILED, "could not be removed"),
             (CopyError::CodeRequired, REFUSED, "recovery code"),
             (
@@ -201,15 +197,9 @@ mod tests {
                 "memory: ",
             ),
         ] {
-            // The cleaning before the failure changes neither.
-            for error in [
-                error.clone(),
-                CopyError::WithLeft(Box::new(error), Vec::new()),
-            ] {
-                let Report { code: found, text } = report(error);
-                assert_eq!(found, code, "{text}");
-                assert!(text.contains(part), "{text}");
-            }
+            let Report { code: found, text } = report(error);
+            assert_eq!(found, code, "{text}");
+            assert!(text.contains(part), "{text}");
         }
     }
 }

@@ -1,9 +1,11 @@
 //! Exporting records for the owner, to a file of JSON lines that is **not encrypted**.
 
-use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
+use crate::store::{
+    Filter, MemoryError, ProjectKey, Record, Store, file_error, is_reserved, location,
+};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_private_dir::{
-    ControlDir, Identity, LeftName, is_network_path, is_plain_name, lacks_hard_links, left_name,
+    ControlDir, LeftName, is_network_path, is_plain_name, lacks_hard_links, left_name,
 };
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
@@ -423,27 +425,9 @@ fn hold_folder<'a>(
     target: &'a Path,
     reserved: Option<&ControlDir>,
 ) -> Result<(ControlDir, &'a str), ExportError> {
-    let name = target.file_name().and_then(|name| name.to_str());
-    // A colon would name a stream of another file on Windows.
-    let name = name.filter(|name| !name.contains(':'));
-    // `file_name` drops a final separator or `.`, and with either the target names a folder.
-    let given = target.as_os_str().as_encoded_bytes();
-    let name = name.filter(|name| given.ends_with(name.as_bytes()));
-    let folder = target.parent().filter(|_| target.is_absolute());
-    let (Some(name), Some(folder)) = (name, folder) else {
-        return Err(MemoryError::InvalidPath.into());
-    };
-    #[cfg(windows)]
-    ads_private_dir::check_child_name(name).map_err(|_| MemoryError::InvalidPath)?;
-    let given = folder.to_string_lossy();
-    if given.replace('\\', "/").starts_with("//") || is_network_path(target) {
-        return Err(MemoryError::NetworkPath.into());
-    }
-    if policy.in_work_folder(&given) {
+    let (folder, name) = location(target)?;
+    if policy.in_work_folder(&folder.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
-    }
-    if !Identity::current()?.creates_as_user() {
-        return Err(MemoryError::ElevatedSession.into());
     }
     let held = ControlDir::open_user_owned(folder, false)?;
     let real = held.real_path()?;
@@ -454,7 +438,7 @@ fn hold_folder<'a>(
         return Err(ExportError::TargetExcluded);
     }
     if let Some(reserved) = reserved
-        && real.starts_with(reserved.real_path()?)
+        && is_reserved(&real, reserved)?
     {
         return Err(ExportError::TargetReserved);
     }

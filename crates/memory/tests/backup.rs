@@ -227,3 +227,36 @@ fn an_older_copy_that_cannot_be_read_now_stays_and_is_told() {
     assert_eq!((made.removed, made.rotated), (2, true));
     assert_eq!(names(&folder), ["memory-backup-20260115T080000002Z.db"]);
 }
+
+/// Its name proves nothing: only the temporary file of the run itself is removed.
+#[test]
+fn a_neighbor_with_a_temporary_name_stays_after_a_backup() {
+    let store = open(&private_folder().join("memory.db"));
+    let folder = private_folder();
+    let policy = without_code(&folder, 4);
+    let copy = "memory-backup-20260115T080000000Z.db";
+    let neighbor = old_neighbor(&folder, copy);
+    for expected in [Ok(()), Err(CopyError::Exists)] {
+        let made = store.backup(&policy, PROFILE, None, NOW);
+        assert_eq!(made.map(drop), expected);
+        assert_eq!(fs::read(&neighbor).ok().as_deref(), Some(&b"mine"[..]));
+        assert_eq!(names(&folder).len(), 2);
+    }
+}
+
+/// The structure of the file is sound; only reading the event finds the size.
+#[test]
+fn a_store_with_an_event_that_cannot_be_read_gives_no_copy() {
+    let path = private_folder().join("memory.db");
+    let mut store = open(&path);
+    store
+        .write(&[record("a", 1, false), record("b", 2, false)])
+        .unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute("UPDATE event SET size = size + 1 WHERE id = 'a'", [])
+        .unwrap();
+    let folder = private_folder();
+    let made = store.backup(&without_code(&folder, 4), PROFILE, None, NOW);
+    assert_eq!(made.map(drop), Err(CopyError::Damaged));
+    assert!(names(&folder).is_empty());
+}

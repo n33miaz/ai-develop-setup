@@ -4,7 +4,7 @@ mod common;
 
 use ads_core::memory_layers::MemoryLayersPolicy;
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
-use ads_memory::backup::{CopyError, Restored};
+use ads_memory::backup::{CopyError, KeyEntry, Restored};
 use ads_memory::recovery::{Code, NewCode, RecoveryError};
 use ads_memory::store::{MemoryError, Store};
 use ads_private_dir::ControlDir;
@@ -89,7 +89,12 @@ fn restore_in(
     code: Option<&Code>,
 ) -> Result<Restored, CopyError> {
     let home = ControlDir::open_user_owned(home, false).unwrap();
-    ads_memory::backup::restore(&home, copy, target, vault, name, code)
+    let entry = KeyEntry {
+        vault,
+        name,
+        admits: &|_| true,
+    };
+    ads_memory::backup::restore(&home, copy, target, &entry, code)
 }
 
 fn required(folder: &Path) -> MemoryLayersPolicy {
@@ -844,4 +849,59 @@ fn a_target_folder_that_is_not_text_is_refused_and_not_created() {
     let refused = restore(&copy, &target, &vault, NAME, Some(&code));
     assert_eq!(refused.unwrap_err(), MemoryError::InvalidPath.into());
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+/// Its name proves nothing: only the temporary file of the run itself is removed.
+#[test]
+fn a_neighbor_with_a_temporary_name_stays_after_a_restore() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    let target = folder.join("memory.db");
+    let neighbor = old_neighbor(&folder, "memory.db");
+    for expected in [Ok(()), Err(CopyError::Exists)] {
+        let vault = TestVault::default();
+        let done = restore(&copy, &target, &vault, NAME, Some(&code));
+        assert_eq!(done.map(drop), expected);
+        assert_eq!(fs::read(&neighbor).ok().as_deref(), Some(&b"mine"[..]));
+        assert_eq!(names(&folder).len(), 2);
+    }
+}
+
+/// The structure of each copy is sound; only reading the event finds the change.
+#[test]
+fn a_copy_with_an_event_that_cannot_be_read_is_damaged() {
+    let (_, copy, code) = copied();
+    let whole = fs::read(&copy).unwrap();
+    for sql in [
+        "UPDATE event SET size = size + 1 WHERE id = 'a'",
+        "UPDATE event SET time_ms = time_ms + 1 WHERE id = 'a'",
+        "UPDATE event SET body = title WHERE id = 'a'",
+    ] {
+        fs::write(&copy, &whole).unwrap();
+        change(&copy, sql);
+        let (vault, folder) = (TestVault::default(), private_folder());
+        let target = folder.join("memory.db");
+        let done = restore(&copy, &target, &vault, NAME, Some(&code));
+        assert_eq!(done.map(drop), Err(CopyError::Damaged), "{sql}");
+        assert!(names(&folder).is_empty(), "{sql}");
+        assert_eq!((vault.key(), vault.stores.get()), (None, 0), "{sql}");
+    }
+}
+
+/// `file_name` drops the end, so the file would not have the name that was given.
+#[test]
+fn a_target_written_as_a_folder_is_refused_for_a_restore_and_a_store() {
+    let (_, copy, code) = copied();
+    let folder = private_folder();
+    for end in ["/", "//", "/."] {
+        let mut target = folder.join("memory.db").into_os_string();
+        target.push(end);
+        let target = Path::new(&target);
+        let vault = TestVault::default();
+        let done = restore(&copy, target, &vault, NAME, Some(&code));
+        assert_eq!(done.map(drop), Err(MemoryError::InvalidPath.into()));
+        let opened = try_open(target).map(drop);
+        assert_eq!(opened, Err(MemoryError::InvalidPath), "{end}");
+        assert!(names(&folder).is_empty() && vault.key().is_none());
+    }
 }

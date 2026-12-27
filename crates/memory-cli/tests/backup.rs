@@ -411,19 +411,18 @@ fn a_second_backup_is_refused_as_busy() {
     assert!(names(&fixture).is_empty());
 }
 
-#[cfg(unix)]
 #[test]
-fn a_refused_backup_still_names_the_file_an_earlier_one_left() {
+fn the_copies_do_not_go_to_the_folders_of_the_program() {
     let fixture = fixture("");
-    json_of(&fixture, NOW);
-    let part = copies(&fixture).join(format!("{FIRST}.12-345.tmp"));
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-    fs::File::create(part).unwrap().set_modified(old).unwrap();
-    let failure = std::io::ErrorKind::PermissionDenied.into();
-    ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
-    let text = refused(&fixture, REFUSED);
-    assert!(text.contains("already exists"), "{text}");
-    let names = names(&fixture);
-    let left = names.iter().find(|name| name.starts_with(".ads-remove-"));
-    assert!(text.contains(left.unwrap()), "{text}");
+    let queue = fixture.home.join("memory-spool");
+    for folder in [&queue, &fixture.home] {
+        let policy = format!(
+            "[backup]\n{}\nrecovery_code = \"off\"\n",
+            backup_folder(folder)
+        );
+        fixture.write(ads_memory_cli::hook::POLICY_FILE, policy.as_bytes());
+        let text = refused(&fixture, REFUSED);
+        assert!(text.contains("private folder of the memory"), "{text}");
+        assert!(!queue.exists() && holding(&fixture.home, "memory-backup-").is_empty());
+    }
 }

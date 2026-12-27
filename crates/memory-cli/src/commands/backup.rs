@@ -8,7 +8,7 @@ use ads_memory::store::MemoryError;
 use ads_storage::StorageError;
 use serde_json::json;
 
-use super::{Args, Create, FAILED, Report, copy_failure, failure, left_note, open_with};
+use super::{Args, Create, FAILED, REFUSED, Report, copy_failure, failure, left_note, open_with};
 use crate::hook::Setup;
 
 const USAGE: &str = "backup [--json]";
@@ -41,7 +41,8 @@ pub fn make(
     })?;
     let memory = open_with(setup, Create::Never)?;
     // The store is a file of this system, not one in the volume of a container.
-    let made = memory.store.backup(&memory.policy, profile, None, now_ms);
+    let (store, home) = (&memory.store, &memory.home);
+    let made = store.backup_outside(&memory.policy, profile, None, now_ms, home);
     let made = made.map_err(report)?;
     let path = made.path.display().to_string();
     let mut text = format!(
@@ -50,7 +51,7 @@ pub fn make(
     );
     if !made.rotated {
         text += "\nThe rotation did not finish: the folder could not be listed, or an older copy \
-            or an unfinished one could not be removed. The new copy is good, and the next backup \
+            could not be removed. The new copy is good, and the next backup \
             tries again.";
     }
     for name in &made.left {
@@ -73,6 +74,10 @@ fn report(error: CopyError) -> Report {
             let advice = "check the disk, and that the folder above backup.directory exists";
             Some(failure(FAILED, format!("{error}; {advice}")))
         }
+        CopyError::Memory(MemoryError::Reserved) => Some(failure(
+            REFUSED,
+            format!("{error}; set backup.directory to another folder"),
+        )),
         // The text of the library also tells of a restore.
         CopyError::NotUndone(None) => Some(failure(
             FAILED,
@@ -88,7 +93,7 @@ mod tests {
     use ads_memory::recovery::RecoveryError;
 
     use super::*;
-    use crate::commands::{BAD_ARGUMENT, REFUSED};
+    use crate::commands::BAD_ARGUMENT;
 
     #[test]
     fn every_error_of_the_library_has_a_text_and_the_code_of_its_kind() {
@@ -120,6 +125,11 @@ mod tests {
                 "only your account",
             ),
             (memory(MemoryError::WrongKey), FAILED, "does not open"),
+            (
+                memory(MemoryError::Reserved),
+                REFUSED,
+                "set backup.directory",
+            ),
             (
                 memory(MemoryError::InvalidField("time")),
                 BAD_ARGUMENT,
