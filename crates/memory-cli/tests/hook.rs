@@ -290,10 +290,8 @@ fn a_lost_key_is_not_replaced_while_anything_may_need_it() {
     let mut fixture = Fixture::new(ISOLATION);
     assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
     let moved = fixture.root.join("moved").join("memory.db");
-    fixture.set_policy(&format!(
-        "{ISOLATION}[store]\npath = '{}'\n",
-        moved.display()
-    ));
+    let path = path_line("path", &moved);
+    fixture.set_policy(&format!("{ISOLATION}[store]\n{path}\n"));
     fixture.vault = FakeVault::default();
     refused(&fixture);
 

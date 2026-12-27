@@ -77,8 +77,11 @@ fn apply(
     };
     if waits {
         let reason = "the recorder is off, and a waiting event of this selection would come back \
-            when it is on again, so nothing was deleted; turn the recorder on and repeat";
-        return Err(failure(REFUSED, reason));
+            when it is on again, so nothing was deleted";
+        let turn_on = (waiting != Some(0)).then(|| "turn the recorder on".to_owned());
+        let advice: Vec<_> = blocked.into_iter().chain(turn_on).collect();
+        let advice = advice.join(", and ");
+        return Err(failure(REFUSED, format!("{reason}; {advice}, and repeat")));
     }
     let deleted = memory.store.delete(selection, code, now_ms)?;
     let (events, emptied) = (deleted.events, deleted.log_truncated);

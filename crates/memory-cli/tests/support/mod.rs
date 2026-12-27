@@ -142,7 +142,12 @@ impl Fixture {
 
 /// The line of the policy that names the folder of the copies.
 pub fn backup_folder(path: &Path) -> String {
-    format!("directory = {}", toml::Value::from(path.to_str().unwrap()))
+    path_line("directory", path)
+}
+
+/// A line of the policy with a path, whatever characters it has.
+pub fn path_line(key: &str, path: &Path) -> String {
+    format!("{key} = {}", toml::Value::from(path.to_str().unwrap()))
 }
 
 /// The counter of `reason`, which has to be readable.
