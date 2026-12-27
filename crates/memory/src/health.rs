@@ -33,10 +33,8 @@ impl Store {
             let limit = prune::cutoff(now_ms, policy.retention.log_days);
             counts.log_files_older_than_limit = old_files(logs, limit)?;
         }
-        if let Some(folder) = policy.backup_directory() {
-            let copies = backup::copies(Path::new(folder), &backup::contents(&self.connection)?)?;
-            counts.backups = u32::try_from(copies.len()).unwrap_or(u32::MAX);
-        }
+        let copies = self.count_copies(policy)?.unwrap_or_default();
+        counts.backups = u32::try_from(copies).unwrap_or(u32::MAX);
         Ok((counts, policy.health(&counts)))
     }
 }

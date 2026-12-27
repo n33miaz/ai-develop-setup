@@ -8,7 +8,7 @@ Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-mem
 |---|---|
 | `schema` | Tabelas e versão do banco. |
 | `inspect` | Conferência dos arquivos antes de o SQLite abri-los. |
-| `lock` | Travas dos arquivos da pasta privada, como a da chave no cofre. |
+| `lock` | Travas em arquivos, como a da chave no cofre e a da cópia de um armazenamento. |
 | `store` | Abertura do banco, gravação e leitura. |
 | `delete` | Apagamento, com marca sem conteúdo. |
 | `search` | Busca nos registros cifrados, com limite de tempo. |
@@ -76,11 +76,13 @@ O comando `ads-memory recovery-code` faz os dois passos no terminal. Com `backup
 
 `Store::backup`, que o comando `ads-memory backup` chama, grava uma cópia nova em `backup.directory`, reabre-a e a confere; só então remove as cópias deste armazenamento acima de `retention.backups_kept`. A pasta fica fora do perfil do usuário e do volume de contêiner informado por quem chama; o comando não informa nenhum, porque o armazenamento dele é um arquivo do sistema. `Backup` diz onde a cópia está, quantos eventos tem, quantas antigas saíram, se a rotação terminou (`rotated`) e que arquivos uma remoção que falhou deixou (`left`). Se o armazenamento muda durante a cópia, ela recomeça, até três vezes, e depois é recusada como ocupada.
 
+Só uma cópia de um armazenamento roda por vez: `backup` segura `memory-backup.lock`, na pasta do armazenamento, do nome da cópia até o fim da rotação. A segunda chamada espera cerca de 200 ms, é recusada como ocupada e não grava nada. `count_copies` e a rotação usam a mesma regra para dizer o que cada arquivo é. O armazenamento aberto nunca conta como cópia, seja qual for o nome dele. Um arquivo que não dá para ler agora não é removido: a rotação responde `rotated: false`, e a contagem, um erro. A contagem só lê uma pasta que `backup` aceitaria, isto é, privada do usuário.
+
 `restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
 Só uma restauração roda por vez: `restore` segura `memory-restore.lock`, na pasta privada do usuário, até o fim. Da primeira leitura do cofre até o fim, segura também `memory-key.lock`, na mesma pasta, a trava com que o `hook` cria a chave e com que ele e os comandos a leem. Quem não consegue a trava em cerca de 200 ms é recusado; o evento de um `hook` nesse intervalo é contado como perdido. Se o cofre já tem a chave, a restauração nunca a retira e, depois da primeira leitura do cofre, divide `memory-key.lock` com essas leituras. Só durante essa primeira leitura um `hook` ainda espera, e perde o evento se ela passar dos 200 ms.
 
-A cópia temporária que não pôde ser removida é o erro `NotUndone`. No Unix, a remoção renomeia o arquivo para `.ads-remove-*.tmp` antes de apagá-lo; se falhar depois disso, o nome vai em `NotUndone` ou `FileLeft` (exportação) e, para cópias antigas, em `Backup::left` ou `Restored::left`. Nada remove esse arquivo depois. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
+A cópia temporária que não pôde ser removida é o erro `NotUndone`. No Unix, a remoção renomeia o arquivo para `.ads-remove-*.tmp` antes de apagá-lo; se falhar depois disso, o nome vai em `NotUndone` ou `FileLeft` (exportação) e, para cópias antigas, em `Backup::left` ou `Restored::left`; se a cópia ou a restauração falha depois dessa limpeza, em `WithLeft`, junto com a causa. Nada remove esse arquivo depois. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
 
 Os erros são categorias: nunca trazem conteúdo, caminho nem identificador (o nome `.ads-remove-*` é gerado pela própria remoção). Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
 

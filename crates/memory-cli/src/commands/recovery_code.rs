@@ -118,21 +118,26 @@ fn confirm(
     Ok(Report { code: DONE, text })
 }
 
-/// One line, or what comes before the end of the input; `None` when it is over the limit, so that
-/// what is left of it is taken neither for a code nor for no text. Read byte by byte into a buffer
-/// of full size, so that no copy is left behind.
+/// One line without its ending, or what comes before the end of the input; `None` when it is over
+/// the limit, so that what is left of it is taken neither for a code nor for no text. Read byte by
+/// byte into a buffer of full size, so that no copy is left behind.
 fn typed_line(input: &mut dyn Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut line = Zeroizing::new(Vec::with_capacity(MAX_TYPED_BYTES));
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_TYPED_BYTES + 1));
     let mut byte = Zeroizing::new([0]);
     let mut whole = true;
     loop {
         match input.read(&mut *byte) {
-            Ok(0) => return Ok(whole.then_some(line)),
-            Ok(_) if byte[0] == b'\n' => return Ok(whole.then_some(line)),
-            Ok(_) if line.len() < MAX_TYPED_BYTES => line.push(byte[0]),
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => {
+                line.pop_if(|last| *last == b'\r');
+                break;
+            }
+            Ok(_) if line.len() <= MAX_TYPED_BYTES => line.push(byte[0]),
             Ok(_) => whole = false,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
+    whole &= line.len() <= MAX_TYPED_BYTES;
+    Ok(whole.then_some(line))
 }

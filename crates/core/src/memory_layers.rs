@@ -5,6 +5,12 @@ use serde::{Deserialize, Deserializer, de};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/memory-layers.toml");
 
+/// What `from_toml` says of a missing or relative `backup.directory`. It has nothing of the file.
+pub const BACKUP_DIRECTORY_ERRORS: [&str; 2] = [
+    "backup.directory is required when recorder.enabled is true",
+    "backup.directory must be an absolute path",
+];
+
 const GIB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -218,14 +224,10 @@ impl MemoryLayersPolicy {
         let policy: Self = toml::from_str(input)?;
         let directory = policy.backup.directory.trim();
         if policy.recorder.enabled && directory.is_empty() {
-            return Err(de::Error::custom(
-                "backup.directory is required when recorder.enabled is true",
-            ));
+            return Err(de::Error::custom(BACKUP_DIRECTORY_ERRORS[0]));
         }
         if !directory.is_empty() && split_path(directory, false).is_none() {
-            return Err(de::Error::custom(
-                "backup.directory must be an absolute path",
-            ));
+            return Err(de::Error::custom(BACKUP_DIRECTORY_ERRORS[1]));
         }
         let store = policy.store.path.trim();
         let remote = store.replace('\\', "/").starts_with("//");

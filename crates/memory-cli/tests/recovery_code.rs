@@ -372,3 +372,21 @@ fn it_takes_no_argument_and_does_not_repeat_it() {
     }
     assert!(!fixture.database().exists());
 }
+
+/// The limit is of the text: neither ending of the line counts.
+#[test]
+fn a_line_of_the_limit_is_read_with_both_endings() {
+    for ending in ["\n", "\r\n"] {
+        let fixture = new_fixture();
+        let (answer, _, asked) = talk(&fixture, &fixture.vault, |question, shown| {
+            match question {
+                0 => format!("{:257}{ending}", code(shown)),
+                1 => format!("{:256}{ending}", code(shown)),
+                // Leaves.
+                _ => ending.into(),
+            }
+        });
+        let code = answer.unwrap_or_else(|refused| refused).code;
+        assert_eq!((code, asked), (DONE, 2), "{ending:?}");
+    }
+}

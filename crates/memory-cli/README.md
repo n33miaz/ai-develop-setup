@@ -101,7 +101,7 @@ Older backup copies still have these events until they rotate out.
 `ads-memory recovery-code` cria um código, mostra-o uma vez e pede que seja digitado de volta; só então ele vale.
 
 - Só funciona num terminal: com a entrada ou a saída redirecionada, recusa e não cria nada. Não recebe o código como argumento nem tem `--json`.
-- Texto errado não altera nada e pode ser digitado de novo; uma linha com mais de 256 bytes conta como texto errado. Enter sem texto, ou o fim da entrada, sai com 1 e mantém o código que valia.
+- Texto errado não altera nada e pode ser digitado de novo; uma linha com mais de 256 bytes, sem contar o fim de linha, conta como texto errado. Enter sem texto, ou o fim da entrada, sai com 1 e mantém o código que valia.
 - Se já existe um código confirmado, avisa antes de mostrar o novo que ele será substituído. As cópias antigas continuam abrindo só com o código da época.
 - Com o gravador ligado, cria o banco e a chave quando ainda não existem; eles ficam mesmo que o código não seja confirmado. Com o gravador desligado, só funciona sobre um banco que já existe.
 - O código e o que foi digitado são apagados da memória do processo depois do uso. O que o terminal mostrou continua na tela e no histórico dele.
@@ -117,7 +117,8 @@ Backup copy: D:\copies\memory-backup-20260115T080000000Z.db
 ```
 
 - Nunca cria banco nem chave, e funciona com o gravador desligado. A pasta das cópias é criada se só ela falta; a pasta acima tem de existir.
-- Sem `backup.directory`, com ela dentro do perfil do usuário (`USERPROFILE` no Windows, `HOME` nos outros), ou sem o código que `backup.recovery_code = "required"` exige, não grava nada, diz o que configurar ou qual comando rodar e sai com 1. Sem banco, ou sem a variável do perfil, sai com 3.
+- Sem `backup.directory`, com ela dentro do perfil do usuário (`USERPROFILE` no Windows, `HOME` nos outros), ou sem o código que `backup.recovery_code = "required"` exige, não grava nada, diz o que configurar ou qual comando rodar e sai com 1. Sem banco, ou sem a variável do perfil, sai com 3. Com o gravador ligado e `backup.directory` vazia ou relativa, a política inteira é recusada: todos os comandos saem com 3 e dizem que o campo é esse.
+- Uma segunda cópia do mesmo banco, enquanto a primeira roda, espera cerca de 200 ms, diz `memory: Busy`, sai com 3 e não grava nada. Basta repetir depois.
 - Os eventos em espera não entram na cópia; a resposta diz quantos eram (`waiting`).
-- Uma rotação que não terminou e cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparecem na resposta, que continua com 0 porque a cópia nova está boa. Nada remove esses arquivos depois: cabe ao dono.
+- Uma rotação que não terminou e cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparecem na resposta, que continua com 0 porque a cópia nova está boa. Quando a cópia falha, o erro também traz esses nomes. Nada remove esses arquivos depois: cabe ao dono.
 - `--json` traz `path`, `events`, `removed`, `rotated`, `left` e `waiting`. Os erros não mostram caminho, código nem chave.

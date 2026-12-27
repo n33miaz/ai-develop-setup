@@ -357,3 +357,49 @@ fn a_copy_made_while_a_hook_records_is_good_and_complete() {
     assert!(!copy.is_empty() && stored.ends_with(&copy));
     assert_eq!(names(&fixture), [FIRST]);
 }
+
+/// The policy is refused with the recorder on, and the folder with it off.
+#[test]
+fn an_empty_folder_is_named_with_the_recorder_on_and_off() {
+    let fixture = fixture("");
+    for (enabled, code) in [(true, FAILED), (false, REFUSED)] {
+        let policy = format!(
+            "[recorder]\nenabled = {enabled}\n[backup]\ndirectory = \"\"\n\
+             recovery_code = \"off\"\n"
+        );
+        fixture.write(POLICY_FILE, policy.as_bytes());
+        let text = refused(&fixture, code);
+        assert!(text.contains("backup.directory"), "{text}");
+    }
+    // The parser quotes the line it refuses.
+    let policy = format!("[backup]\ndirectory = \"{SENTINEL}\n");
+    fixture.write(POLICY_FILE, policy.as_bytes());
+    let text = refused(&fixture, FAILED);
+    assert!(text.contains("memory-layers.toml is not valid"), "{text}");
+}
+
+#[test]
+fn a_second_backup_is_refused_as_busy() {
+    let fixture = fixture("");
+    let _first = lock::hold(&fixture.folder(), "memory-backup.lock").unwrap();
+    let text = refused(&fixture, FAILED);
+    assert!(text.contains("memory: Busy"), "{text}");
+    assert!(!copies(&fixture).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_backup_still_names_the_file_an_earlier_one_left() {
+    let fixture = fixture("");
+    json_of(&fixture, NOW);
+    let part = copies(&fixture).join(format!("{FIRST}.12-345.tmp"));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    fs::File::create(part).unwrap().set_modified(old).unwrap();
+    let failure = std::io::ErrorKind::PermissionDenied.into();
+    ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let text = refused(&fixture, REFUSED);
+    assert!(text.contains("already exists"), "{text}");
+    let names = names(&fixture);
+    let left = names.iter().find(|name| name.starts_with(".ads-remove-"));
+    assert!(text.contains(left.unwrap()), "{text}");
+}

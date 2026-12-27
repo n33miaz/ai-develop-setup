@@ -73,6 +73,15 @@ fn report(error: CopyError) -> Report {
             let advice = "check the disk, and that the folder above backup.directory exists";
             failure(FAILED, format!("{error}; {advice}"))
         }
+        CopyError::WithLeft(error, left) => {
+            let Report { code, mut text } = report(*error);
+            for name in left {
+                text += &format!(
+                    "\nThe file {name} was left in the folder of backup.directory: {REMOVE_IT}."
+                );
+            }
+            failure(code, text)
+        }
         CopyError::Memory(error) => error.into(),
         CopyError::CodeRequired => failure(REFUSED, format!("{error}; {CODE_ADVICE}")),
         CopyError::Location(_) | CopyError::Exists | CopyError::NoHardLink => {

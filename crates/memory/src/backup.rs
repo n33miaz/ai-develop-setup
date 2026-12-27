@@ -1,13 +1,13 @@
 //! Backup copies: writing, checking, rotating and restoring them.
 
-use crate::lock::{self, KEY_LOCK, RESTORE_LOCK};
+use crate::lock::{self, BACKUP_LOCK, KEY_LOCK, RESTORE_LOCK};
 use crate::recovery::{self, Code, KeyFields, RecoveryError};
 use crate::schema;
 use crate::store::{MemoryError, Store, location, open_held};
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy, RecoveryCode};
 use ads_core::vault::{SecretName, Vault};
 use ads_private_dir::{
-    ControlDir, Identity, LeftName, created_id, is_held, lacks_hard_links, left_name,
+    ControlDir, EntryInfo, Identity, LeftName, created_id, is_held, lacks_hard_links, left_name,
 };
 use ads_storage::StorageError;
 use rusqlite::{Connection, OpenFlags};
@@ -27,7 +27,7 @@ const ABANDONED: Duration = Duration::from_secs(3600);
 
 /// Categories only: never a path, a code or any other data of the caller. A `LeftName` is a name
 /// that the removal made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CopyError {
     Location(BackupError),
     /// The policy requires a recovery code, and the store has none.
@@ -39,6 +39,8 @@ pub enum CopyError {
     NotUndone(Option<LeftName>),
     /// As `NotUndone`, when the removal left two files: the temporary one and the new one.
     BothLeft(LeftName, LeftName),
+    /// It failed for this reason, and the cleaning before it left these files: see `Backup::left`.
+    WithLeft(Box<CopyError>, Vec<LeftName>),
     /// The disk has no hard links, so there is no safe way to name the new file.
     NoHardLink,
     Memory(MemoryError),
@@ -68,6 +70,10 @@ impl fmt::Display for CopyError {
                     "memory: it failed and left the files {first} and {second}"
                 );
             }
+            Self::WithLeft(error, left) => {
+                write!(f, "{error}; the cleaning before it left")?;
+                return left.iter().try_for_each(|name| write!(f, " {name}"));
+            }
             Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::Memory(error) => return error.fmt(f),
             Self::Recovery(error) => return error.fmt(f),
@@ -77,6 +83,15 @@ impl fmt::Display for CopyError {
 }
 
 impl std::error::Error for CopyError {}
+
+impl CopyError {
+    fn with_left(self, left: &[LeftName]) -> Self {
+        if left.is_empty() {
+            return self;
+        }
+        Self::WithLeft(Box::new(self), left.to_vec())
+    }
+}
 
 impl From<MemoryError> for CopyError {
     fn from(error: MemoryError) -> Self {
@@ -103,6 +118,13 @@ fn io_error(error: io::Error) -> MemoryError {
     }
 }
 
+fn lock_error(error: io::Error) -> MemoryError {
+    match error.kind() {
+        io::ErrorKind::TimedOut => StorageError::Busy.into(),
+        _ => io_error(error),
+    }
+}
+
 /// A copy that was written, reopened and checked.
 #[derive(Debug)]
 pub struct Backup {
@@ -111,8 +133,8 @@ pub struct Backup {
     pub events: u64,
     /// Older copies removed because of `retention.backups_kept`.
     pub removed: u64,
-    /// `false` when the folder could not be listed, or an older copy or an abandoned temporary one
-    /// could not be removed. The new copy is good anyway.
+    /// `false` when the folder could not be listed, a file in it could not be told from an older
+    /// copy, or an older copy or an abandoned temporary one could not be removed. The new copy is good anyway.
     pub rotated: bool,
     /// Files that a failed removal of those left in the folder of the copy, under a new name.
     /// No later call removes them.
@@ -144,11 +166,7 @@ pub(crate) fn contents(c: &Connection) -> Result<Contents, MemoryError> {
     })?)
 }
 
-fn check_copy(path: &Path) -> Result<Contents, CopyError> {
-    Ok(open_copy(path)?.1)
-}
-
-/// `check_copy` for a file of the held folder.
+/// The contents of a copy in the held folder, checked as `open_copy` does.
 fn check_held(folder: &ControlDir, name: &str) -> Result<Contents, CopyError> {
     let opened = open_held(folder, name, OpenFlags::SQLITE_OPEN_READ_ONLY);
     Ok(checked(opened.map(|(c, _)| c))?.1)
@@ -253,70 +271,80 @@ fn remove_abandoned(
     done
 }
 
-/// The valid copies of the store that has `store` as its contents, newest name first. Only a copy
-/// proven damaged or of another store is left out: one that cannot be read is an error.
-pub(crate) fn copies(folder: &Path, store: &Contents) -> Result<Vec<PathBuf>, MemoryError> {
-    let mut found = Vec::new();
-    for entry in entries(folder)? {
-        let name = entry.file_name();
-        let plain = entry.file_type().map_err(io_error)?.is_file();
-        if plain && name.to_str().is_some_and(is_copy_name) {
-            found.push(entry.path());
-        }
-    }
-    found.sort_unstable_by(|a, b| b.cmp(a));
-    let mut valid = Vec::new();
-    for path in found {
-        match check_copy(&path) {
-            Ok(copy) if copy.key.check == store.key.check => valid.push(path),
-            Ok(_) | Err(CopyError::Damaged) => {}
-            Err(CopyError::Memory(error)) => return Err(error),
-            Err(_) => return Err(StorageError::Io.into()),
-        }
-    }
-    Ok(valid)
+/// What a file of the backup folder is to a store.
+enum Found {
+    /// A valid copy of it, with its identity and, on Unix, the open file: see `hold_entry`.
+    Copy([u64; 3], Option<File>),
+    /// Not a copy, a damaged one, one of another store, or the open store itself.
+    Other,
+    /// It cannot be told now.
+    Unknown(MemoryError),
 }
 
-/// Removes the valid copies of the store that has `store` as its contents in the held folder,
-/// except `new` and the `kept` others whose names come last. One file at a time is held, from its
-/// check to its removal. `false` when the folder or one of them could not be handled.
+/// Tells what `name` is to the store that has `store` as its contents and `own` as its open file.
+fn look(folder: &ControlDir, name: &str, store: &Contents, own: [u64; 3]) -> Found {
+    let candidate = |info: &EntryInfo| info.plain && info.id != own;
+    // Only looked at first: outside Linux, to hold the open store and let it go drops its locks.
+    let held = folder.entry_info(name).and_then(|info| {
+        let held = candidate(&info).then(|| folder.hold_entry(name));
+        held.transpose()
+    });
+    let (id, held) = match held {
+        Ok(Some((info, held))) if candidate(&info) => (info.id, held),
+        Ok(_) => return Found::Other,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Other,
+        Err(error) => return Found::Unknown(io_error(error)),
+    };
+    // On Unix, the identity of a file that is not held is not its own.
+    if cfg!(unix) && held.is_none() {
+        return Found::Unknown(StorageError::CantOpen.into());
+    }
+    match check_held(folder, name) {
+        Ok(copy) if copy.key.check == store.key.check => Found::Copy(id, held),
+        Ok(_) | Err(CopyError::Damaged) => Found::Other,
+        Err(CopyError::Memory(error)) => Found::Unknown(error),
+        Err(_) => Found::Unknown(StorageError::Io.into()),
+    }
+}
+
+/// The names of the folder that a copy may have, newest first.
+fn copy_names(folder: &ControlDir) -> io::Result<Vec<String>> {
+    let names = folder.names()?.into_iter();
+    let names = names.filter_map(|name| name.into_string().ok());
+    let mut names: Vec<_> = names.filter(|name| is_copy_name(name)).collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(names)
+}
+
+/// Removes the copies that `look` finds in the held folder, except `new` and the `kept` others
+/// whose names come last. One file at a time is held, from its check to its removal. `false` when
+/// the folder or one of its files could not be handled.
 fn remove_older(
     folder: &ControlDir,
     store: &Contents,
+    own: [u64; 3],
     new: &str,
     mut kept: u32,
     left: &mut Vec<LeftName>,
 ) -> (u64, bool) {
-    let Ok(names) = folder.names() else {
+    let Ok(names) = copy_names(folder) else {
         return (0, false);
     };
-    let names = names.iter().filter_map(|name| name.to_str());
-    let mut older: Vec<_> = names
-        .filter(|name| is_copy_name(name) && *name != new)
-        .collect();
-    older.sort_unstable_by(|a, b| b.cmp(a));
     let (mut removed, mut done) = (0, true);
-    for name in older {
-        let (info, held) = match folder.hold_entry(name) {
-            Ok(found) => found,
-            Err(error) => {
-                done &= error.kind() == io::ErrorKind::NotFound;
+    for name in names.iter().filter(|name| *name != new) {
+        let (id, _held) = match look(folder, name, store, own) {
+            Found::Copy(id, held) => (id, held),
+            Found::Other => continue,
+            Found::Unknown(_) => {
+                done = false;
                 continue;
             }
         };
-        // On Unix, a file that is not held is not checked: its identity is not its own.
-        let holds = cfg!(windows) || held.is_some();
-        let copy = info.plain && holds && {
-            check_held(folder, name).is_ok_and(|copy| copy.key.check == store.key.check)
-        };
-        if !copy {
-            continue;
-        }
         if kept > 0 {
             kept -= 1;
             continue;
         }
-        let gone = folder.remove_file(name, info.id);
+        let gone = folder.remove_file(name, id);
         left.extend(gone.as_ref().err().and_then(left_name));
         removed += u64::from(matches!(gone, Ok(true)));
         done &= gone.is_ok();
@@ -404,7 +432,7 @@ impl<'a> Part<'a> {
                 Err(CopyError::BothLeft(first, second))
             }
             // The name of the file that an earlier removal left is not to be lost.
-            (CopyError::NotUndone(Some(_)), _) | (_, Ok(())) => Err(error),
+            (error @ CopyError::NotUndone(Some(_)), _) | (error, Ok(())) => Err(error),
             (_, Err(undone)) => Err(undone),
         }
     }
@@ -549,14 +577,14 @@ fn fill(
 }
 
 /// A store that was restored, reopened and compared with its copy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
     pub events: u64,
     /// The key was put into the vault, which had none.
     pub key_stored: bool,
-    /// A temporary copy of an earlier restore that a failed removal left in the folder of the
-    /// target, under a new name.
-    pub left: Option<LeftName>,
+    /// Temporary copies of earlier restores that a failed removal left in the folder of the
+    /// target, under new names.
+    pub left: Vec<LeftName>,
 }
 
 /// Restores `copy` to the new file `target`, in a private folder of the user. The memory key is
@@ -602,10 +630,6 @@ fn restore_with(
     // SQLite takes the path as text; refused here, before the folder is created.
     folder.to_str().ok_or(MemoryError::InvalidPath)?;
     let (source, checked) = open_copy(copy)?;
-    let lock_error = |error: io::Error| match error.kind() {
-        io::ErrorKind::TimedOut => StorageError::Busy.into(),
-        _ => io_error(error),
-    };
     let _alone = lock::hold(home, RESTORE_LOCK).map_err(lock_error)?;
     let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
@@ -652,6 +676,7 @@ fn restore_with(
     let mut left = Vec::new();
     remove_abandoned(&folder, |of| of == file, &mut left);
     let result = publish(&source, &folder, file, true, |_| {}, ready, flush);
+    let told = |error: CopyError| error.with_left(&left);
     // A store under that name, of another process or not removed, may depend on the key.
     // When that cannot be told, the key stays too, and the answer says so.
     if result.is_err() && stored.get() {
@@ -666,14 +691,14 @@ fn restore_with(
                 return Err(result
                     .err()
                     .filter(|_| named)
-                    .unwrap_or(CopyError::NotUndone(None)));
+                    .map_or_else(|| told(CopyError::NotUndone(None)), told));
             }
         }
     }
     Ok(Restored {
-        events: result?.events as u64,
+        events: result.map_err(told)?.events as u64,
         key_stored: stored.get(),
-        left: left.first().copied(),
+        left,
     })
 }
 
@@ -684,13 +709,27 @@ impl Store {
         let Some(folder) = policy.backup_directory() else {
             return Ok(None);
         };
-        let found = copies(Path::new(folder), &contents(&self.connection)?)?;
-        Ok(Some(found.len()))
+        let folder = match ControlDir::open_user_owned(Path::new(folder), false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(0)),
+            found => found.map_err(io_error)?,
+        };
+        let store = contents(&self.connection)?;
+        let mut count = 0;
+        for name in copy_names(&folder).map_err(io_error)? {
+            match look(&folder, &name, &store, self.file) {
+                Found::Copy(..) => count += 1,
+                Found::Other => {}
+                Found::Unknown(error) => return Err(error),
+            }
+        }
+        Ok(Some(count))
     }
 
     /// Writes a new copy to `backup.directory` and, only when it was reopened and found good,
     /// removes the copies of this store over `retention.backups_kept`. `profile` is the folder
     /// of the user profile; `store_volume`, the container volume that holds the store, if any.
+    /// One backup of a store runs at a time: another one waits for a short time and is refused with
+    /// `Busy`.
     pub fn backup(
         &self,
         policy: &MemoryLayersPolicy,
@@ -713,16 +752,19 @@ impl Store {
         if !Path::new(profile).is_absolute() {
             return Err(MemoryError::InvalidField("profile").into());
         }
+        let directory = policy.backup_directory();
+        // The policy accepts the paths of every system, and this one would complete the others.
+        let directory = directory.map(Path::new).filter(|path| path.is_absolute());
+        let directory = directory.ok_or(CopyError::Location(BackupError::NotAbsolute))?;
         let location = policy.check_backup_location(profile, store_volume.unwrap_or_default());
         location.map_err(CopyError::Location)?;
-        let directory = policy.backup_directory();
-        let directory = directory.ok_or(CopyError::Location(BackupError::NotAbsolute))?;
         let with_code = policy.recovery_code() == RecoveryCode::Required;
         if with_code && !self.has_recovery_code()? {
             return Err(CopyError::CodeRequired);
         }
+        let _alone = lock::hold(&self.folder, BACKUP_LOCK).map_err(lock_error)?;
         let name = copy_name(now_ms)?;
-        let folder = hold(Path::new(directory))?;
+        let folder = hold(directory)?;
         let mut left = Vec::new();
         let cleaned = remove_abandoned(&folder, is_copy_name, &mut left);
         let mut path = PathBuf::new();
@@ -738,10 +780,11 @@ impl Store {
                 path = folder.current_path()?.join(&name);
                 Ok(())
             },
-        )?;
+        );
+        let copy = copy.map_err(|error| error.with_left(&left))?;
         // The new copy counts as kept even when the clock went back and its name is not the last.
         let kept = policy.retention.backups_kept.saturating_sub(1);
-        let (removed, done) = remove_older(&folder, &copy, &name, kept, &mut left);
+        let (removed, done) = remove_older(&folder, &copy, self.file, &name, kept, &mut left);
         let rotated = cleaned && done;
         // The folder may have moved since.
         let path = folder.current_path().map_or(path, |now| now.join(&name));

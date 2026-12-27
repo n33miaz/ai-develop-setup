@@ -284,8 +284,8 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
         ErrorKind::NotFound => nothing(),
         _ => failure(FAILED, FOLDER_REFUSED),
     })?;
-    let policy = policy(&home, toml::Table::new()).ok();
-    let policy = Arc::new(policy.ok_or_else(fail("memory-layers.toml is not valid"))?);
+    let policy = policy(&home, toml::Table::new()).map_err(|text| failure(FAILED, text))?;
+    let policy = Arc::new(policy);
     let path = store_path(&policy, &home);
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;

@@ -317,7 +317,9 @@ pub struct Store {
     key: FileKey,
     normalize: Normalize,
     /// Held so that the folder is not replaced while the file is open.
-    _folder: ControlDir,
+    pub(crate) folder: ControlDir,
+    /// The file that is open, as in `EntryInfo::id`.
+    pub(crate) file: [u64; 3],
 }
 
 impl fmt::Debug for Store {
@@ -358,7 +360,7 @@ impl Store {
         let _one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + busy_timeout;
         // SQLite does not wait for every lock while a file is created or its last user leaves.
-        let (folder, connection, key) = loop {
+        let (folder, file, connection, key) = loop {
             let opened = location(path).and_then(|(folder, name)| {
                 let folder = ControlDir::open_user_owned(folder, create);
                 let folder = folder.map_err(|error| match error.kind() {
@@ -367,7 +369,8 @@ impl Store {
                 })?;
                 let (connection, key) =
                     connect(&folder, name, &*keys, busy_timeout, deadline, create)?;
-                Ok((folder, connection, key))
+                let file = folder.entry_info(name).map_err(file_error)?.id;
+                Ok((folder, file, connection, key))
             });
             match opened {
                 Err(MemoryError::Storage(StorageError::Busy)) if Instant::now() < deadline => {
@@ -385,7 +388,8 @@ impl Store {
             keys,
             key,
             normalize,
-            _folder: folder,
+            folder,
+            file,
         })
     }
 

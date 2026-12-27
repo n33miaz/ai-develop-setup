@@ -805,7 +805,7 @@ fn a_restore_reports_the_abandoned_copy_it_left() {
         .unwrap();
     fail_after_the_move();
     let (result, stored) = restored(&from, &folder.join("memory.db"), |_| Ok(()));
-    let left = result.unwrap().left.expect("a name").to_string();
+    let left = result.unwrap().left[0].to_string();
     assert!(folder.join(left).is_file() && stored);
     remove(&folder);
     from.2.iter().for_each(|folder| remove(folder));
@@ -840,4 +840,106 @@ fn folders_with_the_same_label_are_different() {
     assert_ne!(first, second);
     remove(&first);
     remove(&second);
+}
+
+/// The second backup starts when the first copy has its name and nothing was rotated. It goes on
+/// to the same point, and rotates only after the first one ended.
+#[test]
+fn two_backups_that_meet_before_the_rotation_leave_a_copy() {
+    let (home, copies) = (folder("meet-store"), folder("meet-copies"));
+    let path = home.join("memory.db");
+    let store = open(&path);
+    let run = |store: &Store, now| store.backup(&policy(&copies), PROFILE, None, now);
+    let before_rotation = |act: Box<dyn FnOnce()>| {
+        BEFORE_REMOVE.with(|next| *next.borrow_mut() = Some(act));
+    };
+    let (start, started) = mpsc::channel::<()>();
+    let (reach, reached) = mpsc::channel::<()>();
+    let (resume, resumed) = mpsc::channel::<()>();
+    let (first, second) = thread::scope(|scope| {
+        let (run, path) = (&run, &path);
+        let second = scope.spawn(move || {
+            started.recv().unwrap();
+            before_rotation(Box::new(move || {
+                reach.send(()).unwrap();
+                let _ = resumed.recv();
+            }));
+            let made = run(&open(path), 1);
+            // Dropped with the hook, so a refusal wakes the first one too.
+            BEFORE_REMOVE.with(|next| next.borrow_mut().take());
+            made
+        });
+        before_rotation(Box::new(move || {
+            start.send(()).unwrap();
+            let _ = reached.recv();
+        }));
+        let first = run(&store, 0);
+        drop(resume);
+        (first, second.join().unwrap())
+    });
+    assert_eq!(names(&copies), [copy_name(0).unwrap()]);
+    let first = first.unwrap();
+    assert!(first.path.exists());
+    assert_eq!((first.removed, first.rotated), (0, true));
+    let busy = MemoryError::Storage(StorageError::Busy);
+    assert_eq!(second.map(|made| made.path), Err(busy.into()));
+
+    assert_eq!(run(&store, 2).unwrap().removed, 1);
+    assert_eq!(names(&copies), [copy_name(2).unwrap()]);
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+/// An abandoned temporary copy of `name`, whose removal fails after the move.
+#[cfg(unix)]
+fn abandon(folder: &Path, name: &str) {
+    let part = fs::File::create(folder.join(format!("{name}.12-345.tmp"))).unwrap();
+    part.set_modified(SystemTime::now() - ABANDONED * 2)
+        .unwrap();
+    fail_after_the_move();
+}
+
+/// The error is `Exists` and names the file of `folder` that the cleaning left.
+#[cfg(unix)]
+#[track_caller]
+fn assert_taken_and_left(error: &CopyError, folder: &Path) {
+    let CopyError::WithLeft(cause, left) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!((&**cause, left.len()), (&CopyError::Exists, 1));
+    let left = left[0].to_string();
+    assert!(folder.join(&left).is_file());
+    assert!(error.to_string().contains(&left), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_fails_still_names_the_abandoned_copy_it_left() {
+    let (home, copies) = (folder("taken-store"), folder("taken-copies"));
+    let store = open(&home.join("memory.db"));
+    let policy = policy(&copies);
+    store.backup(&policy, PROFILE, None, 0).unwrap();
+    abandon(&copies, &copy_name(1).unwrap());
+    let refused = store.backup(&policy, PROFILE, None, 0).unwrap_err();
+    assert_taken_and_left(&refused, &copies);
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restore_that_fails_still_names_the_abandoned_copy_it_left() {
+    let from = copy_with_code("taken");
+    let folder = folder("taken-restored");
+    let target = folder.join("memory.db");
+    fs::write(&target, "mine").unwrap();
+    abandon(&folder, "memory.db");
+    let (result, stored) = restored(&from, &target, |_| Ok(()));
+    assert_taken_and_left(&result.unwrap_err(), &folder);
+    assert!(!stored);
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
+    remove(&folder);
+    from.2.iter().for_each(|folder| remove(folder));
 }

@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ads_core::memory_event::MemoryEvent;
 use ads_core::memory_layers::{
-    CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason, MemoryLayersPolicy, RecoveryCode,
+    BACKUP_DIRECTORY_ERRORS, CaptureDecision, CaptureEvent, DEFAULT_POLICY, DropReason,
+    MemoryLayersPolicy, RecoveryCode,
 };
 use ads_core::vault::{Secret, SecretName, Vault};
 use ads_memory::lock::{self, KEY_LOCK, patiently};
@@ -161,7 +162,8 @@ fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outco
         Err(_) => return Outcome::FolderRefused,
         Ok(home) => home,
     };
-    let result = policy(&home, toml::Table::new()).and_then(|policy| {
+    let policy = policy(&home, toml::Table::new());
+    let result = policy.or(Err(Reason::PolicyInvalid)).and_then(|policy| {
         let absent = || matches!(store_path(&policy, &home).try_exists(), Ok(false));
         match recorder(&policy, None).or(Err(Reason::StoreFailed))? {
             Recorder::Off => Ok(Outcome::Ignored),
@@ -214,15 +216,18 @@ fn read_input(input: &mut dyn Read) -> Result<Vec<u8>, Reason> {
     Ok(bytes)
 }
 
-/// The default policy with the values of the user's file, when there is one, and then `over`.
-pub(crate) fn policy(home: &ControlDir, over: toml::Table) -> Result<MemoryLayersPolicy, Reason> {
-    let invalid = |_| Reason::PolicyInvalid;
+const POLICY_INVALID: &str = "memory-layers.toml is not valid";
+
+/// The default policy with the values of the user's file, when there is one, and then `over`. The
+/// error is a text for the person, without anything of the file: the one of the parser may quote it.
+pub(crate) fn policy(home: &ControlDir, over: toml::Table) -> Result<MemoryLayersPolicy, String> {
+    let invalid = |_| POLICY_INVALID.to_owned();
     let mut own = String::new();
     match home.open_private_file(POLICY_FILE) {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         file => {
             let read = file.and_then(|mut file| file.read_to_string(&mut own));
-            read.or(Err(Reason::PolicyInvalid))?;
+            read.map_err(|_| POLICY_INVALID)?;
         }
     }
     let own: toml::Table = toml::from_str(&own).map_err(invalid)?;
@@ -232,10 +237,17 @@ pub(crate) fn policy(home: &ControlDir, over: toml::Table) -> Result<MemoryLayer
             (Some(toml::Value::Table(section)), toml::Value::Table(values)) => {
                 section.extend(values);
             }
-            _ => return Err(Reason::PolicyInvalid),
+            _ => return Err(POLICY_INVALID.to_owned()),
         }
     }
-    MemoryLayersPolicy::from_toml(&policy.to_string()).map_err(invalid)
+    MemoryLayersPolicy::from_toml(&policy.to_string()).map_err(|error| {
+        let mut known = BACKUP_DIRECTORY_ERRORS.iter();
+        let known = known.find(|text| **text == error.message());
+        known.map_or_else(
+            || POLICY_INVALID.to_owned(),
+            |text| format!("{POLICY_INVALID}: {text}"),
+        )
+    })
 }
 
 fn capture(

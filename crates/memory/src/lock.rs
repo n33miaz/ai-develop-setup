@@ -13,6 +13,10 @@ pub const KEY_LOCK: &str = "memory-key.lock";
 /// for a moment when it goes from held to shared.
 pub(crate) const RESTORE_LOCK: &str = "memory-restore.lock";
 
+/// Held by a backup, in the folder of its store, from the naming of the copy to the end of the
+/// rotation: two at a time could each remove the copy of the other.
+pub(crate) const BACKUP_LOCK: &str = "memory-backup.lock";
+
 const ATTEMPTS: u32 = 40;
 const PAUSE: Duration = Duration::from_millis(5);
 
