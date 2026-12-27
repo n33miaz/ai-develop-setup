@@ -623,6 +623,13 @@ impl ControlDir {
     fn open_checked(&self, name: &str, _shared: bool) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
         self.check_name(name)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((_, hook)) = BEFORE_READ.with(|hook| {
+            hook.borrow_mut()
+                .take_if(|(of, _)| *of == self.path.join(name))
+        }) {
+            hook();
+        }
         #[cfg(unix)]
         if name.contains(['\\', ':']) {
             return Err(refuse("does not have a plain file name"));
@@ -748,7 +755,8 @@ impl ControlDir {
     }
 
     /// Removes the plain file `name`, whoever created it, if it is still the file `id`, as
-    /// `EntryInfo` and `created_id` give it; `false` when the name is already gone.
+    /// `created_id` and `EntryInfo` give it; `false` when the name is already gone. Known limit: what
+    /// is written into that same file after it was read goes with it.
     pub fn remove_file(&self, name: &str, id: [u64; 3]) -> io::Result<bool> {
         self.check_name(name)?;
         before_remove();
@@ -814,7 +822,9 @@ impl ControlDir {
 
     /// Removes the entry `name`, which was just seen to be `file`. Unix cannot remove by handle, and
     /// the name may be taken meanwhile: the entry is first moved to a name that only this call
-    /// uses, and checked there. Another one is put back. A full disk skips the move.
+    /// uses, and checked there. Another one is put back. A full disk skips the move. Known limit: no
+    /// call removes a file by its identity, so a process of the user that finds that name in this
+    /// private folder can still replace the entry.
     #[cfg(unix)]
     fn remove_checked(&self, name: &str, file: &rustix::fs::Stat) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
@@ -930,10 +940,10 @@ impl ControlDir {
         {
             let mut file = unix::create_new(&self.dir, &temp)?;
             let result = file.write_all(bytes).and_then(|()| file.sync_all());
-            drop(file);
             let result = result.and_then(|()| unix::rename(&self.dir, &temp, name));
             if result.is_err() {
-                let _ = unix::remove(&self.dir, &temp);
+                before_remove();
+                let _ = self.remove_new_file(&file, &temp);
             }
             result
         }
@@ -1072,11 +1082,13 @@ impl ControlDir {
 
 #[cfg(any(test, feature = "test-support"))]
 type PathHook = Box<dyn FnOnce(&Path)>;
+#[cfg(any(test, feature = "test-support"))]
+type ReadHook = (PathBuf, Box<dyn FnOnce()>);
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Runs once between the check of a signal and its removal, or before the next `remove_file`,
-    /// to stand in for a race.
+    /// Runs once between the check of a signal and its removal, before the next `remove_file` or,
+    /// on Unix, before a failed `publish` removes its temporary file, to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once on Unix after the next file to be removed was checked under its name, to stand
@@ -1085,6 +1097,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once before the file with this path is opened for reading, to stand in for a race.
+    pub static BEFORE_READ: std::cell::RefCell<Option<ReadHook>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once after the next `real_path` found its answer, to stand in for a race.
     pub static AFTER_REAL_PATH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -1119,7 +1134,9 @@ fn check_same(same: bool) -> io::Result<()> {
     same.then_some(()).ok_or_else(changed)
 }
 
-/// The volume and the file of a file from `create_new_file`, as in `EntryInfo::id`.
+/// The volume and the file of an open file, as in `EntryInfo::id`. For `remove_file` it comes from the
+/// file that was read, locked or created, which stays open until then; on Windows, from one opened
+/// with `open_shared_file`, `lock_file` or for inspection, since another would refuse the removal.
 pub fn created_id(file: &File) -> io::Result<[u64; 3]> {
     #[cfg(windows)]
     return win::file_id(file);
