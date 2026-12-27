@@ -7,7 +7,7 @@ DOC = pathlib.Path(__file__).resolve().parent.parent / "docs" / "installer.md"
 TEST_FILES = [
     pathlib.Path(__file__).resolve().parent.parent / "crates/launcher/tests/installer_apply.rs",
     pathlib.Path(__file__).resolve().parent.parent
-    / "crates/launcher/src/update_command_tests.rs",
+    / "crates/launcher/src/update_command_tests/apply.rs",
 ]
 
 
