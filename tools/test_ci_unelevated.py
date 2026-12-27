@@ -1,6 +1,7 @@
-"""Run the wrapper that takes the elevation away from a test, with a space in the path of its work folder."""
+"""Run the wrapper that takes the elevation away from a test, with spaces and accents in its work folder."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -23,18 +24,21 @@ class RunUnelevatedTest(unittest.TestCase):
             work.mkdir()
             probe = work / "probe.ps1"
             probe.write_text(script, encoding="ascii")
-            result = subprocess.run(
-                [
-                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WRAPPER),
-                    "-Script", str(probe.relative_to(ROOT)), "-LastLine", LAST_LINE, "-TimeoutSeconds", "60",
-                ],
-                env={**os.environ, "RUNNER_TEMP": str(work)}, capture_output=True, encoding="utf-8", errors="replace",
-                timeout=120,
-            )
+            return self.run_wrapper(WRAPPER, probe.relative_to(ROOT), work)
+
+    def run_wrapper(self, wrapper, script, work):
+        result = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper),
+                "-Script", str(script), "-LastLine", LAST_LINE, "-TimeoutSeconds", "60",
+            ],
+            env={**os.environ, "RUNNER_TEMP": str(work)}, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=120,
+        )
         return result.returncode, result.stdout + result.stderr
 
     def test_the_script_runs_with_any_work_folder(self):
-        for folder in ("plain", "with space", "with space & (more)"):
+        for folder in ("plain", "with space", "with space & (more)", "\u00e7\u00e3o \u65e5\u672c"):
             with self.subTest(folder):
                 code, output = self.run_probe(f"Write-Output '{LAST_LINE}'\n", folder)
                 self.assertEqual(code, 0, output)
@@ -44,6 +48,29 @@ class RunUnelevatedTest(unittest.TestCase):
         code, output = self.run_probe(f"Write-Output '{LAST_LINE}'\nexit 7\n", "with space")
         self.assertNotEqual(code, 0, output)
         self.assertIn("terminou com o codigo 7", output)
+
+    def test_a_path_with_a_percent_sign_is_refused_before_any_folder_is_made(self):
+        scratch = ROOT / ".test-tmp"
+        scratch.mkdir(exist_ok=True)
+        for folder in ("100%", "%OS%"):
+            for place in ("root", "work", "script"):
+                with self.subTest(folder, place=place), tempfile.TemporaryDirectory(prefix="percent-", dir=scratch) as base:
+                    names = {"root": "root", "work": "work", "script": "script", place: folder}
+                    root, work = Path(base) / "a" / names["root"], Path(base) / "b" / names["work"]
+                    wrapper = root / ".github" / "scripts" / WRAPPER.name
+                    probe = root / names["script"] / "probe.ps1"
+                    for made in (wrapper.parent, probe.parent, work):
+                        made.mkdir(parents=True)
+                    shutil.copy(WRAPPER, wrapper)
+                    probe.write_text(f"Write-Output '{LAST_LINE}'\n", encoding="ascii")
+                    before = sorted(Path(base).rglob("*"))
+                    code, output = self.run_wrapper(wrapper, probe.relative_to(root), work)
+                    self.assertNotEqual(code, 0, output)
+                    # PowerShell breaks an error message at the width of the console.
+                    message = "".join(output.split())
+                    self.assertIn(str({"root": root, "work": work, "script": probe}[place]), message)
+                    self.assertIn("temocaractere%", message)
+                    self.assertEqual(sorted(Path(base).rglob("*")), before)
 
 
 if __name__ == "__main__":

@@ -447,7 +447,7 @@ class RepeatedRunLayoutTest(unittest.TestCase):
         self.assertIn("      - name: %s\n" % (ci_reuse.STEP_NAME % ("${{ github.event.pull_request.number }}", "${{ github.base_ref }}")), changes)
         self.assertIn("          PR_NUMBER: ${{ github.event.pull_request.number }}\n", changes)
         self.assertIn("          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", changes)
-        self.assertIn("      reuse: ${{ steps.reuse.outputs.reuse }}\n", changes)
+        self.assertIn("      reuse: ${{ github.event_name == 'pull_request' && steps.reuse.outputs.reuse }}\n", changes)
         self.assertIn("          SAME_COMMIT_EDIT: ${{ %s }}\n" % SAME_COMMIT_EDIT, changes)
         # Without the filter step every output is empty, and an empty output selects no job.
         self.assertRegex(changes, r"id: filter\n +if: steps\.reuse\.outputs\.reuse != 'true'\n")

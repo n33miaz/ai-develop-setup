@@ -198,15 +198,16 @@ jobs:
       contents: read
       actions: read
     outputs:
-      reuse: ${{ steps.reuse.outputs.reuse }}
-      shell: ${{ steps.filter.outputs.shell }}
-      ui: ${{ steps.filter.outputs.ui }}
-      contracts: ${{ steps.filter.outputs.contracts }}
-      pty: ${{ steps.filter.outputs.pty }}
-      fs: ${{ steps.filter.outputs.fs }}
-      storage: ${{ steps.filter.outputs.storage }}
-      vault: ${{ steps.filter.outputs.vault }}
-      launcher: ${{ steps.filter.outputs.launcher }}
+      # Na `develop` o valor fica escrito aqui: tools/workflow_testkit.py lê este texto para provar que cada cache é salvo.
+      reuse: ${{ github.event_name == 'pull_request' && steps.reuse.outputs.reuse }}
+      shell: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.shell }}
+      ui: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.ui }}
+      contracts: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.contracts }}
+      pty: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.pty }}
+      fs: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.fs }}
+      storage: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.storage }}
+      vault: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.vault }}
+      launcher: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.launcher }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
