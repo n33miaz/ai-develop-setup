@@ -7,17 +7,17 @@ use super::*;
 const NAME: &str = "file";
 const INSIDE: &str = "inside";
 
-struct Folder(ControlDir);
+pub(super) struct Folder(ControlDir);
 
 impl Folder {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let name = format!("ads-{label}-{}-{}", std::process::id(), now.as_nanos());
         let path = std::env::temp_dir().canonicalize().unwrap().join(name);
         Self(ControlDir::open_user_owned(&path, true).unwrap())
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
 

@@ -16,6 +16,11 @@ mod unix;
 #[path = "platform/win.rs"]
 mod win;
 
+mod product;
+#[cfg(any(test, feature = "test-support"))]
+pub use product::data_folder_cases;
+pub use product::{plain_path, product_root, protected_folders, same_name, starts_with};
+
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -24,6 +29,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(test, unix))]
+mod parents_tests;
 #[cfg(all(test, unix))]
 mod remove_tests;
 
@@ -198,6 +205,50 @@ pub(crate) fn unix_private(local: &Identity, owner: u32, mode: u32) -> Result<()
     Ok(())
 }
 
+/// Accepts a folder above a private one only if it is root's or the user's and nobody else may
+/// write to it. The sticky bit keeps the entries of each account, but not a name that `is_free`. The
+/// group with the number of the user is private to that user, unless the folder has an access list:
+/// then the bits of the group are the mask of the list.
+#[cfg(unix)]
+pub(crate) fn unix_parent(
+    local: &Identity,
+    owner: u32,
+    group: u32,
+    mode: u32,
+    has_list: impl FnOnce() -> bool,
+    is_free: bool,
+) -> Result<(), &'static str> {
+    const STICKY: u32 = 0o1000;
+    if owner != 0 && !local.owns(&owner.to_string()) {
+        return Err("is owned by another account");
+    }
+    let by_group = mode & 0o020 != 0 && (group.to_string() != local.user || has_list());
+    let is_shared = by_group || mode & 0o002 != 0;
+    if is_shared && (is_free || mode & STICKY == 0) {
+        return Err("can be written by another account");
+    }
+    Ok(())
+}
+
+/// Checks every folder above the absolute `path`, but not `path` itself. A link is not followed:
+/// the folder that holds it is checked, then the ones on the way to where it points. The last
+/// folders and `path` may be missing: the nearest one that exists is then checked for that too. On
+/// Windows it accepts everything: the access list of the parent folder is not read here.
+pub fn check_parents(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let ends = path.parent().zip(path.file_name());
+        let ends = ends.filter(|_| path.is_absolute());
+        let (parent, name) = ends.ok_or(io::ErrorKind::InvalidInput)?;
+        unix::check_folders(parent, name, &Identity::current()?)
+    }
+}
+
 /// Whether this path names a Windows network share or a mapped network drive.
 pub fn is_network_path(_path: &Path) -> bool {
     #[cfg(windows)]
@@ -230,6 +281,15 @@ pub(crate) enum Kind {
     Dir,
     File,
     Other,
+}
+
+/// What was found under the name of a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    Absent,
+    /// The user has no permission to run it. Only on Unix.
+    NotRunnable,
+    Runnable,
 }
 
 /// What was found under the name of a signal.
@@ -331,6 +391,12 @@ fn leaving(name: LeftName, source: io::Error) -> io::Error {
         kind => io::Error::new(kind, Left { name, source }),
     }
 }
+
+/// An entry as it was checked: open on Windows, only looked at on Unix.
+#[cfg(windows)]
+type Found = File;
+#[cfg(unix)]
+type Found = rustix::fs::Stat;
 
 /// The control folder, open and held for as long as the value lives.
 pub struct ControlDir {
@@ -465,6 +531,20 @@ impl ControlDir {
     /// user, and SYSTEM, can reach. On Unix it is not opened: closing a second handle would
     /// release the locks this process has on it.
     pub fn has_private_file(&self, name: &str) -> io::Result<bool> {
+        Ok(self.private_entry(name)?.is_some())
+    }
+
+    /// `has_private_file` for a program, which the user must also be allowed to run.
+    pub fn private_program(&self, name: &str) -> io::Result<Program> {
+        Ok(match self.private_entry(name)? {
+            None => Program::Absent,
+            #[cfg(unix)]
+            Some(found) if found.st_mode & 0o100 == 0 => Program::NotRunnable,
+            Some(_) => Program::Runnable,
+        })
+    }
+
+    fn private_entry(&self, name: &str) -> io::Result<Option<Found>> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
         self.check_name(name)?;
         #[cfg(windows)]
@@ -472,7 +552,7 @@ impl ControlDir {
         #[cfg(unix)]
         let found = unix::stat_at(&self.dir, name);
         let found = match found {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             found => found?,
         };
         #[cfg(windows)]
@@ -484,7 +564,7 @@ impl ControlDir {
         let private = check_windows_private(&self.local, &win::security(&found)?, true);
         #[cfg(unix)]
         let private = unix_private(&self.local, found.st_uid, found.st_mode);
-        private.map(|()| true).map_err(refuse)
+        private.map(|()| Some(found)).map_err(refuse)
     }
 
     /// What `name` is right now. Like `has_private_file`, it opens nothing on Unix.
