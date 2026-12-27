@@ -88,7 +88,7 @@ Estado da mitigação, em cada risco:
 - **Impacto.** A operação age sobre outro objeto, inclusive fora da cerca.
 - **Dono.** Executor de arquivos.
 - **Teto.** `definitive_delete = "contained"` (padrão) ou `"isolated"` (compatibilidade): no Linux nenhum apagar definitivo.
-- **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
+- **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review_*.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
 - **Plano B.** No Linux, usar quarentena e restauração: o executor recusa a exclusão definitiva, inclusive a purga da quarentena. Os testes `by_default_nothing_is_removed_for_good_where_folders_cannot_be_held` e `isolated_requires_the_same_containment_as_the_default`, em `tests/contain.rs`, verificam a recusa sem alterações no disco. Quando a chegada não confere, o passo sai "não verificado"; nada é apagado nem sobrescrito por esses caminhos.
 - **O que falta.** Escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste. Ver [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora).
 
@@ -487,7 +487,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
 - **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** O comando que liga a opção com a varredura de segurança do compactador e repete as regras de permissão do usuário para o comando reescrito; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
+- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
 
 ## Repositório e processo
 
