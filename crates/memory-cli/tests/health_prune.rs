@@ -397,6 +397,65 @@ fn the_shared_policy_keeps_the_backup_folder_inside_the_test() {
     assert!(Path::new(folder).starts_with(&fixture.root), "{folder}");
 }
 
+/// What the check says of the recovery code, in the text and in the object.
+fn asks_for_a_code(fixture: &Fixture) -> bool {
+    let (code, _, text) = call(fixture, health::answer, &[]);
+    assert_eq!(code, DONE, "{text}");
+    let told = text.contains("recovery code");
+    assert_eq!(text.contains("ads-memory recovery-code"), told, "{text}");
+    let (_, value) = json_of(fixture, health::answer, &[]);
+    assert_eq!(value["needs_recovery_code"], told);
+    told
+}
+
+#[test]
+fn health_says_that_the_recorder_waits_for_a_recovery_code() {
+    let policy = format!("{ISOLATION}{QUICK}");
+    let fixture = fixture("");
+    assert!(!asks_for_a_code(&fixture));
+    fixture.set_policy_with_code("required", &policy);
+    assert!(asks_for_a_code(&fixture));
+    fixture.confirm_code();
+    assert!(!asks_for_a_code(&fixture));
+    fixture.take_the_confirmation_back();
+    assert!(asks_for_a_code(&fixture));
+    // With the recorder off the code is not what it waits for.
+    recorder_off(&fixture, "");
+    assert!(!asks_for_a_code(&fixture));
+}
+
+/// The first use: no hook makes the store, so the check has to say it without one.
+#[test]
+fn health_says_it_without_a_store_too() {
+    let fixture = Fixture::empty();
+    fixture.set_policy_with_code("required", ISOLATION);
+    for empty_file in [false, true] {
+        if empty_file {
+            fixture.write("memory.db", b"");
+            *fixture.vault.key.lock().unwrap() = Some(vec![7; 32]);
+        }
+        let (code, printed, text) = call(&fixture, health::answer, &[]);
+        assert_eq!((code, printed), (FAILED, false), "{text}");
+        assert!(text.contains("ads-memory recovery-code"), "{text}");
+    }
+    assert_eq!(fixture.database().metadata().unwrap().len(), 0);
+}
+
+/// The recorder may not write them, so no command does it in its place.
+#[test]
+fn events_that_wait_make_no_store_while_a_code_is_missing() {
+    for name in ["prune", "delete", "search", "export"] {
+        let fixture = fixture("");
+        wait_with(&fixture, "waiting");
+        remove_store(&fixture);
+        fixture.set_policy_with_code("required", &format!("{ISOLATION}{QUICK}"));
+        let (_, (code, printed, text)) = call_named(&fixture, name);
+        assert_eq!((code, printed), (FAILED, false), "{name}: {text}");
+        assert!(!fixture.database().exists(), "{name}");
+        assert_eq!(fixture.spooled().len(), 1, "{name}");
+    }
+}
+
 /// 1 would say that a limit is crossed.
 #[test]
 fn a_backup_folder_that_cannot_be_read_is_not_a_crossed_limit() {
@@ -428,6 +487,7 @@ fn a_store_within_its_limits_is_healthy() {
         "breaches",
         "command",
         "log_files_older_than_limit",
+        "needs_recovery_code",
         "observations_older_than_limit",
         "store_bytes",
         "version",

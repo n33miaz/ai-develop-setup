@@ -6,8 +6,10 @@ use ads_memory::delete::Selection;
 use ads_private_dir::ControlDir;
 use serde_json::{Value, json};
 
-use super::{Args, DONE, Memory, REFUSED, Report, blocked_note, copies, failure, open};
-use crate::hook::Setup;
+use super::{
+    Args, CODE_ADVICE, DONE, Memory, REFUSED, Report, blocked_note, copies, failure, open,
+};
+use crate::hook::{Recorder, Setup, recorder};
 use crate::spool;
 
 const USAGE: &str = "delete (--session <id> | --folder <path> | --from <date> --until <date>) \
@@ -53,7 +55,8 @@ fn apply(
     // Once corrected, an entry that does not open now may be an event of this selection.
     let blocked = blocked_note(&memory.home);
     let waits = waiting != Some(0) || blocked.is_some();
-    if waits && memory.policy.recorder_enabled() {
+    let recorder = recorder(&memory.policy, Some(&memory.store))?;
+    if waits && recorder == Recorder::On {
         let reason = "not all waiting events could be stored, so no stored event was deleted";
         let advice = blocked.map_or("try again".to_owned(), |note| note + ", and repeat");
         return Err(failure(REFUSED, format!("{reason}; {advice}")));
@@ -76,9 +79,16 @@ fn apply(
         return Ok((text, fields));
     };
     if waits {
-        let reason = "the recorder is off, and a waiting event of this selection would come back \
-            when it is on again, so nothing was deleted; turn the recorder on and repeat";
-        return Err(failure(REFUSED, reason));
+        let reason = "the recorder does not write now, and a waiting event of this selection \
+            would come back when it does, so nothing was deleted";
+        let write = match recorder {
+            Recorder::NeedsCode => CODE_ADVICE,
+            _ => "the recorder is off: turn the recorder on",
+        };
+        let write = (waiting != Some(0)).then(|| write.to_owned());
+        let advice: Vec<_> = blocked.into_iter().chain(write).collect();
+        let advice = advice.join(", and ");
+        return Err(failure(REFUSED, format!("{reason}; {advice}, and repeat")));
     }
     let deleted = memory.store.delete(selection, code, now_ms)?;
     let (events, emptied) = (deleted.events, deleted.log_truncated);
@@ -162,7 +172,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ads-memory-delete-{}", std::process::id()));
         let home = ControlDir::open_user_owned(&path, true).unwrap();
         let rules = "[recorder]\nenabled = true\n[backup]\ndirectory = \"D:/copies\"\n\
-            [isolation]\ncapture_folders = [\"C:/dev\"]\n";
+            recovery_code = \"off\"\n[isolation]\ncapture_folders = [\"C:/dev\"]\n";
         home.publish(POLICY_FILE, rules.as_bytes()).unwrap();
         let policy = Arc::new(policy(&home, toml::Table::new()).unwrap());
         let key = MemoryKey::new([7; 32]);

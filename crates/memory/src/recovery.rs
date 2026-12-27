@@ -289,8 +289,8 @@ pub(crate) fn open_key(code: &Code, contents: &Contents) -> Result<Secret, Recov
 }
 
 impl Store {
-    /// Whether a confirmed recovery code exists. With `backup.recovery_code = "required"`, the recorder
-    /// must stay off until it does.
+    /// Whether a confirmed recovery code exists. With `backup.recovery_code = "required"`, the
+    /// recorder writes nothing until it does.
     pub fn has_recovery_code(&self) -> Result<bool, MemoryError> {
         let sealed = sealed_key(&self.connection)?;
         Ok(sealed.is_some_and(|sealed| unmarked(&sealed).is_some()))

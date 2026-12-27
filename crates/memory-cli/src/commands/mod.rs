@@ -6,11 +6,13 @@ pub mod export;
 pub mod health;
 pub mod import;
 pub mod prune;
+pub mod recovery_code;
 pub mod restore;
 pub mod search;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -25,7 +27,10 @@ use serde::de::value::{Error, StrDeserializer};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::hook::{FOLDER_REFUSED, MemoryKey, Setup, folder_rule, policy, store_path, user_home};
+use crate::hook::{
+    FOLDER_REFUSED, MemoryKey, Recorder, Setup, folder_rule, policy, recorder, store_path,
+    user_home,
+};
 use crate::spool;
 
 /// Version of the `--json` output. It changes when a field is removed or changes its meaning.
@@ -232,15 +237,37 @@ fn copies(memory: &Memory) -> (Option<usize>, String) {
     (count, notice)
 }
 
-/// Opens the store and creates no key. Creates a store only when events wait for it and the
-/// recorder is on.
-fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
-    open_with(setup, true)
+/// What to do when the recorder waits for a recovery code.
+const CODE_ADVICE: &str = "the recorder waits for a recovery code, which \
+    `ads-memory recovery-code` makes";
+
+/// When a command makes a store that is missing or empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Create {
+    Never,
+    /// When events wait for it and the recorder may write them. The key has to exist.
+    ForWaiting,
+    /// When the recorder is on, with a key if there is none, as the first hook does.
+    WhenOn,
 }
 
-/// The only place where a command opens the store, with the folder rule of the hook. Without
-/// `create`, a missing or empty store is refused and stays as it is.
-fn open_with(setup: &Setup<'_>, create: bool) -> Result<Memory, Report> {
+/// Opens the store and creates no key. Creates a store only when events wait for it and the
+/// recorder may write.
+fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
+    open_with(setup, Create::ForWaiting)
+}
+
+/// Shares the lock of the memory key, to read the key from the vault.
+fn share_key(home: &ControlDir) -> Result<File, Report> {
+    lock::share(home, KEY_LOCK).map_err(|error| match error.kind() {
+        ErrorKind::TimedOut => failure(FAILED, "the memory key is in use, try again"),
+        _ => failure(FAILED, "the lock of the memory key cannot be opened"),
+    })
+}
+
+/// The only place where a command opens the store, with the folder rule of the hook. A missing or
+/// empty store that `create` does not cover is refused and stays as it is.
+fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
     let fail = |text| move || failure(FAILED, text);
     let nothing = fail("nothing is recorded yet");
     let home = ControlDir::open_user_owned(setup.home, false);
@@ -254,17 +281,28 @@ fn open_with(setup: &Setup<'_>, create: bool) -> Result<Memory, Report> {
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
     let waiting = spool::pending(&home);
-    let creates = create && policy.recorder_enabled() && waiting.is_some_and(|events| events > 0);
+    let without_store = recorder(&policy, None)?;
+    let creates = match create {
+        Create::Never => false,
+        Create::ForWaiting => {
+            without_store == Recorder::On && waiting.is_some_and(|events| events > 0)
+        }
+        Create::WhenOn => without_store != Recorder::Off,
+    };
+    let code_note = match without_store {
+        Recorder::NeedsCode => format!("; {CODE_ADVICE}"),
+        _ => String::new(),
+    };
     if !exists && !creates {
         let Report { code, text } = nothing();
-        return Err(failure(code, text + &waiting_note(waiting)));
+        return Err(failure(code, text + &code_note + &waiting_note(waiting)));
     }
-    let lock = lock::share(&home, KEY_LOCK).map_err(|error| match error.kind() {
-        ErrorKind::TimedOut => failure(FAILED, "the memory key is in use, try again"),
-        _ => failure(FAILED, "the lock of the memory key cannot be opened"),
-    })?;
-    let key = MemoryKey::entry(setup.vault).ok();
+    let lock = share_key(&home)?;
+    let mut key = MemoryKey::entry(setup.vault).ok();
     drop(lock);
+    if create == Create::WhenOn && creates && matches!(key, Some(None)) {
+        key = Some(MemoryKey::load(setup.vault, &home, &path).ok());
+    }
     let key = key.ok_or_else(fail("the vault of the system is not available"))?;
     let key = key.ok_or_else(fail("the vault has no memory key"))?;
     let wait = Duration::from_millis(policy.capture.busy_timeout_ms.into());
@@ -279,7 +317,10 @@ fn open_with(setup: &Setup<'_>, create: bool) -> Result<Memory, Report> {
         folder_rule(policy.clone()),
         wait,
     );
-    let store = store.map_err(|error| failure(FAILED, error))?;
+    let store = store.map_err(|error| match error {
+        MemoryError::NoStore => failure(FAILED, format!("{error}{code_note}")),
+        _ => failure(FAILED, error),
+    })?;
     Ok(Memory {
         home,
         key,
