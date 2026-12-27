@@ -388,8 +388,11 @@ impl AuditStore {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// A new folder on each call; the names that are taken are skipped.
     pub(crate) fn test_directory() -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let executable = std::env::current_exe().unwrap();
         let root = executable
             .parent()
@@ -399,13 +402,20 @@ pub(crate) mod tests {
             .parent()
             .unwrap()
             .join("tmp");
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = root.join(format!("storage-unit-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        root.canonicalize().unwrap()
+        loop {
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let folder = root.join(format!("storage-unit-{}-{next}", std::process::id()));
+            match std::fs::create_dir(&folder) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => return made.and_then(|()| folder.canonicalize()).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn every_test_directory_is_a_new_one() {
+        assert_ne!(test_directory(), test_directory());
     }
 
     #[test]

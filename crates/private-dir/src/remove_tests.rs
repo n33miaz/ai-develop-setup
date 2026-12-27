@@ -10,11 +10,22 @@ const INSIDE: &str = "inside";
 pub(super) struct Folder(ControlDir);
 
 impl Folder {
+    /// Skips the names that are taken.
     pub(super) fn new(label: &str) -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let name = format!("ads-{label}-{}-{}", std::process::id(), now.as_nanos());
-        let path = std::env::temp_dir().canonicalize().unwrap().join(name);
-        Self(ControlDir::open_user_owned(&path, true).unwrap())
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let identity = Identity::current().unwrap();
+        loop {
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!("ads-{label}-{}-{next}", std::process::id()));
+            match create_dir(&path, &identity) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => {
+                    made.unwrap();
+                    return Self(ControlDir::open_user_owned(&path, false).unwrap());
+                }
+            }
+        }
     }
 
     pub(super) fn path(&self, name: &str) -> PathBuf {
@@ -66,6 +77,12 @@ fn replaced_after_the_check(replace: fn(&Path), is_kept: fn(&Path) -> bool) {
         assert!(is_kept(&folder.path(NAME)), "{label}");
         assert_eq!(folder.names(), [NAME, "moved"], "{label}");
     }
+}
+
+#[test]
+fn folders_with_the_same_label_are_different() {
+    let (first, second) = (Folder::new("same"), Folder::new("same"));
+    assert_ne!(first.0.path(), second.0.path());
 }
 
 #[test]

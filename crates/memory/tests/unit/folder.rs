@@ -2,8 +2,33 @@
 
 use ads_private_dir::{ControlDir, FixtureDir, Identity};
 use std::io::{self, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The path of a new private folder, which the test removes.
+pub(crate) fn create(label: &str) -> PathBuf {
+    allocate(label, &NEXT, create_named)
+}
+
+/// Skips the names that are taken.
+fn allocate<T>(label: &str, next: &AtomicU64, make: fn(String) -> io::Result<T>) -> T {
+    let process = std::process::id();
+    loop {
+        let number = next.fetch_add(1, Ordering::Relaxed);
+        match make(format!("ads-memory-{label}-{process}-{number}")) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            made => return made.unwrap(),
+        }
+    }
+}
+
+fn create_named(name: String) -> io::Result<PathBuf> {
+    let path = std::env::temp_dir().join(name);
+    ads_private_dir::create_dir(&path, &Identity::current()?)?;
+    Ok(path)
+}
 
 pub(crate) struct Folder {
     /// `None` once the cleanup starts: on Windows this handle keeps the folder from being removed.
@@ -16,31 +41,16 @@ pub(crate) struct Folder {
 
 impl Folder {
     pub(crate) fn new(label: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self::allocate(label, &NEXT)
-    }
-
-    /// Skips the names that are taken.
-    fn allocate(label: &str, next: &AtomicU64) -> Self {
-        let process = std::process::id();
-        loop {
-            let number = next.fetch_add(1, Ordering::Relaxed);
-            match Self::make(format!("ads-memory-{label}-{process}-{number}")) {
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                made => return made.unwrap(),
-            }
-        }
+        allocate(label, &NEXT, Self::make)
     }
 
     /// A folder that already has the name is an error and stays as it is.
     fn make(name: String) -> io::Result<Self> {
-        let temporary = std::env::temp_dir();
-        let path = temporary.join(&name);
-        ads_private_dir::create_dir(&path, &Identity::current()?)?;
+        let path = create_named(name.clone())?;
         Ok(Self {
             held: Some(ControlDir::open_user_owned(&path, false)?),
             made: FixtureDir::open(&path)?,
-            parent: FixtureDir::open(&temporary.canonicalize()?)?,
+            parent: FixtureDir::open(&std::env::temp_dir().canonicalize()?)?,
             name,
         })
     }
@@ -108,10 +118,10 @@ fn a_folder_that_already_exists_is_an_error_and_keeps_its_files() {
 
 #[test]
 fn folders_with_the_same_label_and_number_get_different_names() {
-    let first = Folder::allocate("same", &AtomicU64::new(0));
+    let first = allocate("same", &AtomicU64::new(0), Folder::make);
     fill(&first);
 
-    let second = Folder::allocate("same", &AtomicU64::new(0));
+    let second = allocate("same", &AtomicU64::new(0), Folder::make);
 
     assert_ne!(first.name, second.name);
     assert_eq!(
