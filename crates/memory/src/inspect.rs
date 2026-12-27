@@ -3,7 +3,8 @@
 use crate::schema::{self, APPLICATION_ID, SCHEMA_VERSION};
 use crate::store::{MemoryError, check_file, file_error};
 use ads_private_dir::ControlDir;
-use std::io::{self, BufReader, Read};
+use ads_storage::wal::{Frames, WalError};
+use std::io::{self, BufReader};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The file header and, after it, the kind and the number of cells of the table list.
@@ -11,8 +12,6 @@ const START: usize = 100 + 5;
 type Start = [u8; START];
 
 const MAGIC: &[u8] = b"SQLite format 3\0";
-
-const FRAME_HEADER: usize = 24;
 
 /// Refuses what is not an empty file or one of this product. Another process may be creating the
 /// file now: a half written header, a leftover journal, or a log beside an empty or missing file
@@ -146,73 +145,36 @@ fn half_written(start: &Start) -> Result<bool, MemoryError> {
 }
 
 /// The start of the first page as the last commit in the log left it; `None` when no commit
-/// changed it. A first page without its checksum is half written: for SQLite, the log ends there.
-/// The other checksums are left to SQLite.
+/// changed it. A log that SQLite ignores is no log, and one that it refuses is refused here. So is
+/// a file that is not a log: SQLite would write over what another program left.
 fn logged_start(folder: &ControlDir, log: &str, page: usize) -> Result<Option<Start>, MemoryError> {
     let file = match folder.open_shared_file(log) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file.map_err(file_error)?,
     };
-    let mut log = BufReader::new(file);
-    let mut header = [0; 32];
-    if !fill(&mut log, &mut header)? {
-        return Ok(None);
-    }
-    let number: fn([u8; 4]) -> u32 = match word(&header, 0) {
-        0x377f_0682 => u32::from_le_bytes,
-        0x377f_0683 => u32::from_be_bytes,
-        _ => return Err(MemoryError::NotAMemoryFile),
-    };
-    if word(&header, 8) as usize != page {
-        return Err(MemoryError::NotAMemoryFile);
-    }
-    let mut sums = [word(&header, 24), word(&header, 28)];
-    let mut content = vec![0; page];
-    let (mut written, mut committed) = (None, None);
-    let mut frame = [0; FRAME_HEADER + START];
-    // A frame with another salt is left from before the log was last restarted.
-    while fill(&mut log, &mut frame)? && frame[8..16] == header[16..24] {
-        let before = std::mem::replace(&mut sums, [word(&frame, 16), word(&frame, 20)]);
-        if word(&frame, 0) == 1 {
-            let (start, rest) = content.split_at_mut(START);
-            start.copy_from_slice(&frame[FRAME_HEADER..]);
-            let whole = fill(&mut log, rest)?;
-            let before = checksum(before, &frame[..8], number);
-            if !whole || checksum(before, &content, number) != sums {
-                break;
-            }
-            written = frame.last_chunk().copied();
-        } else {
-            log.seek_relative((page - START) as i64)
-                .map_err(file_error)?;
+    let mut frames = match Frames::open(BufReader::new(file)) {
+        Ok(Some(frames)) => frames,
+        Ok(None) | Err(WalError::Damaged | WalError::Version { alone: true }) => return Ok(None),
+        Err(WalError::NotALog | WalError::Version { alone: false }) => {
+            return Err(MemoryError::NotAMemoryFile);
         }
-        if word(&frame, 4) != 0 {
+        Err(WalError::Io(error)) => return Err(file_error(error)),
+    };
+    // SQLite reads such a log but cannot move it to the database.
+    let other_size = frames.page_size() != page;
+    let (mut written, mut committed) = (None, None);
+    while let Some(frame) = frames.read().map_err(file_error)? {
+        if frame.page == 1 {
+            written = frame.content.first_chunk().copied();
+        }
+        if frame.commit != 0 {
+            if other_size {
+                return Err(MemoryError::NotAMemoryFile);
+            }
             committed = written;
         }
     }
     Ok(committed)
-}
-
-/// The checksum of a log goes on from one frame to the next: `sums` is the one before `bytes`.
-fn checksum(sums: [u32; 2], bytes: &[u8], number: fn([u8; 4]) -> u32) -> [u32; 2] {
-    let (pairs, _) = bytes.as_chunks::<8>();
-    pairs.iter().fold(sums, |[first, second], pair| {
-        let [a, b, c, d, e, f, g, h] = *pair;
-        let first = first
-            .wrapping_add(number([a, b, c, d]))
-            .wrapping_add(second);
-        let second = second
-            .wrapping_add(number([e, f, g, h]))
-            .wrapping_add(first);
-        [first, second]
-    })
-}
-
-fn fill(file: &mut impl Read, bytes: &mut [u8]) -> Result<bool, MemoryError> {
-    match file.read_exact(bytes) {
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        read => read.map(|()| true).map_err(file_error),
-    }
 }
 
 /// Up to `START` bytes of the database, from one call to `read`: another process may write between
@@ -226,6 +188,8 @@ fn start_of(read: impl FnOnce(&mut [u8]) -> io::Result<usize>) -> io::Result<Vec
 
 #[cfg(windows)]
 fn first_bytes(folder: &ControlDir, name: &str) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+
     let mut file = folder.open_shared_file(name)?;
     start_of(|bytes| file.read(bytes))
 }
@@ -259,8 +223,11 @@ fn first_bytes(folder: &ControlDir, name: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::Folder;
+    use ads_storage::wal::{FRAME_HEADER, checksum};
+    use rusqlite::Connection;
     use std::io::Write;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     const NAME: &str = "memory.db";
     const OURS: [u32; 2] = [SCHEMA_VERSION as u32, APPLICATION_ID as u32];
@@ -280,56 +247,42 @@ mod tests {
 
     /// A log with the same start as its only commit.
     fn log(marks: [u32; 2]) -> Vec<u8> {
-        let mut bytes = vec![0; 32 + FRAME_HEADER + 4096];
-        bytes[..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
-        bytes[8..12].copy_from_slice(&4096_u32.to_be_bytes());
-        bytes[35] = 1;
-        bytes[39] = 1;
-        bytes[32 + FRAME_HEADER..][..START].copy_from_slice(&header(marks));
-        let sums = checksum([0; 2], &bytes[..24], u32::from_le_bytes);
-        bytes[24..28].copy_from_slice(&sums[0].to_be_bytes());
-        bytes[28..32].copy_from_slice(&sums[1].to_be_bytes());
-        let sums = checksum(sums, &bytes[32..40], u32::from_le_bytes);
-        let sums = checksum(sums, &bytes[32 + FRAME_HEADER..], u32::from_le_bytes);
-        bytes[48..52].copy_from_slice(&sums[0].to_be_bytes());
-        bytes[52..56].copy_from_slice(&sums[1].to_be_bytes());
+        let mut page = header(marks);
+        page.resize(4096, 0);
+        log_of(&[(1, 1, &page)])
+    }
+
+    /// A log with these frames: the page, the size of the database if it is a commit, the content.
+    fn log_of(frames: &[(u32, u32, &[u8])]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for word in [0x377f_0682, 3_007_000, 4096, 0, 0, 0, 0, 0] {
+            bytes.extend(u32::to_be_bytes(word));
+        }
+        for (page, size, content) in frames {
+            bytes.extend([page.to_be_bytes(), size.to_be_bytes()].as_flattened());
+            bytes.extend([0; 16]);
+            bytes.extend(*content);
+        }
+        reseal(&mut bytes, 4096);
         bytes
+    }
+
+    /// Writes the checksums again, so that only what the test changed is wrong.
+    fn reseal(log: &mut [u8], page: usize) {
+        let (header, frames) = log.split_at_mut(32);
+        let mut sums = checksum([0; 2], &header[..24], false);
+        header[24..].copy_from_slice(sums.map(u32::to_be_bytes).as_flattened());
+        for frame in frames.chunks_exact_mut(FRAME_HEADER + page) {
+            sums = checksum(sums, &frame[..8], false);
+            sums = checksum(sums, &frame[FRAME_HEADER..], false);
+            frame[16..24].copy_from_slice(sums.map(u32::to_be_bytes).as_flattened());
+        }
     }
 
     /// Writes over the file, private when new, without another handle being closed meanwhile.
     fn put(folder: &ControlDir, name: &str, bytes: &[u8]) {
         let mut file = folder.lock_file(name).unwrap();
         file.write_all(bytes).unwrap();
-    }
-
-    /// A private folder that leaves the disk with the files of its test.
-    struct Folder(Option<ControlDir>);
-
-    impl std::ops::Deref for Folder {
-        type Target = ControlDir;
-
-        fn deref(&self) -> &ControlDir {
-            self.0.as_ref().expect("held until the end of the test")
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let path = self.path().to_path_buf();
-            self.0 = None;
-            for name in [NAME, &format!("{NAME}-wal")] {
-                let _ = std::fs::remove_file(path.join(name));
-            }
-            let _ = std::fs::remove_dir(path);
-        }
-    }
-
-    fn folder(label: &str) -> Folder {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let stamp = stamp.as_nanos();
-        let name = format!("ads-memory-{label}-{}-{stamp}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        Folder(Some(ControlDir::open_user_owned(&path, true).unwrap()))
     }
 
     fn far() -> Instant {
@@ -339,7 +292,7 @@ mod tests {
     #[test]
     fn a_half_written_header_is_read_again_until_it_is_complete() {
         for (index, half) in HALVES.into_iter().enumerate() {
-            let folder = folder(&format!("half-{index}"));
+            let folder = Folder::new(&format!("half-{index}"));
             put(&folder, NAME, &header(half));
             let mut pauses = 0;
             let waited = wait_with(&folder, NAME, far(), first_bytes, || {
@@ -354,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_half_written_header_in_the_log_is_read_again() {
-        let folder = folder("log");
+        let folder = Folder::new("log");
         let log_name = format!("{NAME}-wal");
         put(&folder, NAME, &header(OURS));
         put(&folder, &log_name, &log(HALVES[1]));
@@ -383,16 +336,144 @@ mod tests {
 
     #[test]
     fn a_log_frame_that_stays_half_written_does_not_refuse_the_file() {
-        let folder = folder("frame-half");
+        let folder = Folder::new("frame-half");
         put(&folder, NAME, &header(OURS));
         put_log(&folder, &half_written_frame());
         let waited = wait_with(&folder, NAME, far(), first_bytes, || {});
         assert_eq!(waited, Ok(()));
     }
 
+    /// The mark of another program, in a first page that only the next frame commits: what the
+    /// store and SQLite say of it, with the log as `change` leaves it. `None`: SQLite does not
+    /// read the database or cannot move the log to it.
+    fn commit_of_a_foreign_page(
+        change: impl Fn(&mut Vec<u8>),
+    ) -> (Result<(), MemoryError>, Option<u32>) {
+        let folder = Folder::new("commit");
+        let path = folder.path().join(NAME);
+        put(&folder, NAME, &[]);
+        let [version, id] = OURS;
+        let made = Connection::open(&path).unwrap();
+        made.execute_batch(&format!(
+            "PRAGMA journal_mode = WAL; PRAGMA application_id = {id};
+             PRAGMA user_version = {version}; CREATE TABLE t (x);"
+        ))
+        .unwrap();
+        drop(made);
+        let pages = std::fs::read(&path).unwrap();
+        let (first, second) = pages.split_at(4096);
+        let mut foreign = first.to_vec();
+        foreign[68..72].copy_from_slice(&7_u32.to_be_bytes());
+        let mut log = log_of(&[(1, 0, &foreign), (2, 2, second)]);
+        change(&mut log);
+        put(&folder, &format!("{NAME}-wal"), &log);
+        let waited = wait_with(&folder, NAME, far(), first_bytes, || {});
+        let database = Connection::open(&path).unwrap();
+        let id = database.query_row("PRAGMA application_id", [], |row| row.get(0));
+        let moved = database.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        (waited, id.and_then(|id| moved.map(|()| id)).ok())
+    }
+
+    #[test]
+    fn a_whole_commit_in_the_log_counts_as_it_does_for_sqlite() {
+        let found = commit_of_a_foreign_page(|_| {});
+        assert_eq!(found, (Err(MemoryError::NotAMemoryFile), Some(7)));
+    }
+
+    #[test]
+    fn a_commit_that_is_not_whole_does_not_count_as_it_does_not_for_sqlite() {
+        let content = 32 + 2 * FRAME_HEADER + 4096;
+        for length in [content, content + START, content + 4095] {
+            let found = commit_of_a_foreign_page(|log| log.truncate(length));
+            assert_eq!(found, (Ok(()), Some(OURS[1])), "{length}");
+        }
+        let found = commit_of_a_foreign_page(|log| log[content + START..].fill(b'x'));
+        assert_eq!(found, (Ok(()), Some(OURS[1])), "another content");
+    }
+
+    /// A change of the log: where, the new number, whether the checksums are written again.
+    fn with_number(at: usize, number: u32, sealed: bool) -> impl Fn(&mut Vec<u8>) {
+        move |log| {
+            log[at..at + 4].copy_from_slice(&number.to_be_bytes());
+            if sealed {
+                reseal(log, 4096);
+            }
+        }
+    }
+
+    #[test]
+    fn a_log_with_a_header_that_sqlite_ignores_is_no_log() {
+        for (at, number, sealed) in [
+            // Each of these alone does not match the checksum.
+            (4, 3_007_001, false),
+            (12, 1, false),
+            (24, 0, false),
+            (28, 0, false),
+            (8, 0, true),
+            (8, 256, true),
+            (8, 4097, true),
+            (8, 131_072, true),
+        ] {
+            let found = commit_of_a_foreign_page(with_number(at, number, sealed));
+            assert_eq!(found, (Ok(()), Some(OURS[1])), "{number} at {at}");
+        }
+    }
+
+    /// SQLite ignores it too, but then writes its own log over it.
+    #[test]
+    fn a_file_that_is_not_a_log_is_refused() {
+        let found = commit_of_a_foreign_page(with_number(0, 0x377f_0684, true));
+        let refused = Err(MemoryError::NotAMemoryFile);
+        assert_eq!(found, (refused, Some(OURS[1])));
+    }
+
+    #[test]
+    fn a_log_of_another_version_is_refused_as_sqlite_refuses_it() {
+        let version = with_number(4, 3_007_001, true);
+        // The last frame, which has the mark of another program, is left out.
+        for (length, expected) in [
+            (
+                32 + FRAME_HEADER + 4096,
+                (Err(MemoryError::NotAMemoryFile), None),
+            ),
+            (33, (Err(MemoryError::NotAMemoryFile), None)),
+            (32, (Ok(()), Some(OURS[1]))),
+        ] {
+            let found = commit_of_a_foreign_page(|log| {
+                version(log);
+                log.truncate(length);
+            });
+            assert_eq!(found, expected, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_frame_of_page_zero_ends_the_log_as_it_does_for_sqlite() {
+        let second = 32 + FRAME_HEADER + 4096;
+        let found = commit_of_a_foreign_page(with_number(second, 0, true));
+        assert_eq!(found, (Ok(()), Some(OURS[1])));
+    }
+
+    #[test]
+    fn a_log_with_pages_of_another_size_counts_only_with_a_commit() {
+        for size in [2048, 8192] {
+            let found = commit_of_a_foreign_page(with_number(8, size, true));
+            // No frame of this size matches: its checksum is of another length.
+            assert_eq!(found, (Ok(()), Some(OURS[1])), "{size}: no commit");
+            let found = commit_of_a_foreign_page(|log| {
+                log[8..12].copy_from_slice(&size.to_be_bytes());
+                log[36..40].copy_from_slice(&2_u32.to_be_bytes());
+                log.truncate(32 + FRAME_HEADER + size as usize);
+                reseal(log, size as usize);
+            });
+            let refused = Err(MemoryError::NotAMemoryFile);
+            assert_eq!(found, (refused, None), "{size}: a commit");
+        }
+    }
+
     #[test]
     fn a_log_frame_that_changes_in_the_same_tick_is_looked_at_again() {
-        let folder = folder("frame");
+        let folder = Folder::new("frame");
         put(&folder, NAME, &header(OURS));
         put_log(&folder, &log([0, 7]));
         let mut pauses = 0;
@@ -405,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_log_frame_that_stays_foreign_is_refused_after_one_pause() {
-        let folder = folder("frame-stays");
+        let folder = Folder::new("frame-stays");
         put(&folder, NAME, &header(OURS));
         put_log(&folder, &log([0, 7]));
         let mut pauses = 0;
@@ -419,7 +500,7 @@ mod tests {
     #[test]
     fn a_header_that_stays_half_written_is_refused_after_the_deadline() {
         for (index, half) in HALVES.into_iter().enumerate() {
-            let folder = folder(&format!("stays-{index}"));
+            let folder = Folder::new(&format!("stays-{index}"));
             put(&folder, NAME, &header(half));
             let deadline = Instant::now() + Duration::from_secs(1);
             let waited = wait_with(&folder, NAME, deadline, first_bytes, || {
@@ -434,7 +515,7 @@ mod tests {
 
     #[test]
     fn a_header_that_changed_between_two_looks_is_read_again() {
-        let folder = folder("torn");
+        let folder = Folder::new("torn");
         put(&folder, NAME, &header(OURS));
         // One of the marks as another process was writing it.
         let mut torn = header(OURS);
@@ -454,7 +535,7 @@ mod tests {
 
     #[test]
     fn a_short_read_of_the_header_is_looked_at_again() {
-        let folder = folder("short");
+        let folder = Folder::new("short");
         put(&folder, NAME, &header(OURS));
         let (mut reads, mut pauses) = (0, 0);
         let read = |folder: &ControlDir, name: &str| {
@@ -474,7 +555,7 @@ mod tests {
     #[test]
     fn a_short_header_is_waited_for_until_it_is_complete() {
         for length in [1, 68, START - 1] {
-            let folder = folder(&format!("short-{length}"));
+            let folder = Folder::new(&format!("short-{length}"));
             put(&folder, NAME, &header(OURS)[..length]);
             let refused = Err(MemoryError::NotAMemoryFile);
             assert_eq!(wait(&folder, NAME, Instant::now()), refused, "{length}");
@@ -491,7 +572,7 @@ mod tests {
 
     #[test]
     fn a_short_file_of_something_else_is_refused_after_one_pause() {
-        let folder = folder("short-foreign");
+        let folder = Folder::new("short-foreign");
         put(&folder, NAME, &[b'x'; 68]);
         let mut pauses = 0;
         let waited = wait_with(&folder, NAME, far(), first_bytes, || {
@@ -531,7 +612,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let folder = folder(&format!("foreign-{index}"));
+            let folder = Folder::new(&format!("foreign-{index}"));
             put(&folder, NAME, &header(marks));
             let mut pauses = 0;
             let waited = wait_with(&folder, NAME, far(), first_bytes, || {

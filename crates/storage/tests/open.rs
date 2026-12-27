@@ -830,6 +830,31 @@ fn product_wal_with_big_endian_checksums_opens_and_detects_damage() {
     refused_keeping_pair(&write_pair(&main, &wal), StorageError::Corrupt);
 }
 
+/// A frame of page zero with a valid checksum ends the log. The image of an unmarked file is
+/// refused; a product file keeps the commits before it.
+#[test]
+fn wal_frame_of_page_zero_is_refused_only_in_an_unmarked_file() {
+    let (main, mut wal, _, last) = unmarked_wal();
+    wal[last..last + 4].fill(0);
+    reseal(&mut wal);
+    refused(
+        &write_pair(&main, &wal),
+        &immediate(),
+        StorageError::Corrupt,
+    );
+
+    let (main, mut wal) = pending_product_wal(&[
+        "INSERT INTO meta VALUES ('first', x'01')",
+        "INSERT INTO meta VALUES ('second', x'02')",
+    ]);
+    let last = *transactions(&wal)[1].last().unwrap();
+    wal[last..last + 4].fill(0);
+    reseal(&mut wal);
+    let path = write_pair(&main, &wal);
+    drop(AuditStore::open(&path, &StorageConfig::defaults()).unwrap());
+    assert_eq!(keys(&path), ["first"]);
+}
+
 #[test]
 fn product_wal_with_partial_last_frame_opens() {
     let (main, wal) = pending_product_wal(&[

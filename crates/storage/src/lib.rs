@@ -10,6 +10,7 @@ mod migrate;
 pub mod open;
 pub mod queue;
 mod snapshot;
+pub mod wal;
 pub use config::{StorageConfig, VerifyOnAppend};
 pub use error::StorageError;
 pub use log::{
