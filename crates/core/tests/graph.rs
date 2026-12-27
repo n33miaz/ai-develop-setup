@@ -542,3 +542,33 @@ fn a_folder_entry_joins_the_folder_its_files_imply() {
     assert_eq!(graph.omitted.duplicate_entries, 1);
     assert_eq!(graph.omitted.invalid_entries, 1);
 }
+
+#[test]
+fn entries_of_one_folder_share_its_reference_limit() {
+    let links = ["b.md", "c.md", "d.md"].map(|path| to(LinkKind::Link, Target::File(path)));
+    let folder = |links| entry(Source::Folder { path: "a" }, links);
+    let graph = build(
+        &policy(100, 100, 2, ""),
+        &[
+            folder(&links[..1]),
+            folder(&links[1..]),
+            folder(&links),
+            file("b.md", &links[1..]),
+            file("c.md", &[]),
+            file("d.md", &[]),
+        ],
+    );
+
+    let kind = EdgeKind::Reference(LinkKind::Link);
+    assert!(has_edge(&graph, "a", "b.md", kind));
+    assert!(has_edge(&graph, "a", "c.md", kind));
+    assert!(!has_edge(&graph, "a", "d.md", kind));
+    assert!(has_edge(&graph, "b.md", "d.md", kind));
+    assert_eq!(
+        graph.omitted,
+        Omitted {
+            references_over_entry_limit: 4,
+            ..Omitted::default()
+        }
+    );
+}
