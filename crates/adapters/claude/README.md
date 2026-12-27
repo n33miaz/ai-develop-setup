@@ -121,6 +121,29 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
   real: a referência não descreve esse caso.
 
+## Hook de papel
+
+`ads-role-hook` é o programa do hook `PreToolUse` da
+[conferência de papel](../../core/README.md#conferência-de-papel), para as ferramentas
+`Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit` (matcher
+`Bash|PowerShell|Edit|Write|NotebookEdit`). Nada aqui o registra: nenhuma sessão é
+conferida até alguém o configurar.
+
+| Opção | Valor | Padrão |
+|---|---|---|
+| `--role` | `coordinator`, `worker`, `audit` ou `one_off`. | obrigatória |
+| `--can-publish` | `true` ou `false`. | `can_publish` da política |
+| `--policy` | Arquivo completo no formato de [`role-check.toml`](../../../defaults/role-check.toml), com caminho absoluto. | o arquivo do produto |
+
+- Regra em `deny` responde com `permissionDecision: "deny"` e a orientação; em `warn`,
+  só com `additionalContext`, sem pular a confirmação do usuário. A resposta nomeia a
+  regra, nunca o comando ou o caminho.
+- **Erro deixa passar.** Opção, política ou carga inválida ou acima de 16 MiB: stdout
+  vazio, motivo no stderr e código 0.
+- Ainda não registra eventos. A resposta segue a
+  [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026, e
+  não foi exercitada numa sessão real.
+
 ## Testes
 
 `cargo test -p ads-adapter-claude -j 2` executa a suíte compartilhada de abertura
@@ -130,4 +153,5 @@ nomes sensíveis em `allow` e `set`, erros sem o conteúdo da entrada e a valida
 de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
 conteúdo da carga. `tests/compaction_hook.rs` executa o programa do hook em pastas
-próprias, sem ler configuração de nenhuma ferramenta.
+próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
+programa do hook de papel com cargas sintéticas.

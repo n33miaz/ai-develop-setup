@@ -1,11 +1,13 @@
 //! Adapter for the Claude command-line tool: builds the terminal host's open parameters from the
 //! user's configuration, never from the request, turns its hook payloads into memory events and
-//! answers the hook that asks whether the output of a command may be compacted.
+//! answers the hooks that ask whether the output of a command may be compacted and whether the role
+//! of the session allows a call.
 
 pub mod capture;
 pub mod compaction_hook;
 pub mod config;
 pub mod launch;
+pub mod role_hook;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
 pub use config::{Claude, ClaudeConfig, ConfigError, Mode};
