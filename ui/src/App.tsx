@@ -234,8 +234,10 @@ export function App({
       // React não serve: ele não recebe o que acontece enquanto o próprio React esconde o menu.
       let heard = isCompact()
       let dropped: Node | null = null
-      const noteDropped = ({ target }: FocusEvent) => {
-        dropped = isCompact() === heard ? null : (target as Node)
+      const noteDropped = (event: FocusEvent) => {
+        const target = event.target as Element
+        // Quem ainda aparece na tela perdeu o foco por outro motivo.
+        dropped = isCompact() === heard || target.checkVisibility() ? null : target
       }
       document.addEventListener('focusout', noteDropped)
       const stop = subscribeCompact(() => {

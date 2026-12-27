@@ -1,9 +1,16 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { beforeAll, expect, it, vi } from 'vitest'
 import { createFakeCoreClient } from './api'
 import { App } from './App'
 import { createTranslator, I18nContext } from './i18n'
+
+// jsdom has no `checkVisibility`.
+beforeAll(() => {
+  Element.prototype.checkVisibility = function () {
+    return this.closest('[hidden], [style*="display: none"]') === null
+  }
+})
 
 it('uses a collapsible navigation at a phone width and gives focus back to the terminal', async () => {
   const phoneWidth = 375
@@ -206,7 +213,9 @@ it.each([
     const origin = screen.getByRole('button', { name: focused })
     origin.focus()
     turn(true, () => {
-      if (dropped) origin.blur()
+      if (!dropped) return
+      screen.getByRole('navigation').hidden = true
+      origin.blur()
     })
     expect(menu).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
@@ -229,10 +238,39 @@ it.each(['before', 'after'])(
       const menu = screen.getByRole('button', { name: 'Menu' })
       menu.focus()
       turn(false, () => {
-        if (order === 'before') menu.blur()
+        if (order !== 'before') return
+        menu.style.display = 'none'
+        menu.blur()
       })
       expect(screen.getByRole('navigation')).toBeVisible()
       expect(screen.getByRole('navigation')).toHaveFocus()
+    } finally {
+      media.mockRestore()
+    }
+  },
+)
+
+it.each([
+  ['menu', /Sample session B/, true],
+  ['menu button', 'Menu', false],
+])(
+  'leaves the focus the %s lost while still displayed before the width event',
+  (_, name, compact) => {
+    const { media, turn } = turnableWindow()
+    try {
+      render(
+        <I18nContext value={createTranslator('en')}>
+          <App client={createFakeCoreClient()} />
+        </I18nContext>,
+      )
+      if (compact) turn(false)
+      const origin = screen.getByRole('button', { name })
+      origin.focus()
+      expect(origin).toHaveFocus()
+      turn(compact, () => {
+        origin.blur()
+      })
+      expect(document.body).toHaveFocus()
     } finally {
       media.mockRestore()
     }
