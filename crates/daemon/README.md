@@ -356,6 +356,8 @@ em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo pl
 última tentativa de cada tarefa encerrada, fecha as que o host ainda lista, inclusive a que ainda
 está abrindo, e repete a cada `queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o
 host confirmar que não resta nenhuma; com o host em silêncio, a fila espera sem prazo.
+O `session.open` do dono com um desses ids o tira da limpeza antes de o pedido chegar ao host, então
+a sessão nova não é fechada; se o host recusar a abertura, o id volta à limpeza.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a

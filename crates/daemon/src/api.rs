@@ -41,13 +41,13 @@ use ads_ptyhost::wire::{
     Notification, OpenParams, ResizeParams, SessionId, SessionParams, WriteParams,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 pub use inbox::{DisabledInbox, InboxFile, InboxSource};
 use queue_text::PendingText;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -366,12 +366,19 @@ async fn ask_host(host: PtyCommands, deadline: Instant) -> Result<HostAnswer, Cl
     }
 }
 
-/// Closes the sessions in `ids` that the host still lists, until it lists none. Each request waits
-/// for its answer without a deadline, so a silent host never piles them up; one still in flight in
-/// `listing` is the first. Only a lost host is an error.
+/// Ids of the sessions a previous run left. The service takes one out before it opens a session
+/// with it.
+type LeftoverIds = Arc<std::sync::Mutex<HashSet<String>>>;
+fn lock_ids(ids: &LeftoverIds) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    ids.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Closes the sessions in `ids` that the host still lists, until it lists none, and then empties
+/// `ids`. Each request waits for its answer without a deadline, so a silent host never piles them
+/// up; one still in flight in `listing` is the first. Only a lost host is an error.
 async fn close_leftovers(
     host: PtyCommands,
-    ids: Vec<CommonIdV1>,
+    ids: LeftoverIds,
     retry: Duration,
     mut listing: Listing,
 ) -> Result<(), ApiError> {
@@ -388,19 +395,33 @@ async fn close_leftovers(
         let refused = match listed.map_err(host_error) {
             Ok(list) => {
                 let mut alive = list.sessions;
-                alive.retain(|entry| {
-                    ids.iter()
-                        .any(|id| id.as_str() == entry.session_id.as_str())
-                });
-                if alive.is_empty() {
-                    return Ok(());
+                {
+                    let mut ids = lock_ids(&ids);
+                    alive.retain(|entry| ids.contains(entry.session_id.as_str()));
+                    if alive.is_empty() {
+                        ids.clear();
+                        return Ok(());
+                    }
                 }
                 let mut refused = false;
                 for entry in alive {
-                    let close = SessionParams {
+                    let id = entry.session_id.as_str().to_owned();
+                    let mut close = Box::pin(host.close(SessionParams {
                         session_id: entry.session_id,
+                    }));
+                    // Sent under the lock: a later open with this id reaches the host after it.
+                    let sent = {
+                        let ids = lock_ids(&ids);
+                        if !ids.contains(&id) {
+                            continue;
+                        }
+                        close.as_mut().now_or_never()
                     };
-                    match host.close(close).await.map_err(host_error) {
+                    let closed = match sent {
+                        Some(closed) => closed,
+                        None => close.await,
+                    };
+                    match closed.map_err(host_error) {
                         Ok(_) => (),
                         Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
                         // Unknown though listed: its terminal is still being created.
@@ -552,6 +573,8 @@ struct Service {
     /// Closing, in the background, the sessions of ended tasks that the host may still hold;
     /// no queue task starts before the host confirms.
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
+    /// The sessions that task still has to close.
+    leftover_ids: LeftoverIds,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
     /// A queue task did not open: the loop reads the waiting commands before another one starts.
@@ -835,14 +858,21 @@ impl Service {
         }
         Ok(settled)
     }
+    /// Adds `ids` to the cleaning, which runs while it has any.
     fn close_leftovers(&mut self, ids: Vec<CommonIdV1>) {
-        if !ids.is_empty() {
+        let empty = {
+            let mut waiting = lock_ids(&self.leftover_ids);
+            waiting.extend(ids.iter().map(|id| id.as_str().to_owned()));
+            waiting.is_empty()
+        };
+        if !empty && self.leftovers.is_empty() {
             let retry = Duration::from_millis(self.config.queue_retry_ms);
             if let Some(HostAnswer::Silent(request)) = self.host_answer.take() {
                 self.listing
                     .spawn(async move { request.await.map(HostAnswer::Listed) });
             }
             let listing = std::mem::take(&mut self.listing);
+            let ids = self.leftover_ids.clone();
             self.leftovers
                 .spawn(close_leftovers(self.host.commands(), ids, retry, listing));
         }
@@ -1121,7 +1151,13 @@ impl Service {
                 {
                     return Err(ApiError::Invalid);
                 }
-                self.wait_host(host.open(open), deadline).await?;
+                let leftover = lock_ids(&self.leftover_ids).remove(id);
+                let opened = self.wait_host(host.open(open), deadline).await;
+                if leftover && matches!(opened, Err(ApiError::Host(_) | ApiError::Capacity)) {
+                    // Nothing opened: a session with this id is still the one left behind.
+                    self.close_leftovers(vec![request.session_id.clone()]);
+                }
+                opened?;
                 self.generations += 1;
                 self.sessions.insert(
                     id.to_owned(),
@@ -1769,6 +1805,7 @@ impl LocalApi {
             listing: Listing::new(),
             host_answer: None,
             leftovers: tokio::task::JoinSet::new(),
+            leftover_ids: LeftoverIds::default(),
             waiting_queues: Vec::new(),
             commands_first: false,
             refused_opens: Vec::new(),
@@ -1903,6 +1940,8 @@ impl LocalApi {
                 },
                 Some(closed) = service.leftovers.join_next(), if !service.leftovers.is_empty() => {
                     closed.map_err(|_| ApiError::Unavailable)??;
+                    // An id that came back after the last round starts another one.
+                    service.close_leftovers(Vec::new());
                 },
                 _ = async {
                     tokio::time::sleep_until(retry_due.unwrap_or_else(Instant::now)).await;
