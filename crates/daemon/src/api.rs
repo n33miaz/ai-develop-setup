@@ -524,6 +524,8 @@ struct Service {
     recovery_asked: Option<Instant>,
     /// The request of the recovery for the sessions of the host; the loop takes its answer.
     listing: Listing,
+    /// Its answer, kept until the recovery settles with it or needs a newer one.
+    listed: Option<SessionList>,
     /// Closing, in the background, the sessions of ended tasks that the host may still hold;
     /// no queue task starts before the host confirms.
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
@@ -666,12 +668,15 @@ impl Service {
             .values()
             .any(|s| !s.released && s.queue_id.as_ref() == Some(queue_id))
     }
-    /// Settles the tasks a previous run left `running`, with the sessions the host `listed`, if it
-    /// answered; what the storage or a silent host leaves open is tried again later. Only a lost
-    /// host is an error.
-    async fn reconcile(&mut self, listed: Option<SessionList>) -> Result<(), ApiError> {
-        match self.recover_running(listed).await {
-            Ok(settled) => self.reconcile_pending = !settled,
+    /// Settles the tasks a previous run left `running`; what the storage or a silent host leaves
+    /// open is tried again later. Only a lost host is an error.
+    async fn reconcile(&mut self) -> Result<(), ApiError> {
+        match self.recover_running().await {
+            Ok(settled) => {
+                self.reconcile_pending = !settled;
+                // An answer that did not settle every task is out of date: the host is asked again.
+                self.listed = None;
+            }
             Err(ApiError::Storage | ApiError::StorageBusy) => {
                 eprintln!("ads-daemon: queue recovery after restart deferred");
             }
@@ -696,7 +701,8 @@ impl Service {
                 // The timer may also wait for the storage: that write is then tried earlier, and a
                 // failure arms the timer again.
                 self.queue_retry_due = None;
-                self.reconcile(Some(list)).await
+                self.listed = Some(list);
+                self.reconcile().await
             }
             Err(ApiError::Unavailable) => Err(ApiError::Unavailable),
             _ => Ok(()),
@@ -706,7 +712,7 @@ impl Service {
     /// those go on under this daemon, the others end their task. Without its answer in `listed`,
     /// takes one that has arrived, or asks once in the background and only checks the deadline.
     /// False while the host is silent.
-    async fn recover_running(&mut self, mut listed: Option<SessionList>) -> Result<bool, ApiError> {
+    async fn recover_running(&mut self) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
         let started = tokio::task::spawn_blocking(move || queue.started_tasks())
             .await
@@ -725,10 +731,10 @@ impl Service {
             return Ok(true);
         }
         let asked = *self.recovery_asked.get_or_insert_with(Instant::now);
-        if listed.is_none()
+        if self.listed.is_none()
             && let Some(answer) = self.listing.try_join_next()
         {
-            listed = match answer
+            self.listed = match answer
                 .map_err(|_| ApiError::Unavailable)?
                 .map_err(host_error)
             {
@@ -737,7 +743,7 @@ impl Service {
                 Err(_) => None,
             };
         }
-        if listed.is_none() && self.listing.is_empty() {
+        if self.listed.is_none() && self.listing.is_empty() {
             let host = self.host.commands();
             self.listing.spawn(async move { host.list().await });
         }
@@ -753,13 +759,14 @@ impl Service {
             }
             // Opened by hand under the same id: the host no longer had the session of the task.
             let replaced = known.is_some();
-            let mut sessions = listed.iter().flat_map(|list| &list.sessions);
+            let mut sessions = self.listed.iter().flat_map(|list| &list.sessions);
             let entry = sessions.find(|entry| {
                 !replaced
                     && session_id.as_ref().map(CommonIdV1::as_str)
                         == Some(entry.session_id.as_str())
             });
-            let process = match (&listed, entry) {
+            let entry = entry.cloned();
+            let process = match (&self.listed, &entry) {
                 (None, _) if !replaced => HostProcess::Unconfirmed {
                     waited_seconds: asked.elapsed().as_secs(),
                 },
@@ -774,7 +781,7 @@ impl Service {
             match (restored, entry) {
                 (RunningAfterRestart::AwaitHost, _) => settled = false,
                 (RunningAfterRestart::Keep, Some(entry)) => {
-                    settled &= self.adopt(&task, entry.session_id.clone()).await?;
+                    settled &= self.adopt(&task, entry.session_id).await?;
                 }
                 (RunningAfterRestart::Keep, None) => (),
                 _ if replaced => (),
@@ -867,7 +874,7 @@ impl Service {
     async fn settle_runs(&mut self) -> Result<(), ApiError> {
         let waiting_for_storage = self.queue_retry_due.is_some();
         if self.reconcile_pending && !waiting_for_storage {
-            self.reconcile(None).await?;
+            self.reconcile().await?;
         }
         let waiting_for_storage = self.queue_retry_due.is_some();
         if !waiting_for_storage {
@@ -1715,6 +1722,7 @@ impl LocalApi {
             reconcile_pending: true,
             recovery_asked: None,
             listing: Listing::new(),
+            listed: None,
             leftovers: tokio::task::JoinSet::new(),
             waiting_queues: Vec::new(),
             commands_first: false,

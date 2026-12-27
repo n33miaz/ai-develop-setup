@@ -689,6 +689,7 @@ struct StubQueue {
     dispatch_failures: std::sync::atomic::AtomicUsize,
     finish_failures: std::sync::atomic::AtomicUsize,
     reconcile_failures: std::sync::atomic::AtomicUsize,
+    restore_failures: std::sync::atomic::AtomicUsize,
     reconciled: std::sync::atomic::AtomicUsize,
     /// While set, `start` waits for the test to drop the sender.
     start_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -791,6 +792,14 @@ impl QueueControl for StubQueue {
         task: &CommonIdV1,
         process: HostProcess,
     ) -> Result<RunningAfterRestart, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .restore_failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::StorageBusy);
+        }
         let policy = toml::from_str(ads_core::queue::DEFAULT_POLICY).unwrap();
         let running = self.running.lock().unwrap().clone().unwrap();
         let restored = ads_core::queue::restore_running_task(&running, process, &policy);
@@ -1357,6 +1366,30 @@ async fn a_restart_takes_over_the_session_the_host_kept() {
     api.service.retry_close().await.unwrap();
     api.service.settle_runs().await.unwrap();
     assert_eq!(queue.queued(), 0);
+    peer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_met_a_busy_storage_is_used_after_the_deadline() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    let (_backend, host) = leave_a_running_task(&queue).await;
+    let (api, peer) = service_on(&host, "max_sessions = 1").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    let answer = api.service.listing.join_next().await.unwrap().unwrap();
+    queue
+        .restore_failures
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api.service.host_listed(answer).await.unwrap();
+    assert!(api.service.reconcile_pending);
+    tokio::time::advance(Duration::from_secs(61)).await;
+    api.service.queue_retry_due = None;
+    api.service.settle_runs().await.unwrap();
+    assert!(queue.finished().is_empty(), "the task is still running");
+    assert!(!api.service.reconcile_pending);
+    assert!(api.service.leftovers.is_empty());
+    api.service.active("task-0-1").unwrap();
+    assert_eq!(session_ids(&host), ["task-0-1"]);
     peer.abort();
 }
 
