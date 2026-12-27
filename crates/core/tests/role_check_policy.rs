@@ -403,7 +403,7 @@ fn text_for_cmd_is_read_only_without_special_characters() {
         None,
     );
     for_every_role(
-        &["cmd /c git status", "cmd <<'EOF'\ngit status\nEOF"],
+        &["cmd //c git status", "cmd <<'EOF'\ngit status\nEOF"],
         Dialect::Posix,
         None,
     );
@@ -1590,7 +1590,7 @@ fn every_way_to_give_a_shell_its_script_is_read() {
         &[
             "date | bash -s x",
             "xargs -a notes bash",
-            "cmd /cgit commit -m fix",
+            "cmd //cgit commit -m fix",
         ],
         Dialect::Posix,
         Some(Rule::UnparsedCommand),
@@ -1599,7 +1599,7 @@ fn every_way_to_give_a_shell_its_script_is_read() {
         &[
             "bash -s x <<'EOF'\ngit status\nEOF",
             "bash -norc tools/check.sh",
-            "cmd /d /s /c 'git status'",
+            "cmd //d //s //c 'git status'",
         ],
         Dialect::Posix,
         None,
@@ -1935,9 +1935,28 @@ fn in_both_dialects(commands: &[&str], expected: Option<Rule>) {
     }
 }
 
+/// `commands` as PowerShell writes them; for POSIX each option of the first `cmd` gets two slashes.
+fn calls_of_cmd(commands: &[&str], expected: Option<Rule>) {
+    for command in commands {
+        let mut option = true;
+        let doubled = command.split(' ').map(|word| {
+            let slash = option && word.trim_start_matches('\'').starts_with('/');
+            option &= !matches!(word, "/c" | "/C" | "/k");
+            if slash {
+                word.replacen('/', "//", 1)
+            } else {
+                word.to_owned()
+            }
+        });
+        let doubled = doubled.collect::<Vec<_>>().join(" ");
+        for_every_role(&[&doubled], Dialect::Posix, expected);
+    }
+    for_every_role(commands, Dialect::Powershell, expected);
+}
+
 #[test]
 fn the_accepted_calls_of_cmd_are_read() {
-    in_both_dialects(
+    calls_of_cmd(
         &[
             "cmd",
             "cmd /c git status",
@@ -1949,17 +1968,15 @@ fn the_accepted_calls_of_cmd_are_read() {
         ],
         None,
     );
-    in_both_dialects(
+    calls_of_cmd(
         &["cmd /d /s /c 'gh pr merge 1'", "cmd /k gh pr merge 1"],
         Some(Rule::DirectMerge),
     );
-    // Git Bash turns a doubled slash into one.
-    for_every_role(&["cmd //d //c 'git status'"], Dialect::Posix, None);
 }
 
 #[test]
 fn any_other_call_of_cmd_is_unread() {
-    in_both_dialects(
+    calls_of_cmd(
         &[
             "cmd foo /c 'git status'",
             "cmd foo /k 'git status'",
@@ -2006,9 +2023,9 @@ fn the_accepted_commands_in_text_for_cmd_are_read() {
         "cmd /c git status",
         "powershell -NoProfile -File check.ps1",
     ] {
-        in_both_dialects(&[&format!("cmd /c '{text}'")], None);
+        calls_of_cmd(&[&format!("cmd /c '{text}'")], None);
     }
-    in_both_dialects(
+    calls_of_cmd(
         &[
             "cmd /c 'cd src & gh pr merge 1'",
             "cmd /c 'cmd /c gh pr merge 1'",
@@ -2044,9 +2061,9 @@ fn any_other_command_in_text_for_cmd_is_unread() {
         "echo $a",
         "echo a\u{a0}b",
     ] {
-        in_both_dialects(&[&format!("cmd /c '{text}'")], Some(Rule::UnparsedCommand));
+        calls_of_cmd(&[&format!("cmd /c '{text}'")], Some(Rule::UnparsedCommand));
     }
-    in_both_dialects(
+    calls_of_cmd(
         &["cmd /c call git status", "cmd /c cmd= /c git status"],
         Some(Rule::UnparsedCommand),
     );
@@ -2058,11 +2075,12 @@ fn the_accepted_options_of_each_powershell_are_read() {
         for options in [
             "-NoProfile -Command 'git status'",
             "-NoProfile -File tools/check.ps1 -Any --value",
-            "/NoProfile /NonInteractive /NoLogo /c 'git status'",
             "-ExecutionPolicy Bypass -NoProfile -c git status",
         ] {
             in_both_dialects(&[&format!("{program} {options}")], None);
         }
+        let slashes = format!("{program} /NoProfile /NonInteractive /NoLogo /c 'git status'");
+        for_every_role(&[&slashes], Dialect::Powershell, None);
         let merge = format!("{program} -NoProfile -Command 'gh pr merge 1'");
         in_both_dialects(&[&merge], Some(Rule::DirectMerge));
     }
@@ -2111,5 +2129,49 @@ fn any_other_start_of_a_powershell_option_is_unread() {
     in_both_dialects(
         &["powershell -WorkingDirectory src -File check.ps1"],
         Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn an_option_with_one_slash_is_unread_in_posix() {
+    let refused = [
+        "cmd /c ver <<<'gh pr merge 1'",
+        "echo 'gh pr merge 1' | cmd /c ver",
+        "cmd /c git status",
+        "cmd /k git status",
+        "cmd /d //c git status",
+        "cmd //d /c git status",
+        "pwsh /NoProfile /c 'git status'",
+        "pwsh -NoProfile /c 'git status'",
+        "powershell /c 'git status'",
+        // The words of a command text are changed like the options.
+        "cmd //c cmd /c ver",
+        "pwsh -c cmd /c ver",
+    ];
+    let allowed: Vec<_> = (refused.iter())
+        .filter(|command| run(Role::Worker, false, command, Dialect::Posix).is_none())
+        .collect();
+    assert!(allowed.is_empty(), "{allowed:#?}");
+    is_refused(&refused, Dialect::Posix);
+    for_every_role(
+        &[
+            "cmd //c git status",
+            "cmd //d //c git status",
+            "pwsh -NoProfile -c 'git status'",
+            // A path is not an option.
+            "pwsh -WorkingDirectory /src -File /src/check.ps1 /all",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &[
+            "cmd /c git status",
+            "cmd /d /c git status",
+            "pwsh /NoProfile /c 'git status'",
+            "cmd /c cmd /c ver",
+        ],
+        Dialect::Powershell,
+        None,
     );
 }

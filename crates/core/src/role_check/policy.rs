@@ -443,8 +443,19 @@ fn powershell_option(arg: &str) -> Option<String> {
     option.then(|| name.unwrap_or_default().to_ascii_lowercase())
 }
 
+/// Git Bash turns a word that begins with one slash into a path, so in a POSIX shell no option of
+/// `cmd`, `pwsh` or `powershell` is read from it.
+fn one_slash(dialect: Dialect, arg: &str) -> bool {
+    dialect == Dialect::Posix && arg.starts_with('/') && !arg.starts_with("//")
+}
+
 /// `shell`: `pwsh` or `powershell`, each with its own options, by their full names.
-fn powershell_operand(shell: &str, args: &[String], unread: &mut bool) -> Operand {
+fn powershell_operand(
+    shell: &str,
+    args: &[String],
+    dialect: Dialect,
+    unread: &mut bool,
+) -> Operand {
     // The options without a value, then those whose value is the next word.
     let (switches, valued): (&[&str], &[&str]) = match shell {
         "pwsh" => (
@@ -459,6 +470,7 @@ fn powershell_operand(shell: &str, args: &[String], unread: &mut bool) -> Operan
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let at = args.len() - rest.len();
+        *unread |= one_slash(dialect, arg);
         let Some(option) = powershell_option(arg) else {
             // Only `pwsh` takes an operand without an option for a file.
             return match shell {
@@ -481,10 +493,10 @@ fn powershell_operand(shell: &str, args: &[String], unread: &mut bool) -> Operan
     Operand::Input
 }
 
-/// `doubled`: the caller is a POSIX shell, where Git Bash turns `//c` into `/c`.
+/// `dialect`: the one of the caller. From a POSIX shell each switch needs two slashes.
 fn cmd_operand(
     args: &[String],
-    doubled: bool,
+    dialect: Dialect,
     others: &mut Vec<Operand>,
     unread: &mut bool,
 ) -> Operand {
@@ -492,9 +504,10 @@ fn cmd_operand(
         "/a", "/d", "/q", "/s", "/u", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off",
     ];
     for (at, arg) in args.iter().enumerate() {
+        *unread |= one_slash(dialect, arg);
         let flag = arg.to_ascii_lowercase();
         let flag = match flag.strip_prefix('/') {
-            Some(single) if doubled && single.starts_with('/') => single,
+            Some(single) if dialect == Dialect::Posix && single.starts_with('/') => single,
             _ => &flag,
         };
         if matches!(flag, "/c" | "/k") {
@@ -781,10 +794,12 @@ impl RolePolicy {
                 let operand = posix_operand(&name, args, &mut others, unread);
                 (Dialect::Posix, operand)
             }
-            "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(&name, args, unread)),
+            "pwsh" | "powershell" => {
+                let operand = powershell_operand(&name, args, dialect, unread);
+                (Dialect::Powershell, operand)
+            }
             "cmd" => {
-                let doubled = dialect == Dialect::Posix;
-                let operand = cmd_operand(args, doubled, &mut others, unread);
+                let operand = cmd_operand(args, dialect, &mut others, unread);
                 (Dialect::Powershell, operand)
             }
             "eval" | "iex" | "invoke-expression" => {
@@ -823,7 +838,12 @@ impl RolePolicy {
                     let text = args[range.clone()].join(" ");
                     // One of several words for `cmd` is in quotes when it has a blank.
                     let quoted = cmd && range.len() > 1;
-                    let unsure = |a: &String| a.is_empty() || (quoted && a.contains([' ', '\t']));
+                    // A word of the text may be an option of another of these programs.
+                    let unsure = |a: &String| {
+                        a.is_empty()
+                            || (quoted && a.contains([' ', '\t']))
+                            || (inner != dialect && one_slash(dialect, a))
+                    };
                     call.unread |= text.is_empty() || args[range].iter().any(unsure);
                     self.script(call, &text, inner, depth, Some(expands), cmd);
                 }
