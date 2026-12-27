@@ -49,6 +49,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -345,8 +346,25 @@ fn host_error(error: ClientError) -> ApiError {
     }
 }
 
+type ListRequest = Pin<Box<dyn Future<Output = Result<SessionList, ClientError>> + Send>>;
+/// What the recovery learns from the host.
+enum HostAnswer {
+    Listed(SessionList),
+    /// The time limit passed first; the request stays open for a late answer.
+    Silent(ListRequest),
+}
 /// At most one `session.list` in flight, waited for in the background.
-type Listing = tokio::task::JoinSet<Result<SessionList, ClientError>>;
+type Listing = tokio::task::JoinSet<Result<HostAnswer, ClientError>>;
+
+/// Asks for the sessions of the host. Only this wait decides that the host is silent, and an
+/// answer that has arrived wins over `deadline`.
+async fn ask_host(host: PtyCommands, deadline: Instant) -> Result<HostAnswer, ClientError> {
+    let mut request: ListRequest = Box::pin(async move { host.list().await });
+    match timeout_at(deadline, &mut request).await {
+        Ok(answer) => answer.map(HostAnswer::Listed),
+        Err(_) => Ok(HostAnswer::Silent(request)),
+    }
+}
 
 /// Closes the sessions in `ids` that the host still lists, until it lists none. Each request waits
 /// for its answer without a deadline, so a silent host never piles them up; one still in flight in
@@ -360,7 +378,11 @@ async fn close_leftovers(
     let mut reported = false;
     loop {
         let listed = match listing.join_next().await {
-            Some(answer) => answer.map_err(|_| ApiError::Unavailable)?,
+            Some(answer) => match answer.map_err(|_| ApiError::Unavailable)? {
+                Ok(HostAnswer::Listed(list)) => Ok(list),
+                Ok(HostAnswer::Silent(request)) => request.await,
+                Err(error) => Err(error),
+            },
             None => host.list().await,
         };
         let refused = match listed.map_err(host_error) {
@@ -520,12 +542,13 @@ struct Service {
     opening_queue: Option<CommonIdV1>,
     /// The restart recovery of `running` tasks has not succeeded yet.
     reconcile_pending: bool,
-    /// When the recovery first asked the host about the sessions of those tasks.
-    recovery_asked: Option<Instant>,
+    /// Until when the host may stay silent about the sessions of those tasks, a refusal included;
+    /// each list it answers starts a new limit.
+    recovery_deadline: Option<Instant>,
     /// The request of the recovery for the sessions of the host; the loop takes its answer.
     listing: Listing,
     /// Its answer, kept until the recovery settles with it or needs a newer one.
-    listed: Option<SessionList>,
+    host_answer: Option<HostAnswer>,
     /// Closing, in the background, the sessions of ended tasks that the host may still hold;
     /// no queue task starts before the host confirms.
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
@@ -675,7 +698,9 @@ impl Service {
             Ok(settled) => {
                 self.reconcile_pending = !settled;
                 // An answer that did not settle every task is out of date: the host is asked again.
-                self.listed = None;
+                if self.host_answer.take().is_some() {
+                    self.recovery_deadline = None;
+                }
             }
             Err(ApiError::Storage | ApiError::StorageBusy) => {
                 eprintln!("ads-daemon: queue recovery after restart deferred");
@@ -694,14 +719,14 @@ impl Service {
     /// Takes the answer to the request of the recovery. A refusal is asked again at the next retry.
     async fn host_listed(
         &mut self,
-        answer: Result<SessionList, ClientError>,
+        answer: Result<HostAnswer, ClientError>,
     ) -> Result<(), ApiError> {
         match answer.map_err(host_error) {
-            Ok(list) if self.reconcile_pending => {
+            Ok(answer) if self.reconcile_pending => {
                 // The timer may also wait for the storage: that write is then tried earlier, and a
                 // failure arms the timer again.
                 self.queue_retry_due = None;
-                self.listed = Some(list);
+                self.host_answer = Some(answer);
                 self.reconcile().await
             }
             Err(ApiError::Unavailable) => Err(ApiError::Unavailable),
@@ -709,9 +734,9 @@ impl Service {
         }
     }
     /// The host outlives the daemon, so it says which sessions of the previous run still live:
-    /// those go on under this daemon, the others end their task. Without its answer in `listed`,
-    /// takes one that has arrived, or asks once in the background and only checks the deadline.
-    /// False while the host is silent.
+    /// those go on under this daemon, the others end their task. Without its
+    /// answer in `host_answer`, takes one that has arrived, or asks once in the background. False
+    /// while that request waits.
     async fn recover_running(&mut self) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
         let started = tokio::task::spawn_blocking(move || queue.started_tasks())
@@ -730,22 +755,32 @@ impl Service {
             self.close_leftovers(leftovers);
             return Ok(true);
         }
-        let asked = *self.recovery_asked.get_or_insert_with(Instant::now);
-        if self.listed.is_none()
+        if self.host_answer.is_none()
             && let Some(answer) = self.listing.try_join_next()
         {
-            self.listed = match answer
+            self.host_answer = match answer
                 .map_err(|_| ApiError::Unavailable)?
                 .map_err(host_error)
             {
-                Ok(list) => Some(list),
+                Ok(answer) => Some(answer),
                 Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
                 Err(_) => None,
             };
         }
-        if self.listed.is_none() && self.listing.is_empty() {
-            let host = self.host.commands();
-            self.listing.spawn(async move { host.list().await });
+        if self.host_answer.is_none() && self.listing.is_empty() {
+            let deadline = match self.recovery_deadline {
+                Some(deadline) => deadline,
+                None => {
+                    let queue = self.queue.clone();
+                    let limit = tokio::task::spawn_blocking(move || queue.host_confirm())
+                        .await
+                        .map_err(|_| ApiError::Invalid)??;
+                    // The policy has no maximum, and the clock does.
+                    Instant::now() + limit.min(Duration::from_secs(u32::MAX.into()))
+                }
+            };
+            self.recovery_deadline = Some(deadline);
+            self.listing.spawn(ask_host(self.host.commands(), deadline));
         }
         let mut settled = true;
         for task in tasks {
@@ -759,16 +794,22 @@ impl Service {
             }
             // Opened by hand under the same id: the host no longer had the session of the task.
             let replaced = known.is_some();
-            let mut sessions = self.listed.iter().flat_map(|list| &list.sessions);
-            let entry = sessions.find(|entry| {
+            let sessions = match &self.host_answer {
+                Some(HostAnswer::Listed(list)) => list.sessions.as_slice(),
+                _ => &[],
+            };
+            let entry = sessions.iter().find(|entry| {
                 !replaced
                     && session_id.as_ref().map(CommonIdV1::as_str)
                         == Some(entry.session_id.as_str())
             });
             let entry = entry.cloned();
-            let process = match (&self.listed, &entry) {
-                (None, _) if !replaced => HostProcess::Unconfirmed {
-                    waited_seconds: asked.elapsed().as_secs(),
+            let process = match (&self.host_answer, &entry) {
+                _ if replaced => HostProcess::Lost,
+                (None, _) => HostProcess::Unconfirmed { waited_seconds: 0 },
+                // The request already waited for the limit of the policy.
+                (Some(HostAnswer::Silent(_)), _) => HostProcess::Unconfirmed {
+                    waited_seconds: u64::MAX,
                 },
                 (_, Some(entry)) if entry.running => HostProcess::Kept,
                 _ => HostProcess::Lost,
@@ -797,6 +838,10 @@ impl Service {
     fn close_leftovers(&mut self, ids: Vec<CommonIdV1>) {
         if !ids.is_empty() {
             let retry = Duration::from_millis(self.config.queue_retry_ms);
+            if let Some(HostAnswer::Silent(request)) = self.host_answer.take() {
+                self.listing
+                    .spawn(async move { request.await.map(HostAnswer::Listed) });
+            }
             let listing = std::mem::take(&mut self.listing);
             self.leftovers
                 .spawn(close_leftovers(self.host.commands(), ids, retry, listing));
@@ -1720,9 +1765,9 @@ impl LocalApi {
             opening_task: None,
             opening_queue: None,
             reconcile_pending: true,
-            recovery_asked: None,
+            recovery_deadline: None,
             listing: Listing::new(),
-            listed: None,
+            host_answer: None,
             leftovers: tokio::task::JoinSet::new(),
             waiting_queues: Vec::new(),
             commands_first: false,

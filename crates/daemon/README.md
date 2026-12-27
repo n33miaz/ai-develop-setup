@@ -346,8 +346,10 @@ segura a fila, com nova pergunta a cada `queue_retry_ms`, até abrir ou falhar. 
 ausente leva a tarefa a `failed` e é fechada no host. Sessão que o dono abriu com o mesmo id antes
 da retomada não é a da tarefa: a tarefa vai a `failed` e a sessão continua aberta. Host sem resposta
 segura só a fila, até `host_confirm_seconds` da política: há no máximo um pedido da lista de sessões
-em andamento, o prazo é conferido a cada `queue_retry_ms`, e conexões e comandos seguem atendidos.
-Depois a tarefa vai a `cancelled` com `host_unconfirmed`.
+em andamento, com esse prazo nele, e conexões e comandos seguem atendidos. Resposta que chega no
+prazo vale mesmo que o daemon só a leia depois, e serve de novo se o armazenamento falhar no meio da
+retomada; cada lista recebida recomeça o prazo do pedido seguinte. Sem resposta no prazo, a tarefa
+vai a `cancelled` com `host_unconfirmed`, e a resposta tardia só serve para fechar a sessão dela.
 
 A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
 em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
@@ -606,7 +608,7 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retries` | 3 | Tentativas do fechamento automático de sessão invalidada, de `open` que falhou ou de sessão que terminou sozinha; esgotadas numa sessão invalidada, a assinatura do stream recebe `SESSION_CLOSE_PENDING`. |
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
-| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga ou ainda abrindo a sessão, e entre as conferências do prazo de um host sem resposta ao reiniciar, de 1 a 300000. |
+| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, que recusou o pedido ou ainda abrindo a sessão, de 1 a 300000. |
 | `queue_text_quiet_ms`, `queue_text_max_wait_ms` | 1500, 30000 | O texto da tarefa é digitado depois de a saída da sessão ficar parada pelo primeiro, ou no máximo pelo segundo desde o início da abertura. De 1 a 300000, e o primeiro nunca maior que o segundo. |
 | `queue_text_submit` | false | `true` faz o daemon apertar Enter depois de digitar o texto da tarefa. |
 | `queue_text_submit_delay_ms` | 500 | Espera entre o texto e esse Enter, de 1 a 300000. |

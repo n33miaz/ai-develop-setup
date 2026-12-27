@@ -786,6 +786,11 @@ impl QueueControl for StubQueue {
         tasks.extend(self.running.lock().unwrap().clone());
         Ok(tasks)
     }
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        let policy: ads_core::queue::QueuePolicy =
+            toml::from_str(ads_core::queue::DEFAULT_POLICY).unwrap();
+        Ok(Duration::from_secs(policy.host_confirm_seconds.get()))
+    }
     fn restore_task(
         &self,
         queue: &CommonIdV1,
@@ -872,6 +877,35 @@ async fn host_request(far: &mut tokio::io::DuplexStream) -> ads_ptyhost::wire::R
         panic!("expected a request")
     };
     Request::parse(&payload).unwrap()
+}
+
+/// Answers a request of a hand-driven host.
+async fn host_answer(
+    far: &mut tokio::io::DuplexStream,
+    id: std::num::NonZeroU64,
+    outcome: Result<ads_ptyhost::wire::ResultBody, ErrorCode>,
+) {
+    use ads_ptyhost::wire::{ErrorBody, Response, encode_json};
+    use tokio::io::AsyncWriteExt;
+    let outcome = outcome.map_err(|code| ErrorBody {
+        code,
+        message: "refused".into(),
+        data: None,
+    });
+    let answer = encode_json(&Response {
+        id: Some(id),
+        outcome,
+    });
+    far.write_all(&answer.unwrap()).await.unwrap();
+}
+
+/// The list of a host that holds the live sessions `ids`.
+fn live_sessions(ids: &[&str]) -> ads_ptyhost::wire::ResultBody {
+    let entry = |id| json!({"session_id": id, "running": true, "exit_code": null, "oldest_seq": 1, "next_seq": 1});
+    let sessions: Vec<_> = ids.iter().map(entry).collect();
+    ads_ptyhost::wire::ResultBody::SessionList(
+        serde_json::from_value(json!({"sessions": sessions})).unwrap(),
+    )
 }
 
 #[tokio::test]
@@ -1533,6 +1567,55 @@ async fn a_list_answer_that_arrived_in_time_is_used_after_the_deadline() {
     api.service.active("task-0-1").unwrap();
 }
 
+/// Runs `work` to its end while no other task of the runtime runs.
+fn alone<T>(work: impl Future<Output = T>) -> T {
+    use futures_util::FutureExt;
+    let mut work = std::pin::pin!(work);
+    loop {
+        if let Some(done) = work.as_mut().now_or_never() {
+            return done;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_still_on_its_way_to_the_loop_is_not_silence() {
+    use ads_ptyhost::wire::{Call, Empty, ResultBody};
+    use futures_util::FutureExt;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    let (api, mut far) = hand_driven_service().await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    let asked = host_request(&mut far).await;
+    assert!(matches!(asked.call, Call::List(_)));
+    tokio::time::sleep(Duration::from_secs(59)).await;
+    // The host answers in time, and the loop looks after the deadline of 60 s, before the task
+    // that asked had its turn.
+    host_answer(&mut far, asked.id, Ok(live_sessions(&["task-0-1"]))).await;
+    let advanced = tokio::time::advance(Duration::from_secs(2)).now_or_never();
+    assert!(advanced.is_none(), "another task ran");
+    api.service.queue_retry_due = None;
+    alone(api.service.settle_runs()).unwrap();
+    assert!(queue.finished().is_empty(), "the host answered in time");
+    assert!(api.service.reconcile_pending);
+    let answer = api.service.listing.join_next().await.unwrap().unwrap();
+    let (settled, ()) = tokio::join!(api.service.host_listed(answer), async {
+        let resize = host_request(&mut far).await;
+        assert!(matches!(resize.call, Call::Resize(_)));
+        host_answer(&mut far, resize.id, Ok(ResultBody::Empty(Empty {}))).await;
+        let subscribe = host_request(&mut far).await;
+        assert!(matches!(subscribe.call, Call::Subscribe(_)));
+        let bounds = serde_json::from_value(json!({"oldest_seq": 1, "next_seq": 1})).unwrap();
+        host_answer(&mut far, subscribe.id, Ok(ResultBody::ReplayBounds(bounds))).await;
+    });
+    settled.unwrap();
+    assert!(!api.service.reconcile_pending);
+    assert!(api.service.leftovers.is_empty());
+    api.service.active("task-0-1").unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_open_leaves_its_task_to_the_restart_recovery() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
@@ -1826,7 +1909,7 @@ async fn leave_a_session_being_opened(
     (host, release, opening)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_waits_for_a_session_still_being_opened() {
     let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
     let (host, release, opening) = leave_a_session_being_opened(&queue).await;
@@ -1837,6 +1920,8 @@ async fn a_restart_waits_for_a_session_still_being_opened() {
         assert!(queue.finished().is_empty(), "its session is on the way");
         api.service.dispatch_queue(&queue_01(), None).await.unwrap();
         assert_eq!(queue.queued(), 1, "no second tool beside the first");
+        // The host answers each time, so its silence never adds up to the limit.
+        tokio::time::advance(Duration::from_secs(61)).await;
         api.service.queue_retry_due = None;
     }
     drop(release);

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use ads_contracts::{
     CommandQueueAddV1Params, CommandQueueGetResponseV3Result, CommandQueueGetResponseV3ResultTasks,
@@ -110,6 +111,11 @@ pub trait QueueControl: Send + Sync + 'static {
     fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         Ok(Vec::new())
     }
+    /// Daemon start: how long the terminal host may stay silent about the session of a task before
+    /// the task is given up, from the policy of the queue.
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
     /// Daemon start: decides a task left `running` from what the terminal host says of its
     /// session, and records the change, if any.
     fn restore_task(
@@ -127,6 +133,14 @@ pub trait QueueControl: Send + Sync + 'static {
 pub(crate) fn task_session_id(task: &RecordQueueTaskV3) -> Result<CommonIdV1, ApiError> {
     CommonIdV1::new(format!("{}-{}", task.id.as_str(), task.attempts.get()))
         .map_err(|_| ApiError::Invalid)
+}
+
+/// The recorded policy, or the bundled one for a queue created before any was recorded.
+fn restart_policy(recorded: Option<QueuePolicy>) -> Result<QueuePolicy, ApiError> {
+    recorded.map_or_else(
+        || toml::from_str(DEFAULT_POLICY).map_err(|_| ApiError::Storage),
+        Ok,
+    )
 }
 
 /// The tasks `queue.get` shows, with the recorded reason of each failure.
@@ -795,6 +809,13 @@ impl QueueControl for LocalQueue {
         }
     }
 
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        self.lock(&self.id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .host_confirm()
+    }
+
     fn restore_task(
         &self,
         id: &CommonIdV1,
@@ -964,6 +985,12 @@ impl QueueControl for LoggedQueue {
         Ok(tasks)
     }
 
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let policy = restart_policy(inner.replay()?.policy)?;
+        Ok(Duration::from_secs(policy.host_confirm_seconds.get()))
+    }
+
     fn restore_task(
         &self,
         queue_id: &CommonIdV1,
@@ -972,10 +999,7 @@ impl QueueControl for LoggedQueue {
     ) -> Result<RunningAfterRestart, ApiError> {
         let mut inner = self.lock(queue_id)?;
         let queue = inner.replay()?;
-        let policy = match queue.policy {
-            Some(policy) => policy,
-            None => toml::from_str(DEFAULT_POLICY).map_err(|_| ApiError::Storage)?,
-        };
+        let policy = restart_policy(queue.policy)?;
         let Some(task) = queue.tasks.iter().find(|task| task.id == *task_id) else {
             return Ok(RunningAfterRestart::Keep);
         };
@@ -1410,6 +1434,7 @@ mod tests {
         let started = logged.started_tasks().unwrap();
         assert_eq!(started.len(), 1, "a task never started has no session");
         assert_eq!(started[0].id, first.id);
+        assert_eq!(logged.host_confirm().unwrap(), Duration::from_secs(60));
         for (host, expected) in [
             (HostProcess::Kept, RunningAfterRestart::Keep),
             (silent(0), RunningAfterRestart::AwaitHost),

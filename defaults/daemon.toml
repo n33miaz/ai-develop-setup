@@ -38,8 +38,7 @@ queue_session_rows = 32
 
 # Espera, em milissegundos, antes de repetir um despacho da fila ou a gravação do resultado de
 # uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host de
-# terminal sem vaga ou ainda abrindo a sessão; ao reiniciar, também entre as conferências do prazo
-# de um host sem resposta. De 1 a 300000.
+# terminal sem vaga, que recusou o pedido ou ainda abrindo a sessão. De 1 a 300000.
 queue_retry_ms = 1000
 
 # Quando digitar o texto da tarefa na sessão aberta para ela: depois de a saída da ferramenta ficar
