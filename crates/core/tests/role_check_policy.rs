@@ -684,14 +684,10 @@ fn long_commit_options_cut_short_take_their_value() {
     for option in [
         "--cl",
         "--da",
-        "--fix",
         "--inter-",
         "--m",
         "--me",
         "--pathspec-fr",
-        "--ree",
-        "--reu",
-        "--sq",
         "--tr",
         "--uni",
         "-U",
@@ -699,6 +695,12 @@ fn long_commit_options_cut_short_take_their_value() {
     ] {
         for value in ["'-Fix typo'", "--author"] {
             let command = before_an_unrelated_trailer(&format!("git commit {option} {value}"));
+            for_every_role(&[&command], Dialect::Posix, None);
+        }
+    }
+    for option in ["--fix", "--ree", "--reu", "--sq"] {
+        for value in ["'-Fix typo'", "--author"] {
+            let command = format!("git commit {option} {value}");
             for_every_role(&[&command], Dialect::Posix, None);
         }
     }
@@ -761,12 +763,13 @@ fn output_that_enters_a_nested_shell_leaves_its_commit_unread() {
         }
         for command in [
             "bash -c \"echo '$(X)'\"",
-            "echo \"$(X)\"; bash -c 'git commit -m fix'",
             "bash -c \"echo '$(X)'\"; git commit -m fix",
         ] {
             let command = command.replace('X', writes);
-            for_every_role(&[&command], Dialect::Posix, None);
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
         }
+        let command = format!("echo \"$({writes})\"; bash -c 'git commit -m fix'");
+        for_every_role(&[&command], Dialect::Posix, None);
     }
     for_every_role(
         &[
@@ -849,16 +852,54 @@ fn only_the_command_that_starts_a_nested_shell_counts_for_its_commit() {
 }
 
 #[test]
-fn a_nested_script_without_a_commit_may_take_anything() {
+fn a_literal_script_without_a_commit_may_take_anything() {
     for_every_role(
         &[
-            "bash -c \"echo '$(printf '%d' 7)' $label\"",
             "bash -c 'cat \"$1\"' _ \"$label\"",
             "sh -c 'cat -' <<END\n$label $(printf '%d' 7)\nEND",
-            "eval \"sh -c 'git status $label'\"",
+            "eval 'git status $label'",
+            "bash --version",
+            "bash tools/x.sh \"$label\"",
         ],
         Dialect::Posix,
         None,
+    );
+}
+
+#[test]
+fn a_script_that_is_not_literal_is_unread_whatever_it_holds() {
+    for_every_role(
+        &[
+            "bash -c \"echo '$(printf '%d' 7)' $label\"",
+            "bash -c \"$script\"",
+            "bash -c ''",
+            "sh -c \"$(cat <<'EOF'\ngit commit -m fix\nEOF\n)\"",
+            "pwsh -c ls \"$(cat <<'EOF'\nfix\nEOF\n)\"",
+            "eval \"sh -c 'git status $label'\"",
+            "eval \"$script\"",
+            "bash <(date)",
+            "date | bash",
+            "date | sh /dev/stdin",
+            "date | source /dev/stdin",
+            "bash <<END\n$script\nEND",
+            "bash <<< \"$script\"",
+            "(bash) <<< \"$script\"",
+            "bash < notes",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "'git commit -m $x' | pwsh -Command -",
+            "'git status' | pwsh -Command -",
+            "$script | iex",
+            "iex $script",
+            "pwsh -Command $script",
+            "pwsh -Command @'\ngit commit -m fix\n'@",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
     );
 }
 
@@ -1111,4 +1152,116 @@ fn an_unread_commit_is_told_how_to_give_its_message() {
         panic!("{decision:?}");
     };
     assert!(reason.contains("literally") && reason.contains("git commit -F <file>"));
+}
+
+#[test]
+fn a_message_that_is_not_in_the_command_is_unread() {
+    for_every_role(
+        &[
+            "date; git commit -C HEAD",
+            "date; git commit -c HEAD",
+            "date; git commit --fixup HEAD",
+            "date; git commit --squash=HEAD",
+            "bash -c 'git commit -C HEAD'",
+            "git commit -C \"$x\"",
+            "git commit -C \"$(cat <<'EOF'\nHEAD\nEOF\n)\"",
+            "git commit -m Cargo.loc?",
+            "git commit -m Cargo.loc@(k|x)",
+            "sh -c \"$(cat <<'EOF'\ngit commit -m \"$x\"\nEOF\n)\"",
+            "git status --short | git commit -F /dev/stdin",
+            "git status --short | git commit --file=/dev/fd/0",
+            "git status --short | git commit -aF/proc/self/fd/0",
+            "git status > $null; git commit -F notes",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "'git commit -m $x' | pwsh -Command -",
+            "git status > /dev/null; git commit -F notes",
+            "git commit -m 'x'.Length",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn an_option_outside_the_table_is_unread() {
+    for_every_role(
+        &[
+            "git commit -m fix --unknown",
+            "git commit -m fix -e",
+            "git commit -am fix -k",
+            "git commit -m fix \"$(cat <<'EOF'\nnotes\nEOF\n)\"",
+            "env --unknown ls",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_commit_on_the_closed_list_is_allowed() {
+    for_every_role(
+        &[
+            "git commit -m fix",
+            "git commit -m 'fix: x' -m \"why: it's \\\"broken\\\"\" -m 'it'\\''s'",
+            "git commit -am 'fix: x'",
+            "git commit -qam 'fix: x' -S -uno --no-verify -- a.rs",
+            "git commit -m \"$(cat <<'EOF'\nfix: $x\nEOF\n)\"",
+            "git commit -F - <<'EOF'\nfix: $x\nEOF",
+            "git commit -F /dev/stdin <<'EOF'\nfix: $x\nEOF",
+            "git commit -F file",
+            "git add a.rs && git commit -F file",
+            "git commit --amend --no-edit",
+            "git commit -C HEAD",
+            "git add a.rs && git commit --fixup=HEAD",
+            "> /dev/null; git commit -m fix",
+            "case x in x) git commit -m fix;; esac",
+            "{ ! git commit -m fix; }",
+            "git status > /dev/null; git commit -F file",
+        ],
+        Dialect::Posix,
+        None,
+    );
+    for_every_role(
+        &[
+            "git -C C:\\repo commit -m 'fix: x'",
+            "git commit -m @'\nfix: it's $x\n'@",
+            "git commit -m @\"\nfix: \"x\"\n\"@",
+            "git status > $null; git commit -F file",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+/// Each of these is literal text in a form that is not on the list. Reading one is a choice.
+#[test]
+fn literal_text_in_an_unusual_form_is_refused() {
+    for_every_role(
+        &[
+            "git commit -F - 0<<< 'fix'",
+            "git commit -F - <<'EOF' 3< notes\nfix\nEOF",
+            "git commit -F - <<EOF\ncosts 5$\nEOF",
+            "git commit -m \"costs 5$\"",
+            "git commit -m $'fix'",
+            "git commit -m fix\\ typo",
+            "git commit -m fix -- src/*.rs",
+            "git commit -m \"$(cat <<'EOF'>&1\nfix\nEOF\n)\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "git commit -m fix,typo",
+            "git commit -m \"fix`ttypo\"",
+            "@'\ngit status\n'@ | pwsh -Command -",
+        ],
+        Dialect::Powershell,
+        Some(Rule::UnparsedCommand),
+    );
 }

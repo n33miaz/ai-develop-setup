@@ -123,9 +123,8 @@ fn heredoc_bodies_are_data() {
         Script {
             commands: words(&[&["cat"], &["git", "commit", "-F", "-"], &["git", "status"]]),
             bodies: vec!["git push\n$(git push)\n".to_owned()],
-            expands: vec![false; 3],
+            literal: vec![vec![true], vec![true; 4], vec![true; 2]],
             input: vec![Some(true), None, None],
-            body_expands: false,
             writes: false,
             incomplete: false,
         }
@@ -145,10 +144,96 @@ fn a_value_belongs_to_the_command_that_holds_it() {
             Dialect::Posix,
             &[false, false, true, false],
         ),
-        ("a '@user' \"@user\" `@user", Dialect::Powershell, &[false]),
+        ("a '@user' \"@user\"", Dialect::Powershell, &[false]),
         ("a @user; b", Dialect::Powershell, &[true, false]),
     ] {
-        assert_eq!(parse(input, dialect, 3).expands, expected, "{input}");
+        let script = parse(input, dialect, 3);
+        let values: Vec<bool> = (script.literal.iter().map(|w| w.contains(&false))).collect();
+        assert_eq!(values, expected, "{input}");
+    }
+}
+
+#[test]
+fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
+    let posix = [
+        "fix",
+        "ação-1_a./:=+,@%",
+        "'a $x `y` \\'",
+        "'it'\\''s'",
+        "\"a 'b' * ? ~ {c,d} \\n\"",
+        "\"\\$x \\`y\\` \\\"z\\\" \\\\\"",
+        "--file='a b'\"c\"",
+        "''",
+        "{",
+        "!",
+        "\"$(cat <<'EOF'\n$x\nEOF\n)\"",
+        "\"$(cat <<-\"EOF\"\n\t$x\n\tEOF\n)\"",
+    ];
+    let posix_not = [
+        "$x",
+        "\"$x\"",
+        "'a'$x",
+        "'\\'$x",
+        "'\\'\"$x\"",
+        "\"\\\\$x\"",
+        "\"`a`\"",
+        "`a`",
+        "a?",
+        "a*",
+        "[ab]",
+        "~",
+        "=ls",
+        "a\\ b",
+        "$'a'",
+        "$\"a\"",
+        "<(a)",
+        "a@(b)",
+        "x$(cat <<'EOF'\na\nEOF\n)",
+        "$(cat <<'EOF'\na\nEOF\n)",
+        "\"$(cat <<EOF\na\nEOF\n)\"",
+        "\"$(cat <<'EOF'\na\nEOF\nb)\"",
+        "\"$(cat <<'EOF'\na\nEOF\n)\"b",
+    ];
+    let powershell = [
+        "fix",
+        "C:\\a-1_./:=+",
+        "'a $x `y`'",
+        "'it''s'",
+        "\"a \"\"b\"\" 'c' \\\"",
+        "@'\n$x 'a'\n'@",
+        "@\"\na \"b\"\n\"@",
+    ];
+    let powershell_not = [
+        "$x",
+        "\"$x\"",
+        "\"a`tb\"",
+        "a`tb",
+        "a,b",
+        "@a",
+        "%a%",
+        "a*",
+        "'a'.Length",
+        "(a)",
+        "{a}",
+        "@\"\n$x\n\"@",
+        "@\"\na`tb\n\"@",
+    ];
+    for (rows, dialect, literal) in [
+        (&posix[..], Dialect::Posix, true),
+        (&posix_not[..], Dialect::Posix, false),
+        (&powershell[..], Dialect::Powershell, true),
+        (&powershell_not[..], Dialect::Powershell, false),
+    ] {
+        for word in rows {
+            let script = parse(&format!("run {word}"), dialect, 3);
+            let first = script
+                .commands
+                .iter()
+                .position(|c| c[0] == "run")
+                .expect(word);
+            let found = !script.literal[first].contains(&false);
+            assert_eq!(found, literal, "{dialect:?} {word}");
+        }
     }
 }
 

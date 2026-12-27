@@ -2,16 +2,20 @@
 //! Pure: nothing is read, run or written. A decision never carries the command or the path.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, de};
 
 use super::event::EventSettings;
-use super::shell::{Dialect, Script, parse};
+use super::shell::{Dialect, PREFIX, Script, parse};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
 /// Substitutions and nested shells deeper than this count as unread.
 const DEPTH: u32 = 8;
+
+/// Other names of the standard input, which commands also take as `-`.
+const INPUTS: [&str; 3] = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
 
 /// Commands that write no text into a file, so a commit beside them may read its message from one.
 const QUIET: [&str; 8] = [
@@ -195,113 +199,77 @@ fn is_assignment(word: &str) -> bool {
 fn bare(mut words: &[String]) -> &[String] {
     loop {
         words = match words {
-            [first, rest @ ..]
-                if is_assignment(first)
-                    || matches!(
-                        first.as_str(),
-                        "if" | "then"
-                            | "elif"
-                            | "else"
-                            | "do"
-                            | "while"
-                            | "until"
-                            | "!"
-                            | "{"
-                            | "}"
-                    ) =>
-            {
-                rest
-            }
+            [first, rest @ ..] if is_assignment(first) || PREFIX.contains(&first.as_str()) => rest,
             [target, op, rest @ ..] if target.starts_with('$') && op.ends_with('=') => rest,
             _ => return words,
         };
     }
 }
 
-/// What the options of one `git commit` do.
-#[derive(Default)]
-struct CommitOptions<'a> {
-    /// Each option name as written, without the value.
-    names: Vec<&'a str>,
-    /// The message comes from a file or a template.
-    reads_file: bool,
-    /// The message comes from standard input, as `-F -` says.
-    reads_input: bool,
-    /// The last option takes a value and has none.
-    lacks_value: bool,
+/// What an option takes, which for `git commit` tells where the message comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Nothing,
+    /// A value only when it is written with the option.
+    Attached,
+    /// Text of the command itself.
+    Text,
+    /// A file, or standard input as `-`.
+    File,
+    Commit,
 }
 
-/// Read the options as git does, so that the value of one is never taken for another.
-fn commit_options(args: &[String]) -> CommitOptions<'_> {
-    // Each long option whose value may be the next argument, with the shortest prefix git takes.
-    const VALUED: [(&str, usize); 14] = [
-        ("--author", 4),
-        ("--cleanup", 3),
-        ("--date", 4),
-        ("--file", 5),
-        ("--fixup", 5),
-        ("--inter-hunk-context", 8),
-        ("--message", 3),
-        ("--pathspec-from-file", 13),
-        ("--reedit-message", 5),
-        ("--reuse-message", 5),
-        ("--squash", 4),
-        ("--template", 4),
-        ("--trailer", 4),
-        ("--unified", 5),
-    ];
-    let mut found = CommitOptions::default();
-    let mut rest = args.iter().map(String::as_str);
-    let source = |found: &mut CommitOptions, option: &str, value: Option<&str>| {
-        found.lacks_value |= value.is_none();
-        let file = matches!(option, "--file" | "F");
-        let input = file && value == Some("-");
-        found.reads_input |= input;
-        found.reads_file |= !input && (file || matches!(option, "--template" | "t"));
+/// The options of `git commit` that are known; a commit with any other one is not read.
+const COMMIT: &[(Takes, &str)] = &[
+    (
+        Takes::Nothing,
+        "-a --all --allow-empty --allow-empty-message --amend --dry-run -i --include -n --no-edit \
+         --no-gpg-sign --no-verify -o --only -q --quiet --reset-author -s --signoff -v --verbose",
+    ),
+    (Takes::Attached, "-S --gpg-sign -u --untracked-files"),
+    (
+        Takes::Text,
+        "--author --cleanup --date --inter-hunk-context -m --message --pathspec-from-file \
+         --trailer -U --unified",
+    ),
+    (Takes::File, "-F --file -t --template"),
+    (Takes::Commit, "-C --reuse-message -c --reedit-message"),
+    (Takes::Commit, "--fixup --squash"),
+];
+
+/// The same for `env`. `-S` is not here: it splits one argument into a command line.
+const ENV: &[(Takes, &str)] = &[
+    (Takes::Nothing, "-0 --null -i --ignore-environment -v"),
+    (Takes::Text, "-u --unset -C --chdir"),
+];
+
+/// Name, kind and attached value of the option `arg`; no kind when `known` does not have it.
+fn read_option<'a>(
+    arg: &'a str,
+    known: &[(Takes, &str)],
+) -> (&'a str, Option<Takes>, Option<&'a str>) {
+    // A long option may be cut short; one that fits several is an error.
+    let takes = |name: &str| {
+        let names =
+            (known.iter()).flat_map(|(takes, names)| names.split(' ').map(move |n| (n, *takes)));
+        let cut = names.filter(|(known, _)| known.starts_with(name));
+        cut.min_by_key(|(known, _)| known.len())
+            .map(|(_, takes)| takes)
     };
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg.starts_with("--") {
-            let (name, attached) = match arg.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (arg, None),
-            };
-            found.names.push(name);
-            let option = (VALUED.iter())
-                .find(|(option, shortest)| name.len() >= *shortest && option.starts_with(name));
-            if let Some((option, _)) = option {
-                source(&mut found, option, attached.or_else(|| rest.next()));
-            }
-        } else {
-            found.names.push(arg);
-            let Some(cluster) = arg.strip_prefix('-') else {
-                continue;
-            };
-            // The rest of a cluster is the value of the first option that takes one.
-            let Some(at) = cluster.find(['m', 'c', 'C', 't', 'F', 'S', 'u', 'U']) else {
-                continue;
-            };
-            let (option, value) = cluster[at..].split_at(1);
-            // `-S` and `-u` only take a value written with them.
-            let attached = Some(value).filter(|v| !v.is_empty() || matches!(option, "S" | "u"));
-            source(&mut found, option, attached.or_else(|| rest.next()));
+    if arg.starts_with("--") {
+        let (name, value) = arg.split_once('=').unzip();
+        let name = name.unwrap_or(arg);
+        return (name, takes(name), value);
+    }
+    // The rest of a cluster is the value of the first option that takes one.
+    for (at, c) in arg.char_indices().skip(1).filter(|_| arg.starts_with('-')) {
+        let option = takes(&format!("-{c}"));
+        if option != Some(Takes::Nothing) {
+            let value = &arg[at + c.len_utf8()..];
+            return (arg, option, Some(value).filter(|value| !value.is_empty()));
         }
     }
-    found
-}
-
-/// The value written together with its option, as in `--trailer=x` or `-amx`.
-fn attached_value(arg: &str) -> &str {
-    let value = match arg.strip_prefix("--") {
-        Some(long) => long.split_once('=').map(|(_, value)| value),
-        None => arg
-            .strip_prefix('-')
-            .and_then(|cluster| cluster.split_once('m'))
-            .map(|(_, value)| value),
-    };
-    value.unwrap_or(arg)
+    (arg, Some(Takes::Nothing), None)
 }
 
 /// The arguments of a builtin after its end-of-options marker, when it has one.
@@ -312,34 +280,15 @@ fn after_marker(args: &[String]) -> &[String] {
     }
 }
 
-/// Whether the options of `env` ask it to split a string.
-fn env_splits(args: &[String]) -> bool {
+/// Whether `env` has an option that is not known.
+fn env_unread(args: &[String]) -> bool {
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        if let Some(long) = arg.strip_prefix("--") {
-            let name = long.split('=').next().unwrap_or(long);
-            if !name.is_empty() && "split-string".starts_with(name) {
-                return true;
-            }
-            if matches!(long, "unset" | "chdir") {
-                rest.next();
-            }
-        } else if let Some(cluster) = arg.strip_prefix('-') {
-            for (at, option) in cluster.char_indices() {
-                match option {
-                    'S' => return true,
-                    // The value is the rest of the cluster or the next argument.
-                    'u' | 'C' => {
-                        if at + 1 == cluster.len() {
-                            rest.next();
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        } else if !is_assignment(arg) {
-            break;
+        match read_option(arg, ENV) {
+            (_, None, _) => return true,
+            (_, Some(Takes::Text), None) => _ = rest.next(),
+            _ if arg.starts_with('-') || is_assignment(arg) => {}
+            _ => break,
         }
     }
     false
@@ -347,24 +296,15 @@ fn env_splits(args: &[String]) -> bool {
 
 /// What a shell was asked to run.
 enum Operand<'a> {
-    Text(String),
+    /// The arguments that make the script.
+    Text(Range<usize>),
     File(&'a str),
     Input,
 }
 
 fn posix_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
-    const SWITCHES: [&str; 10] = [
-        "debugger",
-        "help",
-        "login",
-        "noediting",
-        "noprofile",
-        "norc",
-        "posix",
-        "restricted",
-        "verbose",
-        "version",
-    ];
+    const SWITCHES: &str = "debugger help login noediting noprofile norc posix restricted verbose \
+                            version";
     let mut rest = args.iter();
     let mut runs_text = false;
     let mut operand = None;
@@ -376,7 +316,7 @@ fn posix_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
         if let Some(long) = arg.strip_prefix("--") {
             if matches!(long, "rcfile" | "init-file") {
                 rest.next();
-            } else if !SWITCHES.contains(&long) {
+            } else if SWITCHES.split(' ').all(|switch| switch != long) {
                 *unread = true;
             }
         } else if let Some(cluster) = arg.strip_prefix(['-', '+']) {
@@ -390,7 +330,10 @@ fn posix_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
         }
     }
     match operand {
-        Some(text) if runs_text => Operand::Text(text.clone()),
+        Some(_) if runs_text => {
+            let end = args.len() - rest.len();
+            Operand::Text(end - 1..end)
+        }
         Some(file) => Operand::File(file),
         None => Operand::Input,
     }
@@ -438,11 +381,9 @@ fn powershell_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> 
             option.len() >= shortest && name.starts_with(option)
         };
         if is(&("command", 1)) {
-            let text = rest.cloned().collect::<Vec<_>>().join(" ");
-            return if text == "-" {
-                Operand::Input
-            } else {
-                Operand::Text(text)
+            return match rest.as_slice() {
+                [text] if text == "-" => Operand::Input,
+                text => Operand::Text(args.len() - text.len()..args.len()),
             };
         } else if is(&("file", 1)) {
             return (rest.next().filter(|file| *file != "-"))
@@ -464,7 +405,7 @@ fn cmd_operand(args: &[String]) -> Operand<'_> {
     while let Some(arg) = rest.next() {
         let flag = arg.to_ascii_lowercase();
         if matches!(flag.as_str(), "/c" | "/k" | "//c" | "//k") {
-            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+            return Operand::Text(args.len() - rest.len()..args.len());
         }
         if !flag.starts_with(['/', '-']) {
             return Operand::File(arg);
@@ -476,6 +417,9 @@ fn cmd_operand(args: &[String]) -> Operand<'_> {
 /// One script and what its commits need to know about all of its commands.
 struct Scope {
     script: Script,
+    dialect: Dialect,
+    /// How much deeper the scripts it starts may go.
+    depth: u32,
     nested: bool,
     /// The commands outside `QUIET`, which may write a file.
     loud: Vec<usize>,
@@ -552,7 +496,12 @@ impl RolePolicy {
             call.unread = true;
             return;
         };
-        let script = parse(input, dialect, DEPTH);
+        let mut script = parse(input, dialect, DEPTH);
+        for word in script.commands.iter_mut().flatten() {
+            if let Some(head) = INPUTS.iter().find_map(|name| word.strip_suffix(name)) {
+                *word = format!("{}-", head.trim_end_matches('/'));
+            }
+        }
         call.unread |= script.incomplete;
         let patterns = QUIET.map(|c| c.split(' ').map(str::to_owned).collect());
         let quiet = |words: &[String]| {
@@ -561,6 +510,8 @@ impl RolePolicy {
         };
         let commands = script.commands.iter().enumerate();
         let scope = Scope {
+            dialect,
+            depth,
             nested: outer.is_some(),
             loud: (commands.filter(|(_, words)| !quiet(bare(words))))
                 .map(|(i, _)| i)
@@ -591,14 +542,7 @@ impl RolePolicy {
                 let words = bare(&words[start..]);
                 self.command(call, words);
                 self.commit(call, words, &scope, at, given);
-                self.nested(
-                    call,
-                    words,
-                    script,
-                    dialect,
-                    depth,
-                    given || script.expands[at],
-                );
+                self.nested(call, words, &scope, at, given);
             }
         }
     }
@@ -655,30 +599,36 @@ impl RolePolicy {
             .any(|s| s.eq_ignore_ascii_case(&name))
     }
 
-    /// Whether a line of `text`, or of the value attached to its option, is a forbidden trailer.
+    /// Whether a line of `text` is a forbidden trailer.
     fn has_trailer(&self, text: &str) -> bool {
-        [text, attached_value(text)].iter().any(|text| {
-            text.lines().any(|line| {
-                let line = line.trim_start().to_ascii_lowercase();
-                self.forbidden_trailers.iter().any(|trailer| {
-                    line.strip_prefix(&trailer.to_ascii_lowercase())
-                        .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
-                })
+        text.lines().any(|line| {
+            let line = line.trim_start().to_ascii_lowercase();
+            self.forbidden_trailers.iter().any(|trailer| {
+                line.strip_prefix(&trailer.to_ascii_lowercase())
+                    .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
             })
         })
     }
 
     /// The message of a commit has to be literal text in the command itself; any other is unread.
     /// This judges the text of a command before it runs: it does not run or simulate a shell, and
-    /// what a file given to `-F` or `-t` holds is not known here.
+    /// what the file of `-F` or `-t`, or the other commit of `-C`, `-c`, `--fixup` or `--squash`,
+    /// holds is not known here.
     /// `given`: something outside the text of the script may complete it.
     fn commit(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
             return;
         };
         let script = &scope.script;
-        let options = commit_options(args);
-        for name in &options.names {
+        let file = !scope.nested && !script.writes && scope.loud.iter().all(|&i| i == at);
+        let input = script.input[at] == Some(true);
+        let mut unread = given || script.literal[at].contains(&false);
+        let text = args.iter().chain(&script.bodies);
+        let mut text: Vec<&str> = text.map(String::as_str).collect();
+        // Read as git does, so that the value of one option is never taken for another.
+        let mut rest = args.iter().map(String::as_str);
+        while let Some(arg) = rest.next().filter(|arg| *arg != "--") {
+            let (name, option, mut value) = read_option(arg, COMMIT);
             // git accepts a long option cut short.
             let is = |flag: &String| {
                 name == flag || (name.len() > 3 && name.starts_with("--") && flag.starts_with(name))
@@ -686,69 +636,64 @@ impl RolePolicy {
             if self.forbidden_commit_flags.iter().any(is) {
                 self.found(call, Rule::CommitFlag);
             }
+            if let Some(Takes::Text | Takes::File | Takes::Commit) = option {
+                value = value.or_else(|| rest.next());
+            }
+            // An empty word may stand for a text that is only in `bodies`.
+            unread |= match (option, value) {
+                (None, _) | (Some(Takes::Text), None) => true,
+                (Some(Takes::File | Takes::Commit), None | Some("")) => true,
+                (Some(Takes::File | Takes::Commit), Some("-")) => !input,
+                (Some(Takes::File | Takes::Commit), _) => !file,
+                _ => arg.is_empty(),
+            };
+            text.extend(value);
         }
-        let file = !scope.nested
-            && !script.writes
-            && !script.body_expands
-            && scope.loud.iter().all(|&i| i == at);
-        let input = script.input[at].is_some_and(|quoted| quoted || !script.body_expands);
-        let unread = given
-            || script.expands[at]
-            || options.lacks_value
-            || (options.reads_file && !file)
-            || (options.reads_input && !input);
         call.unread |= unread;
         // The commit may take the text of any command when it is not read.
-        let mut text = args.iter().chain(&script.bodies);
-        if (unread && scope.trailer) || text.any(|t| self.has_trailer(t)) {
+        if (unread && scope.trailer) || text.iter().any(|t| self.has_trailer(t)) {
             self.found(call, Rule::CoauthorTrailer);
         }
     }
 
-    /// Commands handed to another shell, to `eval` or run from a script file.
-    fn nested(
-        &self,
-        call: &mut Call,
-        words: &[String],
-        script: &Script,
-        dialect: Dialect,
-        depth: u32,
-        given: bool,
-    ) {
+    /// Commands handed to another shell, to `eval` or run from a script file. A script that is not
+    /// literal text is unread, whatever it seems to hold.
+    fn nested(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some((first, args)) = words.split_first() else {
             return;
         };
+        let (script, dialect, depth) = (&scope.script, scope.dialect, scope.depth);
         let name = program(first);
         let unread = &mut call.unread;
         let (inner, operand) = match name.as_str() {
             "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
             "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(args, unread)),
             "cmd" => (Dialect::Powershell, cmd_operand(args)),
-            "eval" => {
-                let text = after_marker(args).join(" ");
-                return self.script(call, &text, dialect, depth, Some(given));
+            "eval" | "iex" | "invoke-expression" => {
+                let text = after_marker(args);
+                (dialect, Operand::Text(args.len() - text.len()..args.len()))
             }
-            "iex" | "invoke-expression" => {
-                return self.script(call, &args.join(" "), dialect, depth, Some(given));
-            }
-            "source" | "." => {
-                let script = after_marker(args).first();
-                if script.is_some_and(|s| self.is_forbidden_script(s)) {
-                    self.found(call, Rule::AgentIdentity);
-                }
-                return;
-            }
-            // `env -S` splits one argument into a command line that is not read here.
+            "source" | "." => match after_marker(args).first() {
+                Some(file) if file == "-" => (dialect, Operand::Input),
+                Some(file) => (dialect, Operand::File(file)),
+                None => return,
+            },
             "env" => {
-                *unread |= env_splits(args);
+                *unread |= env_unread(args);
                 return;
             }
             _ => return,
         };
+        let literal = &script.literal[at];
+        let given = given || literal.contains(&false);
         // `cmd` expands `%NAME%` and `!NAME!`.
         let given = |text: &str| Some(given || (name == "cmd" && text.contains(['%', '!'])));
         match operand {
-            Operand::Text(text) => {
+            Operand::Text(range) => {
+                let text = args[range.clone()].join(" ");
+                let literal = &literal[literal.len() - args.len()..][range.clone()];
+                let empty = args[range].iter().any(String::is_empty);
+                *unread |= text.is_empty() || empty || literal.contains(&false);
                 self.script(call, &text, inner, depth, given(&text));
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
                 if name == "cmd" && text.contains('^') {
@@ -756,14 +701,20 @@ impl RolePolicy {
                 }
             }
             Operand::File(file) => {
+                *unread |= file.is_empty();
                 if self.is_forbidden_script(file) {
                     self.found(call, Rule::AgentIdentity);
                 }
             }
             // No script and no text: the shell reads its input.
             Operand::Input => {
+                let literal = script.input[at] == Some(true);
+                // A shell that is the whole command, as in `bash --version`, is given no script.
+                let given_script = scope.nested || script.commands.len() > 1;
+                let given_input = script.input[at].is_some() || !script.bodies.is_empty();
+                *unread |= !literal && (given_script || given_input);
                 for body in &script.bodies {
-                    let given = given(body).map(|given| given || script.body_expands);
+                    let given = given(body).map(|given| given || !literal);
                     self.script(call, body, inner, depth, given);
                 }
             }
