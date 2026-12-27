@@ -114,9 +114,10 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
   regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
   opção precisa repetir as regras com o compactador.
-- **Limites.** Da configuração do `git`, só a do repositório é lida; a global não é. A resposta
-  sem `permissionDecision` ainda não foi exercitada numa sessão real: a referência não descreve
-  esse caso.
+- **Limites.** A conferência descreve a árvore no momento da resposta: um processo que muda a
+  árvore enquanto o comando roda fica fora dela. Da configuração do `git`, só a do repositório é
+  lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
+  real: a referência não descreve esse caso.
 
 ## Testes
 
