@@ -336,8 +336,9 @@ impl Reader<'_> {
             let admin = entry.path();
             // The path of the `.git` file of the worktree, which may be deleted or not mounted.
             if let Some(pointer) = self.read(&admin, "gitdir")? {
-                let worktree = Path::new(pointer.trim_end_matches(LINE_END)).parent();
-                self.locate(&admin, worktree.ok_or(Unchanged::Folder)?)?;
+                let path = Path::new(pointer.trim_end_matches([' ', '\t', '\r', '\n']));
+                let above = path.parent().ok_or(Unchanged::Folder)?;
+                self.locate(&admin, if path.ends_with(".git") { above } else { path })?;
             }
             bare &= self.core_bare(&admin, "config.worktree")? != Some(false);
         }

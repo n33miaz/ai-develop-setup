@@ -572,9 +572,11 @@ fn a_worktree_that_is_not_on_the_disk_is_compared_by_its_text() {
     let gitdir = "main/.git/worktrees/wt/gitdir";
     sandbox.write(gitdir, &sandbox.path("deleted/wt/.git"));
     sandbox.rewritten("git log", "main");
-    // The space at the end is a name, so the worktree is not the folder above.
-    sandbox.write(gitdir, &format!("{}/ \n", sandbox.path("deleted")));
-    sandbox.rewritten("git log", "main");
+    // Git takes the white space off the end, and then `.git` only when it is there.
+    for end in ["/ \n", "\n", " \t\r\n"] {
+        sandbox.write(gitdir, &format!("{}{end}", sandbox.path("deleted")));
+        sandbox.rewritten("git log", "main");
+    }
     for pointer in [
         sandbox.path("unmounted/wt/.git"),
         "../../../../unmounted/wt/.git".to_owned(),
