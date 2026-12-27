@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_draft_testkit import ARCHIVE, MANIFEST, SHA, SIGNATURE, SORT_DOUBLE, VERSION, run_script  # noqa: E402
-from test_build_package import LAUNCHER_REFUSED  # noqa: E402
+from build_package_testkit import LAUNCHER_REFUSED  # noqa: E402
 from workflow_testkit import ROOT  # noqa: E402
 
 
