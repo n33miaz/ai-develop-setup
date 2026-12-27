@@ -1,7 +1,7 @@
 use ads_contracts::RecordUsageEventV1Role as Role;
 use ads_core::output_compaction::{
-    DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request, SettingRequest, SettingRules,
-    named_paths,
+    DEFAULT_POLICY, OutputCompactionPolicy, Refusal, Request, ScanRecord, ScanRefusal,
+    SettingRequest, SettingRules, named_paths,
 };
 
 const ROLES: [Role; 5] = [
@@ -568,4 +568,22 @@ fn the_setting_is_refused_for_restricted_or_unknown_folders() {
             "{work:?}"
         );
     }
+}
+
+#[test]
+fn the_scan_gate_ties_the_record_to_the_binary() {
+    let policy = parse(DEFAULT_POLICY);
+    let scan = |commit: &str, sessions: bool| {
+        let record: ScanRecord = toml::from_str(&format!(
+            "binary_sha256 = \"ab\"\nsource_commit = \"{commit}\"\n\
+             binary_origin = \"published_checksum\"\nreported = 0\n\
+             reads_session_stores = {sessions}\n"
+        ))
+        .unwrap();
+        policy.decide_scan(&record, "AB")
+    };
+    let commit = "0".repeat(40);
+    assert_eq!(scan(&commit, false), Ok(()));
+    assert_eq!(scan("main", false), Err(ScanRefusal::NoSourceCommit));
+    assert_eq!(scan(&commit, true), Err(ScanRefusal::ReadsSessionStores));
 }

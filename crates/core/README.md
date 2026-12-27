@@ -435,7 +435,7 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 
 ## Compactação de saída de comandos
 
-[`output_compaction`](src/output_compaction.rs) só decide: `decide`, se a saída de um comando pode ser compactada; `decide_setting`, se a opção pode ser ligada num arquivo de configurações de agente e para quais comandos. Quem grava e desfaz é o [`ads-adapter-fs`](../adapters/fs/README.md#compactação-de-saída). Nada instala nem executa um compactador. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
+[`output_compaction`](src/output_compaction.rs) só decide: `decide`, se a saída de um comando pode ser compactada; `decide_setting`, se a opção pode ser ligada num arquivo de configurações de agente e para quais comandos; `decide_scan`, se o registro da varredura de segurança libera o binário do compactador (commit completo, mesmo SHA-256, cada item apontado aceito com motivo e sem leitura de históricos de sessão). O registro é uma declaração de quem varreu: só o hash é conferido. Quem grava e desfaz é o [`ads-adapter-fs`](../adapters/fs/README.md#compactação-de-saída). Nada instala nem executa um compactador. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
 
 | Chave | Padrão | Efeito |
 |---|---|---|
