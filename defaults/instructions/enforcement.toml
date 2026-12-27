@@ -15,13 +15,13 @@ anchor = "Nunca rode exclusão recursiva"
 mechanism = ["crates/core/src/gate/classify.rs"]
 parameter = "defaults/action-gate.toml::approval_item_limit"
 default = 500
-test = ["crates/core/tests/gate_rules.rs::recursive_delete_above_a_limit_requires_approval"]
+test = ["crates/core/tests/gate_decisions.rs::recursive_delete_above_a_limit_requires_approval"]
 gap = "only actions run through the product gate"
 
 [[rule]]
 anchor = "Nunca apague a partir de variável"
 mechanism = ["crates/core/src/gate/classify.rs"]
-test = ["crates/core/tests/gate_rules.rs::target_with_unexpanded_variable_is_refused"]
+test = ["crates/core/tests/gate_scope.rs::target_with_unexpanded_variable_is_refused"]
 gap = "only actions run through the product gate"
 
 [[rule]]
@@ -30,8 +30,8 @@ mechanism = ["crates/core/src/gate/classify.rs"]
 parameter = "defaults/action-gate.toml::windows_user_parents"
 default = ["Users", "Documents and Settings"]
 test = [
-  "crates/core/tests/gate_rules.rs::target_that_is_the_user_home_is_denied",
-  "crates/core/tests/gate_rules.rs::drive_root_and_slash_are_denied",
+  "crates/core/tests/gate_protected_paths.rs::target_that_is_the_user_home_is_denied",
+  "crates/core/tests/gate_protected_paths.rs::drive_root_and_slash_are_denied",
 ]
 gap = "only actions run through the product gate; the projects folder top level is text only"
 
@@ -44,7 +44,7 @@ anchor = "Na dúvida, mova para"
 mechanism = ["crates/core/src/gate/classify.rs"]
 parameter = "defaults/action-gate.toml::quarantine_enabled"
 default = true
-test = ["crates/core/tests/gate_rules.rs::delete_is_rewritten_as_a_move_to_quarantine"]
+test = ["crates/core/tests/gate_quarantine.rs::delete_is_rewritten_as_a_move_to_quarantine"]
 gap = "only actions run through the product gate"
 
 [[rule]]
@@ -148,7 +148,7 @@ anchor = "Ação destrutiva ou difícil de desfazer"
 mechanism = ["crates/adapters/fs/src/executor.rs::rehearse", "crates/core/src/gate/classify.rs"]
 parameter = "defaults/action-gate.toml::approval_byte_limit"
 default = 104857600
-test = ["crates/core/tests/gate_rules.rs::recursive_delete_above_a_limit_requires_approval"]
+test = ["crates/core/tests/gate_decisions.rs::recursive_delete_above_a_limit_requires_approval"]
 gap = "only actions run through the product gate"
 
 [[rule]]
