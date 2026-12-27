@@ -31,8 +31,12 @@ REGISTRY_PATHS = (
 
 
 def load_config(path=CONFIG):
-    with open(path, "rb") as handle:
-        return tomllib.load(handle)
+    """The settings of `path`; ValueError with its name when it cannot be read or parsed."""
+    try:
+        with open(path, "rb") as handle:
+            return tomllib.load(handle)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{path} could not be read: {getattr(error, 'strerror', None) or error}") from error
 
 
 def is_flag(value):

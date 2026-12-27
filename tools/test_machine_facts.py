@@ -275,6 +275,25 @@ class MainTests(TempDirTest):
             with self.subTest(traps=traps):
                 self.assertIn("traps must be", self.refusal(traps))
 
+    def test_config_that_cannot_be_read_or_parsed_is_refused_with_its_name(self):
+        cases = {"absent.toml": None, "folder.toml": None, "broken.toml": b"traps = [", "bytes.toml": b"\xff"}
+        (self.root / "folder.toml").mkdir()
+        for name, content in cases.items():
+            path = self.root / name
+            if content is not None:
+                path.write_bytes(content)
+            for load in (lambda: facts.load_table(path, "sheet"), lambda: facts.load_traps(path)):
+                with self.subTest(name=name), self.assertRaises(ValueError) as stop:
+                    load()
+                self.assertRegex(str(stop.exception), rf"{name} could not be read: [^\n]+$")
+        for options in ([], ["compose", "--kind", "executor", "--sheet", "absent.md"]):
+            err = io.StringIO()
+            with self.subTest(options=options), contextlib.redirect_stderr(err), \
+                    self.assertRaises(SystemExit) as stop:
+                facts.main([*options, "--config", str(self.root / "absent.toml")])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("absent.toml could not be read", err.getvalue())
+
     def test_compose_refuses_a_wrong_cap_before_the_prompt_is_read(self):
         with mock.patch.object(sys, "stdin", None):
             out = self.refusal(

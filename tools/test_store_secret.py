@@ -242,6 +242,13 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(settings)
         self.assertIn("[secret] must be a table", out)
 
+    def test_config_that_cannot_be_used_stops_with_its_name(self):
+        code, out, settings = self.main("secret = [")
+        self.assertEqual(code, 2)
+        self.assertIsNone(settings)
+        self.assertIn("config.toml could not be read", out)
+        self.assertEqual(out.count("\n"), 1)
+
     def test_valid_settings_reach_the_store(self):
         code, _, settings = self.main("[secret]\ntimeout_seconds = 1.5\ntrim = false\n")
         self.assertEqual(code, 0)

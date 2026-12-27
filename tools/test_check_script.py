@@ -90,6 +90,15 @@ class StaticTests(unittest.TestCase):
                         self.assertEqual(code, 2)
                         self.assertIn(f"script_check.{key} must be", err.getvalue())
 
+    def test_missing_config_stops_with_its_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = cs.main(["absent.ps1", "--config", str(Path(folder) / "absent.toml")])
+        self.assertEqual(code, 2)
+        self.assertIn("absent.toml could not be read", err.getvalue())
+        self.assertEqual(err.getvalue().count("\n"), 1)
+
     def test_unusable_powershell_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "ok.ps1"

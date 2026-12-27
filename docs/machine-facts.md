@@ -106,7 +106,7 @@ A limpeza não apaga o histórico da área de transferência do Windows (Win+V) 
 
 ## Conferência dos parâmetros
 
-As três ferramentas conferem o tipo e a faixa de cada chave que usam antes de ler a área de transferência, o script ou o prompt. Valor inválido encerra com saída 2 e uma mensagem que diz a chave e o que ela aceita, como `secret.trim must be true or false`. O texto `"false"` não vale como `false`, e tempos e tamanhos têm de ser maiores que zero.
+As três ferramentas conferem o tipo e a faixa de cada chave que usam antes de ler a área de transferência, o script ou o prompt. Valor inválido encerra com saída 2 e uma mensagem que diz a chave e o que ela aceita, como `secret.trim must be true or false`. O texto `"false"` não vale como `false`, e tempos e tamanhos têm de ser maiores que zero. Arquivo de `--config` que falta, não pode ser lido ou não é TOML válido também encerra com saída 2 e uma mensagem com o nome dele.
 
 ## Onde os executáveis são procurados
 
