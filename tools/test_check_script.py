@@ -75,6 +75,7 @@ class StaticTests(unittest.TestCase):
             "powershell": ("1", '""'),
             "timeout_seconds": ('"60"', "true", "0", "-1", "inf"),
             "avoid_commands": ('"Read-Host"', "[1]", '[""]'),
+            "path_parameters": ('"Path"', "[1]", '[""]'),
         }
         self.assertEqual(set(cases), set(facts.load_config()["script_check"]))
         with tempfile.TemporaryDirectory() as folder:
@@ -161,11 +162,57 @@ class LiveTests(TempDirTest):
     def test_missing_parameter(self):
         self.assertEqual(self.codes("'{}' | ConvertFrom-Json -AsHashtable\n"), ["parameter-missing"])
 
+    def test_parameters_are_checked_through_an_alias(self):
+        self.assertEqual(self.codes("gc $PSScriptRoot -NoSuchSwitch\n"), ["parameter-missing"])
+
     def test_read_host_is_avoided(self):
         self.assertEqual(self.codes("Read-Host\n"), ["avoid-command"])
 
     def test_relative_path(self):
         self.assertEqual(self.codes("Get-Content .\\data.txt\n"), ["relative-path"])
+
+    def test_bare_relative_path_given_to_a_path_parameter(self):
+        for line in (
+            "Get-Content data.txt",
+            "Get-Content -LiteralPath 'sub\\data.txt'",
+            "gc data.txt",
+            "Get-ChildItem .",
+            "Copy-Item $PSScriptRoot -Destination backup",
+            "'x' | Out-File out.txt",
+            "Start-Process tools\\setup.exe",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.codes(line + "\n"), ["relative-path"])
+
+    def test_each_relative_value_of_a_list_is_reported(self):
+        self.assertEqual(self.codes("Get-Content a.txt, b.txt\n"), ["relative-path"] * 2)
+
+    def test_path_that_does_not_follow_the_console_folder_passes(self):
+        for line in (
+            "Get-Content C:\\data.txt",
+            "Get-Content \\\\server\\share\\data.txt",
+            "Test-Path HKLM:\\SOFTWARE",
+            "Test-Path env:PATH",
+            "Get-Content ~\\data.txt",
+            "Get-Content \"$PSScriptRoot\\data.txt\"",
+            "Start-Process notepad",
+            "Start-Process https://example.com/page",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.codes(line + "\n"), [])
+
+    def test_bare_path_after_moving_to_the_script_folder_passes(self):
+        for move in ("Set-Location $PSScriptRoot", "Push-Location -Path \"$PSScriptRoot\\..\""):
+            with self.subTest(move=move):
+                self.assertEqual(self.codes(move + "\nGet-Content data.txt\n"), [])
+        self.assertEqual(
+            self.codes("Get-Content data.txt\nSet-Location $PSScriptRoot\n"), ["relative-path"]
+        )
+
+    def test_path_parameters_are_a_setting(self):
+        settings = {**facts.load_config()["script_check"], "path_parameters": []}
+        found = cs.check(self.script("Get-Content data.txt\n"), settings, facts.human_path())
+        self.assertEqual(found, [])
 
     def test_required_elevation(self):
         self.assertIn("requires-admin", self.codes("#Requires -RunAsAdministrator\nGet-Date\n"))

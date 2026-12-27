@@ -38,11 +38,12 @@ def non_ascii_findings(data):
     return []
 
 
-def child_env(path_entries, avoid):
+def child_env(path_entries, settings):
     env = dict(os.environ)
     if path_entries:
         env["ADS_CHECK_PATH"] = os.pathsep.join(path_entries)
-    env["ADS_CHECK_AVOID"] = ";".join(avoid)
+    env["ADS_CHECK_AVOID"] = ";".join(settings["avoid_commands"])
+    env["ADS_CHECK_PATH_PARAMS"] = ";".join(settings["path_parameters"])
     return env
 
 
@@ -57,7 +58,7 @@ def powershell_findings(script, settings, path_entries):
             capture_output=True,
             stdin=subprocess.DEVNULL,
             timeout=settings["timeout_seconds"],
-            env=child_env(path_entries, settings["avoid_commands"]),
+            env=child_env(path_entries, settings),
             creationflags=NO_WINDOW,
         )
         text = done.stdout.decode("utf-8-sig", "replace").strip()

@@ -76,7 +76,12 @@ SETTING_RULES = {
     },
     "prompt": {"inject": FLAG},
     "binaries": {"names": NAMES},
-    "script_check": {"powershell": PROGRAM, "timeout_seconds": SECONDS, "avoid_commands": NAMES},
+    "script_check": {
+        "powershell": PROGRAM,
+        "timeout_seconds": SECONDS,
+        "avoid_commands": NAMES,
+        "path_parameters": NAMES,
+    },
     "secret": {
         "gh": PROGRAM,
         "powershell": PROGRAM,
