@@ -19,7 +19,12 @@ pub enum Command {
 }
 
 impl Command {
-    const fn words(self) -> &'static str {
+    /// The one `decide` checks in this text. `None` for `git diff` and for what it refuses.
+    pub fn of(command: &str) -> Option<Self> {
+        parse(command)?.command
+    }
+
+    pub const fn words(self) -> &'static str {
         match self {
             Self::GitStatus => "git status",
             Self::GitLog => "git log",
@@ -549,6 +554,20 @@ mod tests {
                 Ok(()),
                 "{command}"
             );
+        }
+    }
+
+    #[test]
+    fn the_command_is_the_first_word_that_is_not_an_option_of_git() {
+        for (text, command) in [
+            ("git log status", Some(Command::GitLog)),
+            ("git --no-pager -C status log", Some(Command::GitLog)),
+            ("git -C log status", Some(Command::GitStatus)),
+            ("ls status", Some(Command::Ls)),
+            ("git diff status", None),
+            ("git status && ls", None),
+        ] {
+            assert_eq!(Command::of(text), command, "{text}");
         }
     }
 

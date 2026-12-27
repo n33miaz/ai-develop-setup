@@ -97,12 +97,15 @@ impl Sandbox {
         found.unwrap().1 = value.to_owned();
     }
 
-    fn send(&self, payload: &[u8]) -> Output {
+    fn args(&self) -> Vec<&str> {
         let options = self.options.iter();
-        let args: Vec<&str> = options
+        options
             .flat_map(|(name, value)| [*name, value.as_str()])
-            .collect();
-        run(&args, payload)
+            .collect()
+    }
+
+    fn send(&self, payload: &[u8]) -> Output {
+        run(&self.args(), payload)
     }
 
     fn call(&self, command: &str, cwd: &str) -> Output {
@@ -148,8 +151,30 @@ fn payload(command: &str, cwd: &str) -> Value {
     })
 }
 
+/// The variables that make git read another repository or configuration.
+const GIT_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
 fn run(args: &[&str], input: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-compaction-hook"))
+    run_with(args, input, None)
+}
+
+fn run_with(args: &[&str], input: &[u8], variable: Option<(&str, &str)>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ads-compaction-hook"));
+    // A git hook that runs the tests sets some of them.
+    for name in GIT_VARIABLES {
+        command.env_remove(name);
+    }
+    let mut child = command
+        .envs(variable)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -414,6 +439,189 @@ fn a_linked_worktree_shares_the_restrictions_of_the_other_worktrees() {
     }
 }
 
+#[test]
+fn git_status_checks_the_repositories_below_the_one_it_runs_in() {
+    let sandbox = Sandbox::new("nested");
+    sandbox.git_folder("restricted/repo/.git", "[core]\n\tbare = false\n");
+    sandbox.git_folder("open/nested/.git", "[core]\n\tbare = false\n");
+    let pointer = |name: &str| format!("gitdir: {}\n", sandbox.path(name));
+    sandbox.write("open/file/.git", &pointer("open/nested/.git"));
+    let alternates = "open/nested/.git/objects/info/alternates";
+    sandbox.write(alternates, "");
+    sandbox.rewritten("git status", "open");
+
+    // The history of the nested repository is borrowed.
+    sandbox.write(alternates, &sandbox.path("restricted/repo/.git/objects"));
+    sandbox.unchanged("git status", "open", "Refused(RestrictedFolder)");
+    // `git log` does not read it.
+    sandbox.rewritten("git log", "open");
+    sandbox.write(alternates, "");
+    sandbox.rewritten("git status", "open");
+
+    // The nested `.git` is a file that names a folder elsewhere.
+    sandbox.write("open/file/.git", &pointer("restricted/repo/.git"));
+    sandbox.unchanged("git status", "open", "Refused(RestrictedFolder)");
+    sandbox.write("open/file/.git", &pointer("open/nested/.git"));
+    sandbox.rewritten("git status", "open");
+
+    // A submodule keeps its folder in the repository around it, and names its worktree there.
+    let config = "[core]\n\tbare = false\n\tworktree = ../../../file\n";
+    sandbox.git_folder("open/.git/modules/file", config);
+    sandbox.write("open/file/.git", "gitdir: ../.git/modules/file\n");
+    sandbox.unchanged("git status", "open", "Folder");
+    sandbox.write("open/file/.git", &pointer("open/nested/.git"));
+
+    // The nested `.git` is a link.
+    fs::create_dir_all(sandbox.root.join("open/linked")).unwrap();
+    let place = PathBuf::from(sandbox.path("open/linked/.git"));
+    link(&PathBuf::from(sandbox.path("restricted/repo/.git")), &place);
+    sandbox.unchanged("git status", "open", "Refused(RestrictedFolder)");
+    link(&PathBuf::from(sandbox.path("open/nested/.git")), &place);
+    sandbox.rewritten("git status", "open");
+}
+
+#[test]
+fn a_link_inside_a_git_folder_into_a_restricted_folder_stops_the_rewrite() {
+    let sandbox = Sandbox::new("link-inside");
+    for repository in ["restricted/repo", "main"] {
+        sandbox.git_folder(&format!("{repository}/.git"), "[core]\n\tbare = false\n");
+    }
+    sandbox.linked_worktree("linked", "main/.git");
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    for folder in ["restricted/repo/.git/objects/pack", "kept"] {
+        fs::create_dir_all(sandbox.root.join(folder)).unwrap();
+    }
+    for (place, target) in [
+        (
+            "main/.git/objects/pack",
+            "restricted/repo/.git/objects/pack",
+        ),
+        ("main/.git/refs/heads", "restricted/repo/.git/refs"),
+    ] {
+        for (target, restricted) in [("kept", false), (target, true), ("kept", false)] {
+            link(&at(target), &at(place));
+            for cwd in ["main", "linked"] {
+                for command in ["git log", "git status"] {
+                    if restricted {
+                        sandbox.unchanged(command, cwd, "Refused(RestrictedFolder)");
+                    } else {
+                        sandbox.rewritten(command, cwd);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_configuration_of_every_worktree_is_checked() {
+    let sandbox = Sandbox::new("worktree-configuration");
+    let config = "[core]\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n";
+    sandbox.git_folder("main/.git", config);
+    sandbox.linked_worktree("linked", "main/.git");
+    let moved = sandbox.path("restricted/repo").replace('\\', "/");
+    for name in [
+        "main/.git/worktrees/wt/config.worktree",
+        "main/.git/config.worktree",
+    ] {
+        for (text, kept) in [
+            (String::new(), true),
+            (format!("[core]\n\tworktree = {moved}\n"), false),
+            ("[include]\n\tpath = other\n".to_owned(), false),
+            (String::new(), true),
+        ] {
+            sandbox.write(name, &text);
+            for cwd in ["main", "linked"] {
+                if kept {
+                    sandbox.rewritten("git log", cwd);
+                } else {
+                    sandbox.unchanged("git log", cwd, "Folder");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_worktree_that_is_not_on_the_disk_is_compared_by_its_text() {
+    let sandbox = Sandbox::new("missing-worktree");
+    sandbox.git_folder("main/.git", "[core]\n\tbare = false\n");
+    sandbox.restrict(&["unmounted"]);
+    let gitdir = "main/.git/worktrees/wt/gitdir";
+    sandbox.write(gitdir, &sandbox.path("deleted/wt/.git"));
+    sandbox.rewritten("git log", "main");
+    for pointer in [
+        sandbox.path("unmounted/wt/.git"),
+        "../../../../unmounted/wt/.git".to_owned(),
+    ] {
+        sandbox.write(gitdir, &pointer);
+        sandbox.unchanged("git log", "main", "Refused(RestrictedFolder)");
+    }
+}
+
+#[test]
+fn a_variable_that_redirects_git_stops_the_rewrite() {
+    let sandbox = Sandbox::new("variables");
+    let call = |command: &str, name: &str| {
+        let input = payload(command, &sandbox.path("open")).to_string();
+        let value = sandbox.path("restricted/repo");
+        run_with(&sandbox.args(), input.as_bytes(), Some((name, &value)))
+    };
+    for name in GIT_VARIABLES {
+        for command in ["git log", "git status"] {
+            assert_unchanged(&call(command, name), "Environment");
+        }
+        answer(&call("ls", name));
+    }
+    answer(&call("git log", "GIT_PAGER"));
+    // Without restricted folders there is nothing to protect.
+    sandbox.restrict(&[]);
+    answer(&call("git log", "GIT_DIR"));
+}
+
+#[test]
+fn an_argument_named_status_does_not_make_the_command_git_status() {
+    let sandbox = Sandbox::new("subcommand");
+    let text = replaced(
+        POLICY,
+        "enabled_roles = []",
+        "enabled_roles = [\"executor\"]",
+    );
+    let listed = "commands = [\"git status\", \"git log\", \"ls\"]";
+    let text = replaced(&text, listed, "commands = [\"git log\"]");
+    fs::write(sandbox.root.join("policy.toml"), text).unwrap();
+    fs::create_dir_all(sandbox.root.join("open/status")).unwrap();
+    let place = PathBuf::from(sandbox.path("open/link"));
+    link(&PathBuf::from(sandbox.path("open/sub")), &place);
+    for command in ["git log status", "git -C status log"] {
+        sandbox.rewritten(command, "open");
+    }
+}
+
+/// Opening a pipe waits for its other end.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_place_of_a_file_of_git_is_not_opened() {
+    let sandbox = Sandbox::new("pipe");
+    let pipe = sandbox.root.join("open/.git/config");
+    let _ = fs::remove_file(&pipe);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // It lets a program that opens the pipe go on, so that the test fails instead of waiting.
+    let writer = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || drop(fs::OpenOptions::new().write(true).open(pipe)))
+    };
+    sandbox.unchanged("git log", "open", "Folder");
+    drop(fs::File::open(&pipe));
+    writer.join().unwrap();
+}
+
 /// Git does not record where the main worktree of a git folder kept elsewhere is.
 #[test]
 fn a_git_folder_whose_main_worktree_is_unknown_is_not_rewritten() {
@@ -423,9 +631,47 @@ fn a_git_folder_whose_main_worktree_is_unknown_is_not_rewritten() {
     for cwd in ["linked", "store/main.git"] {
         sandbox.rewritten("git log", cwd);
     }
-    sandbox.git_folder("store/main.git", "[core]\n\tbare = false\n");
-    for cwd in ["linked", "store/main.git"] {
-        sandbox.unchanged("git log", cwd, "Folder");
+    for config in [
+        "[core]\n\tbare = false\n",
+        "[core]\n\tbare = false\n[other]\n\tbare = true\n",
+        "[other]\n\tbare = true\n",
+        "[core \"other\"]\n\tbare = true\n",
+        "[core]\n\tbare = true\n\tbare = false\n",
+        "[core]\n\tbare = true\n[Core] Bare = no\n",
+        // The last line is part of the value before it.
+        "[core]\n\tbare = false\n\teditor = a\\\n\tbare = true\n",
+    ] {
+        sandbox.git_folder("store/main.git", config);
+        for cwd in ["linked", "store/main.git"] {
+            sandbox.unchanged("git log", cwd, "Folder");
+        }
+    }
+}
+
+#[test]
+fn the_configuration_of_a_worktree_does_not_make_the_repository_bare() {
+    let sandbox = Sandbox::new("separate-worktree");
+    sandbox.linked_worktree("linked", "store/main.git");
+    let folders = ["store/main.git", "store/main.git/worktrees/wt"];
+    for (shared, own, kept) in [
+        ("true", "", true),
+        ("true", "[core]\n\tbare = false\n", false),
+        ("false", "[core]\n\tbare = true\n", false),
+    ] {
+        sandbox.git_folder("store/main.git", &format!("[core]\n\tbare = {shared}\n"));
+        for folder in folders {
+            for other in folders {
+                sandbox.write(&format!("{other}/config.worktree"), "");
+            }
+            sandbox.write(&format!("{folder}/config.worktree"), own);
+            for cwd in ["linked", "store/main.git"] {
+                if kept {
+                    sandbox.rewritten("git log", cwd);
+                } else {
+                    sandbox.unchanged("git log", cwd, "Folder");
+                }
+            }
+        }
     }
 }
 

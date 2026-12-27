@@ -85,19 +85,30 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   *bare*), porque o `git` os lê inteiros e pula os que acha inválidos. Confere também as
   pastas onde o `git` guarda o histórico (`.git` em arquivo, `commondir` de worktree e
   `alternates`), os repositórios em volta delas e as outras worktrees do mesmo repositório.
-  No `git status`, segue também os links e junções abaixo do repositório. Com alguma pasta
+  Nos comandos do `git`, segue os links e junções dentro dessas pastas; no `git status`,
+  também os que estão abaixo do repositório, e confere os repositórios que encontra ali. A
+  worktree que não existe no disco é comparada pelo texto. Com alguma pasta
   restrita configurada, deixam o comando como está: `ls -RL`, `git status -uall` ou
-  `--ignored`, `core.worktree`, `include` ou seção sem fim na configuração do repositório,
-  pasta do `git` com outro nome que não `.git` sem `bare = true` (a worktree principal não
-  fica registrada), árvore com mais de 100 mil entradas no `git status`, pasta que não se
-  resolve e caminho de rede, inclusive o destino de um link, que não chega a ser contatado.
+  `--ignored`; `core.worktree`, `include`, seção sem fim ou valor que continua na linha
+  seguinte na configuração do repositório ou de qualquer worktree dele; pasta do `git` com
+  outro nome que não `.git` sem `core.bare = true` no `config`, ou com outro valor na
+  configuração de uma worktree (a worktree principal não fica registrada); mais de 100 mil
+  entradas lidas na procura de links; arquivo do `git` que não é um arquivo comum; pasta que
+  não se resolve; e caminho de rede, inclusive o destino de um link, que não chega a ser
+  contatado. Por usar `core.worktree`, um submódulo já baixado deixa como está o `git status`
+  do repositório em volta dele.
+- **Variáveis do `git`.** Com alguma pasta restrita configurada, um comando do `git` fica como
+  está se o ambiente do hook tiver `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`,
+  `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+  `GIT_CONFIG_PARAMETERS` ou `GIT_CONFIG_COUNT`, que fazem o `git` ler outro repositório ou
+  outra configuração.
 - **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
   do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
   regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
   opção precisa repetir as regras com o compactador.
 - **Limites.** Um `-C` relativo a outro `-C`, o valor de uma opção (`--opção=caminho`) e a
   grafia `/c/pasta` no Windows só passam pela comparação textual. Da configuração do
-  `git`, só a do repositório é lida, e só para `core.worktree` e `include`; a global não é. A resposta sem
+  `git`, só a do repositório é lida, e só para `core.bare`, `core.worktree` e `include`; a global não é. A resposta sem
   `permissionDecision` ainda não foi exercitada numa sessão real: a referência não descreve
   esse caso.
 
