@@ -101,19 +101,78 @@ fn repeats_the_switch_request_after_each_step_of_growth() {
     );
 }
 
+fn asked_at(at_tokens: u64) -> Notified {
+    Notified::Switch {
+        at_tokens: Some(at_tokens),
+    }
+}
+
+fn past_transcript_limit(context_tokens: Option<u64>) -> Observation {
+    Observation {
+        context_tokens,
+        transcript_bytes: Some(20_000_000),
+    }
+}
+
 #[test]
-fn a_shrinking_context_never_resets_what_was_said() {
-    let asked = Notified::Switch {
-        at_tokens: Some(250_000),
-    };
+fn a_shrinking_context_lowers_the_base_but_keeps_the_stage() {
     assert_eq!(
-        step("interactive", tokens(90_000), asked),
-        (Action::Silent, asked)
+        step("interactive", tokens(90_000), asked_at(250_000)),
+        (Action::Silent, asked_at(90_000))
     );
     assert_eq!(
         step("interactive", tokens(210_000), Notified::Warning),
         (Action::Silent, Notified::Warning)
     );
+}
+
+#[test]
+fn asks_to_switch_again_in_each_cycle_after_a_compaction() {
+    let mut notified = asked_at(275_000);
+    for _ in 0..2 {
+        let (action, compacted) =
+            step("interactive", past_transcript_limit(Some(80_000)), notified);
+        assert_eq!((action, compacted), (Action::Silent, asked_at(80_000)));
+        let (action, grown) = step(
+            "interactive",
+            past_transcript_limit(Some(279_000)),
+            compacted,
+        );
+        assert_eq!((action, grown), (Action::Switch, asked_at(279_000)));
+        notified = grown;
+    }
+}
+
+#[test]
+fn a_small_drop_stays_silent_until_the_growth_is_reached() {
+    let (action, dropped) = step("interactive", tokens(270_000), asked_at(275_000));
+    assert_eq!((action, dropped), (Action::Silent, asked_at(270_000)));
+    assert_eq!(
+        step("interactive", tokens(294_999), dropped),
+        (Action::Silent, asked_at(270_000))
+    );
+    assert_eq!(
+        step("interactive", tokens(295_000), dropped),
+        (Action::Switch, asked_at(295_000))
+    );
+}
+
+#[test]
+fn a_base_at_the_maximum_stays_silent_without_growth() {
+    assert_eq!(
+        step("interactive", tokens(u64::MAX), asked_at(u64::MAX)),
+        (Action::Silent, asked_at(u64::MAX))
+    );
+}
+
+#[test]
+fn an_unmeasured_context_keeps_the_base() {
+    for observation in [Observation::default(), past_transcript_limit(None)] {
+        assert_eq!(
+            step("interactive", observation, asked_at(275_000)),
+            (Action::Silent, asked_at(275_000))
+        );
+    }
 }
 
 #[test]
@@ -215,6 +274,10 @@ fn handoffs_off_silence_every_notice() {
         .unwrap();
     assert_eq!(plan.action, Action::Silent);
     assert_eq!(plan.notified, Notified::Warning);
+    let plan = budget()
+        .plan(&off, "interactive", tokens(80_000), asked_at(275_000))
+        .unwrap();
+    assert_eq!(plan.notified, asked_at(275_000));
 }
 
 #[test]
