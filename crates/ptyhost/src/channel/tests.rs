@@ -386,6 +386,25 @@ impl Drop for SocketFolder {
 }
 
 #[cfg(unix)]
+#[test]
+fn names_asked_for_at_the_same_time_are_all_different() {
+    const THREADS: usize = 16;
+    const EACH: usize = 10_000;
+    let start = std::sync::Barrier::new(THREADS);
+    let ask = || {
+        start.wait();
+        let names = (0..EACH).map(|_| new_name("/folder/sock"));
+        names.collect::<Vec<_>>()
+    };
+    let names: std::collections::HashSet<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS).map(|_| scope.spawn(ask)).collect();
+        let names = threads.into_iter().flat_map(|one| one.join().unwrap());
+        names.collect()
+    });
+    assert_eq!(names.len(), THREADS * EACH);
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_file_that_replaces_a_stale_socket_is_kept() {
     let folder = SocketFolder::new("stale");

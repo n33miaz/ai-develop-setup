@@ -170,10 +170,15 @@ fn file_id(meta: &std::fs::Metadata) -> FileId {
 /// A new name in the folder of `endpoint`, short because a socket path has a small limit.
 #[cfg(unix)]
 fn new_name(endpoint: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Two threads can read the same time from the clock.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let folder = endpoint.rfind('/').map_or("", |at| &endpoint[..=at]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let part = now.unwrap_or_default().subsec_nanos();
-    format!("{folder}.{:x}-{part:x}", std::process::id())
+    format!("{folder}.{:x}-{part:x}-{count:x}", std::process::id())
 }
 
 #[cfg(unix)]
