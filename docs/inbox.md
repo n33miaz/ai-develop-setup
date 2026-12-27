@@ -4,9 +4,25 @@ Lista de ações que só o dono pode fazer (aprovar um pedido de administrador, 
 
 ## Comandos
 
-`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX]]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff`, `notify`, `scheduled` ou `schedule register|remove [--dry-run|--yes]`.
+`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX] | --check-pr-merged DONO/REPO#N | --check-issue-closed DONO/REPO#N]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff`, `notify`, `scheduled` ou `schedule register|remove [--dry-run|--yes]`.
 
-`--config`, `--store`, `--markdown` e `--lock` vêm antes do comando. `add`, `done`, `drop`, `render` e `check` importam primeiro as edições do arquivo e depois o renderizam; `list` considera as edições sem gravar o armazenamento nem o markdown. `check` fecha os itens cuja condição passou: o caminho existe ou, com `--check-pattern`, o arquivo contém a expressão regular. As condições são avaliadas fora da trava. Código de saída: 0 ok, 1 recusa ou falha, 2 erro de uso.
+`--config`, `--store`, `--markdown` e `--lock` vêm antes do comando. `add`, `done`, `drop`, `render` e `check` importam primeiro as edições do arquivo e depois o renderizam; `list` considera as edições sem gravar o armazenamento nem o markdown. `check` fecha os itens cuja condição passou (ver [Condições](#condições)). Código de saída: 0 ok, 1 recusa ou falha, 2 erro de uso.
+
+## Condições
+
+Cada item aceita no máximo uma. Todas são avaliadas fora da trava.
+
+| Opção de `add` | O item fecha quando |
+|---|---|
+| `--check-path PATH` | O caminho existe. |
+| `--check-path PATH --check-pattern REGEX` | O arquivo contém a expressão regular. |
+| `--check-pr-merged DONO/REPO#N` | O pull request foi juntado (fechado sem junção não conta). |
+| `--check-issue-closed DONO/REPO#N` | A issue está fechada, qualquer que seja o motivo. |
+
+- As condições do GitHub consultam `github.com` pelo `gh` (`gh api`, só leitura), com argumentos fixos, sem shell, sem janela e com limite de `check.gh_timeout_seconds` por chamada. Repositório e número são validados antes de cada chamada. O login é o do próprio `gh`; a ferramenta não lê credenciais.
+- `gh` ausente, sem login, lento demais ou com resposta inesperada (inclusive um número de pull request numa condição de issue): o item continua aberto, `check` e `scheduled` dizem o motivo na saída de erro e saem com código 1. Os demais itens são avaliados normalmente.
+- As chamadas são em série. Muitas condições com a rede parada podem passar de `schedule.time_limit_minutes`, e então a execução agendada é encerrada sem fechar nada.
+- Uma versão anterior desta ferramenta recusa um armazenamento que tenha condições do GitHub, mesmo em itens já fechados, sem gravar nada.
 
 ## Bloco para passagem de sessão
 
@@ -82,7 +98,7 @@ O daemon só lê esse arquivo, pelo comando `inbox.get`, e o painel mostra as co
 
 ## Parâmetros
 
-Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para outro arquivo. Chave de `handoff`, `counts`, `notify` ou `schedule` ausente nele usa o padrão.
+Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para outro arquivo. Chave de `handoff`, `counts`, `notify`, `schedule` ou `check` ausente nele usa o padrão.
 
 | Chave | Padrão | Para quê |
 |---|---|---|
@@ -107,3 +123,5 @@ Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para
 | `schedule.time_limit_minutes` | 10 | Duração máxima de uma execução antes de o Windows encerrá-la; de 1 a 1439. |
 | `check.max_file_bytes` | 1048576 | Bytes lidos numa condição de conteúdo. |
 | `check.denied_path_pattern` | ver o TOML | Caminhos que a condição nunca lê. |
+| `check.gh_command` | `["gh"]` | Programa do GitHub CLI e argumentos que vêm antes dos fixos; arquivos `.bat` e `.cmd` são recusados. |
+| `check.gh_timeout_seconds` | 20 | Espera por cada consulta ao GitHub; de 1 a 120. |
