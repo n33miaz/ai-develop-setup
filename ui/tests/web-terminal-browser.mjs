@@ -365,10 +365,26 @@ async function checkSafeArea({ send, evaluate }) {
     })
   }
   const clickMenu = () => evaluate(`document.querySelector('header button').click()`)
-  // Walks the page with Tab until the terminal takes the key; no stop may be under something else.
+  // Walks from the focused control to the terminal, or back to the skip link; no stop may be under
+  // something else.
   async function checkTabOrder(name, modifiers = 0) {
     let inMenu = false
     for (let press = 0; press < 30; press++) {
+      const stop = await evaluate(`(() => {
+        const element = document.activeElement
+        if (!element || element === document.body) return { done: false }
+        if (element.matches('.xterm-helper-textarea')) return { done: true }
+        const box = element.getBoundingClientRect()
+        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
+        return {
+          done: element.matches('a[href="#terminal"]') && ${modifiers !== 0},
+          menu: Boolean(element.closest('nav')),
+          hidden: element.contains(hit) ? '' : element.textContent.trim() || element.tagName,
+        }
+      })()`)
+      assert.ok(!stop.hidden, `${name}: focus is hidden on ${stop.hidden}`)
+      inMenu ||= Boolean(stop.menu)
+      if (stop.done) return assert.ok(inMenu || modifiers, `${name}: Tab never reached the menu`)
       for (const type of ['rawKeyDown', 'keyUp']) {
         await send('Input.dispatchKeyEvent', {
           type,
@@ -378,21 +394,6 @@ async function checkSafeArea({ send, evaluate }) {
           modifiers,
         })
       }
-      const stop = await evaluate(`(() => {
-        const element = document.activeElement
-        if (!element || element === document.body) return { done: false }
-        if (element.matches('.xterm-helper-textarea')) return { done: true }
-        const box = element.getBoundingClientRect()
-        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
-        return {
-          done: Boolean(element.closest('header')) && ${modifiers !== 0},
-          menu: Boolean(element.closest('nav')),
-          hidden: element.contains(hit) ? '' : element.textContent.trim(),
-        }
-      })()`)
-      assert.ok(!stop.hidden, `${name}: focus is hidden on ${stop.hidden}`)
-      inMenu ||= Boolean(stop.menu)
-      if (stop.done) return assert.ok(inMenu || modifiers, `${name}: Tab never reached the menu`)
     }
     assert.fail(`${name}: Tab did not get to the end`)
   }
@@ -417,11 +418,15 @@ async function checkSafeArea({ send, evaluate }) {
     },
     [header, menu],
   )
-  await evaluate(`document.querySelector('header button').focus()`)
-  await checkTabOrder('Tab from the Menu button')
+  const focusSkipLink = () => evaluate(`document.querySelector('a[href="#terminal"]').focus()`)
   await evaluate(`[...document.querySelectorAll('nav button')].at(-1).focus()`)
   await checkTabOrder('Shift+Tab from the open menu', 8)
-  await clickMenu()
+  await focusSkipLink()
+  await checkTabOrder('Tab from the skip link with the menu open')
+  assert.ok(
+    await evaluate(`document.querySelector('nav').hidden`),
+    'The menu must close when the focus goes past it',
+  )
   await evaluate(`document.querySelector('.xterm-helper-textarea').focus({ preventScroll: true })`)
   // 24rem: the shortest window that still pins the terminal.
   await check('Lowest pinned window', [360, 384], { top: 0, right: 0, bottom: 0, left: 0 }, [
@@ -449,6 +454,10 @@ async function checkSafeArea({ send, evaluate }) {
       reported: upright,
     },
   )
+
+  await check('Wide window', [1280, 720], { top: 0, right: 0, bottom: 0, left: 0 }, [header])
+  await focusSkipLink()
+  await checkTabOrder('Tab from the skip link in a wide window')
 
   await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
   await send('Emulation.clearDeviceMetricsOverride')

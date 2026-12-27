@@ -221,6 +221,12 @@ export function App({
   const { preference, cycle } = useTheme()
   const compact = useSyncExternalStore(subscribeCompact, isCompact)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuCompact, setMenuCompact] = useState(compact)
+  // Ao mudar de largura o menu fecha: reaberto na volta, tomaria o foco.
+  if (menuCompact !== compact) {
+    setMenuCompact(compact)
+    setMenuOpen(false)
+  }
 
   // Quem levantou o aviso: o fechamento de uma sessão só apaga o aviso que ele mesmo levantou.
   const [warnings, setWarnings] = useState<ReadonlySet<string>>(new Set())
@@ -858,7 +864,16 @@ export function App({
             if (compact) document.getElementById(TERMINAL_ID)?.focus()
           }}
         />
-        <main ref={mainRef} id={TERMINAL_ID} className={styles.main} tabIndex={-1}>
+        <main
+          ref={mainRef}
+          id={TERMINAL_ID}
+          className={styles.main}
+          tabIndex={-1}
+          // O menu cobre esta área: com o foco aqui, ele fecha.
+          onFocus={() => {
+            setMenuOpen(false)
+          }}
+        >
           <Terminal
             source={source}
             label={t('terminal.label', { name: sessionName })}
