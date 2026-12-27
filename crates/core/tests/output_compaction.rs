@@ -317,12 +317,41 @@ fn listings_that_follow_links_are_refused() {
         "ls -l --dereference-command-line sub",
         "ls -l --dereference-command-line-symlink-to-dir sub",
         "ls -R --deref",
+        // What the link leads to decides the color, the indicator or the address of its name.
+        "ls --color",
+        "ls -l --color=always",
+        "ls -l --color=auto",
+        "ls -F",
+        "ls -lF",
+        "ls -l --classify",
+        "ls -l --file-type",
+        "ls -l --indicator-style=file-type",
+        "ls --hyperlink",
+        "ls --group-directories-first",
+        // Not on the list, or not by its whole name.
+        "ls -ly",
+        "ls --unknown",
+        "ls --al",
+        "ls --color=neve",
+        "ls --all=x",
     ] {
         assert_eq!(decide(command), Err(Refusal::Unrecognized), "{command}");
     }
-    for command in ["ls", "ls -la", "ls -R", "ls -lh sub", "ls --recursive"] {
+    for command in [
+        "ls",
+        "ls -la",
+        "ls -R",
+        "ls -lh sub",
+        "ls -AlhrtS1dR sub",
+        "ls --all --almost-all --directory --human-readable --reverse",
+        "ls --recursive",
+        "ls -l --color=never sub",
+        "ls -l -- -x/a",
+    ] {
         assert_eq!(decide(command), Ok(()), "{command}");
     }
+    let unrestricted = decide_in(&executor(), "ls -lF --color", "/srv/open", &[], &[]);
+    assert_eq!(unrestricted, Ok(()));
 }
 
 #[test]

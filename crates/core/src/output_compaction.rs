@@ -370,18 +370,38 @@ fn join(base: &str, path: &str) -> Option<String> {
     })
 }
 
-/// Whether the command shows what is behind the links it finds: `ls` with `-L`, `-H` or a long form
-/// of them, all of which start the longest one, and `git status` with all untracked or the ignored
+/// Whether the output may depend on what is behind the links the command finds: `ls` with any option
+/// not known to describe only the link itself, and `git status` with all untracked or the ignored
 /// files, which on Windows goes into junctions.
 fn follows_links(parsed: &Parsed<'_>) -> bool {
-    parsed.args.iter().any(|arg| match parsed.command {
-        Some(Command::Ls) => {
-            abbreviates(arg, &["--dereference-command-line-symlink-to-dir"])
-                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['L', 'H']))
+    let mut args = parsed.args.iter();
+    match parsed.command {
+        Some(Command::Ls) => args
+            .take_while(|arg| **arg != "--")
+            .any(|arg| !describes_only_links(arg)),
+        Some(Command::GitStatus) => {
+            args.any(|arg| abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg))
         }
-        Some(Command::GitStatus) => abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg),
         _ => false,
-    })
+    }
+}
+
+/// A path, or options of `ls` that never look at the target of a link; long ones by the whole name.
+fn describes_only_links(arg: &str) -> bool {
+    match arg.strip_prefix('-') {
+        Some(option) if option.starts_with('-') => matches!(
+            arg,
+            "--all"
+                | "--almost-all"
+                | "--color=never"
+                | "--directory"
+                | "--human-readable"
+                | "--recursive"
+                | "--reverse"
+        ),
+        Some(group) => group.chars().all(|letter| "aAlhrtS1dR".contains(letter)),
+        None => true,
+    }
 }
 
 fn lists_all_untracked(arg: &str) -> bool {

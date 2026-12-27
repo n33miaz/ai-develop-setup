@@ -92,8 +92,10 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   `git log` também percorre a árvore de trabalho e, acima do limite de entradas, não é
   compactado. Só no `git status` confere também os repositórios que encontra ali. Nada é
   aberto antes dessa comparação.
-- **O que deixa o comando como está**, com alguma pasta restrita configurada: `ls` que segue
-  links (`-L`, `-H` e as formas longas `--dereference*`), `git status -uall` ou `--ignored`;
+- **O que deixa o comando como está**, com alguma pasta restrita configurada: `ls` com
+  opção fora da lista das que nunca olham o destino de um link (letras `aAlhrtS1dR`; `--all`,
+  `--almost-all`, `--color=never`, `--directory`, `--human-readable`, `--recursive` e
+  `--reverse`, só pelo nome inteiro); `git status -uall` ou `--ignored`;
   configuração do repositório, ou de qualquer worktree dele, com uma chave fora de
   `HARMLESS_SETTINGS` ([lista](src/compaction_hook.rs)), seção sem fim ou valor que continua na
   linha seguinte; pasta do `git` com outro nome que não `.git` sem `core.bare = true` no
