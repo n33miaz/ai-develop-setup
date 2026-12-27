@@ -4,8 +4,9 @@
 use std::num::NonZeroU64;
 
 use ads_core::gate::{
-    AbsPath, ActionPlan, Actor, ActorKind, DataClass, Estimate, EventMeta, GatePolicy, HostFacts,
-    Id, OperationRequest, PlanRequest, TargetRequest, Timestamp, Ulid, Verdict, classify,
+    AbsPath, ActionPlan, Actor, ActorKind, DataClass, Decision, Estimate, EventMeta, GatePolicy,
+    HostFacts, Id, OperationRequest, PlanRequest, Rule, TargetRequest, Timestamp, Ulid, Verdict,
+    classify,
 };
 
 pub const WIN_HOME: &str = "C:\\Users\\user-a";
@@ -59,6 +60,41 @@ pub fn posix(operation: OperationRequest, targets: &[&str]) -> Verdict {
         &policy(POSIX_HOME, ""),
     )
     .unwrap()
+}
+
+pub fn denied_by(verdict: &Verdict, rule: Rule) {
+    assert_eq!(
+        verdict.decision(),
+        Decision::Denied,
+        "{:?}",
+        verdict.findings()
+    );
+    assert!(
+        verdict.has(rule),
+        "{rule:?} not in {:?}",
+        verdict.findings()
+    );
+    assert!(!verdict.is_quarantined());
+}
+
+pub fn needs_approval_by(verdict: &Verdict, rule: Rule) {
+    assert_eq!(
+        verdict.decision(),
+        Decision::RequiresApproval,
+        "{:?}",
+        verdict.findings()
+    );
+    assert!(
+        verdict.has(rule),
+        "{rule:?} not in {:?}",
+        verdict.findings()
+    );
+}
+
+pub fn move_to(destination: &str) -> OperationRequest {
+    OperationRequest::Move {
+        destination: destination.to_owned(),
+    }
 }
 
 pub fn id(text: &str) -> Id {
