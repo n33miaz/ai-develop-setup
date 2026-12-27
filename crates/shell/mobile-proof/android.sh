@@ -54,10 +54,29 @@ for node in ET.parse(sys.argv[1]).iter("node"):
         break
 PY
 }
-# The capture can end well and leave an error message in the file: only the PNG signature tells.
+# The capture can end well and leave an error message or part of a picture: the PNG is read to its end.
 picture() {
-  adb exec-out screencap -p >"$out/$1.png" &&
-    [ "$(head -c 8 "$out/$1.png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]
+  adb exec-out screencap -p >"$out/$1.png" && python3 - "$out/$1.png" <<'PY'
+import struct
+import sys
+import zlib
+
+data = open(sys.argv[1], "rb").read()
+at, kind, pixels = 8, b"", b""
+try:
+    if data[:at] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("no PNG signature")
+    while kind != b"IEND":
+        size, kind = struct.unpack_from(">I4s", data, at)
+        body = data[at + 8 : at + 8 + size]
+        if struct.unpack_from(">I", data, at + 8 + size)[0] != zlib.crc32(kind + body):
+            raise ValueError("damaged PNG")
+        pixels += body if kind == b"IDAT" else b""
+        at += 12 + size
+    zlib.decompress(pixels)
+except (ValueError, struct.error, zlib.error) as error:
+    sys.exit(f"cannot read {sys.argv[1]}: {error}")
+PY
 }
 # Where each text of the last dump sits, and the areas the system covers, in pixels.
 layout() {
@@ -196,7 +215,7 @@ PY
 touch_terminal() {
   local width height
   read -r width height < <(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+)/\1 \2/')
-  adb shell input tap $((width / 2)) $((height * 7 / 10)) || true
+  adb shell input tap $((width / 2)) $((height * 7 / 10))
   sleep 3
   picture touch-terminal
   report "keyboard after touching the terminal: $(adb shell dumpsys input_method | tr -d '\r' | grep -o 'mInputShown=[a-z]*' | sort -u | xargs)"

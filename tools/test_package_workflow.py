@@ -167,6 +167,7 @@ class EveryWorkflowTest(unittest.TestCase):
             '    paths:\n      - "a\\x62"',
             "    paths:",
             "    paths:\n      ? a",
+            "    paths:\n    - a\n    -\n      b",
         ):
             with self.subTest(block), self.assertRaises(ValueError):
                 trigger_paths(with_paths(block))
@@ -412,6 +413,15 @@ class EveryWorkflowTest(unittest.TestCase):
                 self.assertEqual(self.cache_step(step % "false"), [("one.yml", "one", "k")])
                 self.assertEqual(self.cache_step(step % "true"), [])
 
+    def test_the_name_of_the_action_in_a_command_is_not_a_cache(self):
+        for step in (
+            '      - run: echo "Swatinem/rust-cache@abc"\n',
+            "      - name: Swatinem/rust-cache@abc\n        run: |\n          uses: Swatinem/rust-cache@abc\n",
+            "      - uses: other/action@abc\n        with:\n          text: Swatinem/rust-cache@abc\n",
+        ):
+            with self.subTest(step):
+                self.assertEqual(self.cache_step(step), [])
+
     def test_a_rust_cache_in_any_case_is_found(self):
         for action in ("swatinem/rust-cache", "SWATINEM/Rust-Cache"):
             with self.subTest(action):
@@ -427,6 +437,9 @@ class EveryWorkflowTest(unittest.TestCase):
             "alias of an action": "      - uses: *cache\n",
             "step in one line": "      - {uses: Swatinem/rust-cache@abc, with: {save-if: false}}\n",
             "dash alone in its line": "      - run: x\n      -\n        uses: Swatinem/rust-cache@abc\n",
+            "action in lines": "      - uses: >-\n          Swatinem/rust-cache@abc\n",
+            "action below the key": "      - uses:\n          Swatinem/rust-cache@abc\n",
+            "neither an action nor a command": "      - name: x\n",
             "never saves": f"{uses}        with:\n          shared-key: k\n          lookup-only: true\n",
             "other input": f"{uses}        with:\n          prefix-key: k\n",
             "value in lines": f"{uses}        with:\n          save-if: >-\n            false\n",
