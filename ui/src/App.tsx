@@ -237,7 +237,7 @@ export function App({
       const noteDropped = (event: FocusEvent) => {
         const target = event.target as Element
         // Quem ainda aparece na tela perdeu o foco por outro motivo.
-        dropped = isCompact() === heard || target.checkVisibility() ? null : target
+        dropped = isCompact() === heard || target.getClientRects().length ? null : target
       }
       document.addEventListener('focusout', noteDropped)
       const stop = subscribeCompact(() => {

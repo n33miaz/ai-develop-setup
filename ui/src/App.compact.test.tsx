@@ -5,10 +5,11 @@ import { createFakeCoreClient } from './api'
 import { App } from './App'
 import { createTranslator, I18nContext } from './i18n'
 
-// jsdom has no `checkVisibility`.
+// jsdom has no layout: without this no element has boxes.
 beforeAll(() => {
-  Element.prototype.checkVisibility = function () {
-    return this.closest('[hidden], [style*="display: none"]') === null
+  Element.prototype.getClientRects = function () {
+    const boxes = this.closest('[hidden], [style*="display: none"]') ? [] : [new DOMRect()]
+    return boxes as unknown as DOMRectList
   }
 })
 
