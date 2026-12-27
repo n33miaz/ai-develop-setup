@@ -66,5 +66,5 @@ Critérios comuns a todo cenário de recusa: em `--installer-apply`, código de 
 
 ```text
 cargo test -p ads-launcher -j 2
-python tools/test_build_package.py
+python -m unittest discover -s tools -p "test_build_package*.py"
 ```

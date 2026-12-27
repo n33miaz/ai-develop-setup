@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
-from test_build_package import LAUNCHER_REFUSED  # noqa: E402
+from build_package_testkit import LAUNCHER_REFUSED  # noqa: E402
 from test_release import CONFIG  # noqa: E402
 from workflow_testkit import ROOT, WORKFLOWS, bash_path, run_bodies, workflow_jobs, write_grants  # noqa: E402
 
