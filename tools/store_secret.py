@@ -25,9 +25,11 @@ import machine_facts as facts
 UNKNOWN_OUTCOME = 3
 SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# The strict encoder runs over the whole text at once: a console writer would hold back an
+# unpaired surrogate at the end instead of failing.
 READ_CLIPBOARD = (
-    "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; "
-    "[Console]::Out.Write((Get-Clipboard -Raw))"
+    "$bytes = (New-Object Text.UTF8Encoding $false, $true).GetBytes([string](Get-Clipboard -Raw)); "
+    "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)"
 )
 CHANGED = 10
 # The text read before comes through stdin in Base64, which no console code page alters.

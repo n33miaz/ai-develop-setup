@@ -208,5 +208,37 @@ class ClearIfSameTests(unittest.TestCase):
                 self.assertEqual(self.clear("tok_x", now), (ss.CHANGED, b""))
 
 
+@unittest.skipUnless(HAS_PS51, "needs Windows PowerShell 5.1")
+class ReadClipboardTests(unittest.TestCase):
+    """The real script over a function in place of the clipboard, which is never touched."""
+
+    def read(self, text):
+        units = text.encode("utf-16-le", "surrogatepass")
+        codes = ",".join(str(int.from_bytes(units[at:at + 2], "little")) for at in range(0, len(units), 2))
+        script = "function Get-Clipboard { param([switch]$Raw) -join [char[]]@(%s) }; %s" % (
+            codes, ss.READ_CLIPBOARD)
+        settings = {"powershell": facts.find_program("powershell.exe"), "timeout_seconds": 60}
+        return ss.run(ss.clipboard_command(script, settings), settings)
+
+    def test_text_is_read_unchanged(self):
+        for text in ("", "tok_x\r\n", "\ufeff caf\u00e9 \U0001f511 \ufffd"):
+            with self.subTest(text=ascii(text)):
+                done = self.read(text)
+                self.assertEqual((done.returncode, done.stdout), (0, text.encode("utf-8")))
+
+    def test_text_that_utf8_cannot_hold_is_refused(self):
+        for text in ("tok_\ud83dxxxx", "tok_xxxx\ud83d", "\udd11tok_xxxx"):
+            with self.subTest(text=ascii(text)):
+                done, out = self.read(text), io.StringIO()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(done.stdout, b"")
+                for part in (b"tok_", b"xxxx"):
+                    self.assertNotIn(part, done.stderr)
+                with contextlib.redirect_stderr(out):
+                    code = ss.store("TOKEN", None, None, facts.load_config()["secret"], lambda *_: done)
+                self.assertEqual(code, 2)
+                self.assertIn("clipboard could not be read", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
