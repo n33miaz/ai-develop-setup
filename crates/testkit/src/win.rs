@@ -99,6 +99,12 @@ impl Drop for LocalMemory {
     }
 }
 
+/// The system error with the whole `HRESULT` as its code. The conversion `windows` offers keeps
+/// only the Win32 part, which changes the number and the kind callers see.
+fn hresult_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(error.code().0)
+}
+
 /// What `restrict_own_process` closes to every other process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restricted {
@@ -127,7 +133,8 @@ pub fn restrict_own_process(part: Restricted) -> io::Result<()> {
             &raw mut descriptor,
             None,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     let _memory = LocalMemory(descriptor.0);
     let mut present = windows::core::BOOL::default();
     let mut defaulted = windows::core::BOOL::default();
@@ -140,7 +147,8 @@ pub fn restrict_own_process(part: Restricted) -> io::Result<()> {
             &raw mut list,
             &raw mut defaulted,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
 
     // SAFETY: the call only returns the pseudo handle of the current process, always valid.
     let current = unsafe { GetCurrentProcess() };
@@ -150,7 +158,7 @@ pub fn restrict_own_process(part: Restricted) -> io::Result<()> {
         Restricted::Token => {
             let mut raw = HANDLE::default();
             // SAFETY: the pseudo handle is always valid; `raw` outlives the call.
-            unsafe { OpenProcessToken(current, WRITE_DAC, &raw mut raw) }?;
+            unsafe { OpenProcessToken(current, WRITE_DAC, &raw mut raw) }.map_err(hresult_error)?;
             // SAFETY: `raw` was just opened, is valid and has no other owner.
             token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
             HANDLE(token.as_raw_handle())

@@ -37,6 +37,12 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
+/// The system error with the whole `HRESULT` as its code. The conversion `windows` offers keeps
+/// only the Win32 part, which changes the number and the kind callers see.
+fn hresult_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(error.code().0)
+}
+
 /// Exit code given to the processes of a terminated job.
 const TERMINATED_EXIT_CODE: u32 = 1;
 
@@ -60,7 +66,7 @@ pub struct JobObject {
 impl JobObject {
     pub fn kill_on_close() -> io::Result<Self> {
         // SAFETY: no security attributes and no name; the call only returns a new handle.
-        let raw = unsafe { CreateJobObjectW(None, PCWSTR::null()) }?;
+        let raw = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(hresult_error)?;
         // SAFETY: `raw` was just created, is valid and has no other owner.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
         let job = Self { handle };
@@ -75,14 +81,15 @@ impl JobObject {
                 (&raw const info).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
-        }?;
+        }
+        .map_err(hresult_error)?;
         Ok(job)
     }
 
     /// Adds a process, and with it every process it starts from now on.
     pub fn assign(&self, process: RawHandle) -> io::Result<()> {
         // SAFETY: the job handle is owned by `self`; the caller's process handle is only read.
-        unsafe { AssignProcessToJobObject(self.raw(), HANDLE(process)) }?;
+        unsafe { AssignProcessToJobObject(self.raw(), HANDLE(process)) }.map_err(hresult_error)?;
         Ok(())
     }
 
@@ -129,7 +136,7 @@ pub struct ProcessProbe {
 impl ProcessProbe {
     pub fn open(id: u32) -> io::Result<Self> {
         // SAFETY: the call opens a non-inheritable handle with wait access only.
-        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }?;
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }.map_err(hresult_error)?;
         // SAFETY: `raw` was just opened, is valid and has no other owner.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
         Ok(Self { id, handle })
@@ -156,7 +163,7 @@ impl ProcessProbe {
 pub fn own_handle_count() -> io::Result<u32> {
     let mut count = 0_u32;
     // SAFETY: the pseudo handle of the current process is always valid; `count` outlives the call.
-    unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) }?;
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) }.map_err(hresult_error)?;
     Ok(count)
 }
 
@@ -169,7 +176,7 @@ pub struct ProcessEntry {
 /// Every process alive in the system right now, with its parent.
 pub fn process_table() -> io::Result<Vec<ProcessEntry>> {
     // SAFETY: the call only returns a new snapshot handle.
-    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?;
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(hresult_error)?;
     // SAFETY: `raw` was just created, is valid and has no other owner.
     let snapshot = unsafe { OwnedHandle::from_raw_handle(raw.0) };
     let snapshot = HANDLE(snapshot.as_raw_handle());
@@ -215,7 +222,7 @@ fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = PWSTR::null();
     // SAFETY: the caller keeps the memory `sid` points to alive during the call; `text`
     // receives a new string.
-    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }?;
+    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }.map_err(hresult_error)?;
     take_text(text)
 }
 
@@ -223,7 +230,7 @@ fn sid_text(sid: PSID) -> io::Result<String> {
 fn process_token(process: HANDLE) -> io::Result<OwnedHandle> {
     let mut token = HANDLE::default();
     // SAFETY: the caller's process handle is only read; `token` outlives the call.
-    unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }?;
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.map_err(hresult_error)?;
     // SAFETY: `token` was just opened, is valid and has no other owner.
     Ok(unsafe { OwnedHandle::from_raw_handle(token.0) })
 }
@@ -247,7 +254,8 @@ fn token_sid(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<
             size_of_val(&buffer) as u32,
             &raw mut written,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     // SAFETY: the call succeeded, so the buffer starts with an aligned, initialized
     // `TOKEN_USER` or `TOKEN_OWNER`; both begin with the pointer to the identifier, which
     // points into `buffer`.
@@ -355,7 +363,7 @@ fn pipe_server_after(
     checked(
         &mut after,
         PipeQuery::ServerProcess,
-        found.map_err(io::Error::from),
+        found.map_err(hresult_error),
     )?;
     // SAFETY: the call only returns a new handle, with the least access that reads a token.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }
@@ -363,7 +371,7 @@ fn pipe_server_after(
             // SAFETY: `raw` was just opened, is valid and has no other owner.
             unsafe { OwnedHandle::from_raw_handle(raw.0) }
         })
-        .map_err(io::Error::from);
+        .map_err(hresult_error);
     let process = checked(&mut after, PipeQuery::OpenProcess, process)?;
     let token = process_token(HANDLE(process.as_raw_handle()));
     let token = checked(&mut after, PipeQuery::OpenToken, token)?;
@@ -464,7 +472,8 @@ pub fn create_user_pipe(name: &str, user_sid: &str, first: bool) -> io::Result<N
             &raw mut descriptor,
             None,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     let _memory = LocalMemory(descriptor.0);
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -511,7 +520,8 @@ pub fn access_list_text(handle: RawHandle) -> io::Result<String> {
             &raw mut text,
             None,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     take_text(text)
 }
 
@@ -583,6 +593,24 @@ mod tests {
             default_owner: String::new(),
         };
         assert!(!is_own_server(&nobody, &server("", "")));
+    }
+
+    #[test]
+    fn a_failed_call_keeps_the_whole_result_code() {
+        // The process id 0 is never opened: `ERROR_INVALID_PARAMETER` as an `HRESULT`.
+        let error = ProcessProbe::open(0).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(0x8007_0057_u32 as i32));
+    }
+
+    #[test]
+    fn a_pipe_query_keeps_the_whole_result_code() {
+        use std::os::windows::io::AsRawHandle;
+
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let error = pipe_server(file.as_raw_handle()).unwrap_err();
+        let failed = error.get_ref().unwrap().downcast_ref::<PipeQueryFailed>();
+        let code = failed.unwrap().source.raw_os_error().unwrap();
+        assert_eq!(code as u32 >> 16, 0x8007, "{error}");
     }
 
     #[test]
