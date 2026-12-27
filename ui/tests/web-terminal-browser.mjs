@@ -462,9 +462,17 @@ async function checkSafeArea({ send, evaluate }) {
   await checkTabOrder('Tab from the skip link in a wide window')
   await evaluate(`document.querySelector('nav').focus()`)
   await check('Narrow again', [360, 560], { top: 0, right: 0, bottom: 0, left: 0 }, [header])
-  assert.ok(
-    await evaluate(`document.activeElement === document.querySelector('header button')`),
-    'The focus must go to the menu button when the menu hides',
+  // The page may hear of the new width after its size already changed.
+  await until(
+    () => evaluate(`document.activeElement === document.querySelector('header button')`),
+    'Focus on the menu button when the menu hides',
+    30,
+  )
+  await check('Wide again', [844, 390], sideways, [header])
+  await until(
+    () => evaluate(`document.activeElement === document.querySelector('nav')`),
+    'Focus on the menu when its button hides',
+    30,
   )
 
   await send('Emulation.setSafeAreaInsetsOverride', { insets: {} })

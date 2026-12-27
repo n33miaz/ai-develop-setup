@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { flushSync } from 'react-dom'
 
 import {
   decodeBase64,
@@ -221,17 +222,40 @@ export function App({
   const { preference, cycle } = useTheme()
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   // Antes de esconder o menu: um elemento focado que recebe `hidden` perde o foco na hora.
-  const releaseMenuFocus = useCallback(() => {
-    if (document.getElementById(sidebarId)?.contains(document.activeElement))
-      menuButtonRef.current?.focus()
-  }, [sidebarId])
+  const releaseMenuFocus = useCallback(
+    (focused: Node | null = document.activeElement) => {
+      if (document.getElementById(sidebarId)?.contains(focused)) menuButtonRef.current?.focus()
+    },
+    [sidebarId],
+  )
   const subscribeWidth = useCallback(
-    (onChange: () => void) =>
-      subscribeCompact(() => {
-        if (isCompact()) releaseMenuFocus()
-        onChange()
-      }),
-    [releaseMenuFocus],
+    (onChange: () => void) => {
+      // O que a nova largura esconde pode perder o foco antes do aviso da mudança. O `onBlur` do
+      // React não serve: ele não recebe o que acontece enquanto o próprio React esconde o menu.
+      let heard = isCompact()
+      let dropped: Node | null = null
+      const noteDropped = (event: FocusEvent) => {
+        const target = event.target as Element
+        // Quem ainda aparece na tela perdeu o foco por outro motivo.
+        dropped = isCompact() === heard || target.getClientRects().length ? null : target
+      }
+      document.addEventListener('focusout', noteDropped)
+      const stop = subscribeCompact(() => {
+        const { activeElement, body } = document
+        const focused = activeElement === body ? dropped : activeElement
+        heard = isCompact()
+        dropped = null
+        if (heard) releaseMenuFocus(focused)
+        // O menu só aceita o foco depois de aparecer.
+        flushSync(onChange)
+        if (!heard && focused === menuButtonRef.current) document.getElementById(sidebarId)?.focus()
+      })
+      return () => {
+        document.removeEventListener('focusout', noteDropped)
+        stop()
+      }
+    },
+    [releaseMenuFocus, sidebarId],
   )
   const compact = useSyncExternalStore(subscribeWidth, isCompact)
   const [menuOpen, setMenuOpen] = useState(false)
