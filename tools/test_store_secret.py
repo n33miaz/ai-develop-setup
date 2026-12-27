@@ -1,4 +1,3 @@
-import base64
 import contextlib
 import io
 import os
@@ -16,6 +15,7 @@ import machine_facts as facts
 import store_secret as ss
 
 VALUE = "tok_" + "x" * 20
+COPY = b"41"
 
 
 def done(code=0, stdout=b"", stderr=b""):
@@ -26,7 +26,7 @@ class Fake:
     """Stands in for the clipboard and gh."""
 
     def __init__(self, clipboard=VALUE, read=None, gh=done(), clear=done()):
-        self.read = read or done(stdout=clipboard.encode("utf-8"))
+        self.read = read or done(stdout=COPY + b"\n" + clipboard.encode("utf-8"))
         self.gh, self.clear = gh, clear
         self.calls = []
 
@@ -77,7 +77,7 @@ class StoreTests(unittest.TestCase):
                 self.assertTrue(fake.sent()[0][1] == b"\xef\xbb\xbf" + VALUE.encode())
 
     def test_undecodable_clipboard_is_refused_instead_of_altered(self):
-        fake = Fake(read=done(stdout=VALUE.encode() + b"\xff"))
+        fake = Fake(read=done(stdout=COPY + b"\n" + VALUE.encode() + b"\xff"))
         code, out = self.store(fake)
         self.assertEqual(code, 2)
         self.assertIn("nothing was stored", out)
@@ -106,15 +106,12 @@ class StoreTests(unittest.TestCase):
         self.store(fake, clear_on_failure=True)
         self.assertTrue(fake.cleared())
 
-    def test_clipboard_is_compared_and_cleared_in_one_call(self):
-        copied = f" {VALUE}\r\n"
-        fake = Fake(clipboard=copied)
+    def test_clipboard_is_cleared_in_one_call_by_the_number_of_the_copy(self):
+        fake = Fake(clipboard=f" {VALUE}\r\n")
         self.assertEqual(self.store(fake)[0], 0)
         self.assertEqual(len(fake.calls), 3)
-        self.assertIs(fake.calls[-1][1], fake.cleared()[0])
-        encoded = fake.cleared()[0]
-        self.assertTrue(base64.b64decode(encoded) == copied.encode())
-        self.assertFalse(any(encoded.decode() in part for argv, _ in fake.calls for part in argv))
+        self.assertEqual(fake.cleared(), [COPY])
+        self.assertEqual(fake.calls[-1][1], COPY)
 
     def test_clipboard_that_changed_is_reported_and_left(self):
         for gh, code in ((done(), 0), (done(1), 1), (done(None), ss.UNKNOWN_OUTCOME)):
@@ -185,9 +182,12 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(bool(fake.cleared()), clear_on_failure)
 
     def test_unreadable_clipboard_stores_nothing(self):
-        fake = Fake(read=done(1))
-        self.assertEqual(self.store(fake)[0], 2)
-        self.assertEqual(fake.sent(), [])
+        for read in (done(1), done(), None):
+            with self.subTest(read=read):
+                fake = Fake()
+                fake.read = read
+                self.assertEqual(self.store(fake)[0], 2)
+                self.assertEqual(fake.sent(), [])
 
     def test_failed_clear_is_not_reported_as_success(self):
         for clear in (done(1), done(None), None):

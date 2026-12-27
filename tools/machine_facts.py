@@ -16,11 +16,12 @@ import subprocess
 import sys
 import threading
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePath
 
 CONFIG = Path(__file__).resolve().parent.parent / "defaults" / "machine-facts.toml"
 UNKNOWN = "unknown"
 OMITTED = "(lines omitted: size cap)"
+SMALLEST_CAP = len(OMITTED) + 1
 PROBE_ARG = "/ads-probe"
 POINTER = "Machine facts: read %s before writing shell commands for this machine."
 PS_PROBE = "'{0} {1}' -f $PSVersionTable.PSVersion, [Console]::OutputEncoding.WebName"
@@ -66,7 +67,10 @@ SECONDS = (
 )
 SETTING_RULES = {
     "sheet": {
-        "max_bytes": COUNT,
+        "max_bytes": (
+            lambda value: type(value) is int and value >= SMALLEST_CAP,
+            f"a whole number of at least {SMALLEST_CAP}, the size of the mark of a cut sheet",
+        ),
         "timeout_seconds": SECONDS,
         "git_bash": (is_text, "a program name, an absolute path or empty"),
     },
@@ -82,7 +86,13 @@ SETTING_RULES = {
         "clear_on_failure": FLAG,
     },
 }
-TRAP_KEYS = ("os", "text", "source", "date")
+FILLED = (is_filled, "a text that is not empty")
+TRAP_RULES = {
+    "os": (lambda value: value in ("windows", "posix", "any"), "windows, posix or any"),
+    "text": FILLED,
+    "source": FILLED,
+    "date": FILLED,
+}
 
 
 def load_table(path, name, **given):
@@ -103,10 +113,12 @@ def load_table(path, name, **given):
 
 def load_traps(path):
     traps = load_config(path).get("traps", [])
-    if not isinstance(traps, list) or not all(
-        isinstance(trap, dict) and all(key in trap for key in TRAP_KEYS) for trap in traps
-    ):
-        raise ValueError("traps must be a list of tables with " + ", ".join(TRAP_KEYS))
+    if not isinstance(traps, list) or not all(isinstance(trap, dict) for trap in traps):
+        raise ValueError(f"{path}: traps must be a list of tables with " + ", ".join(TRAP_RULES))
+    for trap in traps:
+        for key, (accepts, expected) in TRAP_RULES.items():
+            if not accepts(trap.get(key)):
+                raise ValueError(f"{path}: traps.{key} must be {expected}")
     return traps
 
 
@@ -126,10 +138,15 @@ def run(argv, timeout):
     return lines[0].strip() if done.returncode == 0 and lines else None
 
 
+def is_absolute(path):
+    # Not `os.path.isabs`: before Python 3.13 it accepts `\tools`, at the root of the current drive.
+    return PurePath(path).is_absolute()
+
+
 def split_path(value, separator=os.pathsep):
     # Relative entries are dropped: they would resolve against the current folder.
     entries = (entry.strip().strip('"') for entry in value.split(separator))
-    return [entry for entry in entries if entry and os.path.isabs(entry)]
+    return [entry for entry in entries if is_absolute(entry)]
 
 
 def human_path():
@@ -171,7 +188,7 @@ def find_program(name):
     Run this path, not the name: Windows looks a bare name up in the current folder first.
     """
     folder, base = os.path.split(name)
-    if not base or (folder and not os.path.isabs(name)):
+    if not base or (folder and not is_absolute(name)):
         return None
     known = [ext for ext in extensions(os.name == "nt") if ext]
     exts = [""] if not known or os.path.splitext(base)[1].lower() in known else known
@@ -290,7 +307,7 @@ def render(lines, max_bytes):
     text = "".join(line + "\n" for line in lines)
     if len(text.encode("utf-8")) <= max_bytes:
         return text
-    kept, size = [], len(OMITTED) + 1
+    kept, size = [], SMALLEST_CAP
     for line in lines:
         size += len(line.encode("utf-8")) + 1
         if size > max_bytes:

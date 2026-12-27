@@ -1,7 +1,7 @@
 """Store the secret in the clipboard as a GitHub Actions secret, without printing it.
 
 Checks length and prefix, sends the value to `gh secret set` through stdin and clears the
-clipboard if it still holds that text. Meant for the human's own console, where a pasted value
+clipboard if it still holds that copy. Meant for the human's own console, where a pasted value
 can arrive cut. Parameters live in the `[secret]` table of `defaults/machine-facts.toml`; see
 `docs/machine-facts.md`.
 
@@ -13,7 +13,6 @@ clipboard; 3 gh did not finish in time, so the secret may or may not have been s
 """
 
 import argparse
-import base64
 import os
 import re
 import subprocess
@@ -25,19 +24,29 @@ import machine_facts as facts
 UNKNOWN_OUTCOME = 3
 SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Windows gives a new number to every copy, whatever its formats.
+COPY_NUMBER = (
+    "$clip = Add-Type -PassThru -Namespace Ads -Name Clip -MemberDefinition "
+    "'[DllImport(\"user32.dll\")] public static extern uint GetClipboardSequenceNumber();'; "
+)
+# Writes the number of the copy, a line feed and the text. The first read makes the program that
+# copied deliver a text it only promised, which raises the number; a copy made after the number is
+# taken counts as another one. The number 0 means no access to the clipboard.
 # The strict encoder runs over the whole text at once: a console writer would hold back an
 # unpaired surrogate at the end instead of failing.
-READ_CLIPBOARD = (
-    "$bytes = (New-Object Text.UTF8Encoding $false, $true).GetBytes([string](Get-Clipboard -Raw)); "
+READ_CLIPBOARD = COPY_NUMBER + (
+    "$null = Get-Clipboard -Raw; "
+    "$copy = $clip::GetClipboardSequenceNumber(); if ($copy -eq 0) { exit 1 }; "
+    "$bytes = (New-Object Text.UTF8Encoding $false, $true).GetBytes("
+    "[string]$copy + [char]10 + [string](Get-Clipboard -Raw)); "
     "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)"
 )
 CHANGED = 10
-# The text read before comes through stdin in Base64, which no console code page alters.
-CLEAR_IF_SAME = (
-    "$before = @($input) -join ''; "
-    "$now = [Text.Encoding]::UTF8.GetBytes([string](Get-Clipboard -Raw)); "
-    f"if ([Convert]::ToBase64String($now) -cne $before) {{ exit {CHANGED} }}; "
-    "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::Clear()"
+# The number of the copy that was read comes through stdin.
+CLEAR_IF_SAME = COPY_NUMBER + (
+    "Add-Type -AssemblyName System.Windows.Forms; $before = [uint32](@($input) -join ''); "
+    f"if ($clip::GetClipboardSequenceNumber() -ne $before) {{ exit {CHANGED} }}; "
+    "[Windows.Forms.Clipboard]::Clear()"
 )
 
 
@@ -115,12 +124,13 @@ def store(name, repo, prefix, settings, runner=run, git_dir=None):
               file=sys.stderr)
         return 2
     read = runner(clipboard_command(READ_CLIPBOARD, settings), settings)
-    if read is None or read.returncode != 0:
+    copy, _, data = read.stdout.partition(b"\n") if read else (b"", b"", b"")
+    if not copy or read.returncode != 0:
         print("The clipboard could not be read; nothing was stored.", file=sys.stderr)
         return 2
     try:
         # A leading U+FEFF is part of the copied text: READ_CLIPBOARD writes no byte order mark.
-        value = read.stdout.decode("utf-8")
+        value = data.decode("utf-8")
     except UnicodeDecodeError:
         print("The clipboard text could not be decoded; nothing was stored.", file=sys.stderr)
         return 2
@@ -132,8 +142,8 @@ def store(name, repo, prefix, settings, runner=run, git_dir=None):
         value = value.strip()
 
     def clear():
-        """Clear the clipboard if it still holds the text read; False when it needs the human."""
-        done = runner(clipboard_command(CLEAR_IF_SAME, settings), settings, base64.b64encode(read.stdout))
+        """Clear the clipboard if it still holds the copy read; False when it needs the human."""
+        done = runner(clipboard_command(CLEAR_IF_SAME, settings), settings, copy)
         if done is not None and done.returncode == CHANGED:
             print("The clipboard changed since it was read and was left as it is.", file=sys.stderr)
             return True
@@ -146,7 +156,7 @@ def store(name, repo, prefix, settings, runner=run, git_dir=None):
     def fail(reason, outcome="nothing was stored", code=1):
         print(f"{reason}; {outcome}.", file=sys.stderr)
         # Without text the clipboard may hold something else, such as an image.
-        if read.stdout and settings["clear_on_failure"]:
+        if data and settings["clear_on_failure"]:
             clear()
         elif value:
             print("The clipboard was left as it is.", file=sys.stderr)

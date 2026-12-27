@@ -1,4 +1,3 @@
-import base64
 import contextlib
 import io
 import os
@@ -191,49 +190,68 @@ class LiveTests(TempDirTest):
 
 # Here and not in test_store_secret.py: this is the file the Windows job runs.
 @unittest.skipUnless(HAS_PS51, "needs Windows PowerShell 5.1")
-class ClearIfSameTests(unittest.TestCase):
-    """The real script over a function in place of the clipboard, which is never touched."""
+class ClipboardScriptTests(unittest.TestCase):
+    """The real scripts over stand-ins for the clipboard, which is never touched."""
+
+    def run_script(self, script, data=None):
+        settings = {"powershell": facts.find_program("powershell.exe"), "timeout_seconds": 60}
+        return ss.run(ss.clipboard_command(script, settings), settings, data)
+
+    def with_number(self, script, number):
+        """`script` with a stand-in for the number that Windows gives to each copy."""
+        self.assertEqual(script.count(ss.COPY_NUMBER), 1)
+        return "class Clip { static [uint32]$Number = %d; static [uint32] GetClipboardSequenceNumber() " \
+            "{ return [Clip]::Number } }; %s" % (number, script.replace(ss.COPY_NUMBER, "$clip = [Clip]; "))
 
     def clear(self, before, now):
         real = "[Windows.Forms.Clipboard]::Clear()"
         self.assertEqual(ss.CLEAR_IF_SAME.count(real), 1)
-        encoded = base64.b64encode(now.encode("utf-8")).decode("ascii")
-        content = f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
-        script = "function Get-Clipboard { param([switch]$Raw) %s }; %s" % (
-            content, ss.CLEAR_IF_SAME.replace(real, "'cleared'"))
-        settings = {"powershell": facts.find_program("powershell.exe"), "timeout_seconds": 60}
-        done = ss.run(ss.clipboard_command(script, settings), settings, base64.b64encode(before.encode("utf-8")))
+        forms = "Add-Type -AssemblyName System.Windows.Forms; "
+        self.assertEqual(ss.CLEAR_IF_SAME.count(forms), 1)
+        script = ss.CLEAR_IF_SAME.replace(forms, "").replace(real, "'cleared'")
+        done = self.run_script(self.with_number(script, now), str(before).encode("ascii"))
         return done.returncode, done.stdout.strip()
 
-    def test_same_text_is_cleared(self):
-        # The stand-in puts the text in the command line, which Windows limits to 32767 characters.
-        for text in ("tok_" + "x" * 20, "\ufeff caf\u00e9 \U0001f511\r\n", "x" * 20000):
-            with self.subTest(length=len(text)):
-                self.assertEqual(self.clear(text, text), (0, b"cleared"))
-
-    def test_other_text_is_left(self):
-        for now in ("TOK_x", "tok_x ", "\ufefftok_x", ""):
-            with self.subTest(now=now):
-                self.assertEqual(self.clear("tok_x", now), (ss.CHANGED, b""))
-
-
-@unittest.skipUnless(HAS_PS51, "needs Windows PowerShell 5.1")
-class ReadClipboardTests(unittest.TestCase):
-    """The real script over a function in place of the clipboard, which is never touched."""
-
-    def read(self, text):
+    def read(self, text, number=41, on_first_read=""):
         units = text.encode("utf-16-le", "surrogatepass")
         codes = ",".join(str(int.from_bytes(units[at:at + 2], "little")) for at in range(0, len(units), 2))
-        script = "function Get-Clipboard { param([switch]$Raw) -join [char[]]@(%s) }; %s" % (
-            codes, ss.READ_CLIPBOARD)
-        settings = {"powershell": facts.find_program("powershell.exe"), "timeout_seconds": 60}
-        return ss.run(ss.clipboard_command(script, settings), settings)
+        script = "function Get-Clipboard { param([switch]$Raw) %s; -join [char[]]@(%s) }; %s" % (
+            on_first_read, codes, ss.READ_CLIPBOARD)
+        return self.run_script(self.with_number(script, number))
 
-    def test_text_is_read_unchanged(self):
+    def test_number_of_the_copy_comes_from_windows(self):
+        if os.name != "nt":
+            self.skipTest("needs user32.dll")
+        # Prelink finds the function in the library without calling it.
+        done = self.run_script(ss.COPY_NUMBER + "[Runtime.InteropServices.Marshal]::Prelink("
+                               "$clip.GetMethod('GetClipboardSequenceNumber')); 'found'")
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, b"found"))
+
+    def test_same_copy_is_cleared(self):
+        for number in (1, 2**32 - 1):
+            with self.subTest(number=number):
+                self.assertEqual(self.clear(number, number), (0, b"cleared"))
+
+    def test_other_copy_is_left(self):
+        for now in (42, 40, 0):
+            with self.subTest(now=now):
+                self.assertEqual(self.clear(41, now), (ss.CHANGED, b""))
+
+    def test_text_is_read_unchanged_after_the_number_of_its_copy(self):
         for text in ("", "tok_x\r\n", "\ufeff caf\u00e9 \U0001f511 \ufffd"):
             with self.subTest(text=ascii(text)):
                 done = self.read(text)
-                self.assertEqual((done.returncode, done.stdout), (0, text.encode("utf-8")))
+                self.assertEqual((done.returncode, done.stdout), (0, b"41\n" + text.encode("utf-8")))
+
+    def test_number_is_taken_after_the_program_that_copied_delivers_the_text(self):
+        # Windows raises the number when a text that was only promised is delivered.
+        deliver = "if (-not $script:given) { $script:given = $true; [Clip]::Number++ }"
+        self.assertEqual(self.read("tok_x", on_first_read=deliver).stdout, b"42\ntok_x")
+
+    def test_clipboard_without_a_number_is_not_read(self):
+        done = self.read("tok_x", number=0)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, b"")
 
     def test_text_that_utf8_cannot_hold_is_refused(self):
         for text in ("tok_\ud83dxxxx", "tok_xxxx\ud83d", "\udd11tok_xxxx"):

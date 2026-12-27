@@ -71,6 +71,14 @@ class BinaryTests(TempDirTest):
         value = os.pathsep.join([".", "tools", "", '"%s"' % self.root])
         self.assertEqual(facts.split_path(value), [str(self.root)])
 
+    def test_path_from_the_root_of_the_current_drive_is_not_absolute_on_windows(self):
+        with mock.patch.object(os, "name", "nt"), \
+                mock.patch.object(facts, "resolve", side_effect=lambda base, folders, exts: folders):
+            kept = [r"C:\tools", "C:/tools", r"\\server\share\bin"]
+            self.assertEqual(facts.split_path(";".join([r"\tools", "/tools", "C:tools", *kept]), ";"), kept)
+            self.assertIsNone(facts.find_program("/tools/gh"))
+            self.assertEqual(facts.find_program("C:/tools/gh"), ["C:/tools"])
+
     def test_program_is_looked_up_only_in_absolute_path_entries(self):
         current, trusted = self.root / "current", self.root / "trusted"
         make_tool(current / "sub", "gh")
@@ -271,9 +279,26 @@ class MainTests(TempDirTest):
                 with self.subTest(table=table, key=key, value=value):
                     self.assertIn(f"{table}.{key} must be", self.refusal(f"[{table}]\n{key} = {value}\n"))
         self.assertIn("[sheet] must be a table", self.refusal('sheet = "text"\n'))
-        for traps in ('traps = "text"\n', '[[traps]]\nos = "any"\n'):
+        for traps in ('traps = "text"\n', "traps = [1]\n"):
             with self.subTest(traps=traps):
-                self.assertIn("traps must be", self.refusal(traps))
+                self.assertIn("config.toml: traps must be", self.refusal(traps))
+
+    def test_wrong_trap_is_refused_with_its_file_and_key(self):
+        valid = {"os": '"any"', "text": '"t"', "source": '"s"', "date": '"d"'}
+        cases = [(key, value) for key in valid for value in (None, "1", "false", '""', "[]")]
+        for key, value in [*cases, ("os", '"linux"')]:
+            trap = {**valid, key: value}
+            lines = [f"{name} = {text}" for name, text in trap.items() if text is not None]
+            with self.subTest(key=key, value=value):
+                out = self.refusal("\n".join(["[[traps]]", *lines]))
+                self.assertIn(f"config.toml: traps.{key} must be", out)
+
+    def test_smallest_cap_holds_the_mark_of_the_cut(self):
+        smallest = len(facts.OMITTED) + 1
+        self.assertIn(f"at least {smallest}", self.refusal("", "--max-bytes", str(smallest - 1)))
+        path = self.root / "config.toml"
+        self.assertEqual(facts.load_table(path, "sheet", max_bytes=smallest)["max_bytes"], smallest)
+        self.assertEqual(len(facts.render(["x" * 100], smallest).encode("utf-8")), smallest)
 
     def test_config_that_cannot_be_read_or_parsed_is_refused_with_its_name(self):
         cases = {"absent.toml": None, "folder.toml": None, "broken.toml": b"traps = [", "bytes.toml": b"\xff"}
