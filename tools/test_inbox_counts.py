@@ -8,7 +8,7 @@ import re
 from unittest import mock
 
 import inbox
-from test_inbox import ROOT, InboxCase
+from inbox_testkit import ROOT, InboxCase
 
 NOW = datetime.datetime(2030, 1, 10, 1, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=3)))
 
