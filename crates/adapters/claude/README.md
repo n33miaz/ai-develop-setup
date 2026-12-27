@@ -134,13 +134,28 @@ conferida até alguém o configurar.
 | `--role` | `coordinator`, `worker`, `audit` ou `one_off`. | obrigatória |
 | `--can-publish` | `true` ou `false`. | `can_publish` da política |
 | `--policy` | Arquivo completo no formato de [`role-check.toml`](../../../defaults/role-check.toml), com caminho absoluto. | o arquivo do produto |
+| `--events` | Pasta do registro de eventos, com caminho absoluto. | sem registro |
+| `--instructions` | Arquivo completo no formato de [`instructions.toml`](../../../defaults/instructions.toml), com caminho absoluto, de onde vêm as `restricted_paths`. Obrigatória para registrar. | sem registro |
 
 - Regra em `deny` responde com `permissionDecision: "deny"` e a orientação; em `warn`,
   só com `additionalContext`, sem pular a confirmação do usuário. A resposta nomeia a
   regra, nunca o comando ou o caminho.
 - **Erro deixa passar.** Opção, política ou carga inválida ou acima de 16 MiB: stdout
   vazio, motivo no stderr e código 0.
-- Ainda não registra eventos. A resposta segue a
+- **Registro.** Com `--events` e `--instructions`, cada negação ou aviso acrescenta a
+  `role-events.jsonl`, na pasta dada, uma linha com o
+  [evento do núcleo](../../core/src/role_check/event.rs) em JSON (`at`, `role`, `rule`,
+  `mode`, `fragment`), que `summarize` conta. O trecho são as primeiras palavras do comando
+  ou a extensão do arquivo; o comando completo e os caminhos não são gravados. A pasta é
+  criada privada do usuário, e uma pasta ou um arquivo que outra conta alcança, ou de rede,
+  é recusado. Falha no registro sai no stderr e não muda a resposta nem o código.
+- **Pastas restritas** não são registradas, sem aviso: pasta atual ou arquivo editado
+  dentro de uma delas (links resolvidos), e comando que nomeia o caminho ou o nome da
+  pasta. Sem `cwd` na carga, ou com o que não se consegue resolver, também não se registra.
+- **Limites do registro.** Um comando que chega a uma pasta restrita por variável, curinga,
+  aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
+  sem rotação.
+- A resposta segue a
   [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026, e
   não foi exercitada numa sessão real.
 
@@ -154,4 +169,4 @@ de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
 conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
 próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
-programa do hook de papel com cargas sintéticas.
+programa do hook de papel e o registro de eventos com cargas sintéticas.

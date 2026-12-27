@@ -8,6 +8,7 @@ pub mod compaction_hook;
 pub mod config;
 pub mod launch;
 pub mod role_hook;
+pub mod role_log;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
 pub use config::{Claude, ClaudeConfig, ConfigError, Mode};

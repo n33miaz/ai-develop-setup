@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::policy::{Decision, Mode, Role, Rule};
 use crate::memory_event::redact;
@@ -70,7 +70,8 @@ pub enum Folder {
     Restricted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Serialized as one object of a line of the event log.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RoleEvent {
     /// Seconds since the Unix epoch.
     pub at: i64,
