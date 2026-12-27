@@ -13,19 +13,23 @@ pub mod search;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
+use ads_core::memory_layers::{BackupError, CaptureEvent, MemoryLayersPolicy};
+use ads_memory::backup::CopyError;
 use ads_memory::lock::{self, KEY_LOCK};
+use ads_memory::recovery::{Code, RecoveryError};
 use ads_memory::store::{Filter, MemoryError, Store};
-use ads_private_dir::ControlDir;
+use ads_private_dir::{ControlDir, LeftName};
 use serde::Deserialize;
 use serde::de::value::{Error, StrDeserializer};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use zeroize::Zeroizing;
 
 use crate::hook::{
     FOLDER_REFUSED, MemoryKey, NoKey, Recorder, Setup, folder_rule, policy, recorder, store_path,
@@ -94,16 +98,20 @@ struct Args {
     words: Vec<String>,
     values: BTreeMap<String, String>,
     json: bool,
+    /// `--code`: the recovery code is asked for.
+    code: bool,
 }
 
 impl Args {
-    /// Accepts what `usage` names: options with a value, `--json` and, with `<word>`, words.
+    /// Accepts what `usage` names: options with a value, `--json`, `--code` and
+    /// words: any number for `<word>...`, one for `<copy>`.
     fn parse(usage: &'static str, args: &[OsString]) -> Result<Self, Report> {
         let mut parsed = Self {
             usage,
             words: Vec::new(),
             values: BTreeMap::new(),
             json: false,
+            code: false,
         };
         let mut args = args.iter().map(|arg| arg.to_str().unwrap_or("--"));
         let named = |arg| {
@@ -112,9 +120,11 @@ impl Args {
                 .any(|name| name == arg)
         };
         while let Some(arg) = args.next() {
+            let takes_word = named("<word>...") || named("<copy>") && parsed.words.is_empty();
             match arg {
                 "--json" => parsed.json = true,
-                _ if !arg.starts_with("--") && named("<word>...") => parsed.words.push(arg.into()),
+                "--code" if named(arg) => parsed.code = true,
+                _ if !arg.starts_with("--") && takes_word => parsed.words.push(arg.into()),
                 _ if !arg.starts_with("--") || !named(arg) => {
                     return Err(parsed.bad("unknown argument"));
                 }
@@ -144,6 +154,12 @@ impl Args {
         let invalid = || self.bad(&format!("invalid {name}"));
         let value = self.values.get(name);
         value.map(|text| read(text).ok_or_else(invalid)).transpose()
+    }
+
+    fn absolute_path(&self, name: &str) -> Result<Option<PathBuf>, Report> {
+        self.read(name, |path| {
+            Some(PathBuf::from(path)).filter(|path| path.is_absolute())
+        })
     }
 
     /// The filter of the options, but the folder: only the store knows its project.
@@ -240,6 +256,111 @@ fn copies(memory: &Memory) -> (Option<usize>, String) {
 /// What to do when the recorder waits for a recovery code.
 const CODE_ADVICE: &str = "the recorder waits for a recovery code, which \
     `ads-memory recovery-code` makes";
+
+/// More than a code with any usual spacing. A longer line is a wrong text.
+const MAX_TYPED_BYTES: usize = 256;
+
+/// Asks once for a recovery code. `None` when nothing was typed; a line over the limit is
+/// `Mistyped`, as any other text that is no code.
+fn ask_code(
+    question: &str,
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+) -> io::Result<Option<Result<Code, RecoveryError>>> {
+    output.write_all(question.as_bytes())?;
+    output.flush()?;
+    let typed = typed_line(input)?;
+    if typed
+        .as_ref()
+        .is_some_and(|line| line.trim_ascii().is_empty())
+    {
+        return Ok(None);
+    }
+    let text = typed.as_ref().and_then(|line| str::from_utf8(line).ok());
+    Ok(Some(
+        text.ok_or(RecoveryError::Mistyped).and_then(Code::parse),
+    ))
+}
+
+/// The standard input without the buffer of `io::stdin`, which would keep what was typed.
+fn unbuffered_input() -> io::Result<File> {
+    #[cfg(unix)]
+    let owned = std::os::fd::AsFd::as_fd(&io::stdin()).try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = std::os::windows::io::AsHandle::as_handle(&io::stdin()).try_clone_to_owned();
+    owned.map(File::from)
+}
+
+/// One line without its ending, or what comes before the end of the input; `None` when it is over
+/// the limit, so that what is left of it is taken neither for a code nor for no text. Read byte by
+/// byte into a buffer of full size, so that no copy is left behind.
+fn typed_line(input: &mut dyn Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_TYPED_BYTES + 1));
+    let mut byte = Zeroizing::new([0]);
+    let mut whole = true;
+    loop {
+        match input.read(&mut *byte) {
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => {
+                line.pop_if(|last| *last == b'\r');
+                break;
+            }
+            Ok(_) if line.len() <= MAX_TYPED_BYTES => line.push(byte[0]),
+            Ok(_) => whole = false,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    whole &= line.len() <= MAX_TYPED_BYTES;
+    Ok(whole.then_some(line))
+}
+
+/// The answer to an error of a backup or a restore, whose new file is in `folder`. `own` gives the
+/// texts that only fit one of the two commands.
+fn copy_failure(
+    error: CopyError,
+    folder: &str,
+    own: &dyn Fn(&CopyError) -> Option<Report>,
+) -> Report {
+    if let Some(report) = own(&error) {
+        return report;
+    }
+    match error {
+        CopyError::WithLeft(error, left) => {
+            let Report { code, mut text } = copy_failure(*error, folder, own);
+            for name in left {
+                text += &left_note(&name, folder);
+            }
+            failure(code, text)
+        }
+        CopyError::Memory(error) => error.into(),
+        CopyError::CodeRequired => failure(REFUSED, format!("{error}; {CODE_ADVICE}")),
+        // As without a profile folder in the environment.
+        CopyError::Location(BackupError::ProfileUnknown) => failure(FAILED, error),
+        CopyError::Location(_) | CopyError::Exists | CopyError::NoHardLink => {
+            failure(REFUSED, error)
+        }
+        CopyError::NotUndone(None) => failure(FAILED, error),
+        CopyError::NotUndone(Some(_)) | CopyError::BothLeft(..) => {
+            failure(FAILED, format!("{error} in {folder}: {REMOVE_IT}"))
+        }
+        // The code that was typed is not the one that is needed.
+        CopyError::Recovery(
+            RecoveryError::Mistyped
+            | RecoveryError::OtherStore
+            | RecoveryError::WrongCode
+            | RecoveryError::NoCode,
+        ) => failure(REFUSED, error),
+        CopyError::Damaged | CopyError::Recovery(_) => failure(FAILED, error),
+    }
+}
+
+const REMOVE_IT: &str = "nothing removes it later, so remove it yourself";
+
+/// A line on a file that a failed removal left in `folder` under a new name.
+fn left_note(name: &LeftName, folder: &str) -> String {
+    format!("\nThe file {name} was left in {folder}: {REMOVE_IT}.")
+}
 
 /// When a command makes a store that is missing or empty.
 #[derive(Clone, Copy, PartialEq, Eq)]

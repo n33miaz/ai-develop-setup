@@ -2,15 +2,15 @@
 
 Linha de comando da memória: o binário `ads-memory`, sobre a biblioteca [`ads-memory`](../memory/README.md).
 
-Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health`, `recovery-code` e `backup` têm comportamento.
+Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup` e `restore` têm comportamento.
 
 | Comando | Trabalho | Hoje |
 |---|---|---|
 | `hook` | Recebe um evento da ferramenta (`--tool claude` ou `codex`). | Implementado e testado; o cofre só existe no Windows, e nos outros sistemas o evento aceito é contado e descartado. |
 | `spool` | Leva ao banco os eventos que o `hook` deixou em espera. | Avisa e sai com 2. |
 | `hooks-print` | Mostra a configuração dos ganchos para o dono colar (`--tool claude` ou `codex`); nunca a instala. | Implementado e testado ([abaixo](#configuração-dos-ganchos)); o instalador ainda não põe o programa no caminho impresso. |
-| `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
-| `restore`, `import` | Comandos do dono, no mesmo lugar. | Avisam e saem com 2. |
+| `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup`, `restore` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
+| `import` | Comando do dono, no mesmo lugar. | Avisa e sai com 2. |
 
 O `hook` lê até 8 MiB, decide pela [política](../../docs/memory-layers.md#decisão-de-captura), troca segredos, corta, decide de novo sobre o texto que ficou e só então cria a chave ou grava. Tudo fica na pasta privada do usuário (`%LOCALAPPDATA%\ads` no Windows):
 
@@ -124,3 +124,22 @@ Backup copy: D:\copies\memory-backup-20260115T080000000Z.db
 - Os eventos em espera não entram na cópia; a resposta diz quantos eram (`waiting`).
 - Uma rotação que não terminou e cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparecem na resposta, que continua com 0 porque a cópia nova está boa. Quando a cópia falha, o erro também traz esses nomes. Nada remove esses arquivos depois: cabe ao dono.
 - `--json` traz `path`, `events`, `removed`, `rotated`, `left` e `waiting`. Os erros não mostram caminho, código nem chave.
+
+### Restauração
+
+`ads-memory restore <cópia>` põe uma cópia de volta num arquivo novo: o lugar do armazenamento na política ou, com `--to`, outro caminho absoluto. A biblioteca confere a cópia e a chave antes de gravar.
+
+```
+$ ads-memory restore D:\copies\memory-backup-20260115T080000000Z.db
+Type the recovery code of the copy, or only Enter to leave:
+Restored store: C:\data\ads\memory.db
+2 events in it. The memory key was put into the vault.
+Events that were deleted after the copy was made are there again.
+```
+
+- Com a chave no cofre, não pede código. Sem ela, ou com `--code`, pede o código que valia quando a cópia foi feita, com o mesmo limite de linha do `recovery-code`; um texto que não é um código pode ser digitado de novo, e Enter sem texto sai com 1. O código só é lido num terminal: com a entrada ou a saída de erro redirecionada, recusa e sai com 1. A pergunta vai para a saída de erro. O código nunca é argumento e não aparece em resposta nem em erro.
+- Funciona com o gravador desligado e num computador novo: cria a pasta privada, se só ela falta, e põe no cofre vazio a chave da cópia. Nunca cria uma chave nova nem troca a que existe.
+- Um arquivo que já existe fica como estava: tire-o do lugar, com os `-wal`, `-shm` e `-journal` dele, ou use `--to`. Um armazenamento restaurado com `--to` só é usado pelos outros comandos quando `store.path` da política o aponta.
+- Sai com 1 quando recusa: arquivo que já existe, código que não abre a cópia ou é de outro armazenamento, cópia sem código, pasta que outra conta alcança. Sai com 3 com outra chave no cofre, cópia que não dá para abrir, ou cofre ou política que não dá para usar. Uma cópia danificada e um arquivo que não é cópia têm o mesmo erro, que cita os dois casos, e também saem com 3.
+- Depois de um erro não há arquivo novo nem chave nova; quando um deles não pôde ser removido, a resposta diz isso e o que fazer. A exceção, em que a chave fica no cofre, está no [README da biblioteca](../memory/README.md#cópia-e-restauração). Cada arquivo que uma remoção deixou com outro nome (`.ads-remove-*`) aparece na resposta ou no erro.
+- `--json` traz `path`, `events`, `key_stored`, `deleted_after_copy_restored` (sempre `true`: os eventos apagados depois da cópia voltam), `left` e `waiting`.

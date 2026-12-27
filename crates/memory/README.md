@@ -2,7 +2,7 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export`, `delete`, `prune`, `health`, `backup` e o código de recuperação (`recovery-code`) têm comando, e a restauração ainda não.
+Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export`, `delete`, `prune`, `health`, `backup`, `restore` e o código de recuperação (`recovery-code`) têm comando.
 
 | Módulo | Trabalho |
 |---|---|
@@ -78,7 +78,7 @@ O comando `ads-memory recovery-code` faz os dois passos no terminal. Com `backup
 
 Só uma cópia roda por vez em cada `backup.directory`: `backup` segura `memory-backup.lock`, nessa pasta, de antes do nome da cópia até o fim da rotação. A trava fica ali porque um armazenamento restaurado em outra pasta reconhece como suas as cópias do original. A segunda chamada espera cerca de 200 ms, é recusada como ocupada e não grava cópia, mas pode ter criado a pasta. O arquivo da trava fica na pasta e não conta como cópia. `count_copies` e a rotação usam a mesma regra para dizer o que cada arquivo é. O armazenamento aberto nunca conta como cópia, seja qual for o nome dele. Um arquivo que não dá para ler agora não é removido: a rotação responde `rotated: false`, e a contagem, um erro. A contagem só lê uma pasta que `backup` aceitaria, isto é, absoluta neste sistema e privada do usuário.
 
-`restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
+`restore`, que o comando `ads-memory restore` chama, põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
 Só uma restauração roda por vez: `restore` segura `memory-restore.lock`, na pasta privada do usuário, até o fim. Da primeira leitura do cofre até o fim, segura também `memory-key.lock`, na mesma pasta, a trava com que o `hook` cria a chave e com que ele e os comandos a leem. Quem não consegue a trava em cerca de 200 ms é recusado; o evento de um `hook` nesse intervalo é contado como perdido. Se o cofre já tem a chave, a restauração nunca a retira e, depois da primeira leitura do cofre, divide `memory-key.lock` com essas leituras. Só durante essa primeira leitura um `hook` ainda espera, e perde o evento se ela passar dos 200 ms.
 

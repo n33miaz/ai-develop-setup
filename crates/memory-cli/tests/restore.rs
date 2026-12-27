@@ -1,0 +1,435 @@
+//! `restore` over synthetic copies: exit code, text, `--json`, and what is on the disk and in the
+//! vault after it.
+
+mod support;
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::lock::{self, KEY_LOCK};
+use ads_memory::recovery::Code;
+use ads_memory_cli::commands::restore::{restore, type_code};
+use ads_memory_cli::commands::{
+    BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, backup, delete, health, search,
+};
+use ads_memory_cli::hook::{Outcome, POLICY_FILE, Setup};
+use serde_json::{Value, json};
+use support::*;
+
+/// 2026-01-15, 08:00 UTC.
+const NOW: i64 = 1_768_464_000_000;
+const COPY: &str = "memory-backup-20260115T080000000Z.db";
+const PROFILE: &str = if cfg!(windows) {
+    r"C:\no-such-profile"
+} else {
+    "/no-such-profile"
+};
+const QUICK: &str = "[capture]\nbusy_timeout_ms = 20\n";
+
+/// A copy with one prompt, made by the command, and the code that opens it.
+struct Source {
+    fixture: Fixture,
+    copy: PathBuf,
+    code: String,
+}
+
+fn setup(fixture: &Fixture) -> Setup<'_> {
+    Setup {
+        home: &fixture.home,
+        vault: &fixture.vault,
+    }
+}
+
+fn words(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+fn source() -> Source {
+    let fixture = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Stored);
+    let code = fixture.confirm_code().groups().to_string();
+    fixture.set_policy_with_code("required", &format!("{ISOLATION}{QUICK}"));
+    let made = backup::make(&setup(&fixture), Some(Path::new(PROFILE)), &[], NOW);
+    assert_eq!(made.unwrap().code, DONE);
+    let copy = fixture.root.join("copies").join(COPY);
+    Source {
+        fixture,
+        copy,
+        code,
+    }
+}
+
+/// Exit code, whether it goes to the standard output, and what is shown.
+type Shown = (u8, bool, String);
+
+fn shown(answer: Result<Report, Report>) -> Shown {
+    match answer {
+        Ok(answer) => (answer.code, true, answer.text),
+        Err(failure) => (failure.code, false, failure.text),
+    }
+}
+
+fn run(
+    fixture: &Fixture,
+    vault: &dyn Vault,
+    args: &[&str],
+    code: impl FnOnce() -> Result<Code, Report>,
+) -> Shown {
+    let home = &fixture.home;
+    shown(restore(&Setup { home, vault }, &words(args), code))
+}
+
+/// With `typed` as what the person types, and a check that it is not shown.
+fn typing(fixture: &Fixture, args: &[&str], typed: &str) -> Shown {
+    let mut screen = Vec::new();
+    let answer = run(fixture, &fixture.vault, args, || {
+        type_code(&mut typed.as_bytes(), &mut screen)
+    });
+    let screen = String::from_utf8(screen).unwrap();
+    assert!(screen.starts_with("Type the recovery code"), "{screen}");
+    for line in typed.lines().filter(|line| !line.is_empty()) {
+        assert!(!screen.contains(line) && !answer.2.contains(line));
+    }
+    answer
+}
+
+fn without_code(fixture: &Fixture, args: &[&str]) -> Shown {
+    run(fixture, &fixture.vault, args, || {
+        panic!("a code was asked for")
+    })
+}
+
+/// A failure names no path and no text, and leaves neither a new file nor a new key.
+#[track_caller]
+fn assert_refused(fixture: &Fixture, answer: Shown, code: u8, part: &str) {
+    let (found, printed, text) = answer;
+    assert_eq!((found, printed), (code, false), "{text}");
+    assert!(text.contains(part), "{text}");
+    for private in ["hook-", SENTINEL, FOLDER, "session-1"] {
+        assert!(!text.contains(private), "{text}");
+    }
+    assert!(holding(&fixture.root, "memory.db").is_empty());
+}
+
+fn key(fixture: &Fixture) -> Option<Vec<u8>> {
+    fixture.vault.key.lock().unwrap().clone()
+}
+
+#[test]
+fn a_store_is_recorded_copied_restored_with_the_code_and_searched() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    // A new computer: no folder, no policy and an empty vault.
+    let new = Fixture::empty();
+    fs::remove_dir(&new.home).unwrap();
+    let typed = format!("{}\n", source.code.to_lowercase());
+    let (code, printed, text) = typing(&new, &[copy], &typed);
+    assert_eq!((code, printed), (DONE, true), "{text}");
+    for part in [
+        new.database().to_str().unwrap(),
+        "1 events",
+        "key was put into the vault",
+        "deleted after the copy was made are there again",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(key(&new), key(&source.fixture));
+
+    let found = search::answer(&setup(&new), &words(&[SENTINEL]), NOW).unwrap();
+    assert!(found.text.contains("session-1"), "{}", found.text);
+    let health = health::answer(&setup(&new), &[], NOW).unwrap();
+    assert_eq!(health.code, DONE, "{}", health.text);
+    assert!(new.stored() == source.fixture.stored());
+}
+
+#[test]
+fn with_the_key_in_the_vault_no_code_is_asked_for_and_deleted_events_are_back() {
+    let source = source();
+    let fixture = &source.fixture;
+    let selection = ["--session", "session-1", "--json"];
+    let counted = delete::answer(&setup(fixture), &words(&selection), NOW).unwrap();
+    let counted: Value = serde_json::from_str(&counted.text).unwrap();
+    let confirm = counted["code"].as_str().unwrap();
+    let confirmed = [&selection[..], &["--confirm", confirm]].concat();
+    delete::answer(&setup(fixture), &words(&confirmed), NOW).unwrap();
+    assert!(fixture.stored().is_empty());
+
+    let target = fixture.root.join("restored").join("other.db");
+    let (copy, to) = (source.copy.to_str().unwrap(), target.to_str().unwrap());
+    let (code, printed, text) = without_code(fixture, &[copy, "--to", to, "--json"]);
+    assert_eq!((code, printed), (DONE, true), "{text}");
+    let expected = json!({
+        "version": JSON_VERSION,
+        "command": "restore",
+        "path": to,
+        "events": 1,
+        "key_stored": false,
+        "deleted_after_copy_restored": true,
+        "left": [],
+        "waiting": 0,
+    });
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+    assert!(target.exists() && fixture.stored().is_empty());
+}
+
+#[test]
+fn the_place_of_the_store_comes_from_the_policy() {
+    let source = source();
+    let fixture = Fixture::empty();
+    let place = fixture.root.join("place").join("own.db");
+    let policy = format!("[store]\n{}\n", path_line("path", &place));
+    fixture.write(POLICY_FILE, policy.as_bytes());
+    *fixture.vault.key.lock().unwrap() = key(&source.fixture);
+    let (code, _, text) = without_code(&fixture, &[source.copy.to_str().unwrap()]);
+    assert_eq!(code, DONE, "{text}");
+    assert!(text.contains(place.to_str().unwrap()), "{text}");
+    assert!(text.contains("already had the memory key"), "{text}");
+    assert!(place.exists() && !fixture.database().exists());
+}
+
+#[test]
+fn a_file_that_is_there_is_refused_and_stays() {
+    let source = source();
+    let before = fs::read(source.fixture.database()).unwrap();
+    let args = [source.copy.to_str().unwrap()];
+    let (code, printed, text) = without_code(&source.fixture, &args);
+    assert_eq!((code, printed), (REFUSED, false), "{text}");
+    for part in ["already exists", "move it away", "--to"] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(!text.contains(source.fixture.root.to_str().unwrap()));
+    assert!(fs::read(source.fixture.database()).unwrap() == before);
+}
+
+#[test]
+fn a_code_that_does_not_open_the_copy_leaves_nothing() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let new = Fixture::empty();
+    // A later code of the same store, and the one of another store.
+    let later = source.fixture.confirm_code().groups().to_string();
+    let other = self::source().code;
+    for (code, part) in [(later, "does not open this copy"), (other, "another store")] {
+        let answer = typing(&new, &[copy], &format!("{code}\n"));
+        assert_refused(&new, answer, REFUSED, part);
+        assert_eq!(key(&new), None);
+    }
+}
+
+#[test]
+fn a_copy_without_a_code_is_told() {
+    let source = source();
+    let fixture = &source.fixture;
+    fixture.set_policy_with_code("off", &format!("{ISOLATION}{QUICK}"));
+    let profile = Some(Path::new(PROFILE));
+    backup::make(&setup(fixture), profile, &[], NOW + 1).unwrap();
+    let copy = source
+        .copy
+        .with_file_name("memory-backup-20260115T080000001Z.db");
+    let new = Fixture::empty();
+    let typed = format!("{}\n", source.code);
+    let answer = typing(&new, &[copy.to_str().unwrap()], &typed);
+    assert_refused(&new, answer, REFUSED, "no recovery code");
+    assert_eq!(key(&new), None);
+}
+
+/// With `--code` the code is asked for also with a key in the vault.
+#[test]
+fn another_key_in_the_vault_is_never_replaced() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let new = Fixture::empty();
+    *new.vault.key.lock().unwrap() = Some(vec![7; 32]);
+    let answer = without_code(&new, &[copy]);
+    assert_refused(&new, answer, FAILED, "store with another memory key");
+    let answer = typing(&new, &[copy, "--code"], &format!("{}\n", source.code));
+    assert_refused(&new, answer, FAILED, "vault has another memory key");
+    assert_eq!(key(&new), Some(vec![7; 32]));
+
+    *new.vault.key.lock().unwrap() = key(&source.fixture);
+    let (code, _, text) = typing(&new, &[copy, "--code"], &format!("{}\n", source.code));
+    assert_eq!(code, DONE, "{text}");
+}
+
+#[test]
+fn a_damaged_copy_and_a_file_that_is_no_copy_leave_nothing() {
+    let source = source();
+    let mut damaged = fs::read(&source.copy).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle..].fill(0x5a);
+    let new = Fixture::empty();
+    let copy = new.root.join("copy.db");
+    for bytes in [&damaged[..], b"", b"a plain text that is no copy at all"] {
+        fs::write(&copy, bytes).unwrap();
+        let typed = format!("{}\n", source.code);
+        let answer = typing(&new, &[copy.to_str().unwrap()], &typed);
+        assert_refused(&new, answer, FAILED, "damaged or is not a memory copy");
+        assert_eq!(key(&new), None);
+    }
+    fs::remove_file(&copy).unwrap();
+    let typed = format!("{}\n", source.code);
+    let answer = typing(&new, &[copy.to_str().unwrap()], &typed);
+    assert_refused(&new, answer, FAILED, "that the copy exists");
+    assert_eq!(key(&new), None);
+}
+
+/// The same limit and the same refusal as in `recovery-code`.
+#[test]
+fn a_wrong_text_can_be_typed_again_and_no_text_leaves() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let new = Fixture::empty();
+    let long = format!("{:257}", source.code);
+    let typed = format!("synthetic-text\n{long}\n\n");
+    let answer = typing(&new, &[copy], &typed);
+    assert_refused(&new, answer, REFUSED, "no code was typed");
+    let answer = typing(&new, &[copy], "");
+    assert_refused(&new, answer, REFUSED, "no code was typed");
+    let typed = format!("{long}\n{:256}\r\n", source.code);
+    let (code, _, text) = typing(&new, &[copy], &typed);
+    assert_eq!(code, DONE, "{text}");
+}
+
+#[test]
+fn a_wrong_argument_is_refused_and_not_repeated() {
+    let new = Fixture::empty();
+    fs::remove_dir(&new.home).unwrap();
+    for args in [
+        &[][..],
+        &["--code"],
+        &["copy.db", SENTINEL],
+        &["copy.db", "--code", SENTINEL],
+        &["copy.db", "--to"],
+        &["copy.db", "--to", SENTINEL],
+        &["copy.db", "--other", SENTINEL],
+    ] {
+        let answer = without_code(&new, args);
+        assert_refused(&new, answer, BAD_ARGUMENT, "usage: ads-memory restore");
+    }
+    assert!(!new.home.exists());
+}
+
+#[test]
+fn a_vault_a_lock_or_a_policy_that_cannot_be_used_exits_3() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let mut new = Fixture::empty();
+    *new.vault.key.lock().unwrap() = key(&source.fixture);
+    let held = lock::hold(&new.folder(), KEY_LOCK).unwrap();
+    let answer = without_code(&new, &[copy]);
+    drop(held);
+    assert_refused(&new, answer, FAILED, "Busy");
+    new.vault.broken = true;
+    let answer = without_code(&new, &[copy]);
+    assert_refused(&new, answer, FAILED, "vault of the system");
+    new.write(POLICY_FILE, b"[retention]\nbackups_kept = 0\n");
+    let answer = without_code(&new, &[copy]);
+    assert_refused(&new, answer, FAILED, "memory-layers.toml is not valid");
+}
+
+/// Has the key only the first time it is read, or never gives it back.
+struct OddVault {
+    inner: FakeVault,
+    loses_the_key: bool,
+    was_read: AtomicBool,
+}
+
+impl OddVault {
+    fn new(key: Option<Vec<u8>>, loses_the_key: bool) -> Self {
+        let inner = FakeVault::default();
+        *inner.key.lock().unwrap() = key;
+        Self {
+            inner,
+            loses_the_key,
+            was_read: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Vault for OddVault {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        self.inner.store(name, secret)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        let again = self.was_read.swap(true, Ordering::Relaxed);
+        if self.loses_the_key && again {
+            return Ok(None);
+        }
+        self.inner.read(name)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        Err(VaultError::Unavailable)
+    }
+}
+
+/// The error of the library tells it, and what to do.
+#[test]
+fn a_key_that_changes_after_the_first_look_is_told() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let new = Fixture::empty();
+    let vault = OddVault::new(key(&source.fixture), true);
+    let answer = run(&new, &vault, &[copy], || panic!("a code was asked for"));
+    assert_refused(&new, answer, FAILED, "repeat the command");
+
+    let answer = run(&new, &new.vault, &[copy], || {
+        *new.vault.key.lock().unwrap() = Some(vec![7; 32]);
+        Ok(Code::parse(&source.code).unwrap())
+    });
+    assert_refused(&new, answer, FAILED, "vault has another memory key");
+    assert_eq!(key(&new), Some(vec![7; 32]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_that_could_not_be_removed_is_told() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    let new = Fixture::empty();
+    let vault = OddVault::new(None, false);
+    let code = || Ok(Code::parse(&source.code).unwrap());
+    let failure = std::io::Error::from_raw_os_error(1);
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    let answer = run(&new, &vault, &[copy], code);
+    assert_refused(&new, answer, FAILED, "memory key in the vault");
+    // As the answer says, the next try accepts that key.
+    let (code, _, text) = run(&new, &vault, &[copy], || panic!("a code was asked for"));
+    assert_eq!(code, DONE, "{text}");
+}
+
+/// The rename of an abandoned file works and its removal does not.
+#[cfg(unix)]
+#[test]
+fn a_file_left_under_a_new_name_is_told_after_a_restore_and_after_a_failure() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    for (fails, json) in [(false, false), (false, true), (true, false)] {
+        let new = Fixture::empty();
+        *new.vault.key.lock().unwrap() = key(&source.fixture);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let part = fs::File::create(new.home.join("memory.db.12-345.tmp")).unwrap();
+        part.set_modified(old).unwrap();
+        let failure = std::io::ErrorKind::PermissionDenied.into();
+        ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        if fails {
+            fs::write(new.database(), b"").unwrap();
+        }
+        let args = if json { &[copy, "--json"][..] } else { &[copy] };
+        let (code, printed, text) = without_code(&new, args);
+        let expected = if fails { REFUSED } else { DONE };
+        assert_eq!((code, printed), (expected, !fails), "{text}");
+        let names = fs::read_dir(&new.home).unwrap();
+        let mut names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let left = names.find(|name| name.starts_with(".ads-remove-")).unwrap();
+        if json {
+            let found: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(found["left"], json!([left]));
+        } else {
+            let told = format!("{left} was left in the folder of the new store");
+            assert!(text.contains(&told), "{text}");
+        }
+    }
+}
