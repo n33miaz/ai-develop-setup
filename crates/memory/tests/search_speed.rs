@@ -5,10 +5,11 @@
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy, SearchEngine};
 use ads_memory::search::{Cursor, Found, Index, Query, search};
 use ads_memory::store::{Filter, Record, Store};
-use ads_private_dir::ControlDir;
+use ads_private_dir::{Identity, create_dir};
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::{
     fs,
+    io::ErrorKind,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -119,14 +120,15 @@ fn walk(mut query: Query, page: impl Fn(&Query) -> Found) -> (usize, usize, Opti
 fn both_engines_on_a_large_store() {
     let events = std::env::var("ADS_MEMORY_SPEED_EVENTS");
     let events: u64 = events.map_or(400_000, |text| text.parse().unwrap());
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(&root).unwrap();
-    let folder = root.join(format!("speed-{}-{stamp}", std::process::id()));
-    ControlDir::open_user_owned(&folder, true).unwrap();
+    let identity = Identity::current().unwrap();
+    let mut names = (0_u64..).map(|n| root.join(format!("speed-{}-{n}", std::process::id())));
+    let is_new = |folder: &PathBuf| match create_dir(folder, &identity) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+        made => made.map(|()| true).unwrap(),
+    };
+    let folder = names.find(is_new).unwrap();
     let path = folder.join("memory.db");
     let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
     let normalize = Box::new(move |folder: &str| policy.folder_name(folder));

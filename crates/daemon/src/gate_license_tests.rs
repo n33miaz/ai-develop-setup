@@ -27,12 +27,12 @@ fn an_approved_start_without_verified_effects_changes_nothing() {
         .unwrap()
         .join(".test-tmp");
     fs::create_dir_all(&base).unwrap();
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = base.join(format!("license-{}-{unique}", std::process::id()));
-    ads_private_dir::create_dir(&root, &identity).unwrap();
+    let mut names = (0_u64..).map(|n| base.join(format!("license-{}-{n}", std::process::id())));
+    let is_new = |root: &PathBuf| match ads_private_dir::create_dir(root, &identity) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        made => made.map(|()| true).unwrap(),
+    };
+    let root = names.find(is_new).unwrap();
     let text = root.to_str().unwrap();
     let root = PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
     let fence = root.join("fence");

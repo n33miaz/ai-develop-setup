@@ -1,9 +1,7 @@
 //! Where the index of the `memory` engine lives.
 
 use super::*;
-use ads_private_dir::ControlDir;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Keys;
 
@@ -18,14 +16,7 @@ impl KeyProvider for Keys {
 
 #[test]
 fn the_index_has_no_file_and_keeps_its_journal_and_temporaries_in_memory() {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let name = format!(
-        "ads-memory-index-{}-{}",
-        std::process::id(),
-        stamp.as_nanos()
-    );
-    let folder = std::env::temp_dir().join(name);
-    ControlDir::open_user_owned(&folder, true).unwrap();
+    let folder = crate::folder::create("index");
     let store = Store::open(
         &folder.join("memory.db"),
         Box::new(Keys),

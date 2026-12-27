@@ -1,6 +1,7 @@
 //! What happens when a copy is damaged, or the store changes, while the copy is made.
 
 use super::*;
+use crate::folder::create as folder;
 use crate::links::{Links, names};
 use crate::lock::BETWEEN_LOCKS;
 use crate::store::Record;
@@ -12,7 +13,7 @@ use std::cell::Cell;
 use std::fs;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const PROFILE: &str = if cfg!(windows) {
     r"C:\no-such-profile"
@@ -29,17 +30,6 @@ impl KeyProvider for Keys {
     fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
         Ok(SecretKey::new(&[7; 32]))
     }
-}
-
-fn folder(name: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let name = format!("ads-memory-{name}-{}-{stamp}", std::process::id());
-    let folder = std::env::temp_dir().join(name);
-    ControlDir::open_user_owned(&folder, true).unwrap();
-    folder
 }
 
 fn open(path: &Path) -> Store {
@@ -842,4 +832,12 @@ fn a_restore_keeps_the_left_name_when_the_key_stays() {
     assert!(folder.join(left.to_string()).is_file() && stored);
     remove(&folder);
     from.2.iter().for_each(|folder| remove(folder));
+}
+
+#[test]
+fn folders_with_the_same_label_are_different() {
+    let (first, second) = (folder("same-label"), folder("same-label"));
+    assert_ne!(first, second);
+    remove(&first);
+    remove(&second);
 }

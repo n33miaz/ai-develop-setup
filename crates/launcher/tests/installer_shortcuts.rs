@@ -6,10 +6,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const FIRST: &str = "dev-20300102-0123456";
@@ -26,19 +28,25 @@ const SHELL_LINK_HEADER: [u8; 20] = [
 struct Profile(PathBuf);
 
 impl Profile {
+    /// Skips the names that are taken.
     fn new(name: &str) -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .unwrap()
-            .join(".test-tmp")
-            .join(format!("shortcut-{name}-{}-{stamp}", std::process::id()));
+            .join(".test-tmp");
+        fs::create_dir_all(&base).unwrap();
+        let root = loop {
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = base.join(format!("shortcut-{name}-{}-{next}", std::process::id()));
+            match fs::create_dir(&root) {
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                made => break made.map(|()| root).unwrap(),
+            }
+        };
         for dir in ["local", "roaming", "profile", "temp"] {
-            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::create_dir(root.join(dir)).unwrap();
         }
         Self(root)
     }
@@ -181,6 +189,11 @@ fn contains_utf16le(haystack: &[u8], needle: &str) -> bool {
     haystack
         .windows(encoded.len())
         .any(|window| window == encoded.as_slice())
+}
+
+#[test]
+fn profiles_with_the_same_name_get_different_folders() {
+    assert_ne!(Profile::new("same").0, Profile::new("same").0);
 }
 
 #[cfg(windows)]
