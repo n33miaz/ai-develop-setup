@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import io
 import os
@@ -24,23 +25,22 @@ def done(code=0, stdout=b"", stderr=b""):
 class Fake:
     """Stands in for the clipboard and gh."""
 
-    def __init__(self, clipboard=VALUE, read=None, reread=None, gh=done(), clear=done()):
+    def __init__(self, clipboard=VALUE, read=None, gh=done(), clear=done()):
         self.read = read or done(stdout=clipboard.encode("utf-8"))
-        self.reread = reread or self.read
         self.gh, self.clear = gh, clear
         self.calls = []
 
-    def __call__(self, argv, settings, data=None):
+    def __call__(self, argv, settings, data=None, git_dir=None):
         self.calls.append((argv, data))
         if argv[-1].endswith(ss.READ_CLIPBOARD):
-            first = sum(call[-1].endswith(ss.READ_CLIPBOARD) for call, _ in self.calls) == 1
-            return self.read if first else self.reread
-        if argv[-1].endswith(ss.CLEAR_CLIPBOARD):
+            return self.read
+        if argv[-1].endswith(ss.CLEAR_IF_SAME):
             return self.clear
         return self.gh
 
     def cleared(self):
-        return any(argv[-1].endswith(ss.CLEAR_CLIPBOARD) for argv, _ in self.calls)
+        """What each request to clear the clipboard got through stdin."""
+        return [data for argv, data in self.calls if argv[-1].endswith(ss.CLEAR_IF_SAME)]
 
     def sent(self):
         return [(argv, data) for argv, data in self.calls if "secret" in argv]
@@ -106,24 +106,23 @@ class StoreTests(unittest.TestCase):
         self.store(fake, clear_on_failure=True)
         self.assertTrue(fake.cleared())
 
-    def test_clipboard_that_changed_is_not_cleared(self):
+    def test_clipboard_is_compared_and_cleared_in_one_call(self):
+        copied = f" {VALUE}\r\n"
+        fake = Fake(clipboard=copied)
+        self.assertEqual(self.store(fake)[0], 0)
+        self.assertEqual(len(fake.calls), 3)
+        self.assertIs(fake.calls[-1][1], fake.cleared()[0])
+        encoded = fake.cleared()[0]
+        self.assertTrue(base64.b64decode(encoded) == copied.encode())
+        self.assertFalse(any(encoded.decode() in part for argv, _ in fake.calls for part in argv))
+
+    def test_clipboard_that_changed_is_reported_and_left(self):
         for gh, code in ((done(), 0), (done(1), 1), (done(None), ss.UNKNOWN_OUTCOME)):
             with self.subTest(gh=gh.returncode):
-                fake = Fake(reread=done(stdout=b"newer text"), gh=gh)
-                got, out = self.store(fake, clear_on_failure=True)
+                got, out = self.store(Fake(clear=done(ss.CHANGED), gh=gh), clear_on_failure=True)
                 self.assertEqual(got, code)
-                self.assertFalse(fake.cleared())
                 self.assertIn("changed", out)
-                self.assertNotIn("newer text", out)
-
-    def test_clipboard_that_cannot_be_checked_again_is_not_cleared(self):
-        for reread in (done(1), done(None)):
-            with self.subTest(reread=reread.returncode):
-                fake = Fake(reread=reread)
-                code, out = self.store(fake)
-                self.assertEqual(code, 1)
-                self.assertFalse(fake.cleared())
-                self.assertIn("clear it by hand", out)
+                self.assertNotIn("Clipboard cleared", out)
 
     def test_clipboard_without_text_is_never_cleared(self):
         fake = Fake(clipboard="")
@@ -146,6 +145,9 @@ class StoreTests(unittest.TestCase):
         self.assertIn("bad ***", out)
         self.assertFalse(fake.cleared())
 
+    def test_gh_error_without_text_shows_its_exit_code(self):
+        self.assertIn("gh failed (exit code 4)", self.store(Fake(gh=done(4)))[1])
+
     def test_gh_that_does_not_start_stores_nothing(self):
         code, out = self.store(Fake(gh=None))
         self.assertEqual(code, 1)
@@ -163,7 +165,7 @@ class StoreTests(unittest.TestCase):
                 self.assertNotIn("Stored", out)
                 self.assertIn("may or may not have been stored", out)
                 self.assertIn("gh secret list --repo owner/repo", out)
-                self.assertEqual(fake.cleared(), clear_on_failure)
+                self.assertEqual(bool(fake.cleared()), clear_on_failure)
 
     def test_unreadable_clipboard_stores_nothing(self):
         fake = Fake(read=done(1))
@@ -171,9 +173,12 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(fake.sent(), [])
 
     def test_failed_clear_is_not_reported_as_success(self):
-        code, out = self.store(Fake(clear=done(1)))
-        self.assertEqual(code, 1)
-        self.assertIn("clear it by hand", out)
+        for clear in (done(1), done(None), None):
+            with self.subTest(clear=clear):
+                code, out = self.store(Fake(clear=clear))
+                self.assertEqual(code, 1)
+                self.assertIn("clear it by hand", out)
+                self.assertNotIn("Clipboard cleared", out)
 
     def test_missing_program_stops_before_the_clipboard_is_read(self):
         with mock.patch.object(facts, "find_program", return_value=None), \
@@ -193,7 +198,7 @@ class SettingsTests(unittest.TestCase):
             with mock.patch.object(facts, "find_program", side_effect=lambda name: name), \
                     mock.patch.object(ss, "store", return_value=0) as store, \
                     contextlib.redirect_stderr(out):
-                code = ss.main(["TOKEN", "--config", str(config)])
+                code = ss.main(["TOKEN", "--repo", "owner/repo", "--config", str(config)])
         return code, out.getvalue(), store.call_args and store.call_args.args[3]
 
     def test_wrong_setting_stops_before_the_clipboard_is_read(self):
@@ -265,7 +270,7 @@ class ProgramLookupTests(unittest.TestCase):
         else:
             self.script(self.trusted / "gh", "#!/bin/sh\necho trusted\n")
         with mock.patch.object(ss, "store", return_value=0) as store:
-            self.assertEqual(ss.main(["TOKEN"]), 0)
+            self.assertEqual(ss.main(["TOKEN", "--repo", "owner/repo"]), 0)
         settings = store.call_args.args[3]
         ran = ss.run([settings["gh"]], settings, VALUE.encode())
         self.assertEqual(ran.stdout.strip(), b"trusted")
@@ -280,6 +285,54 @@ class ProgramLookupTests(unittest.TestCase):
             self.assertEqual(ss.main(["TOKEN"]), 2)
         store.assert_not_called()
         self.assertIn("gh was not found", err.getvalue())
+
+    def test_child_runs_away_from_the_current_folder_with_an_absolute_path_only(self):
+        names = ("PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH", "GIT_DIR")
+        report = f"import os; print(os.getcwd(), *map(os.environ.get, {names}), sep='\\n')"
+        ran = ss.run([sys.executable, "-c", report], {"timeout_seconds": 60}, git_dir="chosen")
+        folder, path, no_current, git_dir = os.fsdecode(ran.stdout).splitlines()
+        self.assertTrue(os.path.samefile(folder, Path(sys.executable).parent))
+        self.assertEqual(path, str(self.trusted))
+        self.assertEqual((no_current, git_dir), ("1", "chosen"))
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class CurrentRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        env = mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("GIT_DIR", "GH_REPO"):
+            os.environ.pop(name, None)
+
+    def main(self, folder):
+        """Exit code, output and the call of `store` (None when it was not reached)."""
+        out, find = io.StringIO(), facts.find_program
+        with contextlib.chdir(folder), contextlib.redirect_stderr(out), \
+                mock.patch.object(facts, "find_program", side_effect=lambda name: find(name) or name), \
+                mock.patch.object(ss, "store", return_value=0) as store:
+            code = ss.main(["TOKEN"])
+        return code, out.getvalue(), store.call_args
+
+    def test_repository_of_the_current_folder_is_handed_to_gh(self):
+        repository = self.root / "repository"
+        inside = repository / "sub"
+        inside.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repository)], check=True)
+        code, _, call = self.main(inside)
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.samefile(call.kwargs["git_dir"], repository / ".git"))
+
+    def test_folder_without_a_repository_stops_before_the_clipboard_is_read(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        code, out, call = self.main(outside)
+        self.assertEqual(code, 2)
+        self.assertIsNone(call)
+        self.assertIn("use --repo", out)
 
 
 if __name__ == "__main__":

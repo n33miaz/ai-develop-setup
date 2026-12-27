@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import io
 import os
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_script as cs
 import machine_facts as facts
+import store_secret as ss
 
 HAS_PS51 = shutil.which("powershell.exe") is not None
 BOM = b"\xef\xbb\xbf"
@@ -68,6 +70,25 @@ class StaticTests(unittest.TestCase):
                 code = cs.main([str(script), "--config", str(config), "--powershell", str(Path(folder) / "absent.exe")])
         self.assertEqual(code, 2)
         self.assertNotIn("Traceback", err.getvalue())
+
+    def test_wrong_setting_stops_before_the_script_is_read(self):
+        cases = {
+            "powershell": ("1", '""'),
+            "timeout_seconds": ('"60"', "true", "0", "-1", "inf"),
+            "avoid_commands": ('"Read-Host"', "[1]", '[""]'),
+        }
+        self.assertEqual(set(cases), set(facts.load_config()["script_check"]))
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config.toml"
+            for key, values in cases.items():
+                for value in values:
+                    with self.subTest(key=key, value=value):
+                        config.write_text(f"[script_check]\n{key} = {value}\n", encoding="utf-8")
+                        err = io.StringIO()
+                        with contextlib.redirect_stderr(err):
+                            code = cs.main([str(Path(folder) / "absent.ps1"), "--config", str(config)])
+                        self.assertEqual(code, 2)
+                        self.assertIn(f"script_check.{key} must be", err.getvalue())
 
     def test_unusable_powershell_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -157,6 +178,33 @@ class LiveTests(TempDirTest):
             code = cs.main([str(self.script("Write-Output 'ran-905'\n")), "--run"])
         self.assertEqual(code, 0)
         self.assertIn("ran-905", out.getvalue())
+
+
+# Here and not in test_store_secret.py: this is the file the Windows job runs.
+@unittest.skipUnless(HAS_PS51, "needs Windows PowerShell 5.1")
+class ClearIfSameTests(unittest.TestCase):
+    """The real script over a function in place of the clipboard, which is never touched."""
+
+    def clear(self, before, now):
+        real = "[Windows.Forms.Clipboard]::Clear()"
+        self.assertEqual(ss.CLEAR_IF_SAME.count(real), 1)
+        encoded = base64.b64encode(now.encode("utf-8")).decode("ascii")
+        content = f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
+        script = "function Get-Clipboard { param([switch]$Raw) %s }; %s" % (
+            content, ss.CLEAR_IF_SAME.replace(real, "'cleared'"))
+        settings = {"powershell": facts.find_program("powershell.exe"), "timeout_seconds": 60}
+        done = ss.run(ss.clipboard_command(script, settings), settings, base64.b64encode(before.encode("utf-8")))
+        return done.returncode, done.stdout.strip()
+
+    def test_same_text_is_cleared(self):
+        for text in ("tok_" + "x" * 20, "\ufeff caf\u00e9 \U0001f511\r\n", "x" * 40000):
+            with self.subTest(length=len(text)):
+                self.assertEqual(self.clear(text, text), (0, b"cleared"))
+
+    def test_other_text_is_left(self):
+        for now in ("TOK_x", "tok_x ", "\ufefftok_x", ""):
+            with self.subTest(now=now):
+                self.assertEqual(self.clear("tok_x", now), (ss.CHANGED, b""))
 
 
 if __name__ == "__main__":

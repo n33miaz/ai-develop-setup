@@ -14,6 +14,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -32,6 +33,77 @@ REGISTRY_PATHS = (
 def load_config(path=CONFIG):
     with open(path, "rb") as handle:
         return tomllib.load(handle)
+
+
+def is_flag(value):
+    return isinstance(value, bool)
+
+
+def is_text(value):
+    return isinstance(value, str)
+
+
+def is_filled(value):
+    return isinstance(value, str) and value != ""
+
+
+def is_name_list(value):
+    return isinstance(value, list) and all(is_filled(item) for item in value)
+
+
+# The numbers compare the exact type because a bool is also an int.
+FLAG = (is_flag, "true or false")
+PROGRAM = (is_filled, "a program name or absolute path")
+NAMES = (is_name_list, "a list of names")
+COUNT = (lambda value: type(value) is int and value > 0, "a positive whole number")
+SECONDS = (
+    lambda value: type(value) in (int, float) and 0 < value <= threading.TIMEOUT_MAX,
+    "a positive number of seconds",
+)
+SETTING_RULES = {
+    "sheet": {
+        "max_bytes": COUNT,
+        "timeout_seconds": SECONDS,
+        "git_bash": (is_text, "a program name, an absolute path or empty"),
+    },
+    "prompt": {"inject": FLAG},
+    "binaries": {"names": NAMES},
+    "script_check": {"powershell": PROGRAM, "timeout_seconds": SECONDS, "avoid_commands": NAMES},
+    "secret": {
+        "gh": PROGRAM,
+        "powershell": PROGRAM,
+        "timeout_seconds": SECONDS,
+        "min_length": COUNT,
+        "trim": FLAG,
+        "clear_on_failure": FLAG,
+    },
+}
+TRAP_KEYS = ("os", "text", "source", "date")
+
+
+def load_table(path, name, **given):
+    """Table `name` of `path` over the defaults, with the options that are not None on top.
+
+    Raises ValueError with a message for the user when a value cannot be used.
+    """
+    chosen = load_config(path).get(name, {})
+    if not isinstance(chosen, dict):
+        raise ValueError(f"[{name}] must be a table")
+    options = {key: value for key, value in given.items() if value is not None}
+    table = {**load_config()[name], **chosen, **options}
+    for key, (accepts, expected) in SETTING_RULES[name].items():
+        if not accepts(table[key]):
+            raise ValueError(f"{name}.{key} must be {expected}")
+    return table
+
+
+def load_traps(path):
+    traps = load_config(path).get("traps", [])
+    if not isinstance(traps, list) or not all(
+        isinstance(trap, dict) and all(key in trap for key in TRAP_KEYS) for trap in traps
+    ):
+        raise ValueError("traps must be a list of tables with " + ", ".join(TRAP_KEYS))
+    return traps
 
 
 def run(argv, timeout):
@@ -95,7 +167,7 @@ def find_program(name):
     Run this path, not the name: Windows looks a bare name up in the current folder first.
     """
     folder, base = os.path.split(name)
-    if folder and not os.path.isabs(name):
+    if not base or (folder and not os.path.isabs(name)):
         return None
     known = [ext for ext in extensions(os.name == "nt") if ext]
     exts = [""] if not known or os.path.splitext(base)[1].lower() in known else known
@@ -182,7 +254,8 @@ def build_lines(config, *, windows, agent, human, today, probe=run):
     ]
     if windows:
         lines += shell_lines(agent, exts, timeout, probe)
-        bash = config["sheet"]["git_bash"] or find_git_bash(agent, exts)
+        chosen = config["sheet"]["git_bash"]
+        bash = find_program(chosen) if chosen else find_git_bash(agent, exts)
         lines += git_bash_lines(bash, timeout, probe)
     else:
         bash = resolve("bash", agent, exts)
@@ -201,7 +274,7 @@ def build_lines(config, *, windows, agent, human, today, probe=run):
         lines.append("- PATH entries only the agent has: %d" % len(extra))
 
     system = "windows" if windows else "posix"
-    traps = [trap for trap in config.get("traps", []) if trap["os"] in (system, "any")]
+    traps = [trap for trap in config["traps"] if trap["os"] in (system, "any")]
     if traps:
         lines.append("## Traps")
         lines += ["- %(text)s [%(source)s, %(date)s]" % trap for trap in traps]
@@ -253,14 +326,14 @@ def compose_main(argv):
     parser.add_argument("--max-bytes", type=positive)
     args = parser.parse_args(argv)
 
-    config = load_config(args.config)
-    inject = config.get("prompt", {}).get("inject", True)
-    if not isinstance(inject, bool):
-        parser.error("prompt.inject must be true or false")
+    try:
+        inject = load_table(args.config, "prompt")["inject"]
+        max_bytes = load_table(args.config, "sheet", max_bytes=args.max_bytes)["max_bytes"]
+    except ValueError as error:
+        parser.error(str(error))
     # surrogateescape: bytes that are not UTF-8 come out as they went in.
     prompt = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
     if inject:
-        max_bytes = args.max_bytes or config["sheet"]["max_bytes"]
         prompt = compose(prompt, args.kind, args.sheet, max_bytes)
     sys.stdout.buffer.write(prompt.encode("utf-8", "surrogateescape"))
     return 0
@@ -279,15 +352,20 @@ def main(argv=None):
     parser.add_argument("--binary", action="append", help="replaces the configured list")
     args = parser.parse_args(argv)
 
-    config = load_config(args.config)
-    if args.max_bytes:
-        config["sheet"]["max_bytes"] = args.max_bytes
-    if args.timeout:
-        config["sheet"]["timeout_seconds"] = args.timeout
-    if args.git_bash:
-        config["sheet"]["git_bash"] = args.git_bash
-    if args.binary:
-        config["binaries"]["names"] = args.binary
+    try:
+        config = {
+            "sheet": load_table(
+                args.config,
+                "sheet",
+                max_bytes=args.max_bytes,
+                timeout_seconds=args.timeout,
+                git_bash=args.git_bash,
+            ),
+            "binaries": load_table(args.config, "binaries", names=args.binary),
+            "traps": load_traps(args.config),
+        }
+    except ValueError as error:
+        parser.error(str(error))
 
     lines = build_lines(
         config,

@@ -1,21 +1,23 @@
 """Store the secret in the clipboard as a GitHub Actions secret, without printing it.
 
 Checks length and prefix, sends the value to `gh secret set` through stdin and clears the
-clipboard if it still holds that text. Meant for the human's own console, where a pasted value can arrive cut. Parameters
-live in the `[secret]` table of `defaults/machine-facts.toml`; see `docs/machine-facts.md`.
+clipboard if it still holds that text. Meant for the human's own console, where a pasted value
+can arrive cut. Parameters live in the `[secret]` table of `defaults/machine-facts.toml`; see
+`docs/machine-facts.md`.
 
   python tools/store_secret.py NAME [--repo OWNER/REPO] [--prefix TEXT] [--min-length N]
 
 Exit codes: 0 stored; 1 refused, gh failed or the clipboard was not cleared; 2 stopped before
-the upload by the name, the settings, a missing program or an unreadable clipboard; 3 gh did
-not finish in time, so the secret may or may not have been stored.
+the upload by the name, the settings, the repository, a missing program or an unreadable
+clipboard; 3 gh did not finish in time, so the secret may or may not have been stored.
 """
 
 import argparse
+import base64
+import os
 import re
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import machine_facts as facts
@@ -27,7 +29,14 @@ READ_CLIPBOARD = (
     "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; "
     "[Console]::Out.Write((Get-Clipboard -Raw))"
 )
-CLEAR_CLIPBOARD = "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::Clear()"
+CHANGED = 10
+# The text read before comes through stdin in Base64, which no console code page alters.
+CLEAR_IF_SAME = (
+    "$before = @($input) -join ''; "
+    "$now = [Text.Encoding]::UTF8.GetBytes([string](Get-Clipboard -Raw)); "
+    f"if ([Convert]::ToBase64String($now) -cne $before) {{ exit {CHANGED} }}; "
+    "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::Clear()"
+)
 
 
 def clipboard_command(script, settings):
@@ -35,14 +44,30 @@ def clipboard_command(script, settings):
             f"$ErrorActionPreference = 'Stop'; {script}"]
 
 
-def run(argv, settings, data=None):
-    """The process, with returncode None when stopped by the timeout; None when it did not start."""
+def child_env(git_dir=None):
+    """The environment without relative PATH entries and without lookups in the current folder."""
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join(facts.split_path(env.get("PATH", "")))
+    # In capitals because that is how `os.environ` keeps the names on Windows.
+    env["NODEFAULTCURRENTDIRECTORYINEXEPATH"] = "1"
+    if git_dir:
+        env["GIT_DIR"] = git_dir
+    return env
+
+
+def run(argv, settings, data=None, git_dir=None):
+    """The process, with returncode None when stopped by the timeout; None when it did not start.
+
+    It runs in the folder of its own program, never in the current one.
+    """
     try:
         return subprocess.run(
             argv,
             input=b"" if data is None else data,
             capture_output=True,
             timeout=settings["timeout_seconds"],
+            cwd=os.path.dirname(argv[0]),
+            env=child_env(git_dir),
             creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
@@ -51,34 +76,15 @@ def run(argv, settings, data=None):
         return None
 
 
-def is_program(value):
-    return isinstance(value, str) and value != ""
-
-
-def is_flag(value):
-    return isinstance(value, bool)
-
-
-# The types are compared exactly because a bool is also an int.
-SETTING_RULES = {
-    "gh": (is_program, "a program name or absolute path"),
-    "powershell": (is_program, "a program name or absolute path"),
-    "timeout_seconds": (
-        lambda value: type(value) in (int, float) and 0 < value <= threading.TIMEOUT_MAX,
-        "a positive number of seconds",
-    ),
-    "min_length": (lambda value: type(value) is int and value > 0, "a positive whole number"),
-    "trim": (is_flag, "true or false"),
-    "clear_on_failure": (is_flag, "true or false"),
-}
-
-
-def check_settings(settings):
-    """Why `settings` cannot be used, or None."""
-    for key, (accepts, expected) in SETTING_RULES.items():
-        if not accepts(settings[key]):
-            return f"secret.{key} must be {expected}"
-    return None
+def find_git_dir(settings, runner=run):
+    """Git folder of the current folder, or None. Git also checks here who owns it."""
+    git = facts.find_program("git")
+    if git is None:
+        return None
+    done = runner([git, "-C", os.getcwd(), "rev-parse", "--absolute-git-dir"], settings)
+    if done is None or done.returncode != 0:
+        return None
+    return os.fsdecode(done.stdout).rstrip("\r\n") or None
 
 
 def check_value(value, settings, prefix):
@@ -95,7 +101,7 @@ def check_value(value, settings, prefix):
     return None
 
 
-def store(name, repo, prefix, settings, runner=run):
+def store(name, repo, prefix, settings, runner=run, git_dir=None):
     if not SECRET_NAME.fullmatch(name):
         # The name is not quoted: it may be the secret itself, pasted in the wrong place.
         print("The secret name must have only letters, digits and underscores and not start "
@@ -116,14 +122,10 @@ def store(name, repo, prefix, settings, runner=run):
 
     def clear():
         """Clear the clipboard if it still holds the text read; False when it needs the human."""
-        now = runner(clipboard_command(READ_CLIPBOARD, settings), settings)
-        if now is None or now.returncode != 0:
-            print("The clipboard could not be checked again; clear it by hand.", file=sys.stderr)
-            return False
-        if now.stdout != read.stdout:
+        done = runner(clipboard_command(CLEAR_IF_SAME, settings), settings, base64.b64encode(read.stdout))
+        if done is not None and done.returncode == CHANGED:
             print("The clipboard changed since it was read and was left as it is.", file=sys.stderr)
             return True
-        done = runner(clipboard_command(CLEAR_CLIPBOARD, settings), settings)
         if done is not None and done.returncode == 0:
             print("Clipboard cleared.")
             return True
@@ -145,7 +147,7 @@ def store(name, repo, prefix, settings, runner=run):
 
     target = ["--repo", repo] if repo else []
     argv = [settings["gh"], "secret", "set", *target, "--", name]
-    done = runner(argv, settings, value.encode("utf-8"))
+    done = runner(argv, settings, value.encode("utf-8"), git_dir)
     if done is None:
         return fail("gh could not be started")
     if done.returncode is None:
@@ -156,7 +158,7 @@ def store(name, repo, prefix, settings, runner=run):
                     "or run this again", UNKNOWN_OUTCOME)
     if done.returncode != 0:
         detail = done.stderr.decode("utf-8", "replace").replace(value, "***").strip()
-        return fail(f"gh failed ({detail})")
+        return fail(f"gh failed ({detail or f'exit code {done.returncode}'})")
     print(f"Stored {name} ({len(value)} characters).")
     return 0 if clear() else 1
 
@@ -170,17 +172,11 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, default=facts.CONFIG)
     args = parser.parse_args(argv)
 
-    chosen = facts.load_config(args.config).get("secret", {})
-    if not isinstance(chosen, dict):
-        print("[secret] must be a table; nothing was stored.", file=sys.stderr)
-        return 2
-    settings = {**facts.load_config()["secret"], **chosen}
-    if args.min_length:
-        settings["min_length"] = args.min_length
-    # Settings and programs are checked before the clipboard is read.
-    problem = check_settings(settings)
-    if problem:
-        print(f"{problem}; nothing was stored.", file=sys.stderr)
+    # Settings, programs and repository are checked before the clipboard is read.
+    try:
+        settings = facts.load_table(args.config, "secret", min_length=args.min_length)
+    except ValueError as error:
+        print(f"{error}; nothing was stored.", file=sys.stderr)
         return 2
     for key in ("gh", "powershell"):
         found = facts.find_program(settings[key])
@@ -188,7 +184,14 @@ def main(argv=None):
             print(f"{settings[key]} was not found; nothing was stored.", file=sys.stderr)
             return 2
         settings[key] = found
-    return store(args.name, args.repo, args.prefix, settings)
+    git_dir = None
+    if not args.repo and not os.environ.get("GH_REPO"):
+        git_dir = find_git_dir(settings)
+        if git_dir is None:
+            print("The repository of the current folder was not found; use --repo. "
+                  "Nothing was stored.", file=sys.stderr)
+            return 2
+    return store(args.name, args.repo, args.prefix, settings, git_dir=git_dir)
 
 
 if __name__ == "__main__":

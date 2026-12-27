@@ -85,6 +85,15 @@ class BinaryTests(TempDirTest):
                 with self.subTest(name=name):
                     self.assertIsNone(facts.find_program(name))
 
+    def test_empty_name_does_not_match_a_file_named_as_an_extension(self):
+        (self.root / ".exe").write_bytes(b"")
+        (self.root / ".exe").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(self.root)}), \
+                mock.patch.object(facts, "extensions", return_value=[".exe"]):
+            for name in ("", str(self.root) + os.sep):
+                with self.subTest(name=name):
+                    self.assertIsNone(facts.find_program(name))
+
     def test_git_bash_is_found_next_to_git(self):
         git = make_tool(self.root / "cmd", "git")
         (self.root / "bin").mkdir()
@@ -97,7 +106,10 @@ class BinaryTests(TempDirTest):
 class SheetTests(TempDirTest):
     def build(self, windows, human, answers):
         config = facts.load_config()
-        config["sheet"]["git_bash"] = str(self.root / "bash.exe")
+        bash = self.root / "bash.exe"
+        bash.write_bytes(b"")
+        bash.chmod(0o755)
+        config["sheet"]["git_bash"] = str(bash)
         return facts.build_lines(
             config,
             windows=windows,
@@ -129,6 +141,23 @@ class SheetTests(TempDirTest):
         self.assertIn("## Traps", lines)
         self.assertNotIn(str(self.root), sheet)
         self.assertNotIn("somewhere", sheet)
+
+    def test_configured_git_bash_is_looked_up_like_the_other_programs(self):
+        expected = make_tool(self.root / "trusted", "bash")
+        current = self.root / "current"
+        make_tool(current, "bash")
+        config = facts.load_config()
+        probed = []
+        path = os.pathsep.join([".", str(self.root / "trusted")])
+        with contextlib.chdir(current), mock.patch.dict(os.environ, {"PATH": path}):
+            for chosen in ("bash", os.path.join(".", "bash")):
+                config["sheet"]["git_bash"] = chosen
+                facts.build_lines(
+                    config, windows=True, agent=[], human=None, today="2000-01-02",
+                    probe=lambda argv, _timeout: probed.append(argv[0]),
+                )
+        ran = {os.path.normcase(program) for program in probed if program != sys.executable}
+        self.assertEqual(ran, {os.path.normcase(expected)})
 
     def test_unchanged_probe_argument_means_no_conversion(self):
         lines = facts.git_bash_lines("bash", 1, fake_probe({"ads-probe": "/ads-probe"}))
@@ -215,6 +244,43 @@ class ComposeTests(TempDirTest):
 
 
 class MainTests(TempDirTest):
+    def refusal(self, config, *options):
+        """What `main` says when it refuses `config`."""
+        path = self.root / "config.toml"
+        path.write_text(config, encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(facts, "build_lines") as build, \
+                self.assertRaises(SystemExit) as stop:
+            facts.main([*options, "--config", str(path)])
+        build.assert_not_called()
+        self.assertEqual(stop.exception.code, 2)
+        return err.getvalue()
+
+    def test_every_default_setting_has_a_rule(self):
+        tables = {name: set(table) for name, table in facts.load_config().items() if name != "traps"}
+        self.assertEqual({name: set(rules) for name, rules in facts.SETTING_RULES.items()}, tables)
+
+    def test_wrong_setting_is_refused_before_the_checks(self):
+        for table, key, values in (
+            ("sheet", "max_bytes", ('"1600"', "true", "0", "-1", "1.5")),
+            ("sheet", "timeout_seconds", ('"10"', "true", "0", "nan")),
+            ("sheet", "git_bash", ("false",)),
+            ("binaries", "names", ('"git"', "[1]", '[""]')),
+        ):
+            for value in values:
+                with self.subTest(table=table, key=key, value=value):
+                    self.assertIn(f"{table}.{key} must be", self.refusal(f"[{table}]\n{key} = {value}\n"))
+        self.assertIn("[sheet] must be a table", self.refusal('sheet = "text"\n'))
+        for traps in ('traps = "text"\n', '[[traps]]\nos = "any"\n'):
+            with self.subTest(traps=traps):
+                self.assertIn("traps must be", self.refusal(traps))
+
+    def test_compose_refuses_a_wrong_cap_before_the_prompt_is_read(self):
+        with mock.patch.object(sys, "stdin", None):
+            out = self.refusal(
+                "[sheet]\nmax_bytes = 0\n", "compose", "--kind", "executor", "--sheet", "absent.md")
+        self.assertIn("sheet.max_bytes must be", out)
+
     def test_out_writes_the_sheet_with_the_requested_binaries(self):
         out = self.root / "sheet.md"
         with mock.patch.object(facts, "build_lines", wraps=lambda config, **_: config["binaries"]["names"]):
