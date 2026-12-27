@@ -315,13 +315,14 @@ fn printed(words: &[String], wrappers: &[String], dialect: Dialect) -> Option<St
         (a.strip_prefix('-')).is_some_and(|o| !o.is_empty() && o.chars().all(|c| "neE".contains(c)))
     };
     let (options, args) = args.split_at(args.iter().take_while(is_option).count());
-    let options = options.concat();
-    // Some shells read escapes without `-e` too.
-    let mut text = unescaped(&args.join(" "))?;
-    if !options.contains('n') {
-        text.push('\n');
-    }
-    Some(text)
+    let end = if options.concat().contains('n') {
+        ""
+    } else {
+        "\n"
+    };
+    // Shells differ on the escapes they read, with or without `-e`.
+    let text = args.join(" ") + end;
+    (!text.contains('\\')).then_some(text)
 }
 
 /// The output of `printf`: text, `\n`, `%%`, `%s` and `%b`, with nothing between `%` and letter.
@@ -550,16 +551,7 @@ impl Seen {
     }
 }
 
-/// What the commands around a nested script write, by where it can go.
-#[derive(Clone, Copy, Default)]
-struct Outer {
-    written: Seen,
-    substituted: Seen,
-    /// What reaches the command that runs the nested script.
-    fed: Seen,
-}
-
-/// What the commands of a script write, by where it can go; what is around it counts too.
+/// What the commands of a script write, by where it can go.
 struct Outputs {
     /// Any command, its words included.
     written: Seen,
@@ -570,7 +562,7 @@ struct Outputs {
 }
 
 impl Outputs {
-    fn of(policy: &RolePolicy, script: &Script, dialect: Dialect, outer: Outer) -> Self {
+    fn of(policy: &RolePolicy, script: &Script, dialect: Dialect) -> Self {
         // `printf` and `echo -e` turn a written `\n` into a line break.
         let has = |text: &str| policy.has_trailer(&text.replace("\\n", "\n"));
         let read = |commands: &[usize]| {
@@ -588,7 +580,9 @@ impl Outputs {
         let written: Vec<Seen> = (script.commands.iter().enumerate())
             .map(|(i, words)| {
                 let mut seen = read(&[i]);
-                seen.trailer |= words.iter().any(|w| has(w));
+                // Whether unread output breaks a line at a written `\n` is not known.
+                let field = |w: &String| policy.has_trailer(w) || (!seen.unread && has(w));
+                seen.trailer |= words.iter().any(field);
                 seen
             })
             .collect();
@@ -597,27 +591,12 @@ impl Outputs {
             (commands.iter()).fold(read(commands), |seen, &i| seen.or(written[i]))
         };
         let fed: Vec<Seen> = (script.fed.iter())
-            .map(|fed| joined(&fed.clone().collect::<Vec<_>>()).or(outer.fed))
+            .map(|fed| joined(&fed.clone().collect::<Vec<_>>()))
             .collect();
         Outputs {
-            written: written.iter().copied().fold(outer.written, Seen::or),
-            substituted: (fed.iter().copied())
-                .fold(joined(&script.loose).or(outer.substituted), Seen::or),
+            written: written.iter().copied().fold(Seen::default(), Seen::or),
+            substituted: fed.iter().copied().fold(joined(&script.loose), Seen::or),
             fed,
-        }
-    }
-
-    /// What reaches the words of the command `at`. One that expands a value may hold what any
-    /// command substituted.
-    fn reaching(&self, script: &Script, at: usize) -> Seen {
-        let fed = script.fed[at].clone();
-        let open = script.expands[at]
-            || script.expands[fed.clone()].contains(&true)
-            || (!fed.is_empty() && script.body_expands);
-        if open {
-            self.fed[at].or(self.substituted)
-        } else {
-            self.fed[at]
         }
     }
 }
@@ -659,7 +638,7 @@ impl RolePolicy {
 
     pub fn evaluate_command(&self, session: Session, command: &str, dialect: Dialect) -> Decision {
         let mut call = Call::new(session);
-        self.script(&mut call, command, dialect, DEPTH, Outer::default());
+        self.script(&mut call, command, dialect, DEPTH, None);
         if call.unread && self.unparsed_command == Unparsed::Deny {
             self.found(&mut call, Rule::UnparsedCommand);
         }
@@ -678,21 +657,25 @@ impl RolePolicy {
         call.decision()
     }
 
-    fn script(&self, call: &mut Call, input: &str, dialect: Dialect, depth: u32, outer: Outer) {
+    /// `outer`: for a nested script, whether a command that starts it expands or substitutes.
+    fn script(
+        &self,
+        call: &mut Call,
+        input: &str,
+        dialect: Dialect,
+        depth: u32,
+        outer: Option<bool>,
+    ) {
         let Some(depth) = depth.checked_sub(1) else {
             call.unread = true;
             return;
         };
         let script = parse(input, dialect, DEPTH);
         call.unread |= script.incomplete;
-        let outputs = Outputs::of(self, &script, dialect, outer);
+        let outputs = Outputs::of(self, &script, dialect);
         for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
-            let outer = Outer {
-                written: outputs.written,
-                substituted: outputs.substituted,
-                fed: outputs.reaching(&script, at),
-            };
+            let given = outer == Some(true) || script.expands[at] || !script.fed[at].is_empty();
             let Some(first) = words.first() else {
                 continue;
             };
@@ -709,8 +692,8 @@ impl RolePolicy {
                 }
                 let words = bare(&words[start..]);
                 self.command(call, words);
-                self.commit(call, words, &script, at, &outputs);
-                self.nested(call, words, &script.bodies, dialect, depth, outer);
+                self.commit(call, words, &script, at, &outputs, outer);
+                self.nested(call, words, &script, dialect, depth, Some(given));
             }
         }
     }
@@ -780,6 +763,9 @@ impl RolePolicy {
         })
     }
 
+    /// A commit of a nested script is read only when it expands no value, reads no file or input,
+    /// and no command that starts the script expands or substitutes anything, even if unused, as
+    /// in `bash -c 'git commit -m ok' "$label"`. Other commands around it do not count.
     fn commit(
         &self,
         call: &mut Call,
@@ -787,6 +773,7 @@ impl RolePolicy {
         script: &Script,
         at: usize,
         outputs: &Outputs,
+        outer: Option<bool>,
     ) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
             return;
@@ -801,12 +788,20 @@ impl RolePolicy {
                 self.found(call, Rule::CommitFlag);
             }
         }
-        // A message read from a file may hold what any command wrote.
-        let mut built = outputs.reaching(script, at);
+        // An expanded value may hold what any command substituted, a file what any one wrote.
+        let fed = script.fed[at].clone();
+        let mut open = script.expands[at]
+            || script.expands[fed.clone()].contains(&true)
+            || (!fed.is_empty() && script.body_expands);
+        let mut built = outputs.fed[at];
         if options.reads_file {
-            built = built.or(outputs.substituted).or(outputs.written);
+            open = true;
+            built = built.or(outputs.written);
         }
-        call.unread |= built.unread;
+        if open {
+            built = built.or(outputs.substituted);
+        }
+        call.unread |= built.unread || outer.is_some_and(|given| given || open);
         if built.trailer
             || args
                 .iter()
@@ -822,10 +817,10 @@ impl RolePolicy {
         &self,
         call: &mut Call,
         words: &[String],
-        bodies: &[String],
+        script: &Script,
         dialect: Dialect,
         depth: u32,
-        outer: Outer,
+        given: Option<bool>,
     ) {
         let Some((first, args)) = words.split_first() else {
             return;
@@ -838,10 +833,10 @@ impl RolePolicy {
             "cmd" => (Dialect::Powershell, cmd_operand(args)),
             "eval" => {
                 let text = after_marker(args).join(" ");
-                return self.script(call, &text, dialect, depth, outer);
+                return self.script(call, &text, dialect, depth, given);
             }
             "iex" | "invoke-expression" => {
-                return self.script(call, &args.join(" "), dialect, depth, outer);
+                return self.script(call, &args.join(" "), dialect, depth, given);
             }
             "source" | "." => {
                 let script = after_marker(args).first();
@@ -859,10 +854,10 @@ impl RolePolicy {
         };
         match operand {
             Operand::Text(text) => {
-                self.script(call, &text, inner, depth, outer);
+                self.script(call, &text, inner, depth, given);
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
                 if name == "cmd" && text.contains('^') {
-                    self.script(call, &text.replace('^', ""), inner, depth, outer);
+                    self.script(call, &text.replace('^', ""), inner, depth, given);
                 }
             }
             Operand::File(file) => {
@@ -872,8 +867,9 @@ impl RolePolicy {
             }
             // No script and no text: the shell reads its input.
             Operand::Input => {
-                for body in bodies {
-                    self.script(call, body, inner, depth, outer);
+                let given = given.map(|given| given || script.body_expands);
+                for body in &script.bodies {
+                    self.script(call, body, inner, depth, given);
                 }
             }
         }

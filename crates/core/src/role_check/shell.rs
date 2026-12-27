@@ -594,6 +594,7 @@ impl Lexer {
         if self.skip_word {
             self.skip_word = false;
             if std::mem::take(&mut self.here_word) {
+                self.out.body_expands |= self.has_value || self.fed_from < self.out.commands.len();
                 self.out.bodies.push(word);
             }
             return;

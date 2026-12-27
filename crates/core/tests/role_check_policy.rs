@@ -954,13 +954,14 @@ fn a_value_of_an_earlier_command_does_not_open_a_commit() {
 }
 
 #[test]
-fn output_that_enters_a_nested_shell_reaches_its_commit() {
+fn output_that_enters_a_nested_shell_leaves_its_commit_unread() {
     let format = format!("{}%s\\n", "x".repeat(8000));
     let long = format!("printf '{format}'{}", " a".repeat(280));
-    for (writes, expected) in [
-        ("printf '%5d' 1", Rule::UnparsedCommand),
-        (long.as_str(), Rule::UnparsedCommand),
-        ("printf '%s: %s' Co-authored-by A", Rule::CoauthorTrailer),
+    for writes in [
+        "printf '%5d' 1",
+        long.as_str(),
+        "printf '%s: %s' Co-authored-by A",
+        "echo fix",
     ] {
         for command in [
             "bash -c \"git commit -m \\\"$(X)\\\"\"",
@@ -978,7 +979,7 @@ fn output_that_enters_a_nested_shell_reaches_its_commit() {
             "X | bash -c 'git commit -F -'",
         ] {
             let command = command.replace('X', writes);
-            for_every_role(&[&command], Dialect::Posix, Some(expected));
+            for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
         }
         for command in [
             "bash -c \"echo '$(X)'\"",
@@ -993,26 +994,24 @@ fn output_that_enters_a_nested_shell_reaches_its_commit() {
         &[
             "iex \"git commit -m '$(Write-Output 'Co-authored-by: A')'\"",
             "Invoke-Expression \"git commit -m '$(echo 'Co-authored-by: A')'\"",
+            "iex \"git commit -m '$(Write-Output -InputObject fix)'\"",
         ],
-        Dialect::Powershell,
-        Some(Rule::CoauthorTrailer),
-    );
-    for_every_role(
-        &["iex \"git commit -m '$(Write-Output -InputObject fix)'\""],
         Dialect::Powershell,
         Some(Rule::UnparsedCommand),
     );
 }
 
 #[test]
-fn an_escape_of_echo_without_options_is_unread() {
+fn an_escape_of_echo_is_unread() {
     for text in [
         "Co-authored-by\\072 A",
         "Co-authored-by\\c",
         "fix\\tb",
         "fix\\",
+        "fix\\nmore",
+        "fix\\nCo-authored-by: A",
     ] {
-        for options in ["", "-n ", "-E "] {
+        for options in ["", "-n ", "-E ", "-e "] {
             let command = format!("git commit -m \"$(echo {options}'{text}'; echo ': A')\"");
             for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
         }
@@ -1022,14 +1021,7 @@ fn an_escape_of_echo_without_options_is_unread() {
         Dialect::Posix,
         Some(Rule::UnparsedCommand),
     );
-    for_every_role(
-        &[
-            "git commit -m \"$(echo 'fix\\nmore')\"",
-            "echo 'a\\tb'; git commit -m fix",
-        ],
-        Dialect::Posix,
-        None,
-    );
+    for_every_role(&["echo 'a\\tb'; git commit -m fix"], Dialect::Posix, None);
     for_every_role(
         &["git commit -m \"$(echo 'fix a\\tb')\""],
         Dialect::Powershell,
@@ -1053,6 +1045,90 @@ fn output_of_xargs_is_unread() {
         &[
             "ls | xargs echo; git commit -m fix",
             "git commit -m \"$(echo xargs)\"",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_field_completed_by_the_outer_shell_leaves_the_commit_unread() {
+    for_every_role(
+        &[
+            "sh -c \"git commit -m '$(printf Co-authored-)by: A'\"",
+            "bash -c \"sh -c \\\"git commit -m '$(printf Co-authored-)by: A'\\\"\"",
+            "p=Co-authored-; eval \"git commit -m '${p}by: A'\"",
+            "bash <<END\ngit commit -m '$(printf Co-authored-)by: A'\nEND",
+            "bash <<END\ngit commit -m '${p}by: A'\nEND",
+            "cat <<< \"git commit -m '${p}by: A'\" | bash",
+            "cat <<< \"git commit -m '$(printf Co-authored-)by: A'\" | bash",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_nested_commit_that_reads_a_file_is_unread() {
+    for script in [
+        "sh -c 'git commit -F -'",
+        "bash -c 'git commit -F notes'",
+        "bash -c 'git commit -t notes'",
+        "bash -c \"eval 'git commit -F -'\"",
+    ] {
+        let command = format!("{script} <<'END'\nfix\n\nCo-authored-by: A\nEND");
+        for command in [script, &command] {
+            for_every_role(&[command], Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+    }
+}
+
+#[test]
+fn a_nested_commit_that_expands_a_value_is_unread() {
+    for_every_role(
+        &[
+            "bash -c 'git commit -m \"$1\"' _ 'Co-authored-by: A'",
+            "export m='Co-authored-by: A'; bash -c 'git commit -m \"$m\"'",
+            "export m='Co-authored-by: A'; sh -c 'git commit -m \"$(echo \"$m\")\"'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn only_the_command_that_starts_a_nested_shell_counts_for_its_commit() {
+    let around = "echo \"$(printf '%d' 7)\" \"$label\"";
+    for nested in [
+        "bash -c 'git commit -m ok' label",
+        "bash -c \"sh -c 'git commit -m ok'\"",
+        "eval 'git commit -m ok'",
+        "bash <<'END'\ngit commit -m ok\nEND",
+        "bash -c 'git commit -m \"$(echo ok)\"'",
+    ] {
+        for command in [format!("{nested}\n{around}"), format!("{around}\n{nested}")] {
+            for_every_role(&[&command], Dialect::Posix, None);
+        }
+    }
+    for_every_role(
+        &[
+            "bash -c 'git commit -m ok' \"$label\"",
+            "bash -c 'git commit -m ok' \"$label\"; echo \"$(printf '%d' 7)\"",
+            "bash -c 'git commit -m ok' \"$label\"; echo \"$(echo Co-authored-by: A)\"",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+}
+
+#[test]
+fn a_nested_script_without_a_commit_may_take_anything() {
+    for_every_role(
+        &[
+            "bash -c \"echo '$(printf '%d' 7)' $label\"",
+            "bash -c 'cat \"$1\"' _ \"$label\"",
+            "sh -c 'cat -' <<END\n$label $(printf '%d' 7)\nEND",
+            "eval \"sh -c 'git status $label'\"",
         ],
         Dialect::Posix,
         None,
