@@ -105,7 +105,8 @@ class ProofScriptTest(unittest.TestCase):
                 "emulator": root / "sdk/emulator/emulator",
                 "avdmanager": root / "sdk/cmdline-tools/latest/bin/avdmanager",
             }
-            for name, body in {"sleep": "", "emulator": "", "avdmanager": "", **tools}.items():
+            # `avdmanager` reads the answer piped to it: left unread, the pipe can break and stop the script.
+            for name, body in {"sleep": "", "emulator": "", "avdmanager": "cat >/dev/null", **tools}.items():
                 path = places.get(name, root / "bin" / name)
                 path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
                 path.chmod(0o755)
