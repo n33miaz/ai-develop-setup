@@ -45,7 +45,7 @@ pub struct Report {
     pub text: String,
 }
 
-fn failure(code: u8, text: impl ToString) -> Report {
+pub(crate) fn failure(code: u8, text: impl ToString) -> Report {
     let text = text.to_string();
     Report { code, text }
 }

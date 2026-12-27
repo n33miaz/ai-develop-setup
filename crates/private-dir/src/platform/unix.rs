@@ -2,21 +2,22 @@
 //! (`openat`, `renameat`, `unlinkat`), never following a link. No `unsafe`: the calls come
 //! from `rustix`.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, open, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, lstat, open, openat, renameat, statat,
+    unlinkat,
 };
+use rustix::io::Errno;
 
-use super::{EntryInfo, Kind};
+use super::{EntryInfo, Identity, Kind, unix_parent};
 
 const ENTRY: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
 
@@ -45,6 +46,108 @@ pub(super) fn remove_child_dir(dir: &OwnedFd, name: &str, child: &OwnedFd) -> io
         return Err(io::Error::other("scratch folder identity changed"));
     }
     Ok(())
+}
+
+/// Checks `path` and every folder above it, from the root down: once a folder is accepted, only
+/// root and the user can change what the next name in it is. `name` is what `path` will hold. If it
+/// or the last folders of `path` are missing, the nearest folder that exists must keep others from
+/// taking the free name. What a link points to may not be missing.
+pub(super) fn check_folders(path: &Path, name: &OsStr, local: &Identity) -> io::Result<()> {
+    /// As many links as Linux follows in one path.
+    const MAX_LINKS: usize = 40;
+    let mut links = 0;
+    let mut current = PathBuf::from("/");
+    let mut left = path.to_path_buf();
+    // How many names of `path` itself are left; the other ones in `left` come from a link.
+    let mut own = left.components().count();
+    let mut is_own = true;
+    let mut above = lstat("/")?;
+    loop {
+        let found = match lstat(&current) {
+            Err(Errno::NOENT) if is_own && !has_parent_dir(&left) => {
+                current.pop();
+                return check_folder(&current, &above, local, true);
+            }
+            found => found?,
+        };
+        if FileType::from_raw_mode(found.st_mode) == FileType::Symlink {
+            // The mode of a link means nothing, but its owner can change where it points.
+            unix_parent(local, found.st_uid, found.st_gid, 0, || false, false)
+                .map_err(|reason| refusal(&current, reason))?;
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(refusal(&current, "has too many links"));
+            }
+            left = std::fs::read_link(&current)?.join(&left);
+            current.pop();
+        } else {
+            check_folder(&current, &found, local, false)?;
+            above = found;
+        }
+        let mut rest = left.components();
+        let Some(next) = rest.next() else {
+            return match lstat(current.join(name)) {
+                Err(Errno::NOENT) => check_folder(&current, &above, local, true),
+                found => Ok(found.map(drop)?),
+            };
+        };
+        let rest = rest.as_path().to_path_buf();
+        match next {
+            Component::RootDir => current = PathBuf::from("/"),
+            // No link is left in `current`, so its text tells what is above it.
+            Component::ParentDir => drop(current.pop()),
+            Component::Normal(name) => current.push(name),
+            Component::CurDir | Component::Prefix(_) => {}
+        }
+        left = rest;
+        let count = left.components().count();
+        is_own = count < own;
+        own = own.min(count);
+    }
+}
+
+fn check_folder(path: &Path, found: &Stat, local: &Identity, is_free: bool) -> io::Result<()> {
+    let (owner, group, mode) = (found.st_uid, found.st_gid, mode_of(found));
+    let has_list = || has_access_list(path, found);
+    unix_parent(local, owner, group, mode, has_list, is_free)
+        .map_err(|reason| refusal(path, reason))
+}
+
+fn refusal(folder: &Path, reason: &str) -> io::Error {
+    let text = format!("the folder {} {reason}", folder.display());
+    io::Error::new(io::ErrorKind::PermissionDenied, text)
+}
+
+fn has_parent_dir(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
+}
+
+/// Whether the folder has an extended access list. What cannot be read counts as one.
+#[cfg(target_os = "linux")]
+fn has_access_list(path: &Path, found: &Stat) -> bool {
+    let look = || -> io::Result<bool> {
+        let dir = open_dir(path)?;
+        if !same(&stat(&dir)?, found) {
+            return Err(io::Error::other("the folder is another one by now"));
+        }
+        match rustix::fs::fgetxattr(&dir, "system.posix_acl_access", &mut [0u8; 0]) {
+            Err(Errno::NODATA | Errno::OPNOTSUPP) => Ok(false),
+            found => Ok(found.map(|_| true)?),
+        }
+    };
+    look().unwrap_or(true)
+}
+
+/// Outside Linux no list is looked for: the bits of the group are taken as its permission.
+#[cfg(not(target_os = "linux"))]
+fn has_access_list(_: &Path, _: &Stat) -> bool {
+    false
+}
+
+// The type of this field differs between systems.
+#[allow(clippy::unnecessary_cast)]
+fn mode_of(stat: &Stat) -> u32 {
+    stat.st_mode as u32
 }
 
 pub(super) fn stat(fd: &OwnedFd) -> io::Result<Stat> {

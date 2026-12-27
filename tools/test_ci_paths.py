@@ -6,7 +6,9 @@ import textwrap
 import unittest
 
 from check_deps import ROOT, load_metadata, relative_dir
-from workflow_testkit import DEVELOP_SAVE
+from workflow_testkit import DEVELOP_SAVE, WORKFLOWS, workflow_jobs
+
+CI = WORKFLOWS / "ci.yml"
 
 
 WINDOWS_MODULE = re.compile(r"(?:^|/)(?:win|windows)(?:\.rs$|/)")
@@ -32,10 +34,9 @@ def windows_unsafe_crates(packages, metadata):
     return found
 
 
-def windows_jobs(workflow):
-    """The text of each job of `workflow` that runs on Windows."""
-    jobs = re.split(r"^  [\w-]+:\n", workflow.split("\njobs:\n", 1)[1], flags=re.M)
-    return [job for job in jobs if "    runs-on: windows-latest\n" in job]
+def windows_jobs(jobs):
+    """The text of each of the `jobs` of a workflow that runs on Windows."""
+    return [job for job in jobs.values() if re.search(r"(?m)^    runs-on: windows-latest$", job)]
 
 
 def run_commands(job):
@@ -120,29 +121,39 @@ def cargo_commands(job):
     return found
 
 
-def missing_windows_cargo(workflow, crates):
+def missing_windows_cargo(jobs, crates):
     """`(crate, command)` pairs of `crates` that no Windows job lints (`clippy`) or tests (`test`)."""
     found = {
         (name, command)
-        for job in windows_jobs(workflow)
+        for job in windows_jobs(jobs)
         for command, names in cargo_commands(job)
         for name in names
     }
     return sorted((crate, command) for crate in crates for command in ("clippy", "test") if (crate, command) not in found)
 
 
-def job_named(workflow, name):
-    return next(job for job in windows_jobs(workflow) if f"    name: {name}\n" in job)
+def job_named(jobs, name):
+    return next(job for job in windows_jobs(jobs) if re.search(rf"(?m)^    name: {re.escape(name)}$", job))
+
+
+class WindowsJobSearchTest(unittest.TestCase):
+    def test_a_windows_job_that_ends_with_its_runner_is_found(self):
+        job = "    name: a\n    runs-on: windows-latest"
+        self.assertEqual(windows_jobs({"a": job, "b": "    runs-on: ubuntu-latest"}), [job])
+
+    def test_a_windows_job_that_ends_with_its_name_is_found(self):
+        job = "    runs-on: windows-latest\n    name: a"
+        self.assertEqual(job_named({"b": f"{job}-b", "a": job}, "a"), job)
 
 
 class WindowsJobLayoutTest(unittest.TestCase):
     def setUp(self):
-        self.workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        _, self.jobs = workflow_jobs(CI)
 
     def test_open_parameter_tests_run_in_the_vault_job(self):
         moved = {"ads-core", "ads-child-env", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity"}
         tested = {
-            job: set().union(*(names for command, names in cargo_commands(job_named(self.workflow, job)) if command == "test"))
+            job: set().union(*(names for command, names in cargo_commands(job_named(self.jobs, job)) if command == "test"))
             for job in ("vault-windows", "pty-windows")
         }
         self.assertLessEqual(moved, tested["vault-windows"])
@@ -151,7 +162,7 @@ class WindowsJobLayoutTest(unittest.TestCase):
     def test_small_jobs_share_one_cache_saved_by_one_job(self):
         savers, settings = [], set()
         for name in ("fs-windows", "storage-windows", "vault-windows"):
-            job = job_named(self.workflow, name)
+            job = job_named(self.jobs, name)
             self.assertIn("          shared-key: windows-small\n", job, name)
             save = re.search(r"^          save-if: (.+)$", job, re.M)[1]
             if save != "false":
@@ -161,19 +172,19 @@ class WindowsJobLayoutTest(unittest.TestCase):
             settings.add(re.search(r"^    env:\n((?:      .+\n)+)", job, re.M)[1])
         self.assertEqual(savers, ["vault-windows"])
         self.assertEqual(len(settings), 1, settings)
-        self.assertEqual(self.workflow.count("shared-key: windows-small\n"), 3)
+        self.assertEqual("\n".join(self.jobs.values()).count("shared-key: windows-small\n"), 3)
 
     def test_windows_only_tool_tests_run_in_the_launcher_job(self):
-        commands = [" ".join(words) for words in run_commands(job_named(self.workflow, "launcher-windows"))]
+        commands = [" ".join(words) for words in run_commands(job_named(self.jobs, "launcher-windows"))]
         self.assertIn("python -B -m unittest discover -s tools -p test_check_script.py -v", commands)
 
     def test_terminal_host_and_daemon_tests_share_one_build(self):
-        commands = cargo_commands(job_named(self.workflow, "pty-windows"))
+        commands = cargo_commands(job_named(self.jobs, "pty-windows"))
         crates = {"ads-ptyhost", "ads-testkit", "ads-daemon"}
         self.assertEqual(commands, [("clippy", crates), ("test", crates)])
 
     def test_web_terminal_starter_test_runs_where_the_interface_is_installed(self):
-        job = job_named(self.workflow, "shell-check")
+        job = job_named(self.jobs, "shell-check")
         self.assertIn("tools/test-start-web-terminal.ps1", job.replace("\\", "/"))
         self.assertLess(job.index("npm ci"), job.index("test-start-web-terminal.ps1"))
 
@@ -191,11 +202,11 @@ class WindowsPathFiltersTest(unittest.TestCase):
             self.assertFalse(WINDOWS_MODULE.search(module), module)
 
     def test_only_executed_commands_count(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        _, jobs = workflow_jobs(CI)
         crates = {"ads-launcher", "ads-private-dir"}
-        self.assertEqual(missing_windows_cargo(workflow, crates), [])
+        self.assertEqual(missing_windows_cargo(jobs, crates), [])
         active = "-p ads-launcher -p ads-private-dir"
-        self.assertEqual(workflow.count(active), 2)
+        self.assertEqual("\n".join(jobs.values()).count(active), 2)
         steps = "\n".join(
             [
                 "      # - run: cargo clippy --locked -p ads-private-dir --all-targets -- -D warnings",
@@ -208,9 +219,9 @@ class WindowsPathFiltersTest(unittest.TestCase):
             ]
         )
         anchor = "        run: cargo test --locked -p ads-launcher -j 2\n"
-        mutated = workflow.replace(active, "-p ads-launcher")
-        self.assertEqual(mutated.count(anchor), 1)
-        mutated = mutated.replace(anchor, anchor + steps)
+        mutated = {name: job.replace(active, "-p ads-launcher") for name, job in jobs.items()}
+        self.assertEqual("\n".join(mutated.values()).count(anchor), 1)
+        mutated = {name: job.replace(anchor, anchor + steps) for name, job in mutated.items()}
         self.assertEqual(
             missing_windows_cargo(mutated, crates),
             [("ads-private-dir", "clippy"), ("ads-private-dir", "test")],
@@ -274,10 +285,11 @@ class WindowsPathFiltersTest(unittest.TestCase):
             cargo_commands("      - run: *shared_script")
 
     def test_filters_cover_transitive_workspace_dependencies(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        workflow = CI.read_text(encoding="utf-8")
         metadata = load_metadata()
         packages = {pkg["name"]: pkg for pkg in metadata["packages"]}
-        jobs = windows_jobs(workflow)
+        every_job = workflow_jobs(CI)[1]
+        jobs = windows_jobs(every_job)
         names = {re.search(r"^    name: ([\w-]+)$", job, re.M)[1] for job in jobs}
         self.assertEqual(
             names,
@@ -297,9 +309,9 @@ class WindowsPathFiltersTest(unittest.TestCase):
         # O lançador e todo crate com um módulo Windows que usa `unsafe` passam o lint e os testes
         # num job Windows: no Linux esse código nem compila.
         crates = windows_unsafe_crates(packages, metadata) | {"ads-launcher"}
-        self.assertEqual(missing_windows_cargo(workflow, crates), [])
+        self.assertEqual(missing_windows_cargo(every_job, crates), [])
 
-        shell_job = next(job for job in jobs if "    name: shell-check\n" in job)
+        shell_job = job_named(every_job, "shell-check")
         self.assertRegex(
             shell_job,
             r"(?m)^        run: cargo clippy --locked -p ads-shell --all-targets -j 2 -- -D warnings$",

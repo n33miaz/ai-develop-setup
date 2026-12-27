@@ -319,6 +319,57 @@ class EveryWorkflowTest(unittest.TestCase):
                 self.assertEqual(answer, 1)
         self.assertEqual(found(changed('"$EVENT" != push', '"$EVENT" != schedule'), triggers=schedule), 0)
 
+    def deciding(self, test, name="Filter"):
+        """The job `changes` with an output `a` that is true on `develop` only when the shell test holds."""
+        changes = CHANGES.replace("          a=true\n", f"          if {test}; then a=true; else a=false; fi\n")
+        self.assertNotEqual(changes, CHANGES)
+        return changes.replace("- name: Filter\n", f"- name: {name}\n")
+
+    def after_changes(self, changes, header="", key="k", footer=""):
+        """A workflow whose only Rust cache is saved by a job that waits for the output `a`."""
+        return (
+            f"on:\n  push:\n    branches: [develop]\n{header}\njobs:\n{changes}"
+            "  w:\n    needs: changes\n    if: needs.changes.outputs.a == 'true'\n    runs-on: ubuntu-latest\n"
+            f"    steps:\n      - uses: Swatinem/rust-cache@abc\n        with:\n          shared-key: {key}\n{footer}"
+        )
+
+    @unittest.skipUnless(bash_path(), "requires bash")
+    def test_a_workflow_environment_leaves_the_outputs_unknown(self):
+        changes = self.deciding('[ "$MODE" != develop ]')
+        self.assertEqual(self.unwritten(self.after_changes(changes)), [])
+        found = self.unwritten(self.after_changes(changes, "env:\n  MODE: develop\n"))
+        self.assertEqual(found, [("0.yml", "w", "k")])
+
+    @unittest.skipUnless(bash_path(), "requires bash")
+    def test_workflow_defaults_leave_the_outputs_unknown(self):
+        for default, test in (("shell: sh", '[ -n "$BASH_VERSION" ]'), ("working-directory: docs", "[ -d .github ]")):
+            with self.subTest(default):
+                changes = self.deciding(test)
+                self.assertEqual(self.unwritten(self.after_changes(changes)), [])
+                header = f"defaults:\n  run:\n    {default}\n"
+                self.assertEqual(self.unwritten(self.after_changes(changes, header)), [("0.yml", "w", "k")])
+
+    @unittest.skipUnless(bash_path(), "requires bash")
+    def test_workflow_keys_after_the_jobs_belong_to_the_header(self):
+        changes = self.deciding('[ "$MODE" != develop ] && [ -n "$BASH_VERSION" ]')
+        self.assertEqual(self.unwritten(self.after_changes(changes)), [])
+        for footer in ("env:\n  MODE: develop\n", "\n# note\ndefaults:\n  run:\n    shell: sh\n"):
+            with self.subTest(footer):
+                self.assertEqual(self.unwritten(self.after_changes(changes, footer=footer)), [("0.yml", "w", "k")])
+
+    @unittest.skipUnless(bash_path(), "requires bash")
+    def test_the_same_job_under_another_header_has_its_own_answer(self):
+        for name, headers in {
+            "plain first": ("", "env:\n  MODE: develop\n"),
+            "environment first": ("env:\n  MODE: develop\n", ""),
+        }.items():
+            with self.subTest(name):
+                # The name makes a job that no other test has run.
+                changes = self.deciding('[ "$MODE" != develop ]', name)
+                workflows = [self.after_changes(changes, header, f"k{at}") for at, header in enumerate(headers)]
+                at = headers.index("env:\n  MODE: develop\n")
+                self.assertEqual(self.unwritten(*workflows), [(f"{at}.yml", "w", f"k{at}")])
+
     def test_each_part_of_the_key_separates_the_caches(self):
         def workflow(trigger, save, env="", job="", step="", action="Swatinem/rust-cache@abc", runner="ubuntu-latest",
                      key="shared-key: k"):

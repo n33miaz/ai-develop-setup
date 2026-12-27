@@ -16,22 +16,54 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 _WRITE_GRANT = re.compile(r"""(?<![\w-])["']?([\w-]+)["']?[ \t]*:[ \t]*["']?write(?![\w-])""")
 _WRITE_ALL = re.compile(r"(?<![\w-])write-all(?![\w-])")
 
+# The only lines accepted at each level: a key that GitHub documents, the name of a job, and any plain key of a job.
+_TOP_LEVEL_KEY = re.compile(r"(name|run-name|on|permissions|env|defaults|concurrency|jobs):(?:[ \t]|$)")
+_JOB_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?:$|(?<=[ \t])#)")
+_JOB_KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]|$)")
+
 
 def workflow_files():
     return sorted(WORKFLOWS.glob("*.y*ml"))
 
 
+def _sections(path, lines, key, width, inner):
+    """Numbered lines of each key indented by `width`, by key and in order; None holds what comes before the first key.
+
+    A line with less indent than `inner` that is not empty, a comment or a new `key` raises ValueError, and so does
+    a deeper line before the first key.
+    """
+    sections = {None: []}
+    name = None
+    for number, line in lines:
+        text = line.strip(" \t")
+        if text and text[0] != "#" and (name is None or _indent(line) < inner):
+            found = key.match(line, width) if _indent(line) == width else None
+            if not found:
+                raise ValueError(f"unsupported line in {path.name}:{number}: {line}")
+            name = found[1]
+            if name in sections:
+                raise ValueError(f"repeated key in {path.name}:{number}: {line}")
+            sections[name] = []
+        sections[name].append((number, line))
+    return sections
+
+
 def workflow_jobs(path):
-    """Header and body of each job in the workflow, split by the two-column indent under `jobs:`."""
-    header, body = path.read_text(encoding="utf-8").split("\njobs:\n", 1)
-    jobs, name = {}, None
-    for line in body.splitlines():
-        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
-            name = line.strip()[:-1]
-            jobs[name] = []
-        elif name:
-            jobs[name].append(line)
-    return header, {key: "\n".join(lines) for key, lines in jobs.items()}
+    """Top level of a workflow without `jobs`, and body of each job. A form it cannot read raises ValueError."""
+    lines = path.read_text(encoding="utf-8-sig").removesuffix("\n").split("\n")
+    top = _sections(path, enumerate(lines, 1), _TOP_LEVEL_KEY, 0, 1)
+    if "jobs" not in top:
+        raise ValueError(f"no top-level `jobs` in {path.name}")
+    (number, first), *block = top.pop("jobs")
+    jobs = _sections(path, block, _JOB_NAME, 2, 4)
+    del jobs[None]
+    if _strip_yaml_comments(first).strip() != "jobs:" or not jobs:
+        raise ValueError(f"`jobs` is not a block of jobs in {path.name}:{number}: {first}")
+    for _, *body in jobs.values():
+        # The entries of a list may have the same indent as its key.
+        _sections(path, [entry for entry in body if not entry[1].startswith("    - ")], _JOB_KEY, 4, 5)
+    header = "\n".join(line for lines in top.values() for _, line in lines)
+    return header, {name: "\n".join(line for _, line in body) for name, (_, *body) in jobs.items()}
 
 
 def run_bodies(text):
@@ -324,9 +356,11 @@ def _run_step(script, env):
 
 
 @functools.lru_cache(maxsize=None)
-def _outputs_on_develop(job, event):
+def _outputs_on_develop(header, job, event):
     """Outputs that the job surely publishes in a run of the event on `develop`, found by running its steps."""
-    if not bash_path() or _block(job, 4, "env") or _block(job, 4, "defaults"):
+    # Both keys change what a step does, in the workflow as in the job.
+    levels = ((header, 0), (job, 4))
+    if not bash_path() or any(_block(text, width, key) for text, width in levels for key in ("env", "defaults")):
         return {}
     known = {
         "github.event_name": event, "github.ref": "refs/heads/develop", "github.sha": "2" * 40, "github.token": "",
@@ -375,7 +409,7 @@ def _outputs_on_develop(job, event):
     return values
 
 
-def _job_runs_on_develop(jobs, name, event, seen=()):
+def _job_runs_on_develop(header, jobs, name, event, seen=()):
     """Whether the job surely runs when the event starts the workflow on `develop`: known condition, and so its `needs`."""
     if name not in jobs or name in seen:
         return False
@@ -391,10 +425,10 @@ def _job_runs_on_develop(jobs, name, event, seen=()):
         output = _CHANGES_OUTPUT.fullmatch(condition[0])
         if not output or condition[1] or "changes" not in needed:
             return False
-        value = _outputs_on_develop(jobs.get("changes", ""), event).get(output[1])
+        value = _outputs_on_develop(header, jobs.get("changes", ""), event).get(output[1])
         if value is None or not _holds(value, output[2], "true"):
             return False
-    return all(_job_runs_on_develop(jobs, other, event, (*seen, name)) for other in needed)
+    return all(_job_runs_on_develop(header, jobs, other, event, (*seen, name)) for other in needed)
 
 
 DEVELOP_SAVE = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}"
@@ -486,7 +520,7 @@ def unwritten_rust_caches(paths):
                 cache, inputs = _rust_cache_key(header, name, code, step, width)
                 restored.append((path.name, name, cache))
                 saves = not _block(step, width, "if") and inputs.get("save-if", "true") in ("true", DEVELOP_SAVE)
-                if saves and any(_job_runs_on_develop(jobs, name, event) for event in _develop_events(header)):
+                if saves and any(_job_runs_on_develop(header, jobs, name, event) for event in _develop_events(header)):
                     written.add(cache)
     return [(file, job, cache[0]) for file, job, cache in restored if cache not in written]
 
