@@ -369,9 +369,10 @@ ads-compaction-setting enable --role R --policy F --instructions F --settings F 
 ads-compaction-setting undo   --receipt F [--account-folder D]... [--confirm CÓDIGO]
 ```
 
-- Todos os caminhos são absolutos. Sem `--confirm` é um ensaio: mostra o que muda e o código que confirma exatamente essa mudança; nada é gravado.
-- `enable` recusa antes do ensaio: registro de varredura ausente ou reprovado pela [política](../../core/README.md#compactação-de-saída-de-comandos) (o hash é calculado sobre o arquivo de `--compactor`), papel que não optou (`enabled_roles` vem vazia) e pasta restrita de `--instructions`, comparada por texto e com os links resolvidos.
-- `--receipt` tem de ser um arquivo novo, criado antes da gravação; é o que `undo` usa. A cópia `.antes-AAAA-MM-DD` leva o dia em UTC.
+- Todos os caminhos são absolutos. Sem `--confirm` é um ensaio: mostra o que muda e o código que confirma exatamente essa mudança; nada é gravado. O código de `enable` deixa de valer se o arquivo de configurações mudar; o de `undo` vale só para o arquivo e a cópia mostrados.
+- `enable` recusa antes do ensaio: registro de varredura ausente ou reprovado pela [política](../../core/README.md#compactação-de-saída-de-comandos) (o hash é calculado sobre o arquivo de `--compactor`), papel que não optou (`enabled_roles` vem vazia) e pasta restrita de `--instructions`, comparada por texto e com os links resolvidos (numa pasta que ainda não existe, os links da parte que existe; se não der para resolver, recusa). `--hook` e `--compactor` têm de ser programas que rodam, pelo mesmo critério do hook.
+- Os arquivos lidos (`--policy`, `--instructions`, `--scan`, `--receipt`) e o recibo criado seguem as recusas do arquivo de configurações: nunca um arquivo de login nem dentro de pasta de ferramenta ou de conta, e sem link no caminho. `--hook` e `--compactor` podem ser links, mas o destino passa pelas mesmas recusas antes de ser lido.
+- `--receipt` tem de ser um arquivo novo, criado antes da gravação; é o que `undo` usa. Se a gravação falhar, o arquivo reservado fica (nada o apaga); se o recibo não puder ser salvo depois de ligar, a mensagem diz qual cópia copiar sobre qual arquivo. A cópia `.antes-AAAA-MM-DD` leva o dia em UTC.
 - O comando não repete as regras de permissão do usuário para o comando reescrito, e o hash só é conferido ao ligar: trocar o arquivo do compactador depois não é detectado.
 
 O registro de `--scan` é um TOML preenchido por quem fez a varredura:
