@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflow_testkit import _block, _strip_yaml_comments  # noqa: E402
+from workflow_testkit import _block, _strip_yaml_comments, repository_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "release-verification.md"
@@ -216,6 +216,18 @@ class SignedPackageAcceptanceDocTest(unittest.TestCase):
             r" *3\. \*\*Publicação, à mão\.\*\* ",
         )
         self.assertNotRegex(self.text, r"(?i)(?:só|somente|apenas) a publicação é manual")
+
+
+class SigningKeyNameTest(unittest.TestCase):
+    def test_every_signing_key_named_in_a_document_is_read_by_a_workflow(self):
+        read = set()
+        for path in WORKFLOWS.glob("*.yml"):
+            read.update(re.findall(r"\bsecrets\.(\w+)", _strip_yaml_comments(path.read_text(encoding="utf-8"))))
+        for name in repository_files():
+            if name.endswith(".md"):
+                named = set(re.findall(r"`(\w+_SIGNING_KEY)`", (ROOT / name).read_text(encoding="utf-8")))
+                with self.subTest(document=name):
+                    self.assertEqual(named - read, set())
 
 
 if __name__ == "__main__":
