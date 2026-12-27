@@ -1569,3 +1569,137 @@ fn a_startup_file_is_not_on_the_list_of_a_shell() {
         None,
     );
 }
+
+#[test]
+fn a_marker_joined_to_an_expansion_is_unread() {
+    for_every_role(
+        &[
+            "source --$(printf ' file')",
+            ". --$(printf ' file')",
+            "source --${x}",
+            ". --${x}",
+            "eval --${x}",
+            "env --${x}",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "source -- file",
+            ". -- file",
+            "source --",
+            "sudo cp \"$x\" .",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn a_wrapper_name_that_is_not_literal_is_unread() {
+    for_every_role(
+        &[
+            "time$(printf ' bash -c') 'gh pr merge 1'",
+            "sudo nice$(printf ' bash -c') 'gh pr merge 1'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(&["timeout \"$limit\" git status"], Dialect::Posix, None);
+}
+
+#[test]
+fn a_nested_command_that_cmd_expands_is_unread() {
+    for value in ["%X%", "!X!"] {
+        for command in [
+            "bash -c \"X\"",
+            "bash \"X\"",
+            "bash -o \"X\" -c \"git status\"",
+            "pwsh -File \"X\"",
+            "env \"X\"",
+            "env -u \"X\" ls",
+            "env A=\"X\" ls",
+            "echo X & bash -c \"git status\"",
+            "echo X & git commit -m fix",
+        ] {
+            let command = format!("cmd /c '{}'", command.replace('X', value));
+            for_every_role(
+                &[&command],
+                Dialect::Powershell,
+                Some(Rule::UnparsedCommand),
+            );
+        }
+        let command = format!("cmd /c 'echo {value}'");
+        for_every_role(&[&command], Dialect::Powershell, None);
+        let body = format!("cmd <<'EOF'\nbash \"{value}\"\nEOF");
+        for_every_role(&[&body], Dialect::Posix, Some(Rule::UnparsedCommand));
+    }
+    for_every_role(
+        &[
+            "cmd /c 'bash -c \"git status\"'",
+            "cmd /c 'bash tools/check.sh'",
+            "cmd /c 'env A=1 git status'",
+            "bash -c 'bash \"tools/%X%.sh\"'",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn an_option_is_read_as_its_own_shell_does() {
+    for_every_role(
+        &[
+            "zsh -O -c 'gh pr merge 1'",
+            "zsh -c -O 'gh pr merge 1'",
+            "zsh -o noglob -c 'gh pr merge 1'",
+            "ksh -c 'gh pr merge 1'",
+            "ksh -eo noglob -c 'gh pr merge 1'",
+            "dash -eo noglob -c 'gh pr merge 1'",
+            "bash -O extglob -c 'gh pr merge 1'",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &[
+            // The name is joined to the letter.
+            "zsh -opipefail -c 'git status'",
+            "ksh -opipefail -c 'git status'",
+            // The name may be left out.
+            "ksh -o -c 'git status'",
+            // A long name after one dash is a group of letters here.
+            "dash -posix noglob -c 'git status'",
+            "sh -posix noglob -c 'git status'",
+            "bash -x -posix noglob -c 'git status'",
+            // An operand that names no file is text.
+            "ksh 'gh pr merge 1'",
+            // The letter belongs to another shell.
+            "sh -O extglob -c 'git status'",
+            "dash -O extglob -c 'git status'",
+            "ksh -O extglob -c 'git status'",
+            "sh -B -c 'git status'",
+            "ksh -T x -c 'git status'",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    for_every_role(
+        &[
+            "bash -O extglob -c 'git status'",
+            "bash +O extglob -c 'git status'",
+            "bash -euo pipefail -c 'git status'",
+            "bash -posix -x -c 'git status'",
+            "sh -eu -c 'git status'",
+            "sh -o noglob tools/check.sh",
+            "sh --version",
+            "zsh -O -c 'git status'",
+            "zsh -lc 'git status'",
+            "ksh -c 'git status'",
+            "ksh tools/check.sh",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}

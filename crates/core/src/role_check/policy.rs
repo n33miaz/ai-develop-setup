@@ -333,13 +333,20 @@ fn env_operand(args: &[String], unread: &mut bool) -> Operand {
     Operand::Command(args.len() - rest.len())
 }
 
-fn posix_operand(args: &[String], unread: &mut bool) -> Operand {
+/// The options are those that every program known as `shell` reads in the same way.
+fn posix_operand(shell: &str, args: &[String], unread: &mut bool) -> Operand {
     const SWITCHES: &str = "debugger help login noediting noprofile norc posix restricted verbose \
                             version";
-    // `r` is left out, so that `-rcfile` is not taken for a cluster.
-    const LETTERS: &str = "acefhiklmnopstuvxBCEHOPT";
+    // The letters, then those whose value is the next word. `r` is left out, so that `-rcfile` is
+    // not taken for a cluster.
+    let (known, valued): (&str, &[char]) = match shell {
+        "bash" => ("acefhiklmnpstuvxBCEHPT", &['o', 'O']),
+        "zsh" => ("acefhiklmnpstuvxBCEHOPT", &['o']),
+        "ksh" => ("acefhiklmnpsuvxC", &['o']),
+        _ => ("acefilmnpsuvxCE", &['o']),
+    };
     let mut rest = args.iter();
-    let (mut runs_text, mut reads_input) = (false, false);
+    let (mut clustered, mut runs_text, mut reads_input) = (false, false, false);
     let mut operand = None;
     while let Some(arg) = rest.next() {
         if arg == "--" || arg == "-" {
@@ -350,22 +357,34 @@ fn posix_operand(args: &[String], unread: &mut bool) -> Operand {
             operand = Some(arg);
             break;
         }
-        // bash also takes a long name after one dash.
+        // bash also takes a long name after one dash, but only before the letters.
         let name = arg.trim_start_matches('-');
-        if SWITCHES.split(' ').all(|switch| switch != name) {
-            let letters = &arg[1..];
-            *unread |= !letters.chars().all(|c| LETTERS.contains(c));
+        let long = match shell {
+            "bash" => !clustered && SWITCHES.split(' ').any(|switch| switch == name),
+            _ => matches!(arg.as_str(), "--help" | "--version"),
+        };
+        if !long {
+            clustered = true;
+            let mut letters = &arg[1..];
+            // zsh and ksh take what follows `o` in the word as its value, and ksh may find none.
+            if let Some(before) = letters.strip_suffix(valued) {
+                letters = before;
+                *unread |= rest.next().is_some_and(|v| v.starts_with(['-', '+']));
+            }
+            *unread |= !letters.chars().all(|c| known.contains(c));
             runs_text |= letters.contains('c');
             reads_input |= letters.contains('s');
-            for _ in letters.matches(['o', 'O']) {
-                rest.next();
-            }
         }
     }
     let end = args.len() - rest.len();
     match operand {
         Some(_) if runs_text => Operand::Text(end - 1..end),
-        Some(_) if !reads_input => Operand::File(end - 1),
+        Some(file) if !reads_input => {
+            // ksh runs an operand that names no file as text.
+            let path = |c: char| c.is_alphanumeric() || "-_./".contains(c);
+            *unread |= shell == "ksh" && !file.chars().all(path);
+            Operand::File(end - 1)
+        }
         _ => Operand::Input,
     }
 }
@@ -510,7 +529,7 @@ impl RolePolicy {
 
     pub fn evaluate_command(&self, session: Session, command: &str, dialect: Dialect) -> Decision {
         let mut call = Call::new(session);
-        self.script(&mut call, command, dialect, DEPTH, None);
+        self.script(&mut call, command, dialect, DEPTH, None, false);
         if call.unread && self.unparsed_command == Unparsed::Deny {
             self.found(&mut call, Rule::UnparsedCommand);
         }
@@ -529,7 +548,7 @@ impl RolePolicy {
         call.decision()
     }
 
-    /// `outer`: see `Scope`.
+    /// `outer`: see `Scope`. `cmd`: `cmd` reads the input.
     fn script(
         &self,
         call: &mut Call,
@@ -537,12 +556,17 @@ impl RolePolicy {
         dialect: Dialect,
         depth: u32,
         outer: Option<bool>,
+        cmd: bool,
     ) {
         let Some(depth) = depth.checked_sub(1) else {
             call.unread = true;
             return;
         };
-        let script = parse(input, dialect, DEPTH);
+        let mut script = parse(input, dialect, DEPTH);
+        // `cmd` expands `%NAME%` and `!NAME!` before it splits the text, so no word is certain.
+        if cmd && input.contains(['%', '!']) {
+            script.literal.iter_mut().flatten().for_each(|l| *l = false);
+        }
         call.unread |= script.incomplete;
         let patterns = QUIET.map(|c| c.split(' ').map(str::to_owned).collect());
         let quiet = |words: &[String]| {
@@ -708,9 +732,13 @@ impl RolePolicy {
         let literal = &script.literal[at];
         let expands = scope.outer == Some(true) || literal.contains(&false);
         let literal = &literal[literal.len() - words.len()..];
+        // The one check of the words up to `end`; every way out of here asks it.
+        let computed = |end: usize| literal[..=end].contains(&false);
         let unread = &mut call.unread;
         let (inner, operand) = match name.as_str() {
-            "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
+            "bash" | "sh" | "zsh" | "dash" | "ksh" => {
+                (Dialect::Posix, posix_operand(&name, args, unread))
+            }
             "pwsh" | "powershell" => (
                 Dialect::Powershell,
                 powershell_operand(args, name == "powershell", unread),
@@ -728,11 +756,12 @@ impl RolePolicy {
             }
             "source" | "." => match after_marker(args) {
                 // Without a file `.` is mostly the folder given to another command.
-                [] => return *unread |= !literal[0],
+                [] => return *unread |= computed(args.len()),
                 rest => (dialect, Operand::File(args.len() - rest.len())),
             },
             "env" => (dialect, env_operand(args, unread)),
-            _ => return,
+            // Its options are not known, so only its name is looked at.
+            _ => return *unread |= self.wrappers.contains(&name) && computed(0),
         };
         // What comes after the operand is given to the script and does not choose it.
         let end = match &operand {
@@ -741,19 +770,19 @@ impl RolePolicy {
             Operand::Input => args.len(),
             Operand::Command(end) => *end,
         };
-        *unread |= given || literal[..=end].contains(&false);
-        // `cmd` expands `%NAME%` and `!NAME!`.
-        let outer = |text: &str| Some(expands || (name == "cmd" && text.contains(['%', '!'])));
+        *unread |= given || computed(end);
+        let cmd = name == "cmd";
         match operand {
             Operand::Command(_) => {}
             Operand::Text(range) => {
                 let text = args[range.clone()].join(" ");
                 let empty = args[range].iter().any(String::is_empty);
                 *unread |= text.is_empty() || empty;
-                self.script(call, &text, inner, depth, outer(&text));
+                self.script(call, &text, inner, depth, Some(expands), cmd);
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
-                if name == "cmd" && text.contains('^') {
-                    self.script(call, &text.replace('^', ""), inner, depth, outer(&text));
+                if cmd && text.contains('^') {
+                    let text = text.replace('^', "");
+                    self.script(call, &text, inner, depth, Some(expands), cmd);
                 }
             }
             Operand::File(at) if source(&args[at]) != Some("-") => {
@@ -771,8 +800,7 @@ impl RolePolicy {
                 let given_input = script.input[at].is_some() || !script.bodies.is_empty();
                 *unread |= !literal && (given_script || given_input);
                 for body in &script.bodies {
-                    let outer = outer(body).map(|expands| expands || !literal);
-                    self.script(call, body, inner, depth, outer);
+                    self.script(call, body, inner, depth, Some(expands || !literal), cmd);
                 }
             }
         }
