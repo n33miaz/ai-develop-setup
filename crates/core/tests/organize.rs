@@ -1334,3 +1334,28 @@ fn matching_never_approves_a_source_that_collides_with_another_record_item() {
     assert!(matched.approvable.is_empty());
     assert_eq!(matched.unmatched, ["Photo.JPG", "photo.jpg"]);
 }
+
+#[test]
+fn exported_rules_leave_out_machine_settings_and_refuse_unsafe_values() {
+    use ads_core::organize::rules::{self, RulesError};
+
+    let text = rules::render(&OrganizePolicy::recommended()).unwrap();
+    let file: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(file["version"].as_integer(), Some(1));
+    assert!(!file.contains_key("dry_run") && !file.contains_key("max_entries"));
+
+    // The exported keys plus the machine settings are a policy with the same rules.
+    let restored = format!("dry_run = true\nmax_entries = 10000\n{text}");
+    let restored = OrganizePolicy::parse(&restored.replace("version = 1\n", "")).unwrap();
+    assert_eq!(restored, OrganizePolicy::recommended());
+
+    for (from, to) in [
+        ("images =", "\"someone@example.com\" ="),
+        ("images =", "ghp_0123456789abcdefghijklmnopqrstuvwxyz ="),
+        ("\"heic\"", "\"token=hunter2hunter2\""),
+    ] {
+        let policy =
+            OrganizePolicy::parse(&ads_core::organize::DEFAULT_POLICY.replace(from, to)).unwrap();
+        assert_eq!(rules::render(&policy), Err(RulesError::Unsafe), "{to}");
+    }
+}
