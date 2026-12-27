@@ -1,9 +1,13 @@
 import base64
 import hashlib
 import re
+import sys
 import tomllib
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflow_testkit import _block, _strip_yaml_comments  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "release-verification.md"
@@ -173,27 +177,45 @@ class SignedPackageAcceptanceDocTest(unittest.TestCase):
         self.text = ACCEPTANCE.read_text(encoding="utf-8")
 
     def test_does_not_deny_that_ci_signs(self):
-        for claim in (
-            r"CI (?:ainda )?não assina",
-            r"não há assinatura no CI",
-            r"manual, fora do CI",
-        ):
-            self.assertNotRegex(self.text, "(?i)" + claim)
+        for name in (*KEY_LIST_DOCS, "crates/launcher/README.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            for claim in (
+                r"CI (?:ainda )?não assina",
+                r"não há assinatura no CI",
+                r"manual, fora do CI",
+                r"assinatura do manifesto no CI (?:é|são) entregas? seguintes?",
+            ):
+                with self.subTest(document=name, claim=claim):
+                    self.assertNotRegex(text, "(?i)" + claim)
 
-    def test_names_the_signing_workflow_and_its_secret(self):
+    def test_pairs_each_workflow_with_the_secret_it_reads(self):
         rows = [
             line
             for line in self.text.splitlines()
             if line.startswith("| `ads-<versão>.update.json.sig` |")
         ]
         self.assertEqual(len(rows), 1)
-        source = (WORKFLOWS / "release-draft.yml").read_text(encoding="utf-8")
-        self.assertIn("secrets.UPDATE_SIGNING_KEY", source)
-        self.assertIn("`release-draft.yml`", rows[0])
-        self.assertIn("`UPDATE_SIGNING_KEY`", rows[0])
+        # Each workflow owns the text up to the next workflow name.
+        parts = re.split(r"`([\w-]+\.yml)`", rows[0])
+        pairs = {name: set(re.findall(r"`([A-Z_]+_KEY)`", text)) for name, text in zip(parts[1::2], parts[2::2])}
+        self.assertIn("release-draft.yml", pairs)
+        for name, secrets in pairs.items():
+            source = _strip_yaml_comments((WORKFLOWS / name).read_text(encoding="utf-8"))
+            with self.subTest(workflow=name):
+                self.assertEqual(secrets, set(re.findall(r"\bsecrets\.(\w+)", source)))
 
-    def test_states_that_only_publishing_is_manual(self):
-        self.assertIn("Só a publicação é manual", self.text)
+    def test_states_the_manual_start_the_signing_and_the_manual_publication(self):
+        source = (WORKFLOWS / "release-draft.yml").read_text(encoding="utf-8")
+        _, trigger = _block(source, 0, "on")
+        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", "\n".join(trigger)), ["workflow_dispatch"])
+        self.assertIsNotNone(_block("\n".join(trigger), 6, "tag"))
+        self.assertRegex(
+            self.text,
+            r"1\. \*\*Início, à mão\.\*\* [^\n]*`release-draft\.yml`[^\n]*\btag\b[^\n]*\n"
+            r" *2\. \*\*Assinatura, durante a execução\.\*\* [^\n]*\n"
+            r" *3\. \*\*Publicação, à mão\.\*\* ",
+        )
+        self.assertNotRegex(self.text, r"(?i)(?:só|somente|apenas) a publicação é manual")
 
 
 if __name__ == "__main__":
