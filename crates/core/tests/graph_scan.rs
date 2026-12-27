@@ -13,6 +13,10 @@ struct Fake {
     /// Paths listed by name only, as links are, and whether they count as unreadable.
     left_out: BTreeMap<&'static str, bool>,
     unreadable: usize,
+    /// Hands over every entry, whatever the limit.
+    ignores_limit: bool,
+    /// A folder whose listing says that something was left.
+    partial: Option<&'static str>,
     listed: RefCell<Vec<String>>,
     read: RefCell<Vec<String>>,
 }
@@ -35,7 +39,12 @@ impl Tree for Fake {
                 None => items.insert(path, ListedKind::File),
             };
         }
-        let more = items.len() > limit;
+        let limit = if self.ignores_limit {
+            items.len()
+        } else {
+            limit
+        };
+        let more = items.len() > limit || self.partial == Some(folder);
         let entries: Vec<Listed> = items
             .into_iter()
             .take(limit)
@@ -325,6 +334,43 @@ fn lists_no_folder_once_the_entry_budget_is_spent() {
 }
 
 #[test]
+fn a_folder_listed_in_part_is_judged_whole_and_not_entered() {
+    let policy = GraphPolicy::from_toml(DEFAULT_POLICY).expect("policy");
+    let place = Place {
+        root: &abs("/work/space"),
+        cli_profiles: &[],
+    };
+    let ids = |result: &Scan| -> Vec<String> {
+        result.graph.nodes.iter().map(|n| n.id.clone()).collect()
+    };
+
+    // The name that gives the profile away comes after the budget.
+    let tree = Fake {
+        files: BTreeMap::from([("a/a.md", ""), ("a/auth.json", "")]),
+        ignores_limit: true,
+        ..Fake::default()
+    };
+    let rules = DEFAULT_SCAN_POLICY.replace("max_entries = 20000", "max_entries = 2");
+    let rules = ScanPolicy::from_toml(&rules).expect("scan policy");
+    let result = scan(&policy, &rules, place, &tree);
+    assert!(ids(&result).is_empty(), "{:?}", ids(&result));
+    assert_eq!((result.skipped.secrets, result.skipped.over_limit), (1, 1));
+
+    // Budget is left, but the part of `a` not listed could tell what `a` is.
+    let tree = Fake {
+        files: BTreeMap::from([("a/sub/y.md", ""), ("a/x.md", ""), ("b.md", "")]),
+        partial: Some("a"),
+        ..Fake::default()
+    };
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("scan policy");
+    let result = scan(&policy, &rules, place, &tree);
+    assert_eq!(*tree.listed.borrow(), ["", "a"]);
+    assert_eq!(*tree.read.borrow(), ["b.md"]);
+    assert_eq!(ids(&result), ["b.md", "a", "a/x.md"]);
+    assert_eq!(result.skipped.over_limit, 2);
+}
+
+#[test]
 fn counts_the_citations_over_the_limit_of_each_file() {
     let tree = Fake {
         files: BTreeMap::from([("a.md", "`b.md` `c.md` [b](b.md)"), ("b.md", "`a.md`")]),
@@ -418,6 +464,53 @@ fn code_blocks_inside_lists_and_quotes_are_examples() {
     ] {
         assert_eq!(linked(text, &all), ["out.md"], "{text}");
     }
+}
+
+#[test]
+fn a_mark_has_at_most_three_spaces_before_it() {
+    let all = ["in.md", "out.md"];
+    for text in [
+        "   ```\n[a](in.md)\n   ```\n[a](out.md)",
+        // Four spaces neither open a block nor close one.
+        "    ```\n[a](out.md)",
+        "\t```\n[a](out.md)",
+        "```\n    ```\n[a](in.md)\n```\n[a](out.md)",
+        "    - ```\n      [a](out.md)",
+        "    > ```\n    > [a](out.md)",
+        ">     ```\n> [a](out.md)",
+        "> ```\n    > [a](out.md)",
+        // The spaces count from the item that holds the line, even an earlier one.
+        "- a\n\n  - b\n\n    ```\n    [a](in.md)\n    ```\n    [a](out.md)",
+        "10. a\n\n    ```\n    [a](in.md)\n    ```\n[a](out.md)",
+        "- a\n    - ```\n      [a](in.md)\n      ```\n[a](out.md)",
+        "> 1. a\n>\n>     ```\n>     [a](in.md)\n>     ```\n> [a](out.md)",
+        "- a\n\nb\n\n    ```\n[a](out.md)",
+        "- a\n\n      ```\n  [a](out.md)",
+    ] {
+        assert_eq!(linked(text, &all), ["out.md"], "{text}");
+    }
+}
+
+#[test]
+fn a_code_span_closes_with_as_many_backticks_as_it_opened() {
+    let all = ["in.md", "out.md"];
+    for text in [
+        "a ` b [a](out.md)",
+        "`` a ` [a](in.md) `` [a](out.md)",
+        "` a `` [a](in.md) ` [a](out.md)",
+        "a ``` b `x` [a](out.md) `",
+        "`x` ` [a](out.md)",
+        "`` ` [a](out.md)",
+    ] {
+        assert_eq!(linked(text, &all), ["out.md"], "{text}");
+    }
+    let (_, result) = run(
+        &[("index.md", "``docs/a.md`` ` `b.md``"), ("docs/a.md", "")],
+        "",
+        DEFAULT_SCAN_POLICY,
+    );
+    assert!(has(&result, "index.md", "docs/a.md", LinkKind::Path));
+    assert_eq!(result.graph.omitted.unresolved_references, 0);
 }
 
 #[test]

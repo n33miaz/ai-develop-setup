@@ -480,9 +480,9 @@ class PackageTest(unittest.TestCase):
                 build_package.check_update_path(value)
 
     def test_update_path_limits(self):
-        for good in ("a" * 260, "a..b/..c", ".hidden"):
+        for good in ("a" * 255, "a/" + "b" * 255, "c" * 129 + "/" + "d" * 130, "a..b/..c", ".hidden"):
             build_package.check_update_path(good)
-        for bad in ("a" * 261, "a/..", "a b", "a+b", "caf\u00e9", "a\n"):
+        for bad in ("a" * 256, "a/" + "b" * 256, "c" * 130 + "/" + "d" * 130, "a/..", "a b", "a+b", "caf\u00e9", "a\n"):
             with self.assertRaises(build_package.PackageError, msg=repr(bad)):
                 build_package.check_update_path(bad)
 
@@ -550,6 +550,24 @@ class PackageTest(unittest.TestCase):
                     self.make_update("refused")
                 self.assertFalse((self.root / "refused").exists())
                 self.make("plain-%d" % index)
+
+    def test_path_that_is_both_file_and_folder_writes_nothing_only_with_update_arguments(self):
+        real = self.source / "empty.dat"
+        cases = (["BIN", "bin/daemon"], ["bin/daemon", "BIN"], ["A/b/C/d", "a/B"])
+        for index, names in enumerate(cases):
+            with self.subTest(names=names):
+                with mock.patch.object(build_package, "collect", return_value=[(name, real) for name in names]):
+                    with self.assertRaisesRegex(build_package.PackageError, max(names, key=len)):
+                        self.make_update("refused-%d" % index)
+                    self.assertFalse((self.root / ("refused-%d" % index)).exists())
+                    self.make("plain-%d" % index)
+
+    def test_paths_that_only_share_leading_text_are_accepted(self):
+        names = ("bin", "bin-x/daemon", "bin.d/daemon", "binary", "lib/bin/daemon", "lib/bin.txt")
+        listed = [(name, self.source / "empty.dat") for name in names]
+        with mock.patch.object(build_package, "collect", return_value=listed):
+            manifest = load_json(self.make_update())
+        self.assertEqual([item["path"] for item in manifest["files"]], list(names))
 
     def test_update_cli(self):
         out = self.root / "cli"

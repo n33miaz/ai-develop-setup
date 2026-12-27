@@ -1,20 +1,31 @@
 //! What another process holds for a moment gets one answer, whatever code the system gave.
 
-use ads_private_dir::{ControlDir, created_id, is_held, lacks_hard_links};
+use ads_private_dir::{ControlDir, Identity, create_dir, created_id, is_held, lacks_hard_links};
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-/// The path of a new folder of one test.
+/// The path of a new folder of one test; the names that are taken are skipped.
 fn folder(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(&root).unwrap();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    root.join(format!("{label}-{}-{stamp}", std::process::id()))
+    let identity = Identity::current().unwrap();
+    loop {
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("{label}-{}-{next}", std::process::id()));
+        match create_dir(&path, &identity) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| path).unwrap(),
+        }
+    }
+}
+
+#[test]
+fn folders_with_the_same_label_are_different() {
+    assert_ne!(folder("same"), folder("same"));
 }
 
 #[test]

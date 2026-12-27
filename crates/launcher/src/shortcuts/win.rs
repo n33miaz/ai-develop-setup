@@ -37,12 +37,20 @@ pub(crate) enum StepError {
     },
 }
 
+/// The system error with the whole `HRESULT` as its code. The conversion `windows` offers keeps
+/// only the Win32 part, which changes the number and the kind callers see.
+fn hresult_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(error.code().0)
+}
+
 struct Apartment;
 
 impl Apartment {
     fn enter() -> io::Result<Self> {
         // SAFETY: initializes COM on the current thread; balanced by `CoUninitialize` in `Drop`.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .map_err(hresult_error)?;
         Ok(Self)
     }
 }
@@ -58,22 +66,24 @@ fn link_bytes(target: &Path) -> io::Result<Vec<u8>> {
     let normalized: PathBuf = target.components().collect();
     let _apartment = Apartment::enter()?;
     // SAFETY: COM is initialized on this thread; creates an in-process `ShellLink` instance.
-    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
+    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+        .map_err(hresult_error)?;
     // SAFETY: `HSTRING` owns a valid NUL-terminated wide string for the duration of the call.
-    unsafe { link.SetPath(&HSTRING::from(normalized.as_os_str())) }?;
+    unsafe { link.SetPath(&HSTRING::from(normalized.as_os_str())) }.map_err(hresult_error)?;
     // SAFETY: `None` allocates an empty in-memory `IStream` owned by the returned smart pointer.
     let stream =
         unsafe { SHCreateMemStream(None) }.ok_or_else(|| io::Error::other("no link stream"))?;
-    let persist = link.cast::<IPersistStream>()?;
+    let persist = link.cast::<IPersistStream>().map_err(hresult_error)?;
     // SAFETY: `stream` is a valid in-memory `IStream` on this apartment thread.
-    unsafe { persist.Save(&stream, true) }?;
+    unsafe { persist.Save(&stream, true) }.map_err(hresult_error)?;
     // SAFETY: queries the byte size of the valid in-memory stream.
-    let size = u32::try_from(unsafe { IStream_Size(&stream) }?).map_err(io::Error::other)?;
+    let size = u32::try_from(unsafe { IStream_Size(&stream) }.map_err(hresult_error)?)
+        .map_err(io::Error::other)?;
     // SAFETY: rewinds the valid in-memory stream to offset zero before reading.
-    unsafe { IStream_Reset(&stream) }?;
+    unsafe { IStream_Reset(&stream) }.map_err(hresult_error)?;
     let mut bytes = vec![0; size as usize];
     // SAFETY: `bytes` is writable for `size` bytes and `stream` holds `size` bytes from offset 0.
-    unsafe { IStream_Read(&stream, bytes.as_mut_ptr().cast(), size) }?;
+    unsafe { IStream_Read(&stream, bytes.as_mut_ptr().cast(), size) }.map_err(hresult_error)?;
     Ok(bytes)
 }
 

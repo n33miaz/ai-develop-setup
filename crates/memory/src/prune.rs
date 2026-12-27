@@ -41,6 +41,15 @@ pub struct Pruning {
     pub code: String,
 }
 
+/// What `reclaim_space` did. The disk has the space back only when both steps worked.
+#[derive(Debug)]
+pub struct Reclaimed {
+    /// The file was rewritten without the freed space.
+    pub rewritten: Result<(), MemoryError>,
+    /// `false` when the log could not be emptied: until it is, the file keeps its size.
+    pub log_emptied: bool,
+}
+
 impl Store {
     /// Counts what is past its limit and gives the code of it. Changes nothing.
     pub fn preview_prune(
@@ -82,10 +91,13 @@ impl Store {
     }
 
     /// Rewrites the file without the space that removed events left. Needs free disk space for
-    /// a second file and blocks other writers meanwhile. Returns what `truncate_log` does.
-    pub fn reclaim_space(&mut self) -> Result<bool, MemoryError> {
-        self.connection.execute_batch("VACUUM")?;
-        self.truncate_log()
+    /// a second file and blocks other writers meanwhile. The log is emptied also when that fails.
+    pub fn reclaim_space(&mut self) -> Reclaimed {
+        let rewritten = self.connection.execute_batch("VACUUM");
+        Reclaimed {
+            rewritten: rewritten.map_err(MemoryError::from),
+            log_emptied: self.truncate_log().unwrap_or(false),
+        }
     }
 
     fn pruning(
@@ -130,5 +142,49 @@ impl Store {
             tombstones,
             code: digits.map(|byte| format!("{byte:02x}")).collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::links::Links;
+    use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::time::Duration;
+
+    struct Keys;
+
+    impl KeyProvider for Keys {
+        fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+            Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+        }
+        fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
+            Ok(SecretKey::new(&[7; 32]))
+        }
+    }
+
+    /// A failure of one step must not look like a failure of the other.
+    #[test]
+    fn the_rewrite_and_the_log_are_told_apart() {
+        let links = Links::new("reclaim");
+        let path = links.first.join("memory.db");
+        let wait = Duration::from_secs(5);
+        let mut store = Store::open(&path, Box::new(Keys), Box::new(|_| None), wait).unwrap();
+        let mut reclaim = |refused: fn(AuthAction<'_>) -> bool| {
+            let rule = move |context: AuthContext<'_>| match refused(context.action) {
+                true => Authorization::Deny,
+                false => Authorization::Allow,
+            };
+            store.connection.authorizer(Some(rule)).unwrap();
+            let done = store.reclaim_space();
+            (done.rewritten.is_ok(), done.log_emptied)
+        };
+        assert_eq!(reclaim(|_| false), (true, true));
+        let log = |action: AuthAction<'_>| matches!(action, AuthAction::Pragma { pragma_name, .. } if pragma_name == "wal_checkpoint");
+        assert_eq!(reclaim(log), (true, false));
+        // SQLite attaches the new file to write it.
+        let rewrite = |action: AuthAction<'_>| matches!(action, AuthAction::Attach { .. });
+        assert_eq!(reclaim(rewrite), (false, true));
     }
 }

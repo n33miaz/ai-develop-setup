@@ -18,7 +18,8 @@ Com `--commit` (40 hexadecimais minúsculos) e `--created-at` (instante UTC do c
 também `ads-<versão>.update.json` (`urn:ads:record:update-manifest:1`), o manifesto que o lançador lê (por padrão, ao lado
 da pasta `ads-<versão>` onde o zip foi extraído), e recusa antes
 de gravar qualquer coisa os caminhos fora de `urn:ads:common:relpath:1`, os que o lançador recusa
-(`crates/launcher/src/verify.rs`) e os que só diferem em maiúsculas.
+(`crates/launcher/src/verify.rs`), os que só diferem em maiúsculas e os que o Windows não extrai (componente com mais de
+255 caracteres, ou caminho que é arquivo e pasta).
 `verify-dir` faz a mesma conferência numa pasta já extraída, antes de qualquer passo de instalação: recusa arquivo
 faltando, sobrando, de tamanho ou hash diferente, link simbólico e caminho que escape da pasta. Mantenha o manifesto
 fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host, a casca e o programa da linha de
@@ -62,6 +63,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 TIMESTAMP = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,6})?Z")
 RELPATH = re.compile(r"[A-Za-z0-9._-][A-Za-z0-9._/-]*")
 RELPATH_MAX = 260
+COMPONENT_MAX = 255
 DEVICE_NAME = re.compile(r"con|prn|aux|nul|(?:com|lpt)[0-9]")
 
 
@@ -120,7 +122,9 @@ def launcher_refuses(segment):
 
 
 def check_update_path(name):
-    if len(name) > RELPATH_MAX or not RELPATH.fullmatch(name) or any(map(launcher_refuses, name.split("/"))):
+    parts = name.split("/")
+    too_long = len(name) > RELPATH_MAX or max(map(len, parts)) > COMPONENT_MAX
+    if too_long or not RELPATH.fullmatch(name) or any(map(launcher_refuses, parts)):
         raise PackageError("caminho que o manifesto de atualização não aceita: %r" % (name,))
 
 
@@ -178,6 +182,9 @@ def build(source, version, out, commit=None, created_at=None, private_key=None):
             if name.lower() in listed:
                 raise PackageError("caminho repetido sem diferenciar maiúsculas: %r" % (name,))
             listed.add(name.lower())
+        for name, _ in files:
+            if not listed.isdisjoint(map(str, PurePosixPath(name.lower()).parents)):
+                raise PackageError("caminho com pasta que também é arquivo, sem diferenciar maiúsculas: %r" % (name,))
     out.mkdir(parents=True, exist_ok=True)
     archive_path = out / ("ads-%s.zip" % version)
     entries = []

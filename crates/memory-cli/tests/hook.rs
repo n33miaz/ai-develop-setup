@@ -72,6 +72,139 @@ fn a_recorder_that_is_off_writes_nothing_at_all() {
     assert_eq!(listed(), 1);
 }
 
+fn listed(fixture: &Fixture) -> Vec<String> {
+    let entries = fs::read_dir(&fixture.home).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Like the recorder that is off: no store, no key, no counter, and nothing said.
+#[test]
+fn without_a_store_a_required_code_stops_the_recorder() {
+    let fixture = Fixture::empty();
+    fixture.set_policy_with_code("required", ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+    assert_eq!(fixture.hook("not json"), Outcome::Ignored);
+    silent(
+        &fixture,
+        &["--tool", "claude"],
+        prompt(FOLDER, SENTINEL).as_bytes(),
+    );
+    assert_eq!(listed(&fixture), [POLICY_FILE]);
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+}
+
+#[test]
+fn only_a_confirmed_code_lets_the_recorder_write_when_it_is_required() {
+    let fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    fixture.set_policy_with_code("required", ISOLATION);
+    let ignored = |fixture: &Fixture| {
+        let before = listed(fixture);
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+        assert_eq!(listed(fixture), before);
+        assert_eq!(fixture.stored().len(), 1);
+    };
+    ignored(&fixture);
+
+    let new = fixture
+        .store()
+        .create_recovery_code(&fixture.vault, SecretName::MemoryKey);
+    ignored(&fixture);
+    drop(new);
+
+    fixture.confirm_code();
+    assert_eq!(fixture.hook(&prompt(FOLDER, "second")), Outcome::Stored);
+    assert_eq!(fixture.stored().len(), 2);
+}
+
+/// A vault without a key; the store goes away when it is asked for one.
+struct LosesTheStore<'a>(&'a Fixture);
+
+impl Vault for LosesTheStore<'_> {
+    fn store(&self, name: SecretName, secret: &Secret) -> Result<(), VaultError> {
+        self.0.vault.store(name, secret)
+    }
+    fn read(&self, name: SecretName) -> Result<Option<Secret>, VaultError> {
+        for name in ["memory.db", "memory.db-wal", "memory.db-shm"] {
+            let _ = fs::remove_file(self.0.home.join(name));
+        }
+        self.0.vault.read(name)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        unreachable!("the hook removes nothing from the vault")
+    }
+}
+
+/// Without a store there is no confirmed code, so the hook may not make a key for a new one.
+#[test]
+fn a_store_that_goes_away_leaves_the_vault_empty_when_a_code_is_required() {
+    let fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    fixture.set_policy_with_code("required", ISOLATION);
+    *fixture.vault.key.lock().unwrap() = None;
+    let setup = Setup {
+        home: &fixture.home,
+        vault: &LosesTheStore(&fixture),
+    };
+    let payload = prompt(FOLDER, SENTINEL);
+    let outcome = record(&setup, "claude", &mut payload.as_bytes());
+    assert_eq!(outcome, Outcome::Dropped(Reason::VaultUnavailable));
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+    assert!(!fixture.database().exists());
+}
+
+#[test]
+fn a_code_stored_without_confirmation_does_not_let_the_recorder_write() {
+    let fixture = Fixture::new(ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    fixture.confirm_code();
+    fixture.take_the_confirmation_back();
+    fixture.set_policy_with_code("required", ISOLATION);
+    assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), Outcome::Ignored);
+    assert_eq!(fixture.stored().len(), 1);
+}
+
+/// The store that is being written can be read, so whether it has a code is known.
+#[test]
+fn a_busy_store_without_the_required_code_leaves_no_event_waiting() {
+    let policy = format!("{ISOLATION}[capture]\nbusy_timeout_ms = 20\n");
+    let fixture = Fixture::new(&policy);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    fixture.set_policy_with_code("required", &policy);
+    let busy = |expected| {
+        let other = rusqlite::Connection::open(fixture.database()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(fixture.hook(&prompt(FOLDER, SENTINEL)), expected);
+        other.execute_batch("ROLLBACK").unwrap();
+    };
+    busy(Outcome::Ignored);
+    assert!(fixture.spooled().is_empty());
+    fixture.confirm_code();
+    busy(Outcome::Spooled);
+    assert_eq!(fixture.spooled().len(), 1);
+}
+
+/// Nobody can say then that the store has the code, so the event is lost and counted.
+#[test]
+fn a_store_that_cannot_be_read_does_not_prove_its_code() {
+    let policy = format!("{ISOLATION}[capture]\nbusy_timeout_ms = 20\n");
+    let fixture = Fixture::new(&policy);
+    assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
+    fixture.set_policy_with_code("required", &policy);
+    let other = rusqlite::Connection::open(fixture.database()).unwrap();
+    let exclusive = "PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT; BEGIN EXCLUSIVE";
+    other.execute_batch(exclusive).unwrap();
+    let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(outcome, Outcome::Dropped(Reason::StoreBusy));
+    assert!(fixture.spooled().is_empty());
+    assert_eq!(lost(&fixture.folder(), Reason::StoreBusy), 1);
+}
+
 #[test]
 fn a_folder_that_is_not_listed_or_is_excluded_is_dropped() {
     let fixture = Fixture::new(ISOLATION);
@@ -290,10 +423,8 @@ fn a_lost_key_is_not_replaced_while_anything_may_need_it() {
     let mut fixture = Fixture::new(ISOLATION);
     assert_eq!(fixture.hook(&prompt(FOLDER, "first")), Outcome::Stored);
     let moved = fixture.root.join("moved").join("memory.db");
-    fixture.set_policy(&format!(
-        "{ISOLATION}[store]\npath = '{}'\n",
-        moved.display()
-    ));
+    let path = path_line("path", &moved);
+    fixture.set_policy(&format!("{ISOLATION}[store]\n{path}\n"));
     fixture.vault = FakeVault::default();
     refused(&fixture);
 
@@ -357,14 +488,10 @@ fn first_hooks_at_once_agree_on_one_key() {
 fn copy_of_another() -> (Fixture, PathBuf, Code) {
     let other = Fixture::new(ISOLATION);
     assert_eq!(other.hook(&prompt(FOLDER, "copied")), Outcome::Stored);
-    let mut store = other.store();
-    let new = store
-        .create_recovery_code(&other.vault, SecretName::MemoryKey)
-        .unwrap();
-    let code = Code::parse(&new.groups()).unwrap();
-    store.confirm_recovery_code(&new, &code).unwrap();
+    let code = other.confirm_code();
+    let store = other.store();
     let copies = other.root.join("copies");
-    let list = format!("directory = '{}'", copies.display());
+    let list = backup_folder(&copies);
     let policy = DEFAULT_POLICY.replace("directory = \"\"", &list);
     let policy = MemoryLayersPolicy::from_toml(&policy).unwrap();
     let profile = if cfg!(windows) { "C:\\none" } else { "/none" };

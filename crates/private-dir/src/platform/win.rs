@@ -141,7 +141,7 @@ fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = PWSTR::null();
     // SAFETY: the caller keeps the memory `sid` points to alive during the call; `text`
     // receives a new string.
-    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }?;
+    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }.map_err(hresult_error)?;
     take_text(text)
 }
 
@@ -159,7 +159,8 @@ fn token_sid(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<
             size_of_val(&buffer) as u32,
             &raw mut written,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     // SAFETY: the call succeeded, so the buffer starts with an aligned, initialized
     // `TOKEN_USER` or `TOKEN_OWNER`; both begin with the pointer to the identifier, which
     // points into `buffer`.
@@ -170,7 +171,8 @@ fn token_sid(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<
 pub(super) fn current_identity() -> io::Result<Identity> {
     let mut raw = HANDLE::default();
     // SAFETY: the pseudo handle of the current process is always valid; `raw` outlives the call.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw) }?;
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw) }
+        .map_err(hresult_error)?;
     // SAFETY: `raw` was just opened, is valid and has no other owner.
     let token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
     Ok(Identity {
@@ -196,7 +198,8 @@ fn private_descriptor(local: &Identity, inherit: &str) -> io::Result<LocalMemory
             &raw mut descriptor,
             None,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     Ok(LocalMemory(descriptor.0))
 }
 
@@ -214,6 +217,12 @@ pub(super) fn create_dir(path: &Path, local: &Identity) -> io::Result<()> {
     // descriptor stays allocated until after the call.
     unsafe { CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&raw const attributes)) }
         .map_err(os_error)
+}
+
+/// The system error with the whole `HRESULT` as its code. The conversion `windows` offers keeps
+/// only the Win32 part, which changes the number and the kind callers see.
+fn hresult_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(error.code().0)
 }
 
 /// The system error behind a failed call, so `io::ErrorKind` (such as `AlreadyExists`) holds.
@@ -573,12 +582,13 @@ pub(super) fn security(file: &File) -> io::Result<Security> {
             size_of::<ACL_SIZE_INFORMATION>() as u32,
             AclSizeInformation,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     let mut entries = Vec::with_capacity(size.AceCount as usize);
     for index in 0..size.AceCount {
         let mut ace: *mut c_void = std::ptr::null_mut();
         // SAFETY: `index` is below the entry count of the list, still allocated.
-        unsafe { GetAce(dacl, index, &raw mut ace) }?;
+        unsafe { GetAce(dacl, index, &raw mut ace) }.map_err(hresult_error)?;
         // SAFETY: the call succeeded, so `ace` points to an entry that starts with its header.
         let header = unsafe { *ace.cast::<ACE_HEADER>() };
         entries.push(match header.AceType {
@@ -642,7 +652,8 @@ pub(super) fn canonical_access_list(text: &str) -> io::Result<String> {
             &raw mut descriptor,
             None,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     let _memory = LocalMemory(descriptor.0);
     descriptor_text(descriptor)
 }
@@ -660,6 +671,23 @@ fn descriptor_text(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<String> {
             &raw mut text,
             None,
         )
-    }?;
+    }
+    .map_err(hresult_error)?;
     take_text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_call_keeps_the_whole_result_code() {
+        let nobody = Identity {
+            user: "not a user".to_owned(),
+            default_owner: String::new(),
+        };
+        let error = private_descriptor(&nobody, "").err().unwrap();
+        let code = error.raw_os_error().unwrap();
+        assert_eq!(code as u32 >> 16, 0x8007, "{error}");
+    }
 }

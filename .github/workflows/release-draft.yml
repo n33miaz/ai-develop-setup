@@ -183,9 +183,9 @@ jobs:
               | all(.[] | split("/"); . as $parts | all(range(1; length); $listed[$parts[:.] | join("/")] | not))))
           ' "$built.update.json" > /dev/null \
             || { echo "::error::the update manifest does not follow the update-manifest contract"; exit 1; }
-          # O jq lê 1.0 como 1 e fica com a última de duas chaves iguais; o lançador recusa os dois. Já conferido o
-          # contrato, nenhum texto contém aspas, e uma chave repetida soma valores além dos 4 do topo e 2 por arquivo.
-          if ! jq -Rse 'test("\"version\"[ \\t\\r\\n]*:[ \\t\\r\\n]*1[ \\t\\r\\n]*[,}]")' "$built.update.json" > /dev/null \
+          # O jq ignora um BOM no início, lê 1.0 como 1 e fica com a última de duas chaves iguais; o lançador recusa os três.
+          # Conferido o contrato, nenhum texto contém aspas, e chave repetida soma valores além dos 4 do topo e 2 por arquivo.
+          if ! jq -Rse 'test("\\A[ \\t\\r\\n]*[{]") and test("\"version\"[ \\t\\r\\n]*:[ \\t\\r\\n]*1[ \\t\\r\\n]*[,}]")' "$built.update.json" > /dev/null \
             || ! jq -ne --stream --slurpfile manifest "$built.update.json" \
               '[inputs | select(length == 2)] | length == 4 + 2 * ($manifest[0].files | length)' \
               "$built.update.json" > /dev/null; then

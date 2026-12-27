@@ -180,6 +180,13 @@ fn counts_references_that_cannot_be_resolved() {
         to(LinkKind::Task, Target::Task("none")),
         to(LinkKind::Github, Target::Github("owner/repo#x")),
         to(LinkKind::Github, Target::Github("repo#1")),
+        to(LinkKind::Github, Target::Github("./repo#1")),
+        to(LinkKind::Github, Target::Github("../repo#1")),
+        to(LinkKind::Github, Target::Github("owner/.#1")),
+        to(LinkKind::Github, Target::Github("owner/..#1")),
+        to(LinkKind::Github, Target::Github("owner/repo#0")),
+        to(LinkKind::Github, Target::Github("owner/repo#07")),
+        to(LinkKind::Github, Target::Github("owner/.github#10")),
         to(LinkKind::Link, Target::File("c.md")),
         to(LinkKind::Link, Target::File("a/same.md")),
         to(LinkKind::Link, Target::File("a/same.md")),
@@ -193,13 +200,13 @@ fn counts_references_that_cannot_be_resolved() {
         ],
     );
 
-    assert_eq!(graph.omitted.unresolved_references, 5);
+    assert_eq!(graph.omitted.unresolved_references, 11);
     let links = graph
         .edges
         .iter()
         .filter(|edge| edge.kind != EdgeKind::Contains)
         .count();
-    assert_eq!(links, 1, "self links and repeats are not edges");
+    assert_eq!(links, 2, "self links and repeats are not edges");
 }
 
 #[test]
@@ -222,13 +229,22 @@ fn skips_invalid_and_duplicate_entries() {
     .collect();
     entries.push(file("keep.md", &[]));
     entries.push(file("keep.md", &[]));
+    entries.push(entry(
+        Source::File {
+            path: "keep.md",
+            kind: FileKind::Report,
+        },
+        &[],
+    ));
     entries.push(file("keep.md/child", &[]));
+    entries.push(file("docs/a.md", &[]));
+    entries.push(file("docs", &[]));
     entries.push(entry(Source::Task { id: "", path: None }, &[]));
     let graph = build(&open(), &entries);
 
-    assert_eq!(graph.nodes.len(), 1);
-    assert_eq!(graph.omitted.invalid_entries, 12);
-    assert_eq!(graph.omitted.duplicate_entries, 1);
+    assert_eq!(graph.nodes.len(), 3);
+    assert_eq!(graph.omitted.invalid_entries, 13);
+    assert_eq!(graph.omitted.duplicate_entries, 2);
 }
 
 #[test]
@@ -539,6 +555,36 @@ fn a_folder_entry_joins_the_folder_its_files_imply() {
     assert_eq!(ids, ["a", "a/b.md", "c", "c/d"]);
     assert!(has_edge(&graph, "c", "c/d", EdgeKind::Contains));
     assert_eq!(graph.nodes[3].kind, NodeKind::Folder);
-    assert_eq!(graph.omitted.duplicate_entries, 1);
-    assert_eq!(graph.omitted.invalid_entries, 1);
+    assert_eq!(graph.omitted.duplicate_entries, 0);
+    assert_eq!(graph.omitted.invalid_entries, 2);
+}
+
+#[test]
+fn entries_of_one_folder_share_its_reference_limit() {
+    let links = ["b.md", "c.md", "d.md"].map(|path| to(LinkKind::Link, Target::File(path)));
+    let folder = |links| entry(Source::Folder { path: "a" }, links);
+    let graph = build(
+        &policy(100, 100, 2, ""),
+        &[
+            folder(&links[..1]),
+            folder(&links[1..]),
+            folder(&links),
+            file("b.md", &links[1..]),
+            file("c.md", &[]),
+            file("d.md", &[]),
+        ],
+    );
+
+    let kind = EdgeKind::Reference(LinkKind::Link);
+    assert!(has_edge(&graph, "a", "b.md", kind));
+    assert!(has_edge(&graph, "a", "c.md", kind));
+    assert!(!has_edge(&graph, "a", "d.md", kind));
+    assert!(has_edge(&graph, "b.md", "d.md", kind));
+    assert_eq!(
+        graph.omitted,
+        Omitted {
+            references_over_entry_limit: 4,
+            ..Omitted::default()
+        }
+    );
 }

@@ -1,15 +1,27 @@
-use std::{fs, path::PathBuf, process};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    process,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use ads_adapter_workspace::Workspace;
 use ads_core::graph::scan::{ListedKind, Tree};
 
 /// A new folder under the build's temporary folder; left for the next clean.
 fn scratch(name: &str) -> PathBuf {
-    let nanos = std::time::UNIX_EPOCH.elapsed().expect("clock").as_nanos();
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{name}-{}-{nanos}", process::id()));
-    fs::create_dir_all(&folder).expect("scratch");
-    folder
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&root).expect("temporary folder");
+    loop {
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = root.join(format!("{name}-{}-{next}", process::id()));
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| folder).expect("scratch"),
+        }
+    }
 }
 
 fn link_folder(target: &PathBuf, link: &PathBuf) {
@@ -25,6 +37,11 @@ fn link_folder(target: &PathBuf, link: &PathBuf) {
             .expect("mklink");
         assert!(status.success());
     }
+}
+
+#[test]
+fn folders_with_the_same_name_are_different() {
+    assert_ne!(scratch("same"), scratch("same"));
 }
 
 #[test]

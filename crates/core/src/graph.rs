@@ -115,7 +115,8 @@ pub enum Source<'a> {
     /// A workspace file, by path relative to the workspace.
     File { path: &'a str, kind: FileKind },
     /// A workspace folder, needed only when no file entry is below it. It has
-    /// no date or size, and one already in the graph is not a duplicate.
+    /// no date or size, and one already in the graph is not a duplicate: its
+    /// references count towards the limit of the same folder.
     Folder { path: &'a str },
     /// A memory page, by its path inside the memory store.
     Memory { path: &'a str },
@@ -277,10 +278,13 @@ fn build_counted<'a>(
         }
     }
     let limit = policy.limits.max_references_per_entry;
+    // Entries that joined the same folder share its limit.
+    let mut left = vec![limit; builder.graph.nodes.len()];
     for (from, references, over) in accepted {
-        builder.graph.omitted.references_over_entry_limit +=
-            over + references.len().saturating_sub(limit);
-        for reference in references.iter().take(limit) {
+        let taken = references.len().min(left[from]);
+        left[from] -= taken;
+        builder.graph.omitted.references_over_entry_limit += over + references.len() - taken;
+        for reference in &references[..taken] {
             builder.add_reference(from, reference);
         }
     }
@@ -359,11 +363,10 @@ impl Builder<'_> {
                 None => missing.push(prefix),
                 Some(&node) if prefix == leaf => {
                     let folder = NodeKind::Folder;
-                    let known = kind == folder && self.graph.nodes[node].kind == folder;
-                    return if known {
-                        Ok(node)
-                    } else {
-                        Err(Skip::Duplicate)
+                    return match (kind == folder, self.graph.nodes[node].kind == folder) {
+                        (true, true) => Ok(node),
+                        (false, false) => Err(Skip::Duplicate),
+                        _ => Err(Skip::Invalid),
                     };
                 }
                 Some(&node) if self.graph.nodes[node].kind != NodeKind::Folder => {
@@ -524,11 +527,13 @@ fn github_id(text: &str, max: usize) -> Option<String> {
     let (repository, number) = identifier(text, max)?.split_once('#')?;
     let (owner, name) = repository.split_once('/')?;
     let part = |part: &str| {
-        !part.is_empty()
+        !matches!(part, "" | "." | "..")
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
-    let numbered = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+    let numbered = !number.is_empty()
+        && !number.starts_with('0')
+        && number.chars().all(|c| c.is_ascii_digit());
     (part(owner) && part(name) && numbered).then(|| text.to_ascii_lowercase())
 }

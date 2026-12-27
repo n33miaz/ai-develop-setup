@@ -2,13 +2,13 @@
 
 Guarda os registros do gravador de sessões opcional num armazenamento próprio, que o dono pode apagar. O que o gravador pode guardar está em [camadas de memória](../../docs/memory-layers.md) e na [ADR 0036](../../docs/adr/0036-memory-layers.md).
 
-Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export` e `delete` têm comando, e `prune`, `health`, `backup` e o código de recuperação ainda não.
+Estado: todos os módulos estão implementados e testados. O `hook` de [`ads-memory-cli`](../memory-cli/README.md) grava, e o gravador vem desligado; `search`, `export`, `delete`, `prune`, `health`, `backup` e o código de recuperação (`recovery-code`) têm comando, e a restauração ainda não.
 
 | Módulo | Trabalho |
 |---|---|
 | `schema` | Tabelas e versão do banco. |
 | `inspect` | Conferência dos arquivos antes de o SQLite abri-los. |
-| `lock` | Travas dos arquivos da pasta privada, como a da chave no cofre. |
+| `lock` | Travas em arquivos, como a da chave no cofre e a da pasta das cópias. |
 | `store` | Abertura do banco, gravação e leitura. |
 | `delete` | Apagamento, com marca sem conteúdo. |
 | `search` | Busca nos registros cifrados, com limite de tempo. |
@@ -26,7 +26,7 @@ São recusados, sem alterar o arquivo: caminho relativo ou de rede, pasta ou arq
 
 Os objetos (tabelas, índices, gatilhos e visões) são comparados com os que o esquema daquela versão cria. A lista esperada vem do próprio esquema, montado num banco vazio em memória. A tabela `recovery` só existe depois do primeiro código de recuperação. Uma cópia passa pela mesma conferência antes de ser restaurada.
 
-A conferência vem antes do SQLite, que ao abrir reaplica ou apaga o que outro programa deixou pendente. O começo do arquivo, e o da primeira página no log de escrita (`-wal`), precisam ser deste produto ou de um banco ainda vazio. Um `-journal`, ou um `-wal` ao lado de um arquivo vazio ou ausente, pode ser de outro processo que está criando o banco: a abertura espera por ele até o limite do banco ocupado e depois recusa. O que parece de outro programa, no arquivo ou no log, só é recusado quando uma segunda leitura, depois de uma pausa curta, encontra o mesmo: a primeira pode ter visto uma escrita pela metade. Um cabeçalho incompleto é esperado até o mesmo limite, e uma primeira página que não confere com a soma de verificação no log é ignorada, como o SQLite faz. Um banco cuja criação só chegou ao log abre normalmente.
+A conferência vem antes do SQLite, que ao abrir reaplica ou apaga o que outro programa deixou pendente. O começo do arquivo, e o da primeira página no log de escrita (`-wal`), precisam ser deste produto ou de um banco ainda vazio. Um `-journal`, ou um `-wal` ao lado de um arquivo vazio ou ausente, pode ser de outro processo que está criando o banco: a abertura espera por ele até o limite do banco ocupado e depois recusa. O que parece de outro programa, no arquivo ou no log, só é recusado quando uma segunda leitura, depois de uma pausa curta, encontra o mesmo: a primeira pode ter visto uma escrita pela metade. Um cabeçalho incompleto é esperado até o mesmo limite, e o log é lido como o SQLite o recupera, pelo leitor de `ads-storage`: termina no primeiro registro incompleto, da página zero ou que não confere com a soma de verificação, e a confirmação que estiver nele não vale. Um log com tamanho de página ou soma inválidos no cabeçalho, que o SQLite ignora, é como nenhum log. São recusados o arquivo que não é um log, sobre o qual o SQLite escreveria, o log de outra versão do formato e o que tem uma confirmação em páginas de tamanho diferente do banco. Um banco cuja criação só chegou ao log abre normalmente.
 
 ## O que fica em claro
 
@@ -49,7 +49,7 @@ A chave do projeto é o HMAC da pasta normalizada, com uma chave derivada da cha
 3. Na mesma transação, cada evento apagado deixa uma marca com o identificador e a data do apagamento, sem conteúdo. Uma falha no meio desfaz tudo.
 4. Depois, o log de escrita é esvaziado, para o texto cifrado não ficar nele. Se outro processo segura o log, os eventos já estão apagados, `log_truncated` volta `false` e `truncate_log` tenta de novo. `truncate_log` só responde `true` quando o log inteiro foi para o arquivo.
 
-`prune` remove as marcas com mais de `delete.keep_tombstones_days`; nenhum comando o chama ainda.
+`prune` remove as marcas com mais de `delete.keep_tombstones_days`; o comando de mesmo nome o chama.
 
 ## Tempo da busca
 
@@ -70,13 +70,19 @@ Medição de `tests/search_speed.rs` publicada com a [busca](https://github.com/
 1. `create_recovery_code` cria um código e não grava nada: o código anterior continua valendo.
 2. `confirm_recovery_code` recebe o código digitado de volta pelo dono e só então guarda a chave selada por ele. Um código errado não altera nada e pode ser digitado de novo.
 
-Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia. Cada cópia abre com o código que valia quando ela foi feita.
+O comando `ads-memory recovery-code` faz os dois passos no terminal. Com `backup.recovery_code = "required"`, só um código confirmado libera a cópia e a gravação pelo `hook` (`has_recovery_code`); uma chave selada por um programa anterior à confirmação não conta. Cada cópia abre com o código que valia quando ela foi feita.
+
+## Cópia e restauração
+
+`Store::backup`, que o comando `ads-memory backup` chama, grava uma cópia nova em `backup.directory`, reabre-a e a confere; só então remove as cópias deste armazenamento acima de `retention.backups_kept`. A pasta fica fora do perfil do usuário e do volume de contêiner informado por quem chama; o comando não informa nenhum, porque o armazenamento dele é um arquivo do sistema. `Backup` diz onde a cópia está, quantos eventos tem, quantas antigas saíram, se a rotação terminou (`rotated`) e que arquivos uma remoção que falhou deixou (`left`). Se o armazenamento muda durante a cópia, ela recomeça, até três vezes, e depois é recusada como ocupada.
+
+Só uma cópia roda por vez em cada `backup.directory`: `backup` segura `memory-backup.lock`, nessa pasta, de antes do nome da cópia até o fim da rotação. A trava fica ali porque um armazenamento restaurado em outra pasta reconhece como suas as cópias do original. A segunda chamada espera cerca de 200 ms, é recusada como ocupada e não grava cópia, mas pode ter criado a pasta. O arquivo da trava fica na pasta e não conta como cópia. `count_copies` e a rotação usam a mesma regra para dizer o que cada arquivo é. O armazenamento aberto nunca conta como cópia, seja qual for o nome dele. Um arquivo que não dá para ler agora não é removido: a rotação responde `rotated: false`, e a contagem, um erro. A contagem só lê uma pasta que `backup` aceitaria, isto é, absoluta neste sistema e privada do usuário.
 
 `restore` põe a chave num cofre vazio antes de dar o nome final ao arquivo e a retira se falhar. A exceção é haver um arquivo com esse nome, ocupado nesse intervalo ou que não pôde ser removido: a chave fica, porque aquele armazenamento pode depender dela, e uma nova tentativa a aceita.
 
 Só uma restauração roda por vez: `restore` segura `memory-restore.lock`, na pasta privada do usuário, até o fim. Da primeira leitura do cofre até o fim, segura também `memory-key.lock`, na mesma pasta, a trava com que o `hook` cria a chave e com que ele e os comandos a leem. Quem não consegue a trava em cerca de 200 ms é recusado; o evento de um `hook` nesse intervalo é contado como perdido. Se o cofre já tem a chave, a restauração nunca a retira e, depois da primeira leitura do cofre, divide `memory-key.lock` com essas leituras. Só durante essa primeira leitura um `hook` ainda espera, e perde o evento se ela passar dos 200 ms.
 
-A cópia temporária que não pôde ser removida é o erro `NotUndone`. No Unix, a remoção renomeia o arquivo para `.ads-remove-*.tmp` antes de apagá-lo; se falhar depois disso, o nome vai em `NotUndone` ou `FileLeft` (exportação) e, para cópias antigas, em `Backup::left` ou `Restored::left`. Nada remove esse arquivo depois. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
+A cópia temporária que não pôde ser removida é o erro `NotUndone`. No Unix, a remoção renomeia o arquivo para `.ads-remove-*.tmp` antes de apagá-lo; se falhar depois disso, o nome vai em `NotUndone` ou `FileLeft` (exportação) e, para cópias antigas, em `Backup::left` ou `Restored::left`; se a cópia ou a restauração falha depois dessa limpeza, em `WithLeft`, junto com a causa. Nada remove esse arquivo depois. A que um processo interrompido deixou sai na cópia ou na restauração seguinte na mesma pasta, depois de uma hora.
 
 Os erros são categorias: nunca trazem conteúdo, caminho nem identificador (o nome `.ads-remove-*` é gerado pela própria remoção). Dano achado na abertura é `NotAMemoryFile`; depois dela, é `Storage(Corrupt)`.
 

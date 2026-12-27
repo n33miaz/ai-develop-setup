@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     approvals::{ApprovalDesk, ApprovalOwner},
-    audit::{ProductLog, ProductLogError},
+    audit::{HeldLock, ProductLog, ProductLogError},
     gate::{SessionGate, unreachable_workdir_spellings, workdir_spellings},
     queue::{LocalQueue, QueueOpenError, QueueOwner},
     tool_launcher::Workdir,
@@ -149,6 +149,8 @@ impl KeyProvider for VaultKeys {
 #[derive(Debug)]
 pub(crate) enum StartupError {
     Audit(ProductLogError),
+    /// The daemon goes on without its controls, and its runtime lock keeps the recovery out.
+    AnchorMismatch(HeldLock),
     Identity(IdentityError),
     Queue(QueueOpenError),
     GateConfiguration,
@@ -158,6 +160,7 @@ impl std::fmt::Display for StartupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Audit(ProductLogError::Storage(error)) => write!(f, "{error}"),
+            Self::AnchorMismatch(_) => write!(f, "{}", StorageError::AnchorMismatch),
             Self::Audit(ProductLogError::State(_)) => f.write_str("invalid audit product paths"),
             Self::Identity(error) => write!(f, "local identities: {error:?}"),
             Self::Queue(QueueOpenError::Storage(error)) => write!(f, "queue: {error}"),

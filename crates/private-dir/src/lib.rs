@@ -16,6 +16,11 @@ mod unix;
 #[path = "platform/win.rs"]
 mod win;
 
+mod product;
+#[cfg(any(test, feature = "test-support"))]
+pub use product::data_folder_cases;
+pub use product::{plain_path, product_root, protected_folders, same_name, starts_with};
+
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -24,6 +29,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(test, unix))]
+mod parents_tests;
 #[cfg(all(test, unix))]
 mod remove_tests;
 
@@ -198,6 +205,50 @@ pub(crate) fn unix_private(local: &Identity, owner: u32, mode: u32) -> Result<()
     Ok(())
 }
 
+/// Accepts a folder above a private one only if it is root's or the user's and nobody else may
+/// write to it. The sticky bit keeps the entries of each account, but not a name that `is_free`. The
+/// group with the number of the user is private to that user, unless the folder has an access list:
+/// then the bits of the group are the mask of the list.
+#[cfg(unix)]
+pub(crate) fn unix_parent(
+    local: &Identity,
+    owner: u32,
+    group: u32,
+    mode: u32,
+    has_list: impl FnOnce() -> bool,
+    is_free: bool,
+) -> Result<(), &'static str> {
+    const STICKY: u32 = 0o1000;
+    if owner != 0 && !local.owns(&owner.to_string()) {
+        return Err("is owned by another account");
+    }
+    let by_group = mode & 0o020 != 0 && (group.to_string() != local.user || has_list());
+    let is_shared = by_group || mode & 0o002 != 0;
+    if is_shared && (is_free || mode & STICKY == 0) {
+        return Err("can be written by another account");
+    }
+    Ok(())
+}
+
+/// Checks every folder above the absolute `path`, but not `path` itself. A link is not followed:
+/// the folder that holds it is checked, then the ones on the way to where it points. The last
+/// folders and `path` may be missing: the nearest one that exists is then checked for that too. On
+/// Windows it accepts everything: the access list of the parent folder is not read here.
+pub fn check_parents(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let ends = path.parent().zip(path.file_name());
+        let ends = ends.filter(|_| path.is_absolute());
+        let (parent, name) = ends.ok_or(io::ErrorKind::InvalidInput)?;
+        unix::check_folders(parent, name, &Identity::current()?)
+    }
+}
+
 /// Whether this path names a Windows network share or a mapped network drive.
 pub fn is_network_path(_path: &Path) -> bool {
     #[cfg(windows)]
@@ -230,6 +281,15 @@ pub(crate) enum Kind {
     Dir,
     File,
     Other,
+}
+
+/// What was found under the name of a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    Absent,
+    /// The user has no permission to run it. Only on Unix.
+    NotRunnable,
+    Runnable,
 }
 
 /// What was found under the name of a signal.
@@ -331,6 +391,12 @@ fn leaving(name: LeftName, source: io::Error) -> io::Error {
         kind => io::Error::new(kind, Left { name, source }),
     }
 }
+
+/// An entry as it was checked: open on Windows, only looked at on Unix.
+#[cfg(windows)]
+type Found = File;
+#[cfg(unix)]
+type Found = rustix::fs::Stat;
 
 /// The control folder, open and held for as long as the value lives.
 pub struct ControlDir {
@@ -465,6 +531,20 @@ impl ControlDir {
     /// user, and SYSTEM, can reach. On Unix it is not opened: closing a second handle would
     /// release the locks this process has on it.
     pub fn has_private_file(&self, name: &str) -> io::Result<bool> {
+        Ok(self.private_entry(name)?.is_some())
+    }
+
+    /// `has_private_file` for a program, which the user must also be allowed to run.
+    pub fn private_program(&self, name: &str) -> io::Result<Program> {
+        Ok(match self.private_entry(name)? {
+            None => Program::Absent,
+            #[cfg(unix)]
+            Some(found) if found.st_mode & 0o100 == 0 => Program::NotRunnable,
+            Some(_) => Program::Runnable,
+        })
+    }
+
+    fn private_entry(&self, name: &str) -> io::Result<Option<Found>> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
         self.check_name(name)?;
         #[cfg(windows)]
@@ -472,7 +552,7 @@ impl ControlDir {
         #[cfg(unix)]
         let found = unix::stat_at(&self.dir, name);
         let found = match found {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             found => found?,
         };
         #[cfg(windows)]
@@ -484,7 +564,7 @@ impl ControlDir {
         let private = check_windows_private(&self.local, &win::security(&found)?, true);
         #[cfg(unix)]
         let private = unix_private(&self.local, found.st_uid, found.st_mode);
-        private.map(|()| true).map_err(refuse)
+        private.map(|()| Some(found)).map_err(refuse)
     }
 
     /// What `name` is right now. Like `has_private_file`, it opens nothing on Unix.
@@ -543,6 +623,13 @@ impl ControlDir {
     fn open_checked(&self, name: &str, _shared: bool) -> io::Result<File> {
         let refuse = |reason| refusal("file", &self.path.join(name), reason);
         self.check_name(name)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((_, hook)) = BEFORE_READ.with(|hook| {
+            hook.borrow_mut()
+                .take_if(|(of, _)| *of == self.path.join(name))
+        }) {
+            hook();
+        }
         #[cfg(unix)]
         if name.contains(['\\', ':']) {
             return Err(refuse("does not have a plain file name"));
@@ -668,7 +755,8 @@ impl ControlDir {
     }
 
     /// Removes the plain file `name`, whoever created it, if it is still the file `id`, as
-    /// `EntryInfo` and `created_id` give it; `false` when the name is already gone.
+    /// `created_id` and `EntryInfo` give it; `false` when the name is already gone. Known limit: what
+    /// is written into that same file after it was read goes with it.
     pub fn remove_file(&self, name: &str, id: [u64; 3]) -> io::Result<bool> {
         self.check_name(name)?;
         before_remove();
@@ -734,7 +822,9 @@ impl ControlDir {
 
     /// Removes the entry `name`, which was just seen to be `file`. Unix cannot remove by handle, and
     /// the name may be taken meanwhile: the entry is first moved to a name that only this call
-    /// uses, and checked there. Another one is put back. A full disk skips the move.
+    /// uses, and checked there. Another one is put back. A full disk skips the move. Known limit: no
+    /// call removes a file by its identity, so a process of the user that finds that name in this
+    /// private folder can still replace the entry.
     #[cfg(unix)]
     fn remove_checked(&self, name: &str, file: &rustix::fs::Stat) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
@@ -850,10 +940,10 @@ impl ControlDir {
         {
             let mut file = unix::create_new(&self.dir, &temp)?;
             let result = file.write_all(bytes).and_then(|()| file.sync_all());
-            drop(file);
             let result = result.and_then(|()| unix::rename(&self.dir, &temp, name));
             if result.is_err() {
-                let _ = unix::remove(&self.dir, &temp);
+                before_remove();
+                let _ = self.remove_new_file(&file, &temp);
             }
             result
         }
@@ -992,11 +1082,13 @@ impl ControlDir {
 
 #[cfg(any(test, feature = "test-support"))]
 type PathHook = Box<dyn FnOnce(&Path)>;
+#[cfg(any(test, feature = "test-support"))]
+type ReadHook = (PathBuf, Box<dyn FnOnce()>);
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Runs once between the check of a signal and its removal, or before the next `remove_file`,
-    /// to stand in for a race.
+    /// Runs once between the check of a signal and its removal, before the next `remove_file` or,
+    /// on Unix, before a failed `publish` removes its temporary file, to stand in for a race.
     pub static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once on Unix after the next file to be removed was checked under its name, to stand
@@ -1005,6 +1097,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Runs once before the next folder is opened, to stand in for a race.
     pub static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once before the file with this path is opened for reading, to stand in for a race.
+    pub static BEFORE_READ: std::cell::RefCell<Option<ReadHook>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once after the next `real_path` found its answer, to stand in for a race.
     pub static AFTER_REAL_PATH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -1039,7 +1134,9 @@ fn check_same(same: bool) -> io::Result<()> {
     same.then_some(()).ok_or_else(changed)
 }
 
-/// The volume and the file of a file from `create_new_file`, as in `EntryInfo::id`.
+/// The volume and the file of an open file, as in `EntryInfo::id`. For `remove_file` it comes from the
+/// file that was read, locked or created, which stays open until then; on Windows, from one opened
+/// with `open_shared_file`, `lock_file` or for inspection, since another would refuse the removal.
 pub fn created_id(file: &File) -> io::Result<[u64; 3]> {
     #[cfg(windows)]
     return win::file_id(file);

@@ -1,9 +1,9 @@
 //! Two private folders and a link in the way to one of them, for the tests of the held folder.
 
+use crate::lock::BACKUP_LOCK;
 use ads_private_dir::ControlDir;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) struct Links {
     /// Where `held` leads at first, and where it leads after `change`.
@@ -17,11 +17,8 @@ pub(crate) struct Links {
 
 impl Links {
     pub(crate) fn new(label: &str) -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let stamp = stamp.as_nanos();
-        let name = format!("ads-memory-{label}-{}-{stamp}", std::process::id());
-        let root = std::env::temp_dir().join(name);
-        for name in ["", "first", "first/sub", "second", "second/sub"] {
+        let root = crate::folder::create(label);
+        for name in ["first", "first/sub", "second", "second/sub"] {
             ControlDir::open_user_owned(&root.join(name), true).unwrap();
         }
         let links = Self {
@@ -123,10 +120,18 @@ fn point(link: &Path, to: &Path) {
     }
 }
 
+/// The names in a folder, without the lock of a backup.
 pub(crate) fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
     let mut names: Vec<_> = names.collect();
+    names.retain(|name| name != BACKUP_LOCK);
     names.sort();
     names
+}
+
+#[test]
+fn links_with_the_same_label_get_different_folders() {
+    let (first, second) = (Links::new("same-links"), Links::new("same-links"));
+    assert_ne!(first.root, second.root);
 }

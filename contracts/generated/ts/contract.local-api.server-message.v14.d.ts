@@ -221,6 +221,9 @@ export interface CommandUsageGetResponseV1 {
       harness: CommonIdV1;
       profiles: {
         account_alias: CommonIdV1;
+        /**
+         * true só com login observado. false sem auth_method, provider e plan_type quer dizer que o login não foi observado, e não que a conta está desconectada.
+         */
         logged_in: boolean;
         auth_method?: CommonIdV1;
         provider?: CommonIdV1;
@@ -242,7 +245,7 @@ export interface CommandUsageGetResponseV1 {
       enabled: boolean;
       monthly_cap_micro_usd: number | null;
       /**
-       * Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo.
+       * Total liquidado no mês; pode passar do teto, porque a liquidação soma o custo real sem limitá-lo ao teto. O valor máximo quer dizer esse total ou mais.
        */
       spent_micro_usd: number;
     } | null;

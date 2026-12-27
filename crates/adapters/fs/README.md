@@ -174,7 +174,9 @@ No Linux a recusa de todo apagar definitivo (`E_FS_DELETE_UNCONTAINED`) vem ante
    - `tests/execute.rs`: `a_target_that_is_a_link_goes_away_alone`, `a_link_inside_a_deleted_tree_is_removed_and_never_entered`, `a_link_swapped_in_before_a_delete_is_caught_by_the_last_check`, `with_the_quarantine_off_a_tree_is_deleted_entry_by_entry`, `a_plain_delete_takes_a_file_or_an_empty_folder_only`, `a_recursive_delete_that_fails_in_the_middle_says_how_far_it_went`;
    - `tests/review.rs`: `a_link_swapped_in_after_the_last_check_cannot_redirect_a_delete`, `the_work_root_swapped_after_the_last_check_cannot_redirect_a_delete`, `the_fence_swapped_after_the_last_check_cannot_redirect_a_delete`, `an_entry_added_while_a_tree_is_being_deleted_survives`, `another_case_of_a_name_is_refused`, `in_a_case_sensitive_folder_only_the_named_entry_goes`;
    - `tests/settle.rs`: `an_entry_claimed_to_be_removed_cannot_be_taken_out_of_the_fence`, `a_tree_not_verified_in_its_holding_folder_is_not_reported_as_held`, `a_holding_folder_swapped_right_after_it_was_made_is_not_removed`;
-   - `tests/instructions.rs`: `a_registered_folder_that_is_a_junction_is_refused`, `one_folder_reached_through_a_mapped_drive_is_refused`, `network_and_device_paths_are_refused`, `the_copy_takes_no_access_from_the_folder_and_the_file_keeps_its_own`.
+   - `tests/instructions_links.rs`: `a_registered_folder_that_is_a_junction_is_refused`;
+   - `tests/instructions_targets.rs`: `one_folder_reached_through_a_mapped_drive_is_refused`, `network_and_device_paths_are_refused`;
+   - `tests/instructions_footprint.rs`: `the_copy_takes_no_access_from_the_folder_and_the_file_keeps_its_own`.
 
 ### Falha no meio e recuperação
 

@@ -42,8 +42,15 @@ const windows = [
   MessageKey,
 ])[]
 
-const usd = (locale: string, micro: number) =>
-  new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(micro / 1_000_000)
+const CENT = 10_000
+
+/** Valor positivo abaixo de um centavo não vira zero; o maior inteiro seguro quer dizer "isto ou mais". */
+function usd(locale: string, micro: number) {
+  const format = (value: number) =>
+    new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(value / 1_000_000)
+  if (micro > 0 && micro < CENT) return `<${format(CENT)}`
+  return micro >= Number.MAX_SAFE_INTEGER ? `≥${format(micro)}` : format(micro)
+}
 
 function MonthlyBudget({ budget }: { budget: UsageBudget }) {
   const t = useT()

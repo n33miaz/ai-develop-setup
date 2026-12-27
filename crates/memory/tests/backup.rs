@@ -57,6 +57,8 @@ fn the_location_is_checked_before_anything_is_written() {
     // An unknown profile would make the check pass without checking anything.
     let unknown = CopyError::Memory(MemoryError::InvalidField("profile"));
     assert_eq!(refused("", None), unknown);
+    let above = if cfg!(windows) { r"C:\.." } else { "/.." };
+    assert_eq!(refused(above, None), inside(BackupError::ProfileUnknown));
     assert!(!copies.exists());
 }
 
@@ -140,4 +142,88 @@ fn a_failed_flush_leaves_no_copy() {
     let refused = store.backup(&without_code(&folder, 4), PROFILE, None, NOW);
     assert!(matches!(refused.unwrap_err(), CopyError::Memory(_)));
     assert!(names(&folder).is_empty());
+}
+
+/// The folder is outside the profile only as text: the system would complete it by itself.
+#[test]
+fn a_folder_that_the_system_would_complete_is_refused() {
+    let store = open(&private_folder().join("memory.db"));
+    let copies = private_folder().join("copies");
+    // A root without a drive on Windows, and a drive on the other systems.
+    let incomplete = if cfg!(windows) {
+        &copies.to_str().unwrap()[2..]
+    } else {
+        "D:/copies"
+    };
+    let refused = store.backup(&without_code(incomplete.as_ref(), 4), PROFILE, None, NOW);
+    let expected = CopyError::Location(BackupError::NotAbsolute);
+    assert_eq!(refused.unwrap_err(), expected);
+    assert!(!copies.exists() && !Path::new(incomplete).exists());
+}
+
+/// Copies are counted only where `backup` would write them.
+#[test]
+fn a_folder_that_the_system_would_complete_is_not_counted() {
+    let store = open(&private_folder().join("memory.db"));
+    let copies = private_folder();
+    // A root without a drive on Windows, and a drive on the other systems.
+    let incomplete = if cfg!(windows) {
+        &copies.to_str().unwrap()[2..]
+    } else {
+        "D:/copies"
+    };
+    let refused = store.count_copies(&without_code(incomplete.as_ref(), 4));
+    assert_eq!(refused, Err(MemoryError::InvalidField("backup.directory")));
+
+    let absent = without_code(&copies.join("absent"), 4);
+    assert_eq!(store.count_copies(&absent), Ok(Some(0)));
+    assert_eq!(store.count_copies(&policy(&[])), Ok(None));
+}
+
+/// The store has the name of a copy, and the key and the structure of one.
+#[test]
+fn a_store_with_the_name_of_a_copy_stays_and_is_not_counted() {
+    let folder = private_folder();
+    let path = folder.join("memory-backup-20250101T000000000Z.db");
+    let mut store = open(&path);
+    store.write(&[record("a", 1, false)]).unwrap();
+    let policy = without_code(&folder, 1);
+    let made = store.backup(&policy, PROFILE, None, NOW).unwrap();
+    assert!(path.exists() && made.path.exists());
+    assert_eq!((made.removed, made.rotated), (0, true));
+    assert_eq!(store.count_copies(&policy), Ok(Some(1)));
+    drop(store);
+    assert_eq!(open(&path).session("session-1").unwrap().len(), 1);
+}
+
+/// The store is known by its file, not by the name or the path that opened it.
+#[test]
+fn another_name_of_the_store_is_not_a_copy() {
+    let folder = private_folder();
+    let path = private_folder().join("memory.db");
+    let store = open(&path);
+    let second = folder.join("memory-backup-20250101T000000000Z.db");
+    fs::hard_link(&path, &second).unwrap();
+    let policy = without_code(&folder, 1);
+    assert_eq!(store.count_copies(&policy), Ok(Some(0)));
+    let made = store.backup(&policy, PROFILE, None, NOW).unwrap();
+    assert_eq!((made.removed, made.rotated), (0, true));
+    assert!(second.exists());
+}
+
+#[test]
+fn an_older_copy_that_cannot_be_read_now_stays_and_is_told() {
+    let store = open(&private_folder().join("memory.db"));
+    let folder = private_folder();
+    let policy = without_code(&folder, 1);
+    let old = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    let other = rusqlite::Connection::open(&old).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let made = store.backup(&policy, PROFILE, None, NOW + 1).unwrap();
+    assert_eq!((made.removed, made.rotated), (0, false));
+    assert!(old.exists() && made.path.exists());
+    drop(other);
+    let made = store.backup(&policy, PROFILE, None, NOW + 2).unwrap();
+    assert_eq!((made.removed, made.rotated), (2, true));
+    assert_eq!(names(&folder), ["memory-backup-20260115T080000002Z.db"]);
 }

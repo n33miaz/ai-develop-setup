@@ -6,6 +6,7 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 
 - Contratos novos (`:1`): registro `record.inbox-counts`, com as contagens da caixa de entrada por urgência e idade, comando `inbox.get`, só com `_meta`, e a resposta `inbox.get.response`, com o registro ou `null`. O texto dos itens fica de fora.
 - `local-api.server-message:14` acrescenta à `:13` a resposta de `inbox.get`. As versões anteriores continuam legíveis.
+- `command.usage.get.response:1`, só na descrição, sem mudar o que o Schema aceita (a versão não muda): `logged_in` falso sem `auth_method`, `provider` e `plan_type` quer dizer login não observado, e `spent_micro_usd` no valor máximo (9007199254740991) quer dizer esse total ou mais.
 
 ## 2026-12-24
 

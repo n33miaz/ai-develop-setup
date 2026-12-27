@@ -14,7 +14,7 @@ use ads_memory::store::Record;
 use ads_memory_cli::commands::{
     BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, delete, export, search,
 };
-use ads_memory_cli::hook::{Outcome, Reason, Setup};
+use ads_memory_cli::hook::{Outcome, POLICY_FILE, Reason, Setup};
 use ads_private_dir::ControlDir;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -203,7 +203,7 @@ fn a_store_that_does_not_open_exits_3_without_changing_it() {
 #[test]
 fn commands_work_with_the_recorder_off() {
     let fixture = fixture("");
-    let file = fixture.home.join(ads_memory_cli::hook::POLICY_FILE);
+    let file = fixture.home.join(POLICY_FILE);
     let on = fs::read_to_string(&file).unwrap();
     fs::write(&file, on.replace("enabled = true", "enabled = false")).unwrap();
     let (code, found) = json(&fixture, search::answer, &["sentinel"]);
@@ -452,7 +452,7 @@ fn delete_counts_first_and_applies_only_with_the_code() {
             text.contains("1 events would") && text.contains("--confirm"),
             "{text}"
         );
-        assert!(text.contains("backup copies"), "{text}");
+        assert!(text.contains("no backup copy"), "{text}");
         assert_eq!(fixture.stored().len(), 2);
 
         let (_, preview) = json(&fixture, delete::answer, &selection);
@@ -468,7 +468,7 @@ fn delete_counts_first_and_applies_only_with_the_code() {
             (DONE, &true.into(), &1.into())
         );
         assert_eq!(done["log_emptied"], true);
-        assert!(done["notice"].as_str().unwrap().contains("backup copies"));
+        assert!(done["notice"].as_str().unwrap().contains("no backup copy"));
         let left: Vec<_> = fixture.stored().into_iter().map(|r| r.id).collect();
         assert_eq!(left, ["a"]);
     }
@@ -520,7 +520,7 @@ fn a_waiting_event_is_counted_and_does_not_come_back() {
 }
 
 fn turn_recorder(fixture: &Fixture, from: &str, to: &str) {
-    let file = fixture.home.join(ads_memory_cli::hook::POLICY_FILE);
+    let file = fixture.home.join(POLICY_FILE);
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains(from));
     fs::write(&file, text.replace(from, to)).unwrap();
@@ -563,6 +563,30 @@ fn delete_with_the_recorder_off_keeps_every_waiting_event() {
     assert_eq!(call(&fixture, delete::answer, &confirmed).0, DONE);
     let left: Vec<_> = fixture.stored().into_iter().map(|r| r.session).collect();
     assert_eq!(left, ["session-2"]);
+}
+
+#[test]
+fn delete_keeps_every_waiting_event_while_the_recovery_code_is_missing() {
+    let fixture = fixture("");
+    wait_with(&fixture, "waiting");
+    fixture.set_policy_with_code("required", &format!("{ISOLATION}{QUICK}"));
+    let selection = ["--session", "session-1"];
+    let (code, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!((code, &preview["events"]), (DONE, &1.into()));
+    assert_eq!(preview["waiting"], 1);
+    let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+    let confirmed = [&selection[..], &confirm].concat();
+    let (code, message) = call(&fixture, delete::answer, &confirmed);
+    assert_eq!(code, REFUSED);
+    assert!(message.contains("ads-memory recovery-code"), "{message}");
+    assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 1));
+
+    fixture.confirm_code();
+    let (_, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!(
+        (&preview["events"], &preview["waiting"]),
+        (&2.into(), &0.into())
+    );
 }
 
 #[test]
@@ -697,9 +721,35 @@ fn delete_names_the_waiting_folder_when_an_entry_never_opens() {
     assert!(message.contains(&shown), "{message}");
     assert!(!message.contains("try again"), "{message}");
     let (code, refused) = json(&fixture, delete::answer, &selection);
-    assert_eq!((code, &refused["waiting"]), (REFUSED, &1.into()));
+    // The entry is no event, so it is told and not counted.
+    assert_eq!((code, &refused["waiting"]), (REFUSED, &0.into()));
     assert!(refused["error"].as_str().unwrap().contains(&shown));
     assert_eq!((fixture.spooled().len(), fixture.stored().len()), (1, 2));
+
+    // With the recorder off the events can be counted, but not deleted.
+    let on = fs::read_to_string(fixture.home.join(POLICY_FILE)).unwrap();
+    let off = on.replace("enabled = true", "enabled = false");
+    fixture.write(POLICY_FILE, off.as_bytes());
+    let (code, preview) = json(&fixture, delete::answer, &selection);
+    assert_eq!((code, &preview["events"]), (DONE, &2.into()));
+    let confirm = ["--confirm", preview["code"].as_str().unwrap()];
+    let confirmed = [&selection[..], &confirm].concat();
+    let (code, message) = call(&fixture, delete::answer, &confirmed);
+    assert_eq!(code, REFUSED);
+    // To turn the recorder on would not help: only the entry is in the way.
+    assert!(message.contains(&shown), "{message}");
+    assert!(!message.contains("turn the recorder on"), "{message}");
+    assert_eq!(fixture.stored().len(), 2);
+
+    // With an event beside the entry, both have to be done.
+    fixture.write(POLICY_FILE, on.as_bytes());
+    wait_with(&fixture, "beside");
+    fixture.write(POLICY_FILE, off.as_bytes());
+    let (code, message) = call(&fixture, delete::answer, &confirmed);
+    assert_eq!(code, REFUSED);
+    assert!(message.contains(&shown), "{message}");
+    assert!(message.contains("turn the recorder on"), "{message}");
+    fixture.write(POLICY_FILE, on.as_bytes());
 
     fs::remove_dir(&subfolder).unwrap();
     assert_eq!(call(&fixture, delete::answer, &selection).0, DONE);

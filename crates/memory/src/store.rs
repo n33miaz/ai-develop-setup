@@ -28,6 +28,8 @@ pub enum MemoryError {
     ElevatedSession,
     WrongKey,
     NotAMemoryFile,
+    /// The file is missing or empty, and the caller asked for a store that exists.
+    NoStore,
     SchemaTooNew {
         found: i64,
         supported: i64,
@@ -49,6 +51,7 @@ impl fmt::Display for MemoryError {
             Self::ElevatedSession => ads_private_dir::ELEVATED_SESSION,
             Self::WrongKey => "the key does not open this file",
             Self::NotAMemoryFile => "the file is not a memory database",
+            Self::NoStore => "the file is missing or empty, so there is no store in it",
             Self::SchemaTooNew { found, supported } => {
                 return write!(
                     f,
@@ -315,6 +318,8 @@ pub struct Store {
     normalize: Normalize,
     /// Held so that the folder is not replaced while the file is open.
     _folder: ControlDir,
+    /// The file that is open, as in `EntryInfo::id`.
+    pub(crate) file: [u64; 3],
 }
 
 impl fmt::Debug for Store {
@@ -331,14 +336,41 @@ impl Store {
         normalize: Normalize,
         busy_timeout: Duration,
     ) -> Result<Self, MemoryError> {
+        Self::open_with(path, keys, normalize, busy_timeout, true)
+    }
+
+    /// `open` for a store that already exists: a missing or empty file is refused with `NoStore`
+    /// and stays as it is.
+    pub fn open_existing(
+        path: &Path,
+        keys: Box<dyn KeyProvider + Send>,
+        normalize: Normalize,
+        busy_timeout: Duration,
+    ) -> Result<Self, MemoryError> {
+        Self::open_with(path, keys, normalize, busy_timeout, false)
+    }
+
+    fn open_with(
+        path: &Path,
+        keys: Box<dyn KeyProvider + Send>,
+        normalize: Normalize,
+        busy_timeout: Duration,
+        create: bool,
+    ) -> Result<Self, MemoryError> {
         let _one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + busy_timeout;
         // SQLite does not wait for every lock while a file is created or its last user leaves.
-        let (folder, connection, key) = loop {
+        let (folder, file, connection, key) = loop {
             let opened = location(path).and_then(|(folder, name)| {
-                let folder = ControlDir::open_user_owned(folder, true).map_err(access_error)?;
-                let (connection, key) = connect(&folder, name, &*keys, busy_timeout, deadline)?;
-                Ok((folder, connection, key))
+                let folder = ControlDir::open_user_owned(folder, create);
+                let folder = folder.map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound if !create => MemoryError::NoStore,
+                    _ => access_error(error),
+                })?;
+                let (connection, key) =
+                    connect(&folder, name, &*keys, busy_timeout, deadline, create)?;
+                let file = folder.entry_info(name).map_err(file_error)?.id;
+                Ok((folder, file, connection, key))
             });
             match opened {
                 Err(MemoryError::Storage(StorageError::Busy)) if Instant::now() < deadline => {
@@ -357,6 +389,7 @@ impl Store {
             key,
             normalize,
             _folder: folder,
+            file,
         })
     }
 
@@ -565,6 +598,7 @@ fn connect(
     keys: &dyn KeyProvider,
     busy_timeout: Duration,
     deadline: Instant,
+    create_missing: bool,
 ) -> Result<(Connection, FileKey), MemoryError> {
     // The path of the folder that was checked, without the links that were in the given one. Windows
     // refuses it here, before a file is created, when a link leads to another folder by now.
@@ -576,6 +610,9 @@ fn connect(
     }
     inspect::wait(folder, name, deadline)?;
     if !check_file(folder, name)? {
+        if !create_missing {
+            return Err(MemoryError::NoStore);
+        }
         // Created private here; on Unix, SQLite gives its other files the access of this one.
         drop(folder.lock_file(name).map_err(file_error)?);
     }
@@ -590,6 +627,10 @@ fn connect(
     c.pragma_update(None, "cell_size_check", true)?;
     // In one transaction, or a file being created now could be seen half made.
     let mut key = read_key(&*c.unchecked_transaction()?, keys)?;
+    // Before the journal mode, which writes the header of an empty file.
+    if key.is_none() && !create_missing {
+        return Err(MemoryError::NoStore);
+    }
     let mode: String = c.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     let erases: i64 = c.query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))?;
     c.pragma_update(None, "synchronous", "FULL")?;
@@ -644,7 +685,14 @@ mod tests {
     fn a_link_that_changes_after_the_folder_is_held_does_not_move_the_store() {
         let connect = |folder: &ControlDir| {
             let wait = Duration::from_secs(5);
-            connect(folder, "memory.db", &Keys, wait, Instant::now() + wait)
+            connect(
+                folder,
+                "memory.db",
+                &Keys,
+                wait,
+                Instant::now() + wait,
+                true,
+            )
         };
         for existing in [true, false] {
             let links = crate::links::Links::new("store-link");
@@ -693,13 +741,13 @@ mod tests {
                 for path in [&links.first, &links.second] {
                     let folder = ControlDir::open_user_owned(path, false).unwrap();
                     let deadline = Instant::now() + wait;
-                    drop(connect(&folder, "memory.db", &Keys, wait, deadline).unwrap());
+                    drop(connect(&folder, "memory.db", &Keys, wait, deadline, true).unwrap());
                 }
             }
             let before = contents(&links.second);
             let held = ControlDir::open_user_owned(&links.first, false).unwrap();
             links.replace_after(call);
-            let opened = connect(&held, "memory.db", &Keys, wait, Instant::now() + wait);
+            let opened = connect(&held, "memory.db", &Keys, wait, Instant::now() + wait, true);
             assert!(links.moved().exists(), "the folder was not replaced");
             assert_eq!(contents(&links.first), before, "{existing} {call}");
             // Asked again right before SQLite, the path is the new one; after that, it is refused.

@@ -150,13 +150,87 @@ impl Listener {
 #[cfg(unix)]
 pub struct Listener {
     endpoint: String,
+    /// The socket file made here, the only one that the drop removes.
+    file: FileId,
     inner: tokio::net::UnixListener,
+}
+
+/// The device, the inode and, since a new file may get the inode of one that is gone, the time it
+/// was made, where the system tells it.
+#[cfg(unix)]
+type FileId = (u64, u64, Option<std::time::SystemTime>);
+
+/// A socket cannot be opened as a file, so its identity comes from its name.
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino(), meta.created().ok())
+}
+
+/// A new name in the folder of `endpoint`, short because a socket path has a small limit.
+#[cfg(unix)]
+fn new_name(endpoint: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Two threads can read the same time from the clock.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let folder = endpoint.rfind('/').map_or("", |at| &endpoint[..=at]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let part = now.unwrap_or_default().subsec_nanos();
+    format!("{folder}.{:x}-{part:x}-{count:x}", std::process::id())
+}
+
+#[cfg(unix)]
+fn in_use() -> io::Error {
+    let text = "the channel path is already in use";
+    io::Error::new(io::ErrorKind::AddrInUse, text)
+}
+
+/// Removes the socket at `endpoint` if it is still the file `id`. As `ControlDir::remove_file`
+/// does, it first moves the entry to a new name and looks at it there; another one is put back,
+/// never over a third. `checked` runs before the move, for the tests. Known limit: no call removes
+/// a file by its identity, so a process of the user that finds the new name can still replace it.
+#[cfg(unix)]
+fn remove_socket(endpoint: &str, id: FileId, checked: impl FnOnce()) -> io::Result<()> {
+    use std::fs;
+
+    if file_id(&fs::symlink_metadata(endpoint)?) != id {
+        return Err(in_use());
+    }
+    checked();
+    let aside = new_name(endpoint);
+    fs::rename(endpoint, &aside)?;
+    let moved = fs::symlink_metadata(&aside)?;
+    if file_id(&moved) == id {
+        return fs::remove_file(&aside);
+    }
+    // A folder has no second name, and its rename replaces nothing but an empty folder.
+    let back = match moved.is_dir() {
+        true => fs::rename(&aside, endpoint),
+        false => fs::hard_link(&aside, endpoint).and_then(|()| fs::remove_file(&aside)),
+    };
+    back.map_err(|error| {
+        let text = format!("another file had the channel path and is now {aside}: {error}");
+        io::Error::other(text)
+    })?;
+    Err(in_use())
 }
 
 #[cfg(unix)]
 impl Listener {
     /// Must be called inside a Tokio runtime with I/O enabled.
     pub fn bind(endpoint: &str) -> io::Result<Self> {
+        Self::bind_with(endpoint, || {}, || {})
+    }
+
+    /// `checked_stale` runs before a stale socket is removed and `created` after the new one was
+    /// made; tests use them to replace the file at `endpoint`.
+    fn bind_with(
+        endpoint: &str,
+        checked_stale: impl FnOnce(),
+        created: impl FnOnce(),
+    ) -> io::Result<Self> {
         use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
         // A socket file nobody answers on is what a previous run left behind; anything else
@@ -165,19 +239,30 @@ impl Listener {
             let stale = meta.file_type().is_socket()
                 && std::os::unix::net::UnixStream::connect(endpoint).is_err();
             if !stale {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "the channel path is already in use",
-                ));
+                return Err(in_use());
             }
-            std::fs::remove_file(endpoint)?;
+            remove_socket(endpoint, file_id(&meta), checked_stale)?;
         }
-        let inner = tokio::net::UnixListener::bind(endpoint)?;
-        std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600))?;
-        Ok(Self {
-            endpoint: endpoint.to_owned(),
+        // Made under a name that nobody knows, and given the known one only when it is ready. Known
+        // limit: a process of the user that finds that name can replace the socket before this looks.
+        let made = new_name(endpoint);
+        let inner = tokio::net::UnixListener::bind(&made)?;
+        created();
+        let file = file_id(&std::fs::symlink_metadata(&made)?);
+        let mut listener = Self {
+            endpoint: made.clone(),
+            file,
             inner,
-        })
+        };
+        std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o600))?;
+        // Unlike a rename, a link replaces nothing.
+        std::fs::hard_link(&made, endpoint).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => in_use(),
+            _ => error,
+        })?;
+        listener.endpoint = endpoint.to_owned();
+        remove_socket(&made, file, || {})?;
+        Ok(listener)
     }
 
     pub async fn accept(&mut self) -> io::Result<Stream> {
@@ -193,7 +278,8 @@ impl Listener {
 #[cfg(unix)]
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.endpoint);
+        // The listener is still open here, so no other file can have its identity.
+        let _ = remove_socket(&self.endpoint, self.file, || {});
     }
 }
 

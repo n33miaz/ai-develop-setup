@@ -5,7 +5,7 @@ use std::{
     fs::{File, TryLockError},
     io::{self, Read, Seek, Write},
     ops::{Deref, DerefMut},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use ads_private_dir::ControlDir;
@@ -78,21 +78,47 @@ pub(crate) fn open(folder: &Path) -> io::Result<ControlDir> {
     ControlDir::open_user_owned(folder, false)
 }
 
+/// The journal as it was read. Its file stays open, so that a removal can be given its identity.
+pub(crate) struct Journal {
+    pub(crate) file: File,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl Journal {
+    /// `None` when the file does not exist; one that is not the user's own is an error.
+    pub(crate) fn read(dir: &ControlDir, file: &str) -> io::Result<Option<Self>> {
+        let mut journal = match dir.open_shared_file(file) {
+            Ok(journal) => journal,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        journal.read_to_end(&mut bytes)?;
+        Ok(Some(Self {
+            file: journal,
+            path: dir.path().join(file),
+            bytes,
+        }))
+    }
+
+    /// See `completed`.
+    pub(crate) fn completed(&self) -> io::Result<Vec<String>> {
+        let steps = parse(&self.path, &self.bytes)?;
+        Ok(steps.into_iter().map(|entry| entry.step).collect())
+    }
+
+    /// See `completion_details`.
+    pub(crate) fn completion_details(&self, step: &str) -> io::Result<Vec<String>> {
+        activation_history(&self.path, &self.bytes, step)
+    }
+}
+
 /// The steps whose latest result in `file` is `done` or `already_done`, in the order they first
 /// completed; none when the file does not exist. A file that is not the user's own, is damaged
 /// or has another schema version is an error.
 pub(crate) fn completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>> {
-    let mut journal = match dir.open_private_file(file) {
-        Ok(journal) => journal,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::new();
-    journal.read_to_end(&mut bytes)?;
-    Ok(parse(&dir.path().join(file), &bytes)?
-        .into_iter()
-        .map(|entry| entry.step)
-        .collect())
+    Journal::read(dir, file)?.map_or_else(|| Ok(Vec::new()), |journal| journal.completed())
 }
 
 /// The details `step` completed with, oldest first, one per completion, with a repeat of the
@@ -103,14 +129,11 @@ pub(crate) fn completion_details(
     file: &str,
     step: &str,
 ) -> io::Result<Vec<String>> {
-    let mut journal = match dir.open_private_file(file) {
-        Ok(journal) => journal,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::new();
-    journal.read_to_end(&mut bytes)?;
-    activation_history(&dir.path().join(file), &bytes, step)
+    let journal = Journal::read(dir, file)?;
+    journal.map_or_else(
+        || Ok(Vec::new()),
+        |journal| journal.completion_details(step),
+    )
 }
 
 fn activation_history(path: &Path, bytes: &[u8], step: &str) -> io::Result<Vec<String>> {
@@ -179,7 +202,7 @@ impl Drop for LockedFile {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Locked<'a> {
     dir: &'a ControlDir,
-    path: std::path::PathBuf,
+    path: PathBuf,
     file: LockedFile,
     completed: Vec<Entry>,
     receipts: Vec<(String, String)>,

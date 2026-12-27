@@ -1,6 +1,7 @@
 //! What happens when a copy is damaged, or the store changes, while the copy is made.
 
 use super::*;
+use crate::folder::create as folder;
 use crate::links::{Links, names};
 use crate::lock::BETWEEN_LOCKS;
 use crate::store::Record;
@@ -12,7 +13,7 @@ use std::cell::Cell;
 use std::fs;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const PROFILE: &str = if cfg!(windows) {
     r"C:\no-such-profile"
@@ -29,17 +30,6 @@ impl KeyProvider for Keys {
     fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
         Ok(SecretKey::new(&[7; 32]))
     }
-}
-
-fn folder(name: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let name = format!("ads-memory-{name}-{}-{stamp}", std::process::id());
-    let folder = std::env::temp_dir().join(name);
-    ControlDir::open_user_owned(&folder, true).unwrap();
-    folder
 }
 
 fn open(path: &Path) -> Store {
@@ -105,7 +95,7 @@ fn a_damaged_copy_is_refused_and_the_older_ones_stay() {
     for harm in [&scribble as &dyn Fn(&Path), &cut, &lose] {
         let refused = store.backup_with(&policy, PROFILE, None, 1, harm);
         assert_eq!(refused.unwrap_err(), CopyError::Damaged);
-        assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+        assert_eq!(names(&copies).len(), 1);
         assert!(old.exists());
     }
     drop(store);
@@ -125,8 +115,8 @@ fn a_temporary_copy_that_stays_is_reported() {
     let refused = store.backup_with(&policy(&copies), PROFILE, None, 0, replace);
     assert_eq!(refused.unwrap_err(), CopyError::NotUndone(None));
     drop(store);
-    for entry in fs::read_dir(&copies).unwrap() {
-        fs::remove_dir(entry.unwrap().path()).unwrap();
+    for name in names(&copies) {
+        fs::remove_dir(copies.join(name)).unwrap();
     }
     remove(&home);
     remove(&copies);
@@ -249,15 +239,10 @@ fn old_temporary_copies_are_removed_and_other_files_stay() {
 
     let made = store.backup(&policy(&copies), PROFILE, None, 0).unwrap();
     assert!(made.rotated);
-    let mut found: Vec<_> = fs::read_dir(&copies)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
     let mut kept = strangers.to_vec();
     kept.extend([recent, copy_name(0).unwrap()]);
-    found.sort();
     kept.sort();
-    assert_eq!(found, kept);
+    assert_eq!(names(&copies), kept);
     drop(store);
     remove(&home);
     remove(&copies);
@@ -319,8 +304,8 @@ fn the_temporary_copy_is_removed_only_once() {
     let second = BEFORE_REMOVE.with(|next| next.borrow_mut().take());
     assert!(second.is_some(), "it was removed twice");
     drop(store);
-    for entry in fs::read_dir(&copies).unwrap() {
-        fs::remove_dir(entry.unwrap().path()).unwrap();
+    for name in names(&copies) {
+        fs::remove_dir(copies.join(name)).unwrap();
     }
     remove(&home);
     remove(&copies);
@@ -664,7 +649,7 @@ fn a_store_that_changes_during_the_copy_is_copied_again() {
     let copy = store.backup_with(&policy(&copies), PROFILE, None, 1, change_always);
     let busy = MemoryError::Storage(ads_storage::StorageError::Busy);
     assert_eq!(copy.unwrap_err(), CopyError::Memory(busy));
-    assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    assert_eq!(names(&copies).len(), 1);
     drop((store, writer));
     remove(&home);
     remove(&copies);
@@ -773,6 +758,7 @@ fn the_rotation_holds_one_old_copy_at_a_time() {
         let held = handles
             .filter_map(|handle| fs::read_link(handle.ok()?.path()).ok())
             .filter(|target| target.parent() == Some(inside.as_path()))
+            .filter(|target| !target.ends_with(BACKUP_LOCK))
             .count();
         seen.set(held);
     };
@@ -815,7 +801,7 @@ fn a_restore_reports_the_abandoned_copy_it_left() {
         .unwrap();
     fail_after_the_move();
     let (result, stored) = restored(&from, &folder.join("memory.db"), |_| Ok(()));
-    let left = result.unwrap().left.expect("a name").to_string();
+    let left = result.unwrap().left[0].to_string();
     assert!(folder.join(left).is_file() && stored);
     remove(&folder);
     from.2.iter().for_each(|folder| remove(folder));
@@ -840,6 +826,134 @@ fn a_restore_keeps_the_left_name_when_the_key_stays() {
         panic!("{result:?}");
     };
     assert!(folder.join(left.to_string()).is_file() && stored);
+    remove(&folder);
+    from.2.iter().for_each(|folder| remove(folder));
+}
+
+#[test]
+fn folders_with_the_same_label_are_different() {
+    let (first, second) = (folder("same-label"), folder("same-label"));
+    assert_ne!(first, second);
+    remove(&first);
+    remove(&second);
+}
+
+/// The second backup starts when the first copy has its name and nothing was rotated. It goes on
+/// to the same point, and rotates only after the first one ended.
+fn meet_before_the_rotation(path: &Path, other: &Path) {
+    let copies = folder("meet-copies");
+    let store = open(path);
+    let run = |store: &Store, now| store.backup(&policy(&copies), PROFILE, None, now);
+    let before_rotation = |act: Box<dyn FnOnce()>| {
+        BEFORE_REMOVE.with(|next| *next.borrow_mut() = Some(act));
+    };
+    let (start, started) = mpsc::channel::<()>();
+    let (reach, reached) = mpsc::channel::<()>();
+    let (resume, resumed) = mpsc::channel::<()>();
+    let (first, second) = thread::scope(|scope| {
+        let run = &run;
+        let second = scope.spawn(move || {
+            started.recv().unwrap();
+            before_rotation(Box::new(move || {
+                reach.send(()).unwrap();
+                let _ = resumed.recv();
+            }));
+            let made = run(&open(other), 1);
+            // Dropped with the hook, so a refusal wakes the first one too.
+            BEFORE_REMOVE.with(|next| next.borrow_mut().take());
+            made
+        });
+        before_rotation(Box::new(move || {
+            start.send(()).unwrap();
+            let _ = reached.recv();
+        }));
+        let first = run(&store, 0);
+        drop(resume);
+        (first, second.join().unwrap())
+    });
+    assert_eq!(names(&copies), [copy_name(0).unwrap()]);
+    let first = first.unwrap();
+    assert!(first.path.exists());
+    assert_eq!((first.removed, first.rotated), (0, true));
+    let busy = MemoryError::Storage(StorageError::Busy);
+    assert_eq!(second.map(|made| made.path), Err(busy.into()));
+
+    assert_eq!(run(&store, 2).unwrap().removed, 1);
+    assert_eq!(names(&copies), [copy_name(2).unwrap()]);
+    assert!(copies.join(BACKUP_LOCK).is_file());
+    drop(store);
+    remove(&copies);
+}
+
+#[test]
+fn two_backups_that_meet_before_the_rotation_leave_a_copy() {
+    let home = folder("meet-store");
+    let path = home.join("memory.db");
+    meet_before_the_rotation(&path, &path);
+    remove(&home);
+}
+
+/// A restored store takes the copies of the first one for its own.
+#[test]
+fn a_store_and_its_restored_copy_that_meet_leave_a_copy() {
+    let from = copy_with_code("meet-first");
+    let other = folder("meet-restored");
+    let target = other.join("memory.db");
+    restored(&from, &target, |_| Ok(())).0.unwrap();
+    meet_before_the_rotation(&from.2[0].join("memory.db"), &target);
+    remove(&other);
+    from.2.iter().for_each(|folder| remove(folder));
+}
+
+/// An abandoned temporary copy of `name`, whose removal fails after the move.
+#[cfg(unix)]
+fn abandon(folder: &Path, name: &str) {
+    let part = fs::File::create(folder.join(format!("{name}.12-345.tmp"))).unwrap();
+    part.set_modified(SystemTime::now() - ABANDONED * 2)
+        .unwrap();
+    fail_after_the_move();
+}
+
+/// The error is `Exists` and names the file of `folder` that the cleaning left.
+#[cfg(unix)]
+#[track_caller]
+fn assert_taken_and_left(error: &CopyError, folder: &Path) {
+    let CopyError::WithLeft(cause, left) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!((&**cause, left.len()), (&CopyError::Exists, 1));
+    let left = left[0].to_string();
+    assert!(folder.join(&left).is_file());
+    assert!(error.to_string().contains(&left), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_fails_still_names_the_abandoned_copy_it_left() {
+    let (home, copies) = (folder("taken-store"), folder("taken-copies"));
+    let store = open(&home.join("memory.db"));
+    let policy = policy(&copies);
+    store.backup(&policy, PROFILE, None, 0).unwrap();
+    abandon(&copies, &copy_name(1).unwrap());
+    let refused = store.backup(&policy, PROFILE, None, 0).unwrap_err();
+    assert_taken_and_left(&refused, &copies);
+    drop(store);
+    remove(&home);
+    remove(&copies);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restore_that_fails_still_names_the_abandoned_copy_it_left() {
+    let from = copy_with_code("taken");
+    let folder = folder("taken-restored");
+    let target = folder.join("memory.db");
+    fs::write(&target, "mine").unwrap();
+    abandon(&folder, "memory.db");
+    let (result, stored) = restored(&from, &target, |_| Ok(()));
+    assert_taken_and_left(&result.unwrap_err(), &folder);
+    assert!(!stored);
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
     remove(&folder);
     from.2.iter().for_each(|folder| remove(folder));
 }

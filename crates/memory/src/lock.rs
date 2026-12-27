@@ -1,4 +1,4 @@
-//! Locks of the files in the private folder of the user.
+//! Locks of the files in the private folders of the user.
 
 use ads_private_dir::ControlDir;
 use std::fs::{File, TryLockError};
@@ -12,6 +12,11 @@ pub const KEY_LOCK: &str = "memory-key.lock";
 /// Held by a restore from before its `KEY_LOCK` to its end, and by nobody else: `KEY_LOCK` is free
 /// for a moment when it goes from held to shared.
 pub(crate) const RESTORE_LOCK: &str = "memory-restore.lock";
+
+/// Held by a backup, in the folder of the copies, from before the copy has its name to the end of
+/// the rotation: two at a time could each remove the copy of the other. A restored store has the
+/// same copies as the first one, so the folder of the store would not do.
+pub(crate) const BACKUP_LOCK: &str = "memory-backup.lock";
 
 const ATTEMPTS: u32 = 40;
 const PAUSE: Duration = Duration::from_millis(5);

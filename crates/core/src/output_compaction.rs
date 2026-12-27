@@ -19,7 +19,12 @@ pub enum Command {
 }
 
 impl Command {
-    const fn words(self) -> &'static str {
+    /// The one `decide` checks in this text. `None` for `git diff` and for what it refuses.
+    pub fn of(command: &str) -> Option<Self> {
+        parse(command)?.command
+    }
+
+    pub const fn words(self) -> &'static str {
         match self {
             Self::GitStatus => "git status",
             Self::GitLog => "git log",
@@ -147,26 +152,16 @@ impl OutputCompactionPolicy {
         }
 
         let parsed = parse(request.command).ok_or(Refusal::Unrecognized)?;
-        let mut base = request.cwd.to_owned();
-        for folder in &parsed.folders {
-            base = join(&base, folder).ok_or(Refusal::Unrecognized)?;
-            if self.touches_restricted(&base, request.restricted_folders) {
-                return Err(Refusal::RestrictedFolder);
-            }
-        }
-        let mut only_paths = false;
-        for arg in &parsed.args {
-            for value in path_values(arg, only_paths) {
-                let path = join(&base, value).ok_or(Refusal::Unrecognized)?;
-                if self.touches_restricted(&path, request.restricted_folders) {
-                    return Err(Refusal::RestrictedFolder);
-                }
-            }
-            only_paths |= *arg == "--";
+        if named_paths(request.command, request.cwd)
+            .ok_or(Refusal::Unrecognized)?
+            .iter()
+            .any(|path| self.touches_restricted(path, request.restricted_folders))
+        {
+            return Err(Refusal::RestrictedFolder);
         }
 
         // What a link below a folder points to is only known on the disk, while the command runs.
-        if !request.restricted_folders.is_empty() && walks_links(&parsed) {
+        if !request.restricted_folders.is_empty() && follows_links(&parsed) {
             return Err(Refusal::Unrecognized);
         }
 
@@ -270,9 +265,11 @@ fn is_device_path(path: &str) -> bool {
 /// Accepts one plain command: no quoting, escaping, chaining, redirection,
 /// expansion or globbing, so that words are the arguments the program gets.
 fn parse(command: &str) -> Option<Parsed<'_>> {
-    if !command
-        .chars()
-        .all(|c| c.is_alphanumeric() || " \t-_./:=+%~".contains(c))
+    // `cmd.exe` replaces what is between two `%`, even in different words.
+    if command.matches('%').count() > 1
+        || !command
+            .chars()
+            .all(|c| c.is_alphanumeric() || " \t-_./:=+%~".contains(c))
     {
         return None;
     }
@@ -308,17 +305,47 @@ fn parse(command: &str) -> Option<Parsed<'_>> {
     })
 }
 
-/// The parts of an argument that may be a path: all of it unless it is an option, the value of
-/// an option, and what follows a colon (`HEAD:file`, `-L1:file`).
+/// Every path the command may name, its `-C` folders included, joined to the folder it is relative
+/// to; `None` when the command is not understood. `decide` compares them by their text, and a
+/// caller with disk access follows their links. Some, such as an option read as a path, may not exist.
+#[must_use]
+pub fn named_paths(command: &str, cwd: &str) -> Option<Vec<String>> {
+    let parsed = parse(command)?;
+    let mut base = cwd.to_owned();
+    let mut paths = Vec::new();
+    for folder in parsed.folders {
+        base = join(&base, folder)?;
+        paths.push(base.clone());
+    }
+    let mut only_paths = false;
+    for arg in parsed.args {
+        for value in path_values(arg, only_paths) {
+            paths.push(join(&base, value)?);
+        }
+        only_paths |= arg == "--";
+    }
+    Some(paths)
+}
+
+/// The parts of an argument that may be a path: all of it, since the value of an option may start
+/// with `-` too, the value of an option, and what follows a colon (`HEAD:file`, `-L1:file`). Short
+/// options can be grouped (`-wOfile`), so a joined value may start after any of the first letters.
 fn path_values(arg: &str, only_paths: bool) -> impl Iterator<Item = &str> {
     let option = arg.starts_with('-');
-    let whole = (!option || only_paths).then_some(arg);
     let value = arg.split_once('=').filter(|_| option).map(|(_, v)| v);
+    let group = arg.strip_prefix('-').unwrap_or_default();
+    let letters = group.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let joined = (1..=letters)
+        .filter(move |_| !only_paths)
+        .map(move |end| &group[end..]);
     let after_colon = arg
-        .rsplit_once(':')
-        .filter(|(before, _)| !names_drive(before, option))
-        .map(|(_, path)| path);
-    [whole, value, after_colon].into_iter().flatten()
+        .match_indices(':')
+        .filter(move |(at, _)| !names_drive(&arg[..*at], option))
+        .map(|(at, _)| &arg[at + 1..]);
+    std::iter::once(arg)
+        .chain(value)
+        .chain(joined)
+        .chain(after_colon)
 }
 
 /// Whether the text before a colon ends in a drive, which `join` reads with the path.
@@ -338,26 +365,42 @@ fn join(base: &str, path: &str) -> Option<String> {
     Some(if path.starts_with('/') {
         path.to_owned()
     } else {
-        format!("{base}/{path}")
+        // After a root, one more separator would make it a network path.
+        format!("{}/{path}", base.strip_suffix('/').unwrap_or(base))
     })
 }
 
-/// Whether the command lists what is behind the links it finds: `ls -RL`, and `git status` with
-/// all untracked or the ignored files, which on Windows goes into junctions.
-fn walks_links(parsed: &Parsed<'_>) -> bool {
-    let has = |short: char, long: &str| {
-        parsed.args.iter().any(|arg| {
-            abbreviates(arg, &[long])
-                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(short))
-        })
-    };
+/// Whether the output may depend on what is behind the links the command finds: `ls` with any option
+/// not known to describe only the link itself, and `git status` with all untracked or the ignored
+/// files, which on Windows goes into junctions.
+fn follows_links(parsed: &Parsed<'_>) -> bool {
+    let mut args = parsed.args.iter();
     match parsed.command {
-        Some(Command::Ls) => has('R', "--recursive") && has('L', "--dereference"),
-        Some(Command::GitStatus) => parsed
-            .args
-            .iter()
-            .any(|arg| abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg)),
+        Some(Command::Ls) => args
+            .take_while(|arg| **arg != "--")
+            .any(|arg| !describes_only_links(arg)),
+        Some(Command::GitStatus) => {
+            args.any(|arg| abbreviates(arg, &["--ignored"]) || lists_all_untracked(arg))
+        }
         _ => false,
+    }
+}
+
+/// A path, or options of `ls` that never look at the target of a link; long ones by the whole name.
+fn describes_only_links(arg: &str) -> bool {
+    match arg.strip_prefix('-') {
+        Some(option) if option.starts_with('-') => matches!(
+            arg,
+            "--all"
+                | "--almost-all"
+                | "--color=never"
+                | "--directory"
+                | "--human-readable"
+                | "--recursive"
+                | "--reverse"
+        ),
+        Some(group) => group.chars().all(|letter| "aAlhrtS1dR".contains(letter)),
+        None => true,
     }
 }
 
@@ -506,7 +549,7 @@ mod tests {
                 "{command}"
             );
         }
-        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:%s"] {
+        for command in ["git diff HEAD~1:a HEAD:a", "git log --format=%h:sub"] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
                 Ok(()),
@@ -516,12 +559,8 @@ mod tests {
     }
 
     #[test]
-    fn listings_that_follow_links_below_a_folder_are_refused() {
+    fn a_status_that_enters_the_folders_below_is_refused() {
         for command in [
-            "ls -RL",
-            "ls -L -a -R sub",
-            "ls --recursive --dereference",
-            "ls --recur -L",
             "git status -u",
             "git status -uall",
             "git status -suall",
@@ -537,18 +576,26 @@ mod tests {
                 "{command}"
             );
         }
-        for command in [
-            "ls -R",
-            "ls -lL",
-            "ls -R --dereference-command-line",
-            "git status -uno",
-            "git status --untracked-files=normal",
-        ] {
+        for command in ["git status -uno", "git status --untracked-files=normal"] {
             assert_eq!(
                 decide(command, "/srv/open", "/srv/restricted"),
                 Ok(()),
                 "{command}"
             );
+        }
+    }
+
+    #[test]
+    fn the_command_is_the_first_word_that_is_not_an_option_of_git() {
+        for (text, command) in [
+            ("git log status", Some(Command::GitLog)),
+            ("git --no-pager -C status log", Some(Command::GitLog)),
+            ("git -C log status", Some(Command::GitStatus)),
+            ("ls status", Some(Command::Ls)),
+            ("git diff status", None),
+            ("git status && ls", None),
+        ] {
+            assert_eq!(Command::of(text), command, "{text}");
         }
     }
 

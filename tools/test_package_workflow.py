@@ -1,6 +1,9 @@
+import os
 import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -9,11 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "package"))
 import build_package  # noqa: E402
 from workflow_testkit import (  # noqa: E402
     DEVELOP_SAVE,
-    ROOT,
     WORKFLOWS,
     bash_path,
     missing_trigger_paths,
     repository_files,
+    run_bodies,
     trigger_paths,
     unwritten_rust_caches,
     workflow_files,
@@ -39,20 +42,39 @@ class PackageWorkflowTest(unittest.TestCase):
         [found] = [step for step in self.steps if f"uses: {action}@" in step]
         return found
 
-    def test_windows_package_builds_and_stages_every_component(self):
+    def test_windows_package_takes_every_program_from_the_packager(self):
         job = self.jobs["package-windows"]
-        [build] = re.findall(r"cargo build .*--bins", job)
-        [listed] = re.findall(r"\$components = @\(([^)]*)\)", job)
-        self.assertEqual(tuple(re.findall(r"'(ads-[a-z-]+)'", listed)), build_package.WINDOWS_COMPONENTS)
-        built = re.findall(r"-p (\S+)", build)
         for name in build_package.WINDOWS_COMPONENTS:
-            # A program under src/bin belongs to the crate around it; the others name their crate.
-            sources = list(ROOT.glob(f"crates/**/src/bin/{name}.rs"))
-            crate = name
-            if sources:
-                manifest = (sources[0].parents[2] / "Cargo.toml").read_text(encoding="utf-8")
-                crate = re.search(r'(?m)^name = "([^"]+)"', manifest)[1]
-            self.assertIn(crate, built, name)
+            self.assertNotIn(name, job)
+        for variable, option in (("bins", "--bin"), ("components", "--component")):
+            line = f"${variable} = -split $env:PACKAGE_COMPONENTS | ForEach-Object {{ '{option}', $_ }}"
+            self.assertEqual(re.findall(rf"(?m)^ +(\${variable} = .*)$", job), [line])
+        for command, listed in (
+            ("cargo build", "--workspace @bins"),
+            ("build_package.py stage", "@components"),
+            ("build_package.py inventory", "@components"),
+        ):
+            with self.subTest(command):
+                self.assertRegex(job, rf"(?m)^ .*{re.escape(command)} .*{listed}$")
+
+    @unittest.skipUnless(bash_path(), "requires bash")
+    def test_the_list_is_the_one_of_the_tree_and_never_empty(self):
+        [script] = [body for body in run_bodies(self.jobs["package-windows"]) if "GITHUB_ENV" in body]
+        for names in (("one", "two"), ("one",), ()):
+            with self.subTest(names), tempfile.TemporaryDirectory() as folder:
+                packager = Path(folder) / "tools" / "package" / "build_package.py"
+                packager.parent.mkdir(parents=True)
+                packager.write_text(f"WINDOWS_COMPONENTS = {names!r}\n", encoding="utf-8")
+                written = Path(folder) / "env"
+                written.touch()
+                done = subprocess.run(
+                    [bash_path(), "-c", 'python() { "$PYTHON" "$@"; }\n' + textwrap.dedent(script)],
+                    cwd=folder, env={**os.environ, "PYTHON": sys.executable, "GITHUB_ENV": "env"}, capture_output=True,
+                )
+                self.assertEqual(done.returncode == 0, bool(names), done)
+                self.assertEqual(
+                    written.read_bytes().decode(), f"PACKAGE_COMPONENTS={' '.join(names)}\n" if names else ""
+                )
 
     def test_no_build_restores_a_rust_cache(self):
         self.assertNotIn("rust-cache", self.text)
@@ -77,7 +99,7 @@ class PackageWorkflowTest(unittest.TestCase):
 
 
 class CleanPcWorkflowTest(unittest.TestCase):
-    SCRIPT_TESTS = ("test_clean_pc_*.py", "test_update_rehearsal.py", "test_bootstrap.py")
+    SCRIPT_TESTS = ("test_clean_pc_*.py", "test_update_rehearsal.py", "test_bootstrap_*.py")
 
     def setUp(self):
         self.text = (WORKFLOWS / "clean-pc.yml").read_text(encoding="utf-8")
@@ -106,31 +128,17 @@ class CleanPcWorkflowTest(unittest.TestCase):
         self.assertIn("tools/package/build_package.py", self.paths)
 
 
-# A job that decides as `changes` does: `a` is always chosen on `develop`, and `reuse` never is.
+# A job whose outputs have the texts that prove `a` is true on `develop` and `reuse` is not.
 OPEN_ONLY = "    if: github.event.pull_request.state != 'closed'\n"
+OUTPUT_A = "${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && 'true' || steps.filter.outputs.a }}"
+OUTPUT_REUSE = "${{ github.event_name == 'pull_request' && steps.reuse.outputs.reuse }}"
 CHANGES = f"""  changes:
 {OPEN_ONLY}    outputs:
-      a: ${{{{ steps.filter.outputs.a }}}}
-      reuse: ${{{{ steps.reuse.outputs.reuse }}}}
+      a: {OUTPUT_A}
+      reuse: {OUTPUT_REUSE}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@abc
-      - id: reuse
-        env:
-          EDIT: ${{{{ github.event.action == 'edited' && !github.event.changes.base }}}}
-        run: echo "reuse=$EDIT" >> "$GITHUB_OUTPUT"
-      - name: Filter
-        id: filter
-        if: steps.reuse.outputs.reuse != 'true'
-        env:
-          EVENT: ${{{{ github.event_name }}}}
-          REF: ${{{{ github.ref }}}}
-        run: |
-          a=true
-          if [ "$EVENT" != push ] || [ "$REF" != refs/heads/develop ]; then
-            a=$(git diff --name-only)
-          fi
-          echo "a=$a" >> "$GITHUB_OUTPUT"
+      - run: exit 1
 """
 
 
@@ -182,6 +190,7 @@ class EveryWorkflowTest(unittest.TestCase):
             '    paths:\n      - "a\\x62"',
             "    paths:",
             "    paths:\n      ? a",
+            "    paths:\n    - a\n    -\n      b",
         ):
             with self.subTest(block), self.assertRaises(ValueError):
                 trigger_paths(with_paths(block))
@@ -204,12 +213,10 @@ class EveryWorkflowTest(unittest.TestCase):
                 missing = missing_trigger_paths(with_paths(f"    paths:\n      - '{entry}'"), files)
                 self.assertEqual(missing, [] if exists else [entry])
 
-    @unittest.skipUnless(bash_path(), "requires bash")
     def test_every_restored_rust_cache_is_written_on_develop(self):
         self.assertIn("Swatinem/rust-cache@", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
         self.assertEqual(unwritten_rust_caches(workflow_files()), [])
 
-    @unittest.skipUnless(bash_path(), "requires bash")
     def test_a_rust_cache_nobody_writes_is_found(self):
         def job(name, save, runner="ubuntu-latest", key="shared-key: k", extra="", step=""):
             save = f"          save-if: {save}\n" if save else ""
@@ -254,7 +261,7 @@ class EveryWorkflowTest(unittest.TestCase):
             ("no reuse", after_changes(selected.replace("a == 'true'", "reuse != 'true'")), 0),
             ("output nobody writes", after_changes(selected.replace("outputs.a", "outputs.b")), 2),
             ("output without the job", after_changes(selected.replace("    needs: changes\n", "")), 2),
-            ("needs a job that is skipped", after_changes(selected, CHANGES.replace("!=", "==")), 2),
+            ("needs a job that is skipped", after_changes(selected, CHANGES.replace("state !=", "state ==")), 2),
             ("needs a job that does not exist", (push, job("w", None, extra="    needs: [gone]\n")), 2),
             ("other system", (push, job("w", None, runner="windows-latest")), 1),
             ("other key", (push, job("w", None, key="shared-key: z")), 1),
@@ -274,50 +281,77 @@ class EveryWorkflowTest(unittest.TestCase):
                 paths[-1].write_text(text, encoding="utf-8")
             return unwritten_rust_caches(paths)
 
-    @unittest.skipUnless(bash_path(), "requires bash")
-    def test_an_output_is_proof_only_with_the_value_it_has_on_develop(self):
-        def found(changes=CHANGES, condition="a == 'true'", triggers="  push:\n    branches: [develop]\n"):
+    def test_an_output_is_proof_only_with_the_exact_text(self):
+        def found(old="", new="", condition="a == 'true'"):
+            self.assertIn(old, CHANGES)
             return len(self.unwritten(
-                f"on:\n{triggers}\njobs:\n{changes}"
+                f"on:\n  push:\n    branches: [develop]\n\njobs:\n{CHANGES.replace(old, new) if old else CHANGES}"
                 f"  w:\n    needs: changes\n    if: needs.changes.outputs.{condition}\n    runs-on: ubuntu-latest\n"
                 "    steps:\n      - uses: Swatinem/rust-cache@abc\n        with:\n          shared-key: k\n"
             ))
 
-        def changed(old, new):
-            self.assertEqual(CHANGES.count(old), 1, old)
-            return CHANGES.replace(old, new)
-
-        published = "      a: ${{ steps.filter.outputs.a }}\n"
+        not_reused = "reuse != 'true'"
         self.assertEqual(found(), 0)
-        self.assertEqual(found(condition="reuse != 'true'"), 0)
-        # A new output counts as soon as its step gives it the value.
-        new = changed(published, f"{published}      b: ${{{{ steps.filter.outputs.b }}}}\n")
-        self.assertEqual(found(new, "b == 'true'"), 1)
-        writes = new.replace('          echo "a=$a"', '          echo "b=true" >> "$GITHUB_OUTPUT"\n          echo "a=$a"')
-        self.assertEqual(found(writes, "b == 'true'"), 0)
-        self.assertEqual(found(writes.replace("b=true", "b=false"), "b == 'true'"), 1)
-        schedule = "  schedule:\n    - cron: '1 1 * * 1'\n"
+        self.assertEqual(found(condition=not_reused), 0)
         for label, answer in {
-            "always false": found(changed("          a=true\n", "          a=false\n")),
-            "fixed text": found(changed(published, "      a: x\n")),
-            "fixed false": found(changed(published, "      a: 'false'\n")),
-            "unknown expression": found(changed(published, "      a: ${{ vars.A }}\n")),
-            "step that does not exist": found(changed(published, "      a: ${{ steps.gone.outputs.a }}\n")),
-            "step of an action": found(changed("      - name: Filter\n        id: filter\n", "      - id: x\n").replace(
-                "actions/checkout@abc\n", "actions/checkout@abc\n        id: filter\n")),
-            "skipped step": found(changed("reuse != 'true'\n", "reuse == 'true'\n")),
-            "unknown step condition": found(changed("if: steps.reuse.outputs.reuse != 'true'", "if: vars.A == 'true'")),
-            "unknown environment": found(changed("${{ github.ref }}", "${{ vars.REF }}")),
-            "step that fails": found(changed("          a=true\n", "          a=true\n          false\n")),
-            "step that may fail": found(changed("        id: filter\n", "        id: filter\n        continue-on-error: true\n")),
-            "answer taken from the files": found(changed('"$REF" !=', '"$REF" =')),
-            "reuse always true": found(changed("reuse=$EDIT", "reuse=true"), "reuse != 'true'"),
-            "reuse in another case": found(changed("reuse=$EDIT", "reuse=TRUE"), "reuse != 'true'"),
-            "value of a push in a schedule": found(triggers=schedule),
+            "another name": found("outputs.a }}", "outputs.b }}"),
+            "another key": found("      a: ", "      b: "),
+            "another step": found("steps.filter", "steps.other"),
+            "fixed text": found(OUTPUT_A, "'true'"),
+            "value in lines": found(OUTPUT_A, f">-\n        {OUTPUT_A}"),
+            "no outputs": found("    outputs:\n", "    other:\n"),
+            "outputs in one line": found("    outputs:\n", "    outputs: {a: x}\n"),
+            "opposite condition": found(condition="a != 'true'"),
+            "reuse with the text of the filter": found(OUTPUT_REUSE, OUTPUT_A.replace(".a }}", ".reuse }}"), not_reused),
+            "output with the text of reuse": found(OUTPUT_A, OUTPUT_REUSE),
+            "opposite condition of reuse": found(condition="reuse == 'true'"),
         }.items():
             with self.subTest(label):
                 self.assertEqual(answer, 1)
-        self.assertEqual(found(changed('"$EVENT" != push', '"$EVENT" != schedule'), triggers=schedule), 0)
+
+    def test_each_output_of_the_ci_that_saves_a_cache_is_proven(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        saved = {}
+        for job in workflow_jobs(WORKFLOWS / "ci.yml")[1].values():
+            if f"save-if: {DEVELOP_SAVE}\n" in job:
+                [name] = re.findall(r"(?m)^    if: needs\.changes\.outputs\.(\w+) [!=]= 'true'$", job)
+                saved[name] = re.search(r"(?m)^          shared-key: (.+)$", job)[1]
+        self.assertLessEqual({"reuse", "shell", "pty", "vault", "launcher"}, set(saved))
+        self.assertEqual(self.unwritten(text), [])
+        for name, key in saved.items():
+            [line] = re.findall(rf"(?m)^      {name}: .*$", text)
+            step = "reuse" if name == "reuse" else "filter"
+            for label, other in {
+                "changed letter": line.replace("github.event_name", "github.event_nama"),
+                "another name": line.replace(f"outputs.{name} ", "outputs.ui "),
+                "answer of the step": f"      {name}: ${{{{ steps.{step}.outputs.{name} }}}}",
+            }.items():
+                with self.subTest(name, change=label):
+                    self.assertNotEqual(other, line)
+                    self.assertEqual({cache for _, _, cache in self.unwritten(text.replace(line, other))}, {key})
+
+    def test_the_name_of_a_cache_is_the_one_the_action_uses(self):
+        def job(name, key, save):
+            return (
+                f"  {name}:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: Swatinem/rust-cache@abc\n"
+                f"        with:\n          {key}\n          save-if: {save}\n"
+            )
+
+        for name, own, shared, same in (
+            ("build", "key: ci", "build/ci", False),
+            ("build", "key: ci", "ci-build", True),
+            ("build", "key: ''", "build", True),
+            ("build", "key: ''", "build/", False),
+            ("build", "key: 'ci '", "ci-build", True),
+            ("build", "key: ' '", "build", True),
+            ("build", "key: ci", "' ci-build '", True),
+        ):
+            with self.subTest(own, shared=shared):
+                found = self.unwritten(
+                    f"on:\n  pull_request:\n\njobs:\n{job(name, own, 'false')}",
+                    f"on:\n  push:\n    branches: [develop]\n\njobs:\n{job('w', f'shared-key: {shared}', 'true')}",
+                )
+                self.assertEqual([(file, reader) for file, reader, _ in found], [] if same else [("0.yml", name)])
 
     def test_each_part_of_the_key_separates_the_caches(self):
         def workflow(trigger, save, env="", job="", step="", action="Swatinem/rust-cache@abc", runner="ubuntu-latest",
@@ -402,6 +436,15 @@ class EveryWorkflowTest(unittest.TestCase):
                 self.assertEqual(self.cache_step(step % "false"), [("one.yml", "one", "k")])
                 self.assertEqual(self.cache_step(step % "true"), [])
 
+    def test_the_name_of_the_action_in_a_command_is_not_a_cache(self):
+        for step in (
+            '      - run: echo "Swatinem/rust-cache@abc"\n',
+            "      - name: Swatinem/rust-cache@abc\n        run: |\n          uses: Swatinem/rust-cache@abc\n",
+            "      - uses: other/action@abc\n        with:\n          text: Swatinem/rust-cache@abc\n",
+        ):
+            with self.subTest(step):
+                self.assertEqual(self.cache_step(step), [])
+
     def test_a_rust_cache_in_any_case_is_found(self):
         for action in ("swatinem/rust-cache", "SWATINEM/Rust-Cache"):
             with self.subTest(action):
@@ -417,6 +460,9 @@ class EveryWorkflowTest(unittest.TestCase):
             "alias of an action": "      - uses: *cache\n",
             "step in one line": "      - {uses: Swatinem/rust-cache@abc, with: {save-if: false}}\n",
             "dash alone in its line": "      - run: x\n      -\n        uses: Swatinem/rust-cache@abc\n",
+            "action in lines": "      - uses: >-\n          Swatinem/rust-cache@abc\n",
+            "action below the key": "      - uses:\n          Swatinem/rust-cache@abc\n",
+            "neither an action nor a command": "      - name: x\n",
             "never saves": f"{uses}        with:\n          shared-key: k\n          lookup-only: true\n",
             "other input": f"{uses}        with:\n          prefix-key: k\n",
             "value in lines": f"{uses}        with:\n          save-if: >-\n            false\n",

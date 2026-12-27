@@ -10,20 +10,21 @@ use std::time::Duration;
 
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_memory::store::{MemoryError, Record, Store};
-use ads_private_dir::{ControlDir, is_held};
+use ads_private_dir::{ControlDir, created_id, is_held};
 use ads_storage::cipher::{
     AssociatedData, Ciphertext, DATA_TAG_BYTES, KeyProvider, decrypt, encrypt,
 };
 use zeroize::Zeroizing;
 
-use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, count, write_kept};
+use crate::hook::{MAX_INPUT_BYTES, MemoryKey, Reason, Recorder, count, recorder, write_kept};
 
 /// Folder of the waiting events, inside the private folder of the user.
 pub const FOLDER: &str = "memory-spool";
 /// Waiting events that one hook stores, so that no call pays for a long queue.
 pub const DRAINED_PER_CALL: usize = 8;
-/// Files with the name of an event, finished or not, that one hook looks at to find them.
-const LOOKED_AT_PER_CALL: usize = 256;
+/// Files with the name of an event that one hook looks at to find them, and as many unfinished ones,
+/// counted apart so that those that stay never hold an event.
+pub const LOOKED_AT_PER_CALL: usize = 256;
 
 const LABEL: &[u8] = b"urn:ads:memory:spool:1";
 /// What `seal` adds to the texts: the nonce, the tag, the id, the kind, the time and the marks of
@@ -104,29 +105,67 @@ fn is_unfinished(name: &str) -> bool {
     parts.is_some_and(|(id, _)| is_event(id))
 }
 
-/// How many events wait; `None` when it is not known. An unfinished file is not an event yet.
-pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
-    let entries = match fs::read_dir(home.path().join(FOLDER)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
-        entries => entries.ok()?,
-    };
-    let names = entries.map(|entry| Some(entry.ok()?.file_name()));
-    let names = names.collect::<Option<Vec<_>>>()?;
-    let events = names.iter().filter_map(|name| name.to_str());
-    Some(events.filter(|name| is_event(name)).count())
+/// What opening the folder of the waiting events, or an event in it, finds.
+enum Found<T> {
+    Open(T),
+    /// Another process has it for a moment.
+    Held,
+    Gone,
+    /// It cannot be opened now nor later: a subfolder with the name of an event, for example, or a
+    /// file that another account may reach.
+    Blocked,
 }
 
-/// The folder of the waiting events, when it or an event in it cannot be opened now nor later: a
-/// subfolder with that name, for example, or a file that another account may reach.
+/// The one rule of what can be read as an event, for whoever counts, reports or stores them.
+fn found<T>(opened: io::Result<T>) -> Found<T> {
+    match opened {
+        Ok(open) => Found::Open(open),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Found::Gone,
+        Err(error) if is_held(&error) => Found::Held,
+        Err(_) => Found::Blocked,
+    }
+}
+
+fn find_folder(home: &ControlDir) -> Found<ControlDir> {
+    found(ControlDir::open_user_owned(
+        &home.path().join(FOLDER),
+        false,
+    ))
+}
+
+/// Shared, so that a hook may remove the file meanwhile.
+fn find_file(folder: &ControlDir, name: &str) -> Found<fs::File> {
+    found(folder.open_shared_file(name))
+}
+
+/// How many events wait; `None` when it is not known. Neither an unfinished file nor an entry that
+/// never opens is an event.
+pub(crate) fn pending(home: &ControlDir) -> Option<usize> {
+    let folder = match find_folder(home) {
+        Found::Open(folder) => folder,
+        Found::Gone => return Some(0),
+        Found::Held | Found::Blocked => return None,
+    };
+    let mut events = 0;
+    for entry in fs::read_dir(folder.path()).ok()? {
+        let name = entry.ok()?.file_name();
+        let event = name.to_str().filter(|name| is_event(name));
+        let waits = |name| matches!(find_file(&folder, name), Found::Open(_) | Found::Held);
+        events += usize::from(event.is_some_and(waits));
+    }
+    Some(events)
+}
+
+/// The folder of the waiting events, when it or an event in it never opens.
 pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
     let path = home.path().join(FOLDER);
-    let never = |error: &io::Error| error.kind() != io::ErrorKind::NotFound && !is_held(error);
-    let blocked = match ControlDir::open_user_owned(&path, false) {
-        Err(error) => never(&error),
-        Ok(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
+    let blocked = match find_folder(home) {
+        Found::Blocked => true,
+        Found::Held | Found::Gone => false,
+        Found::Open(folder) => fs::read_dir(&path).ok()?.flatten().any(|entry| {
             let name = entry.file_name();
             let event = name.to_str().filter(|name| is_event(name));
-            event.is_some_and(|name| folder.open_private_file(name).is_err_and(|e| never(&e)))
+            event.is_some_and(|name| matches!(find_file(&folder, name), Found::Blocked))
         }),
     };
     blocked.then_some(path)
@@ -143,23 +182,28 @@ pub(crate) fn may_have_events(home: &ControlDir) -> bool {
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
 /// call waits for the store once. The store refuses the ids that were deleted and those it already
 /// has, so an event read by two hooks, or left by a crash, is stored once. Returns how many files
-/// the call removed and how many of them were dropped instead of stored. With the recorder off the
-/// policy keeps nothing, so every event waits on.
+/// the call removed and how many of them were dropped instead of stored. While the recorder may not
+/// write, every event waits on.
 pub(crate) fn drain(
     home: &ControlDir,
     key: &MemoryKey,
     policy: &MemoryLayersPolicy,
     store: &mut Store,
 ) -> (usize, usize) {
-    if !policy.recorder_enabled() {
+    if recorder(policy, Some(store)) != Ok(Recorder::On) {
         return (0, 0);
     }
-    let Ok(folder) = ControlDir::open_user_owned(&home.path().join(FOLDER), false) else {
+    let Found::Open(folder) = find_folder(home) else {
         return (0, 0);
     };
+    let events: Vec<_> = waiting(&folder).take(DRAINED_PER_CALL).collect();
     let (taken, dropped) = (Cell::new(0), Cell::new(0));
     let remove = |id: &str, lost: Option<Reason>| {
-        let removed = fs::remove_file(folder.path().join(id)).is_ok();
+        let read = events.iter().find(|event| event.name == id);
+        let removed = read.is_some_and(|event| {
+            let removed = created_id(&event.file).and_then(|file| folder.remove_file(id, file));
+            removed.is_ok_and(|was_there| was_there)
+        });
         taken.set(taken.get() + usize::from(removed));
         if let Some(reason) = lost.filter(|_| removed) {
             count(home, reason);
@@ -167,10 +211,10 @@ pub(crate) fn drain(
         }
     };
     let mut records = Vec::new();
-    for (name, sealed) in waiting(&folder).take(DRAINED_PER_CALL) {
-        match open(key, &name, &sealed) {
+    for event in &events {
+        match open(key, &event.name, &event.sealed) {
             Some(record) => records.push(record),
-            None => remove(&name, Some(Reason::SpoolUnreadable)),
+            None => remove(&event.name, Some(Reason::SpoolUnreadable)),
         }
     }
     let mut batches = vec![records];
@@ -197,33 +241,49 @@ pub(crate) fn drain(
     (taken.get(), dropped.get())
 }
 
+/// A file with the name of an event, as it was read.
+struct Waiting {
+    name: String,
+    sealed: Vec<u8>,
+    /// The file that was read, open until the removal, so that only this one is removed.
+    file: fs::File,
+}
+
 /// The files with the name of an event, with their content. An abandoned temporary file of an
 /// event is removed.
-fn waiting(folder: &ControlDir) -> impl Iterator<Item = (String, Vec<u8>)> {
+fn waiting(folder: &ControlDir) -> impl Iterator<Item = Waiting> {
     let entries = fs::read_dir(folder.path()).into_iter().flatten();
-    let named = entries.filter_map(|entry| {
-        let entry = entry.ok()?;
-        let name = entry.file_name().into_string().ok()?;
-        (is_event(&name) || is_unfinished(&name)).then_some((entry, name))
+    let (mut events, mut unfinished) = (0, 0);
+    let named = entries.filter_map(move |entry| {
+        let name = entry.ok()?.file_name().into_string().ok()?;
+        let looked_at = match (is_event(&name), is_unfinished(&name)) {
+            (true, _) => &mut events,
+            (_, true) => &mut unfinished,
+            _ => return None,
+        };
+        *looked_at += 1;
+        (*looked_at <= LOOKED_AT_PER_CALL).then_some(name)
     });
-    named.take(LOOKED_AT_PER_CALL).filter_map(|(entry, name)| {
+    named.filter_map(|name| {
+        // Another hook may have stored it meanwhile.
+        let Found::Open(file) = find_file(folder, &name) else {
+            return None;
+        };
         if is_unfinished(&name) {
-            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            let modified = file.metadata().and_then(|meta| meta.modified()).ok()?;
             if modified.elapsed().is_ok_and(|age| age > ABANDONED) {
-                let _ = fs::remove_file(entry.path());
+                let _ = created_id(&file).and_then(|id| folder.remove_file(&name, id));
             }
             return None;
         }
         let mut sealed = Vec::new();
-        // Another hook may be storing it; a later one tries again.
-        let file = folder.open_private_file(&name).ok()?;
         let limit = MAX_SEALED_BYTES as u64 + 1;
-        file.take(limit).read_to_end(&mut sealed).ok()?;
+        (&file).take(limit).read_to_end(&mut sealed).ok()?;
         if sealed.len() > MAX_SEALED_BYTES {
             // No event is this large, so what is left does not open.
             sealed.clear();
         }
-        Some((name, sealed))
+        Some(Waiting { name, sealed, file })
     })
 }
 
@@ -298,9 +358,9 @@ mod tests {
             assert_eq!(file.len(), bytes);
             assert!(open(&key, id, &file).is_some());
             folder.publish(id, &file).unwrap();
-            let (name, read) = waiting(&folder).next().unwrap();
-            assert_eq!(name, id);
-            assert_eq!(open(&key, &name, &read).is_some(), opens, "{id}");
+            let read = waiting(&folder).next().unwrap();
+            assert_eq!(read.name, id);
+            assert_eq!(open(&key, id, &read.sealed).is_some(), opens, "{id}");
             fs::remove_file(path.join(id)).unwrap();
         }
         drop(folder);

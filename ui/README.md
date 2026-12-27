@@ -277,8 +277,15 @@ painel mostra
 perfis fictícios, o perfil da próxima sessão, a cota observada e restante por
 janela, o saldo do orçamento da tarefa em USD e a sugestão de roteamento. Os
 dados vêm dos exemplos de referência dos contratos. A sugestão é exibida para
-consulta e o seletor fica desativado. No modo conectado, o painel avisa que a
-API local ainda não oferece esses dados.
+consulta e o seletor fica desativado.
+
+No modo conectado, o painel consulta `usage.get` a cada abertura e mostra as
+contas configuradas em `[accounts]`, as janelas de cota e o gasto do mês quando o
+adaptador de API está ligado. O daemon ainda não recebe observação de cota nem de
+login: cada janela aparece como “Sem observação nesta janela.” e o painel não diz
+se a conta está conectada. Valor positivo abaixo de um centavo aparece como
+`<$0.01`, e o maior total que o contrato comporta, com `≥`. Enquanto a consulta
+corre, se ela falha ou se o daemon não tem o comando, o painel avisa.
 
 ## Caixa de entrada
 
