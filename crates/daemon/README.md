@@ -181,6 +181,12 @@ Os nomes, valores e significados dos erros emitidos pela API local estão no
 | `QUEUE_NOT_FOUND` | `-32026` |
 | `QUEUE_NOT_CREATED` | `-32027` |
 
+`usage.get` devolve um perfil por apelido de `[accounts.<ferramenta>.<apelido>]`, nunca a pasta dele,
+e o orçamento do mês, `null` com o adaptador de API desligado. Nada entrega ao daemon observação de
+cota nem de login: `quota` sai `null` e `logged_in` sai `false` sem outro metadado de status, a forma
+de login não observado no contrato. O gasto do mês para em 9007199254740991 micro-dólares
+(`spend::MAX_SPENT_MICRO_USD`), valor que quer dizer esse total ou mais.
+
 `usage.get` responde `INTERNAL_ERROR` com a mensagem `usage data invalid` quando a fonte de uso
 produz um retrato fora do contrato da resposta, com percentual não finito ou com `harness` ou
 `account_alias` repetido; nada dele é enviado (`ApiError::UsageInvalid`).
