@@ -45,7 +45,7 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 ## Conferência de papel
 
-[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: o gancho que a chama não existe. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos. O trailer de coautor é lido no texto escrito e no que `printf` e `echo` imprimiriam; mensagem montada por outro meio (`-f` do PowerShell, `tr`, arquivo) não é reconhecida.
+[`role_check::policy`](src/role_check/policy.rs) decide se o papel da sessão permite um comando de shell ou a edição de um arquivo, com os parâmetros de [`defaults/role-check.toml`](../../defaults/role-check.toml). Devolve permitir ou negar com a regra e a orientação, sem o texto do comando. Só decide: quem a chama é o [hook de papel](../adapters/claude/README.md#hook-de-papel) do adaptador. Comando escondido em variável, apelido do Git, chamada direta à API e arquivo alterado por comando de shell não são reconhecidos. O trailer de coautor é lido no texto escrito e no que `printf` e `echo` imprimiriam; mensagem montada por outro meio (`-f` do PowerShell, `tr`, arquivo) não é reconhecida.
 
 ## Organização de pasta
 
@@ -435,7 +435,7 @@ O `replay` recusa o que a máquina não escreveria: log vazio; primeiro evento q
 
 ## Compactação de saída de comandos
 
-[`output_compaction`](src/output_compaction.rs) só decide: `decide`, se a saída de um comando pode ser compactada; `decide_setting`, se a opção pode ser ligada num arquivo de configurações de agente e para quais comandos. Quem grava e desfaz é o [`ads-adapter-fs`](../adapters/fs/README.md#compactação-de-saída). Nada instala nem executa um compactador. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
+[`output_compaction`](src/output_compaction.rs) só decide: `decide`, se a saída de um comando pode ser compactada; `decide_setting`, se a opção pode ser ligada num arquivo de configurações de agente e para quais comandos; `decide_scan`, se o registro da varredura de segurança libera o binário do compactador (commit completo, mesmo SHA-256, cada item apontado aceito com motivo e sem leitura de históricos de sessão). O registro é uma declaração de quem varreu: só o hash é conferido. Quem grava e desfaz é o [`ads-adapter-fs`](../adapters/fs/README.md#compactação-de-saída). Nada instala nem executa um compactador. Os parâmetros estão em [`defaults/output-compaction.toml`](../../defaults/output-compaction.toml):
 
 | Chave | Padrão | Efeito |
 |---|---|---|
@@ -454,6 +454,10 @@ Em `decide`, só passa um comando simples: aspas, escape, encadeamento, redireci
 Limites: a comparação é textual e não resolve links, junções, montagens nem nomes curtos do Windows; o repositório que envolve a pasta atual só é conhecido se vier em `work_folders`; apelidos de shell e a configuração do `git` não são lidos.
 
 [`output_measurement`](src/output_measurement.rs) mede o efeito: `session_bytes` soma os tamanhos das saídas de uma sessão e `LaunchProfile::with_measurement` registra, no perfil de lançamento de um papel, a mediana de bytes por sessão antes (sem compactação) e depois (com ela). Sem sessões num dos lados não há comparação. Quem chama fornece os tamanhos; nada aqui lê sessões nem grava o perfil.
+
+## Uma chave em arquivo de configuração
+
+[`settings_key`](src/settings_key.rs) acrescenta e desfaz uma chave num documento JSON recebido como texto, sem mudar os demais bytes: a primeira fatia de lógica da [ADR 0041](../../docs/adr/0041-status-line-settings-writes.md), que segue proposta. Nada aqui lê nem grava arquivo, e nada o chama ainda. `add_key` nunca troca um valor existente; `remove_key` só retira a chave se o valor ainda é o que foi gravado (comparado como JSON, então reformatar o arquivo não impede desfazer). Documento que não é JSON estrito com objeto na raiz, chave repetida no caminho ou pai que não é objeto são recusados. Um objeto pai criado para uma chave aninhada fica, vazio, depois de desfazer. Formato TOML não é coberto.
 
 ## Renderização das instruções
 

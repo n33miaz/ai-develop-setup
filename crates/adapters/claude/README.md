@@ -80,26 +80,69 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   arquivos e do compactador têm de ser absolutos.
 - **Diffs nunca são reescritos**, nem com `include_diffs = true` na política.
 - **Pastas restritas.** Além da comparação textual do núcleo, resolve no disco os links
-  da pasta atual, das pastas de trabalho, das restritas e dos argumentos que existem, e
-  confere todos os repositórios em volta de cada uma, não só o mais próximo (inclusive
-  *bare*), porque o `git` os lê inteiros e pula os que acha inválidos. Confere também as
-  pastas onde o `git` guarda o histórico (`.git` em arquivo, `commondir` de worktree e
-  `alternates`), os repositórios em volta delas e as outras worktrees do mesmo repositório.
-  No `git status`, segue também os links e junções abaixo do repositório. Com alguma pasta
-  restrita configurada, deixam o comando como está: `ls -RL`, `git status -uall` ou
-  `--ignored`, `core.worktree`, `include` ou seção sem fim na configuração do repositório,
-  pasta do `git` com outro nome que não `.git` sem `bare = true` (a worktree principal não
-  fica registrada), árvore com mais de 100 mil entradas no `git status`, pasta que não se
-  resolve e caminho de rede, inclusive o destino de um link, que não chega a ser contatado.
+  da pasta atual, das pastas de trabalho, das restritas e de todo caminho que o comando
+  nomeia ([`named_paths`](../../core/src/output_compaction.rs)): argumentos, cada pasta de uma
+  sequência de `-C`, valores depois de `=`, de `:` ou juntos de uma opção curta (`-Oarquivo`).
+  O caminho que não existe é seguido até a última pasta que existe. Confere todos os
+  repositórios em volta de cada um, não só o mais próximo (inclusive *bare*), porque o `git`
+  os lê inteiros e pula os que acha inválidos. Confere também as pastas onde o `git` guarda o
+  histórico (`.git` em arquivo, `commondir` de worktree e `alternates`), os repositórios em
+  volta delas e as outras worktrees do mesmo repositório. Em todo comando do `git`, segue os
+  links e junções dentro dessas pastas e os que estão abaixo do repositório; por isso o
+  `git log` também percorre a árvore de trabalho e, acima do limite de entradas, não é
+  compactado. Só no `git status` confere também os repositórios que encontra ali. Nada é
+  aberto antes dessa comparação.
+- **O que deixa o comando como está**, com alguma pasta restrita configurada: `ls` com
+  opção fora da lista das que nunca olham o destino de um link (letras `aAlhrtS1dR`; `--all`,
+  `--almost-all`, `--color=never`, `--directory`, `--human-readable`, `--recursive` e
+  `--reverse`, só pelo nome inteiro); `git status -uall` ou `--ignored`;
+  configuração do repositório, ou de qualquer worktree dele, com uma chave fora de
+  `HARMLESS_SETTINGS` ([lista](src/compaction_hook.rs)), seção sem fim ou valor que continua na
+  linha seguinte; pasta do `git` com outro nome que não `.git` sem `core.bare = true` no
+  `config`, ou com outro valor na configuração de uma worktree (a principal não fica registrada);
+  mais de 100 mil caminhos e entradas conferidos; arquivo do `git` que não é um arquivo comum
+  ou passa de 1 MiB; pasta que não se resolve; e caminho de rede, inclusive num valor de opção
+  ou no destino de um link, que não chega a ser contatado. Por usar `core.worktree`, um
+  submódulo já baixado deixa como está o `git status` do repositório em volta dele.
+- **Caminho incompleto no Windows.** Um caminho com unidade e sem raiz (`C:pasta`) ou com raiz
+  e sem unidade (`\pasta`, `/pasta`, `/c/pasta`) depende da pasta atual de quem o lê, e deixa o
+  comando como está, venha do comando, de um arquivo do `git` ou de um link. Vale também para
+  `-Opasta/arquivo`: qualquer das letras pode ser a opção, e `/arquivo` sozinho não tem unidade.
+- **Variáveis do `git`.** Com alguma pasta restrita configurada, um comando do `git` fica como
+  está se o ambiente do hook tiver qualquer variável `GIT_*` fora de `HARMLESS_VARIABLES`
+  ([lista](src/compaction_hook.rs)), ou `XDG_CONFIG_HOME` com valor diferente de
+  `$HOME/.config`.
 - **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
   do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
   regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
   opção precisa repetir as regras com o compactador.
-- **Limites.** Um `-C` relativo a outro `-C`, o valor de uma opção (`--opção=caminho`) e a
-  grafia `/c/pasta` no Windows só passam pela comparação textual. Da configuração do
-  `git`, só a do repositório é lida, e só para `core.worktree` e `include`; a global não é. A resposta sem
-  `permissionDecision` ainda não foi exercitada numa sessão real: a referência não descreve
-  esse caso.
+- **Limites.** A conferência descreve a árvore no momento da resposta: um processo que muda a
+  árvore enquanto o comando roda fica fora dela. Da configuração do `git`, só a do repositório é
+  lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
+  real: a referência não descreve esse caso.
+
+## Hook de papel
+
+`ads-role-hook` é o programa do hook `PreToolUse` da
+[conferência de papel](../../core/README.md#conferência-de-papel), para as ferramentas
+`Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit` (matcher
+`Bash|PowerShell|Edit|Write|NotebookEdit`). Nada aqui o registra: nenhuma sessão é
+conferida até alguém o configurar.
+
+| Opção | Valor | Padrão |
+|---|---|---|
+| `--role` | `coordinator`, `worker`, `audit` ou `one_off`. | obrigatória |
+| `--can-publish` | `true` ou `false`. | `can_publish` da política |
+| `--policy` | Arquivo completo no formato de [`role-check.toml`](../../../defaults/role-check.toml), com caminho absoluto. | o arquivo do produto |
+
+- Regra em `deny` responde com `permissionDecision: "deny"` e a orientação; em `warn`,
+  só com `additionalContext`, sem pular a confirmação do usuário. A resposta nomeia a
+  regra, nunca o comando ou o caminho.
+- **Erro deixa passar.** Opção, política ou carga inválida ou acima de 16 MiB: stdout
+  vazio, motivo no stderr e código 0.
+- Ainda não registra eventos. A resposta segue a
+  [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026, e
+  não foi exercitada numa sessão real.
 
 ## Testes
 
@@ -109,5 +152,6 @@ identificador desta ferramenta. Ela cobre o ambiente do pai envenenado,
 nomes sensíveis em `allow` e `set`, erros sem o conteúdo da entrada e a validação
 de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
-conteúdo da carga. `tests/compaction_hook.rs` executa o programa do hook em pastas
-próprias, sem ler configuração de nenhuma ferramenta.
+conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
+próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
+programa do hook de papel com cargas sintéticas.

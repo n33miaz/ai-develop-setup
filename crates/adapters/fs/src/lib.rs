@@ -11,6 +11,7 @@
 //! [`compaction`] turns the output compaction setting on and off in one agent settings file.
 
 pub mod compaction;
+pub mod compaction_command;
 mod disk;
 mod effects;
 mod executor;

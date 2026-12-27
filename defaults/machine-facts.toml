@@ -12,6 +12,7 @@ inject = true
 powershell = "powershell.exe"
 timeout_seconds = 60
 avoid_commands = ["Read-Host"]
+path_parameters = ["Path", "LiteralPath", "FilePath", "Destination", "OutFile", "InFile"]
 
 [secret]
 gh = "gh"

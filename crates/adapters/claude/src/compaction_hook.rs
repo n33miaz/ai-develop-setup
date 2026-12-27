@@ -1,24 +1,74 @@
 //! Answers the `PreToolUse` hook of this tool: a command whose output the core lets be compacted
 //! runs through the configured compactor. In any other case there is no answer, and the command
 //! runs as it was written.
+//!
+//! The two mistakes do not cost the same. A command left as it is costs some tokens; one compacted
+//! when it should not be sends the text of a restricted folder to another program. So what may
+//! change the output of git is on a closed list, and in doubt the command stays as it is.
 
 use std::collections::HashSet;
-use std::fs;
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+use std::{env, fs};
 
 use ads_contracts::{ManifestInstructionsV1, RecordUsageEventV1Role as Role};
-use ads_core::output_compaction::{OutputCompactionPolicy, Refusal, Request};
+use ads_core::output_compaction::{Command, OutputCompactionPolicy, Refusal, Request, named_paths};
 use serde_json::{Value, json};
 
 const EVENT: &str = "PreToolUse";
 const SHELL_TOOL: &str = "Bash";
 /// Largest payload or configuration file read; a larger one leaves the command unchanged.
 pub const MAX_BYTES: u64 = 1 << 20;
-/// Most entries read while looking for links; a larger tree leaves the command unchanged.
+/// Most files, folders and entries looked at; a larger tree leaves the command unchanged.
 const MAX_ENTRIES: usize = 100_000;
 /// Most links followed in one path, as on Linux.
 const MAX_LINKS: usize = 40;
+/// What git takes off the end of a path written in a file; the spaces before it are of the path.
+const LINE_END: [char; 2] = ['\r', '\n'];
+/// The variables of git that change neither what `git status` and `git log` read nor what they print,
+/// by its documentation. Any other `GIT_` one leaves the command as it is. The pager only runs when
+/// the output is a terminal.
+pub const HARMLESS_VARIABLES: [&str; 10] = [
+    "GIT_ASKPASS",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_EDITOR",
+    "GIT_OPTIONAL_LOCKS",
+    "GIT_PAGER",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_TERMINAL_PROMPT",
+];
+/// The settings a repository may have, in lower case and with `*` for the quoted name: they name no
+/// file that `git status` or `git log` reads and change no text of theirs. Any other one leaves the
+/// command as it is.
+pub const HARMLESS_SETTINGS: [&str; 23] = [
+    "branch.*.merge",
+    "branch.*.rebase",
+    "branch.*.remote",
+    "core.bare",
+    "core.filemode",
+    "core.ignorecase",
+    "core.logallrefupdates",
+    "core.precomposeunicode",
+    "core.repositoryformatversion",
+    "core.symlinks",
+    "extensions.objectformat",
+    "extensions.relativeworktrees",
+    "extensions.worktreeconfig",
+    "remote.*.fetch",
+    "remote.*.mirror",
+    "remote.*.prune",
+    "remote.*.pushurl",
+    "remote.*.tagopt",
+    "remote.*.url",
+    "submodule.*.active",
+    "submodule.*.url",
+    "user.email",
+    "user.name",
+];
 
 /// Why the command stays as it is. It never carries the command, a path or the payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +87,8 @@ pub enum Unchanged {
     NotShell,
     /// A folder cannot be resolved, so it cannot be told from a restricted one.
     Folder,
+    /// A variable may make git read or print what is not checked.
+    Environment,
     /// The policy of the core said no.
     Refused(Refusal),
 }
@@ -106,91 +158,241 @@ impl Settings {
         self.policy.decide(&request).map_err(Unchanged::Refused)
     }
 
-    /// The decision of the core compares paths by their text. Here the folders of the command are
-    /// also resolved on the disk, with the repositories around them, which git reads whole, and the
-    /// folders where git keeps their history.
+    /// The decision of the core compares paths by their text. Here the same paths are also resolved
+    /// on the disk, with the repositories around them, which git reads whole, and the folders where
+    /// git keeps their history.
     fn check_resolved(&self, command: &str, cwd: &str) -> Result<(), Unchanged> {
         if self.restricted_folders.is_empty() {
             return Ok(());
         }
-        let cwd = resolve(Path::new(cwd)).or(Err(Unchanged::Folder))?;
+        let git = Command::of(command).ok_or(Unchanged::Refused(Refusal::Unrecognized))?;
+        if git != Command::Ls && environment_may_change_git() {
+            return Err(Unchanged::Environment);
+        }
+        let mut reader = Reader {
+            settings: self,
+            command: git,
+            seen: HashSet::new(),
+            entries: 0,
+        };
+        let cwd = reader.folder(Path::new(""), cwd)?;
+        let cwd_text = cwd.to_str().ok_or(Unchanged::Folder)?;
         let mut folders = vec![cwd.clone()];
         for folder in &self.work_folders {
-            folders.push(resolve(Path::new(folder)).or(Err(Unchanged::Folder))?);
+            folders.push(reader.folder(Path::new(""), folder)?);
         }
-        for word in command.split_ascii_whitespace() {
-            match resolve(&cwd.join(word)) {
-                Ok(path) => folders.push(path),
-                // Most words are not paths; the text of the ones that are was already compared.
-                Err(
-                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename,
-                ) => {}
-                Err(_) => return Err(Unchanged::Folder),
-            }
+        let named = named_paths(command, cwd_text);
+        for path in named.ok_or(Unchanged::Refused(Refusal::Unrecognized))? {
+            // One that does not exist may still be written, in a repository around it.
+            folders.push(reader.locate(&cwd, path)?.0);
         }
         let mut repositories = Vec::new();
         for folder in &folders {
             add_repositories(folder, &mut repositories);
         }
-        let mut words = command.split_ascii_whitespace();
-        if words.next() == Some("git") && words.any(|word| word == "status") {
-            self.check_links(&repositories)?;
+        if git != Command::Ls {
+            for folder in reader.check_links(repositories.clone())? {
+                if git == Command::GitStatus && !repositories.contains(&folder) {
+                    repositories.push(folder);
+                }
+            }
         }
         // The history may be of a repository elsewhere, such as the main one of a linked worktree.
+        let mut git_folders = Vec::new();
         let mut next = 0;
         while let Some(repository) = repositories.get(next).cloned() {
             next += 1;
-            let found = metadata(&repository).or(Err(Unchanged::Folder))?;
-            for folder in &found.git {
+            let found = reader.git_folders(&repository)?;
+            for folder in &found {
                 add_repositories(folder, &mut repositories);
             }
-            folders.extend(found.git);
-            folders.extend(found.worktrees);
+            git_folders.extend(found);
         }
-        folders.extend(repositories);
-        let folders: Option<Vec<&str>> = folders.iter().map(|folder| folder.to_str()).collect();
-        let folders = folders.ok_or(Unchanged::Folder)?;
-        self.decide(command, folders[0], &folders)
+        self.decide(command, cwd_text, &[])?;
+        if git != Command::Ls {
+            reader.check_links(git_folders)?;
+        }
+        Ok(())
+    }
+}
+
+/// The only way to what the disk has of a repository: `locate` compares every path with the
+/// restricted folders and counts it before `read` or `list` opens it.
+struct Reader<'a> {
+    settings: &'a Settings,
+    command: Command,
+    /// The folders where links were already looked for.
+    seen: HashSet<PathBuf>,
+    entries: usize,
+}
+
+impl Reader<'_> {
+    fn count(&mut self) -> Result<(), Unchanged> {
+        self.entries += 1;
+        let within = self.entries <= MAX_ENTRIES;
+        within.then_some(()).ok_or(Unchanged::Folder)
     }
 
-    /// `git status` lists what is behind a junction, also one that took the place of a tracked
-    /// folder, and the arguments do not show that there is one. Every link below the repositories
-    /// is checked before the folder it leads to is read.
-    fn check_links(&self, repositories: &[PathBuf]) -> Result<(), Unchanged> {
-        let unknown = |_| Unchanged::Folder;
-        let mut pending = repositories.to_vec();
-        let mut seen = HashSet::new();
-        let mut left = MAX_ENTRIES;
+    fn compare(&self, path: &Path) -> Result<(), Unchanged> {
+        let text = path.to_str().ok_or(Unchanged::Folder)?;
+        self.settings.decide(self.command.words(), text, &[])
+    }
+
+    /// `path`, relative to `base`, without links, and whether it exists.
+    fn locate(
+        &mut self,
+        base: &Path,
+        path: impl AsRef<Path>,
+    ) -> Result<(PathBuf, bool), Unchanged> {
+        self.count()?;
+        let path = join(base, path.as_ref()).ok_or(Unchanged::Folder)?;
+        let found = resolve(&path).ok_or(Unchanged::Folder)?;
+        self.compare(&found.0)?;
+        Ok(found)
+    }
+
+    /// The same for what has to exist.
+    fn folder(&mut self, base: &Path, path: impl AsRef<Path>) -> Result<PathBuf, Unchanged> {
+        let (path, exists) = self.locate(base, path)?;
+        exists.then_some(path).ok_or(Unchanged::Folder)
+    }
+
+    /// `None` when the file is not there.
+    fn read(&mut self, base: &Path, path: &str) -> Result<Option<String>, Unchanged> {
+        let (path, exists) = self.locate(base, path)?;
+        let text = exists.then(|| read_file(&path).ok_or(Unchanged::Folder));
+        text.transpose()
+    }
+
+    /// Nothing when the folder is not there.
+    fn list(&mut self, base: &Path, path: &str) -> Result<Vec<fs::DirEntry>, Unchanged> {
+        let (path, exists) = self.locate(base, path)?;
+        let mut entries = Vec::new();
+        if exists {
+            for entry in fs::read_dir(path).or(Err(Unchanged::Folder))? {
+                self.count()?;
+                entries.push(entry.or(Err(Unchanged::Folder))?);
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Any git command may read what is behind a link, below the work tree or inside its own
+    /// folders: `git status` lists it and `git log` takes attributes from it. The arguments do not
+    /// show that there is one, so every link below `pending` is checked before the folder it leads
+    /// to is read. Returns the folders that have a `.git`, which only `git status` also reads.
+    fn check_links(&mut self, mut pending: Vec<PathBuf>) -> Result<Vec<PathBuf>, Unchanged> {
+        let mut repositories = Vec::new();
         while let Some(folder) = pending.pop() {
-            if !seen.insert(folder.clone()) {
+            if !self.seen.insert(folder.clone()) {
                 continue;
             }
-            for entry in fs::read_dir(&folder).map_err(unknown)? {
-                let entry = entry.map_err(unknown)?;
-                left = left.checked_sub(1).ok_or(Unchanged::Folder)?;
-                if entry.file_name() == ".git" {
-                    continue;
-                }
-                let kind = entry.file_type().map_err(unknown)?;
+            for entry in self.list(&folder, "")? {
+                let kind = entry.file_type().or(Err(Unchanged::Folder))?;
                 if kind.is_dir() {
                     pending.push(entry.path());
                 } else if kind.is_symlink() {
-                    let target = match resolve(&entry.path()) {
-                        Ok(target) => target,
-                        // A broken link lists nothing.
-                        Err(ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
-                        Err(_) => return Err(Unchanged::Folder),
-                    };
-                    let text = target.to_str().ok_or(Unchanged::Folder)?;
-                    self.decide("git status", text, &[text])?;
+                    let (target, _) = self.locate(&folder, entry.path())?;
                     if target.is_dir() {
                         pending.push(target);
                     }
                 }
             }
+            if exists(&folder.join(".git")) {
+                repositories.push(folder);
+            }
         }
-        Ok(())
+        Ok(repositories)
     }
+
+    /// The folders git reads for the repository at `root`: the one `.git` is or names, or `root`
+    /// itself when it is bare, the one shared by linked worktrees and the ones objects are borrowed
+    /// from. Any of them may be outside `root`. The linked worktrees, whose files are in the same
+    /// history, are only compared.
+    fn git_folders(&mut self, root: &Path) -> Result<Vec<PathBuf>, Unchanged> {
+        self.compare(root)?;
+        let dot = match self.locate(root, ".git")? {
+            (dot, true) => dot,
+            _ if is_bare(root) => root.to_path_buf(),
+            _ => return Err(Unchanged::Folder),
+        };
+        let git = if dot.is_dir() {
+            dot
+        } else {
+            let pointer = self.read(&dot, "")?.unwrap_or_default();
+            let target = pointer.strip_prefix("gitdir: ").ok_or(Unchanged::Folder)?;
+            self.folder(root, target.trim_end_matches(LINE_END))?
+        };
+        let common = match self.read(&git, "commondir")? {
+            Some(path) => self.folder(&git, path.trim_end_matches(LINE_END))?,
+            None => git.clone(),
+        };
+        let mut bare = self.core_bare(&common, "config")? == Some(true);
+        // The ones of the worktrees count only against it: git may not read them.
+        for folder in [&common, &git] {
+            bare &= self.core_bare(folder, "config.worktree")? != Some(false);
+        }
+        for entry in self.list(&common, "worktrees")? {
+            let admin = entry.path();
+            // The path of the `.git` file of the worktree, which may be deleted or not mounted.
+            if let Some(pointer) = self.read(&admin, "gitdir")? {
+                let path = Path::new(pointer.trim_end_matches([' ', '\t', '\r', '\n']));
+                let above = path.parent().ok_or(Unchanged::Folder)?;
+                self.locate(&admin, if path.ends_with(".git") { above } else { path })?;
+            }
+            bare &= self.core_bare(&admin, "config.worktree")? != Some(false);
+        }
+        // Git does not record where the main worktree is when it is not around this folder.
+        if !bare && common.file_name().is_none_or(|name| name != ".git") {
+            return Err(Unchanged::Folder);
+        }
+        let mut found = vec![git, common.clone()];
+        // Git skips a store that is not there.
+        if let (objects, true) = self.locate(&common, "objects")? {
+            found.push(objects);
+        }
+        let mut next = 2;
+        while let Some(store) = found.get(next).cloned() {
+            next += 1;
+            let borrowed = self.read(&store, "info/alternates")?.unwrap_or_default();
+            for line in borrowed.split('\n') {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                // Git reads a quoted line with escapes, which are not decoded here.
+                if line.starts_with('"') {
+                    return Err(Unchanged::Folder);
+                }
+                let (path, exists) = self.locate(&store, line)?;
+                if exists && !found.contains(&path) {
+                    found.push(path);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The last `core.bare` of a configuration, true only when written as `true`.
+    fn core_bare(&mut self, folder: &Path, name: &str) -> Result<Option<bool>, Unchanged> {
+        let text = self.read(folder, name)?.unwrap_or_default();
+        listed_bare(&text).ok_or(Unchanged::Folder)
+    }
+}
+
+/// `XDG_CONFIG_HOME` moves the configuration of the user as `GIT_CONFIG_GLOBAL` does, so it counts
+/// too, except with the value git uses without it, which many systems set.
+fn environment_may_change_git() -> bool {
+    let redirects = |(name, _): (OsString, _)| {
+        let mut name = name.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            name.make_ascii_uppercase();
+        }
+        name.starts_with("GIT_") && !HARMLESS_VARIABLES.contains(&name.as_str())
+    };
+    let user = env::var_os("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty());
+    let usual = env::var_os("HOME").map(|home| Path::new(&home).join(".config"));
+    user.is_some_and(|folder| usual.is_none_or(|usual| usual != Path::new(&folder)))
+        || env::vars_os().any(redirects)
 }
 
 /// The answer to one payload, as the JSON the tool reads from the standard output.
@@ -221,7 +423,33 @@ fn read_text(path: &str) -> Option<String> {
     if !Path::new(path).is_absolute() {
         return None;
     }
-    let file = fs::File::open(path).ok()?;
+    read_file(Path::new(path))
+}
+
+/// Only a regular file. The open one is asked, because the entry may change before it is opened.
+fn read_file(path: &Path) -> Option<String> {
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // `O_NONBLOCK`: opening a pipe would wait for its other end. The number is not the same on
+        // every system and processor.
+        #[cfg(not(any(
+            target_vendor = "apple",
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        compile_error!("check the number of O_NONBLOCK for this target");
+        let apple = cfg!(target_vendor = "apple");
+        options.custom_flags(if apple { 4 } else { 0o4000 });
+    }
+    let file = options.read(true).open(path).ok()?;
+    let found = file.metadata().ok()?;
+    if !found.is_file() || found.len() > MAX_BYTES {
+        return None;
+    }
     let mut text = String::new();
     file.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= MAX_BYTES).then_some(text)
@@ -233,11 +461,8 @@ fn restricted_folders(instructions: &str) -> Result<Vec<String>, Unchanged> {
         .ok_or(Unchanged::Instructions)?;
     let mut folders = Vec::new();
     for folder in manifest.restricted_paths.as_slice() {
-        match resolve(Path::new(folder.as_str())) {
-            Ok(path) => folders.push(path.to_str().ok_or(Unchanged::Folder)?.to_owned()),
-            Err(ErrorKind::NotFound) => {}
-            Err(_) => return Err(Unchanged::Folder),
-        }
+        let (path, _) = resolve(Path::new(folder.as_str())).ok_or(Unchanged::Folder)?;
+        folders.push(path.to_str().ok_or(Unchanged::Folder)?.to_owned());
         folders.push(folder.as_str().to_owned());
     }
     Ok(folders)
@@ -272,51 +497,62 @@ fn is_program(path: &Path, found: &fs::Metadata) -> bool {
     found.is_file() && (executable || script())
 }
 
-/// The path without links. A network path, also one a link leads to, is an error: resolving it
-/// would contact its server before the user allows the command.
-fn resolve(path: &Path) -> Result<PathBuf, ErrorKind> {
-    let mut path = path.to_path_buf();
-    for _ in 0..MAX_LINKS {
-        match follow_first_link(&path)? {
-            Some(target) => path = target,
-            None => {
-                let resolved = fs::canonicalize(&path).map_err(|error| error.kind())?;
-                return Ok(without_prefix(resolved));
-            }
-        }
-    }
-    Err(ErrorKind::InvalidData)
+/// `path` where it is complete, or after `base` where it is relative to it. `None` for a network path
+/// and, on Windows, for a drive without a root (`C:dir`) or a root without a drive (`\dir`): the rest
+/// would come from the current folder of this process, which is not where git starts from. Joined to
+/// `base` they could stop looking like what they are, so they are checked before.
+fn join(base: &Path, path: &Path) -> Option<PathBuf> {
+    let drive = matches!(path.components().next(), Some(Component::Prefix(_)));
+    let partial = cfg!(windows) && drive != path.has_root();
+    (!partial && !is_network(path)).then(|| base.join(path))
 }
 
-/// The path with its first link replaced by its target, or `None` when it has no link.
-fn follow_first_link(path: &Path) -> Result<Option<PathBuf>, ErrorKind> {
-    let kind = |error: std::io::Error| error.kind();
-    let whole = std::path::absolute(path).map_err(kind)?;
-    if is_network(path) || is_network(&whole) {
-        return Err(ErrorKind::InvalidData);
-    }
-    let mut at = PathBuf::new();
-    let mut parts = whole.components();
-    while let Some(part) = parts.next() {
-        match part {
-            // What is before it has no links, so its parent is the one in the text.
-            Component::ParentDir => {
-                at.pop();
-            }
-            Component::Normal(name) => {
-                at.push(name);
-                if fs::symlink_metadata(&at).map_err(kind)?.is_symlink() {
-                    let target = without_prefix(fs::read_link(&at).map_err(kind)?);
-                    at.pop();
-                    at.push(target);
-                    at.extend(parts);
-                    return Ok(Some(at));
-                }
-            }
-            _ => at.push(part),
+/// The path without links, and whether it exists: what is missing is added to the part that is there.
+/// `None` for a network path, also one a link leads to: resolving it would contact its server before
+/// the user allows the command.
+fn resolve(path: &Path) -> Option<(PathBuf, bool)> {
+    let mut path = path.to_path_buf();
+    'links: for _ in 0..MAX_LINKS {
+        let whole = std::path::absolute(&path).ok()?;
+        if is_network(&path) || is_network(&whole) {
+            return None;
         }
+        let mut at = PathBuf::new();
+        let mut parts = whole.components();
+        while let Some(part) = parts.next() {
+            match part {
+                // What is before it has no links, so its parent is the one in the text.
+                Component::ParentDir => {
+                    at.pop();
+                }
+                Component::Normal(name) => match fs::symlink_metadata(at.join(name)) {
+                    Ok(found) if found.is_symlink() => {
+                        path = join(&at, &without_prefix(fs::read_link(at.join(name)).ok()?))?;
+                        path.extend(parts);
+                        continue 'links;
+                    }
+                    Ok(_) => at.push(name),
+                    Err(error) if is_missing(error.kind()) => {
+                        // Programs do not agree on what `..` after a missing folder is.
+                        if parts.clone().any(|part| part == Component::ParentDir) {
+                            return None;
+                        }
+                        let found = without_prefix(fs::canonicalize(&at).ok()?);
+                        return Some((found.join(name).join(parts.as_path()), false));
+                    }
+                    Err(_) => return None,
+                },
+                _ => at.push(part),
+            }
+        }
+        return Some((without_prefix(fs::canonicalize(at).ok()?), true));
     }
-    Ok(None)
+    None
+}
+
+fn is_missing(kind: ErrorKind) -> bool {
+    use ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+    matches!(kind, NotFound | NotADirectory | InvalidFilename)
 }
 
 /// Two separators of either kind at the start, which also covers the device paths of Windows.
@@ -340,130 +576,39 @@ fn without_prefix(path: PathBuf) -> PathBuf {
     plain.unwrap_or(path)
 }
 
-struct Metadata {
-    /// The folders git reads.
-    git: Vec<PathBuf>,
-    /// The linked worktrees, whose files are in the same history.
-    worktrees: Vec<PathBuf>,
-}
-
-/// The folders git reads for the repository at `root`: the one `.git` is or names, or `root` itself
-/// when it is bare, the one shared by linked worktrees and the ones objects are borrowed from. Any
-/// of them may be outside `root`.
-fn metadata(root: &Path) -> Result<Metadata, ErrorKind> {
-    let dot = match resolve(&root.join(".git")) {
-        Err(ErrorKind::NotFound) if is_bare(root) => root.to_path_buf(),
-        found => found?,
-    };
-    let git = if dot.is_dir() {
-        dot
-    } else {
-        let pointer = read_line_file(&dot)?.ok_or(ErrorKind::NotFound)?;
-        let target = pointer.strip_prefix("gitdir:");
-        follow(
-            root,
-            Path::new(target.ok_or(ErrorKind::InvalidData)?.trim()),
-        )?
-    };
-    let common = match read_line_file(&git.join("commondir"))? {
-        Some(path) => follow(&git, Path::new(path.trim()))?,
-        None => git.clone(),
-    };
-    let mut bare = false;
-    for config in [common.join("config"), git.join("config.worktree")] {
-        let text = read_line_file(&config)?.unwrap_or_default();
-        let settings = settings(&text).ok_or(ErrorKind::InvalidData)?;
-        // It makes git list another folder. Any key with that name counts.
-        if settings.iter().any(|(key, _)| key == "worktree") {
-            return Err(ErrorKind::InvalidData);
-        }
-        bare |= settings.contains(&("bare".to_owned(), "true"));
-    }
-    // Git does not record where the main worktree is when it is not around this folder.
-    if !bare && common.file_name().is_none_or(|name| name != ".git") {
-        return Err(ErrorKind::InvalidData);
-    }
-    let mut objects = Vec::new();
-    match resolve(&common.join("objects")) {
-        Ok(path) => objects.push(path),
-        Err(ErrorKind::NotFound) => {}
-        Err(error) => return Err(error),
-    }
-    let mut next = 0;
-    while let Some(store) = objects.get(next).cloned() {
-        next += 1;
-        let borrowed = read_line_file(&store.join("info/alternates"))?.unwrap_or_default();
-        for line in borrowed.lines() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            // Git reads a quoted line with escapes, which are not decoded here.
-            if line.starts_with('"') {
-                return Err(ErrorKind::InvalidData);
-            }
-            match follow(&store, Path::new(line)) {
-                Ok(path) if !objects.contains(&path) => objects.push(path),
-                // Git skips a store that is not there.
-                Ok(_) | Err(ErrorKind::NotFound) => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    let worktrees = linked_worktrees(&common)?;
-    objects.extend([git, common]);
-    Ok(Metadata {
-        git: objects,
-        worktrees,
-    })
-}
-
-fn linked_worktrees(common: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
-    let kind = |error: std::io::Error| error.kind();
-    let mut worktrees = Vec::new();
-    let entries = match resolve(&common.join("worktrees")) {
-        Ok(folder) => fs::read_dir(folder).map_err(kind)?,
-        Err(ErrorKind::NotFound) => return Ok(worktrees),
-        Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let admin = entry.map_err(kind)?.path();
-        // The path of the `.git` file of the worktree.
-        let Some(pointer) = read_line_file(&admin.join("gitdir"))? else {
-            continue;
-        };
-        let folder = Path::new(pointer.trim()).parent();
-        match follow(&admin, folder.ok_or(ErrorKind::InvalidData)?) {
-            Ok(folder) => worktrees.push(folder),
-            // The worktree was deleted by hand.
-            Err(ErrorKind::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(worktrees)
-}
-
-/// The keys of a configuration, in lower case and without their sections, with their values.
-/// `None` when it includes another file or has a section header that does not end.
-fn settings(config: &str) -> Option<Vec<(String, &str)>> {
-    let mut settings = Vec::new();
+/// The last `core.bare` of a configuration. `None` when a setting is not on the list, a section
+/// header does not end or a value goes on in the next line.
+fn listed_bare(config: &str) -> Option<Option<bool>> {
+    let mut bare = None;
+    let mut section = String::new();
     for line in config.trim_start_matches('\u{feff}').lines() {
         let mut line = line.trim_start();
         while let Some(header) = line.strip_prefix('[') {
-            if header.to_ascii_lowercase().starts_with("include") {
-                return None;
-            }
-            line = after_header(header)?.trim_start();
+            let (name, rest) = split_header(header)?;
+            section = match name.split_once(char::is_whitespace) {
+                Some((name, _)) => format!("{name}.*"),
+                None => name.to_owned(),
+            };
+            line = rest.trim_start();
+        }
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
         }
         let end = line.find(|c: char| c == '=' || c.is_whitespace());
         let (key, value) = line.split_at(end.unwrap_or(line.len()));
-        let value = value.trim_start().trim_start_matches('=').trim();
-        settings.push((key.to_ascii_lowercase(), value));
+        let setting = format!("{section}.{key}").to_ascii_lowercase();
+        if line.ends_with('\\') || !HARMLESS_SETTINGS.contains(&setting.as_str()) {
+            return None;
+        }
+        if setting == "core.bare" {
+            bare = Some(value.trim_start().strip_prefix('=').map(str::trim) == Some("true"));
+        }
     }
-    Some(settings)
+    Some(bare)
 }
 
-/// What follows the `]` of a section header. One inside the quoted name does not end it.
-fn after_header(header: &str) -> Option<&str> {
+/// What is before and after the `]` of a section header. One inside the quoted name does not end it.
+fn split_header(header: &str) -> Option<(&str, &str)> {
     let mut quoted = false;
     let mut chars = header.char_indices();
     while let Some((at, c)) = chars.next() {
@@ -472,37 +617,11 @@ fn after_header(header: &str) -> Option<&str> {
                 chars.next();
             }
             '"' => quoted = !quoted,
-            ']' if !quoted => return Some(&header[at + 1..]),
+            ']' if !quoted => return Some((&header[..at], &header[at + 1..])),
             _ => {}
         }
     }
     None
-}
-
-/// A path written in a file of git, resolved. Joined to `base` it could stop looking like a network
-/// path, so it is checked before.
-fn follow(base: &Path, path: &Path) -> Result<PathBuf, ErrorKind> {
-    if is_network(path) {
-        return Err(ErrorKind::InvalidData);
-    }
-    resolve(&base.join(path))
-}
-
-/// `None` when the file is not there.
-fn read_line_file(path: &Path) -> Result<Option<String>, ErrorKind> {
-    let path = match resolve(path) {
-        Ok(path) => path,
-        Err(ErrorKind::NotFound) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let file = fs::File::open(path).map_err(|error| error.kind())?;
-    let mut text = String::new();
-    let read = file.take(MAX_BYTES + 1).read_to_string(&mut text);
-    read.map_err(|error| error.kind())?;
-    if text.len() as u64 > MAX_BYTES {
-        return Err(ErrorKind::InvalidData);
-    }
-    Ok(Some(text))
 }
 
 /// Adds every folder from `folder` up that looks like a repository. Git skips the ones it finds

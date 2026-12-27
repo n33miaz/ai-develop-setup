@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import inbox
-from test_inbox import InboxCase
+from inbox_testkit import InboxCase
 
 MORNING = datetime.datetime(2030, 1, 31, 9, 0)
 HOSTILE = "a'; exit 7 #\" $(1+1) `n $env:TEMP </text><b>&amp; caf\u00e9 \U0001f600"
