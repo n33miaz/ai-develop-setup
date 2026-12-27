@@ -6,11 +6,17 @@ mod review_support;
 
 use std::fs;
 
+#[cfg(windows)]
 use ads_adapter_fs::Reason;
+#[cfg(windows)]
 use ads_core::gate::OperationRequest;
 
-use common::{Request, Sandbox, estimate, through_gate, tree};
-use review_support::{QUARANTINE_OFF, batch_of, delete, execute, restore, work_tree};
+#[cfg(windows)]
+use common::{Request, estimate, tree};
+use common::{Sandbox, through_gate};
+#[cfg(windows)]
+use review_support::QUARANTINE_OFF;
+use review_support::{batch_of, delete, execute, restore, work_tree};
 
 // ---- names -------------------------------------------------------------------------------------
 

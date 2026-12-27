@@ -12,7 +12,9 @@ use std::sync::Arc;
 use ads_adapter_fs::{ITEMS_DIR, Mutation, Reason, Status};
 
 use common::{SEPARATOR, Sandbox, through_gate, tree};
-use review_support::{Moment, QUARANTINE_OFF, batch_of, delete, execute, hook, restore};
+#[cfg(windows)]
+use review_support::QUARANTINE_OFF;
+use review_support::{Moment, batch_of, delete, execute, hook, restore};
 
 fn folder_link(link: &Path, target: &Path) -> bool {
     #[cfg(windows)]

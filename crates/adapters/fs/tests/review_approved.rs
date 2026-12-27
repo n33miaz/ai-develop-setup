@@ -6,13 +6,16 @@ mod review_support;
 
 use common::shared::Cell;
 use std::fs;
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use ads_adapter_fs::{Mutation, Reason, Stage, Status};
 
 use common::{MemoryJournal, Sandbox, meta, through_gate, tree};
-use review_support::{Moment, QUARANTINE_OFF, delete, execute, hook};
+#[cfg(windows)]
+use review_support::QUARANTINE_OFF;
+use review_support::{Moment, delete, execute, hook};
 
 // ---- only what was approved --------------------------------------------------------------------
 
