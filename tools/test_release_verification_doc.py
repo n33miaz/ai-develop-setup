@@ -2,18 +2,19 @@ import base64
 import hashlib
 import re
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflow_testkit import _block, _strip_yaml_comments, repository_files  # noqa: E402
+from workflow_testkit import WORKFLOWS, _block, repository_files, workflow_events, workflow_secrets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "release-verification.md"
 CLEAN_PC = ROOT / "docs" / "clean-pc-test.md"
 ACCEPTANCE = ROOT / "docs" / "signed-package-acceptance.md"
-WORKFLOWS = ROOT / ".github" / "workflows"
 RELEASE_KEYS = ROOT / "defaults" / "release-keys.toml"
 
 # Documents that tell the reader whether a package signature can be checked.
@@ -36,6 +37,13 @@ EMPTY_KEY_LIST = re.compile(
 )
 
 PRIVATE_MARKERS = ("PRIVATE KEY", "BEGIN OPENSSH", "BEGIN PGP PRIVATE", "BEGIN RSA")
+
+
+def text_by_workflow(text):
+    """Each workflow name and the text after it, up to the next name or the end of the sentence; None is no name."""
+    for sentence in re.split(r"\n|\. ", text):
+        parts = [None, *re.split(r"`([\w-]+\.ya?ml)`", sentence)]
+        yield from zip(parts[::2], parts[1::2])
 
 
 class ReleaseVerificationDocTest(unittest.TestCase):
@@ -195,19 +203,17 @@ class SignedPackageAcceptanceDocTest(unittest.TestCase):
             if line.startswith("| `ads-<versão>.update.json.sig` |")
         ]
         self.assertEqual(len(rows), 1)
-        # Each workflow owns the text up to the next workflow name.
-        parts = re.split(r"`([\w-]+\.yml)`", rows[0])
-        pairs = {name: set(re.findall(r"`([A-Z_]+_KEY)`", text)) for name, text in zip(parts[1::2], parts[2::2])}
+        pairs = {name: set(re.findall(r"`([A-Z_]+_KEY)`", text)) for name, text in text_by_workflow(rows[0]) if name}
         self.assertIn("release-draft.yml", pairs)
+        read = workflow_secrets()
         for name, secrets in pairs.items():
-            source = _strip_yaml_comments((WORKFLOWS / name).read_text(encoding="utf-8"))
             with self.subTest(workflow=name):
-                self.assertEqual(secrets, set(re.findall(r"\bsecrets\.(\w+)", source)))
+                self.assertEqual(secrets, read[name])
 
     def test_states_the_manual_start_the_signing_and_the_manual_publication(self):
         source = (WORKFLOWS / "release-draft.yml").read_text(encoding="utf-8")
         _, trigger = _block(source, 0, "on")
-        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", "\n".join(trigger)), ["workflow_dispatch"])
+        self.assertEqual(workflow_events(source), ["workflow_dispatch"])
         self.assertIsNotNone(_block("\n".join(trigger), 6, "tag"))
         self.assertRegex(
             self.text,
@@ -219,15 +225,27 @@ class SignedPackageAcceptanceDocTest(unittest.TestCase):
 
 
 class SigningKeyNameTest(unittest.TestCase):
-    def test_every_signing_key_named_in_a_document_is_read_by_a_workflow(self):
-        read = set()
-        for path in WORKFLOWS.glob("*.yml"):
-            read.update(re.findall(r"\bsecrets\.(\w+)", _strip_yaml_comments(path.read_text(encoding="utf-8"))))
+    def test_every_signing_key_in_a_document_follows_the_workflow_that_reads_it(self):
+        read = workflow_secrets()
         for name in repository_files():
             if name.endswith(".md"):
-                named = set(re.findall(r"`(\w+_SIGNING_KEY)`", (ROOT / name).read_text(encoding="utf-8")))
-                with self.subTest(document=name):
-                    self.assertEqual(named - read, set())
+                for workflow, text in text_by_workflow((ROOT / name).read_text(encoding="utf-8")):
+                    named = set(re.findall(r"`(\w+_SIGNING_KEY)`", text))
+                    with self.subTest(document=name, workflow=workflow):
+                        self.assertEqual(named - read.get(workflow, set()), set())
+
+
+class WorkflowReaderTest(unittest.TestCase):
+    def test_reads_the_secrets_of_the_expressions_of_each_workflow(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("workflow_testkit.WORKFLOWS", Path(folder)):
+            Path(folder, "a.yml").write_text(
+                "run: echo secrets.TEXT ${{ secrets.DOT }} ${{ needs.secrets.result }}\n", encoding="utf-8"
+            )
+            Path(folder, "b.yaml").write_text("key: ${{ secrets['INDEX'] != '' }}\n", encoding="utf-8")
+            self.assertEqual(workflow_secrets(), {"a.yml": {"DOT"}, "b.yaml": {"INDEX"}})
+
+    def test_reads_an_event_written_in_quotes(self):
+        self.assertEqual(workflow_events('on:\n  workflow_dispatch:\n  "push": {}\n'), ["workflow_dispatch", "push"])
 
 
 if __name__ == "__main__":

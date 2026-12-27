@@ -62,6 +62,20 @@ def workflow_jobs(path):
     return header, {name: "\n".join(line for _, line in body) for name, (_, *body) in jobs.items()}
 
 
+def workflow_secrets():
+    """Names of the secrets that the `${{ }}` expressions of each workflow read, by file name."""
+    read = {}
+    for path in workflow_files():
+        code = " ".join(re.findall(r"\$\{\{(.*?)\}\}", _strip_yaml_comments(path.read_text(encoding="utf-8")), re.S))
+        read[path.name] = set(re.findall(r"(?<![\w.'-])secrets(?:\.|\[\s*')(\w+)", code))
+    return read
+
+
+def workflow_events(text):
+    """Events under `on:`, a block mapping. Another form raises ValueError."""
+    return list(_mapping(_block(text, 0, "on")))
+
+
 def run_bodies(text):
     """Body of each `run: |` block in the text."""
     lines = text.splitlines()
