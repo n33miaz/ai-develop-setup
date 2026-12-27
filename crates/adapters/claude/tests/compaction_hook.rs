@@ -382,6 +382,20 @@ fn a_link_below_a_repository_into_a_restricted_folder_stops_the_rewrite() {
     }
 }
 
+/// `ls` names such a link and does not enter it, so only the links it is given count.
+#[test]
+fn a_link_below_the_folder_ls_lists_does_not_stop_the_rewrite() {
+    let sandbox = Sandbox::new("link-below-ls");
+    let at = |name: &str| PathBuf::from(sandbox.path(name));
+    fs::create_dir_all(at("open/deep")).unwrap();
+    link(&at("restricted/repo"), &at("open/deep/data"));
+
+    for command in ["ls", "ls -la deep", "ls -R"] {
+        sandbox.rewritten(command, "open");
+    }
+    sandbox.unchanged("ls deep/data", "open", "Refused(RestrictedFolder)");
+}
+
 #[test]
 fn a_bare_repository_that_borrows_restricted_objects_is_not_rewritten() {
     let sandbox = Sandbox::new("bare");

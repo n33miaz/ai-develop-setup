@@ -87,10 +87,11 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   repositórios em volta de cada um, não só o mais próximo (inclusive *bare*), porque o `git`
   os lê inteiros e pula os que acha inválidos. Confere também as pastas onde o `git` guarda o
   histórico (`.git` em arquivo, `commondir` de worktree e `alternates`), os repositórios em
-  volta delas e as outras worktrees do mesmo repositório. Nos comandos do `git`, segue os
-  links e junções dentro dessas pastas; no `git status`, também os que estão abaixo do
-  repositório, e confere os repositórios que encontra ali. Nada é aberto antes dessa
-  comparação.
+  volta delas e as outras worktrees do mesmo repositório. Em todo comando do `git`, segue os
+  links e junções dentro dessas pastas e os que estão abaixo do repositório; por isso o
+  `git log` também percorre a árvore de trabalho e, acima do limite de entradas, não é
+  compactado. Só no `git status` confere também os repositórios que encontra ali. Nada é
+  aberto antes dessa comparação.
 - **O que deixa o comando como está**, com alguma pasta restrita configurada: `ls -RL`,
   `git status -uall` ou `--ignored`; configuração do repositório, ou de qualquer worktree
   dele, com uma chave fora de `HARMLESS_SETTINGS`
