@@ -625,6 +625,15 @@ class SignStepTest(unittest.TestCase):
                 result, _ = self.sign(self.key("ed25519.pem"), tamper=rewrite('"version": 1', value))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_byte_order_mark_signs_nothing(self):
+        for start in ("\ufeff{", "\ufeff \n{"):
+            with self.subTest(start=start):
+                self.assert_refused(rewrite("{", start), "does not follow the update-manifest contract")
+
+    def test_blanks_before_the_manifest_are_signed(self):
+        result, _ = self.sign(self.key("ed25519.pem"), tamper=rewrite("{", " \t\r\n{"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_repeated_keys_sign_nothing(self):
         # jq keeps the last value, so the valid one comes last; the launcher refuses any repetition.
         for name, old, new in (
