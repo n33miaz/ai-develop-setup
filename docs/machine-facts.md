@@ -66,8 +66,10 @@ python tools/check_script.py <arquivo.ps1> --run
 | `parameter-value-invalid` | Valor fora do enum ou do `ValidateSet`, como `-Encoding utf8NoBOM`. |
 | `non-ascii-no-bom` | Texto fora do ASCII sem BOM, que a 5.1 lê como ANSI. |
 | `avoid-command` | Comando da lista `script_check.avoid_commands` (padrão `Read-Host`). |
-| `relative-path` | Caminho `.\x` ou `..\x`, que segue a pasta do console; use `$PSScriptRoot`. |
+| `relative-path` | Caminho que segue a pasta do console; use `$PSScriptRoot`. Vale para `.\x` e `..\x` em qualquer lugar e para um texto relativo (`dados.txt`, `.`) passado, por nome ou posição, a um parâmetro de `script_check.path_parameters`. |
 | `requires-admin` | `#Requires -RunAsAdministrator`. |
+
+Nos parâmetros de caminho ficam de fora: valores com variável, caminhos com unidade, esquema ou raiz (`C:\x`, `HKLM:\x`, `https://x`, `\\servidor\x`, `~\x`), `Join-Path` e `Split-Path`, nome de programa sem pasta em `Start-Process` e o que vem depois de um `Set-Location` ou `Push-Location` para `$PSScriptRoot`, na ordem do texto. Programas nativos não são conferidos.
 
 Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é 1. Script limpo imprime `clean` e a linha única a entregar (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<arquivo>"`). `--run` executa essa linha com o PATH do registro e a pasta do script; use só em script que apenas lê. Sem a 5.1 disponível o código de saída é 2 e nada é considerado conferido.
 
@@ -76,6 +78,7 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 | `script_check.powershell` | `powershell.exe` | `--powershell` | Executável da 5.1: nome ou caminho absoluto. |
 | `script_check.timeout_seconds` | 60 | `--timeout` | Limite de cada execução. |
 | `script_check.avoid_commands` | `["Read-Host"]` | | Comandos que reprovam o script. |
+| `script_check.path_parameters` | `["Path", "LiteralPath", "FilePath", "Destination", "OutFile", "InFile"]` | | Parâmetros em que um texto relativo sem `.\` reprova; lista vazia desliga essa parte. |
 
 ## Guarda de segredo pela área de transferência
 
