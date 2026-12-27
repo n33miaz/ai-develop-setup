@@ -3,17 +3,28 @@
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+import zlib
 from pathlib import Path
 
 from workflow_testkit import ROOT, WORKFLOWS
 
 SCRIPTS = ROOT / "crates/shell/mobile-proof"
 TEXT = "To open real terminals"
+
+
+def png():
+    """A whole picture of one pixel."""
+    chunks = (b"IHDR", struct.pack(">2I5B", 1, 1, 8, 6, 0, 0, 0)), (b"IDAT", zlib.compress(bytes(5))), (b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body)) for kind, body in chunks
+    )
+
 
 # The device: `turns` keeps each rotation asked for. From the turn number $BREAK_FROM on, a capture does $CAPTURE.
 # A command that contains $BROKEN fails.
@@ -22,9 +33,13 @@ ADB = r"""
 turns=$(wc -l <"$STATE/turns")
 capture() {
   if [ "$turns" -ge "$BREAK_FROM" ]; then
-    case $CAPTURE in fails) exit 1 ;; empty) exit 0 ;; text) set -- "no display" ;; esac
+    case $CAPTURE in fails) exit 1 ;; empty) exit 0 ;; text) set -- echo "no display" ;;
+      signature) set -- head -c 8 "$STATE/screen.png" ;;
+      cut) set -- head -c -12 "$STATE/screen.png" ;;
+      damaged) set -- sed 's/IDAT./IDATz/' "$STATE/screen.png" ;;
+    esac
   fi
-  printf '%s' "$1"
+  "$@"
 }
 case "$*" in
   *"wm user-rotation lock"*) echo "${!#}" >>"$STATE/turns" ;;
@@ -32,8 +47,8 @@ case "$*" in
   *"getprop sys.boot_completed"*) echo 1 ;;
   *"am start"*) echo "TotalTime: 5" ;;
   *"pidof"*) [ "$turns" -ge "$CLOSE_FROM" ] || echo 42 ;;
-  *"screencap -p"*) capture $'\x89PNG\r\n\x1a\n' ;;
-  *"screencap"*) capture "0123456789abcdefPIXELPIX" ;;
+  *"screencap -p"*) capture cat "$STATE/screen.png" ;;
+  *"screencap"*) capture printf 0123456789abcdefPIXELPIX ;;
   *"cat /sdcard/ui.xml"*)
     [ -z "$BAD_TREE" ] || { echo "<h>$SCREEN_TEXT"; exit; }
     size='[1080,2400]'
@@ -82,6 +97,7 @@ class ProofScriptTest(unittest.TestCase):
             for name in ("bin", "sdk/emulator", "sdk/cmdline-tools/latest/bin", "app", "tmp"):
                 (root / name).mkdir(parents=True)
             (root / "turns").touch()
+            (root / "screen.png").write_bytes(png())
             (root / "app.apk").write_text("apk", encoding="utf-8")
             places = {
                 "emulator": root / "sdk/emulator/emulator",
@@ -138,6 +154,7 @@ class ProofScriptTest(unittest.TestCase):
             "capture fails": {"capture": "fails", "break_from": 3},
             "capture is empty": {"capture": "empty", "break_from": 3},
             "size of the screen unknown": {"NO_SIZE": "1"},
+            "touch fails": {"BROKEN": "input tap"},
         }.items():
             with self.subTest(label):
                 code, result, _ = self.android(**env)
@@ -145,6 +162,9 @@ class ProofScriptTest(unittest.TestCase):
                 self.assertTrue(any(line.startswith("extra step not finished: ") for line in result), result)
                 if "capture" in env:
                     self.assertFalse(any("of the screen changed" in line for line in result), result)
+                else:
+                    self.assertIn("extra step not finished: touch_terminal", result)
+                    self.assertFalse(any(line.startswith("keyboard after") for line in result), result)
 
     def test_android_fails_when_the_app_closes_in_the_extra_steps(self):
         for capture in ("works", "fails"):
@@ -153,7 +173,7 @@ class ProofScriptTest(unittest.TestCase):
                 self.assert_failed(answer, "the app closed by itself (end of the run)")
 
     def test_android_says_why_it_failed_without_a_picture(self):
-        for capture in ("fails", "empty", "text"):
+        for capture in ("fails", "empty", "text", "signature", "cut", "damaged"):
             with self.subTest(capture):
                 self.assert_failed(
                     self.android(capture, SCREEN_TEXT="x"), "the interface text did not appear in 1 s"

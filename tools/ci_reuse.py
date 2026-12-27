@@ -2,8 +2,9 @@
 
 Writes `reuse=true` or `reuse=false` to GITHUB_OUTPUT. The answer is true only for an edit that keeps the base, when the
 newest earlier full run of the same commit, pull request and base branch ended green and no full run failed when started again.
-A run that was itself a reuse is no proof, and a run started again always runs everything. The whole search has one time
-limit. In any doubt the answer is false and everything runs.
+A run that was itself a reuse is no proof. A run started again runs everything; when only some of its jobs start again,
+`ci-ok` refuses the earlier answer. The whole search has one time limit. In any doubt the answer is false and everything
+runs.
 """
 
 import json

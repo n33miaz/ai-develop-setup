@@ -691,6 +691,7 @@ jobs:
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           # Jobs que rodam em todo evento: só a resposta do `changes`, numa edição de texto, permite pular os dois últimos.
+          # Ela só vale na primeira tentativa: reexecutar parte dos jobs repete a resposta antiga sem conferir de novo.
           ALWAYS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }}
           REUSE: ${{ needs.changes.outputs.reuse }}
           SAME_COMMIT_EDIT: ${{ github.event.action == 'edited' && !github.event.changes.base }}
@@ -702,11 +703,11 @@ jobs:
               exit 1
               ;;
           esac
-          case "$REUSE/$SAME_COMMIT_EDIT/$ALWAYS" in
+          case "$REUSE/$SAME_COMMIT_EDIT/$GITHUB_RUN_ATTEMPT/$ALWAYS" in
             "false/"*"/success success success") ;;
-            "true/true/success "*) echo "Mesmo commit e mesma base: vale a execução verde anterior (job changes)." ;;
+            "true/true/1/success "*) echo "Mesmo commit e mesma base: vale a execução verde anterior (job changes)." ;;
             *)
-              echo "::error::job obrigatório pulado sem uma execução verde do mesmo commit."
+              echo "::error::job obrigatório pulado sem uma execução verde do mesmo commit. Numa execução iniciada de novo, reexecute todos os jobs."
               exit 1
               ;;
           esac

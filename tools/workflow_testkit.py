@@ -161,8 +161,8 @@ def _list_entries(lines, at, width, value):
     while at < len(lines) and _indent(lines[at]) >= width and lines[at].lstrip().startswith("- "):
         entries.append(_scalar(lines[at].lstrip()[2:]))
         at += 1
-    # A line deeper than the key that is not an entry belongs to a form this reader does not know.
-    if at < len(lines) and _indent(lines[at]) > width:
+    # A deeper line that is not an entry, or a dash alone in its line, belongs to a form this reader does not know.
+    if at < len(lines) and (_indent(lines[at]) > width or lines[at].lstrip().startswith("-")):
         raise ValueError(f"unsupported YAML sequence: {lines[at].strip()}")
     return entries, at
 
@@ -353,10 +353,20 @@ def _job_steps(job):
     return [("\n".join(step), _indent(step[0])) for step in steps]
 
 
+def _step_action(step, width):
+    """Action that the step calls, or None for a command. A step that shows neither raises ValueError."""
+    uses = _block(step, width, "uses")
+    if uses and not uses[1]:
+        return _scalar(uses[0])
+    if uses or not _block(step, width, "run"):
+        raise ValueError(f"unsupported step: {step.strip()}")
+    return None
+
+
 def _rust_cache_inputs(step, width):
     """Inputs of a Rust cache step. A form or an input that this check does not know raises ValueError."""
     value, lines = _block(step, width, "with") or ("", [])
-    if value or not _block(step, width, "uses"):
+    if value:
         raise ValueError(f"unsupported Rust cache step: {step.strip()}")
     inputs, at = {}, 0
     while at < len(lines):
@@ -394,7 +404,7 @@ def _rust_cache_key(header, name, job, step, width):
     variables = {key: value for key, value in variables.items() if key.startswith(_RUST_KEY_VARIABLES) and value != ""}
     parts = (
         inputs.get("shared-key") or "-".join(filter(None, (inputs.get("key"), name))), _scalar(runner[0]),
-        _scalar(_block(step, width, "uses")[0]).lower(), inputs.get("workspaces") or ".", *variables.values(),
+        _step_action(step, width).lower(), inputs.get("workspaces") or ".", *variables.values(),
     )
     # The same expression may have another value in another job or event.
     if any(part is None or "${{" in part for part in parts):
@@ -405,7 +415,7 @@ def _rust_cache_key(header, name, job, step, width):
 def unwritten_rust_caches(paths):
     """`(file, job, key)` of each Rust cache that is restored but that no run on `develop` surely saves.
 
-    A cache step it cannot read raises ValueError, so no cache goes unchecked.
+    A step it cannot read raises ValueError, so no cache goes unchecked.
     """
     restored, written = [], set()
     for path in paths:
@@ -413,12 +423,8 @@ def unwritten_rust_caches(paths):
         for name, job in jobs.items():
             code = _strip_yaml_comments(job)
             for step, width in _job_steps(code):
-                uses = _block(step, width, "uses")
-                # An alias hides the action, which may be a cache.
-                if step.lstrip().startswith("*") or (uses and uses[0].startswith("*")):
-                    raise ValueError(f"unsupported alias in a step: {step.strip()}")
                 # GitHub finds the action in any case.
-                if "swatinem/rust-cache@" not in step.lower():
+                if not (_step_action(step, width) or "").lower().startswith("swatinem/rust-cache@"):
                     continue
                 cache, inputs = _rust_cache_key(header, name, code, step, width)
                 restored.append((path.name, name, cache))

@@ -68,7 +68,8 @@ class RunUnelevatedTest(unittest.TestCase):
                     self.assertNotEqual(code, 0, output)
                     # PowerShell breaks an error message at the width of the console.
                     message = "".join(output.split())
-                    self.assertIn(str({"root": root, "work": work, "script": probe}[place]), message)
+                    named = {"root": root, "work": work, "script": probe}[place]
+                    self.assertIn("".join(str(named).split()), message)
                     self.assertIn("temocaractere%", message)
                     self.assertEqual(sorted(Path(base).rglob("*")), before)
 
