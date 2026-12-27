@@ -204,6 +204,32 @@ async fn a_file_outside_the_contract_is_unavailable_and_never_quoted() {
 }
 
 #[tokio::test]
+async fn a_repeated_priority_is_unavailable() {
+    let file = Counts::new();
+    let f = fixture(Some(&file.0)).await;
+    let mut ws = authenticated(&f).await;
+    let mut counts = record();
+    let entries = |second: &str| json!([{"priority": "urgent", "count": 4}, {"priority": second, "count": 2}]);
+    counts["other_priority"] = json!(0);
+    counts["by_priority"] = entries("high");
+    file.write(&counts);
+    assert_eq!(served(&mut ws).await, counts);
+    counts["by_priority"] = entries("urgent");
+    file.write(&counts);
+    assert_eq!(served(&mut ws).await, Value::Null);
+}
+
+#[test]
+fn a_home_path_is_refused_at_the_start_like_an_absolute_one() {
+    let start = |path| ApiConfig::from_toml_str(&format!("inbox_counts_file = '{path}'"));
+    assert!(start("~/inbox/inbox.counts").is_ok());
+    for path in ["/a/../b", "~/../b", "/a*b", "~/a*b", "~//tmp/x"] {
+        let refused = start(path).err().map(|error| error.code());
+        assert_eq!(refused, Some(ApiError::Invalid.code()), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn without_a_configured_file_the_counts_are_unavailable() {
     let f = fixture(None).await;
     let mut ws = authenticated(&f).await;

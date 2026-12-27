@@ -12,6 +12,7 @@ const counts = { ...golden, version: 1 as const }
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 function show(value: InboxCountsValue, locale: 'en' | 'pt-BR' = 'en') {
@@ -56,6 +57,24 @@ it('keeps the name of a configured priority it does not know and shows retired o
     ['Vence em até 3 dias', '2'],
     ['Outra prioridade', '4'],
   ])
+})
+
+it('keeps apart a configured priority named like a translated label', () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const by_priority = ['urgent', 'Urgent', 'Overdue', 'overdue'].map((priority, count) => ({
+    priority,
+    count,
+  }))
+  show({ ...counts, by_priority })
+  expect(group('By urgency')).toEqual([
+    ['Urgent', '0'],
+    ['Overdue', '1'],
+    ['Due within 3 days', '2'],
+    ['Urgent', '1'],
+    ['Overdue', '2'],
+    ['overdue', '3'],
+  ])
+  expect(error).not.toHaveBeenCalled()
 })
 
 it('tells an unavailable inbox from one still being read', () => {

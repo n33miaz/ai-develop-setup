@@ -15,7 +15,7 @@ const PRIORITY = new Map<string, MessageKey>([
   ['waiting', 'inbox.waiting'],
 ])
 
-type Entry = readonly [label: string, count: number, pressing?: boolean]
+type Entry = readonly [key: string, label: string, count: number, pressing?: boolean]
 
 function Group({ label, entries }: { label: string; entries: readonly Entry[] }) {
   const id = useId()
@@ -23,8 +23,8 @@ function Group({ label, entries }: { label: string; entries: readonly Entry[] })
     <div className={styles.group}>
       <h3 id={id}>{label}</h3>
       <dl aria-labelledby={id}>
-        {entries.map(([name, count, pressing = false]) => (
-          <div key={name} data-pressing={pressing && count > 0}>
+        {entries.map(([key, name, count, pressing = false]) => (
+          <div key={key} data-pressing={pressing && count > 0}>
             <dt>{name}</dt>
             <dd>{count}</dd>
           </div>
@@ -47,15 +47,15 @@ export function InboxCounts({ counts }: { counts: InboxCountsValue }) {
   }
   const priorities = counts.by_priority.map(({ priority, count }, index): Entry => {
     const label = PRIORITY.get(priority)
-    return [label ? t(label) : priority, count, index === 0]
+    return [`priority:${priority}`, label ? t(label) : priority, count, index === 0]
   })
   const urgency: Entry[] = [
     ...priorities.slice(0, 1),
-    [t('inbox.overdue'), counts.overdue, true],
-    [t('inbox.dueSoon', { days: String(counts.due_soon_days) }), counts.due_soon],
+    ['overdue', t('inbox.overdue'), counts.overdue, true],
+    ['due_soon', t('inbox.dueSoon', { days: String(counts.due_soon_days) }), counts.due_soon],
     ...priorities.slice(1),
   ]
-  if (counts.other_priority > 0) urgency.push([t('inbox.other'), counts.other_priority])
+  if (counts.other_priority > 0) urgency.push(['other', t('inbox.other'), counts.other_priority])
   // O contrato admite o segundo intercalar, que Date não lê.
   const countedAt = new Intl.DateTimeFormat(t.locale, {
     dateStyle: 'short',
@@ -69,10 +69,10 @@ export function InboxCounts({ counts }: { counts: InboxCountsValue }) {
       <Group
         label={t('inbox.byAge')}
         entries={[
-          [t('inbox.today'), counts.by_age.today],
-          [t('inbox.recent', { days: String(counts.recent_days) }), counts.by_age.recent],
-          [t('inbox.older'), counts.by_age.older],
-          [t('inbox.undated'), counts.by_age.undated],
+          ['today', t('inbox.today'), counts.by_age.today],
+          ['recent', t('inbox.recent', { days: String(counts.recent_days) }), counts.by_age.recent],
+          ['older', t('inbox.older'), counts.by_age.older],
+          ['undated', t('inbox.undated'), counts.by_age.undated],
         ]}
       />
     </section>
