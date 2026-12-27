@@ -219,8 +219,28 @@ export function App({
   const controls = useMemo(() => queueApprovals(client), [client])
   const usage = useMemo(() => usageApi(client), [client])
   const { preference, cycle } = useTheme()
-  const compact = useSyncExternalStore(subscribeCompact, isCompact)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
+  // Antes de esconder o menu: um elemento focado que recebe `hidden` perde o foco na hora.
+  const releaseMenuFocus = useCallback(() => {
+    if (document.getElementById(sidebarId)?.contains(document.activeElement))
+      menuButtonRef.current?.focus()
+  }, [sidebarId])
+  const subscribeWidth = useCallback(
+    (onChange: () => void) =>
+      subscribeCompact(() => {
+        if (isCompact()) releaseMenuFocus()
+        onChange()
+      }),
+    [releaseMenuFocus],
+  )
+  const compact = useSyncExternalStore(subscribeWidth, isCompact)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuCompact, setMenuCompact] = useState(compact)
+  // Ao mudar de largura o menu fecha: reaberto na volta, tomaria o foco.
+  if (menuCompact !== compact) {
+    setMenuCompact(compact)
+    setMenuOpen(false)
+  }
 
   // Quem levantou o aviso: o fechamento de uma sessão só apaga o aviso que ele mesmo levantou.
   const [warnings, setWarnings] = useState<ReadonlySet<string>>(new Set())
@@ -245,7 +265,6 @@ export function App({
 
   const mainRef = useRef<HTMLElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   // Assinaturas abertas por `open`, por sessão, até terminarem ou a sessão acabar; uma reconexão as refaz.
   const openedSubscriptions = useRef(new Map<string, OpenSubscription>())
@@ -561,14 +580,14 @@ export function App({
     document.getElementById(sidebarId)?.focus()
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
+      releaseMenuFocus()
       setMenuOpen(false)
-      menuButtonRef.current?.focus()
     }
     document.addEventListener('keydown', closeOnEscape)
     return () => {
       document.removeEventListener('keydown', closeOnEscape)
     }
-  }, [menuCovers, sidebarId])
+  }, [menuCovers, sidebarId, releaseMenuFocus])
 
   if (openingSessionId !== null && sessions.some((item) => item.id === openingSessionId))
     chooseSession(openingSessionId)
@@ -754,6 +773,7 @@ export function App({
           aria-expanded={menuOpen}
           aria-controls={sidebarId}
           onClick={() => {
+            releaseMenuFocus()
             setMenuOpen((open) => !open)
           }}
         >
@@ -858,7 +878,16 @@ export function App({
             if (compact) document.getElementById(TERMINAL_ID)?.focus()
           }}
         />
-        <main ref={mainRef} id={TERMINAL_ID} className={styles.main} tabIndex={-1}>
+        <main
+          ref={mainRef}
+          id={TERMINAL_ID}
+          className={styles.main}
+          tabIndex={-1}
+          // O menu cobre esta área: com o foco aqui, ele fecha.
+          onFocus={() => {
+            setMenuOpen(false)
+          }}
+        >
           <Terminal
             source={source}
             label={t('terminal.label', { name: sessionName })}
