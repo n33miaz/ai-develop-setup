@@ -62,6 +62,8 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 ### Organização portátil
 
+[`organize::rules`](src/organize/rules.rs) escreve as regras e o layout de pastas (nunca nomes de arquivos nem caminhos) num TOML com `version`, sem `dry_run` nem `max_entries`, e recusa extensão fora de letras, números, `-`, `_` e `+` ou nome de pasta com `@` ou segredo reconhecido.
+
 [`organize::portable`](src/organize/portable.rs) leva a aprovação a outra máquina pelo `record.organize-portable:1`: `export` guarda só o nome e a categoria dos movimentos aprovados de um plano que passa por `verify`, sem pasta, caminho, identificador ou consentimento; `matching` compara esse registro com um plano local e separa os nomes que o dono pode consentir (mesmo nome e mesma categoria) dos que não casaram. `portable_match_case` (padrão `true`) decide se as maiúsculas contam. Os nomes de arquivo aprovados vão no registro; trate o arquivo exportado como dado do dono. Ler e gravar o arquivo, levar as regras de categoria e sincronizar máquinas não existem.
 
 ## Fila contínua

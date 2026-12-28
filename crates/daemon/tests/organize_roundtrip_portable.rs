@@ -15,7 +15,7 @@ use ads_contracts::{
 use ads_core::gate::{AbsPath, GatePolicy, HostFacts};
 use ads_core::organize::portable::PortableError;
 use ads_core::organize::{self, Fence, OrganizePolicy, PlanError, VerifyError};
-use ads_daemon::organize::{OrganizeError, OrganizeService};
+use ads_daemon::organize::{OrganizeError, OrganizeService, RULES_BACKUP_FILE, RULES_FILE};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -265,4 +265,37 @@ fn credential_and_hidden_files_cannot_be_exported() {
             VerifyError::Move { index: 0 }
         )))
     ));
+}
+
+#[test]
+fn rules_are_exported_with_a_copy_and_never_overwritten() {
+    let machine = Machine::new("rules");
+    let folder = machine.folder("exported", &[("private-notes.txt", "kept")]);
+    let service = machine.service();
+
+    service.export_rules(&folder).unwrap();
+
+    let written = files(&folder);
+    let text = &written[RULES_FILE];
+    assert_eq!(&written[RULES_BACKUP_FILE], text);
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert!(text.contains("images = ["), "{text}");
+    assert!(!text.contains("private-notes"), "{text}");
+    assert!(!text.contains("home-of-the-owner"), "{text}");
+
+    for taken in [RULES_FILE, RULES_BACKUP_FILE] {
+        let other = machine.folder(&format!("taken-{taken}"), &[(taken, "mine")]);
+        let refused = service.export_rules(&other).unwrap_err();
+        assert!(matches!(refused, OrganizeError::Write(_)), "{refused}");
+        assert_eq!(
+            files(&other),
+            BTreeMap::from([(taken.to_owned(), "mine".to_owned())])
+        );
+    }
+
+    for protected in [&machine.home, &machine.cli_profile, &machine.product] {
+        let refused = service.export_rules(protected).unwrap_err();
+        assert!(matches!(refused, OrganizeError::Plan(_)), "{refused}");
+        assert!(files(protected).is_empty());
+    }
 }
