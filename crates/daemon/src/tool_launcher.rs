@@ -9,6 +9,7 @@ use ads_core::gate::{AbsPath, GatePolicy};
 use ads_core::tool_launch::{HostRules, process_env};
 use ads_ptyhost::wire::OpenParams;
 use std::collections::{BTreeMap, BTreeSet};
+use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 
 /// A validated work folder and its availability at startup.
@@ -25,6 +26,15 @@ pub struct ToolLauncher<C, X> {
     missing_workdir_aliases: BTreeSet<String>,
     claude_probe: C,
     codex_probe: X,
+    /// The role hook installed beside this program; whether it exists is checked at each opening.
+    role_hook: Option<String>,
+}
+
+fn role_hook() -> Option<String> {
+    let name = format!("{}{EXE_SUFFIX}", claude::ROLE_HOOK_PROGRAM);
+    let path = std::env::current_exe().ok()?.with_file_name(name);
+    let path = AbsPath::parse(path.to_str()?).ok()?;
+    Some(path.to_string())
 }
 
 /// `[env]` and `[workdirs]` are shared by every tool, so their errors name no tool.
@@ -157,6 +167,7 @@ impl<C, X> ToolLauncher<C, X> {
             missing_workdir_aliases: BTreeSet::new(),
             claude_probe,
             codex_probe,
+            role_hook: role_hook(),
         })
     }
 }
@@ -174,12 +185,12 @@ where
             .map(|(name, value)| (name.as_str(), value.as_str()));
         let opened = match request.harness.as_str() {
             claude::HARNESS_ID => {
-                claude::open_params(&self.claude, request, env, &self.claude_probe).map_err(
-                    |error| match error {
+                let hook = self.role_hook.as_deref();
+                claude::open_with_role(&self.claude, request, env, &self.claude_probe, hook)
+                    .map_err(|error| match error {
                         claude::LaunchError::Disabled => ApiError::HarnessNotConfigured,
                         _ => ApiError::Invalid,
-                    },
-                )
+                    })
             }
             codex::HARNESS_ID => codex::open_params(&self.codex, request, env, &self.codex_probe)
                 .map_err(|error| match error {
@@ -287,6 +298,48 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// Finds everything, except the role hook when false.
+    struct Found(bool);
+
+    impl claude::Probe for Found {
+        fn is_file(&self, path: &str) -> bool {
+            self.0 || !path.contains(claude::ROLE_HOOK_PROGRAM)
+        }
+        fn is_dir(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_role_reaches_the_host_with_the_hook_beside_the_daemon_or_not_at_all() {
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let overrides = format!(
+            "[workdirs]\nscratch = '{root}/work'\n[tools.claude]\nprogram = '{root}/bin/tool'\nrole = 'worker'\n"
+        );
+        let request = serde_json::from_value(serde_json::json!({
+            "_meta": {"idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE", "origin": "local"},
+            "session_id": "s1", "harness": "claude", "workdir_alias": "scratch",
+            "cols": 80, "rows": 24,
+        }))
+        .unwrap();
+        let prepare = |hook| {
+            ToolLauncher::from_toml_str(
+                &overrides,
+                HostRules::host(),
+                Vec::<(String, String)>::new(),
+                Found(hook),
+                codex::DiskProbe,
+            )
+            .unwrap()
+            .prepare(&request)
+        };
+        let opened = prepare(true).ok().unwrap();
+        let settings: serde_json::Value = serde_json::from_str(opened.args[1].as_str()).unwrap();
+        let command = &settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"];
+        assert_eq!(command.as_str(), Some(role_hook().unwrap().as_str()));
+        assert!(matches!(prepare(false), Err(ApiError::Invalid)));
     }
 
     #[test]

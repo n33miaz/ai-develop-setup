@@ -10,6 +10,9 @@ use ads_contracts::{
 use ads_core::budget::{BudgetDecision, Dimension};
 use ads_core::handoff::{ConsentError, HandoffPolicy};
 use ads_core::handoff_chain::{AppendError, ChainError, append_refusal_handoff};
+use ads_core::handoff_check::{CheckFailure, FileAccess};
+use ads_core::handoff_document::{HandoffDocument, HandoffInput, Location, NextStep, generate};
+use ads_core::handoff_proposal::{ProposalError, SessionState};
 use ads_core::refusal::{
     AcceptError, DEFAULT_POLICY, DetectError, Offer, RefusalPolicy, RouteContext, detected,
 };
@@ -123,6 +126,20 @@ impl Fixture {
         refusals: &[EventSessionRefusalDetectedV1Data],
         candidates: &[Candidate],
     ) -> Option<Offer> {
+        let document = document();
+        let state = state(Some(&document), &readable);
+        self.offer_with(refusal, handoff, refusals, candidates, &state)
+            .unwrap()
+    }
+
+    fn offer_with(
+        &self,
+        refusal: &RefusalPolicy,
+        handoff: &HandoffPolicy,
+        refusals: &[EventSessionRefusalDetectedV1Data],
+        candidates: &[Candidate],
+        state: &SessionState<'_>,
+    ) -> Result<Option<Offer>, ProposalError> {
         let profile = TaskProfile {
             kind: &self.kind,
             size: Size::Medium,
@@ -142,7 +159,49 @@ impl Fixture {
                 now_secs: 1_000,
                 budget: &self.budget,
             },
+            state,
         )
+    }
+}
+
+fn document() -> HandoffDocument {
+    let input = HandoffInput {
+        lineage: id("project-a"),
+        current_number: 1,
+        previous_document_id: None,
+        document_id: id("document-next"),
+        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z".to_owned()).unwrap(),
+        goal: "parser merged".to_owned(),
+        open_work: vec![],
+        next_step: NextStep {
+            action: "run the tests".to_owned(),
+            place: "crates/core".to_owned(),
+            check: "they pass".to_owned(),
+        },
+        decisions: vec![],
+        rules_in_force: vec![],
+        locations: vec![Location {
+            label: "notes".to_owned(),
+            place: "notes.md".to_owned(),
+        }],
+        recovery: "resume in the source session".to_owned(),
+    };
+    generate(&input).unwrap().0
+}
+
+fn readable(_: &str) -> FileAccess {
+    FileAccess::Readable
+}
+
+fn state<'a>(
+    document: Option<&'a HandoffDocument>,
+    access: &'a dyn Fn(&str) -> FileAccess,
+) -> SessionState<'a> {
+    SessionState {
+        number: 1,
+        previous_document_id: None,
+        document,
+        access,
     }
 }
 
@@ -1081,4 +1140,62 @@ fn an_acceptance_later_than_the_record_is_refused() {
         event["ts"] = json!("2030-01-02T03:04:11Z")
     });
     assert_record_refused(&record(), &late, ConsentError::AfterRecord);
+}
+
+#[test]
+fn an_offer_waits_for_a_document_that_passes_the_cold_check() {
+    let fixture = Fixture::new();
+    let refusals = [refusal("harness-a", "model-x")];
+    let offer = |state: &SessionState<'_>| {
+        fixture.offer_with(
+            &policy(DEFAULT_POLICY),
+            &handoff("propose"),
+            &refusals,
+            &catalog(),
+            state,
+        )
+    };
+    let document = document();
+
+    assert!(matches!(
+        offer(&state(None, &readable)),
+        Err(ProposalError::MissingDocument)
+    ));
+    let unreadable = |_: &str| FileAccess::Unreadable;
+    let Err(ProposalError::ColdCheck(failures)) = offer(&state(Some(&document), &unreadable))
+    else {
+        panic!("an unreadable file must withhold the offer");
+    };
+    assert_eq!(failures, [CheckFailure::UnreadableFile { file: 1 }]);
+
+    let mut later = state(Some(&document), &readable);
+    later.number = 2;
+    later.previous_document_id = Some(id("document-first"));
+    assert!(matches!(offer(&later), Err(ProposalError::OtherDocument)));
+
+    assert!(offer(&state(Some(&document), &readable)).unwrap().is_some());
+}
+
+#[test]
+fn without_an_offer_the_document_is_not_required() {
+    let fixture = Fixture::new();
+    let refusals = [refusal("harness-a", "model-x")];
+    let offer = |mode: &str, state: &SessionState<'_>| {
+        fixture.offer_with(
+            &policy(DEFAULT_POLICY),
+            &handoff(mode),
+            &refusals,
+            &catalog(),
+            state,
+        )
+    };
+
+    assert!(matches!(offer("off", &state(None, &readable)), Ok(None)));
+
+    let mut broken = state(None, &readable);
+    broken.number = 2;
+    assert!(matches!(
+        offer("off", &broken),
+        Err(ProposalError::MissingPredecessor)
+    ));
 }
