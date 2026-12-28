@@ -386,7 +386,8 @@ pub(crate) async fn an_enabled_queue_runs_a_task_and_moves_it_to_review() {
         ]
     );
     let task_id = events[1]["data"]["task_id"].as_str().unwrap();
-    assert_eq!(session_id, format!("{task_id}-1"));
+    let start_id = events[3]["id"].as_str().unwrap();
+    assert_eq!(session_id, format!("queue:{start_id}"));
     for (event, from, to) in [
         (&events[3], "queued", "running"),
         (&events[4], "running", "review"),

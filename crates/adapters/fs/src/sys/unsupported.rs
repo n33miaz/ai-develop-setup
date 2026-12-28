@@ -42,6 +42,10 @@ impl Node {
         match self.never {}
     }
 
+    pub fn modified(&self) -> io::Result<Option<i64>> {
+        match self.never {}
+    }
+
     pub fn volume(&self) -> io::Result<VolumeFacts> {
         match self.never {}
     }

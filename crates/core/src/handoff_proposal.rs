@@ -1,4 +1,4 @@
-//! Build the proposal of a handoff by context limit.
+//! Build the proposal of a handoff by context limit and gate every offer on its state document.
 
 use std::error::Error;
 use std::fmt;
@@ -53,6 +53,58 @@ impl Error for ProposalError {
     }
 }
 
+/// The state document of the session that would hand off, with its place in the chain.
+pub struct SessionState<'a> {
+    /// Number of the current session.
+    pub number: u64,
+    pub previous_document_id: Option<CommonIdV1>,
+    pub document: Option<&'a HandoffDocument>,
+    /// Answers for each file the document cites.
+    pub access: &'a dyn Fn(&str) -> FileAccess,
+}
+
+impl SessionState<'_> {
+    pub(crate) fn validate_chain_position(&self) -> Result<(), ProposalError> {
+        chain_position(self.number, self.previous_document_id.as_ref())
+    }
+
+    /// The document must belong to this session of the chain and pass [`cold_check`].
+    pub(crate) fn check(&self, policy: &HandoffPolicy) -> Result<(), ProposalError> {
+        check_document(
+            policy,
+            self.number,
+            self.previous_document_id.as_ref(),
+            self.document.ok_or(ProposalError::MissingDocument)?,
+            self.access,
+        )
+    }
+}
+
+fn chain_position(
+    number: u64,
+    previous_document_id: Option<&CommonIdV1>,
+) -> Result<(), ProposalError> {
+    validate_predecessor(number, previous_document_id).map_err(|error| match error {
+        PredecessorError::Unexpected => ProposalError::FirstWithPredecessor,
+        PredecessorError::Missing => ProposalError::MissingPredecessor,
+    })
+}
+
+fn check_document(
+    policy: &HandoffPolicy,
+    number: u64,
+    previous_document_id: Option<&CommonIdV1>,
+    document: &HandoffDocument,
+    access: impl Fn(&str) -> FileAccess,
+) -> Result<(), ProposalError> {
+    if number.checked_add(1) != Some(document.number)
+        || document.previous_document_id.as_ref() != previous_document_id
+    {
+        return Err(ProposalError::OtherDocument);
+    }
+    cold_check(document, policy, access).map_err(ProposalError::ColdCheck)
+}
+
 /// Data of `session.handoff_proposed:2`, or `None` when the policy does not propose a handoff for
 /// the measured context. An invalid pair of number and previous document is an error even then.
 ///
@@ -67,21 +119,18 @@ pub fn proposed(
     document: impl FnOnce() -> Option<HandoffDocument>,
     access: impl Fn(&str) -> FileAccess,
 ) -> Result<Option<EventSessionHandoffProposedV2Data>, ProposalError> {
-    validate_predecessor(number.get(), previous_document_id.as_ref()).map_err(
-        |error| match error {
-            PredecessorError::Unexpected => ProposalError::FirstWithPredecessor,
-            PredecessorError::Missing => ProposalError::MissingPredecessor,
-        },
-    )?;
+    chain_position(number.get(), previous_document_id.as_ref())?;
     let Some(usage) = usage.filter(|usage| proposes(policy, *usage)) else {
         return Ok(None);
     };
     let document = document().ok_or(ProposalError::MissingDocument)?;
-    if document.number != number.get() + 1 || document.previous_document_id != previous_document_id
-    {
-        return Err(ProposalError::OtherDocument);
-    }
-    cold_check(&document, policy, access).map_err(ProposalError::ColdCheck)?;
+    check_document(
+        policy,
+        number.get(),
+        previous_document_id.as_ref(),
+        &document,
+        access,
+    )?;
     let threshold = policy.context_threshold_pct();
     let measured = u128::from(usage.used) * 100 / u128::from(usage.capacity.get());
     // A proposal implies at least 1%, so only usage above the capacity needs a limit.

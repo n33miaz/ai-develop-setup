@@ -419,7 +419,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `max_store_gib`, `observation_days`, `log_days`, `backups_kept`, `max_body_bytes` e `spool_max_mib` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
 - **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. [ADR 0040](adr/0040-native-session-recorder.md): com `capture_mode = "allow"` (padrão), só pastas listadas são gravadas; nos dois modos a pasta de trabalho nunca é gravada; com `drop_mentions = true` (padrão), o texto que a cita é descartado (`capture_decision`). Testes em `crates/core/tests/memory_layers.rs`.
 - **Plano B.** Manter `recorder.enabled = false`.
-- **O que falta.** O gravador ([`ads-memory hook`](../crates/memory-cli/README.md)) existe, mas `hooks-print` e `health` ainda não estão prontos; o executável do daemon não roda a conferência semanal; a comparação de caminhos não resolve links simbólicos.
+- **O que falta.** O gravador ([`ads-memory hook`](../crates/memory-cli/README.md)), `hooks-print` e `health` existem, mas o instalador ainda não traz o programa; o executável do daemon não roda a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 
 ## Contas por pasta de perfil
 

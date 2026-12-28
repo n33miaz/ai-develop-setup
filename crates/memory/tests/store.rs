@@ -719,23 +719,57 @@ fn a_folder_held_by_another_handle_is_waited_for() {
     assert_waited_for("folder", &path, held);
 }
 
+/// Whether this process has a lock on the file, as SQLite takes them. Asks each open file for its
+/// own locks: `/proc/locks` comes in parts, and skips a held one when others go away in between.
+#[cfg(target_os = "linux")]
+fn is_locked(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let file = format!(":{} ", fs::metadata(path).unwrap().ino());
+    fs::read_dir("/proc/self/fdinfo").unwrap().any(|open| {
+        // Other tests close their files meanwhile.
+        let info = fs::read_to_string(open.unwrap().path()).unwrap_or_default();
+        info.lines().any(|line| {
+            line.starts_with("lock:") && line.contains(" POSIX ") && line.contains(&file)
+        })
+    })
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn opening_twice_keeps_the_locks_of_the_first() {
-    use std::os::unix::fs::MetadataExt;
     let path = database();
     let _first = open(&path);
-    let file = format!(":{} ", fs::metadata(&path).unwrap().ino());
-    let process = format!(" {} ", std::process::id());
-    let locked = || {
-        let locks = fs::read_to_string("/proc/locks").unwrap();
-        locks
-            .lines()
-            .any(|lock| lock.contains(&file) && lock.contains(&process))
-    };
-    assert!(locked(), "the first store holds the file");
+    assert!(is_locked(&path), "the first store holds the file");
     drop(open(&path));
-    assert!(locked(), "after the second one");
+    assert!(is_locked(&path), "after the second one");
+    drop(fs::File::open(&path).unwrap());
+    assert!(!is_locked(&path), "closing any handle releases them");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_held_lock_is_seen_while_others_are_released() {
+    const THREADS: usize = 4;
+    let ready = std::sync::Barrier::new(THREADS);
+    let look = || {
+        let path = database();
+        let _store = open(&path);
+        let others: Vec<_> = (0..32)
+            .map(|index| fs::File::create(sibling(&path, &format!("-{index}"))).unwrap())
+            .collect();
+        ready.wait();
+        let missed = (0..200).filter(|_| {
+            others.iter().for_each(|other| other.lock().unwrap());
+            others.iter().for_each(|other| other.unlock().unwrap());
+            !is_locked(&path)
+        });
+        missed.count()
+    };
+    let missed: usize = std::thread::scope(|scope| {
+        let looks: Vec<_> = (0..THREADS).map(|_| scope.spawn(look)).collect();
+        looks.into_iter().map(|look| look.join().unwrap()).sum()
+    });
+    assert_eq!(missed, 0, "a held lock was not seen");
 }
 
 #[test]
