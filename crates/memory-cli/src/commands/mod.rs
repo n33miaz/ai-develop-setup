@@ -12,6 +12,7 @@ pub mod search;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use ads_core::memory_layers::{BackupError, CaptureEvent, MemoryLayersPolicy};
 use ads_memory::backup::CopyError;
 use ads_memory::recovery::{Code, RecoveryError};
 use ads_memory::store::{Filter, MemoryError, Store};
-use ads_private_dir::{ControlDir, LeftName};
+use ads_private_dir::ControlDir;
 use serde::Deserialize;
 use serde::de::value::{Error, StrDeserializer};
 use serde_json::Value;
@@ -360,7 +361,7 @@ fn copy_failure(
 const REMOVE_IT: &str = "nothing removes it later, so remove it yourself";
 
 /// A line on a file that a failed removal left in `folder` under a new name.
-fn left_note(name: &LeftName, folder: &str) -> String {
+fn left_note(name: impl Display, folder: &str) -> String {
     format!("\nThe file {name} was left in {folder}: {REMOVE_IT}.")
 }
 

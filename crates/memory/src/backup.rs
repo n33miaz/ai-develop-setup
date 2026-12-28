@@ -542,8 +542,9 @@ fn check_free(folder: &ControlDir, name: &str) -> Result<(), CopyError> {
 /// Writes all of `source` to the new file `name`, which appears only after it was reopened and
 /// checked. `change` says what it has other than `source`: its mark, or no sealed key. `written`
 /// runs on each attempt, before the checks; `ready`, after them, with the open copy, and before the
-/// file gets its name; `flush`, after that. After an error other than `NotUndone` or `BothLeft`
-/// there is no new file.
+/// file gets its name. `named` runs after that, with what became of the temporary name, and only it
+/// decides whether an error takes the new file away. After any other error than `NotUndone` there is
+/// none.
 ///
 /// Only the temporary file of this call is removed. One that an interrupted call left has nothing
 /// but its name to tell it from a file of the person, so it stays.
@@ -554,13 +555,13 @@ fn publish(
     change: impl Fn(&mut Contents),
     written: impl Fn(&Path),
     ready: impl FnOnce(&Connection, &Contents) -> Result<(), CopyError>,
-    flush: impl FnOnce(&ControlDir) -> io::Result<()>,
+    named: impl FnOnce(&Part<'_>, Result<(), CopyError>) -> Result<(), CopyError>,
 ) -> Result<Contents, CopyError> {
     check_free(folder, name)?;
     let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let file = format!("{name}.{}-{stamp}.tmp", std::process::id());
     let mut part = Part::new(folder, &file);
-    let named = fill(source, &mut part, change, written).and_then(|(copy, contents)| {
+    let made = fill(source, &mut part, change, written).and_then(|(copy, contents)| {
         ready(&copy, &contents)?;
         // Windows gives no other name to a file that is open.
         drop(copy);
@@ -569,14 +570,9 @@ fn publish(
         Ok(contents)
     });
     let removed = part.remove();
-    let contents = match (named, removed) {
-        (Ok(contents), Ok(())) => contents,
-        (Ok(_), Err(error)) => return part.undo(name, error),
-        (Err(error), removed) => return Err(removed.err().unwrap_or(error)),
-    };
-    match flush(folder) {
-        Ok(()) => Ok(contents),
-        Err(error) => part.undo(name, io_error(error).into()),
+    match made {
+        Ok(contents) => named(&part, removed).map(|()| contents),
+        Err(error) => Err(removed.err().unwrap_or(error)),
     }
 }
 
@@ -618,15 +614,23 @@ fn fill(
 /// A store that was restored, reopened and compared with its copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
+    /// Where the store is, also when a link in the given path leads elsewhere by now.
+    pub path: PathBuf,
     pub events: u64,
     /// The key was put into the vault, which had none.
     pub key_stored: bool,
+    /// `false` when the system did not confirm that the name of the new file is on the disk.
+    pub flushed: bool,
+    /// The temporary file of this restore, when it could not be removed. No later call removes it.
+    pub left: Option<String>,
 }
 
 /// Where the memory key is, and what an empty entry may receive.
 pub struct KeyEntry<'a> {
     pub vault: &'a dyn Vault,
     pub name: SecretName,
+    /// What the provider that opens the restored store calls the key: `KeyId::as_str`.
+    pub key_id: &'a str,
     /// Whether the empty entry may receive this key: not while something waits for the store that
     /// it does not open. Asked while `KEY_LOCK` is held.
     pub admits: &'a dyn Fn(&Secret) -> bool,
@@ -635,15 +639,18 @@ pub struct KeyEntry<'a> {
 /// Restores `copy` to the new file `target`, in a private folder of the user. The memory key is
 /// the one of `entry` or, with `code`, the one sealed in the copy; then an empty entry receives it,
 /// if it admits it. `code` is the one that was current when the copy was made. A copy of a store whose
-/// key has another name than `entry` is refused with `OtherKeyName`.
+/// key has another name than `KeyEntry::key_id` is refused with `OtherKeyName`.
 ///
 /// Nothing is written before the copy and the key are checked. An existing file or another key
 /// in the vault is refused and stays as it was. After an error there is neither a new file nor a
 /// new key; `NotUndone` says when one of them could not be removed. The exception is the key while
-/// there is something under the name of `target` itself, taken meanwhile or not removed: it stays, because
-/// that store may depend on it, and a new try accepts it. When that name cannot be looked at, the
-/// key stays and the answer is `NotUndone`. A process that is killed may leave a `.tmp` file, which
-/// nothing removes later, or the key; the same call then works.
+/// something else took the name of `target` meanwhile: it stays, because that store may depend on it,
+/// and a new try accepts it. When that name cannot be looked at, the key stays and the answer is
+/// `NotUndone`. A process that is killed may leave a `.tmp` file, which nothing removes later, or the
+/// key; the same call then works.
+///
+/// Once the new file has its name, a recorder may write to it, so this removes neither the file nor
+/// the key, and what fails is told in `Restored`: `flushed` and `left`.
 ///
 /// `home` is the private folder of the user. In it, `target` may only be the usual place of the
 /// store. One restore runs in it at a time: another one waits for a short time and is refused with
@@ -675,6 +682,7 @@ fn restore_with(
     let KeyEntry {
         vault,
         name,
+        key_id,
         admits,
     } = *entry;
     let (folder, file) = place(target, home)?;
@@ -683,7 +691,7 @@ fn restore_with(
     let (source, mut checked) = open_copy(copy)?;
     let change = |new: &mut Contents| new.mark = APPLICATION_ID;
     change(&mut checked);
-    check_key_name(&checked.key, &name.as_str())?;
+    check_key_name(&checked.key, key_id)?;
     let _alone = lock::hold(home, RESTORE_LOCK).map_err(lock_error)?;
     let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
@@ -712,7 +720,7 @@ fn restore_with(
         if *restored != checked {
             return Err(CopyError::Damaged);
         }
-        check_restorable(copy, &restored.key, &name.as_str(), &EntryKey(&key))?;
+        check_restorable(copy, &restored.key, key_id, &EntryKey(&key))?;
         // Read again: another process may have put a key there meanwhile.
         match read()? {
             Some(held) => Ok(
@@ -729,18 +737,26 @@ fn restore_with(
     };
     let folder = hold(folder)?;
     check_held_place(&folder, file, home)?;
-    let result = publish(&source, &folder, file, change, |_| {}, ready, flush);
-    // A store under that name, of another process or not removed, may depend on the key.
-    // When that cannot be told, the key stays too, and the answer says so.
+    // Outside Linux, nothing tells it any more once a link in the given path changed.
+    let real = folder.real_path().map_err(io_error)?;
+    let (mut flushed, mut left) = (false, None);
+    let named = |part: &Part<'_>, removed: Result<(), CopyError>| {
+        left = removed.err().map(|error| match error {
+            CopyError::NotUndone(Some(left)) => left.to_string(),
+            _ => part.name.to_owned(),
+        });
+        flushed = flush(&folder).is_ok();
+        Ok(())
+    };
+    let result = publish(&source, &folder, file, change, |_| {}, ready, named);
+    // Whoever took that name meanwhile may depend on the key. When that cannot be told, the key
+    // stays too, and the answer says so.
     if result.is_err() && stored.get() {
         match folder.has_entry(file) {
             Ok(false) if vault.remove(name).is_ok() => {}
             Ok(true) => {}
             _ => {
-                let named = matches!(
-                    result,
-                    Err(CopyError::NotUndone(Some(_)) | CopyError::BothLeft(..))
-                );
+                let named = matches!(result, Err(CopyError::NotUndone(Some(_))));
                 let error = result.err().filter(|_| named);
                 return Err(error.unwrap_or(CopyError::NotUndone(None)));
             }
@@ -748,7 +764,10 @@ fn restore_with(
     }
     Ok(Restored {
         events: result?.events as u64,
+        path: folder.current_path().unwrap_or(real).join(file),
         key_stored: stored.get(),
+        flushed,
+        left,
     })
 }
 
@@ -868,10 +887,14 @@ impl Store {
             },
             written,
             |copy, new| check_restorable(copy, &new.key, self.key.0.as_str(), &*self.keys),
-            |folder| {
-                folder.sync_directory()?;
-                path = folder.current_path()?.join(&name);
-                Ok(())
+            // Nobody opens a copy as a store, so one that is not whole on the disk can go.
+            |part, removed| {
+                let flushed = removed.and_then(|()| {
+                    folder.sync_directory().map_err(io_error)?;
+                    path = folder.current_path().map_err(io_error)?.join(&name);
+                    Ok(())
+                });
+                flushed.or_else(|error| part.undo(&name, error))
             },
         );
         let copy = copy?;

@@ -107,6 +107,7 @@ fn read(fixture: &Fixture, copy: &Path) -> Vec<Record> {
     let entry = KeyEntry {
         vault: &fixture.vault,
         name: SecretName::MemoryKey,
+        key_id: "memory-key",
         admits: &|_| false,
     };
     restore(&fixture.folder(), copy, &target, &entry, None).unwrap();

@@ -107,6 +107,7 @@ pub fn restore_to(copy: &Path, target: &Path) -> Result<Restored, CopyError> {
     let entry = KeyEntry {
         vault: &KeyVault,
         name: SecretName::MemoryKey,
+        key_id: "memory-key",
         admits: &|_| false,
     };
     restore(&home(), copy, target, &entry, None)

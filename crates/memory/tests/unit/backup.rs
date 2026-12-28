@@ -337,6 +337,7 @@ fn entry(vault: &dyn Vault) -> KeyEntry<'_> {
     KeyEntry {
         vault,
         name: SecretName::MemoryKey,
+        key_id: "memory-key",
         admits: &|_| true,
     }
 }
@@ -376,74 +377,27 @@ fn restored(
     (result, stored)
 }
 
-/// Only a file that is there keeps the key without a word.
+/// The undoing removes the file that was copied, not another that has its name by then.
 #[test]
-fn a_name_that_cannot_be_looked_at_is_reported_as_not_undone() {
-    let from = copy_with_code("look");
-    let folder = folder("look-restored");
-    let look = |failure: Option<io::ErrorKind>| {
-        restored(&from, &folder.join("memory.db"), move |_| {
-            HAS_ENTRY_FAILURE.with(|next| *next.borrow_mut() = failure.map(io::Error::from));
-            Err(io::Error::other("synthetic"))
-        })
-    };
-    for failure in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
-        let (result, stored) = look(Some(failure));
-        assert_eq!(
-            result.unwrap_err(),
-            CopyError::NotUndone(None),
-            "{failure:?}"
-        );
-        assert!(stored, "{failure:?}");
-    }
-    let (result, stored) = look(None);
-    assert_eq!(
-        result.unwrap_err(),
-        MemoryError::Storage(StorageError::Io).into()
-    );
-    assert!(!stored);
-    remove(&folder);
-    from.2.iter().for_each(|folder| remove(folder));
-}
-
-/// The undoing removes the file that was restored, not another that has its name by then.
-#[test]
-fn a_file_that_replaced_the_restored_one_stays() {
-    let from = copy_with_code("replaced");
-    let folder = folder("replaced-restored");
-    let target = folder.join("memory.db");
-    let (result, stored) = restored(&from, &target, |_| {
-        fs::remove_file(&target).unwrap();
-        fs::write(&target, "mine").unwrap();
-        Err(io::Error::other("synthetic"))
+fn a_file_that_replaced_the_copy_stays() {
+    let (home, copies) = (folder("replaced-store"), folder("replaced-copies"));
+    let store = open(&home.join("memory.db"));
+    let copy = copies.join(copy_name(0).unwrap());
+    let replaced = copy.clone();
+    BEFORE_REMOVE.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || {
+            fs::remove_file(&replaced).unwrap();
+            fs::write(&replaced, "mine").unwrap();
+            let failure = io::Error::other("synthetic");
+            ads_private_dir::SYNC_DIRECTORY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        }));
     });
-    assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"mine"[..]));
-    assert_eq!(
-        (result.unwrap_err(), stored),
-        (CopyError::NotUndone(None), true)
-    );
-    remove(&folder);
-    from.2.iter().for_each(|folder| remove(folder));
-}
-
-/// Only the database may depend on the key, not a file that SQLite keeps beside it.
-#[test]
-fn a_file_beside_the_database_does_not_keep_the_key() {
-    let from = copy_with_code("beside");
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let folder = folder("beside-restored");
-        let beside = folder.join(format!("memory.db{suffix}"));
-        let (result, stored) = restored(&from, &folder.join("memory.db"), |_| {
-            fs::write(&beside, "mine").unwrap();
-            Err(io::Error::other("synthetic"))
-        });
-        let failed = MemoryError::Storage(StorageError::Io);
-        assert_eq!(result.unwrap_err(), failed.into(), "{suffix}");
-        assert!(!stored, "{suffix}");
-        assert_eq!(fs::read(&beside).unwrap(), b"mine");
-        remove(&folder);
-    }
-    from.2.iter().for_each(|folder| remove(folder));
+    let refused = store.backup(&policy(&copies), PROFILE, None, 0);
+    assert_eq!(refused.unwrap_err(), CopyError::NotUndone(None));
+    assert_eq!(fs::read(&copy).unwrap(), b"mine");
+    drop(store);
+    remove(&home);
+    remove(&copies);
 }
 
 /// A file of the same name in the other folder is not the one that was restored.
@@ -458,51 +412,15 @@ fn a_link_that_changes_during_the_restore_does_not_move_it() {
             let failure = Err(io::Error::other("synthetic"));
             if fails { failure } else { Ok(()) }
         });
-        assert_eq!((result.is_err(), stored), (fails, !fails), "{result:?}");
-        let expected: &[&str] = if fails { &[] } else { &["memory.db"] };
-        assert_eq!(names(&links.first), expected);
+        let restored = result.unwrap();
+        assert_eq!((restored.flushed, stored), (!fails, true));
+        let made = links.first.join("memory.db").canonicalize().unwrap();
+        assert_eq!(restored.path.canonicalize().unwrap(), made);
+        assert_eq!(names(&links.first), ["memory.db"]);
         let other = fs::read(links.second.join("memory.db")).unwrap();
         assert_eq!(other, b"mine");
     }
     from.2.iter().for_each(|folder| remove(folder));
-}
-
-#[test]
-fn the_key_stays_while_the_restored_file_does() {
-    let (copy, code, [home, copies]) = copy_with_code("stays");
-    let private = ControlDir::open_user_owned(&home, false).unwrap();
-    for removable in [true, false] {
-        let restored = folder("stays-restored");
-        let target = restored.join("memory.db");
-        let vault = OneKey::default();
-        let result = restore_with(
-            &private,
-            &copy,
-            &target,
-            &entry(&vault),
-            Some(&code),
-            |_| {
-                if !removable {
-                    // A folder in its place cannot be removed as a file.
-                    fs::remove_file(&target).unwrap();
-                    fs::create_dir(&target).unwrap();
-                }
-                Err(io::Error::other("synthetic"))
-            },
-        );
-        let error = result.unwrap_err();
-        assert_eq!(error == CopyError::NotUndone(None), !removable, "{error:?}");
-        assert_eq!(target.exists(), !removable);
-        assert_eq!(vault.0.borrow().is_some(), !removable);
-        if !removable {
-            fs::remove_dir(&target).unwrap();
-        }
-        remove(&restored);
-    }
-    // Windows does not remove a folder that is held.
-    drop(private);
-    remove(&home);
-    remove(&copies);
 }
 
 /// The first restore stops where its lock on the key is neither exclusive nor shared, until the
@@ -727,6 +645,8 @@ fn a_restore_keeps_the_left_name_when_the_key_stays() {
     let from = copy_with_code("named");
     let folder = folder("named-restored");
     fail_after_the_move();
+    let failure = io::ErrorKind::Other.into();
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
     // Once the temporary name is about to go, the target can no longer be looked at.
     BEFORE_REMOVE.with(|next| {
         *next.borrow_mut() = Some(Box::new(|| {

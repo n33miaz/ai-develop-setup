@@ -13,7 +13,8 @@ use ads_storage::StorageError;
 use serde_json::json;
 
 use super::{
-    Args, FAILED, REFUSED, Report, ask_code, copy_failure, failure, store_place, unbuffered_input,
+    Args, FAILED, REFUSED, Report, ask_code, copy_failure, failure, left_note, store_place,
+    unbuffered_input,
 };
 use crate::hook::{FOLDER_REFUSED, MemoryKey, NoKey, Setup, policy};
 use crate::spool;
@@ -78,27 +79,37 @@ pub fn restore(
     let entry = KeyEntry {
         vault: setup.vault,
         name,
+        key_id: &name.as_str(),
         admits: &|key| MemoryKey::of(key).is_some_and(|key| spool::admits(&home, &key)),
     };
     let waiting = spool::pending(&home);
     let restored = backup::restore(&home, Path::new(copy), &target, &entry, code.as_ref());
     let restored = restored.map_err(report)?;
-    let path = target.display().to_string();
+    let path = restored.path.display().to_string();
     let key = if restored.key_stored {
         "The memory key was put into the vault."
     } else {
         "The vault already had the memory key."
     };
-    let text = format!(
+    let mut text = format!(
         "Restored store: {path}\n{} events in it. {key}\n\
          Events that were deleted after the copy was made are there again.",
         restored.events
     );
+    if !restored.flushed {
+        text += "\nThe store can be used, but the system did not confirm yet that it is on the disk: \
+            keep the copy, and look for the store again after the next start of the computer.";
+    }
+    if let Some(name) = &restored.left {
+        text += &left_note(name, FOLDER);
+    }
     let fields = json!({
         "path": path,
         "events": restored.events,
         "key_stored": restored.key_stored,
         "deleted_after_copy_restored": true,
+        "flushed": restored.flushed,
+        "left": restored.left.as_slice(),
     });
     Ok(args.done(text, fields, waiting))
 }

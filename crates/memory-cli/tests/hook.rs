@@ -546,6 +546,7 @@ fn entry(vault: &dyn Vault) -> backup::KeyEntry<'_> {
     backup::KeyEntry {
         vault,
         name: SecretName::MemoryKey,
+        key_id: "memory-key",
         admits: &|_| true,
     }
 }

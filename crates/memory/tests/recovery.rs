@@ -7,11 +7,12 @@ use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::backup::{CopyError, KeyEntry, Restored};
 use ads_memory::recovery::{Code, NewCode, RecoveryError};
 use ads_memory::store::{MemoryError, Store};
-use ads_private_dir::ControlDir;
+use ads_private_dir::{AFTER_REAL_PATH, ControlDir, HAS_ENTRY_FAILURE};
 use ads_storage::StorageError;
 use common::*;
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -92,6 +93,7 @@ fn restore_in(
     let entry = KeyEntry {
         vault,
         name,
+        key_id: "memory-key",
         admits: &|_| true,
     };
     ads_memory::backup::restore(&home, copy, target, &entry, code)
@@ -461,13 +463,90 @@ fn a_failure_between_the_steps_leaves_no_new_file() {
     // Whoever took it may depend on the key.
     assert_eq!(vault.key().as_deref(), Some(&KEY[..]));
 
-    // The folder cannot be flushed after the file got its name.
+    // The final name cannot be given.
     let (vault, folder) = (TestVault::default(), private_folder());
     let failure = std::io::Error::other("synthetic");
-    ads_private_dir::SYNC_DIRECTORY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    ads_private_dir::LINK_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
     let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
     assert!(matches!(result.unwrap_err(), CopyError::Memory(_)));
     assert!(names(&folder).is_empty() && vault.key().is_none());
+}
+
+/// Cuts every file of `folder` in the `at`th look at a folder from now.
+fn cut_at(at: u32, folder: PathBuf) {
+    let act = move || match at {
+        1 => names(&folder)
+            .iter()
+            .for_each(|name| fs::write(folder.join(name), "").unwrap()),
+        _ => cut_at(at - 1, folder),
+    };
+    AFTER_REAL_PATH.with(|next| *next.borrow_mut() = Some(Box::new(act)));
+}
+
+/// The new file is damaged at each point where the restore looks at its folder.
+#[test]
+fn a_file_that_is_damaged_before_its_final_name_leaves_nothing() {
+    let (_, copy, code) = copied();
+    let mut damaged = 0;
+    for at in 1.. {
+        let (vault, folder) = (TestVault::default(), private_folder());
+        cut_at(at, folder.clone());
+        let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+        if AFTER_REAL_PATH
+            .with(|next| next.borrow_mut().take())
+            .is_some()
+        {
+            break;
+        }
+        match result {
+            // It was still empty.
+            Ok(restored) => assert_eq!(restored.events, 2, "{at}"),
+            Err(_) => {
+                assert!(names(&folder).is_empty() && vault.key().is_none(), "{at}");
+                damaged += 1;
+            }
+        }
+    }
+    assert!(damaged > 0);
+}
+
+/// Only a file that has the name of the store keeps the key without a word.
+#[test]
+fn a_name_that_cannot_be_looked_at_is_reported_as_not_undone() {
+    let (_, copy, code) = copied();
+    for failure in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        let folder = private_folder();
+        let vault = TestVault::acting(move || {
+            HAS_ENTRY_FAILURE.with(|next| *next.borrow_mut() = Some(failure.into()));
+            Err(VaultError::Unavailable)
+        });
+        let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+        assert_eq!(
+            result.unwrap_err(),
+            CopyError::NotUndone(None),
+            "{failure:?}"
+        );
+        assert!(names(&folder).is_empty() && vault.key().is_some());
+    }
+}
+
+/// Only the database may depend on the key, not a file that SQLite keeps beside it.
+#[test]
+fn a_file_beside_the_database_does_not_keep_the_key() {
+    let (_, copy, code) = copied();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let folder = private_folder();
+        let beside = folder.join(format!("memory.db{suffix}"));
+        let made = beside.clone();
+        let vault = TestVault::acting(move || {
+            fs::write(&made, "mine").unwrap();
+            Ok(())
+        });
+        let result = restore(&copy, &folder.join("memory.db"), &vault, NAME, Some(&code));
+        assert_eq!(result.unwrap_err(), CopyError::Exists, "{suffix}");
+        assert!(vault.key().is_none(), "{suffix}");
+        assert_eq!(fs::read(&beside).unwrap(), b"mine");
+    }
 }
 
 #[test]

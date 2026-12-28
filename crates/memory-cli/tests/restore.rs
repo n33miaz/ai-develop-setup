@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::backup::KeyEntry;
 use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::recovery::Code;
 use ads_memory::store::{Record, Store};
@@ -173,6 +174,8 @@ fn with_the_key_in_the_vault_no_code_is_asked_for_and_deleted_events_are_back() 
         "events": 1,
         "key_stored": false,
         "deleted_after_copy_restored": true,
+        "flushed": true,
+        "left": [],
         "waiting": 0,
     });
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
@@ -770,4 +773,145 @@ fn the_recorder_opens_every_store_that_the_command_restores() {
         ("memory-1", FAILED, None, None),
     ];
     assert_eq!(found, expected);
+}
+
+/// The program of the library restores its own copy: the entry of its vault has one name, and its
+/// provider answers for another.
+#[test]
+fn a_program_restores_the_copy_of_a_store_with_its_own_names() {
+    let source = source_named("memory-1");
+    for own_key in [None, Some(NAMED_KEY.to_vec())] {
+        let new = Fixture::empty();
+        *new.vault.key.lock().unwrap() = own_key;
+        let entry = KeyEntry {
+            vault: &new.vault,
+            name: SecretName::MemoryKey,
+            key_id: "memory-1",
+            admits: &|_| true,
+        };
+        let code = Code::parse(&source.code).unwrap();
+        let (home, target) = (new.folder(), new.root.join("restored").join("own.db"));
+        let restored =
+            ads_memory::backup::restore(&home, &source.copy, &target, &entry, Some(&code));
+        assert_eq!(restored.map(|restored| restored.events), Ok(1));
+        let wait = std::time::Duration::from_secs(5);
+        let keys = Box::new(Named("memory-1"));
+        let store = Store::open_existing(&target, &home, keys, Box::new(|_| None), wait).unwrap();
+        let events = store.session("session-1").unwrap();
+        assert_eq!((events.len(), &*events[0].body), (1, SENTINEL));
+    }
+}
+
+/// Runs `act` when the restored store has its name; the flush of its folder then fails.
+fn fail_the_flush_after(act: impl FnOnce() + 'static) {
+    let hook = move || {
+        act();
+        let failure = std::io::Error::other("synthetic");
+        ads_private_dir::SYNC_DIRECTORY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+    };
+    // The temporary name is removed just after the final one was given.
+    ads_private_dir::BEFORE_REMOVE.with(|next| *next.borrow_mut() = Some(Box::new(hook)));
+}
+
+const NOT_CONFIRMED: &str = "did not confirm yet that it is on the disk";
+
+#[test]
+fn an_event_that_is_stored_before_the_flush_fails_stays() {
+    let source = source();
+    let new = Rc::new(Fixture::new(&format!("{ISOLATION}{QUICK}")));
+    *new.vault.key.lock().unwrap() = key(&source.fixture);
+    let outcome = Rc::new(RefCell::new(None));
+    let (recorder, seen) = (new.clone(), outcome.clone());
+    fail_the_flush_after(move || {
+        *seen.borrow_mut() = Some(recorder.hook(&prompt(FOLDER, "meanwhile")));
+    });
+    let answer = without_code(&new, &[source.copy.to_str().unwrap()]);
+    assert_eq!(outcome.take(), Some(Outcome::Stored));
+    assert!(new.database().exists(), "the event is gone: {answer:?}");
+    assert!(new.stored().iter().any(|event| event.body == "meanwhile"));
+    let (code, printed, text) = answer;
+    assert_eq!((code, printed), (DONE, true), "{text}");
+    assert!(text.contains(NOT_CONFIRMED), "{text}");
+}
+
+#[test]
+fn a_store_and_its_new_key_stay_together_when_the_flush_fails() {
+    let source = source();
+    let new = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+    fail_the_flush_after(|| ());
+    let copy = source.copy.to_str().unwrap();
+    let typed = format!("{}\n", source.code);
+    let (code, printed, text) = typing(&new, &[copy, "--json"], &typed);
+    assert_eq!((code, printed), (DONE, true), "{text}");
+    let fields: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (&fields["flushed"], &fields["key_stored"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(key(&new), key(&source.fixture));
+    assert_eq!(new.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(new.stored().len(), 2);
+}
+
+/// On Unix the new store has both names for a moment.
+#[cfg(unix)]
+#[test]
+fn a_temporary_name_that_stays_is_told_and_the_store_is_kept() {
+    let source = source();
+    let new = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+    *new.vault.key.lock().unwrap() = key(&source.fixture);
+    ads_private_dir::BEFORE_REMOVE.with(|next| {
+        *next.borrow_mut() = Some(Box::new(|| {
+            let failure = std::io::ErrorKind::PermissionDenied.into();
+            ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+        }));
+    });
+    let copy = source.copy.to_str().unwrap();
+    let (code, _, text) = without_code(&new, &[copy, "--json"]);
+    assert_eq!(code, DONE, "{text}");
+    let fields: Value = serde_json::from_str(&text).unwrap();
+    let left = fields["left"][0].as_str().unwrap();
+    assert!(new.home.join(left).is_file(), "{text}");
+    assert_eq!(new.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+    assert_eq!(new.stored().len(), 2);
+}
+
+/// The store stays in the folder that was opened, wherever the link of the argument leads later.
+#[cfg(unix)]
+#[test]
+fn the_answer_names_the_folder_where_the_store_is() {
+    let source = source();
+    for json in [false, true] {
+        let new = Fixture::empty();
+        *new.vault.key.lock().unwrap() = key(&source.fixture);
+        let root = new.root.canonicalize().unwrap();
+        let [first, second, link] = ["first", "second", "link"].map(|name| root.join(name));
+        for folder in [&first, &second] {
+            fs::create_dir(folder).unwrap();
+            ads_private_dir::ControlDir::open_user_owned(&folder.join("sub"), true).unwrap();
+        }
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let changed = link.clone();
+        ads_private_dir::BEFORE_REMOVE.with(|next| {
+            *next.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&changed).unwrap();
+                std::os::unix::fs::symlink(second, &changed).unwrap();
+            }));
+        });
+        let to = link.join("sub/new.db");
+        let mut args = vec![source.copy.to_str().unwrap(), "--to", to.to_str().unwrap()];
+        args.extend(json.then_some("--json"));
+        let (code, _, text) = without_code(&new, &args);
+        assert_eq!(code, DONE, "{text}");
+        let made = first.join("sub/new.db");
+        assert!(made.is_file() && !to.exists());
+        let shown = if json {
+            let fields: Value = serde_json::from_str(&text).unwrap();
+            fields["path"].as_str().unwrap().to_owned()
+        } else {
+            let line = text.lines().next().unwrap();
+            line.strip_prefix("Restored store: ").unwrap().to_owned()
+        };
+        assert_eq!(Path::new(&shown), made);
+    }
 }
