@@ -12,6 +12,9 @@ fn main() -> ExitCode {
         Some("hook") => hook::shielded(|| hook::run(&args)),
         Some("spool") => spool::run(&args),
         Some("hooks-print") => hooks_print::run(&args),
+        Some("hooks") if args.first().is_some_and(|arg| arg == "print") => {
+            hooks_print::run(&args[1..])
+        }
         Some("search") => commands::run(commands::search::answer, &args),
         Some("export") => commands::run(commands::export::answer, &args),
         Some("delete") => commands::run(commands::delete::answer, &args),
