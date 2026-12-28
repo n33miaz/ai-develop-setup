@@ -1,0 +1,6 @@
+# Valor gravado em [tui] status_line do config.toml do Codex.
+# false não acrescenta nada; um valor já gravado ainda pode ser desfeito.
+enabled = true
+# Itens nativos, na ordem da linha. A chave substitui o padrão da ferramenta
+# (model-with-reasoning, context-remaining, current-dir), por isso modelo e pasta seguem aqui.
+items = ["model-with-reasoning", "context-used", "context-window-size", "current-dir"]
