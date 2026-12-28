@@ -19,7 +19,7 @@ use ads_contracts::{RecordOrganizePlanV1, RecordOrganizePlanV1MovesItem as Move}
 use ads_core::organize::{self as planner, Entry, EntryKind, OrganizePolicy};
 
 use crate::disk::{Disk, Probe};
-use crate::fence::{Fence, FenceBinding, FenceError, Kind};
+use crate::fence::{Fence, FenceBinding, FenceError, Kind, check_name};
 use crate::limits::Limits;
 use crate::reason::{Reason, Stop};
 use crate::survey::{Seen, list, list_past, open_listed};
@@ -114,6 +114,34 @@ impl Organizer {
     pub fn with_probe(mut self, probe: Box<dyn Probe + Send>) -> Self {
         self.probe = Some(probe);
         self
+    }
+
+    /// Writes `bytes` as the new file `name` of the chosen folder, and then as its copy
+    /// `backup`. Neither may exist: nothing is overwritten, and a name already taken is
+    /// refused before the first write.
+    pub fn publish(&mut self, name: &str, backup: &str, bytes: &[u8]) -> Result<(), Stop> {
+        let fence = self.fence.open()?;
+        let files = [vec![name.to_owned()], vec![backup.to_owned()]];
+        for rel in &files {
+            check_name(&rel[0])?;
+            if fence.locate(rel)?.entry.is_some() {
+                return Err(Stop::new(Reason::DestinationTaken, fence.text_of(rel)));
+            }
+        }
+        let mut disk = Disk {
+            fence: &fence,
+            floor: &[],
+            private: None,
+            work: 0,
+            probe: self
+                .probe
+                .as_deref_mut()
+                .map(|probe| probe as &mut (dyn Probe + 'static)),
+            limits: &self.limits,
+            laid: Vec::new(),
+            holding: None,
+        };
+        files.iter().try_for_each(|rel| disk.write_new(rel, bytes))
     }
 
     /// Runs `plan` in the chosen folder. `policy` is the trusted one the plan is judged

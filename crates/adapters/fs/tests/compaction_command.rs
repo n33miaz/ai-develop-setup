@@ -29,6 +29,12 @@ impl Case {
         case.write("instructions.toml", INSTRUCTIONS);
         case.write("hook.exe", "hook");
         case.write("compactor.exe", "compactor");
+        #[cfg(unix)]
+        for program in ["hook.exe", "compactor.exe"] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(case.path(program), mode).unwrap();
+        }
         case.scan(0, &[], "compactor");
         case
     }
@@ -82,6 +88,17 @@ impl Case {
     }
 
     fn command(&self, role: &str, work: String, confirm: Option<&str>) -> Result<String, String> {
+        self.with(role, work, confirm, &[])
+    }
+
+    /// The command with some of its options given other values.
+    fn with(
+        &self,
+        role: &str,
+        work: String,
+        confirm: Option<&str>,
+        others: &[(&str, String)],
+    ) -> Result<String, String> {
         let mut args = vec!["enable".to_owned(), "--role".to_owned(), role.to_owned()];
         for (option, value) in [
             ("--policy", self.text("policy.toml")),
@@ -94,6 +111,8 @@ impl Case {
             ("--work-folder", work),
             ("--telemetry-off", "COMPACT_TELEMETRY=0".to_owned()),
         ] {
+            let other = others.iter().find(|(name, _)| *name == option);
+            let value = other.map_or(value, |(_, other)| other.clone());
             args.extend([option.to_owned(), value]);
         }
         if let Some(code) = confirm {
@@ -102,11 +121,19 @@ impl Case {
         run(&args)
     }
 
+    fn other(&self, option: &str, value: String) -> Result<String, String> {
+        self.with("executor", self.work(), None, &[(option, value)])
+    }
+
     fn undo(&self, confirm: Option<&str>) -> Result<String, String> {
+        self.undo_from("receipt.json", confirm)
+    }
+
+    fn undo_from(&self, receipt: &str, confirm: Option<&str>) -> Result<String, String> {
         let mut args = vec![
             "undo".to_owned(),
             "--receipt".to_owned(),
-            self.text("receipt.json"),
+            self.text(receipt),
         ];
         if let Some(code) = confirm {
             args.extend(["--confirm".to_owned(), code.to_owned()]);
@@ -225,4 +252,126 @@ fn a_work_folder_that_links_into_a_restricted_one_is_refused() {
     let error = case.enable_in(link.to_str().unwrap()).unwrap_err();
     assert!(error.contains("RestrictedFolder"), "{error}");
     case.assert_untouched();
+}
+
+/// A link to a folder, which needs no privilege on either system.
+fn folder_link(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(windows)]
+    common::junction(link, target);
+    #[cfg(not(windows))]
+    assert!(common::symlink(link, target));
+}
+
+#[test]
+fn a_restricted_folder_not_yet_made_behind_a_link_is_refused() {
+    let case = Case::new("command-future");
+    let alias = case.sandbox.path("alias");
+    folder_link(&alias, &case.sandbox.dir("open"));
+    case.restrict(alias.join("future").to_str().unwrap());
+    let error = case.enable("executor", None).unwrap_err();
+    assert!(error.contains("RestrictedFolder"), "{error}");
+    case.assert_untouched();
+}
+
+#[test]
+fn a_code_shown_for_other_settings_is_not_accepted() {
+    let case = Case::new("command-state");
+    let code = code_of(&case.enable("executor", None).unwrap());
+    let edited = MINE.replace('x', "y");
+    case.write("settings.json", &edited);
+    let error = case.enable("executor", Some(&code)).unwrap_err();
+    assert!(error.contains("--confirm"), "{error}");
+    let found = fs::read_to_string(case.path("settings.json")).unwrap();
+    assert_eq!(found, edited);
+}
+
+#[test]
+fn a_code_of_an_undo_does_not_undo_another_file() {
+    let case = Case::new("command-target");
+    let code = code_of(&case.enable("executor", None).unwrap());
+    case.enable("executor", Some(&code)).unwrap();
+    // A second file with the same bytes before and after.
+    let enabled = fs::read_to_string(case.path("settings.json")).unwrap();
+    case.write("other.json", &enabled);
+    case.write("other.json.antes-copy", MINE);
+    let text = fs::read_to_string(case.path("receipt.json")).unwrap();
+    let mut receipt: serde_json::Value = serde_json::from_str(&text).unwrap();
+    receipt["file"] = case.text("other.json").into();
+    receipt["backup"] = case.text("other.json.antes-copy").into();
+    case.write("other-receipt.json", &receipt.to_string());
+
+    let code = code_of(&case.undo(None).unwrap());
+    let error = case
+        .undo_from("other-receipt.json", Some(&code))
+        .unwrap_err();
+    assert!(error.contains("--confirm"), "{error}");
+    let found = fs::read_to_string(case.path("other.json")).unwrap();
+    assert_eq!(found, enabled);
+}
+
+#[test]
+fn a_program_that_cannot_run_is_refused() {
+    let case = Case::new("command-program");
+    case.write("hook.data", "hook");
+    case.write("compactor.data", "compactor");
+    for (option, file) in [("--hook", "hook.data"), ("--compactor", "compactor.data")] {
+        let error = case.other(option, case.text(file)).unwrap_err();
+        assert!(error.contains(option), "{error}");
+    }
+}
+
+#[test]
+fn a_failed_write_keeps_the_reserved_receipt() {
+    let case = Case::new("command-reserved");
+    let code = code_of(&case.enable("executor", None).unwrap());
+    let settings = case.path("settings.json");
+    let writable = fs::metadata(&settings).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&settings, read_only).unwrap();
+    if fs::File::options().write(true).open(&settings).is_ok() {
+        eprintln!("SKIPPED: this user writes read-only files");
+        fs::set_permissions(&settings, writable).unwrap();
+        return;
+    }
+    let result = case.enable("executor", Some(&code));
+    fs::set_permissions(&settings, writable).unwrap();
+    let error = result.unwrap_err();
+    assert!(case.path("receipt.json").exists(), "{error}");
+    assert!(error.contains(&case.text("receipt.json")), "{error}");
+}
+
+#[test]
+fn a_receipt_is_not_made_through_a_linked_folder() {
+    let case = Case::new("command-receipt-link");
+    let tool = case.sandbox.dir(".codex");
+    let link = case.sandbox.path("receipts");
+    folder_link(&link, &tool);
+    let receipt = link.join("receipt.json").to_str().unwrap().to_owned();
+    let others = [("--receipt", receipt)];
+    let code = code_of(&case.with("executor", case.work(), None, &others).unwrap());
+    let result = case.with("executor", case.work(), Some(&code), &others);
+    assert!(result.is_err(), "{result:?}");
+    assert!(!tool.join("receipt.json").exists());
+    case.assert_untouched();
+}
+
+#[test]
+fn a_login_file_is_not_read_as_an_input() {
+    let case = Case::new("command-login");
+    let code = code_of(&case.enable("executor", None).unwrap());
+    case.enable("executor", Some(&code)).unwrap();
+    for (option, content) in [
+        ("--policy", "policy.toml"),
+        ("--instructions", "instructions.toml"),
+        ("--scan", "scan.toml"),
+        ("--compactor", "compactor.exe"),
+    ] {
+        fs::copy(case.path(content), case.path("auth.json")).unwrap();
+        let error = case.other(option, case.text("auth.json")).unwrap_err();
+        assert!(error.contains("LoginFile"), "{option}: {error}");
+    }
+    fs::copy(case.path("receipt.json"), case.path("auth.json")).unwrap();
+    let error = case.undo_from("auth.json", None).unwrap_err();
+    assert!(error.contains("LoginFile"), "{error}");
 }

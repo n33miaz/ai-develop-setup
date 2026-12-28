@@ -11,16 +11,18 @@ const BOM: char = '\u{feff}';
 /// Why a document was left alone. No variant carries any of its content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {
-    /// The document is not strict JSON with an object at the top.
+    /// The document is not strict JSON with an object at the top, or not valid TOML.
     Unreadable,
     /// A key on the path appears twice.
     DuplicateKey,
-    /// A parent of the key holds something other than an object.
+    /// A parent of the key holds something other than an object (a table, in TOML).
     NotAnObject,
     /// The key holds a value other than the expected one.
     ForeignValue,
-    /// The path is empty or the value is not JSON.
+    /// The path or the value cannot be used in this format.
     InvalidRequest,
+    /// Adding or removing whole lines cannot make the change (TOML inline tables).
+    UnsupportedLayout,
 }
 
 /// Returns the document with `path` set to `value`, or `None` when it already holds that value.

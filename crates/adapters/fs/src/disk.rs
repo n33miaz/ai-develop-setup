@@ -250,7 +250,7 @@ impl Disk<'_> {
     /// Writes the new file `rel`; an existing entry is never opened. Three steps: create it
     /// (exclusively), write it, have it on disk. A failure after the first one leaves the
     /// file there, and says so: `Unconfirmed`, never "not created".
-    fn write_new(&mut self, rel: &[String], bytes: &[u8]) -> Result<(), Stop> {
+    pub(crate) fn write_new(&mut self, rel: &[String], bytes: &[u8]) -> Result<(), Stop> {
         self.guard(rel)?;
         let mutation = Mutation::WriteFile(self.fence.path_of(rel));
         self.announce(&mutation)?;

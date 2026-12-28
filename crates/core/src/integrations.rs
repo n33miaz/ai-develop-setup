@@ -1,6 +1,8 @@
 //! Optional third-party integrations: a registry and a pure enable decision.
 //! Every integration is off by default. Nothing is downloaded, installed or run here.
+//! The status-line change is text in, text out: no settings file is read or written.
 
+use crate::settings_key::{KeyError, add_key, remove_key};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -101,6 +103,7 @@ pub enum Blocker {
     ClaudeOnly,
     ExistingStatusLine,
     StatusLineGroupTaken,
+    NotStatusLine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +182,60 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
         disclosures.push(item.maintenance_notice.clone());
     }
     Decision::Enable { disclosures }
+}
+
+const STATUS_LINE_KEY: &[&str] = &["statusLine"];
+
+/// Outcome of enabling a status-line integration in a settings document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusLineEnable {
+    Off,
+    /// `document` is `None` when it already held the value: the caller did not write it
+    /// and must not remove it later.
+    Enable {
+        disclosures: Vec<String>,
+        document: Option<String>,
+    },
+    Blocked(Vec<Blocker>),
+}
+
+/// Runs [`decide`] and, only if allowed, adds `value` as `statusLine` to `document`.
+///
+/// A different `statusLine` in the document counts as existing, whatever the request says.
+pub fn enable_status_line(
+    registry: &Registry,
+    req: &EnableRequest<'_>,
+    document: &str,
+    value: &str,
+) -> Result<StatusLineEnable, KeyError> {
+    if !req.wants_enabled {
+        return Ok(StatusLineEnable::Off);
+    }
+    if registry.get(req.id).is_some_and(|i| !i.status_line_group) {
+        return Ok(StatusLineEnable::Blocked(vec![Blocker::NotStatusLine]));
+    }
+    let mut req = req.clone();
+    let changed = match add_key(document, STATUS_LINE_KEY, value) {
+        Ok(changed) => changed,
+        Err(KeyError::ForeignValue) => {
+            req.existing_status_line = true;
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(match decide(registry, &req) {
+        Decision::Off => StatusLineEnable::Off,
+        Decision::Blocked(blockers) => StatusLineEnable::Blocked(blockers),
+        Decision::Enable { disclosures } => StatusLineEnable::Enable {
+            disclosures,
+            document: changed,
+        },
+    })
+}
+
+/// Takes back the `statusLine` written by [`enable_status_line`]; `None` if it is already gone.
+pub fn disable_status_line(document: &str, written: &str) -> Result<Option<String>, KeyError> {
+    remove_key(document, STATUS_LINE_KEY, written)
 }
 
 #[cfg(test)]

@@ -2,13 +2,13 @@
 
 Linha de comando da memória: o binário `ads-memory`, sobre a biblioteca [`ads-memory`](../memory/README.md).
 
-Estado: `main` distribui todos os comandos; `hook`, `hooks-print`, `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup` e `restore` têm comportamento.
+Estado: `main` distribui todos os comandos; `hook`, `hooks print`, `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup` e `restore` têm comportamento.
 
 | Comando | Trabalho | Hoje |
 |---|---|---|
 | `hook` | Recebe um evento da ferramenta (`--tool claude` ou `codex`). | Implementado e testado; o cofre só existe no Windows, e nos outros sistemas o evento aceito é contado e descartado. |
 | `spool` | Leva ao banco os eventos que o `hook` deixou em espera. | Avisa e sai com 2. |
-| `hooks-print` | Mostra a configuração dos ganchos para o dono colar (`--tool claude` ou `codex`); nunca a instala. | Implementado e testado ([abaixo](#configuração-dos-ganchos)); o instalador ainda não põe o programa no caminho impresso. |
+| `hooks print` | Mostra a configuração dos ganchos para o dono colar (`--tool claude` ou `codex`); nunca a instala. `hooks-print` é um apelido, com a mesma saída. | Implementado e testado ([abaixo](#configuração-dos-ganchos)); o instalador ainda não põe o programa no caminho impresso. |
 | `search`, `export`, `delete`, `prune`, `health`, `recovery-code`, `backup`, `restore` | Comandos do dono, um módulo cada em `src/commands`. | Implementados e testados ([abaixo](#comandos-do-dono)); sem cofre, saem com 3. |
 | `import` | Comando do dono, no mesmo lugar. | Avisa e sai com 2. |
 
@@ -39,7 +39,7 @@ O p95 varia bastante entre execuções numa máquina em uso. O processo medido �
 
 ## Configuração dos ganchos
 
-`ads-memory hooks-print --tool codex` escreve na saída padrão um JSON com um grupo por evento nativo da ferramenta:
+`ads-memory hooks print --tool codex` escreve na saída padrão um JSON com um grupo por evento nativo da ferramenta:
 
 ```json
 {

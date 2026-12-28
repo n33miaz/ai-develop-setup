@@ -65,7 +65,12 @@ fn a_command_of_the_owner_reports_on_standard_error() {
         let error = String::from_utf8(output.stderr).expect("utf-8");
         assert_eq!(output.status.code(), Some(2), "{name}");
         assert!(output.stdout.is_empty(), "{name}");
-        assert!(error.contains(&format!("usage: ads-memory {name}")));
+        let shown = if name == "hooks-print" {
+            "hooks print"
+        } else {
+            name
+        };
+        assert!(error.contains(&format!("usage: ads-memory {shown}")));
         assert!(!error.contains("synthetic-secret"));
     }
     for args in [

@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, de};
 use crate::budget::BudgetDecision;
 use crate::device::{DeviceRefusal, check_owner_device};
 use crate::handoff::{Consent, ConsentError, Decision, HandoffPolicy, check_consent_record};
+use crate::handoff_proposal::{ProposalError, SessionState};
 use crate::routing::{self, Candidate, QuotaObservation, Route, RoutingPolicy, TaskProfile};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/refusal.toml");
@@ -161,6 +162,8 @@ impl RefusalPolicy {
 
     /// `refusals` holds every refusal of the same work, oldest first; the last one triggers the offer.
     /// A harness and model that already refused is never offered again.
+    /// `None` when there is nothing to offer. When there is, the document in `state` must pass the
+    /// cold check first; an invalid number and previous document is an error even without an offer.
     pub fn offer(
         &self,
         handoff: &HandoffPolicy,
@@ -168,13 +171,17 @@ impl RefusalPolicy {
         owner_id: CommonIdV1,
         refusals: &[EventSessionRefusalDetectedV1Data],
         context: &RouteContext<'_>,
-    ) -> Option<Offer> {
-        let last = refusals.last()?;
+        state: &SessionState<'_>,
+    ) -> Result<Option<Offer>, ProposalError> {
+        state.validate_chain_position()?;
+        let Some(last) = refusals.last() else {
+            return Ok(None);
+        };
         if !self.enabled
             || handoff.evaluate(Trigger::ModelRefusal, None, Consent::Pending) != Decision::Propose
             || matches!(context.budget, BudgetDecision::Stop(_))
         {
-            return None;
+            return Ok(None);
         }
 
         let refused = |route: &Route| {
@@ -214,9 +221,10 @@ impl RefusalPolicy {
         }
         alternatives.truncate(usize::from(self.max_alternatives));
         if alternatives.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(Offer {
+        state.check(handoff)?;
+        Ok(Some(Offer {
             handoff_id,
             source_session_id: last.session_id.clone(),
             owner_id,
@@ -229,7 +237,7 @@ impl RefusalPolicy {
                     route: candidate.route.clone(),
                 })
                 .collect(),
-        })
+        }))
     }
 }
 
