@@ -50,6 +50,17 @@ A API local ainda não expõe esses comandos: a composição está disponível e
 
 A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [defaults/api-adapter.toml](../../defaults/api-adapter.toml); um valor inválido impede a partida, e o erro aponta o campo, nunca o valor. Com `enabled = true`, a partida monta `api_calls::ApiCalls`: a configuração, a guarda de gasto e o transporte HTTPS que lê a chave do cofre do sistema. Desligado, nada é montado e o cofre não é lido. Nenhum comando da API local chama o fluxo ainda, e a guarda começa cada partida com nada gasto no mês ([risco](../../docs/risks.md#teto-mensal-recomeça-a-cada-partida-do-daemon)).
 
+## Proposta de passagem por contexto
+
+`handoff::ContextWatch` acompanha uma sessão ([ADR 0027](../../docs/adr/0027-session-handoff.md)). `observe` recebe o JSON de status que a ferramenta informou, mede o contexto com o [coletor](../adapters/collectors/README.md#medição-de-contexto) e, a partir de `context_threshold_pct` de [`defaults/handoff.toml`](../../defaults/handoff.toml), publica `session.handoff_proposed:2` no stream da sessão.
+
+- A proposta sai uma vez e só se repete depois de uma medição abaixo do limiar. Status sem os números não muda nada.
+- Sem documento de estado, ou com ele reprovado na conferência a frio, nada é publicado: `observe` devolve `Withheld` e a medição seguinte tenta de novo. Com `mode = "off"`, o documento nem é pedido.
+- Sessão que não está aberta neste daemon recebe `UnknownSession`.
+- Quem chama garante que o status é daquela sessão: o identificador de sessão no JSON é o da ferramenta, não o do produto.
+
+Só a composição em Rust existe: o executável ainda não a chama. Falta um canal que entregue o status ao daemon e quem gere o documento de estado.
+
 ## Abrir Claude ou Codex no navegador
 
 1. Na raiz do repositório, inicie o host de terminais em um terminal.

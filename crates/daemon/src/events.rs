@@ -235,6 +235,27 @@ impl EventLog {
         data: Value,
         cause: Option<&str>,
     ) -> Result<(), ApiError> {
+        self.append_versioned(session, &format!("{kind}:1"), data, cause)
+    }
+
+    /// Whether the session was opened here and its stream still takes events.
+    pub(crate) fn accepts(&self, session: &str) -> bool {
+        self.streams
+            .get(&format!("session/{session}"))
+            .is_some_and(|stream| {
+                let state = stream.state();
+                state.opened && !state.retired && state.invalid.is_none() && state.outcome.is_none()
+            })
+    }
+
+    /// Same as [`Self::append`], with the contract version in `kind` (`<name>:<version>`).
+    pub(crate) fn append_versioned(
+        &mut self,
+        session: &str,
+        kind: &str,
+        data: Value,
+        cause: Option<&str>,
+    ) -> Result<(), ApiError> {
         let name = format!("session/{session}");
         let seq = self
             .streams
@@ -243,7 +264,7 @@ impl EventLog {
             .checked_add(1)
             .filter(|s| *s <= 9_007_199_254_740_991)
             .ok_or(ApiError::Capacity)?;
-        let schema = format!("urn:ads:event:session.{kind}:1");
+        let schema = format!("urn:ads:event:session.{kind}");
         let ts = now_ts()?;
         let event = checked(
             &schema,

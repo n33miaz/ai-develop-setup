@@ -2,7 +2,11 @@
 
 Coleta, só em leitura, os dados de uso das ferramentas.
 
-Estado: só a linha de status abaixo; não há coleta de registros. Os registros que ele vai produzir já têm Schema (`record.usage_event`, `record.host_sample`), em [contracts/](../../../contracts/README.md).
+Estado: só a medição de contexto e a linha de status abaixo; não há coleta de registros. Os registros que ele vai produzir já têm Schema (`record.usage_event`, `record.host_sample`), em [contracts/](../../../contracts/README.md).
+
+## Medição de contexto
+
+`context::context_usage` lê o mesmo JSON de status e devolve os tokens usados e o tamanho da janela (`context_window_size`), para a [proposta de passagem do daemon](../../daemon/README.md#proposta-de-passagem-por-contexto). Sem um dos dois números não há medição. Como na linha de status, nenhum caminho do JSON é aberto.
 
 ## Linha de status
 
