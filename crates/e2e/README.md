@@ -24,4 +24,4 @@ O transporte delimita os quadros. Nos quadros de dados, os 10 bytes de cabeçalh
 
 ## Testes
 
-`cargo test -p ads-e2e`. O acordo de chaves dos testes é um substituto roteirizado, sem segurança: cobre ordem, formato, adulteração, repetição e chave errada nos dados, não a autenticação do handshake.
+`cargo test -p ads-e2e`. `tests/relay_stub.rs` leva os quadros em envelopes do relé por uma caixa postal em memória. O acordo de chaves dos testes é um substituto roteirizado, sem segurança: cobre ordem, formato, adulteração, repetição e chave errada nos dados, não a autenticação do handshake.
