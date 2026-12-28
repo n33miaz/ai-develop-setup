@@ -1,7 +1,8 @@
 //! Appends one event of the core for each call the role check denies or warns about, as a JSON
 //! line in a private folder. Nothing of a restricted folder is written, and in doubt nothing is.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,11 +23,15 @@ const PAUSE: Duration = Duration::from_millis(5);
 pub(crate) struct LogOptions {
     pub(crate) folder: Option<String>,
     pub(crate) instructions: Option<String>,
+    /// One of the two options is repeated or has no value.
+    pub(crate) invalid: bool,
 }
 
 /// Why an event was not written. It never carries the command or a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotLogged {
+    /// An option of the log is repeated or has no value.
+    Arguments,
     /// The restricted folders are unknown, so no call can be told from one of theirs.
     Instructions,
     /// The folder of the log is not an absolute private one that can be used.
@@ -38,6 +43,9 @@ pub enum NotLogged {
 /// Does nothing without `--events`, and for a call of a restricted folder.
 pub fn record(answer: &Answer, settings: &Settings) -> Result<(), NotLogged> {
     let options = settings.log();
+    if options.invalid {
+        return Err(NotLogged::Arguments);
+    }
     let Some(folder) = &options.folder else {
         return Ok(());
     };
@@ -88,9 +96,23 @@ fn append(folder: &Path, event: &RoleEvent) -> Result<(), NotLogged> {
     }
     let mut line = serde_json::to_string(event).or(Err(NotLogged::File))?;
     line.push('\n');
+    // A write that failed halfway leaves a line without its end.
+    if is_cut(&mut file).or(Err(NotLogged::File))? {
+        line.insert(0, '\n');
+    }
     file.seek(SeekFrom::End(0))
         .and_then(|_| file.write_all(line.as_bytes()))
         .or(Err(NotLogged::File))
+}
+
+fn is_cut(file: &mut File) -> io::Result<bool> {
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(false);
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    Ok(last != *b"\n")
 }
 
 fn folder_of(answer: &Answer, restricted: &[String]) -> Folder {
@@ -123,23 +145,57 @@ fn is_open(answer: &Answer, restricted: &[String]) -> Option<bool> {
         Target::Command(command) => {
             // By name, so that a relative or differently written path counts too.
             let text = command.replace('\\', "/").to_lowercase();
-            let named = folders
-                .iter()
-                .any(|folder| folder.last().is_none_or(|name| text.contains(name)));
-            let words: Vec<&str> = command
-                .split(|c: char| c.is_whitespace() || "\"'=;&|()<>".contains(c))
-                .filter(|word| !word.is_empty())
-                .collect();
-            let reached = || {
-                words.iter().any(|word| {
-                    let path = join(&cwd, Path::new(word));
-                    let found = path.and_then(|path| resolve(&path));
-                    found.is_some_and(|(path, _)| inside(&path))
-                })
+            // A shell also reads a name with escapes as the name without them.
+            let unescaped = command.replace('\\', "");
+            let plain = unescaped.to_lowercase();
+            let named = folders.iter().any(|folder| {
+                folder
+                    .last()
+                    .is_none_or(|name| text.contains(name) || plain.contains(name))
+            });
+            let words = words(command);
+            if named || words.len() > MAX_WORDS || words.iter().any(|word| changes_folder(word)) {
+                return Some(false);
+            }
+            let found = |word: &str| {
+                let path = join(&cwd, Path::new(word));
+                path.and_then(|path| resolve(&path))
+                    .map(|(path, _)| inside(&path))
             };
-            Some(!named && words.len() <= MAX_WORDS && !reached())
+            // A word that cannot be looked up may be inside; without its escapes a Windows path
+            // is no longer one, so only what is found counts there.
+            let reached = words
+                .iter()
+                .any(|word| *word != "/dev/null" && found(word).unwrap_or(true))
+                || self::words(&unescaped)
+                    .iter()
+                    .any(|word| found(word) == Some(true));
+            Some(!reached)
         }
     }
+}
+
+fn words(command: &str) -> Vec<&str> {
+    command
+        .split(|c: char| c.is_whitespace() || "\"'=;&|()<>".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// The words after it may be read from another folder than the current one.
+fn changes_folder(word: &str) -> bool {
+    let options = ["--git-dir", "--work-tree", "--directory", "--chdir"];
+    let commands = [
+        "cd",
+        "chdir",
+        "pushd",
+        "sl",
+        "set-location",
+        "push-location",
+    ];
+    word.starts_with("-C")
+        || options.contains(&word)
+        || commands.iter().any(|name| word.eq_ignore_ascii_case(name))
 }
 
 /// The components in lower case: a case that differs only hides more.

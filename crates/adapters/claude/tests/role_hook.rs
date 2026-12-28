@@ -144,7 +144,10 @@ impl Sandbox {
         let shipped = include_str!("../../../../defaults/instructions.toml").replace("\r\n", "\n");
         let empty = "\nrestricted_paths = []\n";
         assert!(shipped.contains(empty));
-        let list = format!("\nrestricted_paths = ['{}']\n", sandbox.path("restricted"));
+        let list = format!(
+            "\nrestricted_paths = [{}]\n",
+            json!(sandbox.path("restricted"))
+        );
         let text = shipped.replace(empty, &list);
         fs::write(sandbox.0.join("instructions.toml"), text).unwrap();
         sandbox
@@ -315,4 +318,63 @@ fn a_log_that_cannot_be_written_leaves_the_answer_unchanged() {
         assert!(error.contains(why), "{options:?}: {error}");
     }
     assert_eq!(sandbox.log(), "");
+}
+
+#[test]
+fn a_bad_logging_option_stops_the_log_but_not_the_check() {
+    let push = call("Bash", json!({"command": "git push origin main"}));
+    let expected = run(&["--role", "worker"], &push).0;
+    assert!(expected.is_some());
+    let cases: [&[&str]; 3] = [
+        &["--events"],
+        &["--events", "a", "--events", "b"],
+        &["--instructions", "a", "--instructions", "b"],
+    ];
+    for options in cases {
+        let args = [&["--role", "worker"], options].concat();
+        let (answer, error) = run(&args, &push);
+        assert_eq!(answer, expected, "{options:?}");
+        assert!(
+            error.contains("not logged: Arguments"),
+            "{options:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn calls_that_may_reach_a_restricted_folder_unnamed_are_not_recorded() {
+    let sandbox = Sandbox::new("unnamed");
+    for command in [
+        r"cat restric\ted/a.rs && git push origin main",
+        "cd sub && git push origin main",
+        "git -C sub push origin main",
+        "git -C //server/share push origin main",
+        "cat //server/share/a.rs && git push origin main",
+    ] {
+        let input = json!({"command": command});
+        let (answer, error) = sandbox.run("worker", "work", "Bash", input);
+        assert!(answer.is_some(), "{command}");
+        assert_eq!(error, "", "{command}");
+        assert_eq!(sandbox.log(), "", "{command}");
+    }
+}
+
+#[test]
+fn an_event_after_a_cut_line_starts_on_its_own_line() {
+    let sandbox = Sandbox::new("cut");
+    let push = json!({"command": "git push origin main"});
+    assert!(
+        sandbox
+            .run("worker", "work", "Bash", push.clone())
+            .0
+            .is_some()
+    );
+    let file = sandbox.0.join("events").join(LOG);
+    let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
+    file.write_all(b"{\"at\":1").unwrap();
+    drop(file);
+    assert!(sandbox.run("worker", "work", "Bash", push).0.is_some());
+    let log = sandbox.log();
+    let last = log.lines().last().unwrap();
+    assert!(serde_json::from_str::<RoleEvent>(last).is_ok(), "{log}");
 }

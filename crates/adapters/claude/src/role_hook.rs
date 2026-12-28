@@ -45,13 +45,24 @@ impl Settings {
         let mut log = LogOptions::default();
         let mut args = args.into_iter();
         while let Some(name) = args.next() {
-            let value = args.next().ok_or(Skipped::Arguments)?;
+            let value = args.next();
+            let logging = match name.as_str() {
+                "--events" => Some(&mut log.folder),
+                "--instructions" => Some(&mut log.instructions),
+                _ => None,
+            };
+            if let Some(option) = logging {
+                match value {
+                    Some(value) if option.is_none() => *option = Some(value),
+                    _ => log.invalid = true,
+                }
+                continue;
+            }
+            let value = value.ok_or(Skipped::Arguments)?;
             let option = match name.as_str() {
                 "--role" => &mut role,
                 "--can-publish" => &mut can_publish,
                 "--policy" => &mut policy,
-                "--events" => &mut log.folder,
-                "--instructions" => &mut log.instructions,
                 _ => return Err(Skipped::Arguments),
             };
             if option.replace(value).is_some() {

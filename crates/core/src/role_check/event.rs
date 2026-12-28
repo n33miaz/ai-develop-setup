@@ -128,6 +128,10 @@ fn first_words(command: &str, max: usize) -> String {
     let mut words: Vec<&str> = command[..end].split_ascii_whitespace().collect();
     // The last word may be cut, or end the command.
     words.pop();
+    // What follows one of these names a folder, also when it has no separator.
+    if let Some(at) = words.iter().position(|word| names_a_folder(word)) {
+        words.truncate(at + 1);
+    }
     let mut kept = String::new();
     for word in words {
         let space = usize::from(!kept.is_empty());
@@ -140,6 +144,19 @@ fn first_words(command: &str, max: usize) -> String {
         kept.push_str(word);
     }
     kept
+}
+
+fn names_a_folder(word: &str) -> bool {
+    let options = ["-C", "--git-dir", "--work-tree", "--directory", "--chdir"];
+    let commands = [
+        "cd",
+        "chdir",
+        "pushd",
+        "sl",
+        "set-location",
+        "push-location",
+    ];
+    options.contains(&word) || commands.iter().any(|name| word.eq_ignore_ascii_case(name))
 }
 
 /// `*.rs` for a Rust file: folders and names of files may identify someone. Empty when the
