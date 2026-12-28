@@ -4,7 +4,7 @@ Lista de ações que só o dono pode fazer (aprovar um pedido de administrador, 
 
 ## Comandos
 
-`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX] | --check-pr-merged DONO/REPO#N | --check-issue-closed DONO/REPO#N]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff`, `notify`, `scheduled` ou `schedule register|remove [--dry-run|--yes]`.
+`python tools/inbox.py` com `add TEXT [--priority P] [--due AAAA-MM-DD] [--check-path PATH [--check-pattern REGEX] | --check-pr-merged DONO/REPO#N | --check-issue-closed DONO/REPO#N | --check-label DONO/REPO#N RÓTULO | --check-milestone-closed DONO/REPO#N | --check-registry-key CHAVE --check-registry-value NOME [--check-registry-data DADO] | --check-feature NOME]`, `done ID`, `drop ID`, `list [--all] [--json]`, `render`, `check`, `handoff`, `notify`, `scheduled` ou `schedule register|remove [--dry-run|--yes]`.
 
 `--config`, `--store`, `--markdown` e `--lock` vêm antes do comando. `add`, `done`, `drop`, `render` e `check` importam primeiro as edições do arquivo e depois o renderizam; `list` considera as edições sem gravar o armazenamento nem o markdown. `check` fecha os itens cuja condição passou (ver [Condições](#condições)). Código de saída: 0 ok, 1 recusa ou falha, 2 erro de uso.
 
@@ -18,11 +18,24 @@ Cada item aceita no máximo uma. Todas são avaliadas fora da trava.
 | `--check-path PATH --check-pattern REGEX` | O arquivo contém a expressão regular. |
 | `--check-pr-merged DONO/REPO#N` | O pull request foi juntado (fechado sem junção não conta). |
 | `--check-issue-closed DONO/REPO#N` | A issue está fechada, qualquer que seja o motivo. |
+| `--check-label DONO/REPO#N RÓTULO` | A issue ou o pull request tem o rótulo (sem diferenciar maiúsculas). |
+| `--check-milestone-closed DONO/REPO#N` | O milestone de número `N` (o da URL) está fechado. |
+| `--check-registry-key CHAVE --check-registry-value NOME` | O valor existe no registro do Windows. |
+| o mesmo, com `--check-registry-data DADO` | O valor é igual a `DADO`. |
+| `--check-feature NOME` | O recurso opcional do Windows está habilitado. |
 
 - As condições do GitHub consultam `github.com` pelo `gh` (`gh api`, só leitura), com argumentos fixos, sem shell, sem janela e com limite de `check.gh_timeout_seconds` por chamada. Repositório e número são validados antes de cada chamada. O login é o do próprio `gh`; a ferramenta não lê credenciais.
 - `gh` ausente, sem login, lento demais ou com resposta inesperada (inclusive um número de pull request numa condição de issue): o item continua aberto, `check` e `scheduled` dizem o motivo na saída de erro e saem com código 1. Os demais itens são avaliados normalmente.
 - As chamadas são em série. Muitas condições com a rede parada podem passar de `schedule.time_limit_minutes`, e então a execução agendada é encerrada sem fechar nada.
-- Uma versão anterior desta ferramenta recusa um armazenamento que tenha condições do GitHub, mesmo em itens já fechados, sem gravar nada.
+- Uma versão anterior desta ferramenta recusa um armazenamento que tenha um tipo de condição que ela não conhece, mesmo em itens já fechados, sem gravar nada.
+
+Registro e recursos opcionais são só leitura, nunca pedem elevação e só existem no Windows:
+
+- `CHAVE` começa por `HKLM`, `HKCU`, `HKCR`, `HKU` ou `HKCC` (ou o nome longo), como em `HKCU\Software\Exemplo`. `NOME` vazio (`""`) é o valor padrão da chave. A visão lida é a de `check.registry_view`.
+- Texto (`REG_SZ`, `REG_EXPAND_SZ` sem expandir variáveis) é comparado exatamente; `REG_DWORD` e `REG_QWORD`, como número, decimal ou `0x`. Outros tipos só permitem conferir a existência. Chave ou valor ausente é condição não cumprida.
+- Chave e valor que casam com `check.denied_path_pattern` são recusados (isso inclui chaves com `auth` no nome). O valor lido não é gravado nem exibido; `DADO` fica em texto puro no armazenamento.
+- `NOME` do recurso é o nome interno (por exemplo `Microsoft-Windows-Subsystem-Linux`), consultado na classe CIM `Win32_OptionalFeature` por um Windows PowerShell sem janela, com limite de `check.feature_timeout_seconds`.
+- Quando não dá para avaliar (fora do Windows, acesso negado sem elevação, tipo não comparável, recurso desconhecido ou em estado indefinido, consulta com falha), o item continua aberto e `check` e `scheduled` dizem `state unknown` com o motivo, com código 1.
 
 ## Bloco para passagem de sessão
 
@@ -122,6 +135,8 @@ Padrões em [`defaults/inbox.toml`](../defaults/inbox.toml); use `--config` para
 | `schedule.interval_minutes` | 60 | Intervalo entre execuções; de 1 a 1439. |
 | `schedule.time_limit_minutes` | 10 | Duração máxima de uma execução antes de o Windows encerrá-la; de 1 a 1439. |
 | `check.max_file_bytes` | 1048576 | Bytes lidos numa condição de conteúdo. |
-| `check.denied_path_pattern` | ver o TOML | Caminhos que a condição nunca lê. |
+| `check.denied_path_pattern` | ver o TOML | Caminhos e valores de registro que a condição nunca lê. |
 | `check.gh_command` | `["gh"]` | Programa do GitHub CLI e argumentos que vêm antes dos fixos; arquivos `.bat` e `.cmd` são recusados. |
 | `check.gh_timeout_seconds` | 20 | Espera por cada consulta ao GitHub; de 1 a 120. |
+| `check.registry_view` | `64` | Visão do registro lida: `64` ou `32`. |
+| `check.feature_timeout_seconds` | 30 | Espera por cada consulta de recurso opcional; de 1 a 300. |
