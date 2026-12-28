@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_facts as facts
 
 EXT = ".exe" if os.name == "nt" else ""
+GOLDEN = Path(__file__).resolve().parent.parent / "crates/core/tests/golden/machine-facts.json"
 
 
 def make_tool(folder, name):
@@ -212,6 +214,18 @@ class ComposeTests(TempDirTest):
         with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
             self.assertEqual(facts.main(argv), 0)
         return stdout.buffer.getvalue()
+
+    def test_composition_matches_the_cases_shared_with_the_core(self):
+        for case in json.loads(GOLDEN.read_text(encoding="utf-8")):
+            with self.subTest(case["name"]):
+                sheet = self.root / "absent.md"
+                if case["sheet"] is not None:
+                    sheet = self.sheet
+                    sheet.write_bytes(case["sheet"].encode())
+                config = "[sheet]\nmax_bytes = %d\n[prompt]\ninject = %s\n" % (
+                    case["max_bytes"], json.dumps(case["inject"]))
+                out = self.compose(case["kind"], case["prompt"].encode(), sheet, config=config)
+                self.assertEqual(out.decode(), case["expected"].replace("{sheet}", str(sheet)))
 
     def test_executor_prompt_gets_the_full_block(self):
         self.assertEqual(self.compose("executor"), b"Do the task.\n\n# Machine facts\n- one\n- two\n")
