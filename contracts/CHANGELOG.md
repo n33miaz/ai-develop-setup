@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2026-12-28
+
+- Contrato novo (`:1`): registro `record.graph`, o documento do grafo do espaço de trabalho: nós, arestas por índice e contadores do que ficou de fora. Ainda sem produtor nem comando.
+
 ## 2026-12-26
 
 - Contratos novos (`:1`): registro `record.inbox-counts`, com as contagens da caixa de entrada por urgência e idade, comando `inbox.get`, só com `_meta`, e a resposta `inbox.get.response`, com o registro ou `null`. O texto dos itens fica de fora.

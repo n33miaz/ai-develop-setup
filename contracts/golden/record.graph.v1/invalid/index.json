@@ -1,0 +1,58 @@
+{
+  "01-unknown-node-kind.json": {
+    "rule": "O tipo do nó é um dos tipos do núcleo.",
+    "keyword": "enum",
+    "instancePath": "/nodes/1/kind"
+  },
+  "02-unknown-edge-kind.json": {
+    "rule": "O tipo da aresta é um dos tipos do núcleo.",
+    "keyword": "enum",
+    "instancePath": "/edges/0/kind"
+  },
+  "03-negative-index.json": {
+    "rule": "A aresta aponta para um nó pelo índice.",
+    "keyword": "minimum",
+    "instancePath": "/edges/0/from"
+  },
+  "04-id-as-endpoint.json": {
+    "rule": "A aresta leva o índice do nó, não o id.",
+    "keyword": "type",
+    "instancePath": "/edges/0/to"
+  },
+  "05-missing-counter.json": {
+    "rule": "Todo contador de omissão é obrigatório.",
+    "keyword": "required",
+    "instancePath": "/omitted",
+    "params": {
+      "missingProperty": "edges_over_limit"
+    }
+  },
+  "06-parent-source-path.json": {
+    "rule": "O caminho de origem não sobe de pasta.",
+    "keyword": "not",
+    "instancePath": "/nodes/1/source_path"
+  },
+  "07-absolute-source-path.json": {
+    "rule": "O caminho de origem é relativo.",
+    "keyword": "pattern",
+    "instancePath": "/nodes/1/source_path"
+  },
+  "08-null-size.json": {
+    "rule": "Campo que falta é omitido, não nulo.",
+    "keyword": "type",
+    "instancePath": "/nodes/1/size"
+  },
+  "09-empty-id.json": {
+    "rule": "Todo nó tem um id.",
+    "keyword": "minLength",
+    "instancePath": "/nodes/5/id"
+  },
+  "10-unknown-field.json": {
+    "rule": "O nó não leva campo fora do contrato.",
+    "keyword": "additionalProperties",
+    "instancePath": "/nodes/1",
+    "params": {
+      "additionalProperty": "content"
+    }
+  }
+}
