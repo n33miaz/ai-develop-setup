@@ -329,7 +329,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `remote.transport = none` por padrão, decidido na ADR 0008; o parâmetro ainda não existe em `defaults/`.
 - **Mitigação existente (decidida, não implementada).** [ADR 0008](adr/0008-relay-worker-as-first-remote-transport.md): cifra de ponta a ponta, comandos assinados pelo aparelho, relé na conta do próprio usuário. Schemas `relay.envelope` e `relay.device`; a API local recusa `origin: "remote"` (ADR 0020).
 - **Plano B.** Trocar de transporte (condição de reversão da ADR 0008).
-- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
+- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor; a [chave estática da máquina](../crates/core/src/pairing_key.rs) já é criada e lida só no cofre do sistema.
 
 ### Cliente remoto adulterado pelo Worker
 

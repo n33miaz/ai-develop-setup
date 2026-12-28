@@ -23,6 +23,7 @@ pub mod memory_layers;
 pub mod organize;
 pub mod output_compaction;
 pub mod output_measurement;
+pub mod pairing_key;
 pub mod queue;
 pub mod refusal;
 pub mod role_check;

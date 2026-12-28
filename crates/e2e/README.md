@@ -2,7 +2,7 @@
 
 Sessão cifrada de ponta a ponta do transporte remoto, usada pelo PC e pela PWA. Decisões nas ADRs [0008](../../docs/adr/0008-relay-worker-as-first-remote-transport.md) e [0023](../../docs/adr/0023-remote-session-encryption.md).
 
-Estado: parcial e sem consumidor. Há a ordem do handshake, o formato dos quadros e a proteção dos dados. **Não há acordo de chaves**: a biblioteca Noise segue em aberto na ADR 0023, então a crate ainda não estabelece um canal seguro. Também faltam o pareamento, as chaves no cofre do sistema e os vetores comuns com a PWA. O crate não faz rede nem acessa arquivos.
+Estado: parcial e sem consumidor. Há a ordem do handshake, o formato dos quadros e a proteção dos dados. **Não há acordo de chaves**: a biblioteca Noise segue em aberto na ADR 0023, então a crate ainda não estabelece um canal seguro. Também faltam o pareamento e os vetores comuns com a PWA. A chave estática desta máquina fica no cofre do sistema ([`ads_core::pairing_key`](../core/src/pairing_key.rs)), ainda sem consumidor. O crate não faz rede nem acessa arquivos.
 
 ## Contrato
 

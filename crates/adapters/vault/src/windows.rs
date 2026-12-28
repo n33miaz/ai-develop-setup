@@ -201,6 +201,7 @@ mod tests {
             (SecretName::AuditAnchor, "urn:ads:vault:audit-anchor:1"),
             (SecretName::AuditDatabase, "urn:ads:vault:audit-database:1"),
             (SecretName::MemoryKey, "urn:ads:vault:memory-key:1"),
+            (SecretName::PairingKey, "urn:ads:vault:pairing-key:1"),
             (
                 SecretName::AuditAnchorFor([0xab; 32]),
                 concat!(
