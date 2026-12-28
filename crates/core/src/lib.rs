@@ -18,6 +18,7 @@ pub mod instructions;
 pub mod instructions_manifest;
 pub mod integrations;
 pub mod limit_resume;
+pub mod machine_facts;
 pub mod memory_event;
 pub mod memory_layers;
 pub mod organize;
