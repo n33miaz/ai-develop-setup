@@ -33,6 +33,7 @@ pub mod spend;
 mod timestamp;
 pub mod tool_launch;
 pub mod vault;
+pub mod worker;
 
 #[cfg(test)]
 mod test_timestamp;
