@@ -2815,8 +2815,8 @@ fn only_two_options_name_a_message() {
     );
 }
 
-/// Arguments of `git commit` that Windows PowerShell 5.1 changes, and the closest that it keeps.
-const CHANGED: [(&str, &str); 9] = [
+/// Arguments of `git commit` that some PowerShell changes, and the closest that each one keeps.
+const CHANGED: [(&str, &str); 19] = [
     (
         "-m '' --allow-empty-message",
         "-m '.' --allow-empty-message",
@@ -2832,6 +2832,16 @@ const CHANGED: [(&str, &str); 9] = [
         "-m @'\none\n\n\"three\"\n'@ --amend",
         "-m @'\none\n\nthree\n'@ --amend",
     ),
+    ("-m '--%' 'sample text'", "-m 'a --% b' 'sample text'"),
+    ("-m fix '--%' 'sample text'", "-m fix '--' 'sample text'"),
+    ("-m fix --amend \"--%\"", "-m fix --amend \"%--\""),
+    ("-m '--%x' --amend", "-m '-%x' --amend"),
+    ("-m 'left\0right' tail", "-m 'left\tright' tail"),
+    ("-m 'a\u{1b}b' --amend", "-m 'a\r\nb\nc' --amend"),
+    ("-m 'a\u{85}b' --amend", "-m 'a\u{a0}b' --amend"),
+    ("-m 'a\u{180e}b\\' --amend", "-m 'a\u{180e}b' --amend"),
+    ("-mfix.x --amend", "-m'fix.x' --amend"),
+    ("--amend -mfix:'--%'", "--amend -m'fix:--%'"),
 ];
 
 #[test]
@@ -2873,6 +2883,10 @@ fn a_word_that_powershell_may_change_is_unread() {
             "bash -c 'git commit -m fix' 'a\"b'",
             "bash -c 'git commit -m fix' 'ab'",
         ),
+        (
+            "bash -c 'git commit -m ''a\0b'' '",
+            "bash -c 'git commit -m ''a\tb'' '",
+        ),
     ] {
         all_answer(&[changed], Dialect::Powershell, Some(Rule::UnparsedCommand));
         all_answer(&[kept], Dialect::Powershell, None);
@@ -2881,6 +2895,7 @@ fn a_word_that_powershell_may_change_is_unread() {
         &[
             "bash -c 'git commit -m '''' --allow-empty-message'",
             "bash -c 'git commit -m ''a b\\\\'' --amend'",
+            "bash -c 'git commit -m ''--%'' --amend'",
         ],
         Dialect::Powershell,
         None,
@@ -2898,6 +2913,8 @@ fn the_same_words_from_a_posix_shell_are_read() {
             "git commit -m 'a b\\\\' --amend",
             "git commit -m 'ab\\\\' --amend",
             "git commit -m \"l'ete\" --amend",
+            "git commit -m '--%' 'sample text'",
+            "git commit -m 'a\u{1b}b' -mfix.x",
             "bash -c 'git commit -m \"say hi\"'",
         ],
         Dialect::Posix,

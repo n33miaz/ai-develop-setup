@@ -205,6 +205,12 @@ fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
         "'a b\\c'",
         "@'\n$x 'a'\n'@",
         "@\"\na 'b'\n\"@",
+        "'a\tb\nc'",
+        "'a --%'",
+        "-ab",
+        "--a.b:c",
+        "-a'b.c:d'",
+        "'-a.b'",
     ];
     let powershell_not = [
         "$x",
@@ -229,6 +235,13 @@ fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
         "\"a \"\"b\"\" 'c' \\\"",
         "@\"\na \"b\"\n\"@",
         "@'\na\nb\\\n'@",
+        "'--%'",
+        "\"--%a\"",
+        "'a\0b'",
+        "'a\u{7f}b'",
+        "@'\na\u{b}b\n'@",
+        "-a.b",
+        "-a:b",
     ];
     for (rows, dialect, literal) in [
         (&posix[..], Dialect::Posix, true),
@@ -1523,6 +1536,8 @@ const UNSPLIT_POSIX: &[&str] = &[
 ];
 
 const UNSPLIT_POWERSHELL: &[&str] = &[
+    "git status --'%' '| git push #'",
+    "git status '--%' -x '| git push #'",
     ">&git push",
     "Write-Output a >&git push",
     "git status --% \"a | b\" | git push\n# \"",

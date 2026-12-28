@@ -128,11 +128,21 @@ fn as_quote(c: char, dialect: Dialect) -> char {
     }
 }
 
-/// Whether every PowerShell gives a program the word `value` as it is. Windows PowerShell 5.1 drops
-/// an empty one, and neither escapes a `"` nor a backslash before the quote that it adds.
-fn arrives(value: &str) -> bool {
-    let quoted = value.contains(char::is_whitespace);
-    !(value.is_empty() || value.contains('"') || (quoted && value.ends_with('\\')))
+/// Whether every PowerShell gives a program the word `value`, written as `source`, as it is. This
+/// says what the word has to be: a `"`, an empty word, a blank before a last backslash and a word
+/// like `--%` are changed on the way, and a control character may end the word.
+fn arrives(source: &[char], value: &str) -> bool {
+    let passes = |c: char| c != '"' && (!c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+    // Older .NET versions take U+180E for a blank.
+    let blank = |c: char| c.is_whitespace() || c == '\u{180e}';
+    // A bare `-a.b` arrives as two words, and `-a:` may lose the value that follows it.
+    let mut bare =
+        (source.iter()).take_while(|&&c| !"'\"".contains(as_quote(c, Dialect::Powershell)));
+    let splits =
+        matches!(source, ['-', next, ..] if *next != '-') && bare.any(|c| matches!(c, '.' | ':'));
+    let escapes = value.ends_with('\\') && value.contains(blank);
+    !(value.is_empty() || value.starts_with("--%") || escapes || splits)
+        && value.chars().all(passes)
 }
 
 struct Heredoc {
@@ -459,6 +469,10 @@ impl Lexer {
     /// PowerShell ends a token that starts with a quote at its closing quote.
     fn end_quoted_token(&mut self, starts: bool) {
         if starts && self.dialect == Dialect::Powershell {
+            // Before a parameter, a quoted `--%` also makes the rest of the line raw.
+            if self.word.as_deref() == Some("--%") {
+                self.ambiguous_line(self.pos, true);
+            }
             self.end_word();
         }
     }
@@ -659,7 +673,7 @@ impl Lexer {
         };
         let mut literal = !touches
             && is_literal(source, self.dialect)
-            && (posix || self.words.first().is_some_and(evaluates) || arrives(&word));
+            && (posix || self.words.first().is_some_and(evaluates) || arrives(source, &word));
         if posix && is_quoted_cat(&source.iter().collect::<String>()) {
             // Its `cat` is the last command that was read.
             let of_cat = self.out.bodies.last_mut().and_then(Vec::pop);
