@@ -235,7 +235,8 @@ fn save(
         .and_then(|json| write(json.as_bytes()));
     saved.map_err(|_| {
         format!(
-            "enabled, but the receipt was not saved: {} is incomplete and undo cannot use it; \
+            "enabled, but saving the receipt failed: {} may be incomplete; \
+             if intact, it can still be used with undo; \
              to turn the setting off, copy {} over {}, unless that file was edited since",
             at.display(),
             receipt.backup.display(),
@@ -433,7 +434,8 @@ mod tests {
         let error = save(&receipt, Path::new("receipt.json"), full).unwrap_err();
         for part in [
             "copy settings.json.antes-copy over settings.json",
-            "receipt.json is incomplete",
+            "receipt.json may be incomplete",
+            "if intact, it can still be used with undo",
         ] {
             assert!(error.contains(part), "{error}");
         }
