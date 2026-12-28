@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::child_env::{EnvLayer, EnvPolicy, EnvPolicyError, NameCase};
 use crate::gate::{AbsPath, PathError, PathStyle};
+use crate::role_check::policy::{Role, Session};
 use ads_contracts::{
     CommonIdV1, ContractPtyHostRequestV1SessionOpenParamsArgsItem as ArgItem,
     ContractPtyHostRequestV1SessionOpenParamsCwd as Cwd,
@@ -35,6 +36,8 @@ struct ToolLayer {
     mode: Option<Mode>,
     switch: Option<super::SwitchMode>,
     switch_at_pct: Option<u8>,
+    role: Option<Role>,
+    can_publish: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +135,10 @@ pub enum ConfigError {
     ProfileDirsOverlap,
     ProfileUnsupported,
     SwitchPolicy,
+    /// A role for a tool whose adapter cannot check it.
+    RoleUnsupported,
+    /// A publish permission with no role to hold it.
+    PublishWithoutRole,
 }
 
 impl fmt::Display for ConfigError {
@@ -186,6 +193,8 @@ impl fmt::Display for ConfigError {
                 f.write_str("account profiles are unavailable for this tool")
             }
             Self::SwitchPolicy => f.write_str("invalid account switch policy"),
+            Self::RoleUnsupported => f.write_str("a session role is unavailable for this tool"),
+            Self::PublishWithoutRole => f.write_str("`can_publish` needs a `role`"),
         }
     }
 }
@@ -204,6 +213,7 @@ pub struct ToolConfig<H: Harness> {
     env: EnvPolicy,
     profiles: BTreeMap<String, ProfileBinding>,
     switch_policy: SwitchPolicy,
+    session: Option<Session>,
 }
 
 impl<H: Harness> ToolConfig<H> {
@@ -291,6 +301,21 @@ impl<H: Harness> ToolConfig<H> {
             .or(base_tool.switch_at_pct);
         let switch_policy = SwitchPolicy::from_config(H::PROFILE_ENV, switch, switch_at_pct)?;
 
+        let role = over_tool.and_then(|tool| tool.role).or(base_tool.role);
+        let can_publish = over_tool
+            .and_then(|tool| tool.can_publish)
+            .or(base_tool.can_publish);
+        if !H::ROLE_CHECK && (role.is_some() || can_publish.is_some()) {
+            return Err(ConfigError::RoleUnsupported);
+        }
+        if role.is_none() && can_publish.is_some() {
+            return Err(ConfigError::PublishWithoutRole);
+        }
+        let session = role.map(|role| Session {
+            role,
+            can_publish: can_publish.unwrap_or(false),
+        });
+
         let mut profiles = BTreeMap::new();
         for (index, (alias, profile)) in [base.accounts, over.accounts]
             .into_iter()
@@ -339,6 +364,7 @@ impl<H: Harness> ToolConfig<H> {
             env,
             profiles: validated_profiles,
             switch_policy,
+            session,
         })
     }
 
@@ -391,6 +417,11 @@ impl<H: Harness> ToolConfig<H> {
 
     pub fn switch_policy(&self) -> SwitchPolicy {
         self.switch_policy
+    }
+
+    /// The role and publish permission of every session of this tool; `None` when not checked.
+    pub fn session(&self) -> Option<Session> {
+        self.session
     }
 
     pub fn env(&self) -> &EnvPolicy {

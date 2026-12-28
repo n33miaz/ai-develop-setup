@@ -162,6 +162,14 @@ switch = "propose"
 # Limiar da cota observada (1 a 100), padrao 90. A configuracao ainda nao aciona a troca.
 switch_at_pct = 90
 
+# Papel de toda sessao desta ferramenta: "coordinator", "worker", "audit" ou "one_off". Comandos e
+# edicoes passam pelas regras de `role-check.toml`. Sem a chave (padrao), nada e conferido. Com ela, a
+# sessao so abre com `ads-role-hook` ao lado do daemon, `program` que nao seja `.cmd` nem `.bat` e
+# `args` sem `--settings`, `--bare` e `--safe-mode`. Nas outras ferramentas a chave e recusada.
+# role = "worker"
+# Permissao de publicar (push, pull request, release) desse papel. Padrao false; exige `role`.
+# can_publish = false
+
 # Mesmas chaves e regras de `[tools.claude]`.
 [tools.codex]
 program = ""

@@ -8,7 +8,8 @@ on:
     branches: [develop]
     paths:
       - tools/package/**
-      - tools/test_build_package.py
+      - tools/build_package_testkit.py
+      - tools/test_build_package_*.py
       - tools/test_package_workflow.py
       - .github/workflows/package.yml
   workflow_dispatch:
@@ -43,7 +44,7 @@ jobs:
           set -euo pipefail
           profile=$(mktemp -d "$RUNNER_TEMP/package-test.XXXXXXXX")
           export LOCALAPPDATA="$profile" APPDATA="$profile" USERPROFILE="$profile" TEMP="$profile" TMPDIR="$profile"
-          python3 -m unittest discover -s tools -p 'test_build_package.py' -v
+          python3 -m unittest discover -s tools -p 'test_build_package*.py' -v
           python3 -m unittest discover -s tools -p 'test_package_workflow.py' -v
       - name: Montar e conferir o pacote
         run: |

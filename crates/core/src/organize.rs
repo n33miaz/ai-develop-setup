@@ -20,6 +20,7 @@ use crate::cli_login::{is_config_dir, is_credential_file};
 use crate::gate::{AbsPath, GatePolicy, PathStyle, Protection, same_name_loosely};
 
 pub mod portable;
+pub mod rules;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/organize.toml");
 

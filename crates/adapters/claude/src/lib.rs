@@ -9,10 +9,12 @@ pub mod config;
 pub mod launch;
 pub mod output_size;
 pub mod role_hook;
+mod role_launch;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
 pub use config::{Claude, ClaudeConfig, ConfigError, Mode};
 pub use launch::{DiskProbe, LaunchError, Probe, open_params, process_env};
+pub use role_launch::{ROLE_HOOK_PROGRAM, open_with_role};
 
 /// The tool identifier a session request uses to pick this adapter.
 pub const HARNESS_ID: &str = <Claude as ads_core::tool_launch::Harness>::ID;
