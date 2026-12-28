@@ -487,7 +487,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
 - **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; registrar o [`ads-output-size`](../crates/adapters/claude/README.md#tamanho-das-saídas) junto da opção e medir sessões reais antes e depois (a coleta e o relatório existem, sem quem os registre).
+- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas), que vem desligado.
 
 ## Repositório e processo
 

@@ -1,5 +1,6 @@
-//! The command that turns output compaction on for the sessions of one role, and undoes it.
-//! Without `--confirm` it is a dry run. Enabling asks the scan gate and the policy of the core.
+//! The command that turns output compaction on for the sessions of one role, registers the
+//! output size recorder for them, and undoes either. Without `--confirm` it is a dry run.
+//! Enabling asks the scan gate and the policy of the core; recording asks the policy.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -14,13 +15,16 @@ use ads_core::output_compaction::{OutputCompactionPolicy, ScanRecord, SettingReq
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::compaction::{AgentSettings, Change, Hook, Plan, Receipt};
+use crate::compaction::{AgentSettings, Change, Hook, Plan, Receipt, Recorder};
 use crate::instructions::Settings;
 
 pub const USAGE: &str = "usage:
   enable --role R --policy F --instructions F --settings F --receipt F --scan F
          --hook P --compactor P --work-folder D... [--account-folder D]...
          [--telemetry-off NAME=VALUE]... [--confirm CODE]
+  record-sizes --role R --policy F --instructions F --settings F --receipt F
+         --recorder P --size-log F.sizes --work-folder D... [--account-folder D]...
+         [--confirm CODE]
   undo   --receipt F [--account-folder D]... [--confirm CODE]
 Every path is absolute. Without --confirm nothing is written.";
 
@@ -77,6 +81,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     };
     match verb.as_str() {
         "enable" => enable(rest),
+        "record-sizes" => record_sizes(rest),
         "undo" => undo(rest),
         _ => Err(USAGE.to_owned()),
     }
@@ -101,16 +106,14 @@ fn enable(args: &[String]) -> Result<String, String> {
         ],
     )?;
     let settings = options.settings()?;
-    let role_name = options.one("--role")?;
-    let role: Role =
-        serde_json::from_value(json!(role_name)).map_err(|_| "--role is not a known role")?;
-    let policy_file = options.path("--policy")?;
-    let instructions_file = options.path("--instructions")?;
-    let policy = OutputCompactionPolicy::from_toml(&read(&settings, "--policy", policy_file)?)
-        .map_err(|_| "--policy is not a complete output compaction policy")?;
-    let instructions: ManifestInstructionsV1 =
-        toml::from_str(&read(&settings, "--instructions", instructions_file)?)
-            .map_err(|_| "--instructions is not a complete instructions configuration")?;
+    let Judged {
+        role,
+        role_name,
+        policy_file,
+        policy,
+        instructions_file,
+        instructions,
+    } = judged(&settings, &options)?;
     let settings_file = options.path("--settings")?;
     let receipt_file = options.path("--receipt")?;
     let hook_program = program(&settings, &options, "--hook")?;
@@ -129,35 +132,17 @@ fn enable(args: &[String]) -> Result<String, String> {
         .iter()
         .map(String::as_str)
         .collect();
-    let restricted: Vec<String> = instructions
-        .restricted_paths
-        .as_slice()
-        .iter()
-        .map(|folder| folder.as_str().to_owned())
-        .collect();
-    let request = |work_folders, restricted_folders| SettingRequest {
+    let Folders {
+        work: all_work,
+        restricted: all_restricted,
+    } = folders(&policy, role, &instructions, &work, settings_file)?;
+    let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
+    let request = SettingRequest {
         role,
         settings_file,
-        work_folders,
-        restricted_folders,
+        work_folders: &all_work,
+        restricted_folders: &all_restricted,
     };
-    // By text first, so that a restricted folder is not touched; then as the disk resolves them.
-    let refused = |refusal| format!("refused by the policy: {refusal:?}");
-    policy
-        .decide_setting(&request(&work, &restricted))
-        .map_err(refused)?;
-    let mut all_restricted = restricted.clone();
-    let mut all_work: Vec<String> = work.iter().map(|folder| (*folder).to_owned()).collect();
-    if !restricted.is_empty() {
-        for folder in &restricted {
-            let found = resolved_restriction(folder);
-            all_restricted.push(found.ok_or("a restricted folder cannot be resolved")?);
-        }
-        for folder in work.iter().copied().chain([settings_file]) {
-            all_work.push(resolved(folder).ok_or("a work folder or --settings does not exist")?);
-        }
-    }
-    let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
 
     let mut telemetry_off = BTreeMap::new();
     for pair in options.all("--telemetry-off") {
@@ -187,22 +172,206 @@ fn enable(args: &[String]) -> Result<String, String> {
     };
 
     let plan = settings
-        .plan_enable(&policy, &request(&all_work, &all_restricted), &hook)
+        .plan_enable(&policy, &request, &hook)
         .map_err(|error| error.to_string())?;
-    let mut text = describe(&plan);
+    let change = Shown {
+        settings_file,
+        receipt_file,
+        code: &[
+            settings_file,
+            &hex(plan.before()),
+            plan.added(),
+            plan.removed(),
+            &record.binary_sha256,
+        ],
+        warning: "Permission rules written for the listed commands do not match the rewritten \
+                  ones; repeat them for the compactor.\n",
+        done: "enabled",
+    };
+    finish(&settings, &options, &plan, &change)
+}
+
+fn record_sizes(args: &[String]) -> Result<String, String> {
+    let options = Options::parse(
+        args,
+        &[
+            "--role",
+            "--policy",
+            "--instructions",
+            "--settings",
+            "--receipt",
+            "--recorder",
+            "--size-log",
+            "--work-folder",
+            "--account-folder",
+            "--confirm",
+        ],
+    )?;
+    let settings = options.settings()?;
+    let Judged {
+        role,
+        policy,
+        instructions,
+        ..
+    } = judged(&settings, &options)?;
+    let settings_file = options.path("--settings")?;
+    let receipt_file = options.path("--receipt")?;
+    let recorder = program(&settings, &options, "--recorder")?;
+    let log = options.path("--size-log")?;
+
+    let work: Vec<&str> = options
+        .all("--work-folder")
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let Folders {
+        work: mut all_work,
+        restricted,
+    } = folders(&policy, role, &instructions, &work, settings_file)?;
+    // The sizes file may not exist yet: it is judged also where its links lead.
+    let found = resolved_restriction(log).ok_or("--size-log cannot be resolved")?;
+    settings
+        .check(Path::new(&found))
+        .map_err(|error| format!("--size-log refused: {error}"))?;
+    if !Path::new(log).parent().is_some_and(Path::is_dir) {
+        return Err("--size-log must be in an existing folder".to_owned());
+    }
+    all_work.push(found);
+    let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
+
+    let request = SettingRequest {
+        role,
+        settings_file,
+        work_folders: &all_work,
+        restricted_folders: &restricted,
+    };
+    let recorder = Recorder {
+        program: recorder.to_owned(),
+        log: log.to_owned(),
+    };
+    let plan = settings
+        .plan_record(&policy, &request, &recorder)
+        .map_err(|error| error.to_string())?;
+    let change = Shown {
+        settings_file,
+        receipt_file,
+        code: &[
+            "record-sizes",
+            settings_file,
+            &hex(plan.before()),
+            plan.added(),
+            plan.removed(),
+        ],
+        warning: "",
+        done: "recording sizes",
+    };
+    finish(&settings, &options, &plan, &change)
+}
+
+/// The inputs that tell whether the sessions of the role may be touched.
+struct Judged<'a> {
+    role: Role,
+    role_name: &'a str,
+    policy_file: &'a str,
+    policy: OutputCompactionPolicy,
+    instructions_file: &'a str,
+    instructions: ManifestInstructionsV1,
+}
+
+fn judged<'a>(settings: &AgentSettings, options: &'a Options) -> Result<Judged<'a>, String> {
+    let role_name = options.one("--role")?;
+    let role: Role =
+        serde_json::from_value(json!(role_name)).map_err(|_| "--role is not a known role")?;
+    let policy_file = options.path("--policy")?;
+    let instructions_file = options.path("--instructions")?;
+    let policy = OutputCompactionPolicy::from_toml(&read(settings, "--policy", policy_file)?)
+        .map_err(|_| "--policy is not a complete output compaction policy")?;
+    let instructions: ManifestInstructionsV1 =
+        toml::from_str(&read(settings, "--instructions", instructions_file)?)
+            .map_err(|_| "--instructions is not a complete instructions configuration")?;
+    Ok(Judged {
+        role,
+        role_name,
+        policy_file,
+        policy,
+        instructions_file,
+        instructions,
+    })
+}
+
+/// The folders for the policy, as written and as the disk resolves them.
+struct Folders {
+    work: Vec<String>,
+    restricted: Vec<String>,
+}
+
+fn folders(
+    policy: &OutputCompactionPolicy,
+    role: Role,
+    instructions: &ManifestInstructionsV1,
+    work: &[&str],
+    settings_file: &str,
+) -> Result<Folders, String> {
+    let restricted: Vec<String> = instructions
+        .restricted_paths
+        .as_slice()
+        .iter()
+        .map(|folder| folder.as_str().to_owned())
+        .collect();
+    // By text first, so that a restricted folder is not touched; then as the disk resolves them.
+    policy
+        .decide_setting(&SettingRequest {
+            role,
+            settings_file,
+            work_folders: work,
+            restricted_folders: &restricted,
+        })
+        .map_err(|refusal| format!("refused by the policy: {refusal:?}"))?;
+    let mut all_restricted = restricted.clone();
+    let mut all_work: Vec<String> = work.iter().map(|folder| (*folder).to_owned()).collect();
+    if !restricted.is_empty() {
+        for folder in &restricted {
+            let found = resolved_restriction(folder);
+            all_restricted.push(found.ok_or("a restricted folder cannot be resolved")?);
+        }
+        for folder in work.iter().copied().chain([settings_file]) {
+            all_work.push(resolved(folder).ok_or("a work folder or --settings does not exist")?);
+        }
+    }
+    Ok(Folders {
+        work: all_work,
+        restricted: all_restricted,
+    })
+}
+
+/// A change to show and, once confirmed, to write.
+struct Shown<'a> {
+    settings_file: &'a str,
+    receipt_file: &'a str,
+    code: &'a [&'a str],
+    warning: &'a str,
+    done: &'a str,
+}
+
+/// The dry run, or with its code the write and the receipt.
+fn finish(
+    settings: &AgentSettings,
+    options: &Options,
+    plan: &Plan,
+    change: &Shown<'_>,
+) -> Result<String, String> {
+    let Shown {
+        settings_file,
+        receipt_file,
+        ..
+    } = *change;
+    let mut text = describe(plan);
     if plan.change() == Change::Unchanged {
         return Ok(text + "nothing to change\n");
     }
-    let code = code(&[
-        settings_file,
-        &hex(plan.before()),
-        plan.added(),
-        plan.removed(),
-        &record.binary_sha256,
-    ]);
-    if !confirmed(&options, &code)? {
-        text += "Permission rules written for the listed commands do not match the rewritten ones; \
-                 repeat them for the compactor.\n";
+    let code = code(change.code);
+    if !confirmed(options, &code)? {
+        text += change.warning;
         return Ok(text + &dry_run(&code));
     }
 
@@ -211,7 +380,7 @@ fn enable(args: &[String]) -> Result<String, String> {
         .create_record(Path::new(receipt_file))
         .map_err(|error| format!("--receipt must be a new file in an existing folder: {error}"))?;
     // No gate decision covers removing the reservation, so it stays.
-    let receipt = apply(&settings, &plan).map_err(|error| {
+    let receipt = apply(settings, plan).map_err(|error| {
         format!(
             "{error}; check {settings_file}. The file reserved at {receipt_file} was kept and \
              holds no receipt: remove it by hand or give another --receipt"
@@ -221,7 +390,7 @@ fn enable(args: &[String]) -> Result<String, String> {
         receipt_out.write_all(json)?;
         receipt_out.sync_all()
     })?;
-    Ok(text + &format!("enabled; copy at {}\n", receipt.backup.display()))
+    Ok(text + &format!("{}; copy at {}\n", change.done, receipt.backup.display()))
 }
 
 /// Writes the receipt of a setting that is already on. A failure says how to turn it off.
