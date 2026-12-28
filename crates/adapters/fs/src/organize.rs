@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::io::Read;
 use std::path::Path;
 
 use ads_contracts::{RecordOrganizePlanV1, RecordOrganizePlanV1MovesItem as Move};
@@ -114,6 +115,38 @@ impl Organizer {
     pub fn with_probe(mut self, probe: Box<dyn Probe + Send>) -> Self {
         self.probe = Some(probe);
         self
+    }
+
+    /// The content of the file `name` of the chosen folder, at most `max_bytes`. Only a
+    /// regular file with one name is read: no link is followed.
+    pub fn read(&self, name: &str, max_bytes: usize) -> Result<Vec<u8>, Stop> {
+        check_name(name)?;
+        let fence = self.fence.open()?;
+        let rel = [name.to_owned()];
+        let (spot, entry) = fence.existing(&rel)?;
+        let refuse =
+            |reason, what: &str| Err(Stop::new(reason, format!("{} {what}", fence.text_of(&rel))));
+        if entry.kind != Kind::File {
+            return refuse(Reason::Unsupported, "is not a regular file");
+        }
+        let (file, meta) = spot
+            .parent
+            .open_file(&spot.name, false)
+            .map_err(|error| Stop::io("opening", fence.text_of(&rel), error))?;
+        if meta.kind != Some(Kind::File) || meta.id != entry.meta.id {
+            return refuse(Reason::Changed, "changed while it was opened");
+        }
+        if meta.links != 1 {
+            return refuse(Reason::Unsupported, "has more than one name");
+        }
+        let mut bytes = Vec::new();
+        file.take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| Stop::io("reading", fence.text_of(&rel), error))?;
+        if bytes.len() > max_bytes {
+            return refuse(Reason::Unsupported, "is larger than what is read");
+        }
+        Ok(bytes)
     }
 
     /// Writes `bytes` as the new file `name` of the chosen folder, and then as its copy

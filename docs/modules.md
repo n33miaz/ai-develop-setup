@@ -11,7 +11,7 @@ No daemon, `api` compõe os comandos autenticados da interface com o host;
 limitados em memória; `gate` liga o executor de arquivos ao diário do portão nesse log;
 `product` prepara as identidades e a chave dos controles persistentes;
 `diagnostic` escreve avisos para o dono na saída de erro;
-`organize` liga o planejador do núcleo ao executor de arquivos para a organização de pasta (e leva a aprovação a outra máquina sem caminhos nem consentimento), ([serviço](../crates/daemon/README.md)); a API local tem os comandos `organize.plan` e `organize.apply`, mas o executável ainda não lhes entrega o serviço;
+`organize` liga o planejador do núcleo ao executor de arquivos para a organização de pasta (e leva as regras e a aprovação a outra máquina sem caminhos nem consentimento), ([serviço](../crates/daemon/README.md)); a API local tem os comandos `organize.plan` e `organize.apply`, mas o executável ainda não lhes entrega o serviço;
 `api_calls` monta as chamadas diretas a provedores e a fonte de `usage.get`: as contas configuradas e a guarda de gasto;
 `recover` mostra e, com confirmação, aplica a recuperação do log de auditoria (`recover-audit`);
 `scheduler` roda tarefas periódicas, hoje a checagem de deriva das instruções, só na biblioteca;
