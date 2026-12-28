@@ -85,6 +85,27 @@ class GitHubChecks(InboxCase):
         self.config["check"]["gh_command"] = ["no-such-program-for-inbox"]
         self.assert_left_open("GitHub CLI not found")
 
+    def test_label_met_not_met_and_unevaluable(self):
+        self.add("wait", github=("label", "octo/repo#7", "Ready To Ship"))
+        self.answer({"number": 7, "labels": [{"name": "other"}]})
+        self.assertEqual(inbox.run_checks(self.config), ([], [], 0))
+        for broken in ({"number": 7}, {"number": 7, "labels": [{"name": None}]}):
+            self.answer(broken)
+            self.assert_left_open("unexpected output")
+        self.answer({"number": 7, "labels": [{"name": "ready to ship"}], "pull_request": {}})
+        self.assertEqual(inbox.run_checks(self.config), ([1], [], 0))
+        self.assertEqual(self.calls()[-1][-1], "repos/octo/repo/issues/7")
+
+    def test_milestone_met_not_met_and_unevaluable(self):
+        self.add("wait", github=("milestone_closed", "octo/repo#2"))
+        self.answer({"number": 2, "state": "open"})
+        self.assertEqual(inbox.run_checks(self.config), ([], [], 0))
+        self.answer(code=1, stderr="Not Found")
+        self.assert_left_open("Not Found")
+        self.answer({"number": 2, "state": "closed"})
+        self.assertEqual(inbox.run_checks(self.config), ([1], [], 0))
+        self.assertEqual(self.calls()[-1][-1], "repos/octo/repo/milestones/2")
+
     def test_invalid_references_are_refused(self):
         for reference in ("repo#1", "o/..#1", "o/r#0", "o/r#1x", "o/r/s#1", "o/r?x=1#1", "-o/r#1", "o/r"):
             with self.subTest(reference=reference), self.assertRaises(inbox.InboxError):
