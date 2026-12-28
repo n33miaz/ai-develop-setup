@@ -1363,3 +1363,50 @@ fn exported_rules_leave_out_machine_settings_and_refuse_unsafe_values() {
         assert_eq!(rules::render(&policy), Err(RulesError::Unsafe), "{to}");
     }
 }
+
+#[test]
+fn imported_rules_keep_machine_settings_and_refuse_untrusted_values() {
+    use ads_core::organize::rules::{self, RulesError};
+
+    let local = OrganizePolicy::recommended();
+    let text = rules::render(&local).unwrap();
+    assert_eq!(rules::parse(text.as_bytes(), &local), Ok(local.clone()));
+
+    let looser = text
+        .replace("skip_hidden = true", "skip_hidden = false")
+        .replace(".ads-backup", "elsewhere");
+    assert_ne!(looser, text);
+    assert_eq!(rules::parse(looser.as_bytes(), &local), Ok(local.clone()));
+
+    let large = format!("{text}#{}", "x".repeat(rules::MAX_BYTES));
+    for (file, error) in [
+        (large, RulesError::TooLarge),
+        (
+            text.replace("version = 1", "version = 2"),
+            RulesError::Version,
+        ),
+        (format!("dry_run = false\n{text}"), RulesError::Syntax),
+        (format!("max_entries = 1\n{text}"), RulesError::Syntax),
+        (text.replace("images =", "\"..\" ="), RulesError::Refused),
+        (text.replace("images =", "\"a/b\" ="), RulesError::Refused),
+        (text.replace("images =", "\"C:\" ="), RulesError::Refused),
+        (text.replace("images =", "\".git\" ="), RulesError::Refused),
+        (
+            text.replace("images =", "\".claude\" ="),
+            RulesError::Refused,
+        ),
+        (
+            text.replace("images =", "\".ads-backup\" ="),
+            RulesError::Refused,
+        ),
+        (
+            text.replace("images =", "\"someone@example.com\" ="),
+            RulesError::Unsafe,
+        ),
+        (text.replace("\"heic\"", "\"a/b\""), RulesError::Unsafe),
+    ] {
+        assert_ne!(file, text);
+        assert_eq!(rules::parse(file.as_bytes(), &local), Err(error));
+    }
+    assert_eq!(rules::parse(&[0xff], &local), Err(RulesError::Syntax));
+}

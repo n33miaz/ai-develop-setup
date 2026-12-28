@@ -395,6 +395,7 @@ reason = "..."
 ```
 Organizer::new(pasta escolhida)            // abre a cerca nome a nome, como a do executor
 organizer.list(teto) -> Vec<Entry> | Stop   // a listagem do ensaio, a mesma da aplicação
+organizer.read(nome, teto em bytes) -> bytes | Stop // só arquivo regular com um único nome, sem seguir link
 organizer.apply(registro, política, cerca) -> Outcome | ApplyFailure { stop, outcome }
 ```
 

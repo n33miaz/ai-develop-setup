@@ -70,6 +70,8 @@ pub enum OrganizeError {
     Consent(ConsentError),
     Portable(PortableError),
     Rules(RulesError),
+    /// The rules file was not read.
+    Read(Stop),
     /// The rules file or its copy was not written; the stop says which state is left.
     Write(Stop),
     Contract(ContractError),
@@ -95,6 +97,7 @@ impl fmt::Display for OrganizeError {
             Self::Consent(e) => e.fmt(f),
             Self::Portable(e) => e.fmt(f),
             Self::Rules(e) => e.fmt(f),
+            Self::Read(e) => write!(f, "the rules were not imported: {e}"),
             Self::Write(e) => write!(f, "the rules were not exported: {e}"),
             Self::Contract(e) => e.fmt(f),
             Self::Clock(e) => write!(f, "the clock or the identifier source is unavailable: {e}"),
@@ -208,6 +211,26 @@ impl OrganizeService {
         self.open_admitted(folder)?
             .publish(RULES_FILE, RULES_BACKUP_FILE, text.as_bytes())
             .map_err(OrganizeError::Write)
+    }
+
+    /// This service with the rules of the [`RULES_FILE`] in `folder`, which is admitted as a
+    /// folder to organize is. The gate, the CLI profiles and the machine settings stay this
+    /// machine's, and the folder to sort is still the one given to [`Self::dry_run`]. Nothing
+    /// is written or saved.
+    pub fn import_rules(&self, folder: &Path) -> Result<Self, OrganizeError> {
+        if !self.enabled {
+            return Err(OrganizeError::Disabled);
+        }
+        let bytes = self
+            .open_admitted(folder)?
+            .read(RULES_FILE, rules::MAX_BYTES)
+            .map_err(OrganizeError::Read)?;
+        Ok(Self::new(
+            self.enabled,
+            rules::parse(&bytes, &self.policy)?,
+            self.gate.clone(),
+            self.cli_profiles.clone(),
+        ))
     }
 
     /// Plans the sorting of `root` and touches nothing: the folder is only listed. Every item
@@ -341,6 +364,7 @@ fn reason(error: &OrganizeError) -> &'static str {
         OrganizeError::Portable(_) => "portable_refused",
         OrganizeError::Rules(_) => "rules_refused",
         OrganizeError::Write(_) => "write_refused",
+        OrganizeError::Read(_) => "read_refused",
         OrganizeError::Open(_) => "root_not_opened",
         OrganizeError::Apply(_) => "apply_refused",
         OrganizeError::Contract(_) | OrganizeError::Clock(_) => "unavailable",
