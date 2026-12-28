@@ -7,7 +7,7 @@ use crate::lock::BETWEEN_LOCKS;
 use crate::store::Record;
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY};
 use ads_core::vault::{Secret, VaultError};
-use ads_private_dir::{BEFORE_CREATE, BEFORE_REMOVE, HAS_ENTRY_FAILURE};
+use ads_private_dir::{BEFORE_CREATE, BEFORE_REMOVE};
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::cell::Cell;
 use std::fs;
@@ -651,7 +651,7 @@ fn a_restore_keeps_the_left_name_when_the_key_stays() {
     BEFORE_REMOVE.with(|next| {
         *next.borrow_mut() = Some(Box::new(|| {
             let failure = io::ErrorKind::Other.into();
-            HAS_ENTRY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+            ads_private_dir::HAS_ENTRY_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
         }));
     });
     let (result, stored) = restored(&from, &folder.join("memory.db"), |_| Ok(()));
