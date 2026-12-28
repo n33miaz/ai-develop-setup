@@ -460,6 +460,12 @@ Limites: a comparação é textual e não resolve links, junções, montagens ne
 
 [`output_measurement`](src/output_measurement.rs) mede o efeito: `session_bytes` soma os tamanhos das saídas de uma sessão e `LaunchProfile::with_measurement` registra, no perfil de lançamento de um papel, a mediana de bytes por sessão antes (sem compactação) e depois (com ela). Sem sessões num dos lados não há comparação. Quem chama fornece os tamanhos; nada aqui lê sessões nem grava o perfil.
 
+## Integrações opcionais
+
+[`integrations`](src/integrations.rs) lê o catálogo [`defaults/integrations.toml`](../../defaults/integrations.toml) e decide se uma integração de terceiro pode ser ligada; nada é baixado, instalado nem executado. Cada entrada declara o que sai da máquina (`remote_data`, `"none"` quando nada sai) e como a telemetria é desligada (`telemetry`, que diz quando não há o que desligar ou começa com `Unknown:` quando não foi verificado). Os dois textos são obrigatórios e vêm de fatos conferidos nos projetos de origem, na versão citada.
+
+Sem outros bloqueios, o plano responde `NeedsAcknowledgement` com as declarações e só passa a `Enable` quando o pedido devolve em `acknowledged` exatamente esses textos; se o catálogo mudar, o aceite antigo deixa de valer. A linha de status segue a mesma regra e nenhum documento é devolvido antes do aceite. O núcleo não desliga a telemetria: ele informa como fazer.
+
 ## Uma chave em arquivo de configuração
 
 [`settings_key`](src/settings_key.rs) acrescenta e desfaz uma chave num documento JSON recebido como texto, sem mudar os demais bytes: a primeira fatia de lógica da [ADR 0041](../../docs/adr/0041-status-line-settings-writes.md), que segue proposta. Nada aqui lê nem grava arquivo, e nada o chama ainda. `add_key` nunca troca um valor existente; `remove_key` só retira a chave se o valor ainda é o que foi gravado (comparado como JSON, então reformatar o arquivo não impede desfazer). Documento que não é JSON estrito com objeto na raiz, chave repetida no caminho ou pai que não é objeto são recusados. Um objeto pai criado para uma chave aninhada fica, vazio, depois de desfazer.
