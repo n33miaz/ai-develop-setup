@@ -137,6 +137,27 @@ fn shells(line: &str) -> Vec<Command> {
 }
 
 #[test]
+fn hooks_print_and_its_alias_give_the_same_output() {
+    let fixture = Fixture::empty();
+    let data = data_folder(&fixture);
+    let run = |args: &[&str]| {
+        let mut command = with_data(Command::new(PROGRAM), &data);
+        command.args(args).output().unwrap()
+    };
+    for tool in TOOLS {
+        let spaced = run(&["hooks", "print", "--tool", tool]);
+        let alias = run(&["hooks-print", "--tool", tool]);
+        assert_eq!(printed(&spaced), printed(&alias));
+        assert_eq!(spaced.stderr, alias.stderr);
+    }
+    for args in [&["hooks"][..], &["hooks", "--tool", "claude"]] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn prints_every_event_of_the_default_policy() {
     let fixture = Fixture::empty();
     let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
@@ -192,7 +213,7 @@ fn a_wrong_argument_is_refused_without_repeating_it() {
         let refused = ask(&fixture, args).unwrap_err();
         assert_eq!(refused.code, BAD_ARGUMENT, "{args:?}");
         assert!(!refused.text.contains("synthetic-secret"), "{args:?}");
-        let usage = "usage: ads-memory hooks-print --tool <claude|codex>";
+        let usage = "usage: ads-memory hooks print --tool <claude|codex>";
         assert!(refused.text.contains(usage), "{args:?}: {}", refused.text);
     }
 }
