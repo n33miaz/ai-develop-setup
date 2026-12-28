@@ -116,6 +116,13 @@ impl Node {
         Ok(meta_of(&statx(&self.fd, "", flags, WANTED)?))
     }
 
+    /// Last write, in seconds since the Unix epoch.
+    pub fn modified(&self) -> io::Result<Option<i64>> {
+        let flags = AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW;
+        let time = statx(&self.fd, "", flags, WANTED)?.stx_mtime;
+        Ok(Some(time.tv_sec).filter(|seconds| *seconds >= 0))
+    }
+
     /// What the file system of this entry says about itself.
     pub fn volume(&self) -> io::Result<VolumeFacts> {
         let flags = AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW;

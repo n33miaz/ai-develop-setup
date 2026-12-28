@@ -14,6 +14,7 @@ use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Wdk::Storage::FileSystem::{
@@ -480,6 +481,12 @@ impl Node {
 
     pub fn meta(&self) -> io::Result<Meta> {
         meta_of(&self.file)
+    }
+
+    /// Last write, in seconds since the Unix epoch; `None` before it.
+    pub fn modified(&self) -> io::Result<Option<i64>> {
+        let since = self.file.metadata()?.modified()?.duration_since(UNIX_EPOCH);
+        Ok(since.ok().and_then(|d| i64::try_from(d.as_secs()).ok()))
     }
 
     /// What the file system of this entry says about itself.

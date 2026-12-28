@@ -111,7 +111,7 @@ pub enum FenceError {
 }
 
 impl FenceError {
-    fn unresolved(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+    pub(crate) fn unresolved(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::unresolved_with(error.to_string(), error)
     }
 
@@ -169,7 +169,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn from_resolved(root: PathBuf) -> Result<Self, FenceError> {
+    pub(crate) fn from_resolved(root: PathBuf) -> Result<Self, FenceError> {
         let parts = parts_of_resolved(&root).map_err(|_| FenceError::NotLocal)?;
         if parts.names.is_empty() {
             return Err(FenceError::FilesystemRoot);
@@ -178,7 +178,7 @@ impl Frame {
     }
 
     /// The path of `rel` as a plan writes it.
-    fn text_of(&self, rel: &[String]) -> String {
+    pub(crate) fn text_of(&self, rel: &[String]) -> String {
         let separator = if cfg!(windows) { "\\" } else { "/" };
         let mut text = self.parts.anchor.clone();
         for name in self.parts.names.iter().chain(rel) {
@@ -211,7 +211,7 @@ impl Frame {
     /// time from the root of the volume and each one has to be the object of the first walk.
     /// Where nothing holds (Linux) this sees a folder that moved during the walk and was not
     /// put back before the second one, and nothing else.
-    fn open(&self, walked: &mut dyn FnMut(&str)) -> Result<Node, FenceError> {
+    pub(crate) fn open(&self, walked: &mut dyn FnMut(&str)) -> Result<Node, FenceError> {
         let mut node = self.anchor()?;
         if sys::HOLDS {
             node = node.hold().map_err(FenceError::unresolved)?;
