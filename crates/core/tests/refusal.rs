@@ -11,8 +11,8 @@ use ads_core::budget::{BudgetDecision, Dimension};
 use ads_core::handoff::{ConsentError, HandoffPolicy};
 use ads_core::handoff_chain::{AppendError, ChainError, append_refusal_handoff};
 use ads_core::handoff_check::{CheckFailure, FileAccess};
-use ads_core::handoff_document::{HandoffDocument, HandoffInput, Location, NextStep, generate};
-use ads_core::handoff_proposal::{ProposalError, SessionState};
+use ads_core::handoff_document::HandoffDocument;
+use ads_core::handoff_proposal::{ProposalError, SessionState, account_switch};
 use ads_core::refusal::{
     AcceptError, DEFAULT_POLICY, DetectError, Offer, RefusalPolicy, RouteContext, detected,
 };
@@ -20,9 +20,12 @@ use ads_core::routing::{
     Candidate, QuotaObservation, QuotaState, Route, RoutingPolicy, Size, TaskProfile,
 };
 use serde_json::json;
+use state_document::state_document;
 
 #[path = "common/instant.rs"]
 mod instant;
+#[path = "common/state_document.rs"]
+mod state_document;
 
 const TASK: &str =
     include_str!("../../../contracts/golden/record.task-packet.v1/valid/01-base.json");
@@ -165,28 +168,7 @@ impl Fixture {
 }
 
 fn document() -> HandoffDocument {
-    let input = HandoffInput {
-        lineage: id("project-a"),
-        current_number: 1,
-        previous_document_id: None,
-        document_id: id("document-next"),
-        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z".to_owned()).unwrap(),
-        goal: "parser merged".to_owned(),
-        open_work: vec![],
-        next_step: NextStep {
-            action: "run the tests".to_owned(),
-            place: "crates/core".to_owned(),
-            check: "they pass".to_owned(),
-        },
-        decisions: vec![],
-        rules_in_force: vec![],
-        locations: vec![Location {
-            label: "notes".to_owned(),
-            place: "notes.md".to_owned(),
-        }],
-        recovery: "resume in the source session".to_owned(),
-    };
-    generate(&input).unwrap().0
+    state_document(1, None, "document-1")
 }
 
 fn readable(_: &str) -> FileAccess {
@@ -595,7 +577,7 @@ fn acceptance_errors_follow_a_fixed_order() {
         choice: &'static str,
         policy: &'static str,
     }
-    let faults: [(Fault, AcceptError); 8] = [
+    let faults: [(Fault, AcceptError); 9] = [
         (
             |s| s.consent["data"]["status"] = json!("declined"),
             AcceptError::NotAccepted,
@@ -623,6 +605,10 @@ fn acceptance_errors_follow_a_fixed_order() {
         (
             |s| s.record.consent.user_id = id("owner-2"),
             AcceptError::Record(ConsentError::OtherUser),
+        ),
+        (
+            |s| s.record.state_document_id = id("document-2"),
+            AcceptError::OtherDocument,
         ),
         (
             |s| {
@@ -914,9 +900,16 @@ fn appends_after_the_previous_handoff_of_the_chain() {
         event["data"]["handoff_id"] = json!("handoff-2");
         event["data"]["source_session_id"] = json!("session-2");
     });
+    let next = state_document(2, Some("document-1"), "document-2");
+    let mut later = state(Some(&next), &readable);
+    later.number = 2;
+    later.previous_document_id = Some(id("document-1"));
     let offer = Offer {
         handoff_id: id("handoff-2"),
         source_session_id: id("session-2"),
+        document: account_switch(&handoff("propose"), &later)
+            .unwrap()
+            .unwrap(),
         ..default_offer()
     };
     let mut chain = vec![first.clone()];
@@ -1040,6 +1033,17 @@ fn append_errors_read_as_messages_and_keep_their_causes() {
     assert_eq!(
         messages(&AppendError::Policy),
         ["the handoff policy does not allow the handoff"]
+    );
+    assert_eq!(
+        messages(&AppendError::OtherDocument),
+        ["the record names another state document"]
+    );
+    assert_eq!(
+        messages(&AppendError::Accept(AcceptError::OtherDocument)),
+        [
+            "refusal handoff not accepted: the record names another state document",
+            "the record names another state document",
+        ]
     );
     assert_eq!(
         messages(&AppendError::Chain(ChainError::PreviousHandoff)),
@@ -1174,6 +1178,16 @@ fn an_offer_waits_for_a_document_that_passes_the_cold_check() {
     assert!(matches!(offer(&later), Err(ProposalError::OtherDocument)));
 
     assert!(offer(&state(Some(&document), &readable)).unwrap().is_some());
+}
+
+#[test]
+fn acceptance_rejects_a_record_with_another_state_document() {
+    let mut other = record();
+    other.state_document_id = id("document-2");
+    let mut chain = Vec::new();
+    let result = append(&mut chain, other, "b-z");
+    assert!(chain.is_empty(), "{result:?}");
+    assert_eq!(result, Err(AppendError::Accept(AcceptError::OtherDocument)));
 }
 
 #[test]
