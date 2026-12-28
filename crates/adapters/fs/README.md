@@ -382,7 +382,7 @@ ads-compaction-setting undo   --receipt F [--account-folder D]... [--confirm CÓ
 
 Desligada por padrão: só `record-sizes` a registra, e `enable` nunca. Ela grava, no mesmo arquivo de `--settings`, o [`ads-output-size record`](../claude/README.md#tamanho-das-saídas) (`--recorder`) em `hooks.PostToolUse` e `hooks.PostToolUseFailure`, só para `Bash`, a única ferramenta cuja saída a compactação muda. Não exige compactação ligada, varredura nem compactador.
 
-- Valem as regras de `enable`: o papel tem de estar em `enabled_roles`, pasta restrita é recusada (também para o `--size-log`, por texto e com os links resolvidos), e ensaio, confirmação, cópia, recibo e `undo` são os mesmos. O `--size-log` é um caminho absoluto `.sizes`, fora de pasta de ferramenta ou de conta, numa pasta que existe.
+- Valem as regras de `enable`: o papel tem de estar em `enabled_roles`, pasta restrita é recusada (também para o `--size-log`, por texto e com os links resolvidos), e ensaio, confirmação, cópia, recibo e `undo` são os mesmos. O `--size-log` é um caminho absoluto `.sizes`, fora de pasta de ferramenta ou de conta, numa pasta que existe; se já existir, tem de ser um arquivo comum, e não pode ser o `--receipt` nem o `--settings`. O hook guarda o caminho com os links resolvidos, e `record-sizes` não exige comando na lista de compactação.
 - Repetir com outro `--size-log` substitui o registro anterior do mesmo programa. Os outros hooks ficam.
 - Cada recibo desfaz só a última gravação do arquivo, então desfaça na ordem inversa. Para comparar: `record-sizes` com o arquivo de antes, rode as sessões, `undo`, `enable`, e `record-sizes` com o arquivo de depois.
 

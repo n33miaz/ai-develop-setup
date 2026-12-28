@@ -230,13 +230,27 @@ fn record_sizes(args: &[String]) -> Result<String, String> {
     } = folders(&policy, role, &instructions, &work, settings_file)?;
     // The sizes file may not exist yet: it is judged also where its links lead.
     let found = resolved_restriction(log).ok_or("--size-log cannot be resolved")?;
-    settings
-        .check(Path::new(&found))
-        .map_err(|error| format!("--size-log refused: {error}"))?;
+    for path in [log, &found] {
+        settings
+            .check(Path::new(path))
+            .map_err(|error| format!("--size-log refused: {error}"))?;
+    }
     if !Path::new(log).parent().is_some_and(Path::is_dir) {
         return Err("--size-log must be in an existing folder".to_owned());
     }
-    all_work.push(found);
+    // What the recorder refuses on each call is refused here.
+    if fs::symlink_metadata(log).is_ok_and(|target| !target.is_file()) {
+        return Err("--size-log must be a regular file or not exist".to_owned());
+    }
+    for (name, other) in [("--receipt", receipt_file), ("--settings", settings_file)] {
+        let other =
+            resolved_restriction(other).ok_or_else(|| format!("{name} cannot be resolved"))?;
+        // Without case, which can only refuse more.
+        if other.to_lowercase() == found.to_lowercase() {
+            return Err(format!("--size-log must not be the {name} file"));
+        }
+    }
+    all_work.extend([log.to_owned(), found.clone()]);
     let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
 
     let request = SettingRequest {
@@ -245,9 +259,10 @@ fn record_sizes(args: &[String]) -> Result<String, String> {
         work_folders: &all_work,
         restricted_folders: &restricted,
     };
+    // The resolved path, so that retargeting a folder link later does not move the writes.
     let recorder = Recorder {
         program: recorder.to_owned(),
-        log: log.to_owned(),
+        log: found,
     };
     let plan = settings
         .plan_record(&policy, &request, &recorder)
@@ -320,7 +335,7 @@ fn folders(
         .collect();
     // By text first, so that a restricted folder is not touched; then as the disk resolves them.
     policy
-        .decide_setting(&SettingRequest {
+        .decide_recording(&SettingRequest {
             role,
             settings_file,
             work_folders: work,

@@ -506,3 +506,99 @@ fn a_sizes_file_in_a_tool_folder_is_refused() {
     }
     case.assert_untouched();
 }
+
+#[test]
+fn a_sizes_file_that_is_the_receipt_or_the_settings_is_refused() {
+    let case = Case::new("command-record-overlap");
+    for (option, log) in [("receipt", "out.sizes"), ("settings", "SET.sizes")] {
+        case.write("set.sizes", MINE);
+        let other = [("--receipt", "out.sizes"), ("--settings", "set.sizes")];
+        let mut args = vec!["record-sizes".to_owned()];
+        for (name, value) in [
+            ("--role", "executor".to_owned()),
+            ("--policy", case.text("policy.toml")),
+            ("--instructions", case.text("instructions.toml")),
+            ("--recorder", case.text("hook.exe")),
+            ("--work-folder", case.work()),
+            ("--size-log", case.text(log)),
+        ] {
+            args.extend([name.to_owned(), value]);
+        }
+        for (name, value) in other {
+            args.extend([name.to_owned(), case.text(value)]);
+        }
+        let error = run(&args).unwrap_err();
+        assert!(error.contains(&format!("the --{option} file")), "{error}");
+    }
+}
+
+#[test]
+fn a_sizes_target_the_recorder_cannot_use_is_refused() {
+    let case = Case::new("command-record-kind");
+    case.sandbox.dir("in/folder.sizes");
+    let error = record(&case, "executor", "folder.sizes", None).unwrap_err();
+    assert!(error.contains("regular file"), "{error}");
+
+    #[cfg(unix)]
+    {
+        case.write("real.sizes", "");
+        assert!(common::symlink(
+            &case.path("linked.sizes"),
+            &case.path("real.sizes")
+        ));
+        let error = record(&case, "executor", "linked.sizes", None).unwrap_err();
+        assert!(error.contains("regular file"), "{error}");
+    }
+}
+
+#[test]
+fn the_registered_sizes_file_has_its_folder_links_resolved() {
+    let case = Case::new("command-record-alias");
+    let logs = case.sandbox.dir("logs-real");
+    let alias = case.sandbox.path("logs-alias");
+    folder_link(&alias, &logs);
+    let log = alias.join("a.sizes").to_str().unwrap().to_owned();
+    let shown = record_at(&case, "executor", case.work(), log.clone(), None).unwrap();
+    let code = code_of(&shown);
+    record_at(&case, "executor", case.work(), log, Some(&code)).unwrap();
+
+    let written = settings_of(&case);
+    let registered = written["hooks"]["PostToolUse"][0]["hooks"][0]["args"][2]
+        .as_str()
+        .unwrap();
+    assert!(!registered.contains("logs-alias"), "{registered}");
+    assert!(registered.contains("logs-real"), "{registered}");
+}
+
+#[test]
+fn recording_needs_no_compaction_command() {
+    let case = Case::new("command-record-no-commands");
+    let listed = r#"commands = ["git status", "git log", "ls"]"#;
+    let policy = fs::read_to_string(case.path("policy.toml")).unwrap();
+    assert!(policy.contains(listed));
+    case.write("policy.toml", &policy.replace(listed, "commands = []"));
+    record(&case, "executor", "before.sizes", None).unwrap();
+    let error = case.enable("executor", None).unwrap_err();
+    assert!(error.contains("NotListed"), "{error}");
+}
+
+#[test]
+fn another_sizes_file_replaces_the_recorder_in_a_shared_group() {
+    let case = Case::new("command-record-shared");
+    let code = code_of(&record(&case, "executor", "before.sizes", None).unwrap());
+    record(&case, "executor", "before.sizes", Some(&code)).unwrap();
+    let mine = serde_json::json!({"type": "command", "command": "mine"});
+    let mut settings = settings_of(&case);
+    let handlers = settings["hooks"]["PostToolUse"][0]["hooks"].as_array_mut();
+    handlers.unwrap().push(mine.clone());
+    case.write("settings.json", &settings.to_string());
+
+    fs::rename(case.path("receipt.json"), case.path("first.json")).unwrap();
+    let shown = record(&case, "executor", "after.sizes", None).unwrap();
+    record(&case, "executor", "after.sizes", Some(&code_of(&shown))).unwrap();
+    let groups = settings_of(&case)["hooks"]["PostToolUse"].clone();
+    let text = groups.to_string();
+    assert!(!text.contains("before.sizes"), "{text}");
+    assert_eq!(text.matches("after.sizes").count(), 1, "{text}");
+    assert_eq!(groups[0]["hooks"], serde_json::json!([mine]));
+}

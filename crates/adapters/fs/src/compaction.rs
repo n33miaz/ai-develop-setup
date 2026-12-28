@@ -221,7 +221,7 @@ impl AgentSettings {
             work_folders: &work_folders,
             restricted_folders: request.restricted_folders,
         };
-        policy.decide_setting(&judged).map_err(Error::Refused)?;
+        policy.decide_recording(&judged).map_err(Error::Refused)?;
         instructions::parse_target(Path::new(&recorder.program)).map_err(|_| Error::BadProgram)?;
         let log = Path::new(&recorder.log);
         if log.extension().is_none_or(|found| found != "sizes") {
@@ -439,21 +439,21 @@ fn event_groups<'a>(settings: &'a mut Object, event: &str) -> Result<&'a mut Vec
         .ok_or(Error::NotSettings)
 }
 
-/// The group that records the size of each shell output.
+/// The handler that records the size of each shell output.
 fn recording(program: &str, log: &str) -> Value {
     let args = ["record", "--log", log, "--tool", SHELL_TOOL];
-    let handler = json!({ "type": "command", "command": program, "args": args });
-    json!({ "matcher": SHELL_TOOL, "hooks": [handler] })
+    json!({ "type": "command", "command": program, "args": args })
 }
 
 /// The settings with the recorder registered. Other hooks after a command stay: the recorder
 /// answers nothing, so their order does not matter.
 fn register(mut settings: Object, recorder: &Recorder) -> Result<Merged, Error> {
     check_hooks_on(&settings)?;
-    let group = recording(&recorder.program, &recorder.log);
+    let handler = recording(&recorder.program, &recorder.log);
+    let group = json!({ "matcher": SHELL_TOOL, "hooks": [handler] });
     // Exactly what `recording` writes for this program, for any sizes file.
     let is_ours = |other: &Value| {
-        other["hooks"][0]["args"][2]
+        other["args"][2]
             .as_str()
             .is_some_and(|log| *other == recording(&recorder.program, log))
     };
@@ -461,14 +461,34 @@ fn register(mut settings: Object, recorder: &Recorder) -> Result<Merged, Error> 
     let mut removed = Vec::new();
     for event in RECORDED {
         let groups = event_groups(&mut settings, event)?;
-        groups.retain(|other| {
-            let keep = *other == group || !is_ours(other);
-            if !keep {
-                removed.push(other.clone());
+        // One handler for this sizes file stays; every other one of ours goes, also from a
+        // group shared with other handlers, which stay.
+        let mut present = false;
+        groups.retain_mut(|other| {
+            let matcher = other["matcher"].clone();
+            let Some(handlers) = other["hooks"].as_array_mut() else {
+                return true;
+            };
+            let mut taken = Vec::new();
+            handlers.retain(|one| {
+                let keep = if *one == handler && matcher == SHELL_TOOL && !present {
+                    present = true;
+                    true
+                } else {
+                    !is_ours(one)
+                };
+                if !keep {
+                    taken.push(one.clone());
+                }
+                keep
+            });
+            let emptied = handlers.is_empty() && !taken.is_empty();
+            if !taken.is_empty() {
+                removed.push(json!({ "matcher": matcher, "hooks": taken }));
             }
-            keep
+            !emptied
         });
-        if !groups.contains(&group) {
+        if !present {
             groups.push(group.clone());
             added.insert(event.to_owned(), json!([group]));
         }
