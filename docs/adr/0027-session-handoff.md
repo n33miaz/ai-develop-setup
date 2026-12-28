@@ -82,7 +82,7 @@ Se a passagem perder estado necessário, quebrar o isolamento ou entregar materi
 
 ## Próximos passos
 
-O orçamento de contexto por papel (aviso e pedido de troca em tokens absolutos, com repetição do pedido e limite de tamanho da transcrição) já é decidido no núcleo, com parâmetros em `defaults/handoff-budget.toml`; falta medir o contexto da sessão e entregar os avisos. Integrar medição, consentimento, geração dos textos, armazenamento e abertura da sessão no daemon e na interface. Verificar o isolamento, a filtragem de ambos os artefatos e a recuperação em caso de falha antes de ativar o fluxo.
+O orçamento de contexto por papel (aviso e pedido de troca em tokens absolutos, com repetição do pedido e limite de tamanho da transcrição) já é decidido no núcleo, com parâmetros em `defaults/handoff-budget.toml`; falta entregar os avisos. O daemon já mede o contexto a partir do JSON de status da ferramenta e publica a proposta no stream da sessão, só como biblioteca; falta o canal que leva esse JSON até ele. Integrar consentimento, geração dos textos, armazenamento e abertura da sessão no daemon e na interface. Verificar o isolamento, a filtragem de ambos os artefatos e a recuperação em caso de falha antes de ativar o fluxo.
 
 O núcleo já gera os sete campos, recusa campo obrigatório em branco e faz a conferência a frio estrutural com os limites da configuração, exigida para propor a passagem por contexto. Falta guardar o artefato referenciado por `state_document_id`, resolver as referências no acervo autorizado, exigir a conferência na oferta após recusa e na troca de conta, e julgar ambiguidade de texto, que a conferência estrutural não alcança.
 

@@ -49,6 +49,8 @@ python tools/machine_facts.py compose --kind coordination --sheet <arquivo> < <p
 |---|---|---|
 | `prompt.inject` | `true` | Com `false`, `compose` devolve o prompt sem mudança. Sem a chave vale `true`. |
 
+O produto tem a mesma composição em [`ads_core::machine_facts`](../crates/core/src/machine_facts.rs), com as chaves `prompt.inject` e `sheet.max_bytes` deste arquivo. É uma função pura: quem chama lê a ficha, informa o caminho absoluto dela e entrega o texto. Os casos de [`machine-facts.json`](../crates/core/tests/golden/machine-facts.json) são o contrato das duas versões, e os testes de ambas os conferem.
+
 ## Conferência de scripts para o humano
 
 `tools/check_script.py <arquivo.ps1>` confere, dentro do Windows PowerShell 5.1 e com o PATH do registro, um script que vai ser entregue ao humano:
@@ -119,4 +121,4 @@ Os processos que `store_secret.py` abre rodam na pasta do próprio executável, 
 
 ## Ainda não coberto
 
-A chamada de `compose` pelo lançador ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)): o produto ainda não monta prompts de executor nem de coordenação.
+A entrega do texto composto à sessão ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)): o daemon digita só o título da tarefa, em uma linha, e ainda não lê a ficha nem chama a composição.

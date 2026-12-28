@@ -38,7 +38,8 @@ A configuração e as recusas estão no [README do armazenamento](../storage/REA
 
 `organize::OrganizeService` liga o planejador do núcleo (`ads_core::organize`) ao executor em disco (`ads_adapter_fs::organize`) para sortear os arquivos de uma pasta que o dono escolheu ([ADR 0029](../../docs/adr/0029-installer-v0-1-0.md), passo 5; R6).
 
-- `export_rules(pasta)` grava `organize-rules.toml` e a cópia `organize-rules.backup.toml` numa pasta admitida como as que se organizam; nada é sobrescrito. Ainda sem comando na API, sem tela e sem importação desse arquivo.
+- `export_rules(pasta)` grava `organize-rules.toml` e a cópia `organize-rules.backup.toml` numa pasta admitida como as que se organizam; nada é sobrescrito. Ainda sem comando na API e sem tela.
+- `import_rules(pasta)` lê `organize-rules.toml` de uma pasta admitida como as que se organizam e devolve o serviço com essas regras: só arquivo regular com um único nome, sem seguir link, até 64 KiB. Nada é gravado; a pasta a arrumar é a que o dono der a `dry_run`, e o portão, os perfis de CLI, `dry_run`, `max_entries` e `backup_dir` continuam os da máquina.
 - `dry_run(pasta)` só lista a pasta e devolve o plano em ensaio, qualquer que seja o padrão `dry_run` da política. Nenhum item nasce consentido e o disco não muda. A ordem é fixa: primeiro a pasta é julgada só pelo texto (`organize::admit_root`), e pasta de perfil de CLI, caminho do produto ou pasta fora das raízes é recusada sem nenhum acesso ao disco; depois ela é aberta como o executor a abre, nome a nome e sem seguir link, e recusada (`RootNotPhysical`) se o caminho real não for o texto dado (link ou junção na pasta ou no caminho até ela); só então é listada, pelos mesmos handles e com a mesma classificação do `apply`.
 - `apply(pasta, plano, itens)` recebe o plano que o dono viu e os nomes que ele consentiu, item a item. O consentimento que o plano já traga é descartado: só os nomes de `itens` rodam. Lista vazia é recusada (`NoConsent`) e nome que não está no plano também (`UnknownItem`). O executor copia cada item para `<backup_dir>/<id do plano>/<nome>` antes de movê-lo, confere o item depois do movimento, nunca apaga nem substitui arquivo e nunca sai da pasta escolhida. Pasta que mudou desde o ensaio, ou plano de outra pasta (`RootMismatch`), é recusada com o disco intacto. Uma falha no meio informa o que moveu e o que não foi tentado (`OrganizeError::Apply`).
 - `export(plano, itens)` e `import(pasta, registro)` levam a aprovação a outra máquina ([organização portátil](../core/README.md#organização-portátil)). `import` faz um ensaio novo da pasta escolhida ali e só aponta o que casa; mover continua exigindo `apply` com os nomes consentidos. Sem comando da API.
@@ -50,6 +51,17 @@ A API local ainda não expõe esses comandos: a composição está disponível e
 ## Chamadas diretas a provedores
 
 A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [defaults/api-adapter.toml](../../defaults/api-adapter.toml); um valor inválido impede a partida, e o erro aponta o campo, nunca o valor. Com `enabled = true`, a partida monta `api_calls::ApiCalls`: a configuração, a guarda de gasto e o transporte HTTPS que lê a chave do cofre do sistema. Desligado, nada é montado e o cofre não é lido. Nenhum comando da API local chama o fluxo ainda, e a guarda começa cada partida com nada gasto no mês ([risco](../../docs/risks.md#teto-mensal-recomeça-a-cada-partida-do-daemon)).
+
+## Proposta de passagem por contexto
+
+`handoff::ContextWatch` acompanha uma sessão ([ADR 0027](../../docs/adr/0027-session-handoff.md)). `observe` recebe o JSON de status que a ferramenta informou, mede o contexto com o [coletor](../adapters/collectors/README.md#medição-de-contexto) e, a partir de `context_threshold_pct` de [`defaults/handoff.toml`](../../defaults/handoff.toml), publica `session.handoff_proposed:2` no stream da sessão.
+
+- A proposta sai uma vez e só se repete depois de uma medição abaixo do limiar. Status sem os números não muda nada.
+- Sem documento de estado, ou com ele reprovado na conferência a frio, nada é publicado: `observe` devolve `Withheld` e a medição seguinte tenta de novo. Com `mode = "off"`, o documento nem é pedido.
+- Sessão que não está aberta neste daemon recebe `UnknownSession`.
+- Quem chama garante que o status é daquela sessão: o identificador de sessão no JSON é o da ferramenta, não o do produto.
+
+Só a composição em Rust existe: o executável ainda não a chama. Falta um canal que entregue o status ao daemon e quem gere o documento de estado.
 
 ## Abrir Claude ou Codex no navegador
 
