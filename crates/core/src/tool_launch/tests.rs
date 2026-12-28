@@ -85,6 +85,22 @@ fn every_diagnostic_key_is_derived_from_the_tool_id() {
 }
 
 #[test]
+fn a_role_for_a_tool_without_a_role_check_is_refused() {
+    for keys in [
+        "role = 'worker'",
+        "role = 'audit'\ncan_publish = false",
+        "can_publish = true",
+    ] {
+        let text = format!("[tools.harness-test]\n{keys}\n");
+        assert_eq!(
+            ToolConfig::from_toml_str(&text, HostRules::WINDOWS),
+            Err(ConfigError::RoleUnsupported),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
 fn a_tool_without_a_shipped_table_is_refused() {
     assert_eq!(
         super::ToolConfig::<Absent>::from_toml_str("", HostRules::WINDOWS),
