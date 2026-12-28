@@ -61,7 +61,7 @@ pub fn answer(setup: &Setup<'_>, args: &[OsString], _now_ms: i64) -> Result<Repo
 
 fn bad(reason: &str) -> Report {
     let tools = Tool::ALL.map(Tool::id).join("|");
-    let usage = format!("usage: ads-memory hooks-print --tool <{tools}>");
+    let usage = format!("usage: ads-memory hooks print --tool <{tools}>");
     failure(BAD_ARGUMENT, format!("{reason}\n{usage}"))
 }
 

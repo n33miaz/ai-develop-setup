@@ -121,6 +121,30 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
   real: a referência não descreve esse caso.
 
+## Tamanho das saídas
+
+`ads-output-size` junta os números que a
+[medição](../../core/README.md#compactação-de-saída-de-comandos) do núcleo compara.
+`record` é o programa dos hooks `PostToolUse` e `PostToolUseFailure`: soma os bytes de
+`tool_response` e `error` e anexa ao arquivo uma linha com o id da sessão e o número,
+nunca o comando, um caminho ou a saída. Nada aqui o registra. Para medir, use um arquivo
+nas sessões sem compactação e outro nas sessões com ela.
+
+| Comando | Opção | Valor | Padrão |
+|---|---|---|---|
+| `record` | `--log` | Arquivo com caminho absoluto e extensão `.sizes`. | obrigatória |
+| `record` | `--tool` | Nome de ferramenta contada (`Bash`); repetível. | todas |
+| `report` | `--role` | Papel das sessões dos dois arquivos, como no contrato de uso. | obrigatória |
+| `report` | `--before`, `--after` | Os arquivos sem e com compactação. | obrigatória |
+
+- `record` não escreve no stdout e sai sempre com código 0; o motivo de não registrar vai
+  para o stderr. Não grava por cima de link nem de pasta, e para em 16 MiB por arquivo.
+- `report` imprime em JSON as sessões e a mediana de bytes por sessão de cada lado e a
+  diferença. `comparison` é `null` se um lado não tem sessão; linha que não se entende é
+  contada em `skipped_lines`.
+- O tamanho é o dos campos da carga, não o de tokens, e sessão sem chamada contada não
+  entra. O programa não foi exercitado numa sessão real.
+
 ## Hook de papel
 
 `ads-role-hook` é o programa do hook `PreToolUse` da
@@ -192,5 +216,6 @@ de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
 conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
 próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
-programa do hook de papel e o registro de eventos com cargas sintéticas, e
-`tests/role_launch.rs` confere o registro dele na abertura e as recusas.
+programa do hook de papel e o registro de eventos com cargas sintéticas,
+`tests/role_launch.rs` confere o registro dele na abertura e as recusas, e
+`tests/output_size.rs` executa o programa de tamanhos.
