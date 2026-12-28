@@ -307,7 +307,9 @@ retirada fica em `running`, sem sessão, e a mesma tentativa abre depois, com no
 espera, essa tarefa vai a `failed`, porque o host não tem a sessão dela. Comando de origem remota é
 recusado antes e não inicia tarefa. A sessão que não abre por outro motivo (ferramenta ou apelido
 desconhecido, outra recusa do host) termina a tarefa como `failed` por `finish_task`, e a próxima é
-tentada. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
+tentada depois dos comandos que já esperam na entrada do serviço nesse momento: um `queue.stop`
+entre eles deixa o resto da fila em `queued`, e um comando que chega depois só é lido quando essa
+próxima tarefa já teve a sua vez. Se o host não responde à abertura ou o canal cai, o serviço encerra e a tarefa fica em
 `running`: a sessão pode ter aberto, e a retomada ao reiniciar decide. Ao fim da sessão, saída com
 código 0 leva a tarefa a `review`; outro código, sessão morta, fechada pelo dono ou invalidada a
 leva a `failed`, e a fila segue com a próxima.
@@ -335,22 +337,38 @@ texto, mesmo que ele ainda não tivesse sido digitado; o dono escreve nela ou a 
 `queue.stop` não cancela o texto de uma sessão já aberta. O texto da tarefa nunca vai para as
 mensagens de diagnóstico do daemon.
 
-O id da sessão é `<id da tarefa>-<tentativa>`, então sai do que o log já guarda: `queue.get` o
-devolve em `running_session_id` enquanto há tarefa em `running`, e com ele o dono assina
-`session/<id>`, escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
+O id da sessão é `queue:<id do evento>`, com o id aleatório do evento
+`queue.task_state_changed:2` que leva a tarefa a `running`, gravado antes do pedido ao host. Ao
+reiniciar, o daemon só procura e fecha ids lidos desse registro; uma sessão com outro id, mesmo com
+o prefixo, fica como está. Vale o último início da tarefa, e um gravado na versão 1 do evento não
+nomeia sessão. A retomada reconhece a sessão pelo id gravado: qualquer cliente do mesmo usuário já
+pode abrir e fechar toda sessão do host (`Client::call`, em `crates/ptyhost/src/server.rs`), e uma
+sessão aberta com um id gravado conta como a da fila. `queue.get` devolve o id em
+`running_session_id` enquanto há tarefa em `running`, e com ele o dono assina `session/<id>`,
+escreve na sessão ou a fecha. Ao iniciar, o daemon pergunta ao host pelas sessões
 das tarefas que o log mostra em `running`, antes de despachar qualquer outra. Sessão viva é
 retomada, com a saída que o host ainda guarda e o tamanho `queue_session_cols` por
 `queue_session_rows`, e o fim dela decide a tarefa. Sessão cujo terminal o host ainda está criando
 segura a fila, com nova pergunta a cada `queue_retry_ms`, até abrir ou falhar. Sessão encerrada ou
-ausente leva a tarefa a `failed` e é fechada no host. Host sem resposta segura a fila, com nova
-pergunta a cada `queue_retry_ms`, até `host_confirm_seconds` da política; depois a tarefa vai a
-`cancelled` com `host_unconfirmed`.
+ausente leva a tarefa a `failed` e é fechada no host. Host sem resposta segura só a fila, até
+`host_confirm_seconds` da política: há no máximo um pedido da lista de sessões em andamento, com
+esse prazo nele, e conexões e comandos seguem atendidos. Quem decide é o relógio no momento em que o
+pedido lê a resposta: lida antes do prazo, vale mesmo que o daemon só a trate depois, e serve de
+novo se o armazenamento falhar no meio da retomada; cada lista recebida recomeça o prazo do pedido
+seguinte. Uma recusa não o recomeça: o daemon pergunta de novo depois de `queue_retry_ms` ou no fim
+do prazo, o que vier primeiro. Sem lista no prazo, a tarefa vai a `cancelled` com
+`host_unconfirmed`, e a resposta tardia só serve para fechar a sessão dela. Até a retomada terminar,
+cada sessão a retomar ocupa uma vaga de `max_sessions`, também para o `session.open` do dono, que
+recebe `CAPACITY_EXCEEDED` se só restar essa; enquanto o log da fila não pode ser lido, o daemon
+guarda uma vaga.
 
 A sessão de uma tarefa que o log já mostra encerrada pode continuar viva no host, porque ele ficou
 em silêncio ou recusou o fechamento. Ao iniciar, o daemon confere em segundo plano a sessão da
 última tentativa de cada tarefa encerrada, fecha as que o host ainda lista, inclusive a que ainda
 está abrindo, e repete a cada `queue_retry_ms` se ele recusar. Nenhuma tarefa da fila começa até o
 host confirmar que não resta nenhuma; com o host em silêncio, a fila espera sem prazo.
+Os ids que começam com `queue:` são só da fila: o `session.open` do dono com um deles recebe
+`CONFLICT` antes de qualquer pedido ao host.
 
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
@@ -603,7 +621,7 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retries` | 3 | Tentativas do fechamento automático de sessão invalidada, de `open` que falhou ou de sessão que terminou sozinha; esgotadas numa sessão invalidada, a assinatura do stream recebe `SESSION_CLOSE_PENDING`. |
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
-| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, sem resposta ou ainda abrindo a sessão, de 1 a 300000. |
+| `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, que recusou o pedido ou ainda abrindo a sessão, de 1 a 300000. |
 | `queue_text_quiet_ms`, `queue_text_max_wait_ms` | 1500, 30000 | O texto da tarefa é digitado depois de a saída da sessão ficar parada pelo primeiro, ou no máximo pelo segundo desde o início da abertura. De 1 a 300000, e o primeiro nunca maior que o segundo. |
 | `queue_text_submit` | false | `true` faz o daemon apertar Enter depois de digitar o texto da tarefa. |
 | `queue_text_submit_delay_ms` | 500 | Espera entre o texto e esse Enter, de 1 a 300000. |
