@@ -8,6 +8,7 @@ pub mod auth;
 mod diagnostic;
 pub mod events;
 pub mod gate;
+pub mod handoff;
 pub mod organize;
 mod product;
 pub mod pty_client;
