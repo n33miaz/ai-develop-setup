@@ -20,6 +20,7 @@ use ads_contracts::{
 };
 use ads_core::gate::{AbsPath, GatePolicy};
 use ads_core::organize::portable::{self, Matched, PortableError};
+use ads_core::organize::rules::{self, RulesError};
 use ads_core::organize::{
     self, ConsentError, Fence, OrganizePolicy, PlanError, grant_consent, leave_dry_run,
 };
@@ -31,6 +32,10 @@ use crate::events::{new_id, now_ts};
 const INSTALLER_DEFAULTS: &str = include_str!("../../../defaults/installer.toml");
 
 const ENABLED_KEY: &str = "file_organization_enabled";
+
+/// The exported rules and their backup copy.
+pub const RULES_FILE: &str = "organize-rules.toml";
+pub const RULES_BACKUP_FILE: &str = "organize-rules.backup.toml";
 
 /// Reads `file_organization_enabled` from installer parameters. A missing key, a value that
 /// is not a boolean or text that is not TOML read as disabled.
@@ -64,6 +69,9 @@ pub enum OrganizeError {
     Plan(PlanError),
     Consent(ConsentError),
     Portable(PortableError),
+    Rules(RulesError),
+    /// The rules file or its copy was not written; the stop says which state is left.
+    Write(Stop),
     Contract(ContractError),
     /// The clock or the identifier source failed.
     Clock(ApiError),
@@ -86,6 +94,8 @@ impl fmt::Display for OrganizeError {
             Self::Plan(e) => e.fmt(f),
             Self::Consent(e) => e.fmt(f),
             Self::Portable(e) => e.fmt(f),
+            Self::Rules(e) => e.fmt(f),
+            Self::Write(e) => write!(f, "the rules were not exported: {e}"),
             Self::Contract(e) => e.fmt(f),
             Self::Clock(e) => write!(f, "the clock or the identifier source is unavailable: {e}"),
             Self::Open(e) => write!(f, "the folder could not be opened: {e}"),
@@ -111,6 +121,12 @@ impl From<ConsentError> for OrganizeError {
 impl From<PortableError> for OrganizeError {
     fn from(e: PortableError) -> Self {
         Self::Portable(e)
+    }
+}
+
+impl From<RulesError> for OrganizeError {
+    fn from(e: RulesError) -> Self {
+        Self::Rules(e)
     }
 }
 
@@ -171,6 +187,29 @@ impl OrganizeService {
         root.to_str().ok_or(OrganizeError::NotText)
     }
 
+    /// Opens `root` only if the planner admits it by its text and the folder that opens is
+    /// exactly that one.
+    fn open_admitted(&self, root: &Path) -> Result<Organizer, OrganizeError> {
+        let admitted = organize::admit_root(&self.policy, &self.fence(), Self::text(root)?)?;
+        let organizer = Organizer::new(root).map_err(OrganizeError::Open)?;
+        if organizer.fence_text() != admitted.to_string() {
+            return Err(OrganizeError::RootNotPhysical);
+        }
+        Ok(organizer)
+    }
+
+    /// Writes the rules and layout of the policy, not the files, to [`RULES_FILE`] and
+    /// [`RULES_BACKUP_FILE`] in `folder`, which is admitted as a folder to organize is.
+    pub fn export_rules(&self, folder: &Path) -> Result<(), OrganizeError> {
+        if !self.enabled {
+            return Err(OrganizeError::Disabled);
+        }
+        let text = rules::render(&self.policy)?;
+        self.open_admitted(folder)?
+            .publish(RULES_FILE, RULES_BACKUP_FILE, text.as_bytes())
+            .map_err(OrganizeError::Write)
+    }
+
     /// Plans the sorting of `root` and touches nothing: the folder is only listed. Every item
     /// of the plan is without consent, and the plan is a dry run whatever the policy default.
     ///
@@ -183,11 +222,7 @@ impl OrganizeService {
             return Err(OrganizeError::Disabled);
         }
         let text = Self::text(root)?;
-        let admitted = organize::admit_root(&self.policy, &self.fence(), text)?;
-        let organizer = Organizer::new(root).map_err(OrganizeError::Open)?;
-        if organizer.fence_text() != admitted.to_string() {
-            return Err(OrganizeError::RootNotPhysical);
-        }
+        let organizer = self.open_admitted(root)?;
         let entries = organizer
             .list(self.policy.max_entries())
             .map_err(OrganizeError::Listing)?;
@@ -304,6 +339,8 @@ fn reason(error: &OrganizeError) -> &'static str {
         OrganizeError::Plan(_) => "root_not_admitted",
         OrganizeError::Consent(_) => "consent_refused",
         OrganizeError::Portable(_) => "portable_refused",
+        OrganizeError::Rules(_) => "rules_refused",
+        OrganizeError::Write(_) => "write_refused",
         OrganizeError::Open(_) => "root_not_opened",
         OrganizeError::Apply(_) => "apply_refused",
         OrganizeError::Contract(_) | OrganizeError::Clock(_) => "unavailable",
