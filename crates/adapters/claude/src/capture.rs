@@ -146,7 +146,7 @@ fn body(left_out: usize, kept: &[&str]) -> String {
 
 /// Bytes of a value: the text itself, the sum of the fields of an object, or the
 /// JSON of anything else.
-fn size(value: &Value) -> usize {
+pub(crate) fn size(value: &Value) -> usize {
     match value {
         Value::Null => 0,
         Value::String(text) => text.len(),
