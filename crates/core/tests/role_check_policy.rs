@@ -1216,7 +1216,7 @@ fn an_unread_commit_is_told_how_to_give_its_message() {
         panic!("{decision:?}");
     };
     assert!(reason.contains("literally") && reason.contains("git commit -F <file>"));
-    assert!(reason.contains("in a call of its own"));
+    assert!(reason.contains("`--no-edit`") && reason.contains("in a call of its own"));
 }
 
 #[test]
@@ -2687,11 +2687,150 @@ fn a_line_end_with_a_carriage_return_is_read_in_text_for_cmd() {
         ],
         None,
     );
-    calls_of_cmd(
-        &["cmd /c \"ver\r\ngh pr merge 1\""],
-        Some(Rule::DirectMerge),
-    );
-    let alone = ["cmd /c \"a\rb\"", "cmd /c \"ver\r\"", "cmd /c \"ver\rver\""];
+    let alone = [
+        "cmd /c \"a\rb\"",
+        "cmd /c \"ver\r\"",
+        "cmd /c \"ver\rver\"",
+        "cmd /c \"ver\r\r\nver\"",
+        "cmd /c \"ver\nver\rver\"",
+    ];
     calls_of_cmd(&alone, Some(Rule::UnparsedCommand));
     in_both_dialects(&alone, Some(Rule::UnparsedCommand));
+}
+
+#[test]
+fn text_for_cmd_ends_at_its_first_line_feed() {
+    calls_of_cmd(
+        &[
+            "cmd /c \"ver\r\ngh pr merge 1\"",
+            "cmd /c \"ver\ngh pr merge 1\"",
+            "cmd /k \"ver\r\ngh pr merge 1\"",
+            "cmd /v:on /c \"ver\ngh pr merge 1\"",
+            "cmd /s /c \"ver\ngh pr merge 1\"",
+            "cmd /c \"ver &\r\ngh pr merge 1\"",
+            "cmd /c \"\ngh pr merge 1\"",
+            "cmd /c \"\r\ngh pr merge 1\"",
+            "cmd /c \"\nver\"",
+            "cmd /c ver \"\ngh\" pr merge 1",
+            "cmd /c \"ver\nnpm (test)\"",
+        ],
+        None,
+    );
+    calls_of_cmd(
+        &[
+            "cmd /c \"gh pr merge 1\r\nver\"",
+            "cmd /c \"gh pr merge 1\nver\"",
+            "cmd /k \"gh pr merge 1\r\nver\"",
+            "cmd /c gh pr merge 1 \"\nver\"",
+            "cmd /c \"ver & gh pr merge 1\nver\"",
+        ],
+        Some(Rule::DirectMerge),
+    );
+    calls_of_cmd(
+        &[
+            "cmd /c \"(ver\ngh pr merge 1)\"",
+            "cmd /c \"ver ^\ngh pr merge 1\"",
+            "cmd /c \"ver ^\r\n\r\ngh pr merge 1\"",
+            "cmd /c \"\"",
+        ],
+        Some(Rule::UnparsedCommand),
+    );
+    // Every line of the standard input runs, and so does every line for another shell.
+    all_answer(
+        &[
+            "cmd <<'EOF'\nver\ngh pr merge 1\nEOF",
+            "bash -c 'date\ngh pr merge 1'",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+}
+
+#[test]
+fn a_commit_names_one_source_of_its_message() {
+    in_both_dialects(
+        &[
+            "git commit --fixup=HEAD --fixup=amend:HEAD",
+            "git commit --fixup=amend:HEAD --fixup=HEAD",
+            "git commit --fixup=HEAD --fixup=reword:HEAD",
+            "git commit --fixup=HEAD --fixup=HEAD",
+            "git commit --fixup=HEAD --fixup=amend:HEAD --no-edit",
+            "git commit --fixup=amend:HEAD -m fix",
+            "git commit --fixup=HEAD -m fix",
+            "git commit -m fix --fixup=HEAD",
+            "git commit -F a -F b",
+            "git commit -F notes -m fix",
+            "git commit -m fix -C HEAD",
+            "git commit -C HEAD --reuse-message=HEAD",
+            "git commit -C HEAD --fixup=HEAD",
+        ],
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "git commit -F - -F notes <<'EOF'\nfix\nEOF",
+            "git commit -F notes -F - <<'EOF'\nfix\nEOF",
+            "git commit -F - -F - <<'EOF'\nfix\nEOF",
+            "git commit -F - -m fix <<'EOF'\nfix\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    in_both_dialects(
+        &[
+            "git commit -m fix -m why",
+            "git commit --fixup=HEAD",
+            "git commit --fixup=HEAD --no-edit",
+            "git commit -F notes",
+            "git commit -F notes --no-edit",
+            "git commit -C HEAD --no-edit",
+            "git commit -C HEAD --amend",
+        ],
+        None,
+    );
+}
+
+#[test]
+fn a_message_that_no_edit_keeps_is_from_the_disk() {
+    all_answer(
+        &[
+            "git merge --squash topic && git commit --no-edit",
+            "git add . && git commit --amend --no-edit",
+            "git commit --amend --no-edit && git status",
+            "bash -c 'git commit --amend --no-edit'",
+            "git -c a.b=c commit --no-edit",
+        ],
+        Dialect::Posix,
+        Some(Rule::UnparsedCommand),
+    );
+    all_answer(
+        &[
+            "git commit --no-edit",
+            "git -C repo commit --amend --no-edit",
+            "git add . && git commit --amend --no-edit -m fix",
+            "git add . && git commit -m fix --no-edit",
+            "git add . && git commit --no-edit -F - <<'EOF'\nfix\nEOF",
+        ],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn only_fixup_gives_its_prefixes_a_meaning() {
+    in_both_dialects(
+        &[
+            "git commit -C amend:lib",
+            "git commit --reuse-message=reword:lib",
+            "git commit --fixup=lib",
+        ],
+        None,
+    );
+    in_both_dialects(
+        &[
+            "git commit --fixup=amend:lib",
+            "git commit --fixup reword:lib",
+        ],
+        Some(Rule::UnparsedCommand),
+    );
 }

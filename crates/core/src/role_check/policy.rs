@@ -91,8 +91,9 @@ fn guidance(rule: Rule) -> &'static str {
         Rule::CommitFlag => "remove the forbidden option from the commit",
         Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
         Rule::UnparsedCommand => {
-            "the command could not be read in full; write it more simply, and a commit message \
-             literally in the command or in a file for `git commit -F <file>` in a call of its own"
+            "the command could not be read in full; write it more simply, and give a commit one \
+             message: literally in the command, or with one of `git commit -F <file>`, `-C`, \
+             `--fixup` or `--no-edit` in a call of its own"
         }
     }
 }
@@ -116,15 +117,14 @@ impl Call {
     }
 
     fn decision(&self) -> Decision {
-        let reason = guidance;
         match (self.denied, self.warned) {
             (Some(rule), _) => Decision::Deny {
                 rule,
-                reason: reason(rule),
+                reason: guidance(rule),
             },
             (None, Some(rule)) => Decision::Warn {
                 rule,
-                reason: reason(rule),
+                reason: guidance(rule),
             },
             (None, None) => Decision::Allow,
         }
@@ -260,6 +260,8 @@ enum Takes {
     File,
     /// Another commit whose message is taken; `-` has no meaning of its own.
     Commit,
+    /// The same, but `amend:` or `reword:` before the commit opens the editor.
+    Fixup,
     /// A template file or another commit that git gives to the editor.
     Other,
     /// Not read. It is listed because a shortened name may fit it too.
@@ -281,7 +283,8 @@ const COMMIT: &[(Takes, &str)] = &[
     ),
     (Takes::Message, "-m --message"),
     (Takes::File, "-F --file"),
-    (Takes::Commit, "-C --reuse-message --fixup"),
+    (Takes::Commit, "-C --reuse-message"),
+    (Takes::Fixup, "--fixup"),
     (Takes::Other, "-c --reedit-message --squash -t --template"),
     (
         Takes::Refused,
@@ -474,16 +477,11 @@ fn powershell_operand(
     dialect: Dialect,
     unread: &mut bool,
 ) -> Operand {
-    // The options without a value, then those whose value is the next word.
-    let (switches, valued): (&[&str], &[&str]) = match shell {
-        "pwsh" => (
-            &["nologo", "noninteractive", "noprofile"],
-            &["executionpolicy", "workingdirectory"],
-        ),
-        _ => (
-            &["nologo", "noninteractive", "noprofile"],
-            &["executionpolicy"],
-        ),
+    const SWITCHES: [&str; 3] = ["nologo", "noninteractive", "noprofile"];
+    // Those whose value is the next word.
+    let valued: &[&str] = match shell {
+        "pwsh" => &["executionpolicy", "workingdirectory"],
+        _ => &["executionpolicy"],
     };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -505,7 +503,7 @@ fn powershell_operand(
             }
             "file" => return (rest.next()).map_or(Operand::Input, |_| Operand::File(at)),
             name if valued.contains(&name) => _ = rest.next(),
-            name => *unread |= !switches.contains(&name),
+            name => *unread |= !SWITCHES.contains(&name),
         }
     }
     Operand::Input
@@ -645,11 +643,8 @@ impl RolePolicy {
                 continue;
             };
             // A wrapper's own options are not known, so every tail may be the command.
-            let tails = if self.wrappers.contains(&program(first)) {
-                words.len()
-            } else {
-                1
-            };
+            let wrapped = self.wrappers.contains(&program(first));
+            let tails = if wrapped { words.len() } else { 1 };
             for start in 0..tails {
                 // Nothing found later can change a denial.
                 if call.denied.is_some() {
@@ -727,9 +722,7 @@ impl RolePolicy {
 
     fn is_forbidden_script(&self, word: &str) -> bool {
         let name = program(word);
-        self.forbidden_scripts
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(&name))
+        (self.forbidden_scripts.iter()).any(|s| s.eq_ignore_ascii_case(&name))
     }
 
     /// Whether a line of `text` is a forbidden trailer.
@@ -758,14 +751,13 @@ impl RolePolicy {
         let before = &written[..written.len() - args.len()];
         let folder = before.len() == 4 && program(&before[0]) == "git" && before[1] == "-C";
         let file = scope.alone && !script.writes && (before.len() == 2 || folder);
-        let input = script.input[at] == Some(true);
         let mut unread = given || scope.outer == Some(true) || script.literal[at].contains(&false);
         let text = args.iter().chain(&script.bodies[at]);
         let mut text: Vec<&str> = text.map(String::as_str).collect();
         // Read as git does, so that the value of one option is never taken for another.
         let mut rest = args.iter().map(String::as_str);
-        // Without a source of the message git opens an editor.
-        let mut sourced = false;
+        const SOURCES: [Takes; 4] = [Takes::Message, Takes::File, Takes::Commit, Takes::Fixup];
+        let (mut sources, mut no_edit) = (Vec::new(), false);
         while let Some(arg) = rest.next().filter(|arg| *arg != "--") {
             let (names, option, mut value) = read_option(arg, COMMIT);
             if (names.iter()).any(|name| self.forbidden_commit_flags.contains(name)) {
@@ -774,26 +766,30 @@ impl RolePolicy {
             if !matches!(option, None | Some(Takes::Nothing | Takes::Attached)) {
                 value = value.or_else(|| rest.next());
             }
-            sourced |= match option {
-                Some(Takes::Message | Takes::File) => true,
-                // These two forms of `--fixup` open the editor.
-                Some(Takes::Commit) => {
-                    !value.is_some_and(|v| v.starts_with("amend:") || v.starts_with("reword:"))
-                }
-                _ => names.iter().any(|name| name == "--no-edit"),
-            };
+            no_edit |= names.iter().any(|name| name == "--no-edit");
             // An empty word may stand for a text that is only in `bodies`.
-            unread |= match (option, value) {
-                (None, _) | (Some(Takes::Text | Takes::Message), None) => true,
-                (Some(Takes::File), Some(from)) if source(from) == Some("-") => !input,
-                (Some(Takes::File | Takes::Commit | Takes::Other), from) => {
-                    !file || from.is_none_or(|from| from.is_empty() || source(from) != Some(from))
-                }
+            let ordinary = value.is_some_and(|v| !v.is_empty() && source(v) == Some(v));
+            unread |= match option {
+                None => true,
+                Some(Takes::Text | Takes::Message) => value.is_none(),
+                Some(Takes::File) => !ordinary && value.and_then(source) != Some("-"),
+                Some(Takes::Commit | Takes::Fixup) => !ordinary,
+                Some(Takes::Other) => !ordinary || !file,
                 _ => arg.is_empty(),
             };
+            sources.extend(option.filter(|takes| SOURCES.contains(takes)).zip(value));
             text.extend(value);
         }
-        unread |= !sourced;
+        let edits = |v: &str| v.starts_with("amend:") || v.starts_with("reword:");
+        // Only `-m` may be repeated; which of two other sources git keeps is not worked out.
+        unread |= match sources[..] {
+            [(Takes::File, from)] if source(from) == Some("-") => script.input[at] != Some(true),
+            // Git opens an editor, unless it is told to keep the message that the disk has.
+            [] => !(no_edit && file),
+            [(Takes::Fixup, from)] if edits(from) => !(no_edit && file),
+            [(Takes::File | Takes::Commit | Takes::Fixup, _)] => !file,
+            _ => sources.iter().any(|(takes, _)| *takes != Takes::Message),
+        };
         call.unread |= unread;
         // The commit may take the text of any command when it is not read.
         if (unread && scope.trailer) || text.iter().any(|t| self.has_trailer(t)) {
@@ -877,7 +873,10 @@ impl RolePolicy {
                             || (inner != dialect && one_slash(dialect, a))
                     };
                     call.unread |= text.is_empty() || args[range].iter().any(unsure);
-                    self.script(call, &text, inner, depth, Some(expands), cmd);
+                    call.unread |= cmd && text.replace("\r\n", "").contains('\r');
+                    // `cmd` ends the text at its first line feed.
+                    let line = text.lines().next().filter(|_| cmd).unwrap_or(&text);
+                    self.script(call, line, inner, depth, Some(expands), cmd);
                 }
                 Operand::File(at) if source(&args[at]) != Some("-") => {
                     let file = &args[at];
