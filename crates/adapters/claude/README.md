@@ -126,8 +126,8 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 `ads-role-hook` é o programa do hook `PreToolUse` da
 [conferência de papel](../../core/README.md#conferência-de-papel), para as ferramentas
 `Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit` (matcher
-`Bash|PowerShell|Edit|Write|NotebookEdit`). Nada aqui o registra: nenhuma sessão é
-conferida até alguém o configurar.
+`Bash|PowerShell|Edit|Write|NotebookEdit`). Só a [abertura com papel](#abertura-com-papel)
+o registra; sem papel configurado, nenhuma sessão é conferida.
 
 | Opção | Valor | Padrão |
 |---|---|---|
@@ -156,8 +156,26 @@ conferida até alguém o configurar.
   aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
   sem rotação.
 - A resposta segue a
-  [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026, e
-  não foi exercitada numa sessão real.
+  [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026. A
+  recusa chegou ao agente numa sessão real da versão 2.1.358; o aviso (`warn`) ainda não
+  foi exercitado.
+
+### Abertura com papel
+
+`role` e `can_publish`, em [`[tools.claude]`](../../../defaults/harnesses.toml), dão a toda
+sessão um papel e a permissão de publicar (padrão `false`); quem a pede não os escolhe.
+`open_with_role` registra o hook em `--settings`, sem gravar configuração da ferramenta.
+
+- **Na dúvida, a sessão não abre.** `RoleHookMissing`: o programa do hook não foi encontrado,
+  ou a abertura foi por `open_params`, que não o recebe. `RoleHookBypassed`: `args` traz
+  `--settings`, `--bare` ou `--safe-mode`, ou `program` é `.cmd` ou `.bat`.
+- **Hook que não inicia ou não responde bloqueia a chamada** (`onFailure: "block"`, da versão
+  2.1.295 em diante; antes, sem garantia). O erro que ele mesmo reconhece deixa passar.
+- `disableAllHooks: false` vai junto e vale sobre o `true` do usuário ou do projeto; a
+  configuração gerenciada pela organização ainda pode desligar o hook.
+- **Limites.** Um papel só para todas as sessões da ferramenta, com as regras do produto. O
+  daemon procura `ads-role-hook` na própria pasta, e o pacote do instalador ainda não o traz:
+  ali, com papel, nenhuma sessão abre.
 
 ## Testes
 
@@ -169,4 +187,5 @@ de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
 conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
 próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
-programa do hook de papel e o registro de eventos com cargas sintéticas.
+programa do hook de papel e o registro de eventos com cargas sintéticas, e
+`tests/role_launch.rs` confere o registro dele na abertura e as recusas.

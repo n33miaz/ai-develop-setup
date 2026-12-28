@@ -22,6 +22,18 @@ pub enum Role {
     OneOff,
 }
 
+impl Role {
+    /// The name the configuration and the options of the hook use.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Role::Coordinator => "coordinator",
+            Role::Worker => "worker",
+            Role::Audit => "audit",
+            Role::OneOff => "one_off",
+        }
+    }
+}
+
 /// Role and publish permission of one launched session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Session {

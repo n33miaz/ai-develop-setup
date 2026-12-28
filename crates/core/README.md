@@ -173,6 +173,9 @@ Em `[tools.<id>]`, `switch` aceita `manual`, `propose` (padrão) e `auto`.
 `switch_at_pct` aceita inteiros de 1 a 100, com padrão 90% da cota observada.
 Antigravity fica em `manual` sem configuração de troca.
 
+`role` e `can_publish` só valem no adaptador com `role_check = true`, hoje o [Claude](../adapters/claude/README.md#abertura-com-papel).
+Em outra ferramenta, ou com `can_publish` sem `role`, a configuração é recusada.
+
 `ProfileBinding` aplica a constante de ambiente do adaptador depois do filtro.
 O processo pai e `env.set` continuam sujeitos a `env.deny`. A abertura de
 sessões ainda usa o ambiente sem perfil. O teste de isolamento do mantenedor
