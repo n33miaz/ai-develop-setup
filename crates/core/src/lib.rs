@@ -21,6 +21,7 @@ pub mod limit_resume;
 pub mod machine_facts;
 pub mod memory_event;
 pub mod memory_layers;
+pub mod organization_drift;
 pub mod organize;
 pub mod output_compaction;
 pub mod output_measurement;
