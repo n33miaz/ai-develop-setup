@@ -6,6 +6,9 @@
 //! is never a login file nor one in the folder a tool keeps its login in (ADR 0022 and 0031): it
 //! is a file the product hands to the tool when it opens a session. No compactor is shipped,
 //! installed or run.
+//!
+//! `plan_record` registers, in the same file and under the same rules, the program that records
+//! output sizes; it does not need the compaction to be on.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,6 +25,8 @@ use crate::sys::{self, Identity};
 
 const EVENT: &str = "PreToolUse";
 const SHELL_TOOL: &str = "Bash";
+/// The hooks after a shell command: it ended, or it failed.
+const RECORDED: [&str; 2] = ["PostToolUse", "PostToolUseFailure"];
 
 type Object = Map<String, Value>;
 
@@ -35,6 +40,8 @@ pub enum Error {
     LoginFile,
     /// The program of the hook is not an absolute path of this system.
     BadProgram,
+    /// The sizes file is not an absolute `.sizes` path of this system.
+    BadSizeLog,
     /// The policy keeps the telemetry off and the hook names no variable that turns it off.
     TelemetryNotOff,
     /// The file is not a JSON object, or `env` or the hooks do not have the documented shape.
@@ -82,6 +89,13 @@ pub struct Hook {
     pub args: Vec<String>,
     /// The variables that turn the telemetry of the compactor off.
     pub telemetry_off: BTreeMap<String, String>,
+}
+
+/// The program that appends the size of each shell output to `log` (`ads-output-size`).
+#[derive(Clone, Debug)]
+pub struct Recorder {
+    pub program: String,
+    pub log: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,10 +198,50 @@ impl AgentSettings {
             return Err(Error::TelemetryNotOff);
         }
         let file = Path::new(request.settings_file);
+        self.plan_merge(file, |settings| merge(settings, &rules, hook))
+    }
+
+    /// Registers the recorder after shell commands. The role and the restricted folders are
+    /// judged as for the compaction, the sizes file included. An earlier registration of the
+    /// same program is replaced, so that each side of a comparison has its own file.
+    pub fn plan_record(
+        &self,
+        policy: &OutputCompactionPolicy,
+        request: &SettingRequest<'_>,
+        recorder: &Recorder,
+    ) -> Result<Plan, Error> {
+        let mut work_folders = request.work_folders.to_vec();
+        // An empty list stays empty: the policy refuses unknown folders.
+        if !work_folders.is_empty() {
+            work_folders.push(&recorder.log);
+        }
+        let judged = SettingRequest {
+            role: request.role,
+            settings_file: request.settings_file,
+            work_folders: &work_folders,
+            restricted_folders: request.restricted_folders,
+        };
+        policy.decide_recording(&judged).map_err(Error::Refused)?;
+        instructions::parse_target(Path::new(&recorder.program)).map_err(|_| Error::BadProgram)?;
+        let log = Path::new(&recorder.log);
+        if log.extension().is_none_or(|found| found != "sizes") {
+            return Err(Error::BadSizeLog);
+        }
+        self.check(log)?;
+        let file = Path::new(request.settings_file);
+        self.plan_merge(file, |settings| register(settings, recorder))
+    }
+
+    /// The plan for what `change` makes of the settings in `file`.
+    fn plan_merge(
+        &self,
+        file: &Path,
+        change: impl FnOnce(Object) -> Result<Merged, Error>,
+    ) -> Result<Plan, Error> {
         let (text, read) = self.load(file)?;
         let settings: Object = serde_json::from_str(&text).map_err(|_| Error::NotSettings)?;
         let reformats = pretty(&settings) != text;
-        let (merged, added, removed) = merge(settings, &rules, hook)?;
+        let (merged, added, removed) = change(settings)?;
         let plan = |change, added, removed, reformats, after| Plan {
             file: file.to_owned(),
             change,
@@ -365,18 +419,91 @@ fn same_variable(a: &str, b: &str) -> bool {
     }
 }
 
-/// The settings with the setting on, what was added to them and the groups taken out.
-fn merge(
-    mut settings: Object,
-    rules: &SettingRules,
-    hook: &Hook,
-) -> Result<(Object, Object, Vec<Value>), Error> {
-    // With all hooks off the group would be written and never run.
+/// The changed settings, what was added to them and the groups taken out.
+type Merged = (Object, Object, Vec<Value>);
+
+/// With all hooks off a group would be written and never run.
+fn check_hooks_on(settings: &Object) -> Result<(), Error> {
     match settings.get("disableAllHooks") {
-        None | Some(Value::Bool(false)) => {}
-        Some(Value::Bool(true)) => return Err(Error::Foreign("disableAllHooks".to_owned())),
-        Some(_) => return Err(Error::NotSettings),
+        None | Some(Value::Bool(false)) => Ok(()),
+        Some(Value::Bool(true)) => Err(Error::Foreign("disableAllHooks".to_owned())),
+        Some(_) => Err(Error::NotSettings),
     }
+}
+
+fn event_groups<'a>(settings: &'a mut Object, event: &str) -> Result<&'a mut Vec<Value>, Error> {
+    object(settings, "hooks")?
+        .entry(event)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(Error::NotSettings)
+}
+
+/// The handler that records the size of each shell output.
+fn recording(program: &str, log: &str) -> Value {
+    let args = ["record", "--log", log, "--tool", SHELL_TOOL];
+    json!({ "type": "command", "command": program, "args": args })
+}
+
+/// The settings with the recorder registered. Other hooks after a command stay: the recorder
+/// answers nothing, so their order does not matter.
+fn register(mut settings: Object, recorder: &Recorder) -> Result<Merged, Error> {
+    check_hooks_on(&settings)?;
+    let handler = recording(&recorder.program, &recorder.log);
+    let group = json!({ "matcher": SHELL_TOOL, "hooks": [handler] });
+    // Exactly what `recording` writes for this program, for any sizes file.
+    let is_ours = |other: &Value| {
+        other["args"][2]
+            .as_str()
+            .is_some_and(|log| *other == recording(&recorder.program, log))
+    };
+    let mut added = Map::new();
+    let mut removed = Vec::new();
+    for event in RECORDED {
+        let groups = event_groups(&mut settings, event)?;
+        // One handler for this sizes file stays; every other one of ours goes, also from a
+        // group shared with other handlers, which stay.
+        let mut present = false;
+        groups.retain_mut(|other| {
+            let matcher = other["matcher"].clone();
+            let Some(handlers) = other["hooks"].as_array_mut() else {
+                return true;
+            };
+            let mut taken = Vec::new();
+            handlers.retain(|one| {
+                let keep = if *one == handler && matcher == SHELL_TOOL && !present {
+                    present = true;
+                    true
+                } else {
+                    !is_ours(one)
+                };
+                if !keep {
+                    taken.push(one.clone());
+                }
+                keep
+            });
+            let emptied = handlers.is_empty() && !taken.is_empty();
+            if !taken.is_empty() {
+                removed.push(json!({ "matcher": matcher, "hooks": taken }));
+            }
+            !emptied
+        });
+        if !present {
+            groups.push(group.clone());
+            added.insert(event.to_owned(), json!([group]));
+        }
+    }
+    let added = if added.is_empty() {
+        added
+    } else {
+        Map::from_iter([("hooks".to_owned(), Value::Object(added))])
+    };
+    Ok((settings, added, removed))
+}
+
+/// The settings with the setting on.
+fn merge(mut settings: Object, rules: &SettingRules, hook: &Hook) -> Result<Merged, Error> {
+    check_hooks_on(&settings)?;
     let mut added = Map::new();
     if !rules.proxy_telemetry {
         let env = object(&mut settings, "env")?;
@@ -412,11 +539,7 @@ fn merge(
         }
     }
     let group = group(&filters, hook);
-    let groups = object(&mut settings, "hooks")?
-        .entry(EVENT)
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or(Error::NotSettings)?;
+    let groups = event_groups(&mut settings, EVENT)?;
     let mut present = false;
     for other in groups.iter() {
         if *other == group {
