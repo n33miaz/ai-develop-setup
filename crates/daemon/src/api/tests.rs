@@ -749,7 +749,11 @@ impl StubQueue {
             return Ok(false);
         }
         let mut ended = running.take().unwrap();
-        ended.state = CommonQueueTaskStateV1::Cancelled;
+        ended.state = match &end {
+            End::Outcome(TaskOutcome::Succeeded) => CommonQueueTaskStateV1::Review,
+            End::Outcome(_) => CommonQueueTaskStateV1::Failed,
+            End::Recovery(state, _) => *state,
+        };
         self.ended.lock().unwrap().push(ended);
         let mut finished = self.finished.lock().unwrap();
         finished.push((task.as_str().to_owned(), end));
@@ -1119,22 +1123,29 @@ async fn open_by_hand_after_the_turn_is_counted(pending: bool) {
     let (port, token) = address(&api);
     let service = tokio::spawn(api.run());
     let mut owner = authenticate(port, &token).await;
-    let mut other = authenticate(port, &token).await;
     let mut by_hand = authenticate(port, &token).await;
     turn.hold();
-    let started = tokio::spawn(async move { queue_command(&mut owner, "queue.start").await });
+    // Every connection stays open: the end of one would be one more event of the loop.
+    let started = tokio::spawn(async move {
+        let reply = queue_command(&mut owner, "queue.start").await;
+        (owner, reply)
+    });
     until(|| hooks.queued_commands() == 1).await;
     let mut sent = 1;
-    let added =
-        pending.then(|| tokio::spawn(async move { queue_command(&mut other, "queue.add").await }));
+    let mut added = None;
     if pending {
+        let mut other = authenticate(port, &token).await;
+        added = Some(tokio::spawn(async move {
+            queue_command(&mut other, "queue.add").await
+        }));
         sent += 1;
         until(|| hooks.queued_commands() == sent).await;
     }
     drop(start);
     let counted = timeout(Duration::from_secs(30), turn.reached.notified());
     counted.await.expect("the first task did not fail");
-    assert_eq!(started.await.unwrap()["result"]["accepted"], true);
+    let (_owner, started) = started.await.unwrap();
+    assert_eq!(started["result"]["accepted"], true);
     let opened = tokio::spawn(async move {
         let id = new_id().unwrap();
         let open = json!({"jsonrpc": "2.0", "id": id, "method": "session.open", "params": open_by_hand("by-hand")});
@@ -1146,10 +1157,13 @@ async fn open_by_hand_after_the_turn_is_counted(pending: bool) {
         serde_json::from_str::<Value>(reply.to_text().unwrap()).unwrap()
     });
     until(|| hooks.queued_commands() == sent + 1).await;
+    // The waiting commands are the only ready event of the loop: if it may read the open, it does
+    // so before the second task starts.
     turn.release();
-    // The loop admits a connection only after it read every command it may read.
-    authenticate(port, &token).await;
     if let Some(added) = added {
+        // The pending change keeps the turn from ending, so by the end of a login the loop has
+        // read every command it may read, whichever it took first.
+        authenticate(port, &token).await;
         assert!(!added.is_finished(), "the change is still pending");
         drop(add);
         assert_eq!(added.await.unwrap()["result"]["accepted"], true);
@@ -1648,28 +1662,42 @@ async fn a_refused_list_is_looked_at_again_by_the_deadline() {
     service.abort();
 }
 
-/// Recovers a task on a silent host, with a limit of 1 s and a retry of 300 s, while `queue` fails
-/// one storage access. Returns when the task ended.
-async fn cancelled_after(queue: Arc<StubQueue>) -> Duration {
+/// Checks on the paused clock that `done` turns true at `due`: not 1 ms before, the step of the
+/// timers, and no later than 1 ms after, when all the work of `due` has run.
+async fn turns_true_at(due: Instant, done: impl Fn() -> bool) {
+    let step = Duration::from_millis(1);
+    tokio::time::sleep_until(due - step).await;
+    assert!(!done(), "before the due time");
+    tokio::time::sleep_until(due + step).await;
+    assert!(done(), "after the due time");
+}
+
+/// Recovers a task on a silent host, with a limit of 1 s and a retry of 300 s. Returns the running
+/// service, the host side to keep open and the start.
+async fn recover_on_a_silent_host(
+    queue: &Arc<StubQueue>,
+) -> (
+    tokio::task::JoinHandle<Result<(), ApiError>>,
+    tokio::io::DuplexStream,
+    Instant,
+) {
     queue.dispatch_next(&queue_01()).unwrap().unwrap();
-    let (api, _far) = hand_driven_service().await;
+    let (api, far) = hand_driven_service().await;
     let mut api = api.with_queue(queue.clone());
     api.service.config.queue_retry_ms = 300_000;
     let started = Instant::now();
-    let service = tokio::spawn(api.run());
-    while queue.finished().is_empty() {
-        assert!(
-            started.elapsed() < Duration::from_secs(900),
-            "it never ended"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let ended = started.elapsed();
+    (tokio::spawn(api.run()), far, started)
+}
+
+/// Lets 900 s more pass: the task ended once and the service still runs.
+async fn stays_cancelled(
+    queue: &StubQueue,
+    service: tokio::task::JoinHandle<Result<(), ApiError>>,
+) {
     tokio::time::sleep(Duration::from_secs(900)).await;
     assert_eq!(queue.finished(), [host_unconfirmed("task-0")]);
     assert!(!service.is_finished());
     service.abort();
-    ended
 }
 
 #[tokio::test(start_paused = true)]
@@ -1679,14 +1707,16 @@ async fn a_silent_host_ends_the_wait_of_an_earlier_storage_error() {
     stub.host_confirm = Some(Duration::from_secs(1));
     // The first access to the task, right after the request to the host.
     stub.restore_failures = 1.into();
-    let ended = cancelled_after(queue.clone()).await;
+    let (service, _far, started) = recover_on_a_silent_host(&queue).await;
+    let silence = started + Duration::from_secs(1);
+    turns_true_at(silence, || !queue.finished().is_empty()).await;
     assert_eq!(
         queue
             .restore_failures
             .load(std::sync::atomic::Ordering::SeqCst),
         0
     );
-    assert!((1..300).contains(&ended.as_secs()), "{ended:?}");
+    stays_cancelled(&queue, service).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1696,8 +1726,14 @@ async fn a_storage_error_after_the_silence_waits_for_the_retry() {
     stub.host_confirm = Some(Duration::from_secs(1));
     // Only the write of the end meets it, and that one comes with the silence.
     stub.finish_failures = 1.into();
-    let ended = cancelled_after(queue).await;
-    assert!((301..600).contains(&ended.as_secs()), "{ended:?}");
+    let (service, _far, started) = recover_on_a_silent_host(&queue).await;
+    let silence = started + Duration::from_secs(1);
+    let failures = &queue.finish_failures;
+    let failed = || failures.load(std::sync::atomic::Ordering::SeqCst) == 0;
+    turns_true_at(silence, failed).await;
+    let retry = silence + Duration::from_secs(300);
+    turns_true_at(retry, || !queue.finished().is_empty()).await;
+    stays_cancelled(&queue, service).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1741,6 +1777,8 @@ async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
             End::Recovery(CommonQueueTaskStateV1::Failed, None)
         )]
     );
+    let ended = queue.started_tasks().unwrap().remove(0);
+    assert_eq!(ended.state, CommonQueueTaskStateV1::Failed);
     let closed = api.service.leftovers.join_next().await;
     closed.unwrap().unwrap().unwrap();
     assert!(host.sessions().is_empty(), "its slot on the host is free");
