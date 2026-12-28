@@ -21,7 +21,8 @@ pub struct Script {
     pub commands: Vec<Vec<String>>,
     /// For each command, its heredocs, its here-strings and the text of each `"$(cat <<'EOF' ...)"`.
     pub bodies: Vec<Vec<String>>,
-    /// For each word of each command, whether it is literal text; see `is_literal`.
+    /// For each word of each command, whether it is literal text that reaches the command as it is;
+    /// see `is_literal` and `arrives`.
     pub literal: Vec<Vec<bool>>,
     /// For each command with its input redirected, whether that is one literal heredoc or string.
     pub input: Vec<Option<bool>>,
@@ -44,12 +45,7 @@ impl Script {
 
 /// Split `input`; substitutions nested deeper than `depth` are not split.
 pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
-    let src: Rc<[char]> = if dialect == Dialect::Powershell {
-        input.chars().map(ascii_quote).collect()
-    } else {
-        input.chars().collect()
-    };
-    let mut lexer = Lexer::new(src, 0, dialect, depth, 0);
+    let mut lexer = Lexer::new(input.chars().collect(), 0, dialect, depth, 0);
     // A lone `\r` may be a line end or text, so it is not read; `\r\n` is one line end.
     lexer.out.incomplete = dialect == Dialect::Powershell
         && input
@@ -66,7 +62,7 @@ pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
 fn is_literal(source: &[char], dialect: Dialect) -> bool {
     let posix = dialect == Dialect::Posix;
     let plain = if posix { "-_./:=+,@%" } else { "-_./:=+\\" };
-    let mut text: String = source.iter().collect();
+    let mut text: String = source.iter().map(|&c| as_quote(c, dialect)).collect();
     if posix {
         if is_quoted_cat(&text) || PREFIX.contains(&text.as_str()) {
             return true;
@@ -121,13 +117,22 @@ fn is_quoted_cat(word: &str) -> bool {
 /// Deepest nesting of substitutions, quotes and expansions that is still scanned.
 const NEST_LIMIT: u32 = 32;
 
-/// PowerShell treats typographic quotes as the ASCII ones.
-fn ascii_quote(c: char) -> char {
+/// The ASCII quote that `c` stands for where a string opens, closes or doubles a quote. PowerShell
+/// takes the typographic ones too, but the value keeps the character that was written.
+fn as_quote(c: char, dialect: Dialect) -> char {
     match c {
+        _ if dialect == Dialect::Posix => c,
         '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
         '\u{201c}' | '\u{201d}' | '\u{201e}' => '"',
         _ => c,
     }
+}
+
+/// Whether every PowerShell gives a program the word `value` as it is. Windows PowerShell 5.1 drops
+/// an empty one, and neither escapes a `"` nor a backslash before the quote that it adds.
+fn arrives(value: &str) -> bool {
+    let quoted = value.contains(char::is_whitespace);
+    !(value.is_empty() || value.contains('"') || (quoted && value.ends_with('\\')))
 }
 
 struct Heredoc {
@@ -375,6 +380,11 @@ impl Lexer {
         self.src.get(self.pos + ahead).copied()
     }
 
+    /// The same, with `as_quote`.
+    fn peek_quote(&self, ahead: usize) -> Option<char> {
+        self.peek(ahead).map(|c| as_quote(c, self.dialect))
+    }
+
     /// The one gate for text that reaches no word, command or body, and for a missing closer:
     /// it is reported unless `known` to be data, as a comment or the target of a redirection is.
     fn skipped(&mut self, known: bool) {
@@ -464,7 +474,8 @@ impl Lexer {
         let rest = &self.src[from..];
         let stop = rest
             .iter()
-            .position(|&c| self.is_newline(c) || "'\"`$@()<".contains(c) || (comment && c == '#'));
+            .map(|&c| as_quote(c, self.dialect))
+            .position(|c| self.is_newline(c) || "'\"`$@()<".contains(c) || (comment && c == '#'));
         match stop {
             Some(i) if !self.is_newline(rest[i]) => self.out.incomplete = true,
             _ => self.plain_until[known] = from + stop.unwrap_or(rest.len()),
@@ -572,7 +583,7 @@ impl Lexer {
 
     /// The lone `.` at the cursor is a PowerShell token of its own.
     fn dot_token(&self) -> bool {
-        let quote = matches!(self.peek(1), Some('\'' | '"'));
+        let quote = matches!(self.peek_quote(1), Some('\'' | '"'));
         let ends = quote
             || self
                 .peek(1)
@@ -639,9 +650,17 @@ impl Lexer {
         };
         let source = &self.src[self.start..self.pos.min(self.src.len())];
         // PowerShell reads what touches a closing quote as an expression.
-        let touches = self.start > 0 && "'\"@".contains(self.src[self.start - 1]);
-        let mut literal = !touches && is_literal(source, self.dialect);
-        if self.dialect == Dialect::Posix && is_quoted_cat(&source.iter().collect::<String>()) {
+        let touches = (self.start.checked_sub(1))
+            .is_some_and(|at| "'\"@".contains(as_quote(self.src[at], self.dialect)));
+        let posix = self.dialect == Dialect::Posix;
+        // These are part of PowerShell, not a program, so their text arrives as it is.
+        let evaluates = |w: &String| {
+            w.eq_ignore_ascii_case("iex") || w.eq_ignore_ascii_case("invoke-expression")
+        };
+        let mut literal = !touches
+            && is_literal(source, self.dialect)
+            && (posix || self.words.first().is_some_and(evaluates) || arrives(&word));
+        if posix && is_quoted_cat(&source.iter().collect::<String>()) {
             // Its `cat` is the last command that was read.
             let of_cat = self.out.bodies.last_mut().and_then(Vec::pop);
             self.bodies.extend(of_cat);
@@ -665,7 +684,6 @@ impl Lexer {
             && !self.cases.is_empty()
             && !self.lead_paren();
         self.skipped(!ends_case || self.reserves());
-        let posix = self.dialect == Dialect::Posix;
         let opens_test =
             word == "[[" && !quoted && posix && !self.in_region() && !self.in_pattern();
         let ends_test = word == "]]" && !quoted && self.in_test();
@@ -710,8 +728,9 @@ impl Lexer {
         self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
         let literal = std::mem::take(&mut self.literal);
         let input = self.input.take();
-        for doc in &mut self.pending {
-            doc.command.get_or_insert(self.out.commands.len());
+        // Those without a command are the last ones.
+        for doc in (self.pending.iter_mut().rev()).take_while(|doc| doc.command.is_none()) {
+            doc.command = Some(self.out.commands.len());
         }
         let bodies = std::mem::take(&mut self.bodies);
         if !self.words.is_empty() || input.is_some() {
@@ -818,7 +837,7 @@ impl Lexer {
 
     fn run(&mut self) {
         let posix = self.dialect == Dialect::Posix;
-        while let Some(c) = self.peek(0) {
+        while let Some(c) = self.peek_quote(0) {
             if self.word.is_none() {
                 self.start = self.pos;
             }
@@ -976,8 +995,8 @@ impl Lexer {
                         let text = self.until_quote('\'');
                         self.quoted_in_arithmetic(&text, false);
                         self.push_text(&text);
-                        if !posix && self.peek(0) == Some('\'') {
-                            self.push('\'');
+                        if !posix && self.peek_quote(0) == Some('\'') {
+                            self.push(self.src[self.pos]);
                             self.pos += 1;
                         } else {
                             break;
@@ -1173,7 +1192,7 @@ impl Lexer {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             self.pos += 1;
-            if c == quote {
+            if as_quote(c, self.dialect) == quote {
                 return text;
             }
             text.push(c);
@@ -1308,11 +1327,11 @@ impl Lexer {
         } else {
             '`'
         };
-        while let Some(c) = self.peek(0) {
+        while let Some(written) = self.peek(0) {
             self.pos += 1;
-            match c {
-                '"' if self.dialect != Dialect::Posix && self.peek(0) == Some('"') => {
-                    self.push('"');
+            match as_quote(written, self.dialect) {
+                '"' if self.dialect != Dialect::Posix && self.peek_quote(0) == Some('"') => {
+                    self.push(self.src[self.pos]);
                     self.pos += 1;
                 }
                 '"' => return,
@@ -1348,7 +1367,7 @@ impl Lexer {
                     self.pos -= 1;
                     self.dollar(true);
                 }
-                _ => self.push(c),
+                _ => self.push(written),
             }
         }
         self.skipped(false);
@@ -1919,7 +1938,7 @@ impl Lexer {
             if self.is_newline(c) || (operator && !quoted) {
                 break;
             }
-            quoted ^= c == '"';
+            quoted ^= as_quote(c, self.dialect) == '"';
             self.pos += 1;
             raw.push(c);
         }
@@ -1928,13 +1947,13 @@ impl Lexer {
             self.plain.push(false);
             self.literal.push(false);
         }
-        let code = |c: &char| POWERSHELL_SYNTAX.contains(*c);
+        let code = |c: &char| POWERSHELL_SYNTAX.contains(as_quote(*c, self.dialect));
         self.out.incomplete |= !command && self.src[start..self.pos].iter().any(code);
     }
 
     /// A here-string opens with `@'` or `@"` that ends its line.
     fn here_string_opens(&self) -> bool {
-        if !matches!(self.peek(1), Some('\'' | '"')) {
+        if !matches!(self.peek_quote(1), Some('\'' | '"')) {
             return false;
         }
         let mut ahead = 2;
@@ -1948,12 +1967,12 @@ impl Lexer {
     }
 
     fn here_string(&mut self) {
-        let quote = self.peek(1).unwrap_or('\'');
+        let quote = self.peek_quote(1).unwrap_or('\'');
         self.pos += 2;
         let start = self.pos;
         while self.pos < self.src.len() {
             if self.peek(0).is_some_and(|c| self.is_newline(c))
-                && self.peek(1) == Some(quote)
+                && self.peek_quote(1) == Some(quote)
                 && self.peek(2) == Some('@')
             {
                 break;

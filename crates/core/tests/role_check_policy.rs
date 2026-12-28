@@ -764,12 +764,6 @@ fn long_commit_options_cut_short_take_their_value() {
             for_every_role(&[&command], Dialect::Posix, None);
         }
     }
-    for option in ["--fix", "--ree", "--reu", "--sq"] {
-        for value in ["'-Fix typo'", "--author"] {
-            let command = format!("git commit --no-edit {option} {value}");
-            for_every_role(&[&command], Dialect::Posix, None);
-        }
-    }
     for_every_role(
         &[
             "git commit --au A -m x",
@@ -1104,7 +1098,7 @@ fn literal_commit_text_is_allowed() {
             "git commit -F notes",
             "git -C repo commit -F notes 2>&1 > /dev/null",
             "git commit -F notes < other",
-            "git commit -t notes -m 'a\\nCo-authored-by: b'",
+            "git commit -m 'a\\nCo-authored-by: b'",
             "git commit -m fix > \"$log\"",
             "echo fix > notes; git commit -m fix",
             "> \"$(printf '%5d' 1)\"; git commit -m fix",
@@ -1163,7 +1157,7 @@ fn standard_input_is_read_only_from_literal_text_of_the_commit() {
 
 #[test]
 fn a_message_file_is_not_read_beside_a_command_that_may_write_it() {
-    for option in ["-F ", "-aF", "--file=", "--fil ", "-t ", "-at", "--te "] {
+    for option in ["-F ", "-aF", "--file=", "--fil "] {
         for other in [
             "date > notes",
             "date >& notes",
@@ -1215,21 +1209,20 @@ fn an_unread_commit_is_told_how_to_give_its_message() {
     let Decision::Deny { reason, .. } = decision else {
         panic!("{decision:?}");
     };
-    assert!(reason.contains("literally") && reason.contains("git commit -F <file>"));
-    assert!(reason.contains("`--no-edit`") && reason.contains("in a call of its own"));
+    for part in [
+        "`-m`",
+        "`-F -`",
+        "`git commit -F <file>` in a call of its own",
+    ] {
+        assert!(reason.contains(part), "{part}");
+    }
+    assert!(reason.contains("in PowerShell, a message with a `\"` goes in a file"));
 }
 
 #[test]
 fn a_message_that_is_not_in_the_command_is_unread() {
     for_every_role(
         &[
-            "date; git commit -C HEAD",
-            "date; git commit -c HEAD",
-            "date; git commit --fixup HEAD",
-            "date; git commit --squash=HEAD",
-            "bash -c 'git commit -C HEAD'",
-            "git commit -C \"$x\"",
-            "git commit -C \"$(cat <<'EOF'\nHEAD\nEOF\n)\"",
             "git commit -m Cargo.loc?",
             "git commit -m Cargo.loc@(k|x)",
             "sh -c \"$(cat <<'EOF'\ngit commit -m \"$x\"\nEOF\n)\"",
@@ -1279,9 +1272,6 @@ fn a_commit_on_the_closed_list_is_allowed() {
             "git commit -F - <<'EOF'\nfix: $x\nEOF",
             "git commit -F /dev/stdin <<'EOF'\nfix: $x\nEOF",
             "git commit -F file",
-            "git commit --amend --no-edit",
-            "git commit -C HEAD",
-            "git commit --fixup=HEAD",
             "> /dev/null; git commit -m fix",
             "case x in x) git commit -m fix;; esac",
             "{ ! git commit -m fix; }",
@@ -1294,7 +1284,7 @@ fn a_commit_on_the_closed_list_is_allowed() {
         &[
             "git -C C:\\repo commit -m 'fix: x'",
             "git commit -m @'\nfix: it's $x\n'@",
-            "git commit -m @\"\nfix: \"x\"\n\"@",
+            "git commit -m @\"\nfix: it's x\n\"@",
             "git commit -F file > $null",
         ],
         Dialect::Powershell,
@@ -1331,16 +1321,11 @@ fn literal_text_in_an_unusual_form_is_refused() {
 }
 
 #[test]
-fn a_dash_is_the_standard_input_only_for_a_message_file() {
-    for option in ["-C", "-c", "--fixup", "--squash", "-t"] {
-        let command = format!("date; git commit {option} - <<< 'fix'");
-        for_every_role(&[&command], Dialect::Posix, Some(Rule::UnparsedCommand));
-    }
+fn a_dash_is_the_standard_input_for_a_message_file() {
     for_every_role(
         &[
             "date; git commit -F - <<'EOF'\nfix: $x\nEOF",
             "date; git commit --file - <<< 'fix'",
-            "git commit -C -",
         ],
         Dialect::Posix,
         None,
@@ -1779,7 +1764,7 @@ fn a_nested_command_that_cmd_expands_is_unread() {
         for_every_role(&[&body], Dialect::Posix, Some(Rule::UnparsedCommand));
     }
     for_every_role(
-        &["bash -c 'bash \"tools/%X%.sh\"'"],
+        &["bash -c 'bash ''tools/%X%.sh'''"],
         Dialect::Powershell,
         None,
     );
@@ -2240,7 +2225,7 @@ fn a_call_of_cmd_from_posix_is_unread_when_it_is_given_an_input() {
 #[test]
 fn a_message_file_that_a_commit_writes_is_unread_after_another_command() {
     let mut refused = Vec::new();
-    for option in ["-F ", "--file=", "-t ", "--template="] {
+    for option in ["-F ", "--file="] {
         for file in [
             ".git/COMMIT_EDITMSG",
             "./.GIT/COMMIT_EDITMSG",
@@ -2379,7 +2364,6 @@ fn a_relative_path_into_a_device_folder_is_not_an_ordinary_file() {
             format!("git status --short | git commit -F {file}"),
             format!("git commit -F {file}"),
             format!("git commit -F {file} <<'EOF'\nfix\nEOF"),
-            format!("git commit -t {file}"),
             format!("date | bash {file}"),
             format!("source {file}"),
         ] {
@@ -2413,12 +2397,10 @@ fn a_relative_name_of_a_descriptor_is_not_an_ordinary_file() {
         "devel/stdin",
         "notes/dev/stdin",
     ] {
-        for command in ["git commit -F", "git commit -t", "bash", "source"] {
+        for command in ["git commit -F", "bash", "source"] {
             refused.push(format!("{command} {file}"));
         }
     }
-    // Another commit is given in the same way, so one with only digits is not told apart.
-    refused.push("git commit --fixup 1234567".to_owned());
     let refused: Vec<_> = refused.iter().map(String::as_str).collect();
     all_answer(&refused, Dialect::Posix, Some(Rule::UnparsedCommand));
     all_answer(
@@ -2432,7 +2414,6 @@ fn a_relative_name_of_a_descriptor_is_not_an_ordinary_file() {
             "git commit -F notes",
             "git commit -F ./stdin.txt",
             "git commit -F fd/0a",
-            "git commit --fixup 1234567a",
             "git commit -F /tmp/12",
             "source ./env2",
         ],
@@ -2545,9 +2526,6 @@ fn a_message_from_the_disk_is_read_only_in_a_call_of_its_own() {
             "x=$(git commit -F notes)",
             "git add . && git commit -F notes.txt",
             "git add . && git commit -F notes.txt && git status",
-            "git add a.rs && git commit --fixup=HEAD",
-            "git add a.rs && git commit -C HEAD",
-            "git add a.rs && git commit -t notes -m fix",
             "git status > /dev/null; git commit -F file",
             "cd repo && git commit -F notes",
             "git commit -F notes && git status",
@@ -2578,8 +2556,6 @@ fn a_message_from_the_disk_is_read_only_in_a_call_of_its_own() {
             "/usr/bin/git commit -F notes",
             "(git commit -F notes)",
             "git commit -F notes 2>&1",
-            "git commit --fixup=HEAD",
-            "git commit -t notes -m fix",
             "git add . && git commit -F - <<'EOF'\nfix: x\nEOF",
             "bash -c 'git commit -m fix'",
         ],
@@ -2614,11 +2590,6 @@ fn a_commit_without_a_source_of_its_message_is_unread() {
             "git commit --date=now",
             "git commit --pathspec-from-file=notes",
             "git commit -- -m fix",
-            "git commit -t notes",
-            "git commit -c HEAD",
-            "git commit --squash=HEAD",
-            "git commit --fixup=amend:HEAD",
-            "git commit --fixup reword:HEAD",
             "git add . && git commit",
             "bash -c 'git commit'",
         ],
@@ -2629,19 +2600,11 @@ fn a_commit_without_a_source_of_its_message_is_unread() {
             "git commit -m fix",
             "git commit -am fix",
             "git commit --amend -m fix",
-            "git commit --amend --no-edit",
             "git commit --dry-run -m fix",
             "git commit --trailer x:y -m fix",
             "git commit --cleanup=strip -m fix",
             "git commit --date=now -m fix",
             "git commit -m fix -- a.rs",
-            "git commit -t notes -m fix",
-            "git commit -c HEAD --no-edit",
-            "git commit --squash=HEAD -m fix",
-            "git commit --fixup=amend:HEAD --no-edit",
-            "git commit --fixup=HEAD",
-            "git commit --fixup amending",
-            "git commit --reuse-message=HEAD",
             "git add . && git commit -m fix",
             "bash -c 'git commit -m fix'",
         ],
@@ -2749,21 +2712,7 @@ fn text_for_cmd_ends_at_its_first_line_feed() {
 #[test]
 fn a_commit_names_one_source_of_its_message() {
     in_both_dialects(
-        &[
-            "git commit --fixup=HEAD --fixup=amend:HEAD",
-            "git commit --fixup=amend:HEAD --fixup=HEAD",
-            "git commit --fixup=HEAD --fixup=reword:HEAD",
-            "git commit --fixup=HEAD --fixup=HEAD",
-            "git commit --fixup=HEAD --fixup=amend:HEAD --no-edit",
-            "git commit --fixup=amend:HEAD -m fix",
-            "git commit --fixup=HEAD -m fix",
-            "git commit -m fix --fixup=HEAD",
-            "git commit -F a -F b",
-            "git commit -F notes -m fix",
-            "git commit -m fix -C HEAD",
-            "git commit -C HEAD --reuse-message=HEAD",
-            "git commit -C HEAD --fixup=HEAD",
-        ],
+        &["git commit -F a -F b", "git commit -F notes -m fix"],
         Some(Rule::UnparsedCommand),
     );
     all_answer(
@@ -2779,37 +2728,177 @@ fn a_commit_names_one_source_of_its_message() {
     in_both_dialects(
         &[
             "git commit -m fix -m why",
-            "git commit --fixup=HEAD",
-            "git commit --fixup=HEAD --no-edit",
             "git commit -F notes",
             "git commit -F notes --no-edit",
-            "git commit -C HEAD --no-edit",
-            "git commit -C HEAD --amend",
         ],
         None,
     );
 }
 
 #[test]
-fn a_message_that_no_edit_keeps_is_from_the_disk() {
-    all_answer(
+fn no_edit_is_not_a_source_of_a_message() {
+    in_both_dialects(
         &[
+            "git commit --no-edit",
+            "git commit --amend --no-edit",
+            "git commit --amend --no-e",
+            "git -C repo commit --amend --no-edit",
             "git merge --squash topic && git commit --no-edit",
             "git add . && git commit --amend --no-edit",
             "git commit --amend --no-edit && git status",
             "bash -c 'git commit --amend --no-edit'",
             "git -c a.b=c commit --no-edit",
         ],
-        Dialect::Posix,
         Some(Rule::UnparsedCommand),
     );
-    all_answer(
+    in_both_dialects(
         &[
-            "git commit --no-edit",
-            "git -C repo commit --amend --no-edit",
+            "git commit --amend -m fix",
             "git add . && git commit --amend --no-edit -m fix",
             "git add . && git commit -m fix --no-edit",
-            "git add . && git commit --no-edit -F - <<'EOF'\nfix\nEOF",
+            "git commit -F notes --no-edit",
+        ],
+        None,
+    );
+    all_answer(
+        &["git add . && git commit --no-edit -F - <<'EOF'\nfix\nEOF"],
+        Dialect::Posix,
+        None,
+    );
+}
+
+#[test]
+fn only_two_options_name_a_message() {
+    // The value that each option takes, then its names, also cut short.
+    for (value, names) in [
+        ("HEAD", &["-C", "-aC", "--reuse-message", "--reu"][..]),
+        ("HEAD", &["-c", "-ac", "--reedit-message", "--ree"]),
+        ("HEAD", &["--fixup", "--fix"]),
+        ("HEAD", &["--squash", "--sq"]),
+        ("notes", &["-t", "-at", "--template", "--te"]),
+    ] {
+        for name in names {
+            let joined = if name.starts_with("--") { "=" } else { "" };
+            let mut rows = vec![format!("git commit {name}")];
+            for option in [
+                format!("{name} {value}"),
+                format!("{name}{joined}{value}"),
+                format!("{name} -"),
+                format!("{name} 1234567"),
+                format!("{name} amend:{value}"),
+                format!("{name}{joined}reword:{value}"),
+                format!("{name} '-Fix typo'"),
+            ] {
+                rows.extend([
+                    format!("git commit {option}"),
+                    format!("git commit {option} --no-edit"),
+                    format!("git commit {option} -m fix"),
+                    format!("git commit -m fix {option}"),
+                    format!("git commit -F notes {option}"),
+                    format!("git commit {option} {option}"),
+                    format!("git add a.rs && git commit {option}"),
+                ]);
+            }
+            rows.push(format!("bash -c 'git commit {name} {value}'"));
+            let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+            in_both_dialects(&rows, Some(Rule::UnparsedCommand));
+            let input = format!("git commit {name} - <<< 'fix'");
+            let word = format!("git commit {name} \"$(cat <<'EOF'\n{value}\nEOF\n)\"");
+            let rows = [input.as_str(), word.as_str()];
+            all_answer(&rows, Dialect::Posix, Some(Rule::UnparsedCommand));
+        }
+    }
+    // Their letters and names are still text in the value of another option.
+    in_both_dialects(
+        &["git commit -mt", "git commit -m --fixup=HEAD -- -C"],
+        None,
+    );
+}
+
+/// Arguments of `git commit` that Windows PowerShell 5.1 changes, and the closest that it keeps.
+const CHANGED: [(&str, &str); 9] = [
+    (
+        "-m '' --allow-empty-message",
+        "-m '.' --allow-empty-message",
+    ),
+    ("-m \"\" --amend", "-m \".\" --amend"),
+    ("-m 'fix: a\" --no-verify \"b'", "-m 'fix: a --no-verify b'"),
+    ("-m 'say \"hi\" now'", "-m 'say ''hi'' now'"),
+    ("-m 'a\"b'", "-m 'a''b'"),
+    ("-m 'a b\\\\' --amend", "-m 'ab\\\\' --amend"),
+    ("-m 'a b\\' --amend", "-m 'a b\\c' --amend"),
+    ("-m \"l\"\"ete\" --amend", "-m \"l'ete\" --amend"),
+    (
+        "-m @'\none\n\n\"three\"\n'@ --amend",
+        "-m @'\none\n\nthree\n'@ --amend",
+    ),
+];
+
+#[test]
+fn a_word_that_powershell_may_change_is_unread() {
+    for (changed, kept) in CHANGED {
+        for (words, expected) in [(changed, Some(Rule::UnparsedCommand)), (kept, None)] {
+            let commit = format!("git commit {words}");
+            let quoted = commit.replace('\'', "''");
+            let rows = [
+                commit.as_str(),
+                &format!("git add . ; {commit}"),
+                &format!("pwsh -Command '{quoted}'"),
+                &format!("powershell -Command '{quoted}'"),
+            ];
+            // A `"` in the text for `pwsh` is a word that may change too.
+            let read = if quoted.contains('"') { 2 } else { rows.len() };
+            all_answer(&rows[..read], Dialect::Powershell, expected);
+            all_answer(
+                &rows[read..],
+                Dialect::Powershell,
+                Some(Rule::UnparsedCommand),
+            );
+        }
+    }
+    // The text for a shell is such a word; what is quoted in it is read by that shell.
+    for (changed, kept) in [
+        (
+            "bash -c 'git commit -m \"fix: x\"'",
+            "bash -c 'git commit -m ''fix: x'''",
+        ),
+        (
+            "bash -c @'\ngit commit -m \"fix: x\"\n'@",
+            "bash -c @'\ngit commit -m 'fix: x'\n'@",
+        ),
+        ("bash -c 'git status \\'", "bash -c 'git status ''\\'''"),
+        ("bash '' x.sh", "bash x.sh ''"),
+        ("cmd /c 'dir a\\'", "cmd /c 'dir a\\b'"),
+        (
+            "bash -c 'git commit -m fix' 'a\"b'",
+            "bash -c 'git commit -m fix' 'ab'",
+        ),
+    ] {
+        all_answer(&[changed], Dialect::Powershell, Some(Rule::UnparsedCommand));
+        all_answer(&[kept], Dialect::Powershell, None);
+    }
+    all_answer(
+        &[
+            "bash -c 'git commit -m '''' --allow-empty-message'",
+            "bash -c 'git commit -m ''a b\\\\'' --amend'",
+        ],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+#[test]
+fn the_same_words_from_a_posix_shell_are_read() {
+    all_answer(
+        &[
+            "git commit -m '' --allow-empty-message",
+            "git commit -m 'fix: a\" --no-verify \"b'",
+            "git commit -m 'say \"hi\" now'",
+            "git commit -m 'a\"b'",
+            "git commit -m 'a b\\\\' --amend",
+            "git commit -m 'ab\\\\' --amend",
+            "git commit -m \"l'ete\" --amend",
+            "bash -c 'git commit -m \"say hi\"'",
         ],
         Dialect::Posix,
         None,
@@ -2817,20 +2906,60 @@ fn a_message_that_no_edit_keeps_is_from_the_disk() {
 }
 
 #[test]
-fn only_fixup_gives_its_prefixes_a_meaning() {
-    in_both_dialects(
+fn the_text_of_invoke_expression_arrives_as_it_is_written() {
+    all_answer(
         &[
-            "git commit -C amend:lib",
-            "git commit --reuse-message=reword:lib",
-            "git commit --fixup=lib",
+            "iex 'git commit -m \"fix: x\"'",
+            "IEX -Command 'git commit -m \"fix: x\"'",
+            "Invoke-Expression 'git status \"a b\"'",
         ],
+        Dialect::Powershell,
         None,
     );
-    in_both_dialects(
+    all_answer(
         &[
-            "git commit --fixup=amend:lib",
-            "git commit --fixup reword:lib",
+            "iex 'git commit -m ''say \"hi\"'''",
+            "iex ''",
+            // Only the first word of a command is compared with the two names.
+            "$x = iex 'git commit -m \"fix: x\"'",
         ],
+        Dialect::Powershell,
         Some(Rule::UnparsedCommand),
     );
+}
+
+#[test]
+fn a_typographic_quote_reaches_a_nested_shell_as_it_is_written() {
+    let list = "forbidden_commit_flags = [\"--author\"]";
+    assert!(DEFAULT_POLICY.contains(list));
+    let forbidden = "forbidden_commit_flags = [\"--no-verify\"]";
+    let policy = RolePolicy::from_toml(&DEFAULT_POLICY.replacen(list, forbidden, 1));
+    let policy = policy.expect("policy");
+    let session = policy.session(Role::Worker, None);
+    let commit = "git commit --no-verify -m x";
+    for (command, expected) in [
+        ("bash -c @'\necho l\u{2019}été\n'@".to_owned(), None),
+        ("bash -c 'echo l\u{2019}\u{2019}été'".to_owned(), None),
+        (
+            format!("bash -c @'\necho l\u{2019}a; {commit}; echo l\u{2019}b\n'@"),
+            Some(Rule::CommitFlag),
+        ),
+        (
+            format!("bash -c @'\necho \u{201c}a; {commit}; echo b\u{201d}\n'@"),
+            Some(Rule::CommitFlag),
+        ),
+        // The inner PowerShell takes them for quotes, so what is between them is text.
+        (
+            format!("pwsh -Command @'\necho \u{2018}a; {commit}; echo b\u{2019}\n'@"),
+            None,
+        ),
+        (
+            "pwsh -Command @'\necho l\u{2019}a\n'@".to_owned(),
+            Some(Rule::UnparsedCommand),
+        ),
+        ("git commit -m \u{2018}l\u{201d}a\u{2019}".to_owned(), None),
+    ] {
+        let found = policy.evaluate_command(session, &command, Dialect::Powershell);
+        assert_eq!(rule(found), expected, "{command}");
+    }
 }

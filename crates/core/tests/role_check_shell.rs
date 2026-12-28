@@ -200,9 +200,11 @@ fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
         "=ok",
         "'a $x `y`'",
         "'it''s'",
-        "\"a \"\"b\"\" 'c' \\\"",
+        "\"a 'c' b\"",
+        "'ab\\'",
+        "'a b\\c'",
         "@'\n$x 'a'\n'@",
-        "@\"\na \"b\"\n\"@",
+        "@\"\na 'b'\n\"@",
     ];
     let powershell_not = [
         "$x",
@@ -219,6 +221,14 @@ fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
         "{a}",
         "@\"\n$x\n\"@",
         "@\"\na`tb\n\"@",
+        "''",
+        "\"\"",
+        "'a\"b'",
+        "'a b\\'",
+        "'a\tb\\\\'",
+        "\"a \"\"b\"\" 'c' \\\"",
+        "@\"\na \"b\"\n\"@",
+        "@'\na\nb\\\n'@",
     ];
     for (rows, dialect, literal) in [
         (&posix[..], Dialect::Posix, true),
@@ -266,6 +276,42 @@ fn has(input: &str, dialect: Dialect, depth: u32, cmd: &[&str]) -> bool {
     parse(input, dialect, depth)
         .commands
         .contains(&words(&[cmd])[0])
+}
+
+#[test]
+fn powershell_keeps_the_typographic_quote_that_was_written() {
+    let single = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+    let double = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
+    let check = |word: String, value: String| {
+        let script = parse(&format!("run {word}; next"), Dialect::Powershell, 3);
+        assert!(!script.incomplete, "{word}");
+        let expected = words(&[&["run", &value], &["next"]]);
+        assert_eq!(script.commands, expected, "{word}");
+        assert_eq!(script.literal[0][1], !value.contains('"'), "{word}");
+    };
+    for (quotes, others) in [(&single[..], &double[..]), (&double[..], &single[..])] {
+        for open in quotes {
+            for close in quotes {
+                check(format!("{open}a b{close}"), "a b".to_owned());
+                // Of two that stand for one, the second is kept.
+                check(format!("{open}a{open}{close}b{open}"), format!("a{close}b"));
+                check(format!("@{open}\na{open}b\n{close}@"), format!("a{open}b"));
+            }
+            for other in others {
+                check(format!("{open}a{other}b{open}"), format!("a{other}b"));
+            }
+        }
+    }
+    let body = "bash -c @'\necho l\u{2019}été\n'@";
+    let value = "echo l\u{2019}été";
+    assert_eq!(
+        commands(body, Dialect::Powershell),
+        words(&[&["bash", "-c", value]])
+    );
+    assert_eq!(
+        commands("echo \u{2018}a b\u{2019}", Dialect::Posix),
+        words(&[&["echo", "\u{2018}a", "b\u{2019}"]])
+    );
 }
 
 #[test]
@@ -1564,6 +1610,11 @@ fn a_body_is_kept_with_its_command() {
             "a <<'A' $(b <<< x); c <<'C' <<< y\n1\nA\n2\nC\nd",
             &[&["x"][..], &["1\n"], &["y", "2\n"], &[]][..],
         ),
+        (
+            "a <<'A'; b <<'B'; c <<'C'\n1\nA\n2\nB\n3\nC",
+            &[&["1\n"], &["2\n"], &["3\n"]],
+        ),
+        ("a <<'A' <<'B'; b\n1\nA\n2\nB", &[&["1\n", "2\n"], &[]]),
         // The input of a group has no command of its own.
         ("(a) <<< x; b", &[&[], &["x"], &[]]),
         ("(a) <<'A'; b\n1\nA", &[&[], &["1\n"], &[]]),

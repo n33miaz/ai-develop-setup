@@ -91,9 +91,10 @@ fn guidance(rule: Rule) -> &'static str {
         Rule::CommitFlag => "remove the forbidden option from the commit",
         Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
         Rule::UnparsedCommand => {
-            "the command could not be read in full; write it more simply, and give a commit one \
-             message: literally in the command, or with one of `git commit -F <file>`, `-C`, \
-             `--fixup` or `--no-edit` in a call of its own"
+            "the command could not be read in full; write it more simply, and give a commit its \
+             message literally with `-m`, with `-F -` and one here-document, or with \
+             `git commit -F <file>` in a call of its own; in PowerShell, a message with a `\"` \
+             goes in a file"
         }
     }
 }
@@ -258,17 +259,12 @@ enum Takes {
     Message,
     /// The file of the message, or standard input as `-`.
     File,
-    /// Another commit whose message is taken; `-` has no meaning of its own.
-    Commit,
-    /// The same, but `amend:` or `reword:` before the commit opens the editor.
-    Fixup,
-    /// A template file or another commit that git gives to the editor.
-    Other,
     /// Not read. It is listed because a shortened name may fit it too.
     Refused,
 }
 
-/// Every long option of `git commit`, and the short ones that are read.
+/// Every long option of `git commit`, the short ones that are read and those that name another
+/// source of the message, which only `-m` and `-F` do here.
 const COMMIT: &[(Takes, &str)] = &[
     (
         Takes::Nothing,
@@ -283,12 +279,10 @@ const COMMIT: &[(Takes, &str)] = &[
     ),
     (Takes::Message, "-m --message"),
     (Takes::File, "-F --file"),
-    (Takes::Commit, "-C --reuse-message"),
-    (Takes::Fixup, "--fixup"),
-    (Takes::Other, "-c --reedit-message --squash -t --template"),
     (
         Takes::Refused,
-        "--ahead-behind --branch --edit --interactive --long --null --patch \
+        "-C --reuse-message -c --reedit-message --fixup --squash -t --template \
+         --ahead-behind --branch --edit --interactive --long --null --patch \
          --pathspec-file-nul --porcelain --post-rewrite --short --status --verify \
          --no-ahead-behind --no-all --no-allow-empty --no-allow-empty-message --no-amend \
          --no-author --no-branch --no-cleanup --no-date --no-dry-run --no-file --no-fixup \
@@ -738,8 +732,7 @@ impl RolePolicy {
 
     /// The message of a commit has to be literal text in the command itself; any other is unread.
     /// This judges the text of a command before it runs: it does not run or simulate a shell, and
-    /// what the file of `-F` or `-t`, or the other commit of `-C`, `-c`, `--fixup` or `--squash`,
-    /// holds is not known here.
+    /// what the file of `-F` holds is not known here.
     /// `given`: `xargs` adds or replaces words of it.
     fn commit(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
@@ -756,39 +749,37 @@ impl RolePolicy {
         let mut text: Vec<&str> = text.map(String::as_str).collect();
         // Read as git does, so that the value of one option is never taken for another.
         let mut rest = args.iter().map(String::as_str);
-        const SOURCES: [Takes; 4] = [Takes::Message, Takes::File, Takes::Commit, Takes::Fixup];
-        let (mut sources, mut no_edit) = (Vec::new(), false);
+        let (mut messages, mut files) = (0, Vec::new());
         while let Some(arg) = rest.next().filter(|arg| *arg != "--") {
             let (names, option, mut value) = read_option(arg, COMMIT);
             if (names.iter()).any(|name| self.forbidden_commit_flags.contains(name)) {
                 self.found(call, Rule::CommitFlag);
             }
-            if !matches!(option, None | Some(Takes::Nothing | Takes::Attached)) {
-                value = value.or_else(|| rest.next());
-            }
-            no_edit |= names.iter().any(|name| name == "--no-edit");
-            // An empty word may stand for a text that is only in `bodies`.
-            let ordinary = value.is_some_and(|v| !v.is_empty() && source(v) == Some(v));
             unread |= match option {
                 None => true,
-                Some(Takes::Text | Takes::Message) => value.is_none(),
-                Some(Takes::File) => !ordinary && value.and_then(source) != Some("-"),
-                Some(Takes::Commit | Takes::Fixup) => !ordinary,
-                Some(Takes::Other) => !ordinary || !file,
+                Some(Takes::Text | Takes::Message | Takes::File) => {
+                    value = value.or_else(|| rest.next());
+                    value.is_none()
+                }
                 _ => arg.is_empty(),
             };
-            sources.extend(option.filter(|takes| SOURCES.contains(takes)).zip(value));
+            match option {
+                Some(Takes::Message) => messages += 1,
+                Some(Takes::File) => files.extend(value),
+                _ => {}
+            }
             text.extend(value);
         }
-        let edits = |v: &str| v.starts_with("amend:") || v.starts_with("reword:");
         // Only `-m` may be repeated; which of two other sources git keeps is not worked out.
-        unread |= match sources[..] {
-            [(Takes::File, from)] if source(from) == Some("-") => script.input[at] != Some(true),
-            // Git opens an editor, unless it is told to keep the message that the disk has.
-            [] => !(no_edit && file),
-            [(Takes::Fixup, from)] if edits(from) => !(no_edit && file),
-            [(Takes::File | Takes::Commit | Takes::Fixup, _)] => !file,
-            _ => sources.iter().any(|(takes, _)| *takes != Takes::Message),
+        unread |= match files[..] {
+            // Without a source git opens an editor.
+            [] => messages == 0,
+            [from] if messages == 0 => match source(from) {
+                Some("-") => script.input[at] != Some(true),
+                // An empty word may stand for a text that is only in `bodies`.
+                ordinary => !file || ordinary.is_none_or(str::is_empty),
+            },
+            _ => true,
         };
         call.unread |= unread;
         // The commit may take the text of any command when it is not read.
