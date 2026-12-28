@@ -25,7 +25,10 @@ struct Keys;
 
 impl KeyProvider for Keys {
     fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
-        Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+        Ok((
+            KeyId::new(&SecretName::MemoryKey.as_str())?,
+            SecretKey::new(&[7; 32]),
+        ))
     }
     fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
         Ok(SecretKey::new(&[7; 32]))

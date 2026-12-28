@@ -5,8 +5,15 @@ mod common;
 
 use ads_core::memory_layers::{BackupError, MemoryLayersPolicy};
 use ads_memory::backup::CopyError;
-use ads_memory::store::MemoryError;
+use ads_memory::store::{MemoryError, Store};
+use ads_private_dir::{AFTER_REAL_PATH, BEFORE_REMOVE};
+use ads_storage::StorageError;
+use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use common::*;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::{fs, path::Path};
 
 fn without_code(folder: &Path, kept: u32) -> MemoryLayersPolicy {
@@ -388,4 +395,106 @@ fn a_copy_without_the_mark_is_restored_but_not_rotated() {
     let target = private_folder().join("memory.db");
     restore_to(&old, &target).unwrap();
     open(&target);
+}
+
+/// Runs `act` in the `at`th call of `real_path` from now, and counts all of them in `calls`.
+fn after_real_path(at: u32, calls: Rc<Cell<u32>>, act: Box<dyn FnOnce()>) {
+    let hook = Box::new(move || {
+        calls.set(calls.get() + 1);
+        if calls.get() == at {
+            act();
+            after_real_path(0, calls, Box::new(|| ()));
+        } else {
+            after_real_path(at, calls, act);
+        }
+    });
+    AFTER_REAL_PATH.with(|next| *next.borrow_mut() = Some(hook));
+}
+
+/// The last look at the folder is the one just before SQLite opens the file by its name.
+#[test]
+fn a_copy_that_appears_before_the_opening_is_refused() {
+    const LAST: u32 = 5;
+    for (open_it, existing) in [(Store::open as Open, false), (Store::open_existing, true)] {
+        let mut store = open(&private_folder().join("memory.db"));
+        store.write(&[record("a", 1, false)]).unwrap();
+        let made = store.backup(&without_code(&private_folder(), 4), PROFILE, None, NOW);
+        let copy = made.unwrap().path;
+        let bytes = fs::read(&copy).unwrap();
+        let folder = private_folder();
+        let path = folder.join("memory.db");
+        if existing {
+            open(&path);
+        }
+        let calls = Rc::new(Cell::new(0));
+        let target = path.clone();
+        let publish = Box::new(move || fs::rename(copy, target).unwrap());
+        after_real_path(LAST, calls.clone(), publish);
+        let opened = open_as(open_it, &path, Box::new(Keys)).map(drop);
+        AFTER_REAL_PATH.with(|next| next.borrow_mut().take());
+        assert_eq!(calls.get(), LAST);
+        assert_eq!(opened, Err(MemoryError::IsCopy), "{existing}");
+        assert!(fs::read(&path).unwrap() == bytes);
+        assert_eq!(names(&folder), ["memory.db"]);
+    }
+}
+
+/// Fails once, after as many answers as the counter says.
+struct Failing(Arc<AtomicU32>);
+
+const NEVER: u32 = u32::MAX;
+
+impl KeyProvider for Failing {
+    fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+        Keys.current()
+    }
+    fn by_id(&self, id: &KeyId) -> Result<SecretKey, CipherError> {
+        match self.0.load(Relaxed) {
+            NEVER => {}
+            0 => {
+                self.0.store(NEVER, Relaxed);
+                return Err(CipherError::KeyUnavailable);
+            }
+            left => self.0.store(left - 1, Relaxed),
+        }
+        Keys.by_id(id)
+    }
+}
+
+#[test]
+fn a_key_that_is_missing_for_a_moment_hides_no_copy() {
+    let answers = Arc::new(AtomicU32::new(NEVER));
+    let keys = Box::new(Failing(answers.clone()));
+    let path = private_folder().join("memory.db");
+    let mut store = open_as(Store::open, &path, keys).unwrap();
+    store.write(&[record("a", 1, false)]).unwrap();
+    let folder = private_folder();
+    let policy = without_code(&folder, 2);
+    for now in [NOW, NOW + 1] {
+        store.backup(&policy, PROFILE, None, now).unwrap();
+    }
+    let missing = MemoryError::Storage(StorageError::KeyUnavailable);
+    // For each copy, the key is asked for its mark and for the three texts of its event.
+    for before in 0..8 {
+        answers.store(before, Relaxed);
+        assert_eq!(store.count_copies(&policy), Err(missing), "{before}");
+        answers.store(before, Relaxed);
+        let health = store.health(&policy, None, NOW);
+        assert_eq!(health.map(|found| found.counts.backups), Err(missing));
+    }
+    assert_eq!(store.count_copies(&policy), Ok(Some(2)));
+
+    answers.store(0, Relaxed);
+    let made = store.backup(&policy, PROFILE, None, NOW + 2);
+    assert_eq!(made.map(drop), Err(missing.into()));
+    // The first removal is of the temporary name of the new copy, just before the rotation.
+    let fail = answers.clone();
+    BEFORE_REMOVE.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || fail.store(0, Relaxed)));
+    });
+    let made = store.backup(&policy, PROFILE, None, NOW + 2).unwrap();
+    assert_eq!((made.removed, made.rotated), (0, false));
+    assert_eq!(store.count_copies(&policy), Ok(Some(3)));
+    let made = store.backup(&policy, PROFILE, None, NOW + 3).unwrap();
+    assert_eq!((made.removed, made.rotated), (2, true));
 }

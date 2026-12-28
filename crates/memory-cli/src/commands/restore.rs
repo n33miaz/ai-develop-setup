@@ -166,6 +166,7 @@ mod tests {
         let recovery = CopyError::Recovery;
         for (error, code, part) in [
             (CopyError::Damaged, FAILED, "damaged"),
+            (CopyError::OtherKeyName, FAILED, "another name"),
             (CopyError::Exists, REFUSED, "--to"),
             (CopyError::NoHardLink, REFUSED, "hard links"),
             (CopyError::KeyNotAdmitted, REFUSED, "memory-spool"),

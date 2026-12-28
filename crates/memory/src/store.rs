@@ -669,6 +669,15 @@ pub(crate) fn read_key(
     Ok(Some((id, key)))
 }
 
+/// `read_key` for a file that is to be a store. Call it in a transaction: the file that was looked at
+/// before the opening may be another one by now, so its mark is read again here, with the key.
+fn store_key(c: &Connection, keys: &dyn KeyProvider) -> Result<Option<FileKey>, MemoryError> {
+    if schema::mark(c)? == schema::COPY_ID {
+        return Err(MemoryError::IsCopy);
+    }
+    read_key(c, keys)
+}
+
 fn create(c: &Connection, keys: &dyn KeyProvider) -> Result<(), MemoryError> {
     if !provider_is_consistent(keys)? {
         return Err(MemoryError::WrongKey);
@@ -727,7 +736,7 @@ fn connect(
     c.pragma_update(None, "trusted_schema", false)?;
     c.pragma_update(None, "cell_size_check", true)?;
     // In one transaction, or a file being created now could be seen half made.
-    let mut key = read_key(&*c.unchecked_transaction()?, keys)?;
+    let mut key = store_key(&*c.unchecked_transaction()?, keys)?;
     // Before the journal mode, which writes the header of an empty file.
     if key.is_none() && !create_missing {
         return Err(MemoryError::NoStore);
@@ -744,7 +753,7 @@ fn connect(
         if !schema::exists(&tx)? {
             create(&tx, keys)?;
         }
-        key = read_key(&tx, keys)?;
+        key = store_key(&tx, keys)?;
         tx.commit()?;
     }
     // SQLite opened its other files by the path meanwhile.

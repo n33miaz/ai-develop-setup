@@ -17,7 +17,7 @@ use std::process::Command;
 use std::rc::Rc;
 use zeroize::ZeroizeOnDrop;
 
-const NAME: SecretName = SecretName::StorageKey;
+const NAME: SecretName = SecretName::MemoryKey;
 const KEY: [u8; 32] = [7; 32];
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 

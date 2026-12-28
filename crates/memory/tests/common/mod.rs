@@ -25,11 +25,14 @@ pub const PROFILE: &str = if cfg!(windows) {
     "/no-such-profile"
 };
 
-struct Keys;
+pub struct Keys;
 
 impl KeyProvider for Keys {
     fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
-        Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+        Ok((
+            KeyId::new(&SecretName::MemoryKey.as_str())?,
+            SecretKey::new(&[7; 32]),
+        ))
     }
     fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
         Ok(SecretKey::new(&[7; 32]))
@@ -60,8 +63,24 @@ fn absolute() -> Normalize {
 }
 
 pub fn try_open(path: &Path) -> Result<Store, MemoryError> {
-    let wait = Duration::from_secs(10);
-    Store::open(path, &home(), Box::new(Keys), absolute(), wait)
+    open_as(Store::open, path, Box::new(Keys))
+}
+
+/// `Store::open` or `Store::open_existing`.
+pub type Open = fn(
+    &Path,
+    &ControlDir,
+    Box<dyn KeyProvider + Send>,
+    Normalize,
+    Duration,
+) -> Result<Store, MemoryError>;
+
+pub fn open_as(
+    open: Open,
+    path: &Path,
+    keys: Box<dyn KeyProvider + Send>,
+) -> Result<Store, MemoryError> {
+    open(path, &home(), keys, absolute(), Duration::from_secs(10))
 }
 
 pub fn open(path: &Path) -> Store {

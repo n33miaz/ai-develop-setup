@@ -131,9 +131,10 @@ fn page_size(start: &Start) -> Result<usize, MemoryError> {
     known.then_some(page).ok_or(MemoryError::NotAMemoryFile)
 }
 
-/// Refuses the marks of another program, and the one of a copy: the only check that keeps a store
-/// from being opened on it. The two marks of this product are committed together, so one of them
-/// beside a zero was read, without a lock, while another process wrote the header.
+/// Refuses the marks of another program, and the one of a copy, before SQLite touches the file:
+/// `store::connect` reads the mark again on what it opened. The two marks of this product are
+/// committed together, so one of them beside a zero was read, without a lock, while another process
+/// wrote the header.
 fn half_written(start: &Start) -> Result<bool, MemoryError> {
     let integer = |at| i64::from(word(start, at).cast_signed());
     let (id, version) = (integer(68), integer(60));

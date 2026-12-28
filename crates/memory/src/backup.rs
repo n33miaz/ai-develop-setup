@@ -41,6 +41,8 @@ pub enum CopyError {
     BothLeft(LeftName, LeftName),
     /// Something waits for the store that the key of the copy does not open: see `KeyEntry::admits`.
     KeyNotAdmitted,
+    /// The copy is of a store whose key has another name than the one of the store it is for.
+    OtherKeyName,
     /// The disk has no hard links, so there is no safe way to name the new file.
     NoHardLink,
     Memory(MemoryError),
@@ -74,6 +76,7 @@ impl fmt::Display for CopyError {
                 );
             }
             Self::KeyNotAdmitted => "events wait that the key of the copy does not open",
+            Self::OtherKeyName => "the copy belongs to a store whose key has another name",
             Self::NoHardLink => "use a folder on a disk with hard links; nothing was written",
             Self::Memory(error) => return error.fmt(f),
             Self::Recovery(error) => return error.fmt(f),
@@ -197,39 +200,54 @@ fn damage(error: MemoryError) -> CopyError {
     }
 }
 
-/// Gives the key of a copy, whatever name the copy has for it.
-struct CopyKey<F>(F);
+/// The key that a restore puts, or finds, in the vault.
+struct EntryKey<'a>(&'a Secret);
 
-impl<F: Fn() -> Result<SecretKey, CipherError>> KeyProvider for CopyKey<F> {
+impl KeyProvider for EntryKey<'_> {
     fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
         Err(CipherError::KeyUnavailable)
     }
     fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
-        self.0()
+        let bytes = self.0.expose().try_into();
+        Ok(SecretKey::new(
+            bytes.map_err(|_| CipherError::KeyUnavailable)?,
+        ))
     }
 }
 
-/// The only answer to whether a copy can be restored with this key: the name of its key, its key
-/// mark and every event, read as a search does. The caller already checked its structure.
+/// Refuses a copy whose key has another name than `used`, the only one that the store it is for, open
+/// or to be restored, is opened with.
+fn check_key_name(copy: &KeyFields, used: &str) -> Result<(), CopyError> {
+    (copy.id == used)
+        .then_some(())
+        .ok_or(CopyError::OtherKeyName)
+}
+
+/// The only answer to whether a copy with these key fields can be restored with the key that `keys`
+/// has under the name `used`: that name, its key mark and every event, read as a search does. A key
+/// that `keys` does not give is its failure, not damage. The caller already checked the structure.
 fn check_restorable(
     c: &Connection,
-    key: impl Fn() -> Result<SecretKey, CipherError>,
+    copy: &KeyFields,
+    used: &str,
+    keys: &dyn KeyProvider,
 ) -> Result<(), CopyError> {
-    let key = CopyKey(key);
+    check_key_name(copy, used)?;
+    let refused = |error| match error {
+        MemoryError::Storage(StorageError::Tampered) => CopyError::Damaged,
+        other => damage(other),
+    };
     let sql_error = |error: rusqlite::Error| damage(error.into());
-    let (id, _) = read_key(c, &key)
-        .map_err(|error| match error {
-            // `key` always gives one, so the copy names none or its mark is cut.
-            MemoryError::Storage(StorageError::KeyUnavailable | StorageError::Tampered) => {
-                CopyError::Damaged
-            }
-            other => damage(other),
-        })?
+    let (id, _) = read_key(c, keys)
+        .map_err(refused)?
         .ok_or(CopyError::Damaged)?;
     let mut query = c.prepare("SELECT * FROM event").map_err(sql_error)?;
     let mut rows = query.query([]).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        unseal(row, &id, &key).map_err(|_| CopyError::Damaged)?;
+        unseal(row, &id, keys).map_err(|error| match error {
+            MemoryError::Storage(StorageError::KeyUnavailable) => error.into(),
+            _ => CopyError::Damaged,
+        })?;
     }
     Ok(())
 }
@@ -301,15 +319,16 @@ fn look(folder: &ControlDir, name: &str, store: &Store, key: &KeyFields) -> Foun
     let own = check_held(folder, name).and_then(|(c, copy)| {
         let own = copy.mark == COPY_ID && copy.key.check == key.check;
         if own {
-            check_restorable(&c, || store.keys.by_id(&store.key.0))?;
+            check_restorable(&c, &copy.key, store.key.0.as_str(), &*store.keys)?;
         }
         Ok(own)
     });
     match own {
         Ok(true) => Found::Copy(id, held),
-        Ok(false) | Err(CopyError::Damaged | CopyError::Memory(MemoryError::WrongKey)) => {
-            Found::Other
-        }
+        Ok(false)
+        | Err(
+            CopyError::Damaged | CopyError::OtherKeyName | CopyError::Memory(MemoryError::WrongKey),
+        ) => Found::Other,
         Err(CopyError::Memory(error)) => Found::Unknown(error),
         Err(_) => Found::Unknown(StorageError::Io.into()),
     }
@@ -615,7 +634,8 @@ pub struct KeyEntry<'a> {
 
 /// Restores `copy` to the new file `target`, in a private folder of the user. The memory key is
 /// the one of `entry` or, with `code`, the one sealed in the copy; then an empty entry receives it,
-/// if it admits it. `code` is the one that was current when the copy was made.
+/// if it admits it. `code` is the one that was current when the copy was made. A copy of a store whose
+/// key has another name than `entry` is refused with `OtherKeyName`.
 ///
 /// Nothing is written before the copy and the key are checked. An existing file or another key
 /// in the vault is refused and stays as it was. After an error there is neither a new file nor a
@@ -663,6 +683,7 @@ fn restore_with(
     let (source, mut checked) = open_copy(copy)?;
     let change = |new: &mut Contents| new.mark = APPLICATION_ID;
     change(&mut checked);
+    check_key_name(&checked.key, &name.as_str())?;
     let _alone = lock::hold(home, RESTORE_LOCK).map_err(lock_error)?;
     let lock = lock::hold(home, KEY_LOCK).map_err(lock_error)?;
     let read = || vault.read(name).map_err(RecoveryError::Vault);
@@ -691,9 +712,7 @@ fn restore_with(
         if *restored != checked {
             return Err(CopyError::Damaged);
         }
-        let bytes = key.expose().try_into();
-        let bytes = bytes.map_err(|_| MemoryError::WrongKey)?;
-        check_restorable(copy, || Ok(SecretKey::new(bytes)))?;
+        check_restorable(copy, &restored.key, &name.as_str(), &EntryKey(&key))?;
         // Read again: another process may have put a key there meanwhile.
         match read()? {
             Some(held) => Ok(
@@ -848,7 +867,7 @@ impl Store {
                 new.sealed_key.take_if(|_| !with_code);
             },
             written,
-            |copy, _| check_restorable(copy, || self.keys.by_id(&self.key.0)),
+            |copy, new| check_restorable(copy, &new.key, self.key.0.as_str(), &*self.keys),
             |folder| {
                 folder.sync_directory()?;
                 path = folder.current_path()?.join(&name);

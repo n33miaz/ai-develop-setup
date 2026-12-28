@@ -10,14 +10,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
 use ads_core::vault::{Secret, SecretName, Vault, VaultError};
 use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::recovery::Code;
+use ads_memory::store::{Record, Store};
 use ads_memory_cli::commands::restore::{restore, type_code};
 use ads_memory_cli::commands::{
     BAD_ARGUMENT, DONE, FAILED, JSON_VERSION, REFUSED, Report, backup, delete, health, search,
 };
 use ads_memory_cli::hook::{Outcome, POLICY_FILE, Reason, Setup};
+use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use serde_json::{Value, json};
 use support::*;
 
@@ -676,4 +679,95 @@ fn a_restore_does_not_change_the_key_of_an_event_on_its_way_to_the_queue() {
     *other.vault.key.lock().unwrap() = earlier;
     assert_eq!(other.hook(&prompt(FOLDER, "next")), Outcome::Stored);
     assert_eq!(other.stored().len(), 3);
+}
+
+/// A key under a name of its own, as a program that uses the library may give it.
+#[derive(Clone, Copy)]
+struct Named(&'static str);
+
+const NAMED_KEY: [u8; 32] = [5; 32];
+
+impl KeyProvider for Named {
+    fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
+        let id = KeyId::new(self.0)?;
+        let key = self.by_id(&id)?;
+        Ok((id, key))
+    }
+    fn by_id(&self, id: &KeyId) -> Result<SecretKey, CipherError> {
+        let own = id.as_str() == self.0;
+        own.then(|| SecretKey::new(&NAMED_KEY))
+            .ok_or(CipherError::KeyUnavailable)
+    }
+}
+
+/// `source` for a store with one event, made by the library with this name for its key.
+fn source_named(name: &'static str) -> Source {
+    let fixture = Fixture::empty();
+    *fixture.vault.key.lock().unwrap() = Some(NAMED_KEY.to_vec());
+    let path = fixture.root.join("library").join("own.db");
+    let wait = std::time::Duration::from_secs(5);
+    let keys = Box::new(Named(name));
+    let mut store = Store::open(&path, &fixture.folder(), keys, Box::new(|_| None), wait).unwrap();
+    let event = Record {
+        id: "event-1".into(),
+        session: "session-1".into(),
+        tool: "claude".into(),
+        kind: CaptureEvent::Prompt,
+        time_ms: NOW,
+        imported: false,
+        folder: None,
+        title: String::new(),
+        body: SENTINEL.into(),
+    };
+    store.write(&[event]).unwrap();
+    let new = store.create_recovery_code(&fixture.vault, SecretName::MemoryKey);
+    let new = new.unwrap();
+    let code = new.groups().to_string();
+    let typed = Code::parse(&code).unwrap();
+    store.confirm_recovery_code(&new, &typed).unwrap();
+    let copies = backup_folder(&fixture.root.join("copies"));
+    let policy = DEFAULT_POLICY.replace("directory = \"\"", &copies);
+    let policy = MemoryLayersPolicy::from_toml(&policy).unwrap();
+    let copy = store.backup(&policy, PROFILE, None, NOW).unwrap().path;
+    Source {
+        fixture,
+        copy,
+        code,
+    }
+}
+
+#[test]
+fn a_copy_with_another_name_for_its_key_is_refused_before_anything_is_written() {
+    let source = source_named("memory-1");
+    let copy = source.copy.to_str().unwrap();
+    for own_key in [None, Some(NAMED_KEY.to_vec())] {
+        let new = Fixture::empty();
+        *new.vault.key.lock().unwrap() = own_key.clone();
+        let answer = match own_key {
+            None => typing(&new, &[copy], &format!("{}\n", source.code)),
+            Some(_) => without_code(&new, &[copy]),
+        };
+        assert_refused(&new, answer, FAILED, "store whose key has another name");
+        assert_eq!(key(&new), own_key);
+        assert_eq!(fs::read_dir(&new.home).unwrap().count(), 0);
+    }
+}
+
+/// The recorder is asked, not only the answer of the restore.
+#[test]
+fn the_recorder_opens_every_store_that_the_command_restores() {
+    let found = ["memory-key", "memory-1"].map(|name| {
+        let source = source_named(name);
+        let new = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+        let typed = format!("{}\n", source.code);
+        let (code, ..) = typing(&new, &[source.copy.to_str().unwrap()], &typed);
+        let next = (code == DONE).then(|| new.hook(&prompt(FOLDER, "next")));
+        let events = (next == Some(Outcome::Stored)).then(|| new.stored().len());
+        (name, code, next, events)
+    });
+    let expected = [
+        ("memory-key", DONE, Some(Outcome::Stored), Some(2)),
+        ("memory-1", FAILED, None, None),
+    ];
+    assert_eq!(found, expected);
 }

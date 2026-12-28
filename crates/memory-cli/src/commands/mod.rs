@@ -351,7 +351,9 @@ fn copy_failure(
             | RecoveryError::WrongCode
             | RecoveryError::NoCode,
         ) => failure(REFUSED, error),
-        CopyError::Damaged | CopyError::Recovery(_) => failure(FAILED, error),
+        CopyError::Damaged | CopyError::OtherKeyName | CopyError::Recovery(_) => {
+            failure(FAILED, error)
+        }
     }
 }
 
