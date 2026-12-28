@@ -413,7 +413,7 @@ fn a_link_that_changes_during_the_restore_does_not_move_it() {
             if fails { failure } else { Ok(()) }
         });
         let restored = result.unwrap();
-        assert_eq!((restored.flushed, stored), (!fails, true));
+        assert_eq!((restored.flush_failed, stored), (fails, true));
         let made = links.first.join("memory.db").canonicalize().unwrap();
         assert_eq!(restored.path.canonicalize().unwrap(), made);
         assert_eq!(names(&links.first), ["memory.db"]);

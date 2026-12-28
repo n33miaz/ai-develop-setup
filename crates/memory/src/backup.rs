@@ -619,9 +619,11 @@ pub struct Restored {
     pub events: u64,
     /// The key was put into the vault, which had none.
     pub key_stored: bool,
-    /// `false` when the system did not confirm that the name of the new file is on the disk.
-    pub flushed: bool,
-    /// The temporary file of this restore, when it could not be removed. No later call removes it.
+    /// The flush of the folder answered an error. `false` only says that no failure was reported,
+    /// not that the file is on the disk.
+    pub flush_failed: bool,
+    /// The temporary file of this restore, when it could not be removed. Another file that has its
+    /// name by now is not named; a name that cannot be looked at is. No later call removes it.
     pub left: Option<String>,
 }
 
@@ -650,7 +652,7 @@ pub struct KeyEntry<'a> {
 /// key; the same call then works.
 ///
 /// Once the new file has its name, a recorder may write to it, so this removes neither the file nor
-/// the key, and what fails is told in `Restored`: `flushed` and `left`.
+/// the key, and what fails is told in `Restored`: `flush_failed` and `left`.
 ///
 /// `home` is the private folder of the user. In it, `target` may only be the usual place of the
 /// store. One restore runs in it at a time: another one waits for a short time and is refused with
@@ -739,13 +741,16 @@ fn restore_with(
     check_held_place(&folder, file, home)?;
     // Outside Linux, nothing tells it any more once a link in the given path changed.
     let real = folder.real_path().map_err(io_error)?;
-    let (mut flushed, mut left) = (false, None);
+    let (mut flush_failed, mut left) = (false, None);
     let named = |part: &Part<'_>, removed: Result<(), CopyError>| {
-        left = removed.err().map(|error| match error {
-            CopyError::NotUndone(Some(left)) => left.to_string(),
-            _ => part.name.to_owned(),
+        left = removed.err().and_then(|error| match (error, part.check()) {
+            (CopyError::NotUndone(Some(left)), _) => Some(left.to_string()),
+            // Another file has the name, or none.
+            (_, Err(CopyError::Damaged)) => None,
+            (_, Err(CopyError::Memory(MemoryError::Storage(StorageError::CantOpen)))) => None,
+            _ => Some(part.name.to_owned()),
         });
-        flushed = flush(&folder).is_ok();
+        flush_failed = flush(&folder).is_err();
         Ok(())
     };
     let result = publish(&source, &folder, file, change, |_| {}, ready, named);
@@ -766,7 +771,7 @@ fn restore_with(
         events: result?.events as u64,
         path: folder.current_path().unwrap_or(real).join(file),
         key_stored: stored.get(),
-        flushed,
+        flush_failed,
         left,
     })
 }

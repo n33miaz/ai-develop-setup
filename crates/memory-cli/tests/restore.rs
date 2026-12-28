@@ -174,7 +174,7 @@ fn with_the_key_in_the_vault_no_code_is_asked_for_and_deleted_events_are_back() 
         "events": 1,
         "key_stored": false,
         "deleted_after_copy_restored": true,
-        "flushed": true,
+        "flush_failed": false,
         "left": [],
         "waiting": 0,
     });
@@ -845,8 +845,8 @@ fn a_store_and_its_new_key_stay_together_when_the_flush_fails() {
     assert_eq!((code, printed), (DONE, true), "{text}");
     let fields: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
-        (&fields["flushed"], &fields["key_stored"]),
-        (&json!(false), &json!(true))
+        (&fields["flush_failed"], &fields["key_stored"]),
+        (&json!(true), &json!(true))
     );
     assert_eq!(key(&new), key(&source.fixture));
     assert_eq!(new.hook(&prompt(FOLDER, "next")), Outcome::Stored);
@@ -874,6 +874,78 @@ fn a_temporary_name_that_stays_is_told_and_the_store_is_kept() {
     assert!(new.home.join(left).is_file(), "{text}");
     assert_eq!(new.hook(&prompt(FOLDER, "next")), Outcome::Stored);
     assert_eq!(new.stored().len(), 2);
+}
+
+/// Runs `act` with the temporary name, once the restored store has its final one.
+#[cfg(unix)]
+fn with_the_temporary_name(home: &Path, act: impl FnOnce(PathBuf) + 'static) {
+    let home = home.to_owned();
+    ads_private_dir::BEFORE_REMOVE.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || {
+            assert!(home.join("memory.db").is_file());
+            let mut entries = fs::read_dir(&home)
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            act(entries
+                .find(|path| path.extension() == Some("tmp".as_ref()))
+                .unwrap());
+        }));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn another_file_under_the_temporary_name_is_not_told_as_left() {
+    let source = source();
+    let copy = source.copy.to_str().unwrap();
+    for args in [&[copy][..], &[copy, "--json"]] {
+        let new = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+        *new.vault.key.lock().unwrap() = key(&source.fixture);
+        let other = Rc::new(RefCell::new(PathBuf::new()));
+        let seen = other.clone();
+        with_the_temporary_name(&new.home, move |path| {
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, "mine").unwrap();
+            *seen.borrow_mut() = path;
+        });
+        let (code, _, text) = without_code(&new, args);
+        assert_eq!(code, DONE, "{text}");
+        let other = other.take();
+        assert_eq!(fs::read(&other).unwrap(), b"mine");
+        let name = other.file_name().unwrap().to_str().unwrap();
+        assert!(!text.contains(name) && !text.contains("remove"), "{text}");
+        if args.contains(&"--json") {
+            let fields: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(fields["left"], json!([]));
+        }
+        assert_eq!(new.hook(&prompt(FOLDER, "next")), Outcome::Stored);
+        assert_eq!(new.stored().len(), 2);
+    }
+}
+
+/// The removal fails before it gives the file another name.
+#[cfg(unix)]
+#[test]
+fn a_temporary_name_is_told_only_while_its_file_is_there() {
+    let source = source();
+    for gone in [false, true] {
+        let new = Fixture::new(&format!("{ISOLATION}{QUICK}"));
+        *new.vault.key.lock().unwrap() = key(&source.fixture);
+        with_the_temporary_name(&new.home, move |path| {
+            let failure = std::io::ErrorKind::PermissionDenied.into();
+            ads_private_dir::RENAME_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
+            let remove = move || fs::remove_file(path).unwrap();
+            ads_private_dir::AFTER_CHECK
+                .with(|next| *next.borrow_mut() = gone.then_some(Box::new(remove) as _));
+        });
+        let (code, _, text) = without_code(&new, &[source.copy.to_str().unwrap(), "--json"]);
+        assert_eq!(code, DONE, "{text}");
+        let fields: Value = serde_json::from_str(&text).unwrap();
+        let left = fields["left"].as_array().unwrap();
+        assert_eq!(left.len(), usize::from(!gone), "{text}");
+        let is_there = |name: &Value| new.home.join(name.as_str().unwrap()).is_file();
+        assert!(left.iter().all(is_there), "{text}");
+    }
 }
 
 /// The store stays in the folder that was opened, wherever the link of the argument leads later.

@@ -96,7 +96,7 @@ pub fn restore(
          Events that were deleted after the copy was made are there again.",
         restored.events
     );
-    if !restored.flushed {
+    if restored.flush_failed {
         text += "\nThe store can be used, but the system did not confirm yet that it is on the disk: \
             keep the copy, and look for the store again after the next start of the computer.";
     }
@@ -108,7 +108,7 @@ pub fn restore(
         "events": restored.events,
         "key_stored": restored.key_stored,
         "deleted_after_copy_restored": true,
-        "flushed": restored.flushed,
+        "flush_failed": restored.flush_failed,
         "left": restored.left.as_slice(),
     });
     Ok(args.done(text, fields, waiting))
