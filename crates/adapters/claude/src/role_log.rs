@@ -7,7 +7,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ads_core::role_check::event::{Folder, RoleEvent, Subject};
+use ads_core::role_check::event::{Folder, RoleEvent, Subject, folder_word};
 use ads_private_dir::{ControlDir, Identity, is_network_path};
 
 use crate::compaction_hook::{join, resolve, restricted_folders};
@@ -133,7 +133,12 @@ fn is_open(answer: &Answer, restricted: &[String]) -> Option<bool> {
         let path = parts(path);
         folders.iter().any(|folder| path.starts_with(folder))
     };
-    let cwd = resolve(Path::new(answer.cwd.as_deref()?))?.0;
+    // A relative or missing folder cannot be placed for certain.
+    let cwd = Path::new(answer.cwd.as_deref()?);
+    let (cwd, exists) = resolve(cwd.is_absolute().then_some(cwd)?)?;
+    if !exists {
+        return None;
+    }
     if inside(&cwd) {
         return Some(false);
     }
@@ -145,16 +150,26 @@ fn is_open(answer: &Answer, restricted: &[String]) -> Option<bool> {
         Target::Command(command) => {
             // By name, so that a relative or differently written path counts too.
             let text = command.replace('\\', "/").to_lowercase();
-            // A shell also reads a name with escapes as the name without them.
-            let unescaped = command.replace('\\', "");
+            // A shell also reads a name with escapes as the name without them: the backtick of
+            // PowerShell, then also the backslash of the others.
+            let unticked = command.replace('`', "");
+            let unescaped = unticked.replace('\\', "");
+            let slashed = unticked.replace('\\', "/").to_lowercase();
             let plain = unescaped.to_lowercase();
             let named = folders.iter().any(|folder| {
-                folder
-                    .last()
-                    .is_none_or(|name| text.contains(name) || plain.contains(name))
+                folder.last().is_none_or(|name| {
+                    [&text, &slashed, &plain]
+                        .iter()
+                        .any(|form| form.contains(name))
+                })
             });
             let words = words(command);
-            if named || words.len() > MAX_WORDS || words.iter().any(|word| changes_folder(word)) {
+            let read = [self::words(&unticked), self::words(&unescaped)].concat();
+            let moved = words
+                .iter()
+                .chain(&read)
+                .any(|word| folder_word(word).is_some());
+            if named || words.len() > MAX_WORDS || moved {
                 return Some(false);
             }
             let found = |word: &str| {
@@ -167,9 +182,7 @@ fn is_open(answer: &Answer, restricted: &[String]) -> Option<bool> {
             let reached = words
                 .iter()
                 .any(|word| *word != "/dev/null" && found(word).unwrap_or(true))
-                || self::words(&unescaped)
-                    .iter()
-                    .any(|word| found(word) == Some(true));
+                || read.iter().any(|word| found(word) == Some(true));
             Some(!reached)
         }
     }
@@ -180,22 +193,6 @@ fn words(command: &str) -> Vec<&str> {
         .split(|c: char| c.is_whitespace() || "\"'=;&|()<>".contains(c))
         .filter(|word| !word.is_empty())
         .collect()
-}
-
-/// The words after it may be read from another folder than the current one.
-fn changes_folder(word: &str) -> bool {
-    let options = ["--git-dir", "--work-tree", "--directory", "--chdir"];
-    let commands = [
-        "cd",
-        "chdir",
-        "pushd",
-        "sl",
-        "set-location",
-        "push-location",
-    ];
-    word.starts_with("-C")
-        || options.contains(&word)
-        || commands.iter().any(|name| word.eq_ignore_ascii_case(name))
 }
 
 /// The components in lower case: a case that differs only hides more.

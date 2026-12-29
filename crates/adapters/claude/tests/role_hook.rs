@@ -360,6 +360,55 @@ fn calls_that_may_reach_a_restricted_folder_unnamed_are_not_recorded() {
 }
 
 #[test]
+fn a_call_from_a_folder_that_cannot_be_placed_is_not_recorded() {
+    let sandbox = Sandbox::new("unplaced");
+    let (events, instructions) = (sandbox.path("events"), sandbox.path("instructions.toml"));
+    let args = [
+        "--role",
+        "worker",
+        "--events",
+        &events,
+        "--instructions",
+        &instructions,
+    ];
+    let missing = sandbox.path("missing");
+    for cwd in [".", "sub", "/c/missing/folder", "C:folder", &missing] {
+        let payload = json!({
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": "Bash",
+            "tool_input": {"command": "git push origin main"},
+        });
+        let (answer, error) = run(&args, payload.to_string().as_bytes());
+        assert!(answer.is_some(), "{cwd}");
+        assert_eq!(error, "", "{cwd}");
+        assert_eq!(sandbox.log(), "", "{cwd}");
+    }
+}
+
+#[test]
+fn escaped_folder_changes_and_names_are_not_recorded() {
+    let sandbox = Sandbox::new("escaped");
+    for (tool, command) in [
+        ("Bash", r"c\d sub && git push origin main"),
+        ("Bash", r"\cd sub && git push origin main"),
+        ("Bash", r"git -\C sub push origin main"),
+        ("Bash", "env -iCsub git push origin main"),
+        (
+            "PowerShell",
+            "Get-Content ../restric`ted/a.rs; git push origin main",
+        ),
+        ("PowerShell", "Set`-Location sub; git push origin main"),
+    ] {
+        let input = json!({"command": command});
+        let (answer, error) = sandbox.run("worker", "work", tool, input);
+        assert!(answer.is_some(), "{command}");
+        assert_eq!(error, "", "{command}");
+        assert_eq!(sandbox.log(), "", "{command}");
+    }
+}
+
+#[test]
 fn an_event_after_a_cut_line_starts_on_its_own_line() {
     let sandbox = Sandbox::new("cut");
     let push = json!({"command": "git push origin main"});

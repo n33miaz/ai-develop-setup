@@ -171,15 +171,15 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
   [evento do núcleo](../../core/src/role_check/event.rs) em JSON (`at`, `role`, `rule`,
   `mode`, `fragment`), que `summarize` conta. O trecho são as primeiras palavras do comando
   ou a extensão do arquivo; o comando completo e os caminhos com separador não são gravados, e o trecho para no
-  `cd`, no `-C` e nas opções de pasta. Um nome solto em outra posição (`cat notas`) pode
+  `cd`, no `-C` e nas opções de pasta (antes delas, quando a pasta vem colada). Um nome solto em outra posição (`cat notas`) pode
   ficar no trecho. A pasta é
   criada privada do usuário, e uma pasta ou um arquivo que outra conta alcança, ou de rede,
   é recusado. `--events` ou `--instructions` repetido ou sem valor desliga só o registro.
   Falha no registro sai no stderr e não muda a resposta nem o código.
 - **Pastas restritas** não são registradas, sem aviso: pasta atual ou arquivo editado
   dentro de uma delas (links resolvidos), e comando que nomeia o caminho ou o nome da
-  pasta, também com escapes. Com pastas restritas configuradas, também não se registra:
-  carga sem `cwd`, comando que muda de pasta (`cd`, `pushd`, `Set-Location`, `-C`,
+  pasta, também com os escapes `\` e crase. Com pastas restritas configuradas, também não se registra:
+  carga sem `cwd` ou com um `cwd` relativo, incompleto ou inexistente, comando que muda de pasta (`cd`, `pushd`, `Set-Location`, `-C`,
   `--git-dir` e semelhantes) e o que não se consegue resolver (caminho de rede).
 - **Limites do registro.** Um comando que chega a uma pasta restrita por variável, curinga,
   aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce

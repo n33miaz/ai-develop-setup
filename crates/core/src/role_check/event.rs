@@ -129,8 +129,12 @@ fn first_words(command: &str, max: usize) -> String {
     // The last word may be cut, or end the command.
     words.pop();
     // What follows one of these names a folder, also when it has no separator.
-    if let Some(at) = words.iter().position(|word| names_a_folder(word)) {
-        words.truncate(at + 1);
+    if let Some((at, named)) = words
+        .iter()
+        .enumerate()
+        .find_map(|(at, word)| Some((at, folder_word(word)?)))
+    {
+        words.truncate(at + usize::from(named == FolderWord::BeforeFolder));
     }
     let mut kept = String::new();
     for word in words {
@@ -146,8 +150,18 @@ fn first_words(command: &str, max: usize) -> String {
     kept
 }
 
-fn names_a_folder(word: &str) -> bool {
-    let options = ["-C", "--git-dir", "--work-tree", "--directory", "--chdir"];
+/// How a word of a command names another folder than the current one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderWord {
+    /// The folder comes in the words after it.
+    BeforeFolder,
+    /// The word itself holds the folder, as in `-Cfolder`.
+    WithFolder,
+}
+
+/// `None` for any other word. A `C` in a group of short options counts too, as in `env -iCfolder`.
+pub fn folder_word(word: &str) -> Option<FolderWord> {
+    let options = ["--git-dir", "--work-tree", "--directory", "--chdir"];
     let commands = [
         "cd",
         "chdir",
@@ -156,7 +170,17 @@ fn names_a_folder(word: &str) -> bool {
         "set-location",
         "push-location",
     ];
-    options.contains(&word) || commands.iter().any(|name| word.eq_ignore_ascii_case(name))
+    let short = word.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
+    if let Some((_, folder)) = short.and_then(|rest| rest.split_once('C')) {
+        return Some(if folder.is_empty() {
+            FolderWord::BeforeFolder
+        } else {
+            FolderWord::WithFolder
+        });
+    }
+    let named =
+        options.contains(&word) || commands.iter().any(|name| word.eq_ignore_ascii_case(name));
+    named.then_some(FolderWord::BeforeFolder)
 }
 
 /// `*.rs` for a Rust file: folders and names of files may identify someone. Empty when the
