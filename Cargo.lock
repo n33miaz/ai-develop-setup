@@ -65,6 +65,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ads-adapter-copilot"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "ads-adapter-fs"
 version = "0.0.0"
 dependencies = [

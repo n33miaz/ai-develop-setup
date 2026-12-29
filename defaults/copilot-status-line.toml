@@ -1,0 +1,3 @@
+# footer.showContextWindow no settings.json do Copilot CLI (item nativo, sem comando próprio).
+# false não acrescenta nada; um valor já gravado ainda pode ser desfeito.
+enabled = true
