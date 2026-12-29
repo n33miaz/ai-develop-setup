@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub const POLICY: &str = include_str!("../../../../../defaults/output-compaction.toml");
 pub const INSTRUCTIONS: &str = include_str!("../../../../../defaults/instructions.toml");
@@ -36,6 +37,10 @@ impl Sandbox {
                 (
                     "--compactor",
                     env!("CARGO_BIN_EXE_ads-compaction-hook").to_owned(),
+                ),
+                (
+                    "--compactor-sha256",
+                    sha256(env!("CARGO_BIN_EXE_ads-compaction-hook")),
                 ),
                 ("--work-folder", text(&root.join("open"))),
             ],
@@ -127,6 +132,11 @@ impl Sandbox {
     pub fn unchanged(&self, command: &str, cwd: &str, reason: &str) {
         assert_unchanged(&self.call(command, cwd), reason);
     }
+}
+
+pub fn sha256(file: &str) -> String {
+    let digest = Sha256::digest(fs::read(file).unwrap());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub fn text(path: &Path) -> String {

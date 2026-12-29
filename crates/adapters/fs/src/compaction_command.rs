@@ -161,6 +161,8 @@ fn enable(args: &[String]) -> Result<String, String> {
         instructions_file,
         "--compactor",
         compactor,
+        "--compactor-sha256",
+        &record.binary_sha256,
     ];
     for folder in &work {
         hook_args.extend(["--work-folder", folder]);
