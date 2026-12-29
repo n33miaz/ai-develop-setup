@@ -94,6 +94,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ads-adapter-qwen"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "ads-adapter-relay"
 version = "0.0.0"
 dependencies = [
