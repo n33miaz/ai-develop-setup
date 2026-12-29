@@ -597,6 +597,71 @@ fn expired_lease_lets_another_worker_take_the_requeued_task() {
     assert!(main.result("device-b", "R2", "A2", delivered()).is_ok());
 }
 
+/// `device-a` let `A1` expire, `device-b` took the task as `A2` and the clock went back.
+fn superseded_after_a_clock_rewind() -> Main {
+    let mut main = Main::new();
+    edit(main.task_mut("task-01"), "attempt_limit", json!(3));
+    main.grant("device-a", "K1", "A1");
+    main.now = NOW + LEASE_SECS;
+    edit(main.task_mut("task-01"), "state", json!("queued"));
+    main.grant("device-b", "K2", "A2");
+    main.now = NOW + 1;
+    main
+}
+
+#[test]
+fn superseded_lease_is_not_replayed() {
+    let main = superseded_after_a_clock_rewind();
+    assert_eq!(
+        main.claim("device-a", "K1", "A3"),
+        Err(WorkerRefusal::LeaseEnded)
+    );
+}
+
+#[test]
+fn superseded_lease_does_not_count_against_the_limit() {
+    let mut main = superseded_after_a_clock_rewind();
+    main.tasks.push(task("task-02"));
+    assert_eq!(granted_task(main.claim("device-a", "K3", "A3")), "task-02");
+}
+
+#[test]
+fn superseded_lease_does_not_hold_its_task() {
+    let mut main = superseded_after_a_clock_rewind();
+    main.leases[1].ended = Some(LeaseEnd::Withdrawn);
+    edit(main.task_mut("task-01"), "state", json!("queued"));
+    assert_eq!(granted_task(main.claim("device-b", "K3", "A3")), "task-01");
+}
+
+#[test]
+fn claim_for_a_task_that_left_running_is_not_replayed() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    for state in ["cancelled", "failed", "review", "done", "queued"] {
+        edit(main.task_mut("task-01"), "state", json!(state));
+        assert_eq!(
+            main.claim("device-a", "K1", "A2"),
+            Err(WorkerRefusal::LeaseEnded),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn lease_on_the_queue_of_another_owner_is_refused() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    main.workers[0].owner_id = id("owner-02");
+    assert_eq!(
+        main.claim("device-a", "K1", "A2"),
+        Err(WorkerRefusal::QueueUnavailable)
+    );
+    assert_eq!(
+        main.result("device-a", "R1", "A1", delivered()),
+        Err(WorkerRefusal::QueueUnavailable)
+    );
+}
+
 #[test]
 fn lease_keeps_the_duration_it_was_granted_with() {
     let mut main = Main::new();

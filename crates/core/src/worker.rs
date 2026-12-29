@@ -176,8 +176,8 @@ where
     let named = params.meta.remote.as_ref().map(|remote| &remote.device_id);
     let worker = state.authorized_worker(signer, named)?;
     let key = &params.meta.idempotency_key;
-    if let Some(lease) = state.lease_with_key(signer, key) {
-        return replay_claim(lease, params, state.now_secs);
+    if let Some((position, lease)) = state.lease_with_key(signer, key) {
+        return replay_claim(state, worker, position, lease, params);
     }
     let (queue, tasks) = state
         .queue
@@ -193,8 +193,10 @@ where
     }
 
     let live = || {
-        let now_secs = state.now_secs;
-        state.leases.iter().filter(move |l| l.is_live(now_secs))
+        let leases = state.leases.iter().enumerate();
+        leases
+            .filter(|(position, l)| l.is_live(state.now_secs) && !state.is_superseded(*position, l))
+            .map(|(_, l)| l)
     };
     let max_leases = worker.max_leases.unwrap_or(state.policy.max_leases);
     if live().filter(|l| l.device_id == *signer).count() >= max_leases.get() {
@@ -251,7 +253,7 @@ pub fn decide_result(
 ) -> Result<ResultDecision, WorkerRefusal> {
     let params = &result.params;
     let named = params.meta.remote.as_ref().map(|remote| &remote.device_id);
-    state.authorized_worker(signer, named)?;
+    let worker = state.authorized_worker(signer, named)?;
     let (position, lease) = state
         .leases
         .iter()
@@ -277,11 +279,7 @@ pub fn decide_result(
     if lease.is_expired(state.now_secs) {
         return Err(WorkerRefusal::LeaseExpired);
     }
-    // A clock set back can make an expired lease look live after its task was granted again.
-    let granted_again = state.leases[position + 1..]
-        .iter()
-        .any(|later| later.queue_id == lease.queue_id && later.task_id == lease.task_id);
-    if granted_again {
+    if state.is_superseded(position, lease) {
         return Err(WorkerRefusal::LeaseEnded);
     }
 
@@ -296,15 +294,8 @@ pub fn decide_result(
             (NextStep::Fail, CommonQueueTaskStateV1::Failed)
         }
     };
-    let (queue, tasks) = state
-        .queue
-        .filter(|(queue, _)| queue.id == lease.queue_id)
-        .ok_or(WorkerRefusal::QueueUnavailable)?;
-    tasks
-        .iter()
-        .find(|task| task.id == lease.task_id && task.state == CommonQueueTaskStateV1::Running)
-        .and_then(|task| next_attempt_count(queue, task, to, None))
-        .ok_or(WorkerRefusal::LeaseEnded)?;
+    let (queue, task) = state.running_task(worker, lease)?;
+    next_attempt_count(queue, task, to, None).ok_or(WorkerRefusal::LeaseEnded)?;
     Ok(ResultDecision::Accepted {
         task_id: lease.task_id.clone(),
         end: LeaseEnd::Result {
@@ -336,8 +327,12 @@ impl<'a> MainState<'a> {
     }
 
     /// The lease this device already used the key for, to claim it or to end it.
-    fn lease_with_key(&self, device: &CommonIdV1, key: &CommonUlidV1) -> Option<&'a Lease> {
-        self.leases.iter().find(|lease| {
+    fn lease_with_key(
+        &self,
+        device: &CommonIdV1,
+        key: &CommonUlidV1,
+    ) -> Option<(usize, &'a Lease)> {
+        self.leases.iter().enumerate().find(|(_, lease)| {
             let ended_with = match &lease.ended {
                 Some(LeaseEnd::Result { key, .. }) => Some(key),
                 _ => None,
@@ -345,13 +340,40 @@ impl<'a> MainState<'a> {
             lease.device_id == *device && (lease.claim_key == *key || ended_with == Some(key))
         })
     }
+
+    /// The task of the lease at `position` was granted again. A clock set back can make the
+    /// earlier, expired lease look live.
+    fn is_superseded(&self, position: usize, lease: &Lease) -> bool {
+        self.leases[position + 1..]
+            .iter()
+            .any(|later| later.queue_id == lease.queue_id && later.task_id == lease.task_id)
+    }
+
+    /// The task the lease holds, while it is still `running` in a queue of the worker's owner.
+    fn running_task(
+        &self,
+        worker: &Worker,
+        lease: &Lease,
+    ) -> Result<(&'a RecordTaskQueueV1, &'a RecordQueueTaskV3), WorkerRefusal> {
+        let (queue, tasks) = self
+            .queue
+            .filter(|(queue, _)| queue.id == lease.queue_id && queue.owner_id == worker.owner_id)
+            .ok_or(WorkerRefusal::QueueUnavailable)?;
+        let task = tasks
+            .iter()
+            .find(|task| task.id == lease.task_id && task.state == CommonQueueTaskStateV1::Running)
+            .ok_or(WorkerRefusal::LeaseEnded)?;
+        Ok((queue, task))
+    }
 }
 
 /// A retry neither spends an attempt nor extends the lease, and never reopens one that is over.
 fn replay_claim(
+    state: &MainState<'_>,
+    worker: &Worker,
+    position: usize,
     lease: &Lease,
     params: &CommandWorkerClaimV1Params,
-    now_secs: u64,
 ) -> Result<ClaimDecision, WorkerRefusal> {
     let same = lease.claim_key == params.meta.idempotency_key
         && lease.queue_id == params.queue_id
@@ -363,8 +385,12 @@ fn replay_claim(
     if lease.ended.is_some() {
         return Err(WorkerRefusal::LeaseEnded);
     }
-    if lease.is_expired(now_secs) {
+    if lease.is_expired(state.now_secs) {
         return Err(WorkerRefusal::LeaseExpired);
     }
+    if state.is_superseded(position, lease) {
+        return Err(WorkerRefusal::LeaseEnded);
+    }
+    state.running_task(worker, lease)?;
     Ok(ClaimDecision::Replayed(lease.granted.clone()))
 }
