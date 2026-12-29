@@ -50,6 +50,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **Global:** `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`; no aplicativo e na CLI também `~/.gemini/config/AGENTS.md` e `~/.gemini/config/GEMINI.md`; regras modulares em `~/.gemini/config/rules/*.md`, com cabeçalho YAML.
 - **Junção:** "as regras são cumulativas, não de substituição": tudo o que é encontrado entra no prompt. A página não define precedência entre arquivos.
 - **CLI (`agy`):** lê a partir da pasta onde foi iniciada até a raiz do repositório; não aceita menção manual de regra.
+- **Linha de status:** chave `statusLine` (objeto `type`, `command`, `stack_with_default`) em `~/.gemini/antigravity-cli/settings.json`; o comando roda com `sh -c` (`cmd /c` no Windows) e recebe no stdin `context_window.current_usage` (objeto), `used_percentage` e `context_window_size`. Fonte: [Status line customization](https://antigravity.google/docs/cli/statusline), consultada em 2026-12-28; a página não cita versão.
 - **Não verificado:** versão; leitura de `CLAUDE.md`; existência de arquivo local fora do git; forma de import; o que vale quando duas regras se contradizem.
 
 ## Qwen Code

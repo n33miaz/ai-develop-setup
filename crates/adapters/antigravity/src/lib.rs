@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod launch;
+pub mod status_line;
 
 pub use config::{Antigravity, AntigravityConfig, ConfigError, Mode};
 pub use launch::{DiskProbe, LaunchError, Probe, open_params, process_env};
