@@ -4,6 +4,7 @@
 pub mod capture;
 pub mod config;
 pub mod launch;
+pub mod status_line;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
 pub use config::{Codex, CodexConfig, ConfigError, Mode};
