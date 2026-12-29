@@ -28,6 +28,7 @@ import {
 
 import { INVALID_PARAMS, METHOD_NOT_FOUND } from './api/contracts'
 import { sessionInput } from './api/session'
+import { readOnlyRemoteClient } from './api/remoteReadOnly'
 
 import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
@@ -66,14 +67,16 @@ import { UpdateNotice } from './pwa/UpdateNotice'
 function QueueAndApprovals({
   api,
   catalog,
+  readOnly,
 }: {
   api: ReturnType<typeof queueApprovals>
   catalog: HarnessCatalog | null
+  readOnly: boolean
 }) {
   return (
     <>
-      <QueuePanel api={api} catalog={catalog} />
-      <ApprovalsPanel api={api} />
+      <QueuePanel api={api} catalog={catalog} readOnly={readOnly} />
+      <ApprovalsPanel api={api} readOnly={readOnly} />
     </>
   )
 }
@@ -164,6 +167,8 @@ function isCompact() {
 interface AppProps {
   client: CoreClient
   live?: boolean
+  /** Aparelho remoto só de leitura: sem controles de escrita, e o cliente só envia consultas. */
+  readOnly?: boolean
   desktop?: boolean
   /** Reserva do modo de exemplo; conectada, a interface usa a lista do núcleo. */
   harnesses?: readonly string[]
@@ -190,9 +195,10 @@ interface AppProps {
 }
 
 export function App({
-  client,
+  client: given,
   events,
   live = false,
+  readOnly = false,
   desktop = false,
   sessionStreams = NO_STREAMS,
 
@@ -211,6 +217,7 @@ export function App({
   minimumContrastRatio = 4.5,
 }: AppProps) {
   const t = useT()
+  const client = useMemo(() => (readOnly ? readOnlyRemoteClient(given) : given), [given, readOnly])
   // Quem mostra a tela sem conexão já trouxe os exemplos; conectada, ela os ignora se chegarem.
   const loaded = usePiece(samplePiece).value
   const sample = live ? undefined : loaded
@@ -545,7 +552,7 @@ export function App({
       ? workdir
       : listed?.workdir_aliases[0]
   const catalogNotice: MessageKey | null =
-    !live || connection !== 'connected'
+    readOnly || !live || connection !== 'connected'
       ? null
       : liveCatalog === null
         ? 'harness.loading'
@@ -640,12 +647,12 @@ export function App({
   )
 
   const input = useMemo(() => {
-    if (liveGeneration === 0 || !sessionId) return undefined
+    if (readOnly || liveGeneration === 0 || !sessionId) return undefined
     const write = sessionInput(client, sessionId, reportError, reportSuccess)
     return (bytes: Uint8Array) => {
       if (shownSession.current?.id === sessionId) write(bytes)
     }
-  }, [liveGeneration, sessionId, client, reportError, reportSuccess])
+  }, [readOnly, liveGeneration, sessionId, client, reportError, reportSuccess])
 
   const leaveTerminal = useCallback(() => {
     mainRef.current?.focus()
@@ -810,7 +817,7 @@ export function App({
         </button>
       </header>
 
-      {available.length > 0 && (
+      {!readOnly && available.length > 0 && (
         <div className={styles.actions} onKeyDownCapture={ignoreHeldPress}>
           {available.map((harness) => (
             <button
@@ -845,25 +852,26 @@ export function App({
           <p role="status" aria-label={t('session.statusLabel')}>
             {sessionNotices.join(' ')}
           </p>
-          {(session?.status === 'closing' ||
-            (session !== undefined && statuses[session.id] === 'endUnconfirmed') ||
-            (session?.status === 'setupFailed' &&
-              generation !== setupGenerations.get(session.id))) && (
-            <button
-              ref={closeButtonRef}
-              type="button"
-              className={WAITING_BUTTON}
-              data-session={session.id}
-              disabled={connection !== 'connected'}
-              aria-disabled={closingIds.has(session.id)}
-              onKeyDown={ignoreHeldPress}
-              onClick={() => {
-                close(session.id)
-              }}
-            >
-              {t('session.close')}
-            </button>
-          )}
+          {!readOnly &&
+            (session?.status === 'closing' ||
+              (session !== undefined && statuses[session.id] === 'endUnconfirmed') ||
+              (session?.status === 'setupFailed' &&
+                generation !== setupGenerations.get(session.id))) && (
+              <button
+                ref={closeButtonRef}
+                type="button"
+                className={WAITING_BUTTON}
+                data-session={session.id}
+                disabled={connection !== 'connected'}
+                aria-disabled={closingIds.has(session.id)}
+                onKeyDown={ignoreHeldPress}
+                onClick={() => {
+                  close(session.id)
+                }}
+              >
+                {t('session.close')}
+              </button>
+            )}
         </div>
       )}
 
@@ -884,7 +892,7 @@ export function App({
         }}
       />
       {live && connection === 'connected' && (
-        <QueueAndApprovals key={generation} api={controls} catalog={listed} />
+        <QueueAndApprovals key={generation} api={controls} catalog={listed} readOnly={readOnly} />
       )}
       <RemoteAccessPanel />
       <div className={styles.body}>

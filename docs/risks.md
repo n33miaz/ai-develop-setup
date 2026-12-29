@@ -329,7 +329,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `remote.transport = none` por padrão, decidido na ADR 0008; o parâmetro ainda não existe em `defaults/`.
 - **Mitigação existente (decidida, não implementada).** [ADR 0008](adr/0008-relay-worker-as-first-remote-transport.md): cifra de ponta a ponta, comandos assinados pelo aparelho, relé na conta do próprio usuário. Schemas `relay.envelope` e `relay.device`; a API local recusa `origin: "remote"` (ADR 0020).
 - **Plano B.** Trocar de transporte (condição de reversão da ADR 0008).
-- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
+- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor; a [chave estática da máquina](../crates/core/src/pairing_key.rs) já é criada e lida só no cofre do sistema.
 
 ### Cliente remoto adulterado pelo Worker
 
@@ -487,7 +487,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
 - **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
+- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas), que vem desligado.
 
 ## Repositório e processo
 

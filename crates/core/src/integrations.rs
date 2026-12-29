@@ -21,6 +21,8 @@ pub struct Integration {
     pub claude_only: bool,
     pub status_line_group: bool,
     pub remote_data: String,
+    /// How the tool's telemetry is turned off, that it cannot be, or "Unknown: ...".
+    pub telemetry: String,
     pub maintenance_notice: String,
 }
 
@@ -41,6 +43,12 @@ impl Registry {
             if item.remote_data.trim().is_empty() {
                 return Err(format!(
                     "remote_data of {:?} is empty: describe it or use {NO_REMOTE_DATA:?}",
+                    item.id
+                ));
+            }
+            if item.telemetry.trim().is_empty() {
+                return Err(format!(
+                    "telemetry of {:?} is empty: describe how to disable it or say it is unknown",
                     item.id
                 ));
             }
@@ -89,6 +97,8 @@ pub struct EnableRequest<'a> {
     pub existing_status_line: bool,
     /// Ids of integrations already enabled.
     pub enabled: &'a [&'a str],
+    /// The disclosures the user accepted, exactly as shown; empty if none yet.
+    pub acknowledged: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +120,11 @@ pub enum Blocker {
 pub enum Decision {
     /// Not requested: nothing changes.
     Off,
-    /// Allowed; `disclosures` must be shown to the user before enabling.
+    /// Not enabled yet: show `disclosures`, then ask again with them in `acknowledged`.
+    NeedsAcknowledgement {
+        disclosures: Vec<String>,
+    },
+    /// Allowed; the user accepted these `disclosures`.
     Enable {
         disclosures: Vec<String>,
     },
@@ -178,8 +192,12 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if item.remote_data != NO_REMOTE_DATA {
         disclosures.push(item.remote_data.clone());
     }
+    disclosures.push(item.telemetry.clone());
     if !item.maintenance_notice.is_empty() {
         disclosures.push(item.maintenance_notice.clone());
+    }
+    if req.acknowledged != disclosures {
+        return Decision::NeedsAcknowledgement { disclosures };
     }
     Decision::Enable { disclosures }
 }
@@ -190,6 +208,10 @@ const STATUS_LINE_KEY: &[&str] = &["statusLine"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusLineEnable {
     Off,
+    /// Same meaning as [`Decision::NeedsAcknowledgement`]; no document is returned.
+    NeedsAcknowledgement {
+        disclosures: Vec<String>,
+    },
     /// `document` is `None` when it already held the value: the caller did not write it
     /// and must not remove it later.
     Enable {
@@ -226,6 +248,9 @@ pub fn enable_status_line(
     Ok(match decide(registry, &req) {
         Decision::Off => StatusLineEnable::Off,
         Decision::Blocked(blockers) => StatusLineEnable::Blocked(blockers),
+        Decision::NeedsAcknowledgement { disclosures } => {
+            StatusLineEnable::NeedsAcknowledgement { disclosures }
+        }
         Decision::Enable { disclosures } => StatusLineEnable::Enable {
             disclosures,
             document: changed,
@@ -251,6 +276,7 @@ pinned_version = "1.0.0"
 claude_only = false
 status_line_group = false
 remote_data = "sends queries"
+telemetry = "set A_OFF=1"
 maintenance_notice = ""
 
 [[integration]]
@@ -261,6 +287,7 @@ pinned_version = "2.0.0"
 claude_only = true
 status_line_group = true
 remote_data = "none"
+telemetry = "none to disable"
 maintenance_notice = ""
 
 [[integration]]
@@ -271,6 +298,7 @@ pinned_version = "3.0.0"
 claude_only = true
 status_line_group = true
 remote_data = "none"
+telemetry = "none to disable"
 maintenance_notice = ""
 "#;
 
@@ -290,6 +318,21 @@ maintenance_notice = ""
             },
             existing_status_line: false,
             enabled: &[],
+            acknowledged: &[],
+        }
+    }
+
+    /// `decide` after the user accepted whatever it asked to show.
+    fn accept(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
+        match decide(registry, req) {
+            Decision::NeedsAcknowledgement { disclosures } => decide(
+                registry,
+                &EnableRequest {
+                    acknowledged: &disclosures,
+                    ..req.clone()
+                },
+            ),
+            other => other,
         }
     }
 
@@ -326,9 +369,9 @@ maintenance_notice = ""
     #[test]
     fn safe_scan_enables_and_discloses_remote_data() {
         assert_eq!(
-            decide(&reg(), &req("a", "1.0.0")),
+            accept(&reg(), &req("a", "1.0.0")),
             Decision::Enable {
-                disclosures: vec!["sends queries".into()]
+                disclosures: vec!["sends queries".into(), "set A_OFF=1".into()]
             }
         );
     }
@@ -352,7 +395,7 @@ maintenance_notice = ""
     fn fully_accepted_findings_pass() {
         let mut r = req("a", "1.0.0");
         r.scan = findings(&["f1", "f2"], &["f1", "f2"]);
-        assert!(matches!(decide(&reg(), &r), Decision::Enable { .. }));
+        assert!(matches!(accept(&reg(), &r), Decision::Enable { .. }));
     }
 
     #[test]
@@ -385,9 +428,9 @@ maintenance_notice = ""
             assert!(Registry::parse(&text).unwrap_err().contains("remote_data"));
         }
         assert_eq!(
-            decide(&reg(), &req("s1", "2.0.0")),
+            accept(&reg(), &req("s1", "2.0.0")),
             Decision::Enable {
-                disclosures: vec![]
+                disclosures: vec!["none to disable".into()]
             }
         );
     }
@@ -403,7 +446,7 @@ maintenance_notice = ""
             ("ccstatusline", "login token"),
             ("vibe-kanban", "npm and GitHub"),
         ] {
-            let Decision::Enable { disclosures } = decide(&registry, &req(id, "1.0.0")) else {
+            let Decision::Enable { disclosures } = accept(&registry, &req(id, "1.0.0")) else {
                 panic!("{id} should be enabled once pinned and scanned");
             };
             assert!(disclosures.iter().any(|d| d.contains(expected)), "{id}");

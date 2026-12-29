@@ -178,7 +178,9 @@ impl OutputCompactionPolicy {
         Ok(())
     }
 
-    pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
+    /// The role and folder rules of the setting, without asking for a command to compact:
+    /// recording output sizes compacts nothing.
+    pub fn decide_recording(&self, request: &SettingRequest<'_>) -> Result<(), Refusal> {
         if !self.enabled_roles.contains(&request.role) {
             return Err(Refusal::RoleDisabled);
         }
@@ -189,6 +191,11 @@ impl OutputCompactionPolicy {
         if paths.any(|path| self.touches_restricted(path, request.restricted_folders)) {
             return Err(Refusal::RestrictedFolder);
         }
+        Ok(())
+    }
+
+    pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
+        self.decide_recording(request)?;
         let mut commands = Vec::new();
         // Twice the same command would run two hooks for it, in no documented order.
         for words in self.commands.iter().map(|command| command.words()) {

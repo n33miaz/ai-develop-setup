@@ -140,6 +140,10 @@ impl OrganizePolicy {
         if raw.max_entries == 0 || raw.max_entries > MAX_LIST {
             return Err(PolicyError::MaxEntries(raw.max_entries));
         }
+        Self::from_raw(raw)
+    }
+
+    fn from_raw(raw: RawPolicy) -> Result<Self, PolicyError> {
         let mut folders = LooseNames::default();
         let names = [raw.backup_dir.as_str(), raw.other_folder.as_str()]
             .into_iter()

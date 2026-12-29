@@ -1,0 +1,119 @@
+[
+  {
+    "name": "executor gets the whole sheet",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": "# Machine facts\n- one\n- two\n",
+    "prompt": "Do the task.\n",
+    "expected": "Do the task.\n\n# Machine facts\n- one\n- two\n"
+  },
+  {
+    "name": "coordination gets one line with the path",
+    "kind": "coordination",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": "# Machine facts\n- one\n- two\n",
+    "prompt": "Do the task.\n",
+    "expected": "Do the task.\n\nMachine facts: read {sheet} before writing shell commands for this machine.\n"
+  },
+  {
+    "name": "sheet at the exact cap is whole",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 28,
+    "sheet": "# Machine facts\n- one\n- two\n",
+    "prompt": "Do the task.",
+    "expected": "Do the task.\n\n# Machine facts\n- one\n- two\n"
+  },
+  {
+    "name": "cut falls on a whole line and later lines stay out",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 40,
+    "sheet": "first\nthis line does not fit under the cap\nlast\n",
+    "prompt": "Do the task.\n",
+    "expected": "Do the task.\n\nfirst\n(lines omitted: size cap)\n"
+  },
+  {
+    "name": "smallest cap keeps only the mark",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 26,
+    "sheet": "# Machine facts\n- one\n- two\n",
+    "prompt": "Do the task.\n",
+    "expected": "Do the task.\n\n(lines omitted: size cap)\n"
+  },
+  {
+    "name": "cap counts bytes, not characters",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 33,
+    "sheet": "ééé\néééééééééééééé\n",
+    "prompt": "Do the task.\n",
+    "expected": "Do the task.\n\nééé\n(lines omitted: size cap)\n"
+  },
+  {
+    "name": "byte order mark, windows breaks and a missing last break",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": "\ufeff# Machine facts\r\n- one",
+    "prompt": "Do\r\nthe task.\r\n\r\n",
+    "expected": "Do\r\nthe task.\n\n# Machine facts\n- one\n"
+  },
+  {
+    "name": "empty prompt gets only the sheet",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": "# Machine facts\n",
+    "prompt": "\n",
+    "expected": "# Machine facts\n"
+  },
+  {
+    "name": "missing sheet changes nothing for an executor",
+    "kind": "executor",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": null,
+    "prompt": "Keep\r\nthis.\n\n",
+    "expected": "Keep\r\nthis.\n\n"
+  },
+  {
+    "name": "missing sheet changes nothing for coordination",
+    "kind": "coordination",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": null,
+    "prompt": "Keep\r\nthis.\n\n",
+    "expected": "Keep\r\nthis.\n\n"
+  },
+  {
+    "name": "empty sheet changes nothing",
+    "kind": "coordination",
+    "inject": true,
+    "max_bytes": 1600,
+    "sheet": "",
+    "prompt": "Keep\r\nthis.\n\n",
+    "expected": "Keep\r\nthis.\n\n"
+  },
+  {
+    "name": "setting off changes nothing for an executor",
+    "kind": "executor",
+    "inject": false,
+    "max_bytes": 1600,
+    "sheet": "# Machine facts\n",
+    "prompt": "Keep\r\nthis.\n\n",
+    "expected": "Keep\r\nthis.\n\n"
+  },
+  {
+    "name": "setting off changes nothing for coordination",
+    "kind": "coordination",
+    "inject": false,
+    "max_bytes": 1600,
+    "sheet": "# Machine facts\n",
+    "prompt": "Keep\r\nthis.\n\n",
+    "expected": "Keep\r\nthis.\n\n"
+  }
+]

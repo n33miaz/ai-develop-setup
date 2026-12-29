@@ -360,12 +360,15 @@ settings.plan_undo(&receipt) -> Plan                                            
 
 ### Comando que liga e desfaz
 
-`ads-compaction-setting` liga a opção para as sessões de um papel e a desfaz pelo recibo.
+`ads-compaction-setting` liga a opção para as sessões de um papel, registra a [medição do tamanho das saídas](#medição-do-tamanho-das-saídas) e desfaz qualquer das duas pelo recibo.
 
 ```
 ads-compaction-setting enable --role R --policy F --instructions F --settings F --receipt F --scan F
                               --hook P --compactor P --work-folder D... [--account-folder D]...
                               [--telemetry-off NOME=VALOR]... [--confirm CÓDIGO]
+ads-compaction-setting record-sizes --role R --policy F --instructions F --settings F --receipt F
+                              --recorder P --size-log F.sizes --work-folder D... [--account-folder D]...
+                              [--confirm CÓDIGO]
 ads-compaction-setting undo   --receipt F [--account-folder D]... [--confirm CÓDIGO]
 ```
 
@@ -374,6 +377,14 @@ ads-compaction-setting undo   --receipt F [--account-folder D]... [--confirm CÓ
 - Os arquivos lidos (`--policy`, `--instructions`, `--scan`, `--receipt`) e o recibo criado seguem as recusas do arquivo de configurações: nunca um arquivo de login nem dentro de pasta de ferramenta ou de conta, e sem link no caminho. `--hook` e `--compactor` podem ser links, mas o destino passa pelas mesmas recusas antes de ser lido.
 - `--receipt` tem de ser um arquivo novo, criado antes da gravação; é o que `undo` usa. Se a gravação falhar, o arquivo reservado fica (nada o apaga); se o recibo não puder ser salvo depois de ligar, a mensagem diz qual cópia copiar sobre qual arquivo. A cópia `.antes-AAAA-MM-DD` leva o dia em UTC.
 - O comando não repete as regras de permissão do usuário para o comando reescrito, e o hash só é conferido ao ligar: trocar o arquivo do compactador depois não é detectado.
+
+#### Medição do tamanho das saídas
+
+Desligada por padrão: só `record-sizes` a registra, e `enable` nunca. Ela grava, no mesmo arquivo de `--settings`, o [`ads-output-size record`](../claude/README.md#tamanho-das-saídas) (`--recorder`) em `hooks.PostToolUse` e `hooks.PostToolUseFailure`, só para `Bash`, a única ferramenta cuja saída a compactação muda. Não exige compactação ligada, varredura nem compactador.
+
+- Valem as regras de `enable`: o papel tem de estar em `enabled_roles`, pasta restrita é recusada (também para o `--size-log`, por texto e com os links resolvidos), e ensaio, confirmação, cópia, recibo e `undo` são os mesmos. O `--size-log` é um caminho absoluto `.sizes`, fora de pasta de ferramenta ou de conta, numa pasta que existe; se já existir, tem de ser um arquivo comum, e não pode ser o `--receipt` nem o `--settings`. O hook guarda o caminho com os links resolvidos, e `record-sizes` não exige comando na lista de compactação.
+- Repetir com outro `--size-log` substitui o registro anterior do mesmo programa. Os outros hooks ficam.
+- Cada recibo desfaz só a última gravação do arquivo, então desfaça na ordem inversa. Para comparar: `record-sizes` com o arquivo de antes, rode as sessões, `undo`, `enable`, e `record-sizes` com o arquivo de depois.
 
 O registro de `--scan` é um TOML preenchido por quem fez a varredura:
 
@@ -395,6 +406,7 @@ reason = "..."
 ```
 Organizer::new(pasta escolhida)            // abre a cerca nome a nome, como a do executor
 organizer.list(teto) -> Vec<Entry> | Stop   // a listagem do ensaio, a mesma da aplicação
+organizer.read(nome, teto em bytes) -> bytes | Stop // só arquivo regular com um único nome, sem seguir link
 organizer.apply(registro, política, cerca) -> Outcome | ApplyFailure { stop, outcome }
 ```
 
