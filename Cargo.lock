@@ -14,7 +14,9 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -47,7 +49,9 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -86,6 +90,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "time",
+ "toml",
+]
+
+[[package]]
+name = "ads-adapter-qwen"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+ "serde",
+ "serde_json",
  "toml",
 ]
 
@@ -144,6 +158,7 @@ version = "0.0.0"
 dependencies = [
  "ads-child-env",
  "ads-contracts",
+ "getrandom 0.4.4",
  "proptest",
  "pulldown-cmark",
  "serde",

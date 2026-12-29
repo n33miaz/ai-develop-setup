@@ -127,7 +127,8 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 [medição](../../core/README.md#compactação-de-saída-de-comandos) do núcleo compara.
 `record` é o programa dos hooks `PostToolUse` e `PostToolUseFailure`: soma os bytes de
 `tool_response` e `error` e anexa ao arquivo uma linha com o id da sessão e o número,
-nunca o comando, um caminho ou a saída. Nada aqui o registra. Para medir, use um arquivo
+nunca o comando, um caminho ou a saída. Nada aqui o registra; quem o faz, a pedido, é o
+[`record-sizes`](../fs/README.md#medição-do-tamanho-das-saídas). Para medir, use um arquivo
 nas sessões sem compactação e outro nas sessões com ela.
 
 | Comando | Opção | Valor | Padrão |

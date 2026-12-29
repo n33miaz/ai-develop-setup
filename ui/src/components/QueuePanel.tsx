@@ -122,7 +122,15 @@ function Choice({ label, value, options, onChoose }: ChoiceProps) {
   )
 }
 
-export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: HarnessCatalog | null }) {
+export function QueuePanel({
+  api,
+  catalog = null,
+  readOnly = false,
+}: {
+  api: Api
+  catalog?: HarnessCatalog | null
+  readOnly?: boolean
+}) {
   const t = useT()
   // Losing the connection unmounts the panel; the unconfirmed task comes back filled in.
   const [unconfirmed, setUnconfirmed] = useState(() => api.unconfirmedAdd())
@@ -269,7 +277,7 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
           </ul>
         </>
       )}
-      {action && (
+      {!readOnly && action && (
         <div className={styles.picker}>
           <button
             key={action}
@@ -282,8 +290,8 @@ export function QueuePanel({ api, catalog = null }: { api: Api; catalog?: Harnes
           </button>
         </div>
       )}
-      {created && !canAdd && <p>{t(unavailable)}</p>}
-      {created && canAdd && (
+      {!readOnly && created && !canAdd && <p>{t(unavailable)}</p>}
+      {!readOnly && created && canAdd && (
         <form
           className={styles.picker}
           onSubmit={(event) => {

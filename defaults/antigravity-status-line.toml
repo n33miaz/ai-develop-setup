@@ -1,0 +1,7 @@
+# Valor gravado em statusLine do settings.json do Antigravity.
+# false não acrescenta nada; um valor já gravado ainda pode ser desfeito.
+enabled = true
+# Precisa estar no PATH e rodar igual em "sh -c" e "cmd /c".
+command = "ads-status-line"
+# true mantém a linha nativa, que fica quando o comando não imprime nada.
+stack_with_default = true

@@ -50,6 +50,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **Global:** `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`; no aplicativo e na CLI também `~/.gemini/config/AGENTS.md` e `~/.gemini/config/GEMINI.md`; regras modulares em `~/.gemini/config/rules/*.md`, com cabeçalho YAML.
 - **Junção:** "as regras são cumulativas, não de substituição": tudo o que é encontrado entra no prompt. A página não define precedência entre arquivos.
 - **CLI (`agy`):** lê a partir da pasta onde foi iniciada até a raiz do repositório; não aceita menção manual de regra.
+- **Linha de status:** chave `statusLine` (objeto `type`, `command`, `stack_with_default`) em `~/.gemini/antigravity-cli/settings.json`; o comando roda com `sh -c` (`cmd /c` no Windows) e recebe no stdin `context_window.current_usage` (objeto), `used_percentage` e `context_window_size`. Fonte: [Status line customization](https://antigravity.google/docs/cli/statusline), consultada em 2026-12-28; a página não cita versão.
 - **Não verificado:** versão; leitura de `CLAUDE.md`; existência de arquivo local fora do git; forma de import; o que vale quando duas regras se contradizem.
 
 ## Qwen Code
@@ -60,6 +61,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **Junção:** o conteúdo de todos os arquivos encontrados é concatenado, cada um com a indicação da origem, do global para o mais específico; o mais específico "normalmente sobrepõe ou complementa" o mais geral. O diálogo `/memory` mostra a ordem final. Arquivos que se contradizem deixam a ferramenta "inconsistente", sem regra de desempate.
 - **Import:** `@caminho` em qualquer ponto do arquivo, relativo ao arquivo que importa.
 - **Consequência aqui.** As regras deste repositório chegam pelo `AGENTS.md`. Um `.qwen/QWEN.local.md` soma a elas e não precisa repeti-las, mas pode contradizê-las, e nada define qual vence.
+- **Linha de status:** chave `ui.statusLine` (objeto `type: "command"`, `command`) em `~/.qwen/settings.json`; o comando roda com `/bin/sh` (`cmd.exe` no Windows) e recebe JSON no stdin. Fonte: [Status line](https://qwenlm.github.io/qwen-code-docs/en/users/features/status-line/), atualizada em 17/12/2026 e consultada em 28/12/2026; a página não cita versão mínima nem diz se o arquivo aceita comentários.
 - **Não verificado:** se o `QWEN.md` global acompanha `QWEN_HOME` (as páginas de memória e de configurações citam só `~/.qwen`); se trocar `context.fileName` deixa de ler o `AGENTS.md`; se o `AGENTS.md` também é procurado nas pastas de cima e se existe `~/.qwen/AGENTS.md`; a ordem entre `AGENTS.md` e `QWEN.md`; onde a busca para numa worktree do Git, em que `.git` é um arquivo e não uma pasta; limite de tamanho do arquivo; profundidade do import e import de fora da pasta de trabalho; leitura de `CLAUDE.md`.
 
 ## Copilot CLI

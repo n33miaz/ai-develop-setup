@@ -25,6 +25,7 @@ pub mod organization_drift;
 pub mod organize;
 pub mod output_compaction;
 pub mod output_measurement;
+pub mod pairing_key;
 pub mod queue;
 pub mod refusal;
 pub mod role_check;
@@ -35,6 +36,7 @@ pub mod spend;
 mod timestamp;
 pub mod tool_launch;
 pub mod vault;
+pub mod worker;
 
 #[cfg(test)]
 mod test_timestamp;
