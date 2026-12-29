@@ -24,6 +24,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **`AGENTS.md`:** por padrão é lido só quando não existe `CLAUDE.md`, `.claude/CLAUDE.md` nem `CLAUDE.local.md` nesta pasta ou acima. Neste repositório o `CLAUDE.md` existe e importa o `AGENTS.md` (`@AGENTS.md`), então o `AGENTS.md` é lido pelo import. Uma configuração (`claude-md-and-agents-md`) lê os dois juntos.
 - **Não lidos:** `AGENTS.local.md`, `AGENTS.override.md` e o que está em `.agents/`.
 - **Import:** `@caminho`, relativo ao arquivo que importa, até quatro níveis. Import que sai da pasta de trabalho pede aprovação uma vez por projeto.
+- **Linha de status:** chave `statusLine` do `settings.json` (objeto `type: "command"` e `command`; há campos opcionais, como `padding`, que o produto não grava); o comando roda num shell e recebe JSON no stdin. Fonte: [Status line](https://code.claude.com/docs/en/statusline), consultada em 29/12/2026.
 - **Consequência aqui.** `CLAUDE.local.md` soma às regras deste repositório; não precisa repetir o `AGENTS.md`. Criar um `CLAUDE.local.md` não desliga o `AGENTS.md` neste repositório, porque ele chega pelo import do `CLAUDE.md`.
 
 ## Codex

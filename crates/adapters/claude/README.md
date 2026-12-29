@@ -187,6 +187,16 @@ sessão um papel e a permissão de publicar (padrão `false`); quem a pede não 
   daemon procura `ads-role-hook` na própria pasta, e o pacote do instalador ainda não o traz:
   ali, com papel, nenhuma sessão abre.
 
+## Linha de status
+
+`status_line::enable` e `disable` acrescentam e desfazem a chave `statusLine` num texto de
+`settings.json` recebido; nenhum arquivo é aberto e o daemon ainda não as chama. O comando é
+`ads-status-line --role <papel>`, com os limites de
+[`handoff-budget.toml`](../../../defaults/handoff-budget.toml); as escolhas ficam em
+[`claude-status-line.toml`](../../../defaults/claude-status-line.toml). Só os limites em tokens
+aparecem na linha: o de tamanho da transcrição não. Formato e fonte em
+[tools.md](../../../docs/tools.md).
+
 ## Testes
 
 `cargo test -p ads-adapter-claude -j 2` executa a suíte compartilhada de abertura

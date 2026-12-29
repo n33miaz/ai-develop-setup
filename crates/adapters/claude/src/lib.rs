@@ -10,6 +10,7 @@ pub mod launch;
 pub mod output_size;
 pub mod role_hook;
 mod role_launch;
+pub mod status_line;
 
 pub use capture::{CaptureError, NATIVE_EVENTS, native_events, parse};
 pub use config::{Claude, ClaudeConfig, ConfigError, Mode};
