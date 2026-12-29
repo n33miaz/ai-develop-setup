@@ -97,7 +97,7 @@ impl ContextWatch {
         if !log.accepts(self.session_id.as_str()) {
             return Err(WatchError::UnknownSession);
         }
-        let Some(data) = proposed(
+        let Some(proposal) = proposed(
             policy,
             self.session_id.clone(),
             Some(usage),
@@ -113,7 +113,7 @@ impl ContextWatch {
         log.append_versioned(
             self.session_id.as_str(),
             "handoff_proposed:2",
-            json!(data),
+            json!(proposal.data),
             None,
         )
         .map_err(WatchError::Event)?;
