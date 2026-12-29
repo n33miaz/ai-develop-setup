@@ -1,11 +1,12 @@
 // Gerado por contracts/tools/gen-rust.mjs a partir de contracts/schemas/record.graph.v1.schema.json. Não edite à mão.
 
 use std::fmt;
+use std::ops::Deref;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::support;
-use crate::support::{ContractError, Pattern};
+use crate::support::{ContractError, JsonType, Literal, Pattern, Rule};
 
 /// Grafo do espaço de trabalho. Nós e arestas entre arquivos do espaço de trabalho, páginas de memória, tarefas e referências do GitHub, com a contagem do que ficou de fora. Espelha o tipo Graph do núcleo. O id de um nó é único só dentro da sua família de tipos: a do espaço de trabalho (file, folder, report, decision e opaque juntos), a memory, a task e a github; o mesmo id pode aparecer em famílias diferentes. As arestas apontam para os nós pelo índice em nodes. O Schema não confere a unicidade do id na família nem se o índice existe: quem produz garante e quem lê confere.
 ///
@@ -89,10 +90,101 @@ impl Serialize for RecordGraphV1Nodes {
     }
 }
 
+static RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_1: Pattern = Pattern::new(
+    r"^[^/\\:\x{0000}-\x{001f}\x{007f}-\x{009f}]+(/[^/\\:\x{0000}-\x{001f}\x{007f}-\x{009f}]+)*$",
+);
+static RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_2: Pattern = Pattern::new(r"[. ](/|$)");
+static RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_3: Pattern =
+    Pattern::new(r"^[a-z0-9_.-]+/[a-z0-9_.-]+#[1-9][0-9]*$");
+static RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_4: Pattern = Pattern::new(r"(^|/)[.][.]?[/#]");
+
+static RECORD_GRAPH_V1_NODES_ITEM_RULES: &[(&str, Rule)] = &[
+    (
+        "#/properties/nodes/items/allOf/0",
+        Rule::If {
+            when: &Rule::AllOf(&[
+                Rule::Properties(&[(
+                    "kind",
+                    Rule::Enum(&[
+                        Literal::Str("file"),
+                        Literal::Str("folder"),
+                        Literal::Str("report"),
+                        Literal::Str("decision"),
+                        Literal::Str("opaque"),
+                        Literal::Str("memory"),
+                    ]),
+                )]),
+                Rule::Required(&["kind"]),
+            ]),
+            then: Some(&Rule::AllOf(&[
+                Rule::Required(&["source_path"]),
+                Rule::Properties(&[(
+                    "id",
+                    Rule::AllOf(&[
+                        Rule::Type(&[JsonType::String]),
+                        Rule::Pattern(&RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_1),
+                        Rule::Not(&Rule::Pattern(&RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_2)),
+                    ]),
+                )]),
+            ])),
+            otherwise: None,
+        },
+    ),
+    (
+        "#/properties/nodes/items/allOf/1",
+        Rule::If {
+            when: &Rule::AllOf(&[
+                Rule::Properties(&[(
+                    "kind",
+                    Rule::Enum(&[Literal::Str("folder"), Literal::Str("opaque")]),
+                )]),
+                Rule::Required(&["kind"]),
+            ]),
+            then: Some(&Rule::Not(&Rule::AnyOf(&[
+                Rule::Required(&["date"]),
+                Rule::Required(&["size"]),
+            ]))),
+            otherwise: None,
+        },
+    ),
+    (
+        "#/properties/nodes/items/allOf/2",
+        Rule::If {
+            when: &Rule::AllOf(&[
+                Rule::Properties(&[("kind", Rule::Enum(&[Literal::Str("github")]))]),
+                Rule::Required(&["kind"]),
+            ]),
+            then: Some(&Rule::AllOf(&[
+                Rule::Not(&Rule::AnyOf(&[
+                    Rule::Required(&["source_path"]),
+                    Rule::Required(&["date"]),
+                    Rule::Required(&["size"]),
+                ])),
+                Rule::Properties(&[(
+                    "id",
+                    Rule::AllOf(&[
+                        Rule::Type(&[JsonType::String]),
+                        Rule::Pattern(&RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_3),
+                        Rule::Not(&Rule::Pattern(&RECORD_GRAPH_V1_NODES_ITEM_RULE_PATTERN_4)),
+                    ]),
+                )]),
+            ])),
+            otherwise: None,
+        },
+    ),
+];
+
 /// `nodes[]` in `urn:ads:record:graph:1`.
+///
+/// Checked: the fields obey the rules the Schema sets between them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "RecordGraphV1NodesItemFields")]
+pub struct RecordGraphV1NodesItem(RecordGraphV1NodesItemFields);
+
+/// The fields of [`RecordGraphV1NodesItem`], before the rules between them are checked.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RecordGraphV1NodesItem {
+pub struct RecordGraphV1NodesItemFields {
     pub kind: RecordGraphV1NodesItemKind,
     pub id: RecordGraphV1NodeId,
     #[serde(
@@ -113,6 +205,49 @@ pub struct RecordGraphV1NodesItem {
         deserialize_with = "support::present"
     )]
     pub size: Option<RecordGraphV1NodesItemSize>,
+}
+
+impl RecordGraphV1NodesItem {
+    pub fn new(fields: RecordGraphV1NodesItemFields) -> Result<Self, ContractError> {
+        support::check_rules(
+            "RecordGraphV1NodesItem",
+            &fields,
+            RECORD_GRAPH_V1_NODES_ITEM_RULES,
+        )?;
+        Ok(Self(fields))
+    }
+
+    pub fn into_fields(self) -> RecordGraphV1NodesItemFields {
+        self.0
+    }
+}
+
+impl Deref for RecordGraphV1NodesItem {
+    type Target = RecordGraphV1NodesItemFields;
+
+    fn deref(&self) -> &RecordGraphV1NodesItemFields {
+        &self.0
+    }
+}
+
+impl TryFrom<RecordGraphV1NodesItemFields> for RecordGraphV1NodesItem {
+    type Error = ContractError;
+
+    fn try_from(fields: RecordGraphV1NodesItemFields) -> Result<Self, ContractError> {
+        Self::new(fields)
+    }
+}
+
+impl From<RecordGraphV1NodesItem> for RecordGraphV1NodesItemFields {
+    fn from(value: RecordGraphV1NodesItem) -> RecordGraphV1NodesItemFields {
+        value.0
+    }
+}
+
+impl Serialize for RecordGraphV1NodesItem {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
 }
 
 /// Tipo do nó. opaque é uma pasta fora do escopo: sem filhos, data nem tamanho.

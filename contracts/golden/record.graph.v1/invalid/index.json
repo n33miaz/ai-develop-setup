@@ -54,5 +54,38 @@
     "params": {
       "additionalProperty": "content"
     }
+  },
+  "11-opaque-with-size.json": {
+    "rule": "A pasta fora do escopo não leva data nem tamanho.",
+    "keyword": "not",
+    "instancePath": "/nodes/7"
+  },
+  "12-folder-with-date.json": {
+    "rule": "Uma pasta não leva data nem tamanho.",
+    "keyword": "not",
+    "instancePath": "/nodes/0"
+  },
+  "13-file-without-source-path.json": {
+    "rule": "Nó do espaço de trabalho ou da memória tem caminho de origem.",
+    "keyword": "required",
+    "instancePath": "/nodes/1",
+    "params": {
+      "missingProperty": "source_path"
+    }
+  },
+  "14-traversal-id.json": {
+    "rule": "O id que é caminho não sobe de pasta.",
+    "keyword": "not",
+    "instancePath": "/nodes/7/id"
+  },
+  "15-github-with-source-path.json": {
+    "rule": "A referência do GitHub não leva caminho, data nem tamanho.",
+    "keyword": "not",
+    "instancePath": "/nodes/6"
+  },
+  "16-github-free-id.json": {
+    "rule": "O id do GitHub é owner/repository#number.",
+    "keyword": "pattern",
+    "instancePath": "/nodes/6/id"
   }
 }

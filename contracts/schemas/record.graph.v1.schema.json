@@ -56,7 +56,117 @@
             "minimum": 0,
             "maximum": 9007199254740991
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "file",
+                    "folder",
+                    "report",
+                    "decision",
+                    "opaque",
+                    "memory"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "source_path"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(/[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*$",
+                  "not": {
+                    "pattern": "[. ](/|$)"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "folder",
+                    "opaque"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "date"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "size"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "github"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "source_path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "date"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "size"
+                    ]
+                  }
+                ]
+              },
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_.-]+/[a-z0-9_.-]+#[1-9][0-9]*$",
+                  "not": {
+                    "pattern": "(^|/)[.][.]?[/#]"
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "edges": {
