@@ -309,3 +309,14 @@ fn an_account_switch_that_is_off_requires_no_document() {
         "{broken:?}"
     );
 }
+
+#[test]
+fn an_account_switch_rejects_session_number_zero() {
+    for previous in [None, Some("document-1")] {
+        let result = switch("off", (0, previous), None, FileAccess::Readable);
+        assert!(
+            matches!(result, Err(ProposalError::InvalidNumber)),
+            "{result:?}"
+        );
+    }
+}

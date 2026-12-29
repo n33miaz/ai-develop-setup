@@ -20,6 +20,8 @@ use crate::handoff_document::HandoffDocument;
 
 #[derive(Debug)]
 pub enum ProposalError {
+    /// Sessions of a chain are numbered from 1.
+    InvalidNumber,
     /// The first session of a chain has no previous document.
     FirstWithPredecessor,
     /// From the second session on, the document that opened the session is required.
@@ -36,6 +38,7 @@ pub enum ProposalError {
 impl fmt::Display for ProposalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidNumber => f.write_str("session numbers start at 1"),
             Self::FirstWithPredecessor => f.write_str("the first session has no previous document"),
             Self::MissingPredecessor => f.write_str("the previous document is missing"),
             Self::MissingDocument => f.write_str("there is no state document to offer"),
@@ -57,18 +60,27 @@ impl Error for ProposalError {
     }
 }
 
-/// Names a state document that passed [`cold_check`]. Only the offers of this crate create it, so
-/// holding one proves the check ran.
+/// Names a state document that passed [`cold_check`], with its place in the chain. Only the offers
+/// of this crate create it, so holding one proves the check ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckedDocument(CommonIdV1);
+pub struct CheckedDocument {
+    id: CommonIdV1,
+    number: u64,
+    previous_document_id: Option<CommonIdV1>,
+}
 
 impl CheckedDocument {
     pub fn id(&self) -> &CommonIdV1 {
-        &self.0
+        &self.id
     }
 
     pub(crate) fn is_named_by(&self, record: &RecordSessionHandoffV2) -> bool {
-        record.state_document_id == self.0
+        record.state_document_id == self.id && record.number.get() == self.number
+    }
+
+    /// Whether the last handoff of `chain` carries the document that opened the checked session.
+    pub(crate) fn follows(&self, chain: &[RecordSessionHandoffV2]) -> bool {
+        chain.last().map(|record| &record.state_document_id) == self.previous_document_id.as_ref()
     }
 }
 
@@ -110,6 +122,9 @@ fn chain_position(
     number: u64,
     previous_document_id: Option<&CommonIdV1>,
 ) -> Result<(), ProposalError> {
+    if number == 0 {
+        return Err(ProposalError::InvalidNumber);
+    }
     validate_predecessor(number, previous_document_id).map_err(|error| match error {
         PredecessorError::Unexpected => ProposalError::FirstWithPredecessor,
         PredecessorError::Missing => ProposalError::MissingPredecessor,
@@ -129,7 +144,11 @@ fn check_document(
         return Err(ProposalError::OtherDocument);
     }
     cold_check(document, policy, access).map_err(ProposalError::ColdCheck)?;
-    Ok(CheckedDocument(document.document_id.clone()))
+    Ok(CheckedDocument {
+        id: document.document_id.clone(),
+        number: document.number,
+        previous_document_id: document.previous_document_id.clone(),
+    })
 }
 
 /// The checked document of an account switch handoff, or `None` when the policy proposes none.

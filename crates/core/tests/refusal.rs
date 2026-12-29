@@ -886,6 +886,38 @@ fn appends_the_record_of_the_accepted_alternative() {
 
 #[test]
 fn appends_after_the_previous_handoff_of_the_chain() {
+    let (mut chain, second, result) = append_second(2, "document-1");
+    result.unwrap();
+
+    assert_eq!(chain.pop(), Some(second));
+    assert_eq!(chain.len(), 1);
+}
+
+#[test]
+fn refusal_append_rejects_a_document_checked_for_another_position() {
+    for (session, previous) in [(3, "document-1"), (2, "document-9")] {
+        let (chain, _, result) = append_second(session, previous);
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                AppendError::OtherDocument | AppendError::Accept(AcceptError::OtherDocument)
+            ),
+            "{session} {previous}: {error:?}"
+        );
+        assert_eq!(chain.len(), 1, "{session} {previous}");
+    }
+}
+
+/// Appends the second handoff with an offer whose document was checked for `session`.
+fn append_second(
+    session: u64,
+    previous: &str,
+) -> (
+    Vec<RecordSessionHandoffV2>,
+    RecordSessionHandoffV2,
+    Result<Route, AppendError>,
+) {
     let mut first = record();
     first.trigger = Trigger::ContextLimit;
     let mut second: RecordSessionHandoffV2 = serde_json::from_str(include_str!(
@@ -900,10 +932,10 @@ fn appends_after_the_previous_handoff_of_the_chain() {
         event["data"]["handoff_id"] = json!("handoff-2");
         event["data"]["source_session_id"] = json!("session-2");
     });
-    let next = state_document(2, Some("document-1"), "document-2");
+    let next = state_document(session, Some(previous), "document-2");
     let mut later = state(Some(&next), &readable);
-    later.number = 2;
-    later.previous_document_id = Some(id("document-1"));
+    later.number = session;
+    later.previous_document_id = Some(id(previous));
     let offer = Offer {
         handoff_id: id("handoff-2"),
         source_session_id: id("session-2"),
@@ -912,9 +944,8 @@ fn appends_after_the_previous_handoff_of_the_chain() {
             .unwrap(),
         ..default_offer()
     };
-    let mut chain = vec![first.clone()];
-
-    append_refusal_handoff(
+    let mut chain = vec![first];
+    let result = append_refusal_handoff(
         &mut chain,
         second.clone(),
         &offer,
@@ -922,10 +953,8 @@ fn appends_after_the_previous_handoff_of_the_chain() {
         &accepted,
         &id("b-z"),
         registry,
-    )
-    .unwrap();
-
-    assert_eq!(chain, [first, second]);
+    );
+    (chain, second, result)
 }
 
 #[test]
@@ -1212,4 +1241,26 @@ fn without_an_offer_the_document_is_not_required() {
         offer("off", &broken),
         Err(ProposalError::MissingPredecessor)
     ));
+}
+
+#[test]
+fn an_offer_rejects_session_number_zero() {
+    let fixture = Fixture::new();
+    let refusals = [refusal("harness-a", "model-x")];
+    for previous in [None, Some(id("document-1"))] {
+        let mut zero = state(None, &readable);
+        zero.number = 0;
+        zero.previous_document_id = previous;
+        let result = fixture.offer_with(
+            &policy(DEFAULT_POLICY),
+            &handoff("off"),
+            &refusals,
+            &catalog(),
+            &zero,
+        );
+        assert!(
+            matches!(result, Err(ProposalError::InvalidNumber)),
+            "{result:?}"
+        );
+    }
 }

@@ -820,3 +820,26 @@ fn loads_the_clock_drift_within_its_bounds() {
         );
     }
 }
+
+#[test]
+fn append_rejects_a_document_checked_for_another_position() {
+    let [first, second] = chain();
+    let before = vec![first];
+    for document in [
+        checked(1, None, "document-2"),
+        checked(2, Some("document-9"), "document-2"),
+    ] {
+        let mut records = before.clone();
+        let result = append_handoff(
+            &mut records,
+            second.clone(),
+            &document,
+            &id(OWNER),
+            &policy("propose", 80),
+            &accept_account_switch("device-1"),
+            registry,
+        );
+        assert_eq!(result, Err(AppendError::OtherDocument), "{document:?}");
+        assert_eq!(records, before, "{document:?}");
+    }
+}

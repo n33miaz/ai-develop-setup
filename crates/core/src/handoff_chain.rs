@@ -79,7 +79,7 @@ pub enum AppendError {
     Accept(AcceptError),
     /// The handoff policy does not allow a context or account-switch handoff.
     Policy,
-    /// The record refers to a state document other than the checked one.
+    /// The record or the chain does not match the checked document and its place.
     OtherDocument,
     Chain(ChainError),
 }
@@ -132,7 +132,7 @@ pub fn append_handoff(
     if !document.is_named_by(&record) {
         return Err(AppendError::OtherDocument);
     }
-    push_validated(chain, record)
+    push_validated(chain, record, document)
 }
 
 /// Appends a model refusal handoff once `offer` accepts the record and the full chain is valid,
@@ -149,17 +149,23 @@ pub fn append_refusal_handoff(
     let route = offer
         .accept(policy, &record, event, choice, owner_at)
         .map_err(AppendError::Accept)?;
-    push_validated(chain, record)?;
+    push_validated(chain, record, &offer.document)?;
     Ok(route)
 }
 
-/// Leaves the chain unchanged unless it stays valid with `record` at its end.
+/// Leaves the chain unchanged unless it stays valid with `record` at its end and `document` was
+/// checked against its last handoff.
 fn push_validated(
     chain: &mut Vec<RecordSessionHandoffV2>,
     record: RecordSessionHandoffV2,
+    document: &CheckedDocument,
 ) -> Result<(), AppendError> {
+    let follows = document.follows(chain);
     chain.push(record);
-    let result = validate_chain(chain).map_err(AppendError::Chain);
+    let mut result = validate_chain(chain).map_err(AppendError::Chain);
+    if result.is_ok() && !follows {
+        result = Err(AppendError::OtherDocument);
+    }
     if result.is_err() {
         chain.pop();
     }
