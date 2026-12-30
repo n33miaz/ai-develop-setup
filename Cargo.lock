@@ -39,6 +39,7 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "ads-private-dir",
  "serde_json",
  "toml",
 ]

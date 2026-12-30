@@ -205,6 +205,39 @@ fn the_fragment_ends_at_a_windows_path() {
 }
 
 #[test]
+fn the_fragment_drops_the_name_of_a_folder() {
+    for (command, expected) in [
+        ("git -C client-private push origin main", "git -C"),
+        ("git --git-dir client-private push origin", "git --git-dir"),
+        ("cd client-private ", "cd"),
+        ("Set-Location client-private -PassThru now", "Set-Location"),
+        ("pushd client-private && git push", "pushd"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn the_fragment_drops_a_folder_attached_to_its_option() {
+    for (command, expected) in [
+        ("git -Cclient-private push origin main", "git"),
+        ("env -Cclient-private git push origin main", "env"),
+        ("env -iCclient-private git push origin", "env"),
+        ("env -iC client-private git push", "env -iC"),
+    ] {
+        assert_eq!(
+            fragment_of(Subject::Command(command), 200),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn the_fragment_ends_at_an_option_with_a_value() {
     let command = "tool run --out=/srv/data/one --force now";
     assert_eq!(fragment_of(Subject::Command(command), 200), "tool run");
