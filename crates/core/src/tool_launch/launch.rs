@@ -116,6 +116,8 @@ pub enum LaunchError {
     RoleHookMissing,
     /// A role is configured and the program or an argument could leave its check out.
     RoleHookBypassed,
+    /// The adapter cannot safely apply a requested publish permission.
+    RolePublishUnsupported,
 }
 
 impl fmt::Display for LaunchError {
@@ -128,7 +130,8 @@ impl fmt::Display for LaunchError {
             Self::WorkdirMissing => "configured folder not found",
             Self::Size => "invalid terminal size",
             Self::RoleHookMissing => "role check program not found",
-            Self::RoleHookBypassed => "configured program or argument could skip the role check",
+            Self::RoleHookBypassed => "configured program or argument could skip role enforcement",
+            Self::RolePublishUnsupported => "publish permission is unsupported for this tool",
         })
     }
 }

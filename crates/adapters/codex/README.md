@@ -13,6 +13,11 @@ O adaptador seleciona a tabela `[tools.codex]`. A leitura das camadas, a
 validação e a preparação da sessão seguem a
 [política de abertura do núcleo](../../core/README.md#abertura-de-ferramentas).
 
+`open_with_role` aplica `--sandbox read-only` a sessões `audit`. O adaptador
+recusa opções configuradas que possam substituir esse limite e recusa
+`can_publish = true`, pois a abertura não pode elevar permissões com segurança.
+Sem `role`, os argumentos continuam iguais aos da abertura comum.
+
 ## Captura de eventos
 
 `parse(bytes, hora)` transforma a carga de um gancho da ferramenta no
