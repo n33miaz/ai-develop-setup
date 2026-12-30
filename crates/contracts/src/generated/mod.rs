@@ -43,6 +43,7 @@ pub mod command_usage_get_response_v1;
 pub mod command_usage_get_v1;
 pub mod command_worker_claim_response_v1;
 pub mod command_worker_claim_v1;
+pub mod command_worker_refusal_v1;
 pub mod command_worker_result_v1;
 pub mod common_abspath_v1;
 pub mod common_abspath_v2;
@@ -220,6 +221,7 @@ pub use command_usage_get_response_v1::*;
 pub use command_usage_get_v1::*;
 pub use command_worker_claim_response_v1::*;
 pub use command_worker_claim_v1::*;
+pub use command_worker_refusal_v1::*;
 pub use command_worker_result_v1::*;
 pub use common_abspath_v1::*;
 pub use common_abspath_v2::*;
@@ -474,6 +476,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         "urn:ads:command:worker.claim.response:1",
     ),
     ("command.worker.claim.v1", "urn:ads:command:worker.claim:1"),
+    (
+        "command.worker.refusal.v1",
+        "urn:ads:command:worker.refusal:1",
+    ),
     (
         "command.worker.result.v1",
         "urn:ads:command:worker.result:1",
@@ -1029,6 +1035,7 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
             support::reencode::<CommandWorkerClaimResponseV1>(value)
         }
         "urn:ads:command:worker.claim:1" => support::reencode::<CommandWorkerClaimV1>(value),
+        "urn:ads:command:worker.refusal:1" => support::reencode::<CommandWorkerRefusalV1>(value),
         "urn:ads:command:worker.result:1" => support::reencode::<CommandWorkerResultV1>(value),
         "urn:ads:common:abspath:1" => support::reencode::<CommonAbspathV1>(value),
         "urn:ads:common:abspath:2" => support::reencode::<CommonAbspathV2>(value),
