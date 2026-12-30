@@ -172,7 +172,9 @@ No Linux a recusa de todo apagar definitivo (`E_FS_DELETE_UNCONTAINED`) vem ante
    - `tests/contain.rs`: `a_file_that_grew_in_quarantine_is_not_purged`, `a_tree_is_removed_in_its_holding_folder_and_every_folder_is_confirmed`, `a_tree_removal_that_stops_confirms_the_folders_it_changed`, `a_folder_being_emptied_stays_where_it_is`, `what_a_stopped_delete_left_is_removed_by_another_action`;
    - `tests/effects.rs`: `a_volume_that_cannot_be_classified_refuses_the_purge_before_the_disk`;
    - `tests/execute.rs`: `a_target_that_is_a_link_goes_away_alone`, `a_link_inside_a_deleted_tree_is_removed_and_never_entered`, `a_link_swapped_in_before_a_delete_is_caught_by_the_last_check`, `with_the_quarantine_off_a_tree_is_deleted_entry_by_entry`, `a_plain_delete_takes_a_file_or_an_empty_folder_only`, `a_recursive_delete_that_fails_in_the_middle_says_how_far_it_went`;
-   - `tests/review.rs`: `a_link_swapped_in_after_the_last_check_cannot_redirect_a_delete`, `the_work_root_swapped_after_the_last_check_cannot_redirect_a_delete`, `the_fence_swapped_after_the_last_check_cannot_redirect_a_delete`, `an_entry_added_while_a_tree_is_being_deleted_survives`, `another_case_of_a_name_is_refused`, `in_a_case_sensitive_folder_only_the_named_entry_goes`;
+   - `tests/review_races.rs`: `a_link_swapped_in_after_the_last_check_cannot_redirect_a_delete`, `the_work_root_swapped_after_the_last_check_cannot_redirect_a_delete`, `the_fence_swapped_after_the_last_check_cannot_redirect_a_delete`;
+   - `tests/review_approved.rs`: `an_entry_added_while_a_tree_is_being_deleted_survives`;
+   - `tests/review_names.rs`: `another_case_of_a_name_is_refused`, `in_a_case_sensitive_folder_only_the_named_entry_goes`;
    - `tests/settle.rs`: `an_entry_claimed_to_be_removed_cannot_be_taken_out_of_the_fence`, `a_tree_not_verified_in_its_holding_folder_is_not_reported_as_held`, `a_holding_folder_swapped_right_after_it_was_made_is_not_removed`;
    - `tests/instructions_links.rs`: `a_registered_folder_that_is_a_junction_is_refused`;
    - `tests/instructions_targets.rs`: `one_folder_reached_through_a_mapped_drive_is_refused`, `network_and_device_paths_are_refused`;
@@ -339,7 +341,7 @@ Uma camada do usuário em `Settings::from_toml_str` sobrepõe as chaves; zero e 
 
 ## Compactação de saída
 
-`compaction::AgentSettings` liga e desfaz, num arquivo JSON de configurações de agente (chaves `hooks` e `env`), a opção que a [política do núcleo](../../core/README.md#compactação-de-saída-de-comandos) permitir. Nada no produto o chama ainda, e nenhum compactador é distribuído, instalado ou executado.
+`compaction::AgentSettings` liga e desfaz, num arquivo JSON de configurações de agente (chaves `hooks` e `env`), a opção que a [política do núcleo](../../core/README.md#compactação-de-saída-de-comandos) permitir. Quem a chama é o [comando](#comando-que-liga-e-desfaz) abaixo; nenhum compactador é distribuído ou instalado.
 
 ```
 AgentSettings::new(Settings::defaults(), pastas_de_conta)
@@ -356,6 +358,47 @@ settings.plan_undo(&receipt) -> Plan                                            
 - **Desfazer.** Devolve byte a byte a cópia registrada no `Receipt`, que quem chama guarda. É recusado se o arquivo foi editado depois (`Changed`) ou se a cópia não é a registrada (`BadBackup`); nesses casos, restaure a cópia à mão. Não consulta a política: desligar é sempre permitido. Por isso o recibo de um desfazer é recusado (`UndoReceipt`): para ligar de novo, use `plan_enable`, que consulta a política.
 - **Limite.** A regra `if` olha só o começo do comando, e a ferramenta executa o hook quando não consegue separar a linha. Por isso o programa do hook precisa consultar `decide` a cada comando: é ele que barra `git log -p`, `git status && git diff` e argumento em pasta restrita. Esse programa é o [`ads-compaction-hook`](../claude/README.md#hook-de-compactação-de-saída). Quem roda o compactador é o shell da ferramenta, não o hook: ainda não está verificado se `env` chega a ele.
 
+### Comando que liga e desfaz
+
+`ads-compaction-setting` liga a opção para as sessões de um papel, registra a [medição do tamanho das saídas](#medição-do-tamanho-das-saídas) e desfaz qualquer das duas pelo recibo.
+
+```
+ads-compaction-setting enable --role R --policy F --instructions F --settings F --receipt F --scan F
+                              --hook P --compactor P --work-folder D... [--account-folder D]...
+                              [--telemetry-off NOME=VALOR]... [--confirm CÓDIGO]
+ads-compaction-setting record-sizes --role R --policy F --instructions F --settings F --receipt F
+                              --recorder P --size-log F.sizes --work-folder D... [--account-folder D]...
+                              [--confirm CÓDIGO]
+ads-compaction-setting undo   --receipt F [--account-folder D]... [--confirm CÓDIGO]
+```
+
+- Todos os caminhos são absolutos. Sem `--confirm` é um ensaio: mostra o que muda e o código que confirma exatamente essa mudança; nada é gravado. O código de `enable` deixa de valer se o arquivo de configurações mudar; o de `undo` vale só para o arquivo e a cópia mostrados.
+- `enable` recusa antes do ensaio: registro de varredura ausente ou reprovado pela [política](../../core/README.md#compactação-de-saída-de-comandos) (o hash é calculado sobre o arquivo de `--compactor`), papel que não optou (`enabled_roles` vem vazia) e pasta restrita de `--instructions`, comparada por texto e com os links resolvidos (numa pasta que ainda não existe, os links da parte que existe; se não der para resolver, recusa). `--hook` e `--compactor` têm de ser programas que rodam, pelo mesmo critério do hook.
+- Os arquivos lidos (`--policy`, `--instructions`, `--scan`, `--receipt`) e o recibo criado seguem as recusas do arquivo de configurações: nunca um arquivo de login nem dentro de pasta de ferramenta ou de conta, e sem link no caminho. `--hook` e `--compactor` podem ser links, mas o destino passa pelas mesmas recusas antes de ser lido.
+- `--receipt` tem de ser um arquivo novo, criado antes da gravação; é o que `undo` usa. Se a gravação falhar, o arquivo reservado fica (nada o apaga); se o recibo não puder ser salvo depois de ligar, a mensagem diz qual cópia copiar sobre qual arquivo. A cópia `.antes-AAAA-MM-DD` leva o dia em UTC.
+- O comando não repete as regras de permissão do usuário para o comando reescrito, e o hash só é conferido ao ligar: trocar o arquivo do compactador depois não é detectado.
+
+#### Medição do tamanho das saídas
+
+Desligada por padrão: só `record-sizes` a registra, e `enable` nunca. Ela grava, no mesmo arquivo de `--settings`, o [`ads-output-size record`](../claude/README.md#tamanho-das-saídas) (`--recorder`) em `hooks.PostToolUse` e `hooks.PostToolUseFailure`, só para `Bash`, a única ferramenta cuja saída a compactação muda. Não exige compactação ligada, varredura nem compactador.
+
+- Valem as regras de `enable`: o papel tem de estar em `enabled_roles`, pasta restrita é recusada (também para o `--size-log`, por texto e com os links resolvidos), e ensaio, confirmação, cópia, recibo e `undo` são os mesmos. O `--size-log` é um caminho absoluto `.sizes`, fora de pasta de ferramenta ou de conta, numa pasta que existe; se já existir, tem de ser um arquivo comum, e não pode ser o `--receipt` nem o `--settings`. O hook guarda o caminho com os links resolvidos, e `record-sizes` não exige comando na lista de compactação.
+- Repetir com outro `--size-log` substitui o registro anterior do mesmo programa. Os outros hooks ficam.
+- Cada recibo desfaz só a última gravação do arquivo, então desfaça na ordem inversa. Para comparar: `record-sizes` com o arquivo de antes, rode as sessões, `undo`, `enable`, e `record-sizes` com o arquivo de depois.
+
+O registro de `--scan` é um TOML preenchido por quem fez a varredura:
+
+```toml
+binary_sha256 = "<64 dígitos hex>"     # do binário construído do commit varrido ou publicado para ele
+source_commit = "<id completo>"
+binary_origin = "built_from_source"    # ou "published_checksum"
+reported = 1                           # itens que a varredura apontou; 0 é aprovação
+reads_session_stores = false
+[[accepted]]                           # um por item apontado
+item = "..."
+reason = "..."
+```
+
 ## Organização de pasta
 
 `organize::Organizer` executa no disco o plano que [`ads_core::organize`](../../core/README.md#organização-de-pasta) faz para uma pasta escolhida ([ADR 0029](../../../docs/adr/0029-installer-v0-1-0.md), item 5). Nenhuma licença de execução do portão entra aqui: a autorização é o consentimento por item que o registro `record.organize-plan:1` carrega, e a política do portão continua julgando o plano de forma pura, pela cerca do planejador, antes e durante a aplicação.
@@ -363,6 +406,7 @@ settings.plan_undo(&receipt) -> Plan                                            
 ```
 Organizer::new(pasta escolhida)            // abre a cerca nome a nome, como a do executor
 organizer.list(teto) -> Vec<Entry> | Stop   // a listagem do ensaio, a mesma da aplicação
+organizer.read(nome, teto em bytes) -> bytes | Stop // só arquivo regular com um único nome, sem seguir link
 organizer.apply(registro, política, cerca) -> Outcome | ApplyFailure { stop, outcome }
 ```
 
@@ -375,6 +419,10 @@ organizer.apply(registro, política, cerca) -> Outcome | ApplyFailure { stop, ou
 - **Falha no meio.** A execução para na primeira falha, sem desfazer e sem continuar: `ApplyFailure.outcome` diz o que foi movido (cada item com o seu destino e a sua cópia), qual item falhou e quais não foram tentados. Nenhum item se perde: cada um está onde estava ou onde o plano disse, e os já movidos têm a cópia de segurança no disco.
 - **Fronteiras.** São as da cerca do executor: abertura por um nome relativo à pasta aberta, link nunca seguido nem movido (o planejador já os exclui, e a relistagem recusa os que apareceram depois), mesmo volume e mesma montagem, arquivo especial recusado (`E_FS_SPECIAL_FILE`), e nenhuma entrada criada, movida ou tocada fora da pasta escolhida.
 
+## Leitura para o grafo
+
+`WorkspaceTree` é a porta de leitura da [varredura do grafo](../../core/src/graph/scan.rs): resolve a pasta dada, abre-a nome a nome e entrega só metadados (nome, tipo, data de alteração, tamanho) e o texto de um arquivo até o limite pedido. Nada é gravado. Link, junção, ponto de nova análise (inclui arquivo de nuvem ainda não baixado) e outro ponto de montagem aparecem só pelo nome e não são abertos; no Windows, um arquivo com vários nomes (vínculo físico) é um arquivo comum. O que é secreto ou fora do escopo é decidido pela varredura, não aqui. Os tetos vêm de `defaults/graph-scan.toml`. Ainda não há comando que a chame.
+
 ## Testes
 
 Todo teste que toca o disco está em `tests/` e trabalha numa pasta própria sob `CARGO_TARGET_TMPDIR` (`<tmp>/ads-fs/<teste>-<pid>-<nanos>-<n>/{fence,outside}`), criada por ele e nunca removida. A cerca é `fence`; `outside` é a irmã para onde os links e as trocas apontam, com uma sentinela que tem de sobreviver. A "pasta do usuário" é o texto `<fence>/fake-home`. A junção do Windows é criada com `mklink /J`; onde o sistema recusa criar link simbólico ou pasta sensível a maiúsculas, o teste avisa `SKIPPED` e sai.
@@ -386,9 +434,15 @@ Os testes Linux verificam que um arquivo substituído durante o movimento fica r
 | `tests/effects.rs` | efeitos aprovados: entrada a mais, item a mais no manifesto, objeto preexistente movido para o nome, link trocado, arquivo apagado e recriado com o mesmo tamanho (no Linux, cenário com reaproveitamento imediato de inode, ignorado por padrão), e volume não classificado recusando purga e restauração e ainda fazendo quarentena |
 | `tests/sys.rs` | a camada de sistema sozinha: abrir sem seguir link, identidade, grafia, leitura limitada; criar sem seguir um link pendente posto no nome, mover sem substituir e apagar pelo que está aberto; uma pasta segurada não sai do lugar (Windows) e uma só aberta sai (os dois) |
 | `tests/instructions.rs` | bloco de instruções em pastas temporárias: texto fora dos marcadores intacto, ensaio sem gravação (nomes, bytes e datas iguais), recusa de caminho fora dos alvos e de nome diferente do documentado, recusa de pasta abaixo de uma pasta de ferramenta (`.claude`, `.codex`, `.gemini`) sem listar nada, recusa da mesma pasta por dois caminhos (letra mapeada no Windows; bind mount no Linux, pulado com aviso onde o sistema nega um espaço de montagem próprio) e de alvo ao lado de outro com pasta não identificada, pasta ausente de outro alvo aceita, idempotência, arquivo ausente criado só com o bloco, pasta nunca criada, marcadores inválidos, arquivo mudado depois do ensaio, cópia que não sobrescreve, vínculo físico, link e junção, nada gravado sem decisão `Allowed` (criar e substituir), gravação pedida ao portão em cada aplicação que muda o arquivo, arquivo que aparece enquanto o portão decide mantido, vínculo físico criado enquanto o portão decide a gravação ou a cópia recusado antes de gravar, link pendente posto no nome enquanto o portão decide não seguido ao criar o arquivo nem a cópia, aplicação interrompida no meio sem deixar outro arquivo na pasta, arquivos sentinela na pasta da ferramenta (fechados ao processo durante a aplicação) intactos e nenhum nome novo além do arquivo e das cópias em criar, acrescentar, substituir, plano sem mudança, arquivo mudado e portão recusado, falha ou arquivo mudado depois da gravação devolvidos como `Unconfirmed` com o caminho da cópia (substituir e criar), criação recusada antes de gravar ou pedir decisão quando o alvo já existe, plano sem mudança aplicado a arquivo somente leitura, recusa de `..`, de caminho de rede ou de dispositivo (Windows) e de alvo repetido em outra caixa (Windows), link ou junção acima da pasta registrada, também posto depois do ensaio; no Windows, lista de acesso do arquivo regravado igual à de antes e cópia sem o que a pasta concede; no Linux, troca atômica do arquivo antes da gravação, modo `0600` do arquivo criado e modo mantido do arquivo regravado |
+| `tests/graph_tree.rs` | a leitura para o grafo: limite da listagem e do arquivo, link de pasta só nomeado, varredura de uma pasta com segredo e pasta opaca |
 | `tests/fence.rs` | a cerca, só com conferências (`rehearse`, `measure`): nenhuma alteração |
 | `tests/execute.rs` | quarentena, restauração, apagar, falha no meio, ordem com o log |
-| `tests/review.rs` | concorrência e falhas: troca depois da última conferência, destino que aparece no último instante, entrada não aprovada, repositório aninhado, parada em cada passo, licença usada duas vezes |
+| `tests/review_races.rs` | troca depois da última conferência e destino que aparece no último instante |
+| `tests/review_approved.rs` | entrada não aprovada e licença usada duas vezes |
+| `tests/review_refusals.rs` | recusa antes de qualquer alteração: repositório aninhado, limites do planejamento, raiz de trabalho forjada |
+| `tests/review_manifest.rs` | manifesto que não seria lido de volta ou que é um link |
+| `tests/review_crashes.rs` | parada em cada passo e falha relatada como é |
+| `tests/review_names.rs` | nomes fora do ASCII e longos, arquivo somente leitura, outra caixa |
 | `tests/contain.rs` | contenção: cerca aberta nome a nome, arquivo que cresceu, movimento não verificado, manifesto parado depois de criado, árvore apagada na pasta de espera com cada pasta sincronizada, pasta em esvaziamento que não sai do lugar, padrão por sistema, restauração sobre pasta reservada |
 | `tests/settle.rs` | o que fica decidido no objeto aberto: cerca cujo caminho se mexe durante a travessia, entrada reivindicada para remoção que não sai da cerca, movimento à pasta de espera não verificado, remoção protegida e relatada da pasta de espera, pasta ou manifesto parado depois de criado com a pasta de cima confirmada, pasta de espera trocada logo depois de criada, identificadores devolvidos depois de uma falha |
 | `tests/organize.rs` | o plano de organização aplicado: ensaio e plano sem consentimento não tocam em nada, consentimento parcial com cópia de segurança por item, destino existente recusado antes de qualquer alteração, item trocado por link e entrada nova depois do plano, categoria de destino que é link, link deixado onde está, movimento e cópia parados no meio com o relatório do que foi movido e do que não foi tentado, pasta que não é a raiz do registro, segunda execução do mesmo plano |

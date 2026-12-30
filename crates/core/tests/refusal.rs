@@ -10,6 +10,9 @@ use ads_contracts::{
 use ads_core::budget::{BudgetDecision, Dimension};
 use ads_core::handoff::{ConsentError, HandoffPolicy};
 use ads_core::handoff_chain::{AppendError, ChainError, append_refusal_handoff};
+use ads_core::handoff_check::{CheckFailure, FileAccess};
+use ads_core::handoff_document::HandoffDocument;
+use ads_core::handoff_proposal::{ProposalError, SessionState, account_switch};
 use ads_core::refusal::{
     AcceptError, DEFAULT_POLICY, DetectError, Offer, RefusalPolicy, RouteContext, detected,
 };
@@ -17,9 +20,12 @@ use ads_core::routing::{
     Candidate, QuotaObservation, QuotaState, Route, RoutingPolicy, Size, TaskProfile,
 };
 use serde_json::json;
+use state_document::state_document;
 
 #[path = "common/instant.rs"]
 mod instant;
+#[path = "common/state_document.rs"]
+mod state_document;
 
 const TASK: &str =
     include_str!("../../../contracts/golden/record.task-packet.v1/valid/01-base.json");
@@ -123,6 +129,20 @@ impl Fixture {
         refusals: &[EventSessionRefusalDetectedV1Data],
         candidates: &[Candidate],
     ) -> Option<Offer> {
+        let document = document();
+        let state = state(Some(&document), &readable);
+        self.offer_with(refusal, handoff, refusals, candidates, &state)
+            .unwrap()
+    }
+
+    fn offer_with(
+        &self,
+        refusal: &RefusalPolicy,
+        handoff: &HandoffPolicy,
+        refusals: &[EventSessionRefusalDetectedV1Data],
+        candidates: &[Candidate],
+        state: &SessionState<'_>,
+    ) -> Result<Option<Offer>, ProposalError> {
         let profile = TaskProfile {
             kind: &self.kind,
             size: Size::Medium,
@@ -142,7 +162,28 @@ impl Fixture {
                 now_secs: 1_000,
                 budget: &self.budget,
             },
+            state,
         )
+    }
+}
+
+fn document() -> HandoffDocument {
+    state_document(1, None, "document-1")
+}
+
+fn readable(_: &str) -> FileAccess {
+    FileAccess::Readable
+}
+
+fn state<'a>(
+    document: Option<&'a HandoffDocument>,
+    access: &'a dyn Fn(&str) -> FileAccess,
+) -> SessionState<'a> {
+    SessionState {
+        number: 1,
+        previous_document_id: None,
+        document,
+        access,
     }
 }
 
@@ -536,7 +577,7 @@ fn acceptance_errors_follow_a_fixed_order() {
         choice: &'static str,
         policy: &'static str,
     }
-    let faults: [(Fault, AcceptError); 8] = [
+    let faults: [(Fault, AcceptError); 9] = [
         (
             |s| s.consent["data"]["status"] = json!("declined"),
             AcceptError::NotAccepted,
@@ -564,6 +605,10 @@ fn acceptance_errors_follow_a_fixed_order() {
         (
             |s| s.record.consent.user_id = id("owner-2"),
             AcceptError::Record(ConsentError::OtherUser),
+        ),
+        (
+            |s| s.record.state_document_id = id("document-2"),
+            AcceptError::OtherDocument,
         ),
         (
             |s| {
@@ -841,6 +886,38 @@ fn appends_the_record_of_the_accepted_alternative() {
 
 #[test]
 fn appends_after_the_previous_handoff_of_the_chain() {
+    let (mut chain, second, result) = append_second(2, "document-1");
+    result.unwrap();
+
+    assert_eq!(chain.pop(), Some(second));
+    assert_eq!(chain.len(), 1);
+}
+
+#[test]
+fn refusal_append_rejects_a_document_checked_for_another_position() {
+    for (session, previous) in [(3, "document-1"), (2, "document-9")] {
+        let (chain, _, result) = append_second(session, previous);
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                AppendError::OtherDocument | AppendError::Accept(AcceptError::OtherDocument)
+            ),
+            "{session} {previous}: {error:?}"
+        );
+        assert_eq!(chain.len(), 1, "{session} {previous}");
+    }
+}
+
+/// Appends the second handoff with an offer whose document was checked for `session`.
+fn append_second(
+    session: u64,
+    previous: &str,
+) -> (
+    Vec<RecordSessionHandoffV2>,
+    RecordSessionHandoffV2,
+    Result<Route, AppendError>,
+) {
     let mut first = record();
     first.trigger = Trigger::ContextLimit;
     let mut second: RecordSessionHandoffV2 = serde_json::from_str(include_str!(
@@ -855,14 +932,20 @@ fn appends_after_the_previous_handoff_of_the_chain() {
         event["data"]["handoff_id"] = json!("handoff-2");
         event["data"]["source_session_id"] = json!("session-2");
     });
+    let next = state_document(session, Some(previous), "document-2");
+    let mut later = state(Some(&next), &readable);
+    later.number = session;
+    later.previous_document_id = Some(id(previous));
     let offer = Offer {
         handoff_id: id("handoff-2"),
         source_session_id: id("session-2"),
+        document: account_switch(&handoff("propose"), &later)
+            .unwrap()
+            .unwrap(),
         ..default_offer()
     };
-    let mut chain = vec![first.clone()];
-
-    append_refusal_handoff(
+    let mut chain = vec![first];
+    let result = append_refusal_handoff(
         &mut chain,
         second.clone(),
         &offer,
@@ -870,10 +953,8 @@ fn appends_after_the_previous_handoff_of_the_chain() {
         &accepted,
         &id("b-z"),
         registry,
-    )
-    .unwrap();
-
-    assert_eq!(chain, [first, second]);
+    );
+    (chain, second, result)
 }
 
 #[test]
@@ -983,6 +1064,17 @@ fn append_errors_read_as_messages_and_keep_their_causes() {
         ["the handoff policy does not allow the handoff"]
     );
     assert_eq!(
+        messages(&AppendError::OtherDocument),
+        ["the record names another state document"]
+    );
+    assert_eq!(
+        messages(&AppendError::Accept(AcceptError::OtherDocument)),
+        [
+            "refusal handoff not accepted: the record names another state document",
+            "the record names another state document",
+        ]
+    );
+    assert_eq!(
         messages(&AppendError::Chain(ChainError::PreviousHandoff)),
         [
             "invalid handoff chain: a handoff does not point to the previous one",
@@ -1081,4 +1173,94 @@ fn an_acceptance_later_than_the_record_is_refused() {
         event["ts"] = json!("2030-01-02T03:04:11Z")
     });
     assert_record_refused(&record(), &late, ConsentError::AfterRecord);
+}
+
+#[test]
+fn an_offer_waits_for_a_document_that_passes_the_cold_check() {
+    let fixture = Fixture::new();
+    let refusals = [refusal("harness-a", "model-x")];
+    let offer = |state: &SessionState<'_>| {
+        fixture.offer_with(
+            &policy(DEFAULT_POLICY),
+            &handoff("propose"),
+            &refusals,
+            &catalog(),
+            state,
+        )
+    };
+    let document = document();
+
+    assert!(matches!(
+        offer(&state(None, &readable)),
+        Err(ProposalError::MissingDocument)
+    ));
+    let unreadable = |_: &str| FileAccess::Unreadable;
+    let Err(ProposalError::ColdCheck(failures)) = offer(&state(Some(&document), &unreadable))
+    else {
+        panic!("an unreadable file must withhold the offer");
+    };
+    assert_eq!(failures, [CheckFailure::UnreadableFile { file: 1 }]);
+
+    let mut later = state(Some(&document), &readable);
+    later.number = 2;
+    later.previous_document_id = Some(id("document-first"));
+    assert!(matches!(offer(&later), Err(ProposalError::OtherDocument)));
+
+    assert!(offer(&state(Some(&document), &readable)).unwrap().is_some());
+}
+
+#[test]
+fn acceptance_rejects_a_record_with_another_state_document() {
+    let mut other = record();
+    other.state_document_id = id("document-2");
+    let mut chain = Vec::new();
+    let result = append(&mut chain, other, "b-z");
+    assert!(chain.is_empty(), "{result:?}");
+    assert_eq!(result, Err(AppendError::Accept(AcceptError::OtherDocument)));
+}
+
+#[test]
+fn without_an_offer_the_document_is_not_required() {
+    let fixture = Fixture::new();
+    let refusals = [refusal("harness-a", "model-x")];
+    let offer = |mode: &str, state: &SessionState<'_>| {
+        fixture.offer_with(
+            &policy(DEFAULT_POLICY),
+            &handoff(mode),
+            &refusals,
+            &catalog(),
+            state,
+        )
+    };
+
+    assert!(matches!(offer("off", &state(None, &readable)), Ok(None)));
+
+    let mut broken = state(None, &readable);
+    broken.number = 2;
+    assert!(matches!(
+        offer("off", &broken),
+        Err(ProposalError::MissingPredecessor)
+    ));
+}
+
+#[test]
+fn an_offer_rejects_session_number_zero() {
+    let fixture = Fixture::new();
+    let refusals = [refusal("harness-a", "model-x")];
+    for previous in [None, Some(id("document-1"))] {
+        let mut zero = state(None, &readable);
+        zero.number = 0;
+        zero.previous_document_id = previous;
+        let result = fixture.offer_with(
+            &policy(DEFAULT_POLICY),
+            &handoff("off"),
+            &refusals,
+            &catalog(),
+            &zero,
+        );
+        assert!(
+            matches!(result, Err(ProposalError::InvalidNumber)),
+            "{result:?}"
+        );
+    }
 }

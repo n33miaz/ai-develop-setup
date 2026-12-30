@@ -1,8 +1,12 @@
 //! Runs the hook program with synthetic payloads; no configuration of any tool is read.
 
+use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use ads_core::role_check::event::{RoleEvent, summarize};
+use ads_core::role_check::policy::{Mode, Role, Rule};
 use serde_json::{Value, json};
 
 /// The printed answer and the error text of one call; the exit code must be 0.
@@ -122,4 +126,304 @@ fn a_cut_character_or_a_large_file_does_not_hide_the_call() {
     assert!(run(&["--role", "audit"], cut).0.is_some());
     let large = json!({"file_path": "a.txt", "content": "x".repeat(2 << 20)});
     assert!(decision(&["--role", "audit"], "Write", large).is_some());
+}
+
+const LOG: &str = "role-events.jsonl";
+const SECRET: &str = "secret-remote";
+
+/// A folder of one test, with the instructions that restrict `restricted` inside it.
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("role-log-{name}-{}", std::process::id()));
+        fs::create_dir_all(root.join("restricted")).unwrap();
+        fs::create_dir_all(root.join("work")).unwrap();
+        let sandbox = Self(root);
+        let shipped = include_str!("../../../../defaults/instructions.toml").replace("\r\n", "\n");
+        let empty = "\nrestricted_paths = []\n";
+        assert!(shipped.contains(empty));
+        let list = format!(
+            "\nrestricted_paths = [{}]\n",
+            json!(sandbox.path("restricted"))
+        );
+        let text = shipped.replace(empty, &list);
+        fs::write(sandbox.0.join("instructions.toml"), text).unwrap();
+        sandbox
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+
+    fn run(&self, role: &str, cwd: &str, tool: &str, input: Value) -> (Option<Value>, String) {
+        let (events, instructions) = (self.path("events"), self.path("instructions.toml"));
+        let args = [
+            "--role",
+            role,
+            "--events",
+            &events,
+            "--instructions",
+            &instructions,
+        ];
+        let payload = json!({
+            "hook_event_name": "PreToolUse",
+            "cwd": self.path(cwd),
+            "tool_name": tool,
+            "tool_input": input,
+        });
+        run(&args, payload.to_string().as_bytes())
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.0.join("events").join(LOG)).unwrap_or_default()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join("events").join(LOG));
+        let _ = fs::remove_file(self.0.join("instructions.toml"));
+        for folder in ["events", "restricted", "work", ""] {
+            let _ = fs::remove_dir(self.0.join(folder));
+        }
+    }
+}
+
+#[test]
+fn denials_and_warnings_are_recorded_without_the_command_or_paths() {
+    let sandbox = Sandbox::new("recorded");
+    let command = format!("git push origin main '{SECRET}'");
+    let push = json!({"command": command});
+    assert!(sandbox.run("worker", "work", "Bash", push).0.is_some());
+    let file = json!({"file_path": sandbox.path("work/private-name.rs"), "content": SECRET});
+    assert!(sandbox.run("audit", "work", "Write", file).0.is_some());
+
+    let log = sandbox.log();
+    for hidden in [SECRET, "main", "private-name", "role-log-"] {
+        assert!(!log.contains(hidden), "{hidden}: {log}");
+    }
+    let events: Vec<RoleEvent> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let fragments: Vec<_> = events.iter().map(|event| event.fragment.as_str()).collect();
+    assert_eq!(fragments, ["git push origin", "*.rs"]);
+    let now = events.iter().map(|event| event.at).max().unwrap();
+    let counts: Vec<_> = summarize(&events, now, 1).into_iter().collect();
+    assert_eq!(
+        counts,
+        [
+            ((Role::Worker, Rule::Publish, Mode::Deny), 1),
+            ((Role::Audit, Rule::AuditEdit, Mode::Deny), 1),
+        ]
+    );
+}
+
+#[test]
+fn a_warning_is_recorded_with_its_mode() {
+    let sandbox = Sandbox::new("warned");
+    let policy = sandbox.0.join("role-check.toml");
+    let text = include_str!("../../../../defaults/role-check.toml")
+        .replace("publish = \"deny\"", "publish = \"warn\"");
+    fs::write(&policy, text).unwrap();
+    let (events, instructions) = (sandbox.path("events"), sandbox.path("instructions.toml"));
+    let args = [
+        "--role",
+        "worker",
+        "--policy",
+        policy.to_str().unwrap(),
+        "--events",
+        &events,
+        "--instructions",
+        &instructions,
+    ];
+    let payload = json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": sandbox.path("work"),
+        "tool_name": "Bash",
+        "tool_input": {"command": "git push origin main"},
+    });
+    assert!(run(&args, payload.to_string().as_bytes()).0.is_some());
+    fs::remove_file(&policy).unwrap();
+    let event: RoleEvent = serde_json::from_str(sandbox.log().trim()).unwrap();
+    assert_eq!(event.mode, Mode::Warn);
+}
+
+#[test]
+fn allowed_calls_and_restricted_folders_are_not_recorded() {
+    let sandbox = Sandbox::new("restricted");
+    let status = json!({"command": "git status"});
+    assert_eq!(sandbox.run("worker", "work", "Bash", status).0, None);
+    let push = json!({"command": "git push origin main"});
+    let inside = json!({"file_path": sandbox.path("restricted/a.rs")});
+    let relative = json!({"file_path": "../restricted/a.rs"});
+    let named = json!({"command": "cd ../Restricted && git push origin main"});
+    for (role, cwd, tool, input) in [
+        ("worker", "restricted", "Bash", push.clone()),
+        ("audit", "work", "Write", inside),
+        ("audit", "work", "Edit", relative),
+        ("worker", "work", "Bash", named),
+    ] {
+        let (answer, error) = sandbox.run(role, cwd, tool, input);
+        assert!(answer.is_some(), "{cwd} {tool}");
+        assert_eq!(error, "");
+    }
+    assert_eq!(sandbox.log(), "");
+    // The same call elsewhere is recorded, so the empty log above is not a failed one.
+    assert!(sandbox.run("worker", "work", "Bash", push).0.is_some());
+    assert_eq!(sandbox.log().lines().count(), 1);
+}
+
+#[test]
+fn a_log_that_cannot_be_written_leaves_the_answer_unchanged() {
+    let sandbox = Sandbox::new("unwritable");
+    let push = json!({"command": format!("git push {SECRET}")});
+    let payload = json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": sandbox.path("work"),
+        "tool_name": "Bash",
+        "tool_input": push,
+    })
+    .to_string()
+    .into_bytes();
+    let expected = run(&["--role", "worker"], &payload).0;
+    assert!(expected.is_some());
+    // A file where the folder should be.
+    fs::write(sandbox.0.join("events"), "").unwrap();
+    let (answer, error) = sandbox.run("worker", "work", "Bash", push.clone());
+    assert_eq!(answer, expected);
+    assert!(error.contains("not logged: Folder"), "{error}");
+    assert!(!error.contains(SECRET), "{error}");
+    fs::remove_file(sandbox.0.join("events")).unwrap();
+
+    let events = sandbox.path("events");
+    let instructions = sandbox.path("instructions.toml");
+    let cases: [(&[&str], &str); 3] = [
+        (&["--events", &events], "Instructions"),
+        (
+            &["--events", &events, "--instructions", "a.toml"],
+            "Instructions",
+        ),
+        (
+            &["--events", "a", "--instructions", &instructions],
+            "Folder",
+        ),
+    ];
+    for (options, why) in cases {
+        let args = [&["--role", "worker"], options].concat();
+        let (answer, error) = run(&args, &payload);
+        assert_eq!(answer, expected, "{options:?}");
+        assert!(error.contains(why), "{options:?}: {error}");
+    }
+    assert_eq!(sandbox.log(), "");
+}
+
+#[test]
+fn a_bad_logging_option_stops_the_log_but_not_the_check() {
+    let push = call("Bash", json!({"command": "git push origin main"}));
+    let expected = run(&["--role", "worker"], &push).0;
+    assert!(expected.is_some());
+    let cases: [&[&str]; 3] = [
+        &["--events"],
+        &["--events", "a", "--events", "b"],
+        &["--instructions", "a", "--instructions", "b"],
+    ];
+    for options in cases {
+        let args = [&["--role", "worker"], options].concat();
+        let (answer, error) = run(&args, &push);
+        assert_eq!(answer, expected, "{options:?}");
+        assert!(
+            error.contains("not logged: Arguments"),
+            "{options:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn calls_that_may_reach_a_restricted_folder_unnamed_are_not_recorded() {
+    let sandbox = Sandbox::new("unnamed");
+    for command in [
+        r"cat restric\ted/a.rs && git push origin main",
+        "cd sub && git push origin main",
+        "git -C sub push origin main",
+        "git -C //server/share push origin main",
+        "cat //server/share/a.rs && git push origin main",
+    ] {
+        let input = json!({"command": command});
+        let (answer, error) = sandbox.run("worker", "work", "Bash", input);
+        assert!(answer.is_some(), "{command}");
+        assert_eq!(error, "", "{command}");
+        assert_eq!(sandbox.log(), "", "{command}");
+    }
+}
+
+#[test]
+fn a_call_from_a_folder_that_cannot_be_placed_is_not_recorded() {
+    let sandbox = Sandbox::new("unplaced");
+    let (events, instructions) = (sandbox.path("events"), sandbox.path("instructions.toml"));
+    let args = [
+        "--role",
+        "worker",
+        "--events",
+        &events,
+        "--instructions",
+        &instructions,
+    ];
+    let missing = sandbox.path("missing");
+    for cwd in [".", "sub", "/c/missing/folder", "C:folder", &missing] {
+        let payload = json!({
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": "Bash",
+            "tool_input": {"command": "git push origin main"},
+        });
+        let (answer, error) = run(&args, payload.to_string().as_bytes());
+        assert!(answer.is_some(), "{cwd}");
+        assert_eq!(error, "", "{cwd}");
+        assert_eq!(sandbox.log(), "", "{cwd}");
+    }
+}
+
+#[test]
+fn escaped_folder_changes_and_names_are_not_recorded() {
+    let sandbox = Sandbox::new("escaped");
+    for (tool, command) in [
+        ("Bash", r"c\d sub && git push origin main"),
+        ("Bash", r"\cd sub && git push origin main"),
+        ("Bash", r"git -\C sub push origin main"),
+        ("Bash", "env -iCsub git push origin main"),
+        (
+            "PowerShell",
+            "Get-Content ../restric`ted/a.rs; git push origin main",
+        ),
+        ("PowerShell", "Set`-Location sub; git push origin main"),
+    ] {
+        let input = json!({"command": command});
+        let (answer, error) = sandbox.run("worker", "work", tool, input);
+        assert!(answer.is_some(), "{command}");
+        assert_eq!(error, "", "{command}");
+        assert_eq!(sandbox.log(), "", "{command}");
+    }
+}
+
+#[test]
+fn an_event_after_a_cut_line_starts_on_its_own_line() {
+    let sandbox = Sandbox::new("cut");
+    let push = json!({"command": "git push origin main"});
+    assert!(
+        sandbox
+            .run("worker", "work", "Bash", push.clone())
+            .0
+            .is_some()
+    );
+    let file = sandbox.0.join("events").join(LOG);
+    let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
+    file.write_all(b"{\"at\":1").unwrap();
+    drop(file);
+    assert!(sandbox.run("worker", "work", "Bash", push).0.is_some());
+    let log = sandbox.log();
+    let last = log.lines().last().unwrap();
+    assert!(serde_json::from_str::<RoleEvent>(last).is_ok(), "{log}");
 }

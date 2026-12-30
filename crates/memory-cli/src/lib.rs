@@ -10,7 +10,7 @@ pub mod spool;
 /// Exit code of a command that is unknown or not implemented yet.
 const UNAVAILABLE: u8 = 2;
 
-const USAGE: &str = "usage: ads-memory <hook|spool|hooks-print|search|export|delete|prune|backup|restore|health|recovery-code|import> [options]";
+const USAGE: &str = "usage: ads-memory <hook|spool|hooks print|hooks-print|search|export|delete|prune|backup|restore|health|recovery-code|import> [options]";
 
 /// Shows the commands. What was typed is not repeated: it may be sensitive.
 pub fn usage() -> ExitCode {

@@ -14,7 +14,9 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -37,6 +39,7 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "ads-private-dir",
  "serde_json",
  "toml",
 ]
@@ -47,7 +50,9 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -86,6 +91,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "time",
+ "toml",
+]
+
+[[package]]
+name = "ads-adapter-qwen"
+version = "0.0.0"
+dependencies = [
+ "ads-core",
+ "serde",
+ "serde_json",
  "toml",
 ]
 
@@ -144,6 +159,7 @@ version = "0.0.0"
 dependencies = [
  "ads-child-env",
  "ads-contracts",
+ "getrandom 0.4.4",
  "proptest",
  "pulldown-cmark",
  "serde",
@@ -160,6 +176,7 @@ dependencies = [
  "ads-adapter-api",
  "ads-adapter-claude",
  "ads-adapter-codex",
+ "ads-adapter-collectors",
  "ads-adapter-fs",
  "ads-adapter-vault",
  "ads-contracts",
@@ -188,6 +205,8 @@ dependencies = [
 name = "ads-e2e"
 version = "0.0.0"
 dependencies = [
+ "ads-contracts",
+ "base64 0.23.1",
  "chacha20poly1305",
  "serde",
  "toml",

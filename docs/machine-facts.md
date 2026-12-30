@@ -49,6 +49,8 @@ python tools/machine_facts.py compose --kind coordination --sheet <arquivo> < <p
 |---|---|---|
 | `prompt.inject` | `true` | Com `false`, `compose` devolve o prompt sem mudança. Sem a chave vale `true`. |
 
+O produto tem a mesma composição em [`ads_core::machine_facts`](../crates/core/src/machine_facts.rs), com as chaves `prompt.inject` e `sheet.max_bytes` deste arquivo. É uma função pura: quem chama lê a ficha, informa o caminho absoluto dela e entrega o texto. Os casos de [`machine-facts.json`](../crates/core/tests/golden/machine-facts.json) são o contrato das duas versões, e os testes de ambas os conferem.
+
 ## Conferência de scripts para o humano
 
 `tools/check_script.py <arquivo.ps1>` confere, dentro do Windows PowerShell 5.1 e com o PATH do registro, um script que vai ser entregue ao humano:
@@ -66,8 +68,10 @@ python tools/check_script.py <arquivo.ps1> --run
 | `parameter-value-invalid` | Valor fora do enum ou do `ValidateSet`, como `-Encoding utf8NoBOM`. |
 | `non-ascii-no-bom` | Texto fora do ASCII sem BOM, que a 5.1 lê como ANSI. |
 | `avoid-command` | Comando da lista `script_check.avoid_commands` (padrão `Read-Host`). |
-| `relative-path` | Caminho `.\x` ou `..\x`, que segue a pasta do console; use `$PSScriptRoot`. |
+| `relative-path` | Caminho que segue a pasta do console; use `$PSScriptRoot`. Vale para `.\x` e `..\x` em qualquer lugar e para um texto relativo (`dados.txt`, `.`) passado, por nome ou posição, a um parâmetro de `script_check.path_parameters`. |
 | `requires-admin` | `#Requires -RunAsAdministrator`. |
+
+Nos parâmetros de caminho ficam de fora: valores com variável, caminhos com unidade, esquema ou raiz (`C:\x`, `HKLM:\x`, `https://x`, `\\servidor\x`, `~\x`), `Join-Path` e `Split-Path`, nome de programa sem pasta em `Start-Process` e o que vem depois de um `Set-Location` ou `Push-Location` para `$PSScriptRoot`, na ordem do texto. Programas nativos não são conferidos.
 
 Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é 1. Script limpo imprime `clean` e a linha única a entregar (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<arquivo>"`). `--run` executa essa linha com o PATH do registro e a pasta do script; use só em script que apenas lê. Sem a 5.1 disponível o código de saída é 2 e nada é considerado conferido.
 
@@ -76,6 +80,7 @@ Cada achado sai como `arquivo:linha: código: mensagem` e o código de saída é
 | `script_check.powershell` | `powershell.exe` | `--powershell` | Executável da 5.1: nome ou caminho absoluto. |
 | `script_check.timeout_seconds` | 60 | `--timeout` | Limite de cada execução. |
 | `script_check.avoid_commands` | `["Read-Host"]` | | Comandos que reprovam o script. |
+| `script_check.path_parameters` | `["Path", "LiteralPath", "FilePath", "Destination", "OutFile", "InFile"]` | | Parâmetros em que um texto relativo sem `.\` reprova; lista vazia desliga essa parte. |
 
 ## Guarda de segredo pela área de transferência
 
@@ -116,4 +121,4 @@ Os processos que `store_secret.py` abre rodam na pasta do próprio executável, 
 
 ## Ainda não coberto
 
-A chamada de `compose` pelo lançador ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)): o produto ainda não monta prompts de executor nem de coordenação.
+A entrega do texto composto à sessão ([#905](https://github.com/n33miaz/ai-develop-setup/issues/905)): o daemon digita só o título da tarefa, em uma linha, e ainda não lê a ficha nem chama a composição.

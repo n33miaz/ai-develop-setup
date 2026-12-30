@@ -7,6 +7,9 @@ if ($env:ADS_CHECK_PATH) { $env:PATH = $env:ADS_CHECK_PATH }
 $avoid = @()
 if ($env:ADS_CHECK_AVOID) { $avoid = $env:ADS_CHECK_AVOID -split ';' | Where-Object { $_ } }
 
+$pathParams = @()
+if ($env:ADS_CHECK_PATH_PARAMS) { $pathParams = $env:ADS_CHECK_PATH_PARAMS -split ';' | Where-Object { $_ } }
+
 $Ast = [System.Management.Automation.Language.Parser]
 $found = New-Object System.Collections.ArrayList
 function Add-Finding($code, $line, $message) {
@@ -24,6 +27,9 @@ if ($tree) {
     }
     $own = @($tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
     $relative = '^\.{1,2}[\\/]'
+    # A drive or scheme, a root, the home folder or a provider path ignores the console folder.
+    $anchored = '^([\w.-]+:|[\\/~])|::'
+    $moved = $false
 
     foreach ($s in $tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
         if ($s.Value -match $relative) {
@@ -43,8 +49,13 @@ if ($tree) {
             Add-Finding 'command-not-found' $line "$name does not resolve in Windows PowerShell 5.1 with the registry PATH."
             continue
         }
-        if ($info.CommandType -eq 'Alias' -and $info.ResolvedCommand) { $info = $info.ResolvedCommand }
+        # 5.1 leaves ResolvedCommand empty until the module of the target is loaded.
+        if ($info.CommandType -eq 'Alias') {
+            $target = @($info.ResolvedCommand, (Get-Command $info.Definition -ErrorAction SilentlyContinue)) | Where-Object { $_ } | Select-Object -First 1
+            if ($target) { $info = $target }
+        }
         if ($info.CommandType -notin 'Cmdlet', 'Function', 'ExternalScript') { continue }
+        if ($info.Name -in 'Set-Location', 'Push-Location' -and $c.Extent.Text -match '\$\{?PSScriptRoot') { $moved = $true }
         $params = $info.Parameters
         if (-not $params -or $info.CommandType -eq 'ExternalScript') { continue }
 
@@ -78,6 +89,24 @@ if ($tree) {
             if ($set) { $allowed = @($set.ValidValues) }
             if ($allowed -and ($allowed -notcontains $value.Value)) {
                 Add-Finding 'parameter-value-invalid' $line "-$given $($value.Value) is not accepted by $name in Windows PowerShell 5.1."
+            }
+        }
+
+        # Join-Path and Split-Path only handle text.
+        if ($moved -or -not $pathParams -or $info.Name -in 'Join-Path', 'Split-Path') { continue }
+        $bound = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($c, $true).BoundParameters
+        foreach ($key in @($bound.Keys)) {
+            if ($pathParams -notcontains $key) { continue }
+            $given = $bound[$key].Value
+            $values = if ($given -is [System.Management.Automation.Language.ArrayLiteralAst]) { $given.Elements } else { $given }
+            foreach ($v in $values) {
+                if ($v -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { continue }
+                $text = $v.Value
+                # `.\x` and `..\x` are already reported above, wherever they appear.
+                if (-not $text -or $text -match $anchored -or $text -match $relative) { continue }
+                # A bare program name is looked up on PATH.
+                if ($info.Name -eq 'Start-Process' -and $text -notmatch '[\\/]') { continue }
+                Add-Finding 'relative-path' $v.Extent.StartLineNumber "Relative path '$text' given to -${key}: it follows the console folder (System32 when elevated); use `$PSScriptRoot."
             }
         }
     }

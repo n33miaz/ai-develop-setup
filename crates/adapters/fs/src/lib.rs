@@ -11,10 +11,12 @@
 //! [`compaction`] turns the output compaction setting on and off in one agent settings file.
 
 pub mod compaction;
+pub mod compaction_command;
 mod disk;
 mod effects;
 mod executor;
 mod fence;
+mod graph_tree;
 pub mod instructions;
 mod journal;
 mod limits;
@@ -30,6 +32,7 @@ pub use disk::{Midway, Mutation, Probe};
 pub use effects::{EFFECTS_VERSION, EffectEntry, EffectKind, EffectStep, Effects};
 pub use executor::Executor;
 pub use fence::FenceError;
+pub use graph_tree::WorkspaceTree;
 pub use journal::{Journal, JournalError};
 pub use limits::{DefinitiveDelete, Limits, LimitsError};
 pub use manifest::{ITEMS_DIR, ItemKind, MANIFEST_NAME, MANIFEST_VERSION, Manifest, ManifestItem};

@@ -88,7 +88,7 @@ Estado da mitigação, em cada risco:
 - **Impacto.** A operação age sobre outro objeto, inclusive fora da cerca.
 - **Dono.** Executor de arquivos.
 - **Teto.** `definitive_delete = "contained"` (padrão) ou `"isolated"` (compatibilidade): no Linux nenhum apagar definitivo.
-- **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
+- **Mitigação existente (implementada e testada).** Identificadores abertos em vez de caminhos, pastas seguradas no lugar no Windows, conferência de identidade e tamanho, mover sem substituir; o que é garantido para cada tipo de adversário está no [Modelo de ameaça](../crates/adapters/fs/README.md#modelo-de-ameaça). Testes em `tests/review_*.rs`, `tests/contain.rs` e `tests/settle.rs` do crate.
 - **Plano B.** No Linux, usar quarentena e restauração: o executor recusa a exclusão definitiva, inclusive a purga da quarentena. Os testes `by_default_nothing_is_removed_for_good_where_folders_cannot_be_held` e `isolated_requires_the_same_containment_as_the_default`, em `tests/contain.rs`, verificam a recusa sem alterações no disco. Quando a chegada não confere, o passo sai "não verificado"; nada é apagado nem sobrescrito por esses caminhos.
 - **O que falta.** Escritor concorrente depois da última conferência, contenção de quarentena e restauração contra processo hostil, montagem real e corte de energia real sem teste, letra de unidade remapeada, caminhos longos e arquivo em uso sem teste. Ver [Deliberadamente fora](../crates/adapters/fs/README.md#deliberadamente-fora).
 
@@ -329,7 +329,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `remote.transport = none` por padrão, decidido na ADR 0008; o parâmetro ainda não existe em `defaults/`.
 - **Mitigação existente (decidida, não implementada).** [ADR 0008](adr/0008-relay-worker-as-first-remote-transport.md): cifra de ponta a ponta, comandos assinados pelo aparelho, relé na conta do próprio usuário. Schemas `relay.envelope` e `relay.device`; a API local recusa `origin: "remote"` (ADR 0020).
 - **Plano B.** Trocar de transporte (condição de reversão da ADR 0008).
-- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
+- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor; a [chave estática da máquina](../crates/core/src/pairing_key.rs) já é criada e lida só no cofre do sistema.
 
 ### Cliente remoto adulterado pelo Worker
 
@@ -419,7 +419,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `max_store_gib`, `observation_days`, `log_days`, `backups_kept`, `max_body_bytes` e `spool_max_mib` em [`defaults/memory-layers.toml`](../defaults/memory-layers.toml).
 - **Mitigação existente.** [ADR 0036](adr/0036-memory-layers.md): gravador desligado por padrão, sem injeção em sessão sem interface, sem perfil sem modelo, sem provedor pago, lista de pastas isoladas com conferência que falha fechada, conferência de saúde que só conta e cópia fora do perfil e do volume do armazenamento. [ADR 0040](adr/0040-native-session-recorder.md): com `capture_mode = "allow"` (padrão), só pastas listadas são gravadas; nos dois modos a pasta de trabalho nunca é gravada; com `drop_mentions = true` (padrão), o texto que a cita é descartado (`capture_decision`). Testes em `crates/core/tests/memory_layers.rs`.
 - **Plano B.** Manter `recorder.enabled = false`.
-- **O que falta.** O gravador ([`ads-memory hook`](../crates/memory-cli/README.md)) existe, mas `hooks-print` e `health` ainda não estão prontos; o executável do daemon não roda a conferência semanal; a comparação de caminhos não resolve links simbólicos.
+- **O que falta.** O gravador ([`ads-memory hook`](../crates/memory-cli/README.md)), `hooks-print` e `health` existem, mas o instalador ainda não traz o programa; o executável do daemon não roda a conferência semanal; a comparação de caminhos não resolve links simbólicos.
 
 ## Contas por pasta de perfil
 
@@ -487,7 +487,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
 - **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** O comando que liga a opção com a varredura de segurança do compactador e repete as regras de permissão do usuário para o comando reescrito; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
+- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas), que vem desligado.
 
 ## Repositório e processo
 

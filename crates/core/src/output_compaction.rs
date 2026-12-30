@@ -87,6 +87,48 @@ pub enum Refusal {
     UnknownWorkFolders,
 }
 
+/// What was recorded about the compactor before it may be enabled.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanRecord {
+    /// SHA-256, in hex, of the binary built from the scanned commit or published for it.
+    pub binary_sha256: String,
+    /// The full id of the commit that was scanned.
+    pub source_commit: String,
+    pub binary_origin: BinaryOrigin,
+    /// How many items the scanner reported; zero is a pass.
+    pub reported: usize,
+    #[serde(default)]
+    pub accepted: Vec<AcceptedItem>,
+    /// Whether it reads session stores, which may hold output of restricted folders.
+    pub reads_session_stores: bool,
+}
+
+/// How the scanned source is tied to the binary.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BinaryOrigin {
+    BuiltFromSource,
+    PublishedChecksum,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedItem {
+    pub item: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanRefusal {
+    NoSourceCommit,
+    /// The binary to run is not the one of the record.
+    AnotherBinary,
+    /// Not every reported item was recorded and accepted with a reason.
+    UnacceptedItems,
+    ReadsSessionStores,
+}
+
 struct Parsed<'a> {
     /// `None` is `git diff`.
     command: Option<Command>,
@@ -108,7 +150,37 @@ impl OutputCompactionPolicy {
         }
     }
 
-    pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
+    /// The security gate of the setting. `binary_sha256` is the hash, in hex, of the program
+    /// that would run.
+    pub fn decide_scan(&self, record: &ScanRecord, binary_sha256: &str) -> Result<(), ScanRefusal> {
+        let commit = &record.source_commit;
+        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ScanRefusal::NoSourceCommit);
+        }
+        if !record.binary_sha256.eq_ignore_ascii_case(binary_sha256) {
+            return Err(ScanRefusal::AnotherBinary);
+        }
+        let mut items: Vec<&str> = record
+            .accepted
+            .iter()
+            .filter(|one| !one.reason.trim().is_empty())
+            .map(|one| one.item.trim())
+            .filter(|item| !item.is_empty())
+            .collect();
+        items.sort_unstable();
+        items.dedup();
+        if items.len() != record.reported || record.accepted.len() != record.reported {
+            return Err(ScanRefusal::UnacceptedItems);
+        }
+        if record.reads_session_stores {
+            return Err(ScanRefusal::ReadsSessionStores);
+        }
+        Ok(())
+    }
+
+    /// The role and folder rules of the setting, without asking for a command to compact:
+    /// recording output sizes compacts nothing.
+    pub fn decide_recording(&self, request: &SettingRequest<'_>) -> Result<(), Refusal> {
         if !self.enabled_roles.contains(&request.role) {
             return Err(Refusal::RoleDisabled);
         }
@@ -119,6 +191,11 @@ impl OutputCompactionPolicy {
         if paths.any(|path| self.touches_restricted(path, request.restricted_folders)) {
             return Err(Refusal::RestrictedFolder);
         }
+        Ok(())
+    }
+
+    pub fn decide_setting(&self, request: &SettingRequest<'_>) -> Result<SettingRules, Refusal> {
+        self.decide_recording(request)?;
         let mut commands = Vec::new();
         // Twice the same command would run two hooks for it, in no documented order.
         for words in self.commands.iter().map(|command| command.words()) {

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::event::EventSettings;
 use super::shell::{Dialect, PREFIX, Script, parse};
@@ -35,13 +35,25 @@ const PROGRAMS: [&str; 10] = [
     "zsh",
 ];
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Coordinator,
     Worker,
     Audit,
     OneOff,
+}
+
+impl Role {
+    /// The name the configuration and the options of the hook use.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Role::Coordinator => "coordinator",
+            Role::Worker => "worker",
+            Role::Audit => "audit",
+            Role::OneOff => "one_off",
+        }
+    }
 }
 
 /// Role and publish permission of one launched session.
@@ -51,7 +63,7 @@ pub struct Session {
     pub can_publish: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
     DirectMerge,
@@ -65,7 +77,7 @@ pub enum Rule {
 }
 
 /// What a matching rule does to the call.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]

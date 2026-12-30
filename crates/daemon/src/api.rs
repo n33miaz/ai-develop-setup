@@ -5,8 +5,8 @@ use crate::audit::HeldLock;
 use crate::auth::{LocalSession, Token, permits_upgrade};
 use crate::events::{Closing, EventLog, Poll, Stream, new_id};
 use crate::organize::{OrganizeService, Refusal};
-use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands};
-use crate::queue::{DisabledQueue, QueueControl, TaskOutcome, task_session_id};
+use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands, SessionList};
+use crate::queue::{DisabledQueue, QUEUE_SESSION_PREFIX, QueueControl, TaskOutcome};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
     CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
@@ -47,8 +47,9 @@ use queue_text::PendingText;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -345,32 +346,62 @@ fn host_error(error: ClientError) -> ApiError {
     }
 }
 
-/// Closes the sessions in `ids` that the host still lists, until it lists none. Each request waits
-/// for its answer without a deadline, so a silent host never piles them up. Only a lost host is
-/// an error.
+type ListRequest = Pin<Box<dyn Future<Output = Result<SessionList, ClientError>> + Send>>;
+/// What the recovery learns from the host.
+enum HostAnswer {
+    Listed(SessionList),
+    /// The time limit passed first; the request stays open for a late answer.
+    Silent(ListRequest),
+}
+/// At most one `session.list` in flight, waited for in the background.
+type Listing = tokio::task::JoinSet<Result<HostAnswer, ClientError>>;
+
+/// Asks for the sessions of the host. Only this wait decides that the host is silent: an answer
+/// it reads at `deadline` or after is late. A lost host is an error at any time.
+async fn ask_host(host: PtyCommands, deadline: Instant) -> Result<HostAnswer, ClientError> {
+    let mut request: ListRequest = Box::pin(async move { host.list().await });
+    let Ok(answer) = timeout_at(deadline, &mut request).await else {
+        return Ok(HostAnswer::Silent(request));
+    };
+    let lost = |error: &ClientError| host_error(error.clone()) == ApiError::Unavailable;
+    if Instant::now() < deadline || answer.as_ref().is_err_and(lost) {
+        return answer.map(HostAnswer::Listed);
+    }
+    Ok(HostAnswer::Silent(Box::pin(std::future::ready(answer))))
+}
+
+/// Closes the sessions in `ids` that the host still lists, until it lists none. Each request
+/// waits for its answer without a deadline, so a silent host never piles them up; one still in
+/// flight in `listing` is the first. Only a lost host is an error.
 async fn close_leftovers(
     host: PtyCommands,
-    ids: Vec<CommonIdV1>,
+    ids: HashSet<String>,
     retry: Duration,
+    mut listing: Listing,
 ) -> Result<(), ApiError> {
     let mut reported = false;
     loop {
-        let refused = match host.list().await.map_err(host_error) {
+        let listed = match listing.join_next().await {
+            Some(answer) => match answer.map_err(|_| ApiError::Unavailable)? {
+                Ok(HostAnswer::Listed(list)) => Ok(list),
+                Ok(HostAnswer::Silent(request)) => request.await,
+                Err(error) => Err(error),
+            },
+            None => host.list().await,
+        };
+        let refused = match listed.map_err(host_error) {
             Ok(list) => {
                 let mut alive = list.sessions;
-                alive.retain(|entry| {
-                    ids.iter()
-                        .any(|id| id.as_str() == entry.session_id.as_str())
-                });
+                alive.retain(|entry| ids.contains(entry.session_id.as_str()));
                 if alive.is_empty() {
                     return Ok(());
                 }
                 let mut refused = false;
                 for entry in alive {
-                    let close = SessionParams {
+                    let close = host.close(SessionParams {
                         session_id: entry.session_id,
-                    };
-                    match host.close(close).await.map_err(host_error) {
+                    });
+                    match close.await.map_err(host_error) {
                         Ok(_) => (),
                         Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
                         // Unknown though listed: its terminal is still being created.
@@ -480,6 +511,9 @@ struct Retry {
 struct Service {
     #[cfg(test)]
     before_setup: Arc<Gate>,
+    /// After the loop counted the commands that go before the next queue task.
+    #[cfg(test)]
+    turn_taken: Arc<Gate>,
     /// Roda com a tentativa automática em curso; `Some` substitui a resposta do host.
     #[cfg(test)]
     during_attempt: Option<fn(&mut Service) -> Option<ApiError>>,
@@ -512,15 +546,25 @@ struct Service {
     opening_queue: Option<CommonIdV1>,
     /// The restart recovery of `running` tasks has not succeeded yet.
     reconcile_pending: bool,
-    /// When the recovery first asked the host about the sessions of those tasks.
-    recovery_asked: Option<Instant>,
+    /// Places kept for the sessions of those tasks until each is taken back; they count only while
+    /// the recovery is pending.
+    held_places: usize,
+    /// Until when the host may stay silent about the sessions of those tasks, a refusal included;
+    /// each list it answers starts a new limit.
+    recovery_deadline: Option<Instant>,
+    /// The request of the recovery for the sessions of the host; the loop takes its answer.
+    listing: Listing,
+    /// Its answer, kept until the recovery settles with it or needs a newer one.
+    host_answer: Option<HostAnswer>,
     /// Closing, in the background, the sessions of ended tasks that the host may still hold;
     /// no queue task starts before the host confirms.
     leftovers: tokio::task::JoinSet<Result<(), ApiError>>,
     /// Queues that may start a task once a session slot is free.
     waiting_queues: Vec<CommonIdV1>,
-    /// Tasks already `running` in the log whose session the host had no room for, at most one per
-    /// queue: the same attempt opens later.
+    /// A queue task did not open: the commands that wait at that moment go before another one starts.
+    commands_first: bool,
+    /// Tasks already `running` in the log whose session the host had no room for, or whose session
+    /// id could not be read, at most one per queue: the same attempt opens later.
     refused_opens: Vec<RecordQueueTaskV3>,
     /// Outcomes whose write failed on storage; each is written again after `queue_retry_ms`.
     unrecorded: Vec<((CommonIdV1, CommonIdV1), TaskOutcome)>,
@@ -533,128 +577,135 @@ impl Service {
     /// and host as `session.open`. The queue decides eligibility under its lock; nothing is
     /// claimed without a free session slot. A task the host has no room for keeps its claim and
     /// opens later; one whose session does not open for another reason finishes as failed and the
-    /// next one is tried.
+    /// queue waits for its next turn in the loop.
     async fn dispatch_queue(
         &mut self,
         queue_id: &CommonIdV1,
         cause: Option<&str>,
     ) -> Result<(), ApiError> {
-        loop {
-            // One task per queue: the previous session keeps running or draining until released.
-            if self.reconcile_pending
-                || !self.leftovers.is_empty()
-                || !self.free_slot()
-                || self.queue_busy(queue_id)
-            {
-                if !self.waiting_queues.contains(queue_id) {
-                    self.waiting_queues.push(queue_id.clone());
-                }
-                return Ok(());
-            }
-            let (queue, id) = (self.queue.clone(), queue_id.clone());
-            let refused = self.refused_opens.iter().find(|task| task.queue_id == id);
-            let (refused, again) = (refused.cloned(), refused.is_some());
-            let claim = move || match refused {
-                Some(task) => Ok(queue.is_enabled(&id)?.then_some(task)),
-                None => queue.dispatch_next(&id),
+        // One task per queue: the previous session keeps running or draining until released.
+        if self.commands_first
+            || self.reconcile_pending
+            || !self.leftovers.is_empty()
+            || !self.free_slot()
+            || self.queue_busy(queue_id)
+        {
+            self.wait_for_dispatch(queue_id);
+            return Ok(());
+        }
+        let (queue, id) = (self.queue.clone(), queue_id.clone());
+        let refused = self.refused_opens.iter().find(|task| task.queue_id == id);
+        let (refused, again) = (refused.cloned(), refused.is_some());
+        let claim = move || {
+            let task = match refused {
+                Some(task) => queue.is_enabled(&id)?.then_some(task),
+                None => queue.dispatch_next(&id)?,
             };
-            let task = match tokio::task::spawn_blocking(claim).await {
-                Ok(Ok(Some(task))) => task,
-                Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
-                Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
-                    // Recoverable: the queue keeps its place and is tried again later.
-                    eprintln!("ads-daemon: queue dispatch deferred");
-                    if !self.waiting_queues.contains(queue_id) {
-                        self.waiting_queues.push(queue_id.clone());
-                    }
-                    self.arm_queue_retry();
-                    return Ok(());
-                }
-                _ => {
-                    eprintln!("ads-daemon: queue dispatch failed");
-                    return Ok(());
-                }
-            };
-            self.refused_opens.retain(|refused| refused.id != task.id);
-            let run = (queue_id.clone(), task.id.clone());
-            let opened = match (task_session_id(&task), new_id()) {
-                (Ok(session_id), Ok(key)) => {
-                    let session_id = session_id.as_str().to_owned();
-                    let params = json!({"session_id": session_id, "harness": task.tool, "workdir_alias": task.workspace_alias, "cols": self.config.queue_session_cols, "rows": self.config.queue_session_rows, "_meta": {"idempotency_key": key, "origin": "local"}});
-                    // Mapped before the open: the session may end while its setup still runs.
-                    self.queue_runs.insert(session_id.clone(), run.clone());
-                    // A task without a recorded text has nothing to type: the empty write is refused.
-                    let text = task.title.as_ref().map_or("", |title| title.as_str());
-                    let pending = PendingText::new(text, self.config.queue_text_max_wait_ms);
-                    self.queue_texts.insert(session_id.clone(), pending);
-                    self.opening_task = Some(task.id.clone());
-                    self.opening_queue = Some(queue_id.clone());
-                    let deadline =
-                        Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
-                    let opened = self.execute("session.open", &params, cause, deadline).await;
-                    self.opening_task = None;
-                    self.opening_queue = None;
-                    if opened.is_err() {
-                        // A failed open owns the outcome: drop any end already queued for this run.
-                        self.queue_runs.remove(&session_id);
-                        self.queue_texts.remove(&session_id);
-                        self.ended_runs.retain(|(ended, _)| *ended != run);
-                    }
-                    opened.map(|_| ())
-                }
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
-            let Err(error) = opened else {
-                return Ok(());
-            };
-            if matches!(error, ApiError::Unavailable | ApiError::HostTimeout) {
-                // The host may have opened it: the task stays `running` for the restart recovery.
-                return Err(error);
-            }
-            if matches!(
-                error,
-                ApiError::Capacity | ApiError::Host(ErrorCode::TooManySessions)
-            ) {
-                // Nothing was opened: failing the task here would drain the whole backlog.
-                if !again {
-                    eprintln!("ads-daemon: no room on the terminal host; queue task waits");
-                }
-                self.refused_opens.push(task);
-                if !self.waiting_queues.contains(queue_id) {
-                    self.waiting_queues.push(queue_id.clone());
-                }
+            Ok(task.map(|task| {
+                let session = queue.session_ids().map(|mut ids| ids.remove(&task.id));
+                (task, session)
+            }))
+        };
+        let (task, session) = match tokio::task::spawn_blocking(claim).await {
+            Ok(Ok(Some(claimed))) => claimed,
+            Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
+            Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
+                // Recoverable: the queue keeps its place and is tried again later.
+                eprintln!("ads-daemon: queue dispatch deferred");
+                self.wait_for_dispatch(queue_id);
                 self.arm_queue_retry();
                 return Ok(());
             }
-            if self.finish_run(run, TaskOutcome::Failed).await {
-                // The failed task is still `running` in the log: the queue goes on once it is recorded.
-                if !self.waiting_queues.contains(queue_id) {
-                    self.waiting_queues.push(queue_id.clone());
-                }
+            _ => {
+                eprintln!("ads-daemon: queue dispatch failed");
                 return Ok(());
             }
+        };
+        self.refused_opens.retain(|refused| refused.id != task.id);
+        if matches!(session, Err(ApiError::Storage | ApiError::StorageBusy)) {
+            // Claimed and not opened: the same attempt opens once its record is read.
+            eprintln!("ads-daemon: queue dispatch deferred");
+            self.refused_opens.push(task);
+            self.wait_for_dispatch(queue_id);
+            self.arm_queue_retry();
+            return Ok(());
+        }
+        let run = (queue_id.clone(), task.id.clone());
+        let session = session.and_then(|id| id.ok_or(ApiError::Invalid));
+        let opened = match (session, new_id()) {
+            (Ok(session_id), Ok(key)) => {
+                let session_id = session_id.as_str().to_owned();
+                let params = json!({"session_id": session_id, "harness": task.tool, "workdir_alias": task.workspace_alias, "cols": self.config.queue_session_cols, "rows": self.config.queue_session_rows, "_meta": {"idempotency_key": key, "origin": "local"}});
+                // Mapped before the open: the session may end while its setup still runs.
+                self.queue_runs.insert(session_id.clone(), run.clone());
+                // A task without a recorded text has nothing to type: the empty write is refused.
+                let text = task.title.as_ref().map_or("", |title| title.as_str());
+                let pending = PendingText::new(text, self.config.queue_text_max_wait_ms);
+                self.queue_texts.insert(session_id.clone(), pending);
+                self.opening_task = Some(task.id.clone());
+                self.opening_queue = Some(queue_id.clone());
+                let deadline = Instant::now() + Duration::from_millis(self.config.host_timeout_ms);
+                let opened = self.execute("session.open", &params, cause, deadline).await;
+                self.opening_task = None;
+                self.opening_queue = None;
+                if opened.is_err() {
+                    // A failed open owns the outcome: drop any end already queued for this run.
+                    self.queue_runs.remove(&session_id);
+                    self.queue_texts.remove(&session_id);
+                    self.ended_runs.retain(|(ended, _)| *ended != run);
+                }
+                opened.map(|_| ())
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        };
+        let Err(error) = opened else {
+            return Ok(());
+        };
+        if matches!(error, ApiError::Unavailable | ApiError::HostTimeout) {
+            // The host may have opened it: the task stays `running` for the restart recovery.
+            return Err(error);
+        }
+        if matches!(
+            error,
+            ApiError::Capacity | ApiError::Host(ErrorCode::TooManySessions)
+        ) {
+            // Nothing was opened: failing the task here would drain the whole backlog.
+            if !again {
+                eprintln!("ads-daemon: no room on the terminal host; queue task waits");
+            }
+            self.refused_opens.push(task);
+            self.wait_for_dispatch(queue_id);
+            self.arm_queue_retry();
+            return Ok(());
+        }
+        self.finish_run(run, TaskOutcome::Failed).await;
+        // The next task starts from the loop, after the commands that wait: a `queue.stop` among
+        // them keeps the rest of the backlog.
+        self.commands_first = true;
+        self.wait_for_dispatch(queue_id);
+        Ok(())
+    }
+    fn wait_for_dispatch(&mut self, queue_id: &CommonIdV1) {
+        if !self.waiting_queues.contains(queue_id) {
+            self.waiting_queues.push(queue_id.clone());
         }
     }
     /// Records how a queue task ended. A write that fails on storage is kept and tried again
     /// later; one that cannot be recorded at all is left `running` for restart recovery.
-    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), outcome: TaskOutcome) -> bool {
+    async fn finish_run(&mut self, run: (CommonIdV1, CommonIdV1), outcome: TaskOutcome) {
         let queue = self.queue.clone();
         let (queue_id, task_id) = run.clone();
         let finished =
             tokio::task::spawn_blocking(move || queue.finish_task(&queue_id, &task_id, outcome))
                 .await;
         match finished {
-            Ok(Ok(_)) => false,
+            Ok(Ok(_)) => (),
             Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
                 eprintln!("ads-daemon: queue task outcome deferred");
                 self.unrecorded.push((run, outcome));
                 self.arm_queue_retry();
-                true
             }
-            _ => {
-                eprintln!("ads-daemon: queue task outcome not recorded");
-                false
-            }
+            _ => eprintln!("ads-daemon: queue task outcome not recorded"),
         }
     }
     fn queue_busy(&self, queue_id: &CommonIdV1) -> bool {
@@ -666,7 +717,13 @@ impl Service {
     /// open is tried again later. Only a lost host is an error.
     async fn reconcile(&mut self) -> Result<(), ApiError> {
         match self.recover_running().await {
-            Ok(settled) => self.reconcile_pending = !settled,
+            Ok(settled) => {
+                self.reconcile_pending = !settled;
+                // An answer that did not settle every task is out of date: the host is asked again.
+                if self.host_answer.take().is_some() {
+                    self.recovery_deadline = None;
+                }
+            }
             Err(ApiError::Storage | ApiError::StorageBusy) => {
                 eprintln!("ads-daemon: queue recovery after restart deferred");
             }
@@ -681,37 +738,88 @@ impl Service {
         }
         Ok(())
     }
+    /// Takes the answer to the request of the recovery. A refusal is asked again at the next retry,
+    /// or at the deadline of the recovery when that comes first.
+    async fn host_listed(
+        &mut self,
+        answer: Result<HostAnswer, ClientError>,
+    ) -> Result<(), ApiError> {
+        match answer.map_err(host_error) {
+            Ok(answer) if self.reconcile_pending => {
+                // The timer may also wait for the storage: that write is then tried earlier, and a
+                // failure arms the timer again.
+                self.queue_retry_due = None;
+                self.host_answer = Some(answer);
+                self.reconcile().await
+            }
+            Err(ApiError::Unavailable) => Err(ApiError::Unavailable),
+            Err(_) if self.reconcile_pending => {
+                self.queue_retry_due = self.queue_retry_due.min(self.recovery_deadline);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
     /// The host outlives the daemon, so it says which sessions of the previous run still live:
-    /// those go on under this daemon, the others end their task. False while the host is silent.
+    /// those go on under this daemon, the others end their task. Without its
+    /// answer in `host_answer`, takes one that has arrived, or asks once in the background. False
+    /// while that request waits.
     async fn recover_running(&mut self) -> Result<bool, ApiError> {
         let queue = self.queue.clone();
-        let started = tokio::task::spawn_blocking(move || queue.started_tasks())
+        let read = move || Ok((queue.started_tasks()?, queue.session_ids()?));
+        // Until the log is read, one task may be running: a daemon serves one queue.
+        self.held_places = self.held_places.max(1);
+        let (started, mut session_ids) = tokio::task::spawn_blocking(read)
             .await
             .map_err(|_| ApiError::Invalid)??;
         let (tasks, ended): (Vec<_>, Vec<_>) = started
             .into_iter()
             .partition(|task| task.state == CommonQueueTaskStateV1::Running);
+        let to_take_back = |task: &&RecordQueueTaskV3| {
+            let id = session_ids.get(&task.id);
+            id.is_some_and(|id| !self.sessions.contains_key(id.as_str()))
+        };
+        self.held_places = tasks.iter().filter(to_take_back).count();
         // An earlier run may have ended a task without the host confirming its session closed.
         let mut leftovers: Vec<_> = ended
             .iter()
-            .filter_map(|task| task_session_id(task).ok())
+            .filter_map(|task| session_ids.remove(&task.id))
             .filter(|id| !self.sessions.contains_key(id.as_str()))
             .collect();
         if tasks.is_empty() {
             self.close_leftovers(leftovers);
             return Ok(true);
         }
-        let asked = *self.recovery_asked.get_or_insert_with(Instant::now);
-        let host = self.host.commands();
-        let budget = Duration::from_millis(self.config.host_timeout_ms);
-        let listed = match self.wait_host(host.list(), Instant::now() + budget).await {
-            Ok(list) => Some(list.sessions),
-            Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
-            Err(_) => None,
-        };
+        if self.host_answer.is_none()
+            && let Some(answer) = self.listing.try_join_next()
+        {
+            self.host_answer = match answer
+                .map_err(|_| ApiError::Unavailable)?
+                .map_err(host_error)
+            {
+                Ok(answer) => Some(answer),
+                Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
+                Err(_) => None,
+            };
+        }
+        if self.host_answer.is_none() && self.listing.is_empty() {
+            let deadline = match self.recovery_deadline {
+                Some(deadline) => deadline,
+                None => {
+                    let queue = self.queue.clone();
+                    let limit = tokio::task::spawn_blocking(move || queue.host_confirm())
+                        .await
+                        .map_err(|_| ApiError::Invalid)??;
+                    // The policy has no maximum, and the clock does.
+                    Instant::now() + limit.min(Duration::from_secs(u32::MAX.into()))
+                }
+            };
+            self.recovery_deadline = Some(deadline);
+            self.listing.spawn(ask_host(self.host.commands(), deadline));
+        }
         let mut settled = true;
         for task in tasks {
-            let session_id = task_session_id(&task).ok();
+            let session_id = session_ids.remove(&task.id);
             // Adopted by an earlier attempt that stopped at another task.
             if session_id
                 .as_ref()
@@ -719,12 +827,19 @@ impl Service {
             {
                 continue;
             }
-            let entry = listed.iter().flatten().find(|entry| {
+            let sessions = match &self.host_answer {
+                Some(HostAnswer::Listed(list)) => list.sessions.as_slice(),
+                _ => &[],
+            };
+            let entry = sessions.iter().find(|entry| {
                 session_id.as_ref().map(CommonIdV1::as_str) == Some(entry.session_id.as_str())
             });
-            let process = match (&listed, entry) {
-                (None, _) => HostProcess::Unconfirmed {
-                    waited_seconds: asked.elapsed().as_secs(),
+            let entry = entry.cloned();
+            let process = match (&self.host_answer, &entry) {
+                (None, _) => HostProcess::Unconfirmed { waited_seconds: 0 },
+                // The request already waited for the limit of the policy.
+                (Some(HostAnswer::Silent(_)), _) => HostProcess::Unconfirmed {
+                    waited_seconds: u64::MAX,
                 },
                 (_, Some(entry)) if entry.running => HostProcess::Kept,
                 _ => HostProcess::Lost,
@@ -737,7 +852,7 @@ impl Service {
             match (restored, entry) {
                 (RunningAfterRestart::AwaitHost, _) => settled = false,
                 (RunningAfterRestart::Keep, Some(entry)) => {
-                    settled &= self.adopt(&task, entry.session_id.clone()).await?;
+                    settled &= self.adopt(&task, entry.session_id).await?;
                 }
                 (RunningAfterRestart::Keep, None) => (),
                 // The task is over, but the host holds its session or did not say.
@@ -749,11 +864,18 @@ impl Service {
         }
         Ok(settled)
     }
+    /// Starts the cleaning of `ids`, if there is any.
     fn close_leftovers(&mut self, ids: Vec<CommonIdV1>) {
         if !ids.is_empty() {
             let retry = Duration::from_millis(self.config.queue_retry_ms);
+            if let Some(HostAnswer::Silent(request)) = self.host_answer.take() {
+                self.listing
+                    .spawn(async move { request.await.map(HostAnswer::Listed) });
+            }
+            let listing = std::mem::take(&mut self.listing);
+            let ids = ids.iter().map(|id| id.as_str().to_owned()).collect();
             self.leftovers
-                .spawn(close_leftovers(self.host.commands(), ids, retry));
+                .spawn(close_leftovers(self.host.commands(), ids, retry, listing));
         }
     }
     /// Takes over the live session of a task the previous run started: its end settles the task.
@@ -775,6 +897,7 @@ impl Service {
             return Ok(false);
         }
         self.generations += 1;
+        self.held_places = self.held_places.saturating_sub(1);
         self.sessions.insert(
             id.as_str().to_owned(),
             Session {
@@ -820,8 +943,16 @@ impl Service {
         self.queue_retry_due =
             Some(Instant::now() + Duration::from_millis(self.config.queue_retry_ms));
     }
+    /// The only count of places: the live sessions and those the recovery may still take back. The
+    /// service opens one session at a time, so no other opening is on its way when this is asked.
     fn free_slot(&self) -> bool {
-        self.sessions.values().filter(|s| !s.released).count() < self.config.max_sessions
+        let live = self.sessions.values().filter(|s| !s.released).count();
+        let held = if self.reconcile_pending {
+            self.held_places
+        } else {
+            0
+        };
+        live + held < self.config.max_sessions
     }
     /// Records the queue tasks whose session ended; once a slot is free, starts the next task of
     /// each queue that waits for one.
@@ -839,9 +970,7 @@ impl Service {
         while self.queue_retry_due.is_none()
             && let Some((run, outcome)) = self.ended_runs.pop_front()
         {
-            if !self.waiting_queues.contains(&run.0) {
-                self.waiting_queues.push(run.0.clone());
-            }
+            self.wait_for_dispatch(&run.0);
             self.finish_run(run, outcome).await;
         }
         if !self.waiting_queues.is_empty() && self.free_slot() && self.queue_retry_due.is_none() {
@@ -1012,9 +1141,10 @@ impl Service {
             "session.open" => {
                 let task_id = self.opening_task.take();
                 let queue_id = self.opening_queue.take();
-                if self.sessions.values().filter(|s| !s.released).count()
-                    >= self.config.max_sessions
-                {
+                if queue_id.is_none() && id.starts_with(QUEUE_SESSION_PREFIX) {
+                    return Err(ApiError::Conflict);
+                }
+                if !self.free_slot() {
                     return Err(ApiError::Capacity);
                 }
                 // Um id podado nesta execução não volta: um assinante atrasado misturaria os dois streams.
@@ -1653,6 +1783,8 @@ impl LocalApi {
             #[cfg(test)]
             before_setup: Arc::default(),
             #[cfg(test)]
+            turn_taken: Arc::default(),
+            #[cfg(test)]
             during_attempt: None,
             hooks: hooks.clone(),
             in_flight: None,
@@ -1676,9 +1808,13 @@ impl LocalApi {
             opening_task: None,
             opening_queue: None,
             reconcile_pending: true,
-            recovery_asked: None,
+            held_places: 0,
+            recovery_deadline: None,
+            listing: Listing::new(),
+            host_answer: None,
             leftovers: tokio::task::JoinSet::new(),
             waiting_queues: Vec::new(),
+            commands_first: false,
             refused_opens: Vec::new(),
             unrecorded: Vec::new(),
             queue_retry_due: None,
@@ -1782,22 +1918,40 @@ impl LocalApi {
         let mut connections = tokio::task::JoinSet::new();
         let mut accepting = Box::pin(admitter.admit());
         let mut pending_mutation: Option<PendingMutation> = None;
-        let mut deferred = VecDeque::new();
+        let mut deferred: VecDeque<Request> = VecDeque::new();
+        // After a failed start, how many commands are still to be read before the next queue task.
+        // At zero no other one is read until that task had its turn.
+        let mut turn: Option<usize> = None;
         loop {
+            if turn == Some(0) && pending_mutation.is_none() && deferred.is_empty() {
+                turn = None;
+                service.commands_first = false;
+            }
             if let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.settle_runs().await
             {
                 return Err(ApiError::Unavailable);
+            }
+            if service.commands_first && turn.is_none() {
+                turn = Some(incoming.len());
+                #[cfg(test)]
+                service.turn_taken.pass().await;
             }
             let retry_due = service.retries.iter().map(|r| r.due).min();
             let queue_retry_due = service.queue_retry_due;
             let queue_text_due = service.queue_text_due();
             let mutation_idle = pending_mutation.is_none();
+            let next_deferred = mutation_idle && !deferred.is_empty();
             tokio::select! {
                 _ = tokio::time::sleep_until(queue_retry_due.unwrap_or_else(Instant::now)), if queue_retry_due.is_some() => {
                     service.queue_retry_due = None;
                 },
                 _ = tokio::time::sleep_until(queue_text_due.unwrap_or_else(Instant::now)), if queue_text_due.is_some() => {
                     service.send_queue_text().await?;
+                },
+                // The turn is over: the other events get a pass, and the next one starts a task.
+                _ = tokio::task::yield_now(), if turn == Some(0) && mutation_idle && !next_deferred => (),
+                Some(answer) = service.listing.join_next(), if !service.listing.is_empty() => {
+                    service.host_listed(answer.map_err(|_| ApiError::Unavailable)?).await?;
                 },
                 Some(closed) = service.leftovers.join_next(), if !service.leftovers.is_empty() => {
                     closed.map_err(|_| ApiError::Unavailable)??;
@@ -1832,11 +1986,13 @@ impl LocalApi {
                     }
                 }
                 Some(request) = async {
-                    if mutation_idle && let Some(request) = deferred.pop_front() {
-                        return Some(request);
+                    if next_deferred {
+                        return deferred.pop_front();
                     }
-                    incoming.recv().await
-                }, if deferred.len() < config.command_queue || mutation_idle => {
+                    let request = incoming.recv().await?;
+                    turn = turn.map(|left| left - 1);
+                    Some(request)
+                }, if next_deferred || turn != Some(0) && deferred.len() < config.command_queue => {
                     if let Some(pending) = &pending_mutation && pending.defers(&request.command) {
                         deferred.push_back(request);
                         continue;

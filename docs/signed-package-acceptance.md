@@ -42,8 +42,8 @@ Preparo comum: pasta nova e vazia; extrair o zip numa irmã `ads-<versão>`, de 
 |---|---|---|---|---|
 | 1 | Três ativos íntegros, assinados pela chave de teste | `--installer-plan --package <pasta> --public-key <chave>` | Passo `verify_package` sem `reason`; resto do plano igual ao plano sem `--package` | `crates/launcher/tests/installer_plan_package.rs::an_intact_package_adds_one_verification_step` |
 | 2 | Idem, instalação real | `--installer-apply --consent --package <pasta> --public-key <chave>` | Passo `install_package: done`, ponteiro `current` na versão, diário com o recibo | `installer_apply_tests.rs::a_checked_package_is_installed_and_made_current` |
-| 3 | Manifesto assinado por outra chave | mesmos comandos | `manifest signature does not match the public key`; nada gravado | `installer_plan_package.rs::a_manifest_signed_by_another_key_blocks_the_package`; `installer_apply_tests.rs::a_package_whose_manifest_signature_does_not_match_writes_nothing_and_fails`; `update_command_tests.rs` |
-| 4 | Sem `.sig` | mesmos comandos | `manifest signature cannot be read`; nada gravado | `verify_tests.rs::refuses_a_manifest_without_a_signature`; `update_command_tests.rs` |
+| 3 | Manifesto assinado por outra chave | mesmos comandos | `manifest signature does not match the public key`; nada gravado | `installer_plan_package.rs::a_manifest_signed_by_another_key_blocks_the_package`; `installer_apply_tests.rs::a_package_whose_manifest_signature_does_not_match_writes_nothing_and_fails`; `update_command_tests/refusals.rs` |
+| 4 | Sem `.sig` | mesmos comandos | `manifest signature cannot be read`; nada gravado | `verify_tests.rs::refuses_a_manifest_without_a_signature`; `update_command_tests/refusals.rs` |
 | 5 | Sem arquivo de chave, ou chave que não é base64 Ed25519 | `--public-key <arquivo>` | `public key cannot be read` ou `public key is not a base64 Ed25519 public key` | `verify_tests.rs::refuses_a_missing_or_malformed_public_key` |
 | 6 | Sem `--public-key` e `trusted` vazia (lista montada pelo teste, não a configuração distribuída) | `--installer-plan --package <pasta>` | `no release public key is embedded in the launcher; pass --public-key` | `verify_tests.rs::embedded_keys_ignore_a_key_file_beside_the_launcher` |
 | 7 | Chave presente em `revoked` | com a chave revogada | `public key is revoked`, em qualquer fonte | `verify_tests.rs::refuses_a_revoked_key_from_any_source` |
@@ -66,5 +66,5 @@ Critérios comuns a todo cenário de recusa: em `--installer-apply`, código de 
 
 ```text
 cargo test -p ads-launcher -j 2
-python tools/test_build_package.py
+python -m unittest discover -s tools -p "test_build_package*.py"
 ```

@@ -101,7 +101,8 @@ impl HandoffPolicy {
 
     /// Consent must already have been verified for this handoff by the caller, with
     /// [`verify_consent`] or, after a model refusal, [`crate::refusal::Offer::accept`].
-    /// For account switches, the caller must first apply the account-switch policy.
+    /// For account switches, the caller must first apply the account-switch policy and offer only
+    /// with the document checked by [`crate::handoff_proposal::account_switch`].
     pub fn evaluate(
         &self,
         trigger: Trigger,

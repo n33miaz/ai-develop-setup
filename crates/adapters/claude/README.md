@@ -121,28 +121,91 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
   real: a referência não descreve esse caso.
 
+## Tamanho das saídas
+
+`ads-output-size` junta os números que a
+[medição](../../core/README.md#compactação-de-saída-de-comandos) do núcleo compara.
+`record` é o programa dos hooks `PostToolUse` e `PostToolUseFailure`: soma os bytes de
+`tool_response` e `error` e anexa ao arquivo uma linha com o id da sessão e o número,
+nunca o comando, um caminho ou a saída. Nada aqui o registra; quem o faz, a pedido, é o
+[`record-sizes`](../fs/README.md#medição-do-tamanho-das-saídas). Para medir, use um arquivo
+nas sessões sem compactação e outro nas sessões com ela.
+
+| Comando | Opção | Valor | Padrão |
+|---|---|---|---|
+| `record` | `--log` | Arquivo com caminho absoluto e extensão `.sizes`. | obrigatória |
+| `record` | `--tool` | Nome de ferramenta contada (`Bash`); repetível. | todas |
+| `report` | `--role` | Papel das sessões dos dois arquivos, como no contrato de uso. | obrigatória |
+| `report` | `--before`, `--after` | Os arquivos sem e com compactação. | obrigatória |
+
+- `record` não escreve no stdout e sai sempre com código 0; o motivo de não registrar vai
+  para o stderr. Não grava por cima de link nem de pasta, e para em 16 MiB por arquivo.
+- `report` imprime em JSON as sessões e a mediana de bytes por sessão de cada lado e a
+  diferença. `comparison` é `null` se um lado não tem sessão; linha que não se entende é
+  contada em `skipped_lines`.
+- O tamanho é o dos campos da carga, não o de tokens, e sessão sem chamada contada não
+  entra. O programa não foi exercitado numa sessão real.
+
 ## Hook de papel
 
 `ads-role-hook` é o programa do hook `PreToolUse` da
 [conferência de papel](../../core/README.md#conferência-de-papel), para as ferramentas
 `Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit` (matcher
-`Bash|PowerShell|Edit|Write|NotebookEdit`). Nada aqui o registra: nenhuma sessão é
-conferida até alguém o configurar.
+`Bash|PowerShell|Edit|Write|NotebookEdit`). Só a [abertura com papel](#abertura-com-papel)
+o registra; sem papel configurado, nenhuma sessão é conferida.
 
 | Opção | Valor | Padrão |
 |---|---|---|
 | `--role` | `coordinator`, `worker`, `audit` ou `one_off`. | obrigatória |
 | `--can-publish` | `true` ou `false`. | `can_publish` da política |
 | `--policy` | Arquivo completo no formato de [`role-check.toml`](../../../defaults/role-check.toml), com caminho absoluto. | o arquivo do produto |
+| `--events` | Pasta do registro de eventos, com caminho absoluto. | sem registro |
+| `--instructions` | Arquivo completo no formato de [`instructions.toml`](../../../defaults/instructions.toml), com caminho absoluto, de onde vêm as `restricted_paths`. Obrigatória para registrar. | sem registro |
 
 - Regra em `deny` responde com `permissionDecision: "deny"` e a orientação; em `warn`,
   só com `additionalContext`, sem pular a confirmação do usuário. A resposta nomeia a
   regra, nunca o comando ou o caminho.
 - **Erro deixa passar.** Opção, política ou carga inválida ou acima de 16 MiB: stdout
   vazio, motivo no stderr e código 0.
-- Ainda não registra eventos. A resposta segue a
-  [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026, e
-  não foi exercitada numa sessão real.
+- **Registro.** Com `--events` e `--instructions`, cada negação ou aviso acrescenta a
+  `role-events.jsonl`, na pasta dada, uma linha com o
+  [evento do núcleo](../../core/src/role_check/event.rs) em JSON (`at`, `role`, `rule`,
+  `mode`, `fragment`), que `summarize` conta. O trecho são as primeiras palavras do comando
+  ou a extensão do arquivo; o comando completo e os caminhos com separador não são gravados, e o trecho para no
+  `cd`, no `-C` e nas opções de pasta (antes delas, quando a pasta vem colada). Um nome solto em outra posição (`cat notas`) pode
+  ficar no trecho. A pasta é
+  criada privada do usuário, e uma pasta ou um arquivo que outra conta alcança, ou de rede,
+  é recusado. `--events` ou `--instructions` repetido ou sem valor desliga só o registro.
+  Falha no registro sai no stderr e não muda a resposta nem o código.
+- **Pastas restritas** não são registradas, sem aviso: pasta atual ou arquivo editado
+  dentro de uma delas (links resolvidos), e comando que nomeia o caminho ou o nome da
+  pasta, também com os escapes `\` e crase. Com pastas restritas configuradas, também não se registra:
+  carga sem `cwd` ou com um `cwd` relativo, incompleto ou inexistente, comando que muda de pasta (`cd`, `pushd`, `Set-Location`, `-C`,
+  `--git-dir` e semelhantes) e o que não se consegue resolver (caminho de rede).
+- **Limites do registro.** Um comando que chega a uma pasta restrita por variável, curinga,
+  aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
+  sem rotação.
+- A resposta segue a
+  [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026. A
+  recusa chegou ao agente numa sessão real da versão 2.1.358; o aviso (`warn`) ainda não
+  foi exercitado.
+
+### Abertura com papel
+
+`role` e `can_publish`, em [`[tools.claude]`](../../../defaults/harnesses.toml), dão a toda
+sessão um papel e a permissão de publicar (padrão `false`); quem a pede não os escolhe.
+`open_with_role` registra o hook em `--settings`, sem gravar configuração da ferramenta.
+
+- **Na dúvida, a sessão não abre.** `RoleHookMissing`: o programa do hook não foi encontrado,
+  ou a abertura foi por `open_params`, que não o recebe. `RoleHookBypassed`: `args` traz
+  `--settings`, `--bare` ou `--safe-mode`, ou `program` é `.cmd` ou `.bat`.
+- **Hook que não inicia ou não responde bloqueia a chamada** (`onFailure: "block"`, da versão
+  2.1.295 em diante; antes, sem garantia). O erro que ele mesmo reconhece deixa passar.
+- `disableAllHooks: false` vai junto e vale sobre o `true` do usuário ou do projeto; a
+  configuração gerenciada pela organização ainda pode desligar o hook.
+- **Limites.** Um papel só para todas as sessões da ferramenta, com as regras do produto. O
+  daemon procura `ads-role-hook` na própria pasta, e o pacote do instalador ainda não o traz:
+  ali, com papel, nenhuma sessão abre.
 
 ## Testes
 
@@ -152,6 +215,8 @@ identificador desta ferramenta. Ela cobre o ambiente do pai envenenado,
 nomes sensíveis em `allow` e `set`, erros sem o conteúdo da entrada e a validação
 de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
-conteúdo da carga. `tests/compaction_hook.rs` executa o programa do hook em pastas
+conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
 próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
-programa do hook de papel com cargas sintéticas.
+programa do hook de papel e o registro de eventos com cargas sintéticas,
+`tests/role_launch.rs` confere o registro dele na abertura e as recusas, e
+`tests/output_size.rs` executa o programa de tamanhos.

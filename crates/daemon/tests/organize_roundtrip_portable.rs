@@ -15,7 +15,7 @@ use ads_contracts::{
 use ads_core::gate::{AbsPath, GatePolicy, HostFacts};
 use ads_core::organize::portable::PortableError;
 use ads_core::organize::{self, Fence, OrganizePolicy, PlanError, VerifyError};
-use ads_daemon::organize::{OrganizeError, OrganizeService};
+use ads_daemon::organize::{OrganizeError, OrganizeService, RULES_BACKUP_FILE, RULES_FILE};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -264,5 +264,130 @@ fn credential_and_hidden_files_cannot_be_exported() {
         Err(OrganizeError::Portable(PortableError::Refused(
             VerifyError::Move { index: 0 }
         )))
+    ));
+}
+
+#[test]
+fn rules_are_exported_with_a_copy_and_never_overwritten() {
+    let machine = Machine::new("rules");
+    let folder = machine.folder("exported", &[("private-notes.txt", "kept")]);
+    let service = machine.service();
+
+    service.export_rules(&folder).unwrap();
+
+    let written = files(&folder);
+    let text = &written[RULES_FILE];
+    assert_eq!(&written[RULES_BACKUP_FILE], text);
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert!(text.contains("images = ["), "{text}");
+    assert!(!text.contains("private-notes"), "{text}");
+    assert!(!text.contains("home-of-the-owner"), "{text}");
+
+    for taken in [RULES_FILE, RULES_BACKUP_FILE] {
+        let other = machine.folder(&format!("taken-{taken}"), &[(taken, "mine")]);
+        let refused = service.export_rules(&other).unwrap_err();
+        assert!(matches!(refused, OrganizeError::Write(_)), "{refused}");
+        assert_eq!(
+            files(&other),
+            BTreeMap::from([(taken.to_owned(), "mine".to_owned())])
+        );
+    }
+
+    for protected in [&machine.home, &machine.cli_profile, &machine.product] {
+        let refused = service.export_rules(protected).unwrap_err();
+        assert!(matches!(refused, OrganizeError::Plan(_)), "{refused}");
+        assert!(files(protected).is_empty());
+    }
+}
+
+#[test]
+fn imported_rules_give_the_same_dry_run_plan_on_a_clean_profile() {
+    let policy = OrganizePolicy::parse(
+        &organize::DEFAULT_POLICY
+            .replace("images =", "pictures =")
+            .replace("\"other\"", "\"unsorted\""),
+    )
+    .unwrap();
+    let start = [("photo.jpg", "a-photo"), ("notes.unknown", "a-note")];
+    let first = Machine::new("rules-a");
+    let service = OrganizeService::new(true, policy, first.gate(), vec![abs(&first.cli_profile)]);
+    let out = first.folder("exported", &[]);
+    service.export_rules(&out).unwrap();
+    let wanted = service.dry_run(&first.folder("downloads", &start)).unwrap();
+
+    let second = Machine::new("rules-b");
+    let carried = second.folder("carried", &[]);
+    fs::copy(out.join(RULES_FILE), carried.join(RULES_FILE)).unwrap();
+    let target = second.folder("inbox", &start);
+    let imported = second.service().import_rules(&carried).unwrap();
+    let plan = imported.dry_run(&target).unwrap();
+
+    let moves = |plan: &RecordOrganizePlanV1| -> Vec<(String, String)> {
+        plan.moves
+            .as_slice()
+            .iter()
+            .map(|m| (m.source.to_string(), m.destination.to_string()))
+            .collect()
+    };
+    assert_eq!(moves(&plan), moves(&wanted));
+    assert_eq!(plan.skipped, wanted.skipped);
+    assert!(plan.dry_run);
+    assert!(plan.moves.as_slice().iter().all(|m| !m.consent));
+    assert_eq!(files(&target), expected(&start));
+
+    imported.apply(&target, &plan, &["photo.jpg"]).unwrap();
+    assert_eq!(
+        files(&target),
+        expected(&[
+            ("pictures/photo.jpg", "a-photo"),
+            ("notes.unknown", "a-note")
+        ])
+    );
+}
+
+#[test]
+fn rules_are_not_read_from_protected_folders_links_or_oversized_files() {
+    let machine = Machine::new("rules-refused");
+    let folder = machine.folder("exported", &[]);
+    let service = machine.service();
+    service.export_rules(&folder).unwrap();
+    let text = fs::read_to_string(folder.join(RULES_FILE)).unwrap();
+
+    for protected in [&machine.home, &machine.cli_profile, &machine.product] {
+        fs::write(protected.join(RULES_FILE), &text).unwrap();
+        assert!(matches!(
+            service.import_rules(protected),
+            Err(OrganizeError::Plan(_))
+        ));
+    }
+
+    let linked = machine.folder("linked", &[]);
+    fs::hard_link(folder.join(RULES_FILE), linked.join(RULES_FILE)).unwrap();
+    assert!(matches!(
+        service.import_rules(&linked),
+        Err(OrganizeError::Read(_))
+    ));
+
+    #[cfg(unix)]
+    {
+        let symlinked = machine.folder("symlinked", &[]);
+        std::os::unix::fs::symlink(folder.join(RULES_BACKUP_FILE), symlinked.join(RULES_FILE))
+            .unwrap();
+        assert!(matches!(
+            service.import_rules(&symlinked),
+            Err(OrganizeError::Read(_))
+        ));
+    }
+
+    let large = format!("{text}#{}", "x".repeat(70_000));
+    let oversized = machine.folder("oversized", &[(RULES_FILE, large.as_str())]);
+    assert!(matches!(
+        service.import_rules(&oversized),
+        Err(OrganizeError::Read(_))
+    ));
+
+    assert!(matches!(
+        service.import_rules(&machine.folder("empty", &[])),
+        Err(OrganizeError::Read(_))
     ));
 }

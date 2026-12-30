@@ -1,8 +1,9 @@
 //! Owner control of the task queue for the local API: the state in memory and the `queue/<id>`
 //! stream of the anchored audit log.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use ads_contracts::{
     CommandQueueAddV1Params, CommandQueueGetResponseV3Result, CommandQueueGetResponseV3ResultTasks,
@@ -110,6 +111,16 @@ pub trait QueueControl: Send + Sync + 'static {
     fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         Ok(Vec::new())
     }
+    /// The recorded session id of the last attempt of each task, by task id. A task whose record
+    /// has none is left out.
+    fn session_ids(&self) -> Result<HashMap<CommonIdV1, CommonIdV1>, ApiError> {
+        Ok(HashMap::new())
+    }
+    /// Daemon start: how long the terminal host may stay silent about the session of a task before
+    /// the task is given up, from the policy of the queue.
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        Err(ApiError::QueueNotConfigured)
+    }
     /// Daemon start: decides a task left `running` from what the terminal host says of its
     /// session, and records the change, if any.
     fn restore_task(
@@ -122,11 +133,42 @@ pub trait QueueControl: Send + Sync + 'static {
     }
 }
 
-/// Id of the session that runs an attempt of a task. It derives from what the queue stream
-/// records, so a restarted daemon finds the session on the host without another record.
-pub(crate) fn task_session_id(task: &RecordQueueTaskV3) -> Result<CommonIdV1, ApiError> {
-    CommonIdV1::new(format!("{}-{}", task.id.as_str(), task.attempts.get()))
-        .map_err(|_| ApiError::Invalid)
+/// Starts the id of every session the queue opens, and of no other session.
+pub(crate) const QUEUE_SESSION_PREFIX: &str = "queue:";
+
+/// The session of an attempt is named after the event that starts it: that id is random and in the
+/// stream before the host is asked for the session. The last start of a task decides, and version 1
+/// of the event names no session.
+fn recorded_sessions(
+    events: &[QueueStreamEvent],
+) -> Result<HashMap<CommonIdV1, CommonIdV1>, ApiError> {
+    let mut sessions = HashMap::new();
+    for event in events {
+        match event {
+            QueueStreamEvent::TaskStateChangedV2(start)
+                if start.data.to == CommonQueueTaskStateV1::Running =>
+            {
+                let id = format!("{QUEUE_SESSION_PREFIX}{}", start.id.as_str());
+                let id = CommonIdV1::new(id).map_err(|_| ApiError::Storage)?;
+                sessions.insert(start.data.task_id.clone(), id);
+            }
+            QueueStreamEvent::TaskStateChanged(start)
+                if start.data.to == CommonQueueTaskStateV1::Running =>
+            {
+                sessions.remove(&start.data.task_id);
+            }
+            _ => {}
+        }
+    }
+    Ok(sessions)
+}
+
+/// The recorded policy, or the bundled one for a queue created before any was recorded.
+fn restart_policy(recorded: Option<QueuePolicy>) -> Result<QueuePolicy, ApiError> {
+    recorded.map_or_else(
+        || toml::from_str(DEFAULT_POLICY).map_err(|_| ApiError::Storage),
+        Ok,
+    )
 }
 
 /// The tasks `queue.get` shows, with the recorded reason of each failure.
@@ -795,6 +837,20 @@ impl QueueControl for LocalQueue {
         }
     }
 
+    fn session_ids(&self) -> Result<HashMap<CommonIdV1, CommonIdV1>, ApiError> {
+        match self.lock(&self.id)?.as_ref() {
+            Some(queue) => queue.session_ids(),
+            None => Ok(HashMap::new()),
+        }
+    }
+
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        self.lock(&self.id)?
+            .as_ref()
+            .ok_or(ApiError::QueueNotCreated)?
+            .host_confirm()
+    }
+
     fn restore_task(
         &self,
         id: &CommonIdV1,
@@ -856,6 +912,7 @@ impl QueueControl for LoggedQueue {
         let events = inner.read_stream()?;
         let queue = inner.replay_events(&events)?;
         let (tasks, more_tasks) = listed_tasks(&queue, inner.task_list_limit)?;
+        let mut sessions = recorded_sessions(&events)?;
         Ok(CommandQueueGetResponseV3Result {
             queue_id: queue_id.clone(),
             state,
@@ -864,7 +921,7 @@ impl QueueControl for LoggedQueue {
                 .tasks
                 .iter()
                 .find(|task| task.state == CommonQueueTaskStateV1::Running)
-                .and_then(|task| task_session_id(task).ok()),
+                .and_then(|task| sessions.remove(&task.id)),
             tasks,
             more_tasks,
         })
@@ -964,6 +1021,17 @@ impl QueueControl for LoggedQueue {
         Ok(tasks)
     }
 
+    fn session_ids(&self) -> Result<HashMap<CommonIdV1, CommonIdV1>, ApiError> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        recorded_sessions(&inner.read_stream()?)
+    }
+
+    fn host_confirm(&self) -> Result<Duration, ApiError> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let policy = restart_policy(inner.replay()?.policy)?;
+        Ok(Duration::from_secs(policy.host_confirm_seconds.get()))
+    }
+
     fn restore_task(
         &self,
         queue_id: &CommonIdV1,
@@ -972,10 +1040,7 @@ impl QueueControl for LoggedQueue {
     ) -> Result<RunningAfterRestart, ApiError> {
         let mut inner = self.lock(queue_id)?;
         let queue = inner.replay()?;
-        let policy = match queue.policy {
-            Some(policy) => policy,
-            None => toml::from_str(DEFAULT_POLICY).map_err(|_| ApiError::Storage)?,
-        };
+        let policy = restart_policy(queue.policy)?;
         let Some(task) = queue.tasks.iter().find(|task| task.id == *task_id) else {
             return Ok(RunningAfterRestart::Keep);
         };
@@ -991,7 +1056,7 @@ impl QueueControl for LoggedQueue {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::Token;
     use ads_storage::StorageConfig;
@@ -1026,7 +1091,7 @@ mod tests {
     }
 
     /// A database inside the repository's `.test-tmp`, removed file by file on drop.
-    struct Folder(PathBuf);
+    pub(crate) struct Folder(PathBuf);
     impl Folder {
         fn new(name: &str) -> Self {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-tmp");
@@ -1239,7 +1304,10 @@ mod tests {
         assert_eq!(task.attempt_limit.get(), 3);
     }
 
-    fn runner_queue(name: &str, enabled: bool) -> (Folder, LoggedQueue, CommonIdV1, LocalSession) {
+    pub(crate) fn runner_queue(
+        name: &str,
+        enabled: bool,
+    ) -> (Folder, LoggedQueue, CommonIdV1, LocalSession) {
         let folder = Folder::new(name);
         let anchor = Anchor::default();
         let queue = id(name);
@@ -1258,7 +1326,12 @@ mod tests {
         (folder, logged, queue, session)
     }
 
-    fn add_task(logged: &LoggedQueue, session: &LocalSession, queue: &CommonIdV1, title: &str) {
+    pub(crate) fn add_task(
+        logged: &LoggedQueue,
+        session: &LocalSession,
+        queue: &CommonIdV1,
+        title: &str,
+    ) {
         let params = serde_json::from_value(json!({
             "queue_id": queue.as_str(), "title": title, "workspace_alias": "docs",
             "tool": "tool-a",
@@ -1266,6 +1339,17 @@ mod tests {
         }))
         .unwrap();
         assert!(logged.add(session, &params, &new_id().unwrap()).unwrap());
+    }
+
+    /// Records the start of a queued task as version 1 of the event, which names no session.
+    pub(crate) fn start_without_session(logged: &LoggedQueue, queue: &CommonIdV1) -> CommonIdV1 {
+        let mut inner = logged.lock(queue).unwrap();
+        let task = inner.replay().unwrap().tasks.remove(0);
+        let data = json!({"queue_id": queue, "task_id": task.id, "from": "queued", "to": "running", "attempts": task.attempts.get() + 1});
+        inner
+            .append("task_state_changed:1", false, data, None)
+            .unwrap();
+        task.id
     }
 
     fn task_states(
@@ -1407,9 +1491,11 @@ mod tests {
         }
         let silent = |waited_seconds| HostProcess::Unconfirmed { waited_seconds };
         let first = logged.dispatch_next(&queue).unwrap().unwrap();
+        let first_session = logged.session_ids().unwrap();
         let started = logged.started_tasks().unwrap();
         assert_eq!(started.len(), 1, "a task never started has no session");
         assert_eq!(started[0].id, first.id);
+        assert_eq!(logged.host_confirm().unwrap(), Duration::from_secs(60));
         for (host, expected) in [
             (HostProcess::Kept, RunningAfterRestart::Keep),
             (silent(0), RunningAfterRestart::AwaitHost),
@@ -1424,8 +1510,8 @@ mod tests {
         let ended = logged.started_tasks().unwrap();
         assert_eq!(ended[0].state, CommonQueueTaskStateV1::Failed);
         assert_eq!(
-            task_session_id(&ended[0]).unwrap(),
-            task_session_id(&first).unwrap(),
+            logged.session_ids().unwrap(),
+            first_session,
             "an ended task still names the session of its last attempt"
         );
         let second = logged.dispatch_next(&queue).unwrap().unwrap();
@@ -1445,16 +1531,40 @@ mod tests {
         let shown = || logged.get(&session, &queue).unwrap().running_session_id;
         assert_eq!(shown(), None);
         let task = logged.dispatch_next(&queue).unwrap().unwrap();
-        assert_eq!(shown().unwrap(), task_session_id(&task).unwrap());
+        let events = logged.lock(&queue).unwrap().read_stream().unwrap();
+        let Some(QueueStreamEvent::TaskStateChangedV2(start)) = events.last() else {
+            panic!("expected the start of the task");
+        };
         assert_eq!(
             shown().unwrap().as_str(),
-            format!("{}-1", task.id.as_str()),
-            "the first attempt is counted"
+            format!("queue:{}", start.id.as_str())
         );
         logged
             .finish_task(&queue, &task.id, TaskOutcome::Succeeded)
             .unwrap();
         assert_eq!(shown(), None);
+    }
+
+    #[test]
+    fn a_start_that_names_no_session_replaces_the_recorded_one() {
+        let (_folder, logged, queue, session) = runner_queue("queue-last-start", true);
+        add_task(&logged, &session, &queue, "First");
+        let first = logged.dispatch_next(&queue).unwrap().unwrap();
+        assert!(logged.session_ids().unwrap().contains_key(&first.id));
+        logged
+            .finish_task(&queue, &first.id, TaskOutcome::Failed)
+            .unwrap();
+        {
+            let mut inner = logged.lock(&queue).unwrap();
+            let failed = inner.replay().unwrap().tasks.remove(0);
+            let retry =
+                runner_task_change(&inner.record, &failed, CommonQueueTaskStateV1::Queued, None);
+            inner.append_task_change(retry.unwrap()).unwrap();
+        }
+        assert_eq!(start_without_session(&logged, &queue), first.id);
+        let shown = logged.get(&session, &queue).unwrap().running_session_id;
+        let recorded = logged.session_ids().unwrap();
+        assert_eq!((shown, recorded.get(&first.id)), (None, None));
     }
 
     #[test]

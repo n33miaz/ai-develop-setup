@@ -37,4 +37,8 @@ time_limit_minutes = 10
 
 [check]
 max_file_bytes = 1048576
+gh_command = ["gh"]
+gh_timeout_seconds = 20
+registry_view = "64"
+feature_timeout_seconds = 30
 denied_path_pattern = "(credential|auth|token|secret|keychain|\\.env|\\.claude\\.json|id_rsa|id_ed25519)"

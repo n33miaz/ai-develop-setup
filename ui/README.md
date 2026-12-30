@@ -313,7 +313,10 @@ conexão, e a versão nova só passa a valer quando uma página é aberta ou rec
 versão anterior ficam guardados enquanto uma janela ainda pode pedi-los e saem quando a única janela
 aberta já é da versão nova. O acesso remoto ao
 núcleo ainda não existe: o painel **Acesso remoto** informa que o pareamento ainda não
-está disponível e avisa quando o aparelho está sem rede. No celular, uma interface servida por HTTPS pode
+está disponível e avisa quando o aparelho está sem rede. O cliente de um aparelho
+pareado já nasce só leitura (`src/api/remoteReadOnly.ts`): só consultas seguem para o
+núcleo e o resto é recusado antes do envio. Nenhuma tela o usa enquanto não há
+transporte remoto. No celular, uma interface servida por HTTPS pode
 ser instalada e aberta no modo de exemplo.
 
 Na compilação da interface de desktop, ajuste estas variáveis de ambiente
