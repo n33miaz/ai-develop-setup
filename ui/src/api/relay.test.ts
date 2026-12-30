@@ -218,6 +218,7 @@ describe('relay client', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(session.envelopes[0]?.expires_at).toBe('2030-01-02T03:05:05.000Z')
   })
+
   it('signs and seals one command at a time, in the order of the calls', async () => {
     const { client, session } = await connected()
     const first = inbox()
@@ -284,6 +285,22 @@ describe('relay client', () => {
       await vi.advanceTimersByTimeAsync(0)
       session.deliver(configured(next.id))
       await expect(answer).resolves.toEqual(configured(next.id))
+    })
+
+    it('does not seal or send a query whose signature finishes after its timeout', async () => {
+      vi.useFakeTimers()
+      const { client, session } = await connected({ answerTimeoutMs: 50 })
+      const release = holdSignature(session)
+      const answer = client.send(inbox())
+      const refused = expect(answer).rejects.toMatchObject({ code: 'timeout' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(session.sign).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(51)
+      await refused
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(session.seal).not.toHaveBeenCalled()
+      expect(session.send).not.toHaveBeenCalled()
     })
   })
 
