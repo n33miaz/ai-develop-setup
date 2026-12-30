@@ -100,7 +100,9 @@ class FakeSession implements SealedChannel {
   }
 }
 
-function setup(settings: { answerTimeoutMs?: number; envelopeTtlMs?: number } = {}) {
+function setup(
+  settings: { answerTimeoutMs?: number; envelopeTtlMs?: number; reconnectOnDrop?: boolean } = {},
+) {
   const sessions: FakeSession[] = []
   const openChannel = vi.fn((events: ChannelEvents): Promise<SealedChannel> => {
     const session = new FakeSession(events)
@@ -335,6 +337,27 @@ describe('relay client', () => {
   })
 
   describe('connection', () => {
+    it('reconnects with a new session after a channel drop by default', async () => {
+      const { client, openChannel, latest, session } = await connected()
+
+      session.events.onClose()
+
+      await vi.waitFor(() => {
+        expect(openChannel).toHaveBeenCalledTimes(2)
+        expect(client.getState()).toBe('connected')
+      })
+      expect(latest()).not.toBe(session)
+    })
+
+    it('stays disconnected after a channel drop when reconnect is disabled', async () => {
+      const { client, openChannel, session } = await connected({ reconnectOnDrop: false })
+
+      session.events.onClose()
+
+      expect(client.getState()).toBe('disconnected')
+      expect(openChannel).toHaveBeenCalledOnce()
+    })
+
     it.each<[string, () => Promise<SealedChannel>]>([
       ['rejects', () => Promise.reject(new Error('offline'))],
       [
