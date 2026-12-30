@@ -431,7 +431,10 @@ fn summary_of_a_missing_log_is_empty_and_uses_policy_days() {
     let (success, summary, error) =
         run_summary(&["--summary", "--events", &sandbox.path("events")]);
     assert!(success, "{error}");
-    assert_eq!(summary.unwrap(), json!({"days": 7, "counts": []}));
+    assert_eq!(
+        summary.unwrap(),
+        json!({"days": 7, "counts": [], "skipped_records": 0})
+    );
 
     let policy = sandbox.0.join("summary-policy.toml");
     let text = include_str!("../../../../defaults/role-check.toml")
@@ -450,30 +453,50 @@ fn summary_of_a_missing_log_is_empty_and_uses_policy_days() {
 
 #[test]
 fn summary_rejects_bad_event_paths_and_days_without_exposing_paths() {
+    let sandbox = Sandbox::new("summary-duplicates");
+    let events = sandbox.path("events");
+    let policy = sandbox.0.join("summary-policy.toml");
+    fs::write(
+        &policy,
+        include_str!("../../../../defaults/role-check.toml"),
+    )
+    .unwrap();
+    let policy = policy.to_str().unwrap();
+    let valid_cases: [&[&str]; 3] = [
+        &["--summary", "--events", &events],
+        &["--summary", "--events", &events, "--days", "7"],
+        &["--summary", "--events", &events, "--policy", policy],
+    ];
+    for args in valid_cases {
+        let (success, summary, error) = run_summary(args);
+        assert!(success, "{args:?}: {error}");
+        assert!(summary.is_some(), "{args:?}");
+    }
+
     let cases: [&[&str]; 8] = [
         &["--summary"],
         &["--summary", "--events", "relative"],
         &["--summary", "--events", "//server/share"],
         &["--summary", "--events", "absolute", "--days", "0"],
         &["--summary", "--events", "absolute", "--days", "3651"],
-        &["--summary", "--events", "absolute", "--events", "absolute"],
+        &["--summary", "--events", &events, "--events", &events],
         &[
             "--summary",
-            "--events",
-            "absolute",
             "--days",
             "7",
             "--days",
             "8",
+            "--events",
+            &events,
         ],
         &[
             "--summary",
-            "--policy",
-            "policy.toml",
-            "--policy",
-            "other.toml",
             "--events",
-            "absolute",
+            &events,
+            "--policy",
+            policy,
+            "--policy",
+            policy,
         ],
     ];
     for args in cases {

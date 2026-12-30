@@ -36,6 +36,7 @@ pub struct RoleEventCount {
 pub struct RoleEventSummary {
     pub days: u32,
     pub counts: Vec<RoleEventCount>,
+    pub skipped_records: u64,
 }
 
 /// Why a summary could not be read. It never carries a path or event contents.
@@ -61,6 +62,7 @@ pub fn summarize_dir(folder: &Path, now: i64, days: u32) -> Result<RoleEventSumm
             return Ok(RoleEventSummary {
                 days,
                 counts: Vec::new(),
+                skipped_records: 0,
             });
         }
         Err(_) => return Err(SummaryError::File),
@@ -80,13 +82,15 @@ pub fn summarize_dir(folder: &Path, now: i64, days: u32) -> Result<RoleEventSumm
 
 fn summarize_bytes(bytes: &[u8], now: i64, days: u32) -> Result<RoleEventSummary, SummaryError> {
     let mut events = Vec::new();
+    let mut skipped_records = 0;
     for line in bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
     {
-        events.push(
-            serde_json::from_slice::<RoleEvent>(line).map_err(|_| SummaryError::InvalidEvent)?,
-        );
+        match serde_json::from_slice::<RoleEvent>(line) {
+            Ok(event) => events.push(event),
+            Err(_) => skipped_records += 1,
+        }
     }
     let counts = summarize(&events, now, days)
         .into_iter()
@@ -97,7 +101,11 @@ fn summarize_bytes(bytes: &[u8], now: i64, days: u32) -> Result<RoleEventSummary
             count,
         })
         .collect();
-    Ok(RoleEventSummary { days, counts })
+    Ok(RoleEventSummary {
+        days,
+        counts,
+        skipped_records,
+    })
 }
 
 #[cfg(test)]
@@ -133,6 +141,23 @@ mod tests {
                 count: 1
             }]
         );
+    }
+
+    #[test]
+    fn summarizes_valid_records_after_an_incomplete_record() {
+        let event = RoleEvent {
+            at: 950_000,
+            role: Role::Worker,
+            rule: Rule::Publish,
+            mode: Mode::Deny,
+            fragment: String::new(),
+        };
+        let bytes = format!("{{\"at\":1\n{}\n", serde_json::to_string(&event).unwrap());
+
+        let summary = summarize_bytes(bytes.as_bytes(), 1_000_000, 1).unwrap();
+
+        assert_eq!(summary.counts[0].count, 1);
+        assert_eq!(summary.skipped_records, 1);
     }
 }
 

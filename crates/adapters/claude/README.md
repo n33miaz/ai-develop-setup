@@ -186,7 +186,8 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
   aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
   sem rotação.
 - **Resumo.** `ads-role-hook --summary --events <pasta> [--days <n>] [--policy <arquivo>]`
-  imprime em JSON as contagens por papel, regra e modo na janela indicada. A pasta precisa
+  imprime em JSON as contagens por papel, regra e modo na janela indicada e a quantidade de
+  registros inválidos ignorados, sem expor seu conteúdo. A pasta precisa
   ser absoluta, local e privada do usuário; a leitura tem limite de tamanho. Sem `--days`,
   usa `events.summary_days` da política, que vale 7 dias por padrão em
   [`defaults/role-check.toml`](../../../defaults/role-check.toml). `--policy` escolhe outro
