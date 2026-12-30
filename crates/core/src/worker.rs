@@ -9,9 +9,9 @@ use std::num::NonZeroUsize;
 use ads_contracts::{
     CommandWorkerClaimResponseV1ResultLease, CommandWorkerClaimResponseV1ResultLeaseBaseCommit,
     CommandWorkerClaimResponseV1ResultLeaseLeaseSeconds, CommandWorkerClaimV1,
-    CommandWorkerClaimV1Params, CommandWorkerResultV1, CommandWorkerResultV1ParamsOutcome,
-    CommonIdV1, CommonQueueTaskStateV1, CommonUlidV1, CommonWorkdirAliasV1,
-    RecordQueueTaskV2Attempts, RecordQueueTaskV3, RecordTaskQueueV1,
+    CommandWorkerClaimV1Params, CommandWorkerRefusalV1, CommandWorkerResultV1,
+    CommandWorkerResultV1ParamsOutcome, CommonIdV1, CommonQueueTaskStateV1, CommonUlidV1,
+    CommonWorkdirAliasV1, RecordQueueTaskV2Attempts, RecordQueueTaskV3, RecordTaskQueueV1,
 };
 use serde::Deserialize;
 
@@ -160,6 +160,21 @@ pub enum WorkerRefusal {
     NotHolder,
     LeaseExpired,
     LeaseEnded,
+}
+
+pub fn refusal_code(refusal: WorkerRefusal) -> CommandWorkerRefusalV1 {
+    use CommandWorkerRefusalV1 as Code;
+    match refusal {
+        WorkerRefusal::RoleDisabled => Code::RoleDisabled,
+        WorkerRefusal::UnknownWorker => Code::UnknownWorker,
+        WorkerRefusal::RevokedWorker => Code::RevokedWorker,
+        WorkerRefusal::QueueUnavailable => Code::QueueUnavailable,
+        WorkerRefusal::Conflict => Code::Conflict,
+        WorkerRefusal::LeaseIdInUse => Code::LeaseIdInUse,
+        WorkerRefusal::NotHolder => Code::NotHolder,
+        WorkerRefusal::LeaseExpired => Code::LeaseExpired,
+        WorkerRefusal::LeaseEnded => Code::LeaseEnded,
+    }
 }
 
 /// `signer` is the device whose key verified the signature of `claim`.

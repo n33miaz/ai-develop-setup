@@ -7,7 +7,7 @@ use ads_contracts::{
 };
 use ads_core::worker::{
     ClaimDecision, DEFAULT_POLICY, GrantInputs, Lease, LeaseEnd, MainState, NextStep,
-    ResultDecision, Worker, WorkerPolicy, WorkerRefusal, decide_claim, decide_result,
+    ResultDecision, Worker, WorkerPolicy, WorkerRefusal, decide_claim, decide_result, refusal_code,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +15,27 @@ const NOW: u64 = 1_000_000;
 const LEASE_SECS: u64 = 600;
 const BASE: &str = "abababababababababababababababababababab";
 const HEAD: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+#[test]
+fn every_worker_refusal_maps_to_a_closed_remote_code() {
+    use ads_contracts::CommandWorkerRefusalV1 as Code;
+
+    let cases = [
+        (WorkerRefusal::RoleDisabled, Code::RoleDisabled),
+        (WorkerRefusal::UnknownWorker, Code::UnknownWorker),
+        (WorkerRefusal::RevokedWorker, Code::RevokedWorker),
+        (WorkerRefusal::QueueUnavailable, Code::QueueUnavailable),
+        (WorkerRefusal::Conflict, Code::Conflict),
+        (WorkerRefusal::LeaseIdInUse, Code::LeaseIdInUse),
+        (WorkerRefusal::NotHolder, Code::NotHolder),
+        (WorkerRefusal::LeaseExpired, Code::LeaseExpired),
+        (WorkerRefusal::LeaseEnded, Code::LeaseEnded),
+    ];
+
+    for (refusal, code) in cases {
+        assert_eq!(refusal_code(refusal), code);
+    }
+}
 
 fn id(text: &str) -> CommonIdV1 {
     CommonIdV1::new(text).unwrap()

@@ -418,6 +418,7 @@ Quando `config_directory` está presente, o registro contém caminho do usuário
 | `urn:ads:command:worker.claim:1` | Um segundo computador do mesmo dono pede no máximo uma tarefa de uma fila. Só origem remota; a identidade é o aparelho que assinou ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). |
 | `urn:ads:command:worker.claim.response:1` | A concessão com prazo, sem caminho nem credencial, ou `null` se não há tarefa. `replayed` marca a mesma concessão devolvida de novo. |
 | `urn:ads:command:worker.result:1` | Encerra a concessão, com o commit entregue ou o motivo da falha numa lista fechada. A resposta é `command.response:2`. |
+| `urn:ads:command:worker.refusal:1` | Código de recusa remoto fechado para `worker.claim:1` e `worker.result:1`, sem mensagem, identidade, fila, caminho ou conteúdo da tarefa. |
 
 ### API local
 
