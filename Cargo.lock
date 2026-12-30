@@ -40,6 +40,7 @@ dependencies = [
  "ads-contracts",
  "ads-core",
  "ads-private-dir",
+ "serde",
  "serde_json",
  "toml",
 ]

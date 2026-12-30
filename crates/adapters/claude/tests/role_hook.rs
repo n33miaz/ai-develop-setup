@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 
 use ads_core::role_check::event::{RoleEvent, summarize};
 use ads_core::role_check::policy::{Mode, Role, Rule};
+#[cfg(unix)]
+use ads_private_dir::{ControlDir, Identity};
 use serde_json::{Value, json};
 
 /// The printed answer and the error text of one call; the exit code must be 0.
@@ -24,6 +26,20 @@ fn run(args: &[&str], payload: &[u8]) -> (Option<Value>, String) {
     let answer = (!output.stdout.is_empty())
         .then(|| serde_json::from_slice(&output.stdout).expect("answer is JSON"));
     (answer, String::from_utf8(output.stderr).unwrap())
+}
+
+fn run_summary(args: &[&str]) -> (bool, Option<Value>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ads-role-hook"))
+        .args(args)
+        .output()
+        .unwrap();
+    let summary = (!output.stdout.is_empty())
+        .then(|| serde_json::from_slice(&output.stdout).expect("summary is JSON"));
+    (
+        output.status.success(),
+        summary,
+        String::from_utf8(output.stderr).unwrap(),
+    )
 }
 
 fn call(tool: &str, input: Value) -> Vec<u8> {
@@ -185,6 +201,7 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0.join("events").join(LOG));
         let _ = fs::remove_file(self.0.join("instructions.toml"));
+        let _ = fs::remove_file(self.0.join("summary-policy.toml"));
         for folder in ["events", "restricted", "work", ""] {
             let _ = fs::remove_dir(self.0.join(folder));
         }
@@ -406,6 +423,114 @@ fn escaped_folder_changes_and_names_are_not_recorded() {
         assert_eq!(error, "", "{command}");
         assert_eq!(sandbox.log(), "", "{command}");
     }
+}
+
+#[test]
+fn summary_of_a_missing_log_is_empty_and_uses_policy_days() {
+    let sandbox = Sandbox::new("summary-empty");
+    let (success, summary, error) =
+        run_summary(&["--summary", "--events", &sandbox.path("events")]);
+    assert!(success, "{error}");
+    assert_eq!(summary.unwrap(), json!({"days": 7, "counts": []}));
+
+    let policy = sandbox.0.join("summary-policy.toml");
+    let text = include_str!("../../../../defaults/role-check.toml")
+        .replace("summary_days = 7", "summary_days = 3");
+    fs::write(&policy, text).unwrap();
+    let (success, summary, error) = run_summary(&[
+        "--summary",
+        "--events",
+        &sandbox.path("events"),
+        "--policy",
+        policy.to_str().unwrap(),
+    ]);
+    assert!(success, "{error}");
+    assert_eq!(summary.unwrap()["days"], 3);
+}
+
+#[test]
+fn summary_rejects_bad_event_paths_and_days_without_exposing_paths() {
+    let cases: [&[&str]; 8] = [
+        &["--summary"],
+        &["--summary", "--events", "relative"],
+        &["--summary", "--events", "//server/share"],
+        &["--summary", "--events", "absolute", "--days", "0"],
+        &["--summary", "--events", "absolute", "--days", "3651"],
+        &["--summary", "--events", "absolute", "--events", "absolute"],
+        &[
+            "--summary",
+            "--events",
+            "absolute",
+            "--days",
+            "7",
+            "--days",
+            "8",
+        ],
+        &[
+            "--summary",
+            "--policy",
+            "policy.toml",
+            "--policy",
+            "other.toml",
+            "--events",
+            "absolute",
+        ],
+    ];
+    for args in cases {
+        let (success, summary, error) = run_summary(args);
+        assert!(!success, "{args:?}");
+        assert!(summary.is_none(), "{args:?}");
+        assert!(
+            !error.contains("absolute") && !error.contains("relative") && !error.contains("server"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn summary_counts_recorded_events_and_excludes_events_outside_days() {
+    let sandbox = Sandbox::new("summary-window");
+    let folder = PathBuf::from(sandbox.path("events"));
+    let identity = Identity::current().unwrap();
+    drop(ControlDir::open(&folder, &identity).unwrap());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let recent = RoleEvent {
+        at: now,
+        role: Role::Worker,
+        rule: Rule::Publish,
+        mode: Mode::Deny,
+        fragment: String::new(),
+    };
+    let old = RoleEvent {
+        at: now - 10 * 86_400,
+        ..recent.clone()
+    };
+    let contents = [recent, old]
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(folder.join(LOG), format!("{contents}\n")).unwrap();
+
+    let (success, summary, error) = run_summary(&[
+        "--summary",
+        "--events",
+        &sandbox.path("events"),
+        "--days",
+        "7",
+    ]);
+    assert!(success, "{error}");
+    let summary = summary.unwrap();
+    assert_eq!(summary["days"], 7);
+    assert_eq!(summary["counts"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["counts"][0]["role"], "worker");
+    assert_eq!(summary["counts"][0]["rule"], "publish");
+    assert_eq!(summary["counts"][0]["mode"], "deny");
+    assert_eq!(summary["counts"][0]["count"], 1);
 }
 
 #[test]

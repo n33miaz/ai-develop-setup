@@ -7,8 +7,10 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ads_core::role_check::event::{Folder, RoleEvent, Subject, folder_word};
+use ads_core::role_check::event::{Folder, RoleEvent, Subject, folder_word, summarize};
+use ads_core::role_check::policy::{Mode, Role, Rule};
 use ads_private_dir::{ControlDir, Identity, is_network_path};
+use serde::Serialize;
 
 use crate::compaction_hook::{join, resolve, restricted_folders};
 use crate::role_hook::{Answer, Settings, Target};
@@ -18,6 +20,121 @@ const FILE_NAME: &str = "role-events.jsonl";
 const MAX_WORDS: usize = 1000;
 const ATTEMPTS: u32 = 40;
 const PAUSE: Duration = Duration::from_millis(5);
+const MAX_SUMMARY_BYTES: u64 = 8 << 20;
+
+/// The bounded counts for one role, rule and mode in a summary window.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct RoleEventCount {
+    pub role: Role,
+    pub rule: Rule,
+    pub mode: Mode,
+    pub count: u64,
+}
+
+/// A summary of the event log over the requested number of days.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct RoleEventSummary {
+    pub days: u32,
+    pub counts: Vec<RoleEventCount>,
+}
+
+/// Why a summary could not be read. It never carries a path or event contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryError {
+    Folder,
+    File,
+    TooLarge,
+    InvalidEvent,
+}
+
+/// Reads and summarizes the private event log without allowing an unbounded read.
+pub fn summarize_dir(folder: &Path, now: i64, days: u32) -> Result<RoleEventSummary, SummaryError> {
+    if !(1..=3650).contains(&days) || !folder.is_absolute() || is_network_path(folder) {
+        return Err(SummaryError::Folder);
+    }
+    let folder = Identity::current()
+        .and_then(|local| ControlDir::open(folder, &local))
+        .map_err(|_| SummaryError::Folder)?;
+    let file = match folder.open_private_file(FILE_NAME) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(RoleEventSummary {
+                days,
+                counts: Vec::new(),
+            });
+        }
+        Err(_) => return Err(SummaryError::File),
+    };
+    if file.metadata().map_err(|_| SummaryError::File)?.len() > MAX_SUMMARY_BYTES {
+        return Err(SummaryError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SUMMARY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SummaryError::File)?;
+    if bytes.len() as u64 > MAX_SUMMARY_BYTES {
+        return Err(SummaryError::TooLarge);
+    }
+    summarize_bytes(&bytes, now, days)
+}
+
+fn summarize_bytes(bytes: &[u8], now: i64, days: u32) -> Result<RoleEventSummary, SummaryError> {
+    let mut events = Vec::new();
+    for line in bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        events.push(
+            serde_json::from_slice::<RoleEvent>(line).map_err(|_| SummaryError::InvalidEvent)?,
+        );
+    }
+    let counts = summarize(&events, now, days)
+        .into_iter()
+        .map(|((role, rule, mode), count)| RoleEventCount {
+            role,
+            rule,
+            mode,
+            count,
+        })
+        .collect();
+    Ok(RoleEventSummary { days, counts })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarizes_recorded_lines_within_the_window() {
+        let recent = RoleEvent {
+            at: 950_000,
+            role: Role::Worker,
+            rule: Rule::Publish,
+            mode: Mode::Deny,
+            fragment: String::new(),
+        };
+        let old = RoleEvent {
+            at: 0,
+            ..recent.clone()
+        };
+        let bytes = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&recent).unwrap(),
+            serde_json::to_string(&old).unwrap()
+        );
+        let summary = summarize_bytes(bytes.as_bytes(), 1_000_000, 1).unwrap();
+        assert_eq!(summary.days, 1);
+        assert_eq!(
+            summary.counts,
+            [RoleEventCount {
+                role: Role::Worker,
+                rule: Rule::Publish,
+                mode: Mode::Deny,
+                count: 1
+            }]
+        );
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct LogOptions {
