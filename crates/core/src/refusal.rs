@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, de};
 use crate::budget::BudgetDecision;
 use crate::device::{DeviceRefusal, check_owner_device};
 use crate::handoff::{Consent, ConsentError, Decision, HandoffPolicy, check_consent_record};
-use crate::handoff_proposal::{ProposalError, SessionState};
+use crate::handoff_proposal::{CheckedDocument, ProposalError, SessionState};
 use crate::routing::{self, Candidate, QuotaObservation, Route, RoutingPolicy, TaskProfile};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/refusal.toml");
@@ -71,6 +71,8 @@ pub struct Offer {
     pub owner_id: CommonIdV1,
     pub trigger: Trigger,
     pub kind: Kind,
+    /// The record of the handoff must refer to this document.
+    pub document: CheckedDocument,
     pub alternatives: Vec<Alternative>,
 }
 
@@ -89,6 +91,8 @@ pub enum AcceptError {
     /// The route about to start is not the one the device accepted.
     OtherRoute,
     NotOffered,
+    /// The record refers to a state document other than the one checked for the offer.
+    OtherDocument,
     Record(ConsentError),
     Policy,
 }
@@ -105,6 +109,7 @@ impl fmt::Display for AcceptError {
             Self::NoChoice => f.write_str("the acceptance names no alternative"),
             Self::OtherRoute => f.write_str("the chosen alternative is not the accepted one"),
             Self::NotOffered => f.write_str("the accepted alternative was not offered"),
+            Self::OtherDocument => f.write_str("the record names another state document"),
             Self::Record(error) => write!(f, "the record does not match the acceptance: {error}"),
             Self::Policy => f.write_str("the handoff policy does not allow the handoff"),
         }
@@ -223,13 +228,14 @@ impl RefusalPolicy {
         if alternatives.is_empty() {
             return Ok(None);
         }
-        state.check(handoff)?;
+        let document = state.check(handoff)?;
         Ok(Some(Offer {
             handoff_id,
             source_session_id: last.session_id.clone(),
             owner_id,
             trigger: Trigger::ModelRefusal,
             kind: last.kind,
+            document,
             alternatives: alternatives
                 .into_iter()
                 .map(|candidate| Alternative {
@@ -244,7 +250,8 @@ impl RefusalPolicy {
 impl Offer {
     /// Returns the route of `choice` only when `consent` is the acceptance of this handoff by a
     /// device of the lineage owner and names `choice`, one of the offered alternatives.
-    /// The record must identify this acceptance, its owner, trigger and channel.
+    /// The record must identify this acceptance, its owner, trigger and channel, and the state
+    /// document checked for the offer.
     /// `owner_at` reads the device registry at the instant of the acceptance, as the queue replay
     /// does: a device of another owner, an unknown or revoked device, an agent and the daemon
     /// cannot accept.
@@ -281,6 +288,9 @@ impl Offer {
         }
         check_consent_record(record, &self.owner_id, consent, handoff)
             .map_err(AcceptError::Record)?;
+        if !self.document.is_named_by(record) {
+            return Err(AcceptError::OtherDocument);
+        }
         if accepted != choice {
             return Err(AcceptError::OtherRoute);
         }
