@@ -493,7 +493,7 @@ fn summary_counts_recorded_events_and_excludes_events_outside_days() {
     let sandbox = Sandbox::new("summary-window");
     let folder = PathBuf::from(sandbox.path("events"));
     let identity = Identity::current().unwrap();
-    drop(ControlDir::open(&folder, &identity).unwrap());
+    let control = ControlDir::open(&folder, &identity).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -514,7 +514,8 @@ fn summary_counts_recorded_events_and_excludes_events_outside_days() {
         .map(|event| serde_json::to_string(event).unwrap())
         .collect::<Vec<_>>()
         .join("\n");
-    fs::write(folder.join(LOG), format!("{contents}\n")).unwrap();
+    let mut log = control.lock_file(LOG).unwrap();
+    log.write_all(format!("{contents}\n").as_bytes()).unwrap();
 
     let (success, summary, error) = run_summary(&[
         "--summary",
