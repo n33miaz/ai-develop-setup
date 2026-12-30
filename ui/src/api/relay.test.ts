@@ -211,6 +211,13 @@ describe('relay client', () => {
     }
   })
 
+  it.each([NaN, Infinity, 1e16, 0])('uses the default validity for invalid TTL %s', async (envelopeTtlMs) => {
+    vi.useFakeTimers({ now: new Date('2030-01-02T03:04:05Z') })
+    const { client, session } = await connected({ envelopeTtlMs })
+    client.send(inbox()).catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(session.envelopes[0]?.expires_at).toBe('2030-01-02T03:05:05.000Z')
+  })
   it('signs and seals one command at a time, in the order of the calls', async () => {
     const { client, session } = await connected()
     const first = inbox()

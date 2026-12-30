@@ -60,7 +60,13 @@ export function createRelayCoreClient({
   reconnectOnDrop = true,
   ...settings
 }: RelayClientOptions): CoreClient {
-  const route = { device, peer, envelopeTtlMs }
+  const maxEnvelopeTtlMs = 8_640_000_000_000_000 - Date.now()
+  const validEnvelopeTtlMs = Number.isSafeInteger(envelopeTtlMs) &&
+    envelopeTtlMs >= 1 &&
+    envelopeTtlMs <= maxEnvelopeTtlMs
+      ? envelopeTtlMs
+      : 60_000
+  const route = { device, peer, envelopeTtlMs: validEnvelopeTtlMs }
   return readOnlyRemoteClient(
     createCoreClient(() => new RelaySocket(openChannel, route), { ...settings, reconnectOnDrop }),
   )
