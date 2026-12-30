@@ -250,11 +250,11 @@ export function createCoreClient(
           reject(unavailable())
           return
         }
-        const fail = (closed = false) => {
+        const fail = (retry?: boolean) => {
           if (socket !== current) return
-          const retry = reconnectOnDrop && (closed || state === 'connected')
+          const shouldReconnect = reconnectOnDrop && (retry ?? state === 'connected')
           disconnect()
-          if (retry) void client.connect(true).catch(() => undefined)
+          if (shouldReconnect) void client.connect(true).catch(() => undefined)
         }
         current.addEventListener('close', () => {
           fail(true)
@@ -268,7 +268,8 @@ export function createCoreClient(
             reason === 'retry_exhausted'
           ) {
             disconnect(reason)
-          } else fail()
+          } else if (reason === 'terminal') fail(false)
+          else fail()
         })
         current.addEventListener('open', () => {
           if (socket !== current) return
@@ -290,7 +291,7 @@ export function createCoreClient(
               else fail()
             },
             () => {
-              fail()
+              fail(false)
             },
           )
         })
@@ -314,7 +315,7 @@ export function createCoreClient(
           )
             return
           if (!isServerMessage(value)) {
-            fail()
+            fail(false)
             return
           }
           if ('jsonrpc' in value) {
@@ -323,7 +324,7 @@ export function createCoreClient(
             if ('error' in response) {
               response.error = { code: response.error.code, message: 'command rejected' }
             } else if (request && !isResponseTo(request.method, response)) {
-              fail()
+              fail(false)
               return
             }
             pending.delete(response.id)
@@ -336,7 +337,7 @@ export function createCoreClient(
               if (shared.listeners.size === 0) {
                 endStream(shared)
               } else if (!isSubscriptionEndCode(code)) {
-                fail()
+                fail(false)
                 return
               } else {
                 endStream(shared, code)
@@ -350,7 +351,7 @@ export function createCoreClient(
               event.seq < 1 ||
               typeof event.stream !== 'string'
             ) {
-              fail()
+              fail(false)
               return
             }
             const shared = streams.get(event.stream)
@@ -360,7 +361,7 @@ export function createCoreClient(
             for (const listener of [...shared.listeners]) {
               if (state !== 'connected' || !shared.listeners.has(listener)) continue
               if (!deliver(listener, event)) {
-                fail()
+                fail(false)
                 return
               }
             }

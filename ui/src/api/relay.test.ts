@@ -253,13 +253,14 @@ describe('relay client', () => {
     })
 
     it('disconnects when the answer has the shape of another query', async () => {
-      const { client, session } = await connected()
+      const { client, openChannel, session } = await connected()
       const query = newCommand('inbox.get')
       const answer = client.send(query)
       await sent(session, 1)
       session.deliver(configured(query.id))
       await expect(answer).rejects.toMatchObject({ code: 'not_connected' })
       expect(client.getState()).toBe('disconnected')
+      expect(openChannel).toHaveBeenCalledOnce()
     })
 
     it('times out a query and drops its late answer', async () => {
@@ -377,7 +378,9 @@ describe('relay client', () => {
     })
 
     it('fails the open queries on a drop and reconnects with a new session', async () => {
-      const { client, session, latest } = await connected()
+      const { client, openChannel, session, latest } = await connected({
+        reconnectOnDrop: false,
+      })
       const generation = client.getGeneration()
       const lost = inbox()
       const answer = client.send(lost)
@@ -387,6 +390,7 @@ describe('relay client', () => {
       await expect(answer).rejects.toMatchObject({ code: 'not_connected' })
       expect(client.getState()).toBe('disconnected')
       expect(session.close).toHaveBeenCalledOnce()
+      expect(openChannel).toHaveBeenCalledOnce()
 
       await client.connect()
       expect(client.getGeneration()).toBe(generation + 1)
@@ -420,11 +424,12 @@ describe('relay client', () => {
       ['sign', ({ sign }, error) => sign.mockRejectedValueOnce(error)],
       ['send', ({ send }, error) => send.mockRejectedValueOnce(error)],
     ])('disconnects when the channel fails to %s', async (_, breakStep) => {
-      const { client, session } = await connected()
+      const { client, openChannel, session } = await connected()
       breakStep(session, new Error('channel failure'))
       await expect(client.send(inbox())).rejects.toMatchObject({ code: 'not_connected' })
       expect(client.getState()).toBe('disconnected')
       expect(session.close).toHaveBeenCalledOnce()
+      expect(openChannel).toHaveBeenCalledOnce()
     })
 
     it('sends nothing when it disconnects while a command is being signed', async () => {

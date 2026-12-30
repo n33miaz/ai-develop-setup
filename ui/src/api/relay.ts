@@ -119,7 +119,7 @@ class RelaySocket extends EventTarget implements CoreSocket {
   }
 
   private fail() {
-    if (!this.closed) this.dispatchEvent(new Event('error'))
+    if (!this.closed) this.dispatchEvent(new CustomEvent('error', { detail: 'terminal' }))
   }
 
   private async transmit(command: CommandRequestV1) {
