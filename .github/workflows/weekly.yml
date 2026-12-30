@@ -54,6 +54,30 @@ jobs:
         working-directory: ${{ matrix.package }}
         run: npm audit --audit-level=high
 
+  store-lock:
+    name: store-lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar a versão fixada em rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Compilar os testes do armazenamento
+        run: cargo test --locked -p ads-memory --test store --no-run
+      # O segundo teste solta outras travas enquanto o primeiro olha a dele, a condição em que a falha aparecia.
+      - name: Repetir o teste de trava 50 vezes
+        shell: bash
+        run: |
+          for attempt in $(seq 50); do
+            echo "attempt $attempt"
+            cargo test --locked -p ads-memory --test store -- --exact \
+              opening_twice_keeps_the_locks_of_the_first a_held_lock_is_seen_while_others_are_released | tee lock.log
+            # Um filtro que não acha os testes passa sem rodar nada.
+            grep -q "test result: ok. 2 passed" lock.log
+          done
+
   codeql:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest
