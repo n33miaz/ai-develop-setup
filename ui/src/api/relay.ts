@@ -36,6 +36,8 @@ export interface RelayClientOptions extends Pick<
   WsClientOptions,
   'answerTimeoutMs' | 'replayEvents' | 'replayBytes'
 > {
+  /** Reconecta com uma sessão nova após a queda do canal (padrão `true`). */
+  reconnectOnDrop?: boolean
   /** Abre um canal com sessão nova; chamado a cada `connect`. Rejeita quando não há rede. */
   openChannel: (events: ChannelEvents) => Promise<SealedChannel>
   /** Identificador opaco deste aparelho no relé. */
@@ -47,18 +49,21 @@ export interface RelayClientOptions extends Pick<
 }
 
 /**
- * Cliente do núcleo pelo relé, só leitura. Uma queda leva a `disconnected`; quem usa decide quando
- * chamar `connect` de novo.
+ * Cliente do núcleo pelo relé, só leitura. Uma queda reconecta por padrão com uma sessão nova;
+ * `reconnectOnDrop: false` deixa a decisão de chamar `connect` novamente para quem usa.
  */
 export function createRelayCoreClient({
   openChannel,
   device,
   peer,
   envelopeTtlMs = 60_000,
+  reconnectOnDrop = true,
   ...settings
 }: RelayClientOptions): CoreClient {
   const route = { device, peer, envelopeTtlMs }
-  return readOnlyRemoteClient(createCoreClient(() => new RelaySocket(openChannel, route), settings))
+  return readOnlyRemoteClient(
+    createCoreClient(() => new RelaySocket(openChannel, route), { ...settings, reconnectOnDrop }),
+  )
 }
 
 type Route = Required<Pick<RelayClientOptions, 'device' | 'peer' | 'envelopeTtlMs'>>
@@ -114,7 +119,7 @@ class RelaySocket extends EventTarget implements CoreSocket {
   }
 
   private fail() {
-    if (!this.closed) this.dispatchEvent(new Event('error'))
+    if (!this.closed) this.dispatchEvent(new CustomEvent('error', { detail: 'terminal' }))
   }
 
   private async transmit(command: CommandRequestV1) {
