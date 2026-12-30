@@ -84,3 +84,34 @@ fn each_setting_changes_what_is_written() {
     settings.enabled = false;
     assert_eq!(enable("{}", &settings), Ok(None));
 }
+
+#[test]
+fn command_must_be_a_bare_cross_shell_name() {
+    for command in [
+        "ads-status-line; other",
+        "ads-status-line && evil",
+        "ads-status-line #",
+        "ads-status-line\nid",
+        "ads-status-line\tflag",
+        "ads-status-line --flag",
+        "  ads-status-line  ",
+        "'ads-status-line'",
+        "\"ads-status-line\"",
+        "dir/ads-status-line",
+        "dir\\ads-status-line",
+        ".",
+        "..",
+        "-ads-status-line",
+        "_ads-status-line",
+    ] {
+        let settings = StatusLine {
+            enabled: true,
+            command: command.to_owned(),
+        };
+        assert_eq!(
+            enable("{}", &settings),
+            Err(KeyError::InvalidRequest),
+            "accepted invalid command {command:?}"
+        );
+    }
+}
