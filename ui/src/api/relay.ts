@@ -72,23 +72,17 @@ export function createRelayCoreClient({
   ...settings
 }: RelayClientOptions): CoreClient {
   const maxEnvelopeTtlMs = 8_640_000_000_000_000 - Date.now()
-  const validEnvelopeTtlMs = Number.isSafeInteger(envelopeTtlMs) &&
-    envelopeTtlMs >= 1 &&
-    envelopeTtlMs <= maxEnvelopeTtlMs
+  const validEnvelopeTtlMs =
+    Number.isSafeInteger(envelopeTtlMs) && envelopeTtlMs >= 1 && envelopeTtlMs <= maxEnvelopeTtlMs
       ? envelopeTtlMs
       : 60_000
   const answerTimeoutMs = settings.answerTimeoutMs ?? 10_000
   const route = { device, peer, envelopeTtlMs: validEnvelopeTtlMs }
   return readOnlyRemoteClient(
-    createCoreClient(
-      () =>
-        new RelaySocket(
-          openChannel,
-          route,
-          answerTimeoutMs,
-        ),
-      { ...settings, reconnectOnDrop },
-    ),
+    createCoreClient(() => new RelaySocket(openChannel, route, answerTimeoutMs), {
+      ...settings,
+      reconnectOnDrop,
+    }),
   )
 }
 
@@ -138,9 +132,7 @@ class RelaySocket extends EventTarget implements CoreSocket {
 
   send(text: string) {
     const command = JSON.parse(text) as CommandRequestV1
-    const deadline = EXPIRING.has(command.method)
-      ? Date.now() + this.answerTimeoutMs
-      : undefined
+    const deadline = EXPIRING.has(command.method) ? Date.now() + this.answerTimeoutMs : undefined
     this.outgoing = this.outgoing
       .then(() => this.transmit(command, deadline))
       .catch(() => {
