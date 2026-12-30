@@ -78,6 +78,7 @@ pub enum ScanOutcome {
         version: String,
     },
     /// `reported` and `accepted` hold finding ids; every reported id must be accepted.
+    /// An empty `reported` is a scan that did not complete: a clean one is `Safe`.
     Findings {
         integration: String,
         version: String,
@@ -109,6 +110,7 @@ pub enum Blocker {
     ScanIntegrationMismatch,
     ScanVersionMismatch,
     ScanFindingsUnaccepted,
+    ScanWithoutFindings,
     RestrictedProfile,
     ClaudeOnly,
     ExistingStatusLine,
@@ -164,9 +166,12 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if let ScanOutcome::Findings {
         reported, accepted, ..
     } = &req.scan
-        && !reported.is_subset(accepted)
     {
-        blockers.push(Blocker::ScanFindingsUnaccepted);
+        if reported.is_empty() {
+            blockers.push(Blocker::ScanWithoutFindings);
+        } else if !reported.is_subset(accepted) {
+            blockers.push(Blocker::ScanFindingsUnaccepted);
+        }
     }
     if req.restricted_profile {
         blockers.push(Blocker::RestrictedProfile);
@@ -389,6 +394,18 @@ maintenance_notice = ""
             decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanFindingsUnaccepted])
         );
+    }
+
+    #[test]
+    fn scan_without_reported_items_blocks() {
+        for accepted in [&[][..], &["f1"][..]] {
+            let mut r = req("a", "1.0.0");
+            r.scan = findings(&[], accepted);
+            assert_eq!(
+                accept(&reg(), &r),
+                Decision::Blocked(vec![Blocker::ScanWithoutFindings])
+            );
+        }
     }
 
     #[test]
