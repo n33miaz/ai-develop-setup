@@ -183,7 +183,8 @@ Antigravity fica em `manual` sem configuração de troca.
 com `can_publish` sem `role`, a configuração é recusada na carga. Ler a chave não basta: a sessão não
 abre (`LaunchError::RoleHookMissing`) com um papel que o adaptador não consegue impor. O
 [Claude](../adapters/claude/README.md#abertura-com-papel) impõe todos, o
-[Codex](../adapters/codex/README.md#uso) só `audit` e o
+[Codex](../adapters/codex/README.md#uso) só `audit`, o
+[Copilot](../adapters/copilot/README.md#abertura-de-sessão) só `worker` e `audit` e o
 [Antigravity](../adapters/antigravity/README.md#uso) nenhum.
 
 `ProfileBinding` aplica a constante de ambiente do adaptador depois do filtro.

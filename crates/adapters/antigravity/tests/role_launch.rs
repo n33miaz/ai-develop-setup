@@ -71,3 +71,16 @@ fn headless_refusal_is_preserved_for_role_launches() {
     let config = build_config("role = 'worker'\nargs = ['--print', 'text']").unwrap();
     assert_eq!(open(&config), Err(LaunchError::Disabled));
 }
+
+#[test]
+fn open_params_cannot_skip_the_role() {
+    let plain = |keys: &str| {
+        let config = build_config(keys).unwrap();
+        open_params(&config, &request(), Vec::<(String, String)>::new(), &Files)
+    };
+    assert_eq!(plain("role = 'audit'"), Err(LaunchError::RoleHookMissing));
+    assert_eq!(
+        plain("role = 'worker'\ncan_publish = true"),
+        Err(LaunchError::RolePublishUnsupported)
+    );
+}

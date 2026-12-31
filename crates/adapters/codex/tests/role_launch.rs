@@ -103,3 +103,22 @@ fn publish_elevation_fails_closed() {
         Some(ConfigError::PublishWithoutRole)
     );
 }
+
+#[test]
+fn open_params_cannot_skip_the_role() {
+    let plain = |keys: &str| {
+        let config = build_config(keys).unwrap();
+        open_params(&config, &request(), Vec::<(String, String)>::new(), &Files)
+    };
+    let audit: Vec<String> = plain("role = 'audit'")
+        .unwrap()
+        .args
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(audit, ["--sandbox", "read-only"]);
+    assert_eq!(
+        plain("role = 'worker'\ncan_publish = true"),
+        Err(LaunchError::RolePublishUnsupported)
+    );
+}
