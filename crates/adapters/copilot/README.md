@@ -6,7 +6,7 @@ Adapta a ferramenta de linha de comando Copilot ao contrato do núcleo. Monta os
 
 `open_params` lê `[tools.copilot]` ([defaults/harnesses.toml](../../../defaults/harnesses.toml), desligada por padrão) e recusa argumentos de modo não interativo (`-p`, `--prompt`, `--acp`, `--server`, `--headless`). O token de publicação não chega à ferramenta pelo ambiente: a política de ambiente nega `GH_*`, `GITHUB_*` e `COPILOT_*`.
 
-`open_with_role` acrescenta as restrições documentadas pela ferramenta ([fontes e lacunas](../../../docs/tools.md#copilot-cli)). Com `worker` ou `audit`, recusa `program` que seja `.cmd` ou `.bat` e `args` com `--deny-tool`, `--additional-mcp-config` ou `--plugin-dir`. `can_publish = true` é recusado em qualquer papel. Não é um bloqueio completo: o login salvo pela própria ferramenta continua valendo.
+`open_with_role` acrescenta as restrições documentadas pela ferramenta ([fontes e lacunas](../../../docs/tools.md#copilot-cli)). Com `worker` ou `audit`, recusa `program` que seja `.cmd` ou `.bat` e `args` com `--deny-tool`, `--additional-mcp-config`, `--plugin-dir`, `--enable-mcp-server`, `--enable-all-github-mcp-tools`, `--add-github-mcp-tool`, `--add-github-mcp-toolset` ou `--config-dir`. `open_params` aplica as mesmas regras de papel. `can_publish = true` é recusado em qualquer papel. Não é um bloqueio completo: o login salvo pela própria ferramenta continua valendo.
 
 ## Linha de status
 

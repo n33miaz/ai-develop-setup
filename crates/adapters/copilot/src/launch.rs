@@ -6,8 +6,24 @@ pub use ads_core::tool_launch::{DiskProbe, LaunchError, Probe, process_env};
 use crate::CopilotConfig;
 
 /// The open parameters for a Copilot session, or why there are none. Configured arguments that
-/// select a non-interactive mode are refused with [`LaunchError::Disabled`].
+/// select a non-interactive mode are refused with [`LaunchError::Disabled`]. A configured role is
+/// applied exactly as by [`open_with_role`](crate::open_with_role).
 pub fn open_params<I, K, V>(
+    config: &CopilotConfig,
+    request: &CommandSessionOpenV1Params,
+    parent_env: I,
+    probe: &impl Probe,
+) -> Result<OpenParams, LaunchError>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<String>,
+    V: Into<String>,
+{
+    crate::open_with_role(config, request, parent_env, probe)
+}
+
+/// The parameters before any role restriction.
+pub(crate) fn unroled_params<I, K, V>(
     config: &CopilotConfig,
     request: &CommandSessionOpenV1Params,
     parent_env: I,

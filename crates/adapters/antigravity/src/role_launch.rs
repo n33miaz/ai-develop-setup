@@ -4,7 +4,8 @@ use ads_contracts::CommandSessionOpenV1Params;
 use ads_contracts::ContractPtyHostRequestV1SessionOpenParams as OpenParams;
 use ads_core::role_check::policy::Role;
 
-use crate::{AntigravityConfig, LaunchError, Probe, open_params};
+use crate::launch::unroled_params;
+use crate::{AntigravityConfig, LaunchError, Probe};
 
 /// Opens a session after enforcing the role restrictions supported by Antigravity.
 ///
@@ -21,7 +22,7 @@ where
     K: Into<String>,
     V: Into<String>,
 {
-    let params = open_params(config, request, parent_env, probe)?;
+    let params = unroled_params(config, request, parent_env, probe)?;
     let Some(session) = config.session() else {
         return Ok(params);
     };

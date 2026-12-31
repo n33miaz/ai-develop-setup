@@ -8,6 +8,7 @@ use ads_core::tool_launch::HostRules;
 
 const PROGRAM: &str = "/opt/copilot";
 const NO_MCP: &str = "--disable-builtin-mcps";
+const NO_COMPUTER_USE: &str = "--disable-mcp-server=computer-use";
 const WORKER_DENY: &str = "--deny-tool=shell(git push), shell(gh:*)";
 const AUDIT_DENY: &str = "--deny-tool=shell, write";
 
@@ -61,13 +62,19 @@ fn unroled_launch_is_unchanged() {
 #[test]
 fn worker_cannot_push_or_use_the_built_in_servers() {
     let config = build_config("role = 'worker'\nargs = ['--allow-all']");
-    assert_eq!(args(&config).unwrap(), [WORKER_DENY, NO_MCP, "--allow-all"]);
+    assert_eq!(
+        args(&config).unwrap(),
+        [WORKER_DENY, NO_MCP, NO_COMPUTER_USE, "--allow-all"]
+    );
 }
 
 #[test]
 fn audit_cannot_run_commands_or_write() {
     let config = build_config("role = 'audit'\nargs = ['--no-color']");
-    assert_eq!(args(&config).unwrap(), [AUDIT_DENY, NO_MCP, "--no-color"]);
+    assert_eq!(
+        args(&config).unwrap(),
+        [AUDIT_DENY, NO_MCP, NO_COMPUTER_USE, "--no-color"]
+    );
 }
 
 #[test]
@@ -98,6 +105,11 @@ fn restricted_roles_refuse_arguments_that_could_undo_the_restriction() {
             "--deny-tool",
             "--additional-mcp-config=@servers.json",
             "--plugin-dir=/plugins",
+            "--enable-mcp-server=github-mcp-server",
+            "--enable-all-github-mcp-tools",
+            "--add-github-mcp-tool=create_pull_request",
+            "--add-github-mcp-toolset",
+            "--config-dir=/alt",
         ] {
             let config = build_config(&format!("role = '{role}'\nargs = ['{arg}']"));
             assert_eq!(
@@ -157,4 +169,16 @@ fn non_interactive_arguments_are_refused() {
     }
     let config = build_config("args = ['--plan', '--plain-diff']");
     assert!(open(&config).is_ok());
+}
+
+#[test]
+fn open_params_cannot_skip_the_role() {
+    let plain = |config: &CopilotConfig| {
+        open_params(config, &request(), Vec::<(String, String)>::new(), &Files)
+    };
+    let audit = build_config("role = 'audit'");
+    assert_eq!(plain(&audit), open(&audit));
+    assert_eq!(plain(&audit).unwrap().args.len(), 3);
+    let publisher = build_config("role = 'worker'\ncan_publish = true");
+    assert_eq!(plain(&publisher), Err(LaunchError::RolePublishUnsupported));
 }

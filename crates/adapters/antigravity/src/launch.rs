@@ -8,7 +8,8 @@ use crate::AntigravityConfig;
 /// The open parameters for a Antigravity session, or why there are none. Takes only the Antigravity
 /// configuration; a request for another tool is still refused with
 /// [`LaunchError::UnknownHarness`]. Configured arguments that select the tool's headless mode are
-/// refused with [`LaunchError::Disabled`], since that mode is off.
+/// refused with [`LaunchError::Disabled`], since that mode is off. A configured role is applied
+/// exactly as by [`open_with_role`](crate::open_with_role).
 ///
 /// The two examples differ only in the configuration's tool, which a unit test checks: the
 /// first compiles, so the second fails only because the configuration is another tool's.
@@ -41,6 +42,21 @@ use crate::AntigravityConfig;
 /// }
 /// ```
 pub fn open_params<I, K, V>(
+    config: &AntigravityConfig,
+    request: &CommandSessionOpenV1Params,
+    parent_env: I,
+    probe: &impl Probe,
+) -> Result<OpenParams, LaunchError>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<String>,
+    V: Into<String>,
+{
+    crate::open_with_role(config, request, parent_env, probe)
+}
+
+/// The parameters before any role restriction.
+pub(crate) fn unroled_params<I, K, V>(
     config: &AntigravityConfig,
     request: &CommandSessionOpenV1Params,
     parent_env: I,
