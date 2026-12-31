@@ -1,0 +1,132 @@
+# Explainable assessment of a project folder (tools/project_assessment.py).
+# Folder exclusions, depth, entry and file size limits come from graph-scan.toml.
+
+[score]
+# Share of an item's weight earned by "partial". From 0 to 1.
+partial_credit = 0.5
+# What an item left out of the score changes for the next task.
+unknown_consequence = "not judged: check it by hand before the task"
+# Days a result stored under --out is reused while the base commit does not change.
+max_age_days = 7
+
+[limits]
+# Names listed in one item's evidence; the rest is counted.
+evidence_names = 3
+# Columns per printed line.
+width = 200
+# Pull requests read to tell which branches already have one.
+pull_requests = 1000
+
+[git]
+# The first that exists on origin, then locally, is the base branch; otherwise HEAD.
+base_branches = ["develop", "main", "master"]
+
+[scan]
+# Folders left out besides the ones graph-scan.toml skips: dependencies and build output.
+extra_skip_folders = [".venv", "venv", "__pycache__", "dist", "build", "vendor"]
+
+[tests]
+# Extensions counted as source files.
+source_extensions = ["rs", "py", "ts", "tsx", "js", "jsx", "mjs", "go", "java", "kt", "cs", "rb", "php", "swift", "c", "cc", "cpp", "ps1", "sh"]
+# Paths (relative, "/" separated; "*" also crosses folders) that make a source file a test.
+file_patterns = ["test_*", "*/test_*", "test-*", "*/test-*", "*_test.*", "*.test.*", "*.spec.*", "tests/*", "*/tests/*", "*/__tests__/*", "*Test.java", "*Tests.cs"]
+# Test files per non-test source file needed for "yes"; above zero and below it is "partial".
+ratio_yes = 0.2
+
+# A file whose name matches "file", and whose text matches "contains" when set, declares "command".
+commands = [
+  { file = "Cargo.toml", command = "cargo test" },
+  { file = "package.json", command = "npm test", contains = '"test"\s*:\s*"(?!echo \\"Error: no test specified)' },
+  { file = "go.mod", command = "go test ./..." },
+  { file = "pytest.ini", command = "pytest" },
+  { file = "pyproject.toml", command = "pytest", contains = '(?m)^\[tool\.pytest' },
+  { file = "tox.ini", command = "tox" },
+  { file = "test_*.py", command = "python -m unittest", contains = '(?m)^(import|from) unittest' },
+  { file = "Makefile", command = "make test", contains = '(?m)^test:' },
+  { file = "*Tests.csproj", command = "dotnet test" },
+  { file = "pom.xml", command = "mvn test" },
+  { file = "build.gradle*", command = "gradle test" },
+]
+
+[ci]
+# CI definitions, as paths relative to the project.
+files = [".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml", "azure-pipelines.yml", ".circleci/config.yml", "Jenkinsfile"]
+# A line that is not a comment and matches one of these runs tests.
+test_patterns = ['\b(cargo|go|dotnet|mvn|gradle|gradlew|make|tox)\b[^\n]*\b(test|nextest)\b', '\b(npm|pnpm|yarn|bun)\b[^\n]*\btest\b', '\b(pytest|vitest|jest|unittest|ctest|rspec|phpunit)\b']
+
+[instructions]
+# Instruction files for coding tools. Only their size is looked at.
+files = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"]
+# Smallest size in bytes that counts as "yes"; a smaller file is "partial".
+min_bytes = 200
+
+[loose_work]
+# Dirty or unpushed worktrees plus unmerged branches without a pull request: up to this many is "partial".
+partial_max = 3
+
+[redo]
+# A launch is one object of the --lanes file (JSON lines or a JSON array) with one of these names.
+name_fields = ["lane", "name", "frente"]
+# Objects with one of these fields are events about a launch, not launches.
+event_fields = ["event", "evento"]
+# Field compared with --lanes-project.
+project_fields = ["project", "projeto"]
+# Removed from a name before comparing, so that a relaunch is seen as the same work.
+strip_patterns = ['^(publish|publicar|fix-ci)-', '-n[0-9]+$']
+# Launches whose kind, or name, marks them as not delivery work.
+kind_fields = ["kind", "tipo"]
+ignore_kinds = ["review", "audit", "revisao", "auditoria"]
+ignore_patterns = ["review*", "audit*", "rev-*", "aud-*"]
+# Fewer launches than this say nothing.
+min_launches = 5
+# Highest share of repeated launches for "yes" and for "partial".
+yes_max = 0.1
+partial_max = 0.25
+
+[large_files]
+# A source file above this many bytes is large.
+max_bytes = 50000
+# Highest share of large source files for "partial".
+partial_max = 0.05
+
+# Items in printed order (the name is the title): weight, and what each status changes for the next task.
+[items.test_command_discoverable]
+weight = 3
+yes = "the task can name the command that proves the change"
+partial = "there are test files but no declared command: the task has to work out how to run them"
+no = "the task has no way to prove the change: add a test command first"
+[items.ci_runs_tests]
+weight = 3
+yes = "the pull request checks will run the tests"
+partial = "CI exists but no test step was recognised: run the tests before publishing"
+no = "nothing checks the pull request: run the tests locally and report the result"
+[items.base_branch_green]
+weight = 3
+yes = "a failure on the new branch can be blamed on the change"
+partial = "checks on the base are still running: wait before blaming a failure on the change"
+no = "the base already fails: fix it first or the task inherits the failure"
+[items.agent_instructions]
+weight = 2
+yes = "the task starts with the project rules"
+partial = "the instructions are very short: state the rules in the task"
+no = "the task must carry the project rules itself"
+[items.test_files_per_source_file]
+weight = 2
+yes = "there is likely an existing test to extend"
+partial = "tests are sparse: the task should add coverage for what it touches"
+no = "there is no test to extend: budget for the first one"
+[items.no_loose_work]
+weight = 2
+yes = "the task can start without colliding with unfinished work"
+partial = "look at the listed work before starting: it may overlap the task"
+no = "finish, publish or drop the loose work first: the task may redo or collide with it"
+[items.low_redo_rate]
+weight = 2
+yes = "launches rarely repeat"
+partial = "some work is launched again: check for earlier work before the task"
+no = "work is often launched again: check for earlier work and split the task smaller"
+[items.no_large_source_files]
+weight = 1
+yes = "files can be read whole"
+partial = "a few large files: read them in parts"
+no = "many large files: expect higher context cost and split work by area"
