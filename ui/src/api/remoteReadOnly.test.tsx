@@ -8,10 +8,10 @@ import { newCommand } from './command'
 import { createFakeCoreClient } from './fake'
 import { readOnlyRemoteClient } from './remoteReadOnly'
 
-async function connected() {
+async function connected(options?: { allowApprovals?: boolean }) {
   const core = createFakeCoreClient({ harnesses: ['tool-a'], workdir_aliases: ['docs'] })
   const send = vi.spyOn(core, 'send')
-  const client = readOnlyRemoteClient(core)
+  const client = readOnlyRemoteClient(core, options)
   await client.connect()
   return { client, send }
 }
@@ -48,6 +48,32 @@ describe('read-only remote client', () => {
       error: { code: REMOTE_ORIGIN_REFUSED },
     })
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('refuses approval.answer when approvals are explicitly disabled', async () => {
+    const { client, send } = await connected({ allowApprovals: false })
+    const command = newCommand('approval.answer')
+    await expect(client.send(command)).resolves.toMatchObject({
+      id: command.id,
+      error: { code: REMOTE_ORIGIN_REFUSED },
+    })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('forwards approval.answer when approvals are enabled and refuses other mutations', async () => {
+    const { client, send } = await connected({ allowApprovals: true })
+    const approval = newCommand('approval.answer')
+    await client.send(approval)
+    expect(send).toHaveBeenCalledExactlyOnceWith(approval)
+
+    for (const method of ['organize.apply', 'queue.add', 'session.open', 'future.method']) {
+      const command = newCommand(method)
+      await expect(client.send(command)).resolves.toMatchObject({
+        id: command.id,
+        error: { code: REMOTE_ORIGIN_REFUSED },
+      })
+    }
+    expect(send).toHaveBeenCalledExactlyOnceWith(approval)
   })
 
   it.each<[Locale, string, string]>([

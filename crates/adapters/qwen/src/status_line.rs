@@ -7,6 +7,12 @@ use serde_json::json;
 const DEFAULTS: &str = include_str!("../../../../defaults/qwen-status-line.toml");
 const KEY: &[&str] = &["ui", "statusLine"];
 
+fn is_bare_command_name(command: &str) -> bool {
+    let mut bytes = command.bytes();
+    matches!(bytes.next(), Some(byte) if byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusLine {
@@ -34,7 +40,7 @@ pub fn enable(document: &str, settings: &StatusLine) -> Result<Option<String>, K
     if !settings.enabled {
         return Ok(None);
     }
-    if settings.command.trim().is_empty() {
+    if !is_bare_command_name(&settings.command) {
         return Err(KeyError::InvalidRequest);
     }
     add_key(document, KEY, &settings.value())

@@ -164,13 +164,33 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
 | `--role` | `coordinator`, `worker`, `audit` ou `one_off`. | obrigatória |
 | `--can-publish` | `true` ou `false`. | `can_publish` da política |
 | `--policy` | Arquivo completo no formato de [`role-check.toml`](../../../defaults/role-check.toml), com caminho absoluto. | o arquivo do produto |
+| `--events` | Pasta do registro de eventos, com caminho absoluto. | sem registro |
+| `--instructions` | Arquivo completo no formato de [`instructions.toml`](../../../defaults/instructions.toml), com caminho absoluto, de onde vêm as `restricted_paths`. Obrigatória para registrar. | sem registro |
 
 - Regra em `deny` responde com `permissionDecision: "deny"` e a orientação; em `warn`,
   só com `additionalContext`, sem pular a confirmação do usuário. A resposta nomeia a
   regra, nunca o comando ou o caminho.
 - **Erro deixa passar.** Opção, política ou carga inválida ou acima de 16 MiB: stdout
   vazio, motivo no stderr e código 0.
-- Ainda não registra eventos. A resposta segue a
+- **Registro.** Com `--events` e `--instructions`, cada negação ou aviso acrescenta a
+  `role-events.jsonl`, na pasta dada, uma linha com o
+  [evento do núcleo](../../core/src/role_check/event.rs) em JSON (`at`, `role`, `rule`,
+  `mode`, `fragment`), que `summarize` conta. O trecho são as primeiras palavras do comando
+  ou a extensão do arquivo; o comando completo e os caminhos com separador não são gravados, e o trecho para no
+  `cd`, no `-C` e nas opções de pasta (antes delas, quando a pasta vem colada). Um nome solto em outra posição (`cat notas`) pode
+  ficar no trecho. A pasta é
+  criada privada do usuário, e uma pasta ou um arquivo que outra conta alcança, ou de rede,
+  é recusado. `--events` ou `--instructions` repetido ou sem valor desliga só o registro.
+  Falha no registro sai no stderr e não muda a resposta nem o código.
+- **Pastas restritas** não são registradas, sem aviso: pasta atual ou arquivo editado
+  dentro de uma delas (links resolvidos), e comando que nomeia o caminho ou o nome da
+  pasta, também com os escapes `\` e crase. Com pastas restritas configuradas, também não se registra:
+  carga sem `cwd` ou com um `cwd` relativo, incompleto ou inexistente, comando que muda de pasta (`cd`, `pushd`, `Set-Location`, `-C`,
+  `--git-dir` e semelhantes) e o que não se consegue resolver (caminho de rede).
+- **Limites do registro.** Um comando que chega a uma pasta restrita por variável, curinga,
+  aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
+  sem rotação.
+- A resposta segue a
   [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026. A
   recusa chegou ao agente numa sessão real da versão 2.1.358; o aviso (`warn`) ainda não
   foi exercitado.
@@ -192,6 +212,16 @@ sessão um papel e a permissão de publicar (padrão `false`); quem a pede não 
   daemon procura `ads-role-hook` na própria pasta, e o pacote do instalador ainda não o traz:
   ali, com papel, nenhuma sessão abre.
 
+## Linha de status
+
+`status_line::enable` e `disable` acrescentam e desfazem a chave `statusLine` num texto de
+`settings.json` recebido; nenhum arquivo é aberto e o daemon ainda não as chama. O comando é
+`ads-status-line --role <papel>`, com os limites de
+[`handoff-budget.toml`](../../../defaults/handoff-budget.toml); as escolhas ficam em
+[`claude-status-line.toml`](../../../defaults/claude-status-line.toml). Só os limites em tokens
+aparecem na linha: o de tamanho da transcrição não. Formato e fonte em
+[tools.md](../../../docs/tools.md).
+
 ## Testes
 
 `cargo test -p ads-adapter-claude -j 2` executa a suíte compartilhada de abertura
@@ -202,5 +232,6 @@ de caminhos, apelidos, modo e ferramenta. `tests/capture.rs` usa só cargas
 sintéticas: uma por evento, campos a mais, entradas inválidas, 2 MiB e erro sem o
 conteúdo da carga. Os `tests/compaction_hook*.rs` executam o programa do hook em pastas
 próprias, sem ler configuração de nenhuma ferramenta. `tests/role_hook.rs` executa o
-programa do hook de papel com cargas sintéticas, `tests/role_launch.rs` confere o registro
-dele na abertura e as recusas, e `tests/output_size.rs` executa o programa de tamanhos.
+programa do hook de papel e o registro de eventos com cargas sintéticas,
+`tests/role_launch.rs` confere o registro dele na abertura e as recusas, e
+`tests/output_size.rs` executa o programa de tamanhos.

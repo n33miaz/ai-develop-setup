@@ -197,6 +197,32 @@ fn never_reads_secret_files_nor_lists_secret_folders() {
     assert_eq!(*tree.listed.borrow(), [""]);
     assert_eq!(result.skipped.secrets, secrets.len() + 2);
     assert!(result.graph.edges.is_empty());
+    assert_eq!(
+        result
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a.md"]
+    );
+    let exported = serde_json::to_value(
+        ads_core::graph::to_record_graph_v1(&result.graph).expect("record graph conversion"),
+    )
+    .expect("record graph JSON");
+    let nodes = exported["nodes"].as_array().expect("exported nodes");
+    for secret in secrets {
+        for node in nodes {
+            for field in ["id", "source_path"] {
+                assert!(
+                    node[field]
+                        .as_str()
+                        .is_none_or(|value| !value.contains(secret)),
+                    "{secret} leaked into exported node field {field}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

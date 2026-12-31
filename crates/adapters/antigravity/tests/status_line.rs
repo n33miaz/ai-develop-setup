@@ -74,3 +74,30 @@ fn each_setting_changes_what_is_written() {
     settings.enabled = false;
     assert_eq!(enable("{}", &settings), Ok(None));
 }
+
+#[test]
+fn rejects_commands_that_are_not_bare_names() {
+    let mut settings = StatusLine::default();
+    for command in [
+        "ads-status-line; other",
+        "ads-status-line && evil",
+        "ads-status-line #",
+        "ads-status-line\nid",
+        "ads-status-line --flag",
+        "  ads-status-line  ",
+        "ads-status-line'",
+        "\"ads-status-line\"",
+        "dir/ads-status-line",
+        "dir\\ads-status-line",
+        ".",
+        "..",
+        "-ads-status-line",
+    ] {
+        settings.command = command.to_owned();
+        assert_eq!(
+            enable("{}", &settings),
+            Err(KeyError::InvalidRequest),
+            "accepted command {command:?}"
+        );
+    }
+}

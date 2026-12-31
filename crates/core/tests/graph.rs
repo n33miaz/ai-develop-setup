@@ -1,6 +1,6 @@
 use ads_core::graph::{
     DEFAULT_POLICY, Edge, EdgeKind, Entry, FileKind, Graph, GraphPolicy, LinkKind, NodeKind,
-    Omitted, Reference, Source, Target, build,
+    Omitted, Reference, Source, Target, build, to_record_graph_v1,
 };
 
 fn policy(nodes: usize, edges: usize, references: usize, opaque: &str) -> GraphPolicy {
@@ -53,6 +53,70 @@ fn has_edge(graph: &Graph, from: &str, to: &str, kind: EdgeKind) -> bool {
         to: position(graph, to),
         kind,
     })
+}
+
+#[test]
+fn exports_valid_graph_in_deterministic_contract_order() {
+    use ads_contracts::generated::record_graph_v1::{
+        RecordGraphV1, RecordGraphV1EdgesItemKind, RecordGraphV1NodesItemKind,
+    };
+
+    let reference = [to(LinkKind::Path, Target::File("z.md"))];
+    let graph = build(&open(), &[file("z.md", &[]), file("a.md", &reference)]);
+    let document = to_record_graph_v1(&graph).expect("contract conversion");
+    let json = serde_json::to_string(&document).expect("contract JSON");
+    let decoded: RecordGraphV1 = serde_json::from_str(&json).expect("schema invariants");
+
+    assert_eq!(decoded, document);
+    assert_eq!(
+        document
+            .nodes
+            .as_slice()
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a.md", "z.md"]
+    );
+    assert_eq!(
+        document.nodes.as_slice()[0].kind,
+        RecordGraphV1NodesItemKind::File
+    );
+    assert_eq!(
+        document.edges.as_slice()[0].kind,
+        RecordGraphV1EdgesItemKind::Path
+    );
+    assert_eq!(document.edges.as_slice()[0].from.get(), 0);
+    assert_eq!(document.edges.as_slice()[0].to.get(), 1);
+    assert_eq!(
+        document,
+        to_record_graph_v1(&graph).expect("repeat conversion")
+    );
+}
+
+#[test]
+fn exported_opaque_folder_has_no_children_or_leaked_paths() {
+    let graph = build(
+        &policy(100, 100, 20, "\"work/private\""),
+        &[
+            file("work/private/deep/secret.md", &[]),
+            file("work/open.md", &[]),
+        ],
+    );
+    let json = serde_json::to_string(&to_record_graph_v1(&graph).expect("contract conversion"))
+        .expect("contract JSON");
+
+    assert!(json.contains("work/private"));
+    assert!(!json.contains("deep"));
+    assert!(!json.contains("secret.md"));
+    let decoded: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+    let nodes = decoded["nodes"].as_array().expect("nodes");
+    let opaque = nodes
+        .iter()
+        .find(|node| node["kind"] == "opaque")
+        .expect("opaque node");
+    assert_eq!(opaque["source_path"], "work/private");
+    assert!(opaque.get("date").is_none());
+    assert!(opaque.get("size").is_none());
 }
 
 #[test]

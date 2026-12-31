@@ -18,6 +18,10 @@ se `args` trouxer `-p`, `--print` ou `--prompt`, com ou sem valor junto, `open_p
 abertura com `LaunchError::Disabled`. Qualquer argumento de um só hífen que comece com `-p` também
 é recusado. `--prompt-interactive` e `-i` continuam aceitos.
 
+`open_with_role` mantém essa validação. Papéis diferentes de `audit` usam os parâmetros normais;
+`audit` falha fechado com `LaunchError::RoleHookMissing`, pois não há flag de inicialização
+documentada que imponha somente leitura. `can_publish = true` é recusado.
+
 ## Linha de status
 
 `status_line::enable` e `status_line::disable` acrescentam e desfazem a chave `statusLine` do `~/.gemini/antigravity-cli/settings.json` ([formato e fonte](../../../docs/tools.md#antigravity)). Recebem e devolvem texto: nada aqui abre, grava nem copia arquivo, e nada os chama ainda. A gravação, com cópia e confirmação, depende da [ADR 0041](../../../docs/adr/0041-status-line-settings-writes.md), que segue proposta.

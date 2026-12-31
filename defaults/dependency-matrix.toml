@@ -121,9 +121,10 @@ allow = ["ads-contracts", "ads-e2e"]
 
 # Adaptadores: contratos e os tracos do nucleo; nunca outro adaptador.
 
+# A pasta privada é do registro de eventos do hook de papel.
 [crates.ads-adapter-claude]
 path = "crates/adapters/claude"
-allow = ["ads-contracts", "ads-core"]
+allow = ["ads-contracts", "ads-core", "ads-private-dir"]
 
 
 [crates.ads-adapter-codex]
@@ -134,6 +135,11 @@ allow = ["ads-contracts", "ads-core"]
 [crates.ads-adapter-antigravity]
 path = "crates/adapters/antigravity"
 allow = ["ads-contracts", "ads-core"]
+
+
+[crates.ads-adapter-copilot]
+path = "crates/adapters/copilot"
+allow = ["ads-core"]
 
 
 [crates.ads-adapter-qwen]

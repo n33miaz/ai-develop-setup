@@ -24,6 +24,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **`AGENTS.md`:** por padrão é lido só quando não existe `CLAUDE.md`, `.claude/CLAUDE.md` nem `CLAUDE.local.md` nesta pasta ou acima. Neste repositório o `CLAUDE.md` existe e importa o `AGENTS.md` (`@AGENTS.md`), então o `AGENTS.md` é lido pelo import. Uma configuração (`claude-md-and-agents-md`) lê os dois juntos.
 - **Não lidos:** `AGENTS.local.md`, `AGENTS.override.md` e o que está em `.agents/`.
 - **Import:** `@caminho`, relativo ao arquivo que importa, até quatro níveis. Import que sai da pasta de trabalho pede aprovação uma vez por projeto.
+- **Linha de status:** chave `statusLine` do `settings.json` (objeto `type: "command"` e `command`; há campos opcionais, como `padding`, que o produto não grava); o comando roda num shell e recebe JSON no stdin. Fonte: [Status line](https://code.claude.com/docs/en/statusline), consultada em 29/12/2026.
 - **Consequência aqui.** `CLAUDE.local.md` soma às regras deste repositório; não precisa repetir o `AGENTS.md`. Criar um `CLAUDE.local.md` não desliga o `AGENTS.md` neste repositório, porque ele chega pelo import do `CLAUDE.md`.
 
 ## Codex
@@ -72,6 +73,7 @@ Nenhuma das cinco lê `AGENTS.local.md`: o Claude Code diz isso explicitamente; 
 - **Junção:** combina as instruções de todos os arquivos aplicáveis e tira cópias idênticas do arquivo pessoal, das instruções do repositório e das de agente, mas "não define uma ordem geral de precedência"; a página pede para evitar conflitos. O comando `/instructions` lista os arquivos achados na sessão e liga ou desliga cada um. Mudança num arquivo só vale numa sessão nova ou retomada.
 - **Import:** `@` seguido de caminho relativo em `.github/copilot-instructions.md`, `AGENTS.md` e `CLAUDE.md`, inclusive dentro de arquivos referenciados. O arquivo precisa estar no repositório, ou na pasta de instruções pessoais; caminho absoluto e `~/` não carregam. Em `GEMINI.md` e `*.instructions.md` a referência não é expandida.
 - **Consequência aqui.** O Copilot CLI lê o `AGENTS.md` e também o `CLAUDE.md`, que importa o `AGENTS.md`: as regras podem entrar duas vezes no contexto. Como não há arquivo local de projeto, preferência pessoal vai no arquivo global, que soma. `/instructions` permite desligar o `AGENTS.md` numa sessão; quem faz isso sai das regras deste repositório.
+- **Linha de status:** chave `footer.showContextWindow` (booleano; item nativo do uso de contexto) em `~/.copilot/settings.json` (ou `COPILOT_HOME`), que aceita comentários (JSONC). Fonte: [Configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference), consultada em 2026-12-28; a página não cita versão nem mostra exemplo do objeto `footer`.
 - **Não verificado:** versão mínima para esse comportamento (1.0.120 era a última versão publicada do pacote `@github/copilot`, o da [página de instalação](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli), na data da consulta); se a remoção de cópias idênticas acontece depois de expandir os imports; leitura de `CLAUDE.local.md` e `AGENTS.local.md`, que a página não cita.
 
 ## Regra para quem cria um arquivo local
@@ -156,3 +158,17 @@ E-mail, organização, identificador de conta, token e qualquer outra chave são
 Comando: `cargo test -p ads-launcher tool_status` e `cargo test -p ads-launcher installer_defaults`.
 
 **Lacunas do plano (a fazer, cada uma com teste antes de entrar).** O adaptador observa a conta `primary`; o apelido da conta por perfil ainda não é passado. A conferência de `authMethod` contra `api_key`, `oauth_token` e `api_key_helper` (ADR 0022) é do consumidor do status, não da sondagem. Os formatos de saída dos dois comandos foram vistos na documentação de cada ferramenta e podem mudar: saída que o parser não entende cai em `unexpected_output`, nunca em "logado" sem campos. Ligar uma fonte de status ao primeiro uso real continua na lista de pendências do [Instalador](installer.md).
+
+## Limites por papel e lacunas
+
+O núcleo mantém o papel e `can_publish` da sessão e avalia comandos de shell e edições. A tabela registra o que os adapters conectam hoje; recursos equivalentes dentro de cada CLI só são afirmados quando verificados.
+
+| Ferramenta | Mecanismo atual no repositório | Fallback de publicação | Lacuna antes da chamada |
+|---|---|---|---|
+| Claude Code | Hook `PreToolUse` via `ads-role-hook`, registrado para `Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit`; aplica a política do núcleo. | A sessão passa `can_publish` ao hook; a política padrão é `false` para publicação por `worker`, e `audit` nunca publica. | Outros tipos de chamada e chamadas que o hook não consegue interpretar não são bloqueados por essa verificação. |
+| Codex | Para `audit`, inicia com `--sandbox read-only`; recusa qualquer sessão com `can_publish=true`. | Elevação de publicação não suportada: a abertura da sessão é recusada. | Não inspeciona cada chamada antes da execução; o sandbox de leitura é a restrição de lançamento disponível. |
+| Antigravity | O adapter expõe configuração de status line; sem integração de papel nos arquivos atuais do adapter. | `can_publish` não é aplicado pelo adapter; retenção de token de publicação pela CLI: **não verificado**. | Chamadas não são interceptadas pelo repositório antes da execução; suporte da CLI a hook pré-chamada: **não verificado**. |
+| Qwen Code | O adapter expõe somente configuração de status line; sem integração de papel nos arquivos atuais do adapter. | `can_publish` não é aplicado pelo adapter; retenção de token de publicação pela CLI: **não verificado**. | Chamadas não são interceptadas pelo repositório antes da execução; suporte da CLI a hook pré-chamada: **não verificado**. |
+| Copilot CLI | O adapter expõe somente configuração de status line; sem integração de papel nos arquivos atuais do adapter. | `can_publish` não é aplicado pelo adapter; retenção de token de publicação pela CLI: **não verificado**. | Chamadas não são interceptadas pelo repositório antes da execução; suporte da CLI a hook pré-chamada: **não verificado**. |
+
+O hook do Claude Code também deixa passar chamadas que não reconhece; se não iniciar ou não responder, o lançamento configura falha como bloqueio. O Codex recusa a elevação de publicação em vez de tentar implementá-la. Para as outras três ferramentas, o padrão `can_publish=false` do núcleo não constitui controle efetivo até ser conectado ao adapter; nenhum token de publicação específico aparece nos adapters atuais.

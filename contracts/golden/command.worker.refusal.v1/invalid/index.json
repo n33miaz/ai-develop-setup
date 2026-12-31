@@ -1,0 +1,18 @@
+{
+  "01-unknown-code.json": {
+    "rule": "O código de recusa pertence à lista fechada.",
+    "keyword": "enum",
+    "instancePath": ""
+  },
+  "02-free-text.json": {
+    "rule": "A recusa não leva mensagem nem dados que possam identificar recursos.",
+    "keyword": "type",
+    "instancePath": "",
+    "params": {"type": "string"}
+  },
+  "03-unknown-method.json": {
+    "rule": "Só comandos de trabalhador têm códigos de recusa remota.",
+    "keyword": "enum",
+    "instancePath": ""
+  }
+}
