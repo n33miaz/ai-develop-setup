@@ -1,5 +1,4 @@
 //! Runs the command each tool is configured with, through a shell, on the JSON the tool documents.
-#![cfg(unix)]
 
 use std::io::Write;
 use std::path::Path;
@@ -53,9 +52,10 @@ fn configured_commands() -> Vec<String> {
 /// `None` when the machine does not have the shell.
 fn run_in(shell: &[&str], command: &str, input: &str) -> Option<Output> {
     let program = Path::new(env!("CARGO_BIN_EXE_ads-status-line"));
-    let mut path = program.parent().expect("folder").as_os_str().to_owned();
-    path.push(":");
-    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let folders = std::iter::once(program.parent().expect("folder").to_path_buf())
+        .chain(std::env::split_paths(&inherited));
+    let path = std::env::join_paths(folders).expect("PATH");
     let spawned = Command::new(shell[0])
         .args(&shell[1..])
         .arg(command)
@@ -89,9 +89,23 @@ fn assert_prints(shell: &[&str], input: &str, expected: &str) -> bool {
 
 const LINE: &str = "Model A | context 15k/250k | switch in 235k\n";
 
+/// The shell every machine of this platform has.
+const SYSTEM_SHELL: &[&str] = if cfg!(windows) {
+    &["cmd.exe", "/d", "/c"]
+} else {
+    &["sh", "-c"]
+};
+
+#[cfg(unix)]
 #[test]
 fn configured_command_prints_the_line_in_sh() {
     assert!(assert_prints(&["sh", "-c"], DOCUMENTED, LINE), "sh");
+}
+
+#[cfg(windows)]
+#[test]
+fn configured_command_prints_the_line_in_cmd() {
+    assert!(assert_prints(SYSTEM_SHELL, DOCUMENTED, LINE), "cmd.exe");
 }
 
 #[test]
@@ -112,5 +126,5 @@ fn configured_command_prints_nothing_while_the_usage_is_empty() {
     let status: serde_json::Value = serde_json::from_str(&empty).expect("JSON");
     let usage = status["context_window"]["current_usage"].as_object();
     assert!(usage.expect("usage").values().all(|tokens| tokens == 0));
-    assert!(assert_prints(&["sh", "-c"], &empty, ""), "sh");
+    assert!(assert_prints(SYSTEM_SHELL, &empty, ""), "system shell");
 }
