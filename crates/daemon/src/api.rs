@@ -45,6 +45,7 @@ use failures::{ConnectionError, Failures};
 use futures_util::{SinkExt, StreamExt};
 pub use inbox::{DisabledInbox, InboxFile, InboxSource};
 use queue_text::PendingText;
+use reads::Reads;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1898,18 +1899,20 @@ impl LocalApi {
             runtime_lock: _runtime_lock,
         } = self;
         let token = Arc::new(token);
-        let catalog = Arc::new(catalog);
         let config = Arc::new(config);
         let port = listener
             .local_addr()
             .map_err(|_| ApiError::Unavailable)?
             .port();
         let log = service.log.clone();
-        let queue = service.queue.clone();
-        let approvals = service.approvals.clone();
+        let reads = Reads {
+            catalog: Arc::new(catalog),
+            queue: service.queue.clone(),
+            approvals: service.approvals.clone(),
+            usage: service.usage.clone(),
+            inbox: service.inbox.clone(),
+        };
         let organize = service.organize.clone();
-        let usage = service.usage.clone();
-        let inbox = service.inbox.clone();
         let permits = Arc::new(Semaphore::new(config.max_connections));
         let admitter = Admitter {
             listener: &listener,
@@ -2018,11 +2021,11 @@ impl LocalApi {
                 }
                 admission = &mut accepting => {
                     accepting.set(admitter.admit());
-                    let (token, config, commands, log, hooks, catalog, queue, approvals, organize, usage, inbox) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone(), usage.clone(), inbox.clone());
+                    let (token, config, commands, log, hooks, reads, organize) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), reads.clone(), organize.clone());
                     let authenticated = permits.clone();
                     connections.spawn(async move {
                         let mut method = "auth.hello";
-                        connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox), &mut method)
+                        connection(admission, port, token, config, commands, log, (authenticated, hooks, reads, organize), &mut method)
                             .await
                             .map_err(|failure| (failure, method))
                     });
@@ -2134,16 +2137,12 @@ fn consume_hello(hello: &mut Option<Value>) -> Result<Value, ApiError> {
     Ok(id)
 }
 
-/// What every connection shares: the authenticated slots, the hooks, the catalog and the owner controls.
+/// What every connection shares: the authenticated slots, the hooks, the read-only sources and the folder organizer.
 type Shared = (
     Arc<Semaphore>,
     Arc<TestHooks>,
-    Arc<Value>,
-    Arc<dyn QueueControl>,
-    Arc<dyn ApprovalControl>,
+    Reads,
     Option<Arc<OrganizeService>>,
-    Arc<dyn UsageSource>,
-    Arc<dyn InboxSource>,
 );
 
 // A assinatura do callback é definida pela biblioteca WebSocket.
@@ -2155,7 +2154,7 @@ async fn connection(
     config: Arc<ApiConfig>,
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
-    (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox): Shared,
+    (authenticated, hooks, reads, organize): Shared,
     method: &mut &'static str,
 ) -> Result<(), ConnectionError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
@@ -2299,119 +2298,13 @@ async fn connection(
                     if command["method"] == "auth.hello" {
                         return Err(ApiError::Invalid.into());
                     }
-                    if command["method"] == "harness.list" {
-                        // Só leitura: fora da cache de idempotência, que guardaria só `replayed`.
-                        let reply = if command["params"]["_meta"]["origin"] == "local" {
-                            json!({"jsonrpc": "2.0", "id": id, "result": *catalog})
-                        } else {
-                            response(&id, Err(ApiError::Remote))
-                        };
-                        send(&mut ws, reply, &config).await?;
+                    // Checked once, for every method, before anything reads or runs the command.
+                    if command["params"]["_meta"]["origin"] != "local" {
+                        send(&mut ws, response(&id, Err(ApiError::Remote)), &config).await?;
                         continue;
                     }
-                    if command["method"] == "usage.get" {
-                        // Só leitura, como harness.list: fora da cache de idempotência, origem conferida aqui.
-                        let result = if command["params"]["_meta"]["origin"] == "local" {
-                            let (usage, id) = (usage.clone(), id.clone());
-                            tokio::task::spawn_blocking(move || {
-                                usage
-                                    .snapshot()
-                                    .result()
-                                    .map(|result| json!({"jsonrpc": "2.0", "id": id, "result": result}))
-                                    .and_then(|reply| ads_contracts::reencode("urn:ads:command:usage.get.response:1", reply))
-                                    .and_then(Result::ok)
-                                    .ok_or(ApiError::UsageInvalid)
-                            })
-                            .await
-                            .unwrap_or(Err(ApiError::Storage))
-                        } else {
-                            Err(ApiError::Remote)
-                        };
-                        let reply = match result {
-                            Ok(reply) => reply,
-                            Err(error) => response(&id, Err(error)),
-                        };
-                        send(&mut ws, reply, &config).await?;
-                        continue;
-                    }
-                    if command["method"] == "inbox.get" {
-                        // Só leitura, como usage.get: sem contagem que valha, a resposta é null, não um erro.
-                        let result = if command["params"]["_meta"]["origin"] == "local" {
-                            let inbox = inbox.clone();
-                            tokio::task::spawn_blocking(move || inbox.counts())
-                                .await
-                                .map_err(|_| ApiError::Storage)
-                        } else {
-                            Err(ApiError::Remote)
-                        };
-                        let reply = match result {
-                            Ok(counts) => {
-                                json!({"jsonrpc": "2.0", "id": id, "result": {"counts": counts}})
-                            }
-                            Err(error) => response(&id, Err(error)),
-                        };
-                        send(&mut ws, reply, &config).await?;
-                        continue;
-                    }
-                    if command["method"] == "queue.get" {
-                        // Só leitura, como harness.list; a origem é conferida aqui porque não passa pelo serviço.
-                        let queue_id = command["params"]["queue_id"].clone();
-                        let result = if command["params"]["_meta"]["origin"] == "local" {
-                            match serde_json::from_value(queue_id) {
-                                Ok(id) => {
-                                    let (queue, session) = (queue.clone(), session.clone());
-                                    tokio::task::spawn_blocking(move || queue.get(&session, &id))
-                                        .await
-                                        .unwrap_or(Err(ApiError::Storage))
-                                }
-                                Err(_) => Err(ApiError::Invalid),
-                            }
-                        } else {
-                            Err(ApiError::Remote)
-                        };
-                        let reply = match result {
-                            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                            Err(error) => response(&id, Err(error)),
-                        };
-                        send(&mut ws, reply, &config).await?;
-                        continue;
-                    }
-                    if command["method"] == "queue.configured" {
-                        // Só leitura, como queue.get: fora da cache de idempotência, origem conferida aqui.
-                        let result = if command["params"]["_meta"]["origin"] == "local" {
-                            // Fora do runtime async: a consulta pode tocar o armazenamento da fila.
-                            let (queue, session) = (queue.clone(), session.clone());
-                            tokio::task::spawn_blocking(move || queue.configured(&session))
-                                .await
-                                .unwrap_or(Err(ApiError::Storage))
-                        } else {
-                            Err(ApiError::Remote)
-                        };
-                        let reply = match result {
-                            Ok(queue_id) => {
-                                json!({"jsonrpc": "2.0", "id": id, "result": {"queue_id": queue_id}})
-                            }
-                            Err(error) => response(&id, Err(error)),
-                        };
-                        send(&mut ws, reply, &config).await?;
-                        continue;
-                    }
-                    if command["method"] == "approval.list" {
-                        // Só leitura, como queue.get: fora da cache de idempotência, origem conferida aqui.
-                        let pending = if command["params"]["_meta"]["origin"] == "local" {
-                            let (approvals, session) = (approvals.clone(), session.clone());
-                            tokio::task::spawn_blocking(move || approvals.pending(&session))
-                                .await
-                                .unwrap_or(Err(ApiError::Storage))
-                        } else {
-                            Err(ApiError::Remote)
-                        };
-                        let reply = match pending {
-                            Ok(page) => {
-                                json!({"jsonrpc": "2.0", "id": id, "result": {"approvals": page.approvals, "more": page.more, "unreadable": page.unreadable}})
-                            }
-                            Err(error) => response(&id, Err(error)),
-                        };
+                    if let Some(reply) = reads.reply(&command, &session).await {
+                        let reply = reply.unwrap_or_else(|error| response(&id, Err(error)));
                         send(&mut ws, reply, &config).await?;
                         continue;
                     }
@@ -2419,24 +2312,20 @@ async fn connection(
                         command["method"].as_str()
                     {
                         // Fora da cache de idempotência: a resposta traz o resultado, não só `replayed`;
-                        // repetir uma aplicação é recusado porque a pasta mudou. Origem conferida aqui.
-                        let outcome =
-                            match (&organize, command["params"]["_meta"]["origin"] == "local") {
-                                (_, false) => Err(Refusal::from(ApiError::Remote)),
-                                (None, _) => Err(Refusal::from(ApiError::Method)),
-                                (Some(organize), true) => {
-                                    let (organize, params, apply) = (
-                                        organize.clone(),
-                                        command["params"].clone(),
-                                        method == "organize.apply",
-                                    );
-                                    tokio::task::spawn_blocking(move || {
-                                        organize.rpc(apply, &params)
-                                    })
+                        // repetir uma aplicação é recusado porque a pasta mudou.
+                        let outcome = match &organize {
+                            None => Err(Refusal::from(ApiError::Method)),
+                            Some(organize) => {
+                                let (organize, params, apply) = (
+                                    organize.clone(),
+                                    command["params"].clone(),
+                                    method == "organize.apply",
+                                );
+                                tokio::task::spawn_blocking(move || organize.rpc(apply, &params))
                                     .await
                                     .unwrap_or(Err(Refusal::from(ApiError::Unavailable)))
-                                }
-                            };
+                            }
+                        };
                         let reply = match outcome {
                             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                             Err(refusal) => refusal.response(&id),
@@ -2595,6 +2484,7 @@ where
 mod failures;
 mod inbox;
 mod queue_text;
+mod reads;
 mod usage;
 
 #[cfg(test)]
