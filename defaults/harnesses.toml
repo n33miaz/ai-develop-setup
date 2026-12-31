@@ -165,7 +165,8 @@ switch_at_pct = 90
 # Papel de toda sessao desta ferramenta: "coordinator", "worker", "audit" ou "one_off". Comandos e
 # edicoes passam pelas regras de `role-check.toml`. Sem a chave (padrao), nada e conferido. Com ela, a
 # sessao so abre com `ads-role-hook` ao lado do daemon, `program` que nao seja `.cmd` nem `.bat` e
-# `args` sem `--settings`, `--bare` e `--safe-mode`. Nas outras ferramentas a chave e recusada.
+# `args` sem `--settings`, `--bare` e `--safe-mode`. Nas outras ferramentas, o que cada adaptador aplica
+# esta em `docs/tools.md`.
 # role = "worker"
 # Permissao de publicar (push, pull request, release) desse papel. Padrao false; exige `role`.
 # can_publish = false
@@ -180,6 +181,12 @@ switch_at_pct = 90
 
 # Mesmas chaves de `[tools.claude]`, sem `switch`: a troca de conta e sempre manual.
 [tools.antigravity]
+program = ""
+args = []
+mode = "interactive"
+
+# Mesmas chaves de `[tools.antigravity]`.
+[tools.qwen]
 program = ""
 args = []
 mode = "interactive"

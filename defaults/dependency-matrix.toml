@@ -144,7 +144,7 @@ allow = ["ads-core"]
 
 [crates.ads-adapter-qwen]
 path = "crates/adapters/qwen"
-allow = ["ads-core"]
+allow = ["ads-contracts", "ads-core"]
 
 
 [crates.ads-adapter-api]

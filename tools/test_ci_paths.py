@@ -151,7 +151,7 @@ class WindowsJobLayoutTest(unittest.TestCase):
         _, self.jobs = workflow_jobs(CI)
 
     def test_open_parameter_tests_run_in_the_vault_job(self):
-        moved = {"ads-core", "ads-child-env", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity"}
+        moved = {"ads-core", "ads-child-env", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity", "ads-adapter-qwen"}
         tested = {
             job: set().union(*(names for command, names in cargo_commands(job_named(self.jobs, job)) if command == "test"))
             for job in ("vault-windows", "pty-windows")
