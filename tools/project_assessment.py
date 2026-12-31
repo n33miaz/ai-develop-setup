@@ -3,8 +3,9 @@
     python tools/project_assessment.py PATH [--repo owner/name] [--lanes FILE] [--lanes-project NAME]
         [--out DIR] [--json]
 
-Project code is never run, links are never followed, secret and login files are never opened and nothing
-is written without --out. Git is read as last fetched and never fetches. Unknown items leave the score.
+Project code is never run, links are never followed, secret and login files are never opened (git status
+is told to leave them out too, so their changes are not counted) and nothing is written without --out.
+Git is read as last fetched and never fetches. Unknown items leave the score.
 
 Exit code: 0 assessed, 2 error. Parameters: defaults/project-assessment.toml.
 """
@@ -13,6 +14,7 @@ import argparse
 import contextlib
 import fnmatch
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -51,6 +53,26 @@ def is_private(name: str, is_dir: bool, markers: list[str]) -> bool:
             or any(marker.lower() in lower for marker in (*SECRET_MARKERS, *markers)))
 
 
+def is_login_file(name: str) -> bool:
+    return name.rstrip(" .").lower() in CREDENTIAL_FILES
+
+
+def holds_login(folder: Path) -> bool:
+    """A profile folder may have any name: a credential file in it gives it away. Only names are listed."""
+    try:
+        with os.scandir(folder) as found:
+            return any(is_login_file(entry.name) for entry in found)
+    except OSError:
+        return False
+
+
+def in_login_folder(folder: Path) -> bool:
+    """holds_login() for the folder and those above it, short of the home folder and what contains it."""
+    home = Path.home()
+    above = itertools.takewhile(lambda parent: parent not in (home, *home.parents), folder.parents)
+    return any(holds_login(current) for current in (folder, *above))
+
+
 class Listing(dict):
     """{relative path: size}, plus the identity each file had when it was listed."""
 
@@ -64,50 +86,78 @@ def is_link(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & REPARSE_POINT)
 
 
+def identity_of(info: os.stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
+
+
+def same_folder(folder: Path, identity: tuple[int, int]) -> bool:
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    return not is_link(info) and stat.S_ISDIR(info.st_mode) and identity_of(info) == identity
+
+
 def scan(root: Path, params: dict) -> tuple[Listing, bool]:
     """Return ({relative path: size}, complete) of the files that may be looked at, links left out."""
     graph = params["graph"]
     skip = {name.lower() for name in graph["skip_folders"] + params["scan"]["extra_skip_folders"]}
     files = Listing()
-    pending, seen, complete = [(root, "", 0)], 0, True
+    try:
+        pending, seen, complete = [(root, "", 0, identity_of(os.lstat(root)))], 0, True
+    except OSError:
+        return files, False
     while pending:
-        folder, prefix, depth = pending.pop()
+        folder, prefix, depth, identity = pending.pop()
+        budget = graph["max_entries"] - seen
+        # Listing goes by name: checked before and after, so a folder swapped for a link contributes nothing.
+        if not same_folder(folder, identity):
+            complete = False
+            continue
         try:
             with os.scandir(folder) as found:
-                entries = sorted(found, key=lambda entry: entry.name)
+                entries = list(itertools.islice(found, budget + 1))
         except OSError:
             complete = False
             continue
-        for entry in entries:
-            seen += 1
-            if seen > graph["max_entries"]:
-                return files, False
+        if len(entries) > budget:
+            return files, False
+        seen += len(entries)
+        if any(is_login_file(entry.name) for entry in entries):
+            continue
+        listed, folders = [], []
+        for entry in sorted(entries, key=lambda entry: entry.name):
             try:
                 info = entry.stat(follow_symlinks=False)
+                if is_link(info):
+                    continue
+                is_dir = stat.S_ISDIR(info.st_mode)
+                if is_private(entry.name, is_dir, graph["extra_secret_markers"]):
+                    continue
+                if is_dir:
+                    if entry.name.lower() in skip:
+                        continue
+                    if depth + 1 >= graph["max_depth"]:
+                        complete = False
+                        continue
+                elif not stat.S_ISREG(info.st_mode):
+                    continue
+                # On Windows the stat of a directory entry carries no file identity.
+                found_as = identity_of(os.lstat(entry.path))
             except OSError:
                 complete = False
                 continue
-            if is_link(info):
-                continue
-            is_dir = stat.S_ISDIR(info.st_mode)
-            if is_private(entry.name, is_dir, graph["extra_secret_markers"]):
-                continue
             if is_dir:
-                if entry.name.lower() in skip:
-                    continue
-                if depth + 1 >= graph["max_depth"]:
-                    complete = False
-                else:
-                    pending.append((Path(entry.path), f"{prefix}{entry.name}/", depth + 1))
-            elif stat.S_ISREG(info.st_mode):
-                try:
-                    # On Windows the stat of a directory entry carries no file identity.
-                    identity = os.lstat(entry.path)
-                except OSError:
-                    complete = False
-                    continue
-                files[prefix + entry.name] = info.st_size
-                files.identities[prefix + entry.name] = (identity.st_dev, identity.st_ino)
+                folders.append((Path(entry.path), f"{prefix}{entry.name}/", depth + 1, found_as))
+            else:
+                listed.append((prefix + entry.name, info.st_size, found_as))
+        if not same_folder(folder, identity):
+            complete = False
+            continue
+        pending += folders
+        for name, size, found_as in listed:
+            files[name] = size
+            files.identities[name] = found_as
     return files, complete
 
 
@@ -115,12 +165,22 @@ def read_text(root: Path, name: str, files: Listing, params: dict) -> str | None
     """Start of a file that scan() listed; None when it cannot be read or is no longer that file."""
     try:
         with open(root / name, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if (info.st_dev, info.st_ino) != files.identities[name]:
+            if identity_of(os.fstat(handle.fileno())) != files.identities[name]:
                 return None
             return handle.read(params["graph"]["max_file_bytes"]).decode("utf-8", "replace")
     except OSError:
         return None
+
+
+def read_unlinked(path: Path) -> str:
+    """Text of a regular file that is not a link and is still the same file once opened."""
+    before = os.lstat(path)
+    if is_link(before) or not stat.S_ISREG(before.st_mode):
+        raise OSError("not a regular file")
+    with open(path, "rb") as handle:
+        if identity_of(os.fstat(handle.fileno())) != identity_of(before):
+            raise OSError("the file changed while being opened")
+        return handle.read().decode("utf-8-sig")
 
 
 def named(names: list[str], params: dict) -> str:
@@ -140,6 +200,17 @@ def source_files(files: dict[str, int], params: dict) -> tuple[list[str], list[s
     return tests, others
 
 
+def json_text(document: str, key: str) -> str:
+    """The text at a dotted key of a JSON document; empty when there is none."""
+    try:
+        value = json.loads(document.removeprefix("\ufeff"))
+    except (ValueError, RecursionError):
+        return ""
+    for part in key.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    return value if isinstance(value, str) else ""
+
+
 def check_test_command(root: Path, files: Listing, params: dict) -> tuple:
     found: dict[str, str] = {}
     unread: list[str] = []
@@ -150,9 +221,13 @@ def check_test_command(root: Path, files: Listing, params: dict) -> tuple:
                 continue
             if "contains" in rule:
                 text = read_text(root, name, files, params)
-                if text is None:
+                # A manifest cut at the size limit cannot be parsed, so it was not read.
+                if text is None or ("json_key" in rule and files[name] > params["graph"]["max_file_bytes"]):
                     unread.append(name)
-                if text is None or not re.search(rule["contains"], text):
+                    continue
+                if "json_key" in rule:
+                    text = json_text(text, rule["json_key"])
+                if not re.search(rule["contains"], text):
                     continue
             found[rule["command"]] = name
     if found:
@@ -165,24 +240,59 @@ def check_test_command(root: Path, files: Listing, params: dict) -> tuple:
     return "no", "no manifest declares a test command"
 
 
+def on_pull_requests(workflow: str, params: dict) -> bool:
+    """True when the "on:" block has a pull request event, or a push that is not limited to some refs."""
+    block, inside = [], False
+    for line in workflow.split("\n"):
+        line = line.split("#", 1)[0].rstrip()
+        start = re.match(r"""["']?on["']?\s*:(.*)""", line)
+        if start:
+            inside, line = True, start.group(1)
+        elif inside and line and not line[0].isspace() and not line.startswith("-"):
+            break
+        if inside:
+            block.append(line)
+    trigger = "\n".join(block)
+    if any(re.search(rf"\b{event}\b", trigger) for event in params["ci"]["pull_request_events"]):
+        return True
+    return bool(re.search(r"\bpush\b", trigger)) and not re.search(r"\b(branches|branches-ignore|tags)\b", trigger)
+
+
+def pull_request_files(texts: dict[str, str], params: dict) -> list[str]:
+    """CI files that check a pull request: other systems, triggered workflows and the workflows those call."""
+    workflows = [name for name in texts
+                 if any(fnmatch.fnmatchcase(name, pattern) for pattern in params["ci"]["workflow_files"])]
+    active = [name for name in texts if name not in workflows or on_pull_requests(texts[name], params)]
+    for name in active:  # grows while iterating: a called workflow may call another
+        called = re.findall(r"""(?m)^[\s-]*uses:\s*["']?\./([^\s"'@]+)""", texts[name])
+        active += [other for other in called if other in texts and other not in active]
+    return sorted(active)
+
+
+def runs_tests(line: str, params: dict) -> bool:
+    if line.lstrip().startswith(("#", "//", "- name:", "name:")):
+        return False
+    return any(re.search(pattern, command)
+               for command in re.split(r"&&|\|\||;|\|", line)
+               if not any(re.search(skip, command) for skip in params["ci"]["install_patterns"])
+               for pattern in params["ci"]["test_patterns"])
+
+
 def check_ci_tests(root: Path, files: Listing, params: dict) -> tuple:
     definitions = [name for name in sorted(files)
                    if any(fnmatch.fnmatchcase(name, pattern) for pattern in params["ci"]["files"])]
     if not definitions:
         return "no", "no CI definition found"
-    unread = []
-    for name in definitions:
-        text = read_text(root, name, files, params)
-        if text is None:
-            unread.append(name)
-            continue
-        for number, line in enumerate(text.split("\n"), 1):
-            if not line.lstrip().startswith(("#", "//", "- name:", "name:")) and any(
-                    re.search(pattern, line) for pattern in params["ci"]["test_patterns"]):
+    read = {name: read_text(root, name, files, params) for name in definitions}
+    unread = [name for name, text in read.items() if text is None]
+    texts = {name: text for name, text in read.items() if text is not None}
+    for name in pull_request_files(texts, params):
+        for number, line in enumerate(texts[name].split("\n"), 1):
+            if runs_tests(line, params):
                 return "yes", f"{name}:{number}"
     if unread:
         return "unknown", f"not readable: {named(unread, params)}", True
-    return "partial", f"no test command in {named(definitions, params)}"
+    return "partial", f"no test command run on pull requests in {named(definitions, params)}"
 
 
 def check_instructions(files: dict, params: dict) -> tuple[str, str]:
@@ -217,7 +327,7 @@ def check_large_files(files: dict, params: dict) -> tuple[str, str]:
 
 
 def lanes_path(lanes: str) -> str | None:
-    """Absolute form of --lanes; None when it names a secret or a login folder, or goes through a link."""
+    """Absolute form of --lanes; None when it is in a secret or login folder, or goes through a link."""
     path = Path(os.path.abspath(lanes))
     folders = [part.rstrip(" .").lower() for part in path.parts[1:-1]]
     if is_private(path.name, False, []) or any(
@@ -230,11 +340,14 @@ def lanes_path(lanes: str) -> str | None:
                 return None
         except OSError:
             break
-    return str(path)
+    return None if in_login_folder(path.parent) else str(path)
 
 
 def read_launches(path: str) -> list[dict]:
-    text = Path(path).read_text(encoding="utf-8-sig")
+    text = read_unlinked(Path(path))
+    # Checked again: a folder above may have been swapped for a link meanwhile.
+    if lanes_path(path) != path:
+        raise OSError("the path changed while being read")
     if text.lstrip().startswith("["):
         records = json.loads(text)
     else:
@@ -296,9 +409,9 @@ def inert_git(root: Path):
     for folder in [root, *(Path(tree["path"]) for tree in worktrees)]:
         listing = git_out(folder, "config", "--includes", "--show-scope", "--name-only", "--get-regexp", r"^filter\.")
         for line in routine.git_lines(listing):
-            scope, _, key = line.partition("\t")
-            if scope in ("local", "worktree"):
-                overrides[key] = "false" if key.endswith(".required") else ""
+            # Every scope: an inherited filter may name a program relative to the checkout.
+            key = line.partition("\t")[2]
+            overrides[key] = "false" if key.endswith(".required") else ""
     saved = os.environ.copy()
     # A missing object of a partial clone would otherwise run the remote's program; old git ignores the first.
     os.environ["GIT_NO_LAZY_FETCH"] = "1"
@@ -311,6 +424,25 @@ def inert_git(root: Path):
     finally:
         os.environ.clear()
         os.environ.update(saved)
+
+
+def private_pathspecs(folder: Path, params: dict) -> list[str]:
+    """Exclusions that keep git status from reading what is_private() and scan() never open."""
+    markers = [*SECRET_MARKERS, *params["graph"]["extra_secret_markers"]]
+    names = [*SECRET_NAMES, *CREDENTIAL_FILES, *(f"{prefix}*" for prefix in SECRET_PREFIXES),
+             *(f"*.{extension}" for extension in SECRET_EXTENSIONS), *(f"*{marker}*" for marker in markers)]
+    patterns = [f"**/{name}{inside}" for name in names for inside in ("", "/**")]
+    patterns += [f"**/{name}*/**" for name in CONFIG_DIRS]
+    specs = [f":(exclude,icase,glob){pattern}" for pattern in sorted(patterns)]
+    # Profile folders with any name. Without --exclude-standard, ignored login files are listed too.
+    listing = routine.run_git(folder, ["ls-files", "-z", "--cached", "--others", "--",
+                                       *(f":(icase,glob)**/{name}" for name in sorted(CREDENTIAL_FILES))])
+    if listing.returncode != 0:
+        raise RuntimeError("git ls-files failed")
+    profiles = {name.rpartition("/")[0] for name in listing.stdout.split("\0") if name}
+    if "" in profiles:
+        raise RuntimeError("a worktree holds the login of a command line tool")
+    return specs + [f":(exclude,literal){profile}" for profile in sorted(profiles)]
 
 
 def find_base(root: Path, params: dict) -> tuple[str, str]:
@@ -375,12 +507,12 @@ def check_loose_work(root: Path, repo: str | None, base: str, params: dict) -> t
     if not base:
         return "unknown", "not applicable: not a git repository", False
     try:
-        trees = prior_work.read_worktrees(root)
+        trees = prior_work.read_worktrees(root, lambda folder: private_pathspecs(folder, params))
         branches = prior_work.read_branches(root, base)
     except (OSError, RuntimeError, ValueError) as exc:
         return "unknown", f"git not readable: {type(exc).__name__}", True
-    dirty = [Path(tree["path"]).name for tree in trees if tree["files"] or tree["unpushed"]]
-    local = f"{len(dirty)} dirty or unpushed worktrees"
+    pending = [tree for tree in trees if tree["files"] or tree["unpushed"]]
+    local = f"{len(pending)} dirty or unpushed worktrees"
     if not repo:
         return "unknown", f"{local}; no GitHub repository to match branches with pull requests", False
     limit = params["limits"]["pull_requests"]
@@ -395,6 +527,8 @@ def check_loose_work(root: Path, repo: str | None, base: str, params: dict) -> t
     open_names = {pr["headRefName"] for pr in prs if pr["state"] == "OPEN" and not pr["isCrossRepository"]}
     merged_tips = {pr["headRefOid"] for pr in prs if pr["state"] == "MERGED"}
     base_names = {*params["git"]["base_branches"], "HEAD"}
+    dirty = [Path(tree["path"]).name for tree in pending if tree["files"] or tree["head"] not in merged_tips]
+    local = f"{len(dirty)} dirty or unpushed worktrees"
     orphans = [name for name, tip in branches
                if name not in open_names and name not in base_names and tip not in merged_tips]
     if orphans and len(prs) >= limit:
@@ -418,7 +552,8 @@ def score(items: list[dict], params: dict) -> dict:
 def assess(root: Path, params: dict, repo: str | None, lanes: str | None, project: str | None,
            ref: str, commit: str, stored: dict | None = None) -> dict:
     """Judge every item, or only the live ones when a reusable stored result supplies the others."""
-    kept = {item["id"]: item for item in stored["items"] if not item["live"]} if stored else {}
+    kept = {item["id"]: item for item in stored["items"]
+            if not params["items"][item["id"]].get("live", False)} if stored else {}
     checks = {"test_command_discoverable": lambda: check_test_command(root, files, params),
               "ci_runs_tests": lambda: check_ci_tests(root, files, params),
               "agent_instructions": lambda: check_instructions(files, params),
@@ -426,7 +561,8 @@ def assess(root: Path, params: dict, repo: str | None, lanes: str | None, projec
               "no_large_source_files": lambda: check_large_files(files, params)}
     files, complete = scan(root, params) if checks.keys() - kept.keys() else (Listing(), True)
     if not complete:
-        checks = {key: lambda: ("unknown", "the folder could not be listed completely") for key in checks}
+        # Transient: a folder that could not be listed now may be listable on the next run.
+        checks = {key: lambda: ("unknown", "the folder could not be listed completely", True) for key in checks}
     checks["base_branch_green"] = lambda: check_base_green(repo, ref, commit)
     checks["no_loose_work"] = lambda: check_loose_work(root, repo, ref, params)
     checks["low_redo_rate"] = lambda: check_redo_rate(lanes, project, params)
@@ -455,12 +591,21 @@ def input_key(repo: str | None, lanes: str | None, project: str | None, params: 
     return hashlib.sha256(json.dumps([repo, seen, project, params], sort_keys=True).encode()).hexdigest()
 
 
+def stored_item_fits(item: dict, key: str, params: dict) -> bool:
+    rule = params["items"][key]
+    return (item["id"] == key and item["live"] is rule.get("live", False) and item["weight"] == rule["weight"]
+            and item["status"] in ("yes", "partial", "no", "unknown")
+            and all(isinstance(item[field], str) for field in ("title", "evidence", "consequence")))
+
+
 def reusable(stored: dict | None, commit: str, key: str, now: datetime, params: dict) -> bool:
     try:
         days = (now - datetime.fromisoformat(stored["assessed_at"])).total_seconds() / 86400
         return (bool(commit) and stored["commit"] == commit and stored["inputs"] == key and not stored["transient"]
                 and 0 <= days <= params["score"]["max_age_days"]
-                and [item["id"] for item in stored["items"]] == list(params["items"]))
+                and len(stored["items"]) == len(params["items"])
+                and all(stored_item_fits(item, name, params)
+                        for item, name in zip(stored["items"], params["items"], strict=True)))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -470,7 +615,7 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
     root = path.resolve()
     if not root.is_dir():
         raise RuntimeError(f"not a folder: {path}")
-    if any(part.lower().startswith(CONFIG_DIRS) for part in root.parts):
+    if any(part.lower().startswith(CONFIG_DIRS) for part in root.parts) or in_login_folder(root):
         raise RuntimeError("this folder holds the login of a command line tool and is not assessed")
     now = now or datetime.now(timezone.utc)
     with inert_git(root):
@@ -479,9 +624,10 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         key = input_key(repo, lanes, project, params)
         stored_at = out / f"{root.name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}.json" if out else None
         stored = None
-        if stored_at and stored_at.is_file():
+        if stored_at:
             with contextlib.suppress(OSError, ValueError):
-                stored = json.loads(stored_at.read_text(encoding="utf-8"))
+                if not is_link(os.lstat(out)):
+                    stored = json.loads(read_unlinked(stored_at))
         if reusable(stored, commit, key, now, params):
             # Not written back: the age keeps counting from the full assessment.
             return {**stored, **assess(root, params, repo, lanes, project, ref, commit, stored), "reused": True}

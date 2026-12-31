@@ -34,9 +34,10 @@ file_patterns = ["test_*", "*/test_*", "test-*", "*/test-*", "*_test.*", "*.test
 ratio_yes = 0.2
 
 # A file whose name matches "file", and whose text matches "contains" when set, declares "command".
+# With "json_key", "contains" is matched against the text at that dotted key of a JSON file.
 commands = [
   { file = "Cargo.toml", command = "cargo test" },
-  { file = "package.json", command = "npm test", contains = '"test"\s*:\s*"(?!echo \\"Error: no test specified)' },
+  { file = "package.json", command = "npm test", json_key = "scripts.test", contains = '^(?!echo "Error: no test specified)(?=.)' },
   { file = "go.mod", command = "go test ./..." },
   { file = "pytest.ini", command = "pytest" },
   { file = "pyproject.toml", command = "pytest", contains = '(?m)^\[tool\.pytest' },
@@ -51,7 +52,13 @@ commands = [
 [ci]
 # CI definitions, as paths relative to the project.
 files = [".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml", "azure-pipelines.yml", ".circleci/config.yml", "Jenkinsfile"]
-# A line that is not a comment and matches one of these runs tests.
+# Files where only the ones triggered for a pull request, and the workflows they call, count.
+workflow_files = [".github/workflows/*"]
+# Events that run a workflow on a pull request; a "push" without a branch or tag filter counts too.
+pull_request_events = ["pull_request", "pull_request_target"]
+# A command matching one of these installs a tool and runs no test.
+install_patterns = ['\b(npm|pnpm|yarn|bun|pip|pip3|poetry|uv|cargo|go|gem|brew|apt|apt-get|choco|winget|composer|dotnet tool)(\s+-\S+)*\s+(i|ci|install|binstall|add|require)\b']
+# A command of a line that is not a comment and matches one of these runs tests.
 test_patterns = ['\b(cargo|go|dotnet|mvn|gradle|gradlew|make|tox)\b[^\n]*\b(test|nextest)\b', '\b(npm|pnpm|yarn|bun)\b[^\n]*\btest\b', '\b(pytest|vitest|jest|unittest|ctest|rspec|phpunit)\b']
 
 [instructions]

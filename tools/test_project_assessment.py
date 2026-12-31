@@ -1,6 +1,7 @@
 """Tests for tools/project_assessment.py."""
 
 import builtins
+import contextlib
 import hashlib
 import io
 import json
@@ -24,7 +25,7 @@ COMPLETE = {
     "src/lib.rs": "",
     "tests/lib_test.rs": "",
     "AGENTS.md": "rules " * 100,
-    ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: cargo test\n",
+    ".github/workflows/ci.yml": "on: pull_request\njobs:\n  t:\n    steps:\n      - run: cargo test\n",
 }
 
 
@@ -395,6 +396,165 @@ class ReuseTest(Folder):
         self.assess()
         self.assertEqual((out / f"project-{digest}.tmp").read_text(encoding="utf-8"), "keep")
         self.assertEqual(sorted(path.suffix for path in out.iterdir()), [".json", ".tmp"])
+
+
+class AuditTest(Folder):
+    link = SafetyTest.link
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+    def test_folder_swapped_for_a_link_during_the_listing_is_dropped(self):
+        outside = self.temp / "outside"
+        self.write({"package.json": "{}"}, root=outside)
+        self.write({"sub/go.mod": ""})
+        real = os.scandir
+
+        def swap(folder):
+            if Path(folder) == self.root / "sub":
+                (self.root / "sub").rename(self.temp / "moved")
+                self.link(self.root / "sub", outside)
+            return real(folder)
+
+        with mock.patch.object(os, "scandir", swap):
+            files, complete = subject.scan(self.root, PARAMS)
+        self.assertEqual((dict(files), complete), ({}, False))
+
+    def test_lanes_folder_swapped_before_the_open_is_not_read(self):
+        rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
+        self.write({"records.jsonl": rows}, root=self.temp / "outside")
+        self.write({"data/records.jsonl": rows})
+        lanes, real = self.root / "data" / "records.jsonl", io.open
+
+        def swap(file, *args, **kwargs):
+            if str(file) == str(lanes) and not (self.temp / "moved").exists():
+                (self.root / "data").rename(self.temp / "moved")
+                self.link(self.root / "data", self.temp / "outside")
+            return real(file, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", swap), mock.patch.object(io, "open", swap):
+            status = subject.check_redo_rate(str(lanes), None, PARAMS)[0]
+        self.assertEqual(status, "unknown")
+
+    def test_stored_result_behind_a_link_is_not_read(self):
+        self.repository()
+        self.items(repo="owner/name", out=self.temp / "real", now=NOW)
+        self.link(self.temp / "alias", self.temp / "real")
+        self.assertFalse(self.items(repo="owner/name", out=self.temp / "alias", now=NOW)[1]["reused"])
+
+    def test_folder_with_a_login_file_is_left_out(self):
+        rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
+        self.write({"profile/auth.json": "", "profile/package.json": "{}", "profile/sub/go.mod": "",
+                    "profile/logs/records.jsonl": rows, "ok.py": ""})
+        self.assertEqual(list(subject.scan(self.root, PARAMS)[0]), ["ok.py"])
+        lanes = str(self.root / "profile" / "logs" / "records.jsonl")
+        self.assertEqual(subject.check_redo_rate(lanes, None, PARAMS)[0], "unknown")
+        for root in (self.root / "profile", self.root / "profile" / "sub"):
+            with self.subTest(root.name), self.assertRaises(RuntimeError):
+                subject.run(root, PARAMS)
+
+    def test_git_status_leaves_private_tracked_files_alone(self):
+        names = (".env", "secrets/a.txt", "server.pem", "profile/auth.json", "profile/settings.txt", ".codex-x/a.txt")
+        self.repository({**COMPLETE, **{name: "one" for name in names}})
+        self.write({name: "changed" for name in names})
+        real, seen = routine.run_git, []
+
+        def record(path, args):
+            result = real(path, args)
+            if args[0] == "status":
+                seen.append(result.stdout)
+            return result
+
+        with mock.patch.object(routine, "run_git", record):
+            item = self.items(repo="owner/name")[0]["no_loose_work"]
+        self.assertEqual((seen, item["status"]), ([""], "yes"), item["evidence"])
+
+    def test_inherited_git_filters_do_not_run(self):
+        self.repository({"a.txt": "one", ".gitattributes": "*.txt filter=x\n"})
+        marker, config = self.temp / "ran", self.temp / "global.gitconfig"
+        config.write_text("", encoding="utf-8")
+        subprocess.run(["git", "config", "--file", str(config), "filter.x.clean",
+                        f"echo >> '{marker.as_posix()}'; cat"], check=True)
+        self.write({"a.txt": "two"})
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            self.items(repo="owner/name")
+        self.assertFalse(marker.exists())
+
+    def test_stored_live_flag_does_not_choose_what_is_read_again(self):
+        self.repository()
+        out = self.temp / "out"
+        self.items(repo="owner/name", out=out, now=NOW)
+        stored_at = next(out.glob("*.json"))
+        original = stored_at.read_text(encoding="utf-8")
+        for change in ("false", "missing"):
+            with self.subTest(change):
+                stored = json.loads(original)
+                item = next(item for item in stored["items"] if item["id"] == "base_branch_green")
+                if change == "false":
+                    item["live"] = False
+                else:
+                    del item["live"]
+                stored_at.write_text(json.dumps(stored), encoding="utf-8")
+                items = self.items(repo="owner/name", out=out, now=NOW, gh=fake_gh("failure"))[0]
+                self.assertEqual(items["base_branch_green"]["status"], "no")
+
+    def test_dependency_named_test_is_not_a_test_script(self):
+        self.write({"package.json": '{"dependencies": {"test": "1.0.0"}}'})
+        self.assertEqual(self.items()[0]["test_command_discoverable"]["status"], "no")
+
+    def test_ci_needs_a_test_step_on_pull_requests(self):
+        job = "jobs:\n  t:\n    steps:\n      - run: {}\n"
+        for on, command, expected in (
+                ("workflow_dispatch", "npm install jest", "partial"),
+                ("workflow_dispatch", "npm test", "partial"),
+                ("pull_request", "npm install jest", "partial"),
+                ("pull_request", "pip install pytest && pytest", "yes"),
+                ("[push]", "npm test", "yes"),
+                ("\n  push:\n    branches: [main]", "npm test", "partial")):
+            with self.subTest(on=on, command=command):
+                self.write({".github/workflows/ci.yml": f"on: {on}\n" + job.format(command)})
+                self.assertEqual(self.items()[0]["ci_runs_tests"]["status"], expected)
+        self.write({".github/workflows/ci.yml": "on:\n  pull_request:\njobs:\n  t:\n"
+                                                "    uses: ./.github/workflows/t.yml\n",
+                    ".github/workflows/t.yml": "on: workflow_call\n" + job.format("npm test")})
+        self.assertEqual(self.items()[0]["ci_runs_tests"]["status"], "yes")
+
+    def test_entry_limit_stops_the_enumeration(self):
+        self.write({f"{number}.py": "" for number in range(5)})
+        real, pulled = os.scandir, []
+
+        @contextlib.contextmanager
+        def counted(folder):
+            with real(folder) as found:
+                yield (pulled.append(entry) or entry for entry in found)
+
+        with mock.patch.object(os, "scandir", counted):
+            complete = subject.scan(self.root, {**PARAMS, "graph": {**PARAMS["graph"], "max_entries": 1}})[1]
+        self.assertEqual((complete, len(pulled)), (False, 2))
+
+    def test_clean_worktree_merged_by_squash_is_not_loose_work(self):
+        self.repository()
+        self.git("checkout", "-q", "-b", "feature/x")
+        self.commit("two")
+        tip = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], check=True, capture_output=True,
+                             text=True).stdout.strip()
+        merged = [{"state": "MERGED", "headRefName": "feature/x", "headRefOid": tip, "isCrossRepository": False}]
+        item = self.items(repo="owner/name", gh=fake_gh(branch_prs=merged))[0]["no_loose_work"]
+        self.assertEqual(item["status"], "yes", item["evidence"])
+
+    def test_incomplete_listing_is_not_reused(self):
+        self.repository()
+        out, real = self.temp / "out", os.scandir
+
+        def deny(folder):
+            if Path(folder) == self.root / "src":
+                raise PermissionError("denied")
+            return real(folder)
+
+        with mock.patch.object(os, "scandir", deny):
+            self.items(repo="owner/name", out=out, now=NOW)
+        items, result = self.items(repo="owner/name", out=out, now=NOW)
+        self.assertEqual((result["reused"], items["ci_runs_tests"]["status"]), (False, "yes"))
 
 
 if __name__ == "__main__":
