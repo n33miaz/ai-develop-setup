@@ -18,7 +18,7 @@ export interface SimulationConfig {
   damping: number
   /** Initial alpha (temperature) for cooling schedule. */
   alpha: number
-  /** Alpha decay factor per step (0..1). */
+  /** Fraction of alpha removed per step (0..1). */
   alphaDecay: number
   /** Minimum alpha; simulation settles when alpha < minAlpha. */
   minAlpha: number
@@ -68,6 +68,10 @@ export interface SimulationState {
 type QuadChildren = [QuadNode, QuadNode, QuadNode, QuadNode]
 
 interface QuadNode {
+  /** Geometric center of the cell; fixed once created. */
+  cx: number
+  cy: number
+  /** Center of mass of the points inside the cell. */
   x: number
   y: number
   mass: number
@@ -149,8 +153,10 @@ function buildQuadtree(nodes: Node[], theta: number): QuadNode {
   const centerY = (minY + maxY) / 2
 
   const root: QuadNode = {
-    x: centerX,
-    y: centerY,
+    cx: centerX,
+    cy: centerY,
+    x: 0,
+    y: 0,
     mass: 0,
     size,
     children: null,
@@ -176,6 +182,8 @@ function insert(quad: QuadNode, node: Node, index: number, theta: number): void 
     const existingX = quad.x
     const existingY = quad.y
     quad.nodeIndex = null
+    // Re-inserting counts this node again
+    quad.mass = 0
 
     quad.children ??= createChildren(quad)
 
@@ -219,14 +227,23 @@ function insert(quad: QuadNode, node: Node, index: number, theta: number): void 
 function createChildren(parent: QuadNode): QuadChildren {
   const half = parent.size / 2
   const quarter = half / 2
-  const cx = parent.x
-  const cy = parent.y
+  const { cx, cy } = parent
+  const child = (dx: number, dy: number): QuadNode => ({
+    cx: cx + dx,
+    cy: cy + dy,
+    x: 0,
+    y: 0,
+    mass: 0,
+    size: half,
+    children: null,
+    nodeIndex: null,
+  })
 
   return [
-    { x: cx - quarter, y: cy - quarter, mass: 0, size: half, children: null, nodeIndex: null }, // NW
-    { x: cx + quarter, y: cy - quarter, mass: 0, size: half, children: null, nodeIndex: null }, // NE
-    { x: cx - quarter, y: cy + quarter, mass: 0, size: half, children: null, nodeIndex: null }, // SW
-    { x: cx + quarter, y: cy + quarter, mass: 0, size: half, children: null, nodeIndex: null }, // SE
+    child(-quarter, -quarter), // NW
+    child(quarter, -quarter), // NE
+    child(-quarter, quarter), // SW
+    child(quarter, quarter), // SE
   ]
 }
 
@@ -236,13 +253,10 @@ function findChild(quad: QuadNode, x: number, y: number): QuadNode {
     // Should not happen if called correctly, but handle gracefully
     return quad
   }
-  const midX = quad.x
-  const midY = quad.y
-
-  if (x < midX) {
-    return y < midY ? children[0] : children[2]
+  if (x < quad.cx) {
+    return y < quad.cy ? children[0] : children[2]
   }
-  return y < midY ? children[1] : children[3]
+  return y < quad.cy ? children[1] : children[3]
 }
 
 /**
@@ -257,8 +271,9 @@ function computeRepulsion(
 ): void {
   if (!isFinite(node.x) || !isFinite(node.y)) return
 
-  const dx = quad.x - node.x
-  const dy = quad.y - node.y
+  // Points from the other mass to this node, so the force pushes away
+  const dx = node.x - quad.x
+  const dy = node.y - quad.y
   const distSq = dx * dx + dy * dy
 
   // Skip if too close (including coincident points)
@@ -412,7 +427,7 @@ export function step(state: SimulationState): SimulationState {
   })
 
   // Cool down
-  const newAlpha = alpha * config.alphaDecay
+  const newAlpha = alpha * (1 - config.alphaDecay)
   const settled = newAlpha < config.minAlpha && maxMove < config.minAlpha
 
   return {

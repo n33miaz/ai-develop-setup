@@ -76,6 +76,43 @@ describe('Barnes-Hut force simulation', () => {
     })
   })
 
+  describe('repulsion', () => {
+    it('pushes unconnected nodes apart', () => {
+      const state = createSimulation(2, [], { centerGravity: 0 })
+      const distance = (s: SimulationState) =>
+        Math.hypot(nodeAt(s, 0).x - nodeAt(s, 1).x, nodeAt(s, 0).y - nodeAt(s, 1).y)
+
+      expect(distance(step(state))).toBeGreaterThan(distance(state))
+    })
+
+    it('counts every node once when approximating a distant group', () => {
+      let state = createSimulation(3, [], { centerGravity: 0 })
+      state = pinNode(state, 1, 1000, 0)
+      state = pinNode(state, 2, 1001, 0)
+      state = { ...state, nodes: [{ ...nodeAt(state, 0), x: 0, y: 0 }, ...state.nodes.slice(1)] }
+
+      const exact = -50 / 1000 ** 2 - 50 / 1001 ** 2
+      expect(nodeAt(step(state), 0).vx).toBeCloseTo(exact, 8)
+    })
+
+    it('stays close to the exact all-pairs forces with the default opening angle', () => {
+      const approximate = step(createSimulation(200, [], { centerGravity: 0 }))
+      const exact = step(createSimulation(200, [], { centerGravity: 0, theta: 0 }))
+
+      let error = 0
+      let total = 0
+      for (const [i, node] of exact.nodes.entries()) {
+        error += Math.hypot(
+          nodeAt(approximate, i).vx - node.vx,
+          nodeAt(approximate, i).vy - node.vy,
+        )
+        total += Math.hypot(node.vx, node.vy)
+      }
+
+      expect(error / total).toBeLessThan(0.05)
+    })
+  })
+
   describe('two edge-connected nodes', () => {
     it('converge toward finite equilibrium', () => {
       const edges: Edge[] = [{ source: 0, target: 1 }]
@@ -108,7 +145,7 @@ describe('Barnes-Hut force simulation', () => {
       nodes[1] = { ...nodeAt(state, 1), x: 0, y: 0 }
       const coincidentState = { ...state, nodes }
 
-      const stepped = runSteps(coincidentState, 100)
+      const stepped = runSteps(coincidentState, 1000)
       expect(allFinite(stepped)).toBe(true)
       expect(stepped.settled).toBe(true)
     })
@@ -218,6 +255,18 @@ describe('Barnes-Hut force simulation', () => {
       expect(stepped.alpha).toBeLessThan(state.config.minAlpha)
     })
 
+    it('cools gradually, reaching minAlpha after about 300 steps', () => {
+      let state = createSimulation(2, [])
+      let steps = 0
+      while (state.alpha >= state.config.minAlpha && steps < 1000) {
+        state = step(state)
+        steps++
+      }
+
+      expect(steps).toBeGreaterThanOrEqual(299)
+      expect(steps).toBeLessThanOrEqual(301)
+    })
+
     it('reheat resumes motion', () => {
       const edges: Edge[] = [{ source: 0, target: 1 }]
       let state = createSimulation(2, edges)
@@ -317,7 +366,7 @@ describe('Barnes-Hut force simulation', () => {
         { source: 2, target: 3 }, // Component 2
       ]
       const state = createSimulation(4, edges)
-      const stepped = runSteps(state, 200)
+      const stepped = runSteps(state, 1000)
       expect(allFinite(stepped)).toBe(true)
       expect(stepped.settled).toBe(true)
 
