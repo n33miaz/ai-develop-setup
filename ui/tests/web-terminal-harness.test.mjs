@@ -305,6 +305,88 @@ test('the browser launch keeps the scratch fallback without a short socket path'
   assert.equal(launched.env.TMPDIR, paths.scratch)
 })
 
+// A launcher that fails a number of times, leaving a port file behind, before it works.
+async function launchFlakyBrowser(t, failures, env) {
+  const parent = join(root, '.test-tmp')
+  await mkdir(parent, { recursive: true })
+  const profile = await mkdtemp(join(parent, 'flaky-launch-'))
+  const devToolsPort = join(profile, 'DevToolsActivePort')
+  t.after(async () => {
+    await ignoreMissing(unlink(devToolsPort))
+    await rmdir(profile)
+  })
+  t.mock.method(console, 'warn', () => {})
+  const server = createHttpServer((_request, response) => {
+    const page = { type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/test' }
+    response.end(JSON.stringify([page]))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise((done) => server.close(done)))
+  const stalePorts = []
+  let launches = 0
+  const start = () => {
+    const launch = ++launches
+    return {
+      child: {},
+      async waitForReady() {
+        stalePorts.push(await readFile(devToolsPort, 'utf8').catch(() => undefined))
+        if (launch > failures) return String(server.address().port)
+        await writeFile(devToolsPort, 'stale')
+        throw new Error(`launch ${launch} failed`)
+      },
+    }
+  }
+  const result = startBrowser(start, { scratch: profile, profile, devToolsPort }, env)
+  return { result, stalePorts, launches: () => launches }
+}
+
+test('a failed browser launch is retried without the earlier port', async (t) => {
+  const { result, stalePorts, launches } = await launchFlakyBrowser(t, 1, {})
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.deepEqual(stalePorts, [undefined, undefined])
+})
+
+for (const [value, attempts] of [
+  [undefined, 3],
+  ['1', 1],
+  ['5', 5],
+  ['0', 3],
+  ['many', 3],
+]) {
+  test(`browser launch attempts set to ${value} stop after ${attempts}`, async (t) => {
+    const env = { BROWSER_LAUNCH_ATTEMPTS: value }
+    const { result, launches } = await launchFlakyBrowser(t, Infinity, env)
+    await assert.rejects(result, { message: `launch ${attempts} failed` })
+    assert.equal(launches(), attempts)
+  })
+}
+
+test('the last failed browser launch reports its error output', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const paths = {
+    scratch: join(root, '.test-tmp'),
+    profile: join(root, '.test-tmp', 'absent-profile'),
+    devToolsPort: join(root, '.test-tmp', 'absent-profile', 'DevToolsActivePort'),
+  }
+  let launches = 0
+  await assert.rejects(
+    withTestProcesses((start) => {
+      const failing = (_program, _args, options) => {
+        const script = `console.error('crash ${++launches}'); process.exitCode = 21`
+        return start(process.execPath, ['-e', script], options)
+      }
+      return startBrowser(failing, paths, { ...process.env, BROWSER_LAUNCH_ATTEMPTS: '2' })
+    }),
+    {
+      message:
+        'Test browser failed to open DevTools: process exited with code 21\n' +
+        'Last lines of stderr:\ncrash 2',
+    },
+  )
+})
+
 test('browser scratch removes known files and empty directories on success', async (t) => {
   const fixture = await createScratchFixture()
   let scratch

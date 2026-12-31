@@ -155,33 +155,55 @@ async function startTerminalServices(
   return { daemon, link }
 }
 
-export async function startBrowser(
-  start,
-  { scratch, socketDirectory, profile, devToolsPort },
-  env,
-) {
-  const browser = start(
-    chromium,
-    [
-      '--headless',
-      '--disable-gpu',
-      '--disable-background-networking',
-      '--lang=en-US',
-      '--window-size=1366,800',
-      '--no-first-run',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      'about:blank',
-    ],
-    { env: browserEnvironment(env, { scratch, socketDirectory }) },
-  )
-  const port = await browser.waitForReady(
-    () =>
-      readFile(devToolsPort, 'utf8')
-        .then((data) => data.split('\n')[0])
-        .catch(() => undefined),
-    'Test browser failed to open DevTools',
-  )
+// Launches to try before giving up; BROWSER_LAUNCH_ATTEMPTS overrides it with a positive integer.
+const defaultLaunchAttempts = 3
+
+function launchAttempts(env) {
+  const attempts = Number(env.BROWSER_LAUNCH_ATTEMPTS)
+  return Number.isSafeInteger(attempts) && attempts > 0 ? attempts : defaultLaunchAttempts
+}
+
+async function launchBrowser(start, { scratch, socketDirectory, profile, devToolsPort }, env) {
+  const attempts = launchAttempts(env)
+  for (let attempt = 1; ; attempt++) {
+    const browser = start(
+      chromium,
+      [
+        '--headless',
+        '--disable-gpu',
+        '--disable-background-networking',
+        '--lang=en-US',
+        '--window-size=1366,800',
+        '--no-first-run',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        'about:blank',
+      ],
+      { env: browserEnvironment(env, { scratch, socketDirectory }) },
+    )
+    try {
+      // The failure message carries the last lines of the browser's stderr.
+      return await browser.waitForReady(
+        () =>
+          readFile(devToolsPort, 'utf8')
+            .then((data) => data.split('\n')[0])
+            .catch(() => undefined),
+        'Test browser failed to open DevTools',
+      )
+    } catch (error) {
+      if (attempt >= attempts) throw error
+      console.warn(`Browser launch ${attempt} of ${attempts} failed: ${error.message}`)
+      // Two browsers cannot share the profile, and the next one must write its own port.
+      await stop(browser.child)
+      await unlink(devToolsPort).catch((failure) => {
+        if (failure.code !== 'ENOENT') throw failure
+      })
+    }
+  }
+}
+
+export async function startBrowser(start, paths, env) {
+  const port = await launchBrowser(start, paths, env)
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
   return pages.find((page) => page.type === 'page').webSocketDebuggerUrl
 }

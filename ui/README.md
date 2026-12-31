@@ -173,6 +173,11 @@ No Linux, ajuste o caminho para a instalação do Chromium.
 export CHROMIUM_BIN=/usr/bin/chromium
 ```
 
+Se o navegador não abrir o DevTools, o teste o encerra e tenta de novo, até 3
+vezes no total; a falha da última tentativa mostra o fim da saída de erro dele.
+`BROWSER_LAUNCH_ATTEMPTS` troca o total por outro inteiro positivo; vazio ou
+inválido, vale o padrão.
+
 No mesmo terminal, entre em `ui/`, instale as dependências com Node.js 24 ou
 superior e execute o teste.
 
