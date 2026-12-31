@@ -9,6 +9,7 @@ use ads_contracts::{
     RecordSessionHandoffV2, RecordSessionHandoffV2Trigger as Trigger,
 };
 use ads_core::handoff::{Consent, Decision, HandoffPolicy};
+use ads_core::handoff_chain::{ChainError, session_position};
 use ads_core::handoff_check::FileAccess;
 use ads_core::handoff_document::HandoffDocument;
 use ads_core::handoff_document::OpeningPrompt;
@@ -124,6 +125,23 @@ impl ContextWatch {
             previous_document_id,
             raised: false,
         }
+    }
+
+    /// Like [`ContextWatch::new`], reading the place of the session from the handoff chain of its
+    /// lineage. `None` when a non-empty chain does not contain the session.
+    pub fn in_chain(
+        session_id: CommonIdV1,
+        chain: &[RecordSessionHandoffV2],
+    ) -> Result<Option<Self>, ChainError> {
+        let Some(position) = session_position(chain, &session_id)? else {
+            return Ok(None);
+        };
+        let number = Number::new(position.number).map_err(|_| ChainError::Number)?;
+        Ok(Some(Self::new(
+            session_id,
+            number,
+            position.previous_document_id,
+        )))
     }
 
     /// Takes the status JSON the tool reported for this session and appends
