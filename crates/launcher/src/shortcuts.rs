@@ -12,7 +12,43 @@ use std::{
 
 use serde::Deserialize;
 
+use crate::journal::Locked;
+
 const SHORTCUT_EXTENSION: &str = "lnk";
+/// Journal detail of a shortcut about to be removed and created again. While the latest line of
+/// the step starts with it, a missing shortcut is an unfinished repair and not a user's deletion.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const REPLACING: &str = "replacing a shortcut whose target does not exist";
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replacement_under_way(journal: &Locked, step: &str) -> bool {
+    journal
+        .latest_detail(step)
+        .and_then(|detail| detail.strip_prefix(REPLACING))
+        .is_some_and(|reason| reason.is_empty() || reason.starts_with(": "))
+}
+
+/// `text` as the detail of a line that leaves the replacement it belongs to, if any, under way.
+/// One line says both, so no stop can separate them.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn unfinished(journal: &Locked, step: &str, text: &str) -> String {
+    if replacement_under_way(journal, step) {
+        format!("{REPLACING}: {text}")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The detail of a failed creation. Only a shortcut seen in place ends the replacement: if it goes
+/// missing later, the user deleted it. One that cannot be checked may still be missing.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn creation_failure(journal: &Locked, shortcut: &Shortcut, reason: &str) -> String {
+    if std::fs::symlink_metadata(&shortcut.path).is_ok() {
+        reason.to_owned()
+    } else {
+        unfinished(journal, &shortcut.step_id(), reason)
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ShortcutError {
@@ -94,6 +130,12 @@ pub(crate) struct Shortcut {
 }
 
 impl Shortcut {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn is_missing(&self) -> bool {
+        std::fs::symlink_metadata(&self.path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    }
+
     pub(crate) fn step_id(&self) -> String {
         let location = match self.location {
             ShortcutLocation::StartMenu => "start_menu",
