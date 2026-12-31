@@ -67,6 +67,13 @@ export interface SimulationState {
 
 type QuadChildren = [QuadNode, QuadNode, QuadNode, QuadNode]
 
+/** Nodes sharing one exact position. */
+interface Body {
+  x: number
+  y: number
+  mass: number
+}
+
 interface QuadNode {
   /** Geometric center of the cell; fixed once created. */
   cx: number
@@ -77,15 +84,48 @@ interface QuadNode {
   mass: number
   size: number
   children: QuadChildren | null
-  nodeIndex: number | null
+  /** Members of a cell without children; empty once it is split. */
+  bodies: Body[]
 }
 
 // Beyond this, cell spans and squared distances lose precision or overflow.
 const MAX_COORDINATE = 1e9
 
+// A larger graph would exhaust the memory of the page before its first step.
+const MAX_NODE_COUNT = 1_000_000
+
+// Cells below this size keep all their members instead of splitting again.
+const MIN_CELL_SIZE = 1e-4
+
 /** False for NaN, infinities and magnitudes the force math cannot handle. */
 function isUsable(x: number, y: number): boolean {
   return Math.abs(x) <= MAX_COORDINATE && Math.abs(y) <= MAX_COORDINATE
+}
+
+function clampCoordinate(value: number): number {
+  return Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, value))
+}
+
+function isNodeCount(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= MAX_NODE_COUNT
+}
+
+function isNodeIndex(index: number, nodeCount: number): boolean {
+  return Number.isInteger(index) && index >= 0 && index < nodeCount
+}
+
+function isTemperature(value: number): boolean {
+  return Number.isFinite(value) && value >= 0
+}
+
+/** Merge over the defaults, which also replace values that are not usable numbers. */
+function resolveConfig(config: Partial<SimulationConfig> = {}): SimulationConfig {
+  const resolved = { ...defaultConfig, ...config }
+  for (const key of Object.keys(defaultConfig) as (keyof SimulationConfig)[]) {
+    const valid = key === 'alpha' ? isTemperature(resolved[key]) : !Number.isNaN(resolved[key])
+    if (!valid) resolved[key] = defaultConfig[key]
+  }
+  return resolved
 }
 
 /**
@@ -132,9 +172,8 @@ function createInitialNodes(nodeCount: number): Node[] {
 
 /**
  * Build a quadtree from the current node positions.
- * Handles coincident points safely by adding a small epsilon.
  */
-function buildQuadtree(nodes: Node[], theta: number): QuadNode {
+function buildQuadtree(nodes: Node[]): QuadNode {
   // Compute bounding box
   let minX = Infinity
   let minY = Infinity
@@ -173,67 +212,43 @@ function buildQuadtree(nodes: Node[], theta: number): QuadNode {
     mass: 0,
     size,
     children: null,
-    nodeIndex: null,
+    bodies: [],
   }
 
-  for (const [i, node] of nodes.entries()) {
+  for (const node of nodes) {
     if (!isUsable(node.x, node.y)) continue
-    insert(root, node, i, theta)
+    insert(root, { x: node.x, y: node.y, mass: 1 })
   }
 
   return root
 }
 
-function insert(quad: QuadNode, node: Node, index: number, theta: number): void {
-  if (!isUsable(node.x, node.y)) return
-
-  if (quad.nodeIndex !== null) {
-    // Already has a node, subdivide
-    const existingIndex = quad.nodeIndex
-    // Store existing node position before subdividing
-    const existingX = quad.x
-    const existingY = quad.y
-    quad.nodeIndex = null
-    // Re-inserting counts this node again
-    quad.mass = 0
-
-    quad.children ??= createChildren(quad)
-
-    // Re-insert existing node using its stored position
-    insert(quad, { x: existingX, y: existingY, vx: 0, vy: 0, pinned: false }, existingIndex, theta)
-    // Insert new node
-    insert(quad, node, index, theta)
-    return
-  }
-
-  if (!quad.children) {
-    // Empty quadrant, store node here
-    quad.nodeIndex = index
-    quad.mass = 1
-    quad.x = node.x
-    quad.y = node.y
-    return
-  }
-
-  // Minimum quadrant size to prevent infinite recursion with coincident points
-  if (quad.size < 1e-4) {
-    // Quadrant too small, accumulate at this level
-    const totalMass = quad.mass + 1
-    quad.x = (quad.x * quad.mass + node.x) / totalMass
-    quad.y = (quad.y * quad.mass + node.y) / totalMass
-    quad.mass = totalMass
-    return
-  }
-
-  // Has children, find appropriate child
-  const child = findChild(quad, node.x, node.y)
-  insert(child, node, index, theta)
-
-  // Update center of mass
-  const totalMass = quad.mass + 1
-  quad.x = (quad.x * quad.mass + node.x) / totalMass
-  quad.y = (quad.y * quad.mass + node.y) / totalMass
+function insert(quad: QuadNode, body: Body): void {
+  const totalMass = quad.mass + body.mass
+  quad.x = (quad.x * quad.mass + body.x * body.mass) / totalMass
+  quad.y = (quad.y * quad.mass + body.y * body.mass) / totalMass
   quad.mass = totalMass
+
+  if (quad.children) {
+    insert(findChild(quad, quad.children, body.x, body.y), body)
+    return
+  }
+
+  const same = quad.bodies.find((other) => other.x === body.x && other.y === body.y)
+  if (same) {
+    same.mass += body.mass
+    return
+  }
+
+  quad.bodies.push(body)
+  if (quad.bodies.length === 1 || quad.size < MIN_CELL_SIZE) return
+
+  const members = quad.bodies
+  quad.bodies = []
+  quad.children = createChildren(quad)
+  for (const member of members) {
+    insert(findChild(quad, quad.children, member.x, member.y), member)
+  }
 }
 
 function createChildren(parent: QuadNode): QuadChildren {
@@ -248,7 +263,7 @@ function createChildren(parent: QuadNode): QuadChildren {
     mass: 0,
     size: half,
     children: null,
-    nodeIndex: null,
+    bodies: [],
   })
 
   return [
@@ -259,16 +274,25 @@ function createChildren(parent: QuadNode): QuadChildren {
   ]
 }
 
-function findChild(quad: QuadNode, x: number, y: number): QuadNode {
-  const children = quad.children
-  if (!children) {
-    // Should not happen if called correctly, but handle gracefully
-    return quad
-  }
+function findChild(quad: QuadNode, children: QuadChildren, x: number, y: number): QuadNode {
   if (x < quad.cx) {
     return y < quad.cy ? children[0] : children[2]
   }
   return y < quad.cy ? children[1] : children[3]
+}
+
+/** Add the repulsion of one mass on the node; a coincident one, itself included, adds none. */
+function addRepulsion(node: Node, body: Body, strength: number, out: Vec2): void {
+  // Points from the other mass to this node, so the force pushes away
+  const dx = node.x - body.x
+  const dy = node.y - body.y
+  const distSq = dx * dx + dy * dy
+  if (distSq < 1e-12) return
+
+  const dist = Math.sqrt(distSq)
+  const force = (strength * body.mass) / distSq
+  out.x += (dx / dist) * force
+  out.y += (dy / dist) * force
 }
 
 /**
@@ -281,59 +305,43 @@ function computeRepulsion(
   strength: number,
   out: Vec2,
 ): void {
-  if (!isUsable(node.x, node.y)) return
-
-  // Points from the other mass to this node, so the force pushes away
+  // Inside the cell its mass includes the node; beside it a center of mass gathered
+  // in the far corner would hide a close member. Both cases always open the cell.
+  const isNear = Math.abs(node.x - quad.cx) < quad.size && Math.abs(node.y - quad.cy) < quad.size
   const dx = node.x - quad.x
   const dy = node.y - quad.y
-  const distSq = dx * dx + dy * dy
 
-  // Skip if too close (including coincident points)
-  if (distSq < 1e-12) return
-
-  if (quad.nodeIndex !== null) {
-    // Leaf node
-    const dist = Math.sqrt(distSq)
-    const force = (strength * quad.mass) / distSq
-    out.x += (dx / dist) * force
-    out.y += (dy / dist) * force
+  if (!isNear && quad.size / Math.sqrt(dx * dx + dy * dy) < theta) {
+    addRepulsion(node, quad, strength, out)
     return
   }
 
-  // Check Barnes-Hut criterion
-  if (quad.size / Math.sqrt(distSq) < theta) {
-    // Treat as single body
-    const dist = Math.sqrt(distSq)
-    const force = (strength * quad.mass) / distSq
-    out.x += (dx / dist) * force
-    out.y += (dy / dist) * force
-    return
-  }
+  for (const body of quad.bodies) addRepulsion(node, body, strength, out)
 
-  // Recurse into children
-  if (quad.children) {
-    for (const child of quad.children) {
-      if (child.mass > 0) {
-        computeRepulsion(node, child, theta, strength, out)
-      }
-    }
+  if (!quad.children) return
+  for (const child of quad.children) {
+    if (child.mass > 0) computeRepulsion(node, child, theta, strength, out)
   }
 }
 
 /**
  * Create a new simulation state.
+ * Throws a RangeError unless the node count is an integer from 0 to 1,000,000.
  */
 export function createSimulation(
   nodeCount: number,
   edges: Edge[],
   config?: Partial<SimulationConfig>,
 ): SimulationState {
-  const mergedConfig: SimulationConfig = { ...defaultConfig, ...config }
+  if (!isNodeCount(nodeCount)) {
+    throw new RangeError(`node count must be an integer from 0 to ${String(MAX_NODE_COUNT)}`)
+  }
+  const mergedConfig = resolveConfig(config)
   const nodes = createInitialNodes(nodeCount)
 
   // Filter valid edges (ignore out-of-range indices, self-loops handled in step)
   const validEdges = edges.filter(
-    (e) => e.source >= 0 && e.source < nodeCount && e.target >= 0 && e.target < nodeCount,
+    (e) => isNodeIndex(e.source, nodeCount) && isNodeIndex(e.target, nodeCount),
   )
 
   return {
@@ -350,14 +358,15 @@ export function createSimulation(
  * Returns updated state with new alpha and settled status.
  */
 export function step(state: SimulationState): SimulationState {
-  const { nodes, edges, config, alpha } = state
+  const { nodes, edges, config } = state
+  const alpha = isTemperature(state.alpha) ? state.alpha : 0
 
   if (nodes.length === 0) {
     return { ...state, alpha: 0, settled: true }
   }
 
   // Build quadtree for repulsion
-  const quadtree = buildQuadtree(nodes, config.theta)
+  const quadtree = buildQuadtree(nodes)
 
   // Compute forces
   const forces: Vec2[] = nodes.map(() => ({ x: 0, y: 0 }))
@@ -427,8 +436,14 @@ export function step(state: SimulationState): SimulationState {
       vy *= scale
     }
 
-    const x = node.x + vx
-    const y = node.y + vy
+    // An overflowed force or a corrupt velocity has no direction left to follow
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) vx = vy = 0
+
+    const x = clampCoordinate(node.x + vx)
+    const y = clampCoordinate(node.y + vy)
+    // At the border only the distance really covered counts as velocity
+    if (x !== node.x + vx) vx = x - node.x
+    if (y !== node.y + vy) vy = y - node.y
 
     // Track maximum movement for settlement detection
     const move = Math.hypot(vx, vy)
@@ -459,7 +474,7 @@ export function pinNode(
   x: number,
   y: number,
 ): SimulationState {
-  if (index < 0 || index >= state.nodes.length || !isUsable(x, y)) return state
+  if (!isNodeIndex(index, state.nodes.length) || !isUsable(x, y)) return state
   const nodes = [...state.nodes]
   nodes[index] = { ...nodes[index], x, y, vx: 0, vy: 0, pinned: true }
   return { ...state, nodes }
@@ -470,7 +485,7 @@ export function pinNode(
  */
 export function unpinNode(state: SimulationState, index: number): SimulationState {
   const node = state.nodes[index]
-  if (!node) return state
+  if (!node || !isNodeIndex(index, state.nodes.length)) return state
   const nodes = [...state.nodes]
   nodes[index] = { ...node, pinned: false }
   return { ...state, nodes }
@@ -478,8 +493,10 @@ export function unpinNode(state: SimulationState, index: number): SimulationStat
 
 /**
  * Reheat the simulation to resume movement (e.g., after layout changes).
+ * An invalid temperature leaves the state unchanged.
  */
 export function reheat(state: SimulationState, alpha?: number): SimulationState {
   const newAlpha = alpha ?? state.config.alpha
+  if (!isTemperature(newAlpha)) return state
   return { ...state, alpha: newAlpha, settled: false }
 }

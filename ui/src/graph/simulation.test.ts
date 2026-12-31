@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createSimulation,
   step,
@@ -8,6 +8,8 @@ import {
   type SimulationState,
   type Edge,
   type Node,
+  type SimulationConfig,
+  type Vec2,
 } from './simulation'
 
 function runSteps(state: SimulationState, steps: number): SimulationState {
@@ -28,6 +30,39 @@ function allFinite(state: SimulationState): boolean {
   return state.nodes.every(
     (n) => isFinite(n.x) && isFinite(n.y) && isFinite(n.vx) && isFinite(n.vy),
   )
+}
+
+/** State with one resting node on each point. */
+function place(points: Vec2[], config?: Partial<SimulationConfig>): SimulationState {
+  const state = createSimulation(points.length, [], config)
+  return { ...state, nodes: state.nodes.map((node, i) => ({ ...node, ...points[i] })) }
+}
+
+/** Repeatable points in a square with the given half side. */
+function scatter(count: number, half: number): Vec2[] {
+  let seed = 7
+  const next = () => {
+    seed = (seed * 48271) % 2147483647
+    return (seed / 2147483647) * 2 * half - half
+  }
+  return Array.from({ length: count }, () => ({ x: next(), y: next() }))
+}
+
+/** Exact repulsion on one point; pairs closer than 1e-6 have no direction and add nothing. */
+function directSum(points: Vec2[], index: number, strength: number) {
+  const self = points[index] ?? { x: NaN, y: NaN }
+  const total = { x: 0, y: 0, magnitude: 0 }
+  for (const other of points) {
+    const dx = self.x - other.x
+    const dy = self.y - other.y
+    const distSq = dx * dx + dy * dy
+    if (distSq < 1e-12) continue
+    const force = strength / distSq
+    total.x += (dx / Math.sqrt(distSq)) * force
+    total.y += (dy / Math.sqrt(distSq)) * force
+    total.magnitude += force
+  }
+  return total
 }
 
 describe('Barnes-Hut force simulation', () => {
@@ -359,6 +394,228 @@ describe('Barnes-Hut force simulation', () => {
       expect(allFinite({ ...stepped, nodes: stepped.nodes.slice(2) })).toBe(true)
       expect(nodeAt(stepped, 0).x).toBe(first)
       expect(nodeAt(stepped, 1).x).toBe(second)
+    })
+  })
+
+  describe('repulsion against the direct sum over pairs', () => {
+    const strength = 1e-3
+    const layouts: Record<string, () => Vec2[]> = {
+      random: () => scatter(150, 200),
+      coincident: () => [
+        ...Array.from({ length: 20 }, () => ({ x: 10, y: 0 })),
+        ...Array.from({ length: 20 }, () => ({ x: -3, y: 7 })),
+        { x: 0, y: 0 },
+      ],
+      near: () => [...scatter(40, 5e-5), { x: 1, y: 1 }, { x: 1 + 2e-5, y: 1 }],
+      'one corner': () => [
+        { x: 0, y: 0 },
+        ...Array.from({ length: 19 }, (_, i) => ({ x: 10 + (i + 1) / 1000, y: 10 })),
+      ],
+      'mass in the far corner of the next cell': () => [
+        { x: -0.06, y: -0.06 },
+        { x: 0.05, y: 0.05 },
+        { x: -10, y: -10 },
+        ...scatter(30, 0.01).map((p) => ({ x: 9.9 + p.x, y: 9.9 + p.y })),
+      ],
+      'near the coordinate limit': () =>
+        scatter(40, 50).map((p) => ({ x: 1e9 - 60 + p.x, y: 60 - 1e9 + p.y })),
+      'on a center of mass': () => [
+        { x: 0, y: 0 },
+        ...[-8, -4, 4, 8].flatMap((d) => [
+          { x: d, y: d },
+          { x: d, y: -d },
+        ]),
+      ],
+    }
+
+    function errors(points: Vec2[], theta?: number): { worst: number; mean: number } {
+      const state = place(points, {
+        centerGravity: 0,
+        repulsionStrength: strength,
+        maxVelocity: Infinity,
+        ...(theta === undefined ? {} : { theta }),
+      })
+      const stepped = step(state)
+      let worst = 0
+      let sum = 0
+      for (const i of points.keys()) {
+        const exact = directSum(points, i, strength)
+        const node = nodeAt(stepped, i)
+        // Relative to the summed magnitudes, so balanced forces do not divide by zero
+        const error = Math.hypot(node.vx - exact.x, node.vy - exact.y) / (exact.magnitude || 1)
+        worst = Math.max(worst, error)
+        sum += error
+      }
+      return { worst, mean: sum / points.length }
+    }
+
+    it.each(Object.keys(layouts))('equals it with theta 0: %s', (name) => {
+      expect(errors(layouts[name]?.() ?? [], 0).worst).toBeLessThan(1e-9)
+    })
+
+    it.each(Object.keys(layouts))(
+      'stays within 30% per node and 10% on average by default: %s',
+      (name) => {
+        const { worst, mean } = errors(layouts[name]?.() ?? [])
+        expect(worst).toBeLessThan(0.3)
+        expect(mean).toBeLessThan(0.1)
+      },
+    )
+
+    it('keeps every member of a cell that cannot be split further', () => {
+      const state = place(
+        [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+          { x: 10, y: 0 },
+        ],
+        { centerGravity: 0, theta: 0 },
+      )
+      expect(nodeAt(step(state), 0).vx).toBeCloseTo(-1, 12)
+    })
+
+    it.each([0.8, 1, 5, Infinity])('never counts the asked node with theta %s', (theta) => {
+      const points = layouts['one corner']?.() ?? []
+      const exact = directSum(points, 0, 50)
+      const stepped = step(place(points, { centerGravity: 0, theta }))
+      expect(nodeAt(stepped, 0).vx).toBeCloseTo(exact.x, 3)
+    })
+  })
+
+  describe('step output limits', () => {
+    const limit = 1e9
+
+    it.each([
+      ['right', 1, 0],
+      ['left', -1, 0],
+      ['bottom', 0, 1],
+      ['top', 0, -1],
+      ['corner', 1, 1],
+    ])('keeps a node pushed past the %s border inside and active', (_, sx, sy) => {
+      const state = place(
+        [
+          { x: sx * limit, y: sy * limit },
+          { x: sx * (limit - 1), y: sy * (limit - 1) },
+        ],
+        { centerGravity: 0 },
+      )
+      const stepped = step(state)
+      const node = nodeAt(stepped, 0)
+      expect([node.x, node.y]).toEqual([sx * limit + 0, sy * limit + 0])
+      expect([node.vx, node.vy]).toEqual([0, 0])
+
+      // Still inside the usable range, so the forces keep acting on it
+      const pulled = { ...stepped, config: { ...stepped.config, centerGravity: 1 } }
+      const after = nodeAt(step(pulled), 0)
+      expect(Math.hypot(after.x, after.y)).toBeLessThan(Math.hypot(node.x, node.y))
+    })
+
+    it('still slides along the border it touches', () => {
+      const state = place(
+        [
+          { x: limit, y: 0 },
+          { x: limit - 1, y: -1 },
+        ],
+        { centerGravity: 0 },
+      )
+      const node = nodeAt(step(state), 0)
+      expect(node.x).toBe(limit)
+      expect(node.y).toBeGreaterThan(0)
+    })
+
+    it.each([NaN, Infinity, -Infinity])('recovers from a velocity of %s', (velocity) => {
+      const state = createSimulation(2, [])
+      const nodes = [{ ...nodeAt(state, 0), vx: velocity }, nodeAt(state, 1)]
+      expect(allFinite(step({ ...state, nodes }))).toBe(true)
+    })
+
+    it('stays finite when a force overflows', () => {
+      const state = createSimulation(3, [], { repulsionStrength: Number.MAX_VALUE, alpha: 1e9 })
+      expect(allFinite(runSteps(state, 3))).toBe(true)
+    })
+  })
+
+  describe('node count validation', () => {
+    it.each([1.5, 0.5, -1, -0.5, NaN, Infinity, -Infinity, 2 ** 53, 1_000_001])(
+      'rejects %s before allocating',
+      (count) => {
+        // An endless count must fail at the first allocation instead of hanging the run
+        const push = vi.spyOn(Array.prototype, 'push').mockImplementation(() => {
+          throw new Error('allocated')
+        })
+        let error: unknown
+        try {
+          createSimulation(count, [])
+        } catch (caught) {
+          error = caught
+        } finally {
+          push.mockRestore()
+        }
+        expect(error).toBeInstanceOf(RangeError)
+      },
+    )
+  })
+
+  describe('temperature validation', () => {
+    const invalid = [NaN, Infinity, -Infinity, -1]
+
+    it.each(invalid)('reheat ignores %s', (alpha) => {
+      const state = createSimulation(2, [])
+      expect(reheat(state, alpha)).toBe(state)
+    })
+
+    it.each(invalid)('creation replaces %s with the default', (alpha) => {
+      const state = createSimulation(2, [], { alpha })
+      expect(state.alpha).toBe(1)
+      expect(reheat(state).alpha).toBe(1)
+      expect(allFinite(step(state))).toBe(true)
+    })
+
+    it.each(invalid)('step treats %s as cold and can settle', (alpha) => {
+      const stepped = runSteps({ ...createSimulation(2, []), alpha }, 200)
+      expect(allFinite(stepped)).toBe(true)
+      expect(stepped.settled).toBe(true)
+    })
+
+    it('accepts zero', () => {
+      expect(reheat(createSimulation(2, []), 0).alpha).toBe(0)
+      expect(createSimulation(2, [], { alpha: 0 }).alpha).toBe(0)
+    })
+  })
+
+  describe('configuration validation', () => {
+    it.each([
+      'theta',
+      'repulsionStrength',
+      'springLength',
+      'springStrength',
+      'centerGravity',
+      'damping',
+      'alphaDecay',
+      'minAlpha',
+      'maxVelocity',
+    ] as const)('replaces a NaN %s with the default', (key) => {
+      const state = createSimulation(2, [], { [key]: NaN })
+      expect(state.config).toEqual(createSimulation(2, []).config)
+    })
+  })
+
+  describe('node index validation', () => {
+    const invalid = [0.5, 1.5, NaN, Infinity, -Infinity, -1, 2]
+
+    it.each(invalid)('pinning and unpinning ignore %s', (index) => {
+      const state = createSimulation(2, [])
+      expect(pinNode(state, index, 1, 1)).toBe(state)
+      expect(unpinNode(state, index)).toBe(state)
+    })
+
+    it.each(invalid)('edges using %s are dropped', (index) => {
+      const state = createSimulation(2, [
+        { source: index, target: 1 },
+        { source: 0, target: index },
+        { source: 0, target: 1 },
+      ])
+      expect(state.edges).toEqual([{ source: 0, target: 1 }])
     })
   })
 
