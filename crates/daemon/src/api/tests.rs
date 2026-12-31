@@ -2628,3 +2628,61 @@ async fn a_connection_ending_with_an_error_is_logged_without_its_payload() {
     running.abort();
     peer.abort();
 }
+
+/// The first golden request of `method`, as a paired device would send it.
+fn remote_request(method: &str) -> Value {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../contracts/golden/command.{method}.v1/valid"));
+    let first = std::fs::read_dir(&folder)
+        .unwrap_or_else(|error| panic!("{method}: {error}"))
+        .map(|entry| entry.unwrap().path())
+        .min()
+        .unwrap();
+    let mut request: Value = serde_json::from_slice(&std::fs::read(first).unwrap()).unwrap();
+    request["params"]["_meta"]["origin"] = json!("remote");
+    request["params"]["_meta"]["remote"] = json!({"device_id": "other", "signature": STANDARD.encode([0; 64]), "nonce": STANDARD.encode([0; 16]), "counter": 1, "expires_at": "2030-01-01T00:00:00Z"});
+    validate_command(request.clone()).unwrap_or_else(|error| panic!("{method}: {error}"));
+    request
+}
+
+#[tokio::test]
+async fn every_method_with_a_remote_origin_is_refused_before_dispatch() {
+    let (api, backend, _host, peer) = fake_service().await;
+    let port = api.port().unwrap();
+    let hooks = api.test_hooks();
+    let token = api
+        .launch_url()
+        .unwrap()
+        .split_once("&token=")
+        .unwrap()
+        .1
+        .to_owned();
+    let running = tokio::spawn(api.run());
+    let mut ws = authenticate(port, &token).await;
+    // `auth.hello` has no reply after the handshake: it ends the connection, so it goes last.
+    let (hello, methods) = METHODS.split_first().unwrap();
+    assert_eq!(*hello, "auth.hello");
+    for method in methods {
+        let request = remote_request(method);
+        ws.send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        let reply = timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+        let reply: Value =
+            serde_json::from_str(reply.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            response(&request["id"], Err(ApiError::Remote)),
+            "{method}"
+        );
+        assert_eq!(hooks.queued_commands(), 0, "{method} reached the service");
+    }
+    ws.send(Message::Text(remote_request(hello).to_string().into()))
+        .await
+        .unwrap();
+    let end = timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+    assert!(!matches!(end, Some(Ok(Message::Text(_)))), "{end:?}");
+    assert!(backend.terminals().is_empty());
+    running.abort();
+    peer.abort();
+}
