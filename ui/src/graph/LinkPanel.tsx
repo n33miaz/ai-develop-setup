@@ -1,5 +1,6 @@
 import { useId, useMemo } from 'react'
 import type { RecordGraphV1 } from '../api/contracts'
+import { useT } from '../i18n'
 import { buildAdjacency } from './query'
 
 type GraphEdge = RecordGraphV1['edges'][number]
@@ -16,6 +17,7 @@ export interface LinkPanelProps {
   doc: RecordGraphV1
   selected: number | null
   onSelect: (index: number) => void
+  onOpen?: (sourcePath: string) => void
   labels: LinkPanelLabels
 }
 
@@ -74,16 +76,28 @@ function Section({ title, edges, end, doc, onSelect, labels }: SectionProps) {
   )
 }
 
-export function LinkPanel({ doc, selected, onSelect, labels }: LinkPanelProps) {
+export function LinkPanel({ doc, selected, onSelect, onOpen, labels }: LinkPanelProps) {
   const id = useId()
+  const t = useT()
   const adjacency = useMemo(() => buildAdjacency(doc), [doc])
   const node = selected === null ? undefined : doc.nodes[selected]
   if (selected === null || !node) return null
   const shared = { doc, onSelect, labels }
+  const sourcePath = node.source_path
 
   return (
     <aside aria-labelledby={id}>
       <h2 id={id}>{nodeName(node)}</h2>
+      {onOpen && sourcePath !== undefined ? (
+        <button
+          type="button"
+          onClick={() => {
+            onOpen(sourcePath)
+          }}
+        >
+          {t('graph.open')}
+        </button>
+      ) : null}
       <Section
         {...shared}
         title={labels.incoming}

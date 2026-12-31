@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import type { RecordGraphV1 } from '../api/contracts'
+import { createTranslator, I18nContext, type Locale } from '../i18n'
 import { LinkPanel, type LinkPanelLabels } from './LinkPanel'
 
 const labels: LinkPanelLabels = {
@@ -106,4 +107,42 @@ it.each([null, -1, 4, 1.5])('renders nothing for the selection %s', (selected) =
   const { container } = show(selected)
 
   expect(container).toBeEmptyDOMElement()
+})
+
+function showOpen(selected: number, locale: Locale, onOpen?: (path: string) => void) {
+  return render(
+    <I18nContext value={createTranslator(locale)}>
+      <LinkPanel
+        doc={doc}
+        selected={selected}
+        onSelect={vi.fn()}
+        {...(onOpen ? { onOpen } : {})}
+        labels={labels}
+      />
+    </I18nContext>,
+  )
+}
+
+it.each([
+  ['en', 'Open'],
+  ['pt-BR', 'Abrir'],
+] as const)('opens the source path of the selected node (%s)', async (locale, name) => {
+  const onOpen = vi.fn()
+  showOpen(1, locale, onOpen)
+
+  await userEvent.click(screen.getByRole('button', { name }))
+
+  expect(onOpen.mock.calls).toEqual([['docs/a.md']])
+})
+
+it('offers no open action without a callback', () => {
+  showOpen(1, 'en')
+
+  expect(screen.queryByRole('button', { name: 'Open' })).not.toBeInTheDocument()
+})
+
+it('offers no open action for a node without a source path', () => {
+  showOpen(3, 'en', vi.fn())
+
+  expect(screen.queryByRole('button', { name: 'Open' })).not.toBeInTheDocument()
 })
