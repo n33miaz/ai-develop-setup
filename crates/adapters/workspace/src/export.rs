@@ -4,12 +4,12 @@
 use std::{
     ffi::OsString,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, ErrorKind, Write},
     path::{self, Component, Path, PathBuf},
 };
 
 use ads_core::{
-    cli_login::is_config_dir,
+    cli_login::{is_config_dir, is_credential_file},
     gate::AbsPath,
     graph::{
         DEFAULT_POLICY, GraphPolicy,
@@ -24,6 +24,7 @@ pub const USAGE: &str = "usage: ads-graph-export <folder> [--out <new file>] \
     [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <absolute folder>]...";
 
 const CLI_FOLDER: &str = "an AI CLI folder";
+const SECRET: &str = "a secret folder or file";
 const MAX_LINKS: usize = 40;
 
 #[derive(Default)]
@@ -73,27 +74,35 @@ pub fn run(
     for profile in &args.cli_profiles {
         profiles.extend(spellings(profile)?);
     }
-    // Every path is judged before any of them is opened.
-    let cli = |path: &Path| is_cli_folder(path, &profiles).then_some(CLI_FOLDER);
-    for path in [&args.graph_policy, &args.scan_policy, &args.out]
-        .into_iter()
-        .flatten()
-    {
-        authorize(path, &cli)?;
-    }
-    let graph_policy = policy(
-        "--graph-policy",
-        args.graph_policy.as_deref(),
-        DEFAULT_POLICY,
-        |text| GraphPolicy::from_toml(text).map_err(|error| error.message().to_owned()),
-    )?;
+    // The fixed rules judge the file that may add to them; the result judges the rest.
+    let fixed_rules =
+        ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).map_err(|error| error.message().to_owned())?;
     let scan_policy = policy(
         "--scan-policy",
         args.scan_policy.as_deref(),
         DEFAULT_SCAN_POLICY,
+        Guard {
+            cli_profiles: &profiles,
+            rules: &fixed_rules,
+        },
         |text| ScanPolicy::from_toml(text).map_err(|error| error.message().to_owned()),
     )?;
-    let (tree, root) = open(&args.folder.ok_or(USAGE)?, &profiles, &scan_policy)?;
+    let guard = Guard {
+        cli_profiles: &profiles,
+        rules: &scan_policy,
+    };
+    let out = args.out.as_deref();
+    let target = out
+        .map(|path| guard.authorize(path, Use::NewFile))
+        .transpose()?;
+    let graph_policy = policy(
+        "--graph-policy",
+        args.graph_policy.as_deref(),
+        DEFAULT_POLICY,
+        guard,
+        |text| GraphPolicy::from_toml(text).map_err(|error| error.message().to_owned()),
+    )?;
+    let (tree, root) = open(&args.folder.ok_or(USAGE)?, guard)?;
     let place = Place {
         root: &root,
         cli_profiles: &profiles,
@@ -104,8 +113,8 @@ pub fn run(
     let mut document = serde_json::to_string(&record).map_err(|error| error.to_string())?;
     document.push('\n');
 
-    match &args.out {
-        Some(path) => create_private(path)
+    match out.zip(target) {
+        Some((path, target)) => create_private(&target)
             .map_err(|error| format!("cannot create {}: {error}", path.display()))?
             .write_all(document.as_bytes())
             .map_err(|error| format!("{} is incomplete: {error}", path.display()))?,
@@ -131,11 +140,23 @@ fn policy<T>(
     flag: &str,
     path: Option<&Path>,
     default: &str,
+    guard: Guard<'_>,
     parse: impl Fn(&str) -> Result<T, String>,
 ) -> Result<T, String> {
-    let read = path.map(fs::read_to_string).transpose();
-    let text = read.map_err(|error: io::Error| format!("{flag}: {error}"))?;
-    parse(text.as_deref().unwrap_or(default)).map_err(|error| format!("{flag}: {error}"))
+    let read = |path| {
+        let found = guard.authorize(path, Use::Policy)?;
+        // Opening a pipe would wait for a writer.
+        match fs::symlink_metadata(&found) {
+            Ok(metadata) if metadata.is_file() => {
+                fs::read_to_string(&found).map_err(|error| error.to_string())
+            }
+            Ok(_) => Err(format!("{} is not a regular file", path.display())),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let text = path.map(read).transpose();
+    text.and_then(|text| parse(text.as_deref().unwrap_or(default)))
+        .map_err(|error| format!("{flag}: {error}"))
 }
 
 /// The folder as given and, when it resolves elsewhere, where it resolves to.
@@ -145,101 +166,150 @@ fn spellings(profile: &Path) -> Result<Vec<AbsPath>, String> {
     let local = profile.to_str().filter(|_| profile.is_absolute());
     let given = local.and_then(|text| AbsPath::parse(text).ok());
     let mut spellings = vec![given.ok_or_else(refused)?];
-    if let Ok(found) = fs::canonicalize(profile) {
-        spellings.push(absolute(&found).ok_or_else(refused)?);
+    match fs::canonicalize(profile) {
+        Ok(found) => spellings.push(absolute(&found).ok_or_else(refused)?),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("--cli-profile cannot be resolved: {error}")),
     }
     Ok(spellings)
 }
 
-/// Refuses `path` when `excluded` names it, or where a link on its way leads.
-/// Each step is judged by its text before it is looked up.
-fn authorize(path: &Path, excluded: &dyn Fn(&Path) -> Option<&'static str>) -> Result<(), String> {
-    let unusable = || format!("{} cannot be resolved", path.display());
-    let judge = |at: &Path| match excluded(at) {
-        Some(why) => Err(format!("{} is in {why}", path.display())),
-        None => Ok(()),
-    };
-    let mut rest = path::absolute(path).map_err(|_| unusable())?;
-    judge(&rest)?;
-    let mut links = 0;
-    let at = 'resolve: loop {
-        let mut at = PathBuf::new();
-        let mut parts = rest.components();
-        while let Some(part) = parts.next() {
-            match part {
-                Component::CurDir => {}
-                Component::ParentDir => _ = at.pop(),
-                Component::Prefix(_) | Component::RootDir => at.push(part),
-                Component::Normal(name) => {
-                    at.push(name);
-                    judge(&at)?;
-                    let Ok(metadata) = fs::symlink_metadata(&at) else {
-                        break 'resolve at;
-                    };
-                    if metadata.is_symlink() {
-                        links += 1;
-                        if links > MAX_LINKS {
-                            return Err(unusable());
-                        }
-                        let target = fs::read_link(&at).map_err(|_| unusable())?;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Folder,
+    Policy,
+    NewFile,
+}
+
+/// What no path of the command may be or go through.
+#[derive(Clone, Copy)]
+struct Guard<'a> {
+    cli_profiles: &'a [AbsPath],
+    rules: &'a ScanPolicy,
+}
+
+impl Guard<'_> {
+    fn authorize(self, path: &Path, purpose: Use) -> Result<PathBuf, String> {
+        self.resolve(path, purpose, &|at| fs::canonicalize(at))
+    }
+
+    /// Where `path` leads, the only spelling to open: the one given may lead elsewhere.
+    /// Each part is judged by its text before it is looked up, and by its full name
+    /// before anything in it is. A part that cannot be looked up refuses the path.
+    fn resolve(
+        self,
+        path: &Path,
+        purpose: Use,
+        full_name: &dyn Fn(&Path) -> io::Result<PathBuf>,
+    ) -> Result<PathBuf, String> {
+        let unusable = || match purpose {
+            Use::Folder => format!("{} is not a folder that can be listed", path.display()),
+            _ => format!("{} cannot be resolved", path.display()),
+        };
+        let judge = |at: &Path| match self.excluded(at) {
+            Some(why) => Err(format!("{} is in {why}", path.display())),
+            None => Ok(()),
+        };
+        let named = |at: &Path| {
+            let found = full_name(at).map_err(|_| unusable())?;
+            judge(&found).map(|()| found)
+        };
+        let mut rest = path::absolute(path).map_err(|_| unusable())?;
+        judge(&rest)?;
+        let mut links = 0;
+        'resolve: loop {
+            let mut at = PathBuf::new();
+            let mut parts = rest.components();
+            while let Some(part) = parts.next() {
+                let name = match part {
+                    Component::CurDir => continue,
+                    Component::ParentDir => {
                         at.pop();
-                        rest = at.join(target).join(parts.as_path());
-                        continue 'resolve;
+                        continue;
                     }
+                    Component::Prefix(_) => {
+                        at.push(part);
+                        continue;
+                    }
+                    Component::RootDir => {
+                        at.push(part);
+                        // A drive letter of Windows can stand for a folder.
+                        at = named(&at)?;
+                        continue;
+                    }
+                    Component::Normal(name) => name.to_string_lossy(),
+                };
+                at.push(part);
+                judge(&at)?;
+                // A stream of Windows is content of the file named before the colon.
+                if cfg!(windows) && name.contains(':') {
+                    return Err(unusable());
                 }
+                let creates = purpose == Use::NewFile && parts.as_path().as_os_str().is_empty();
+                let metadata = match fs::symlink_metadata(&at) {
+                    Ok(metadata) => metadata,
+                    Err(error) if creates && error.kind() == ErrorKind::NotFound => return Ok(at),
+                    Err(_) => return Err(unusable()),
+                };
+                if !metadata.is_symlink() {
+                    at = named(&at)?;
+                    continue;
+                }
+                if creates {
+                    // Not followed: the exclusive creation refuses the link itself.
+                    return Ok(at);
+                }
+                links += 1;
+                // The full name of a link with a short one cannot be asked for.
+                if links > MAX_LINKS || (cfg!(windows) && name.contains('~')) {
+                    return Err(unusable());
+                }
+                let target = fs::read_link(&at).map_err(|_| unusable())?;
+                at.pop();
+                rest = at.join(target).join(parts.as_path());
+                continue 'resolve;
             }
+            return Ok(at);
         }
-        break at;
-    };
-    // What the text does not show, such as a short name of Windows.
-    match at.ancestors().find_map(|part| fs::canonicalize(part).ok()) {
-        Some(found) => judge(&found),
-        None => Ok(()),
+    }
+
+    /// Judges an absolute path by its text, touching nothing on disk.
+    fn excluded(self, path: &Path) -> Option<&'static str> {
+        if is_cli_folder(path, self.cli_profiles) {
+            return Some(CLI_FOLDER);
+        }
+        let secret = path.components().any(|part| {
+            let name = part.as_os_str().to_string_lossy();
+            matches!(part, Component::Normal(_))
+                && (is_credential_file(&name) || self.rules.is_secret(&name))
+        });
+        secret.then_some(SECRET)
     }
 }
 
 /// The tree of a folder and its root with every link above it resolved. A folder
-/// that is itself a link is refused, and so is a folder of an AI CLI or one
-/// named as a secret.
-fn open(
-    folder: &Path,
-    cli_profiles: &[AbsPath],
-    rules: &ScanPolicy,
-) -> Result<(Workspace, AbsPath), String> {
+/// that is itself a link is refused, and so is one the guard excludes.
+fn open(folder: &Path, guard: Guard<'_>) -> Result<(Workspace, AbsPath), String> {
     let refused = || format!("{} is not a folder that can be listed", folder.display());
     // Drops a trailing separator, which would make the check follow a link.
     let folder_itself: PathBuf = folder.components().collect();
-    authorize(&folder_itself, &|path| {
-        if is_cli_folder(path, cli_profiles) {
-            return Some(CLI_FOLDER);
-        }
-        is_secret_folder(path, rules).then_some("a secret folder")
-    })?;
+    let found = guard.authorize(&folder_itself, Use::Folder)?;
     let metadata = fs::symlink_metadata(&folder_itself).map_err(|_| refused())?;
     if !metadata.is_dir() {
         return Err(refused());
     }
-    let found = fs::canonicalize(&folder_itself).map_err(|_| refused())?;
     let root = absolute(&found).ok_or_else(refused)?;
     let tree = Workspace::new(PathBuf::from(root.to_string()));
     tree.list("", 0).ok_or_else(refused)?;
     Ok((tree, root))
 }
 
-/// Whether the scan would skip any folder on the way, were it listed from above.
-fn is_secret_folder(path: &Path, rules: &ScanPolicy) -> bool {
-    path.components().any(|part| match part {
-        Component::Normal(name) => name.to_str().is_some_and(|name| rules.is_secret(name)),
-        _ => false,
-    })
-}
-
-/// Judges an absolute path by its text, touching nothing on disk.
+/// By its text alone, as [`Guard::excluded`].
 fn is_cli_folder(given: &Path, cli_profiles: &[AbsPath]) -> bool {
     let mut collapsed = PathBuf::new();
     for part in given.components() {
         // A `..` would drop the name before it, so each name is judged here.
-        if part.as_os_str().to_str().is_some_and(is_config_dir) {
+        if is_config_dir(&part.as_os_str().to_string_lossy()) {
             return true;
         }
         match part {
@@ -274,5 +344,45 @@ fn note(skipped: Skipped, notes: &mut dyn Write) {
             "ads-graph-export: skipped: {} secret, {} unreadable, {} over limit",
             skipped.secrets, skipped.unreadable, skipped.over_limit
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Stands for a short name of Windows: only the full name shows the login folder.
+    #[test]
+    fn asks_for_the_full_name_of_a_part_before_looking_into_it() {
+        let root = std::env::temp_dir().join(format!("export-short-{}", std::process::id()));
+        let short = root.join("CODEX-~1");
+        fs::create_dir_all(&short).expect("folder");
+        fs::write(root.join("plain.toml"), "").expect("file");
+        // Followed, this child would lead out of the login folder.
+        std::os::unix::fs::symlink("../plain.toml", short.join("child")).expect("link");
+        let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("rules");
+        let guard = Guard {
+            cli_profiles: &[],
+            rules: &rules,
+        };
+        let full_name = |at: &Path| {
+            let found = fs::canonicalize(at)?;
+            Ok(match found.ends_with("CODEX-~1") {
+                true => found.with_file_name(".codex-work"),
+                false => found,
+            })
+        };
+        let results = [
+            (short.join("child"), Use::Policy),
+            (short.join("missing"), Use::Policy),
+            (short.join("missing"), Use::NewFile),
+            (short.clone(), Use::Folder),
+        ]
+        .map(|(path, purpose)| guard.resolve(&path, purpose, &full_name));
+        fs::remove_dir_all(&root).expect("removed");
+        for result in results {
+            let error = result.expect_err("refused");
+            assert!(error.contains(CLI_FOLDER), "{error}");
+        }
     }
 }

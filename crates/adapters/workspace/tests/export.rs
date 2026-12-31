@@ -337,3 +337,214 @@ fn writes_a_file_only_its_owner_can_read() {
     let mode = fs::metadata(&target).expect("written").permissions().mode();
     assert_eq!(mode & 0o077, 0);
 }
+
+const POLICIES: [(&str, &str); 2] = [
+    ("--graph-policy", DEFAULT_POLICY),
+    ("--scan-policy", DEFAULT_SCAN_POLICY),
+];
+
+fn export_with(root: &Path, flag: &str, path: &Path) -> Output {
+    export(&[root.as_os_str(), flag.as_ref(), path.as_os_str()])
+}
+
+#[test]
+fn takes_no_option_path_named_as_a_login_or_a_secret() {
+    let root = scratch("export-named-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-named");
+    let alias = scratch("export-named-alias").join("alias");
+    link_folder(&folder.join(".ssh"), &alias);
+    for name in [
+        "token.toml",
+        "TOKEN.toml",
+        "graph.key",
+        ".env",
+        "auth.json",
+        "Auth.JSON",
+        ".credentials.json",
+        "oauth_creds.json",
+        ".claude.json",
+        ".ssh/graph.toml",
+        "auth.json/graph.toml",
+    ] {
+        for (flag, text) in POLICIES {
+            let folder = scratch("export-named");
+            file(&folder, name, text);
+            refused(&export_with(&root, flag, &folder.join(name)), " is in ");
+        }
+        let target = folder.join(name);
+        fs::create_dir_all(target.parent().expect("parent")).expect("folder");
+        refused(&export_with(&root, "--out", &target), " is in ");
+        assert!(!target.exists());
+    }
+    for (flag, text) in POLICIES {
+        file(&folder, ".ssh/plain.toml", text);
+        let path = alias.join("plain.toml");
+        refused(&export_with(&root, flag, &path), " is in ");
+    }
+}
+
+#[test]
+fn applies_the_extra_secret_markers_to_the_other_options() {
+    let root = scratch("export-marker-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-marker");
+    let rules = DEFAULT_SCAN_POLICY.replace(
+        "extra_secret_markers = []",
+        "extra_secret_markers = [\"hush\"]",
+    );
+    file(&folder, "scan.toml", &rules);
+    file(&folder, "hush.toml", DEFAULT_POLICY);
+    let scan = folder.join("scan.toml");
+    for (flag, name) in [("--graph-policy", "hush.toml"), ("--out", "hush.json")] {
+        let path = folder.join(name);
+        let output = export(&[
+            root.as_os_str(),
+            "--scan-policy".as_ref(),
+            scan.as_os_str(),
+            flag.as_ref(),
+            path.as_os_str(),
+        ]);
+        refused(&output, " is in ");
+    }
+}
+
+#[test]
+fn refuses_an_option_path_with_a_part_that_cannot_be_looked_up() {
+    let root = scratch("export-lookup-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-lookup");
+    file(&folder, "plain.txt", "text");
+    link_folder(&folder.join("gone"), &folder.join("dangling"));
+    for path in ["missing/new", "plain.txt/new", "dangling/new"] {
+        for flag in ["--graph-policy", "--scan-policy", "--out"] {
+            let output = export_with(&root, flag, &folder.join(path));
+            refused(&output, "cannot be resolved");
+        }
+    }
+    for (flag, _) in POLICIES {
+        let output = export_with(&root, flag, &folder.join("missing.toml"));
+        refused(&output, "cannot be resolved");
+    }
+    let output = export_with(&root, "--out", &folder.join("dangling"));
+    refused(&output, "cannot create");
+    assert!(!folder.join("gone").exists());
+}
+
+/// The shell keeps `work` as its current folder after the way to it is closed,
+/// so a relative path still opens what an absolute one cannot reach.
+#[cfg(unix)]
+#[test]
+fn refuses_a_relative_path_below_an_ancestor_that_cannot_be_traversed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = scratch("export-closed-root");
+    file(&root, "a.md", "text");
+    let closed = scratch("export-closed");
+    for (_, text) in POLICIES {
+        file(&closed, "work/.codex/a.md", "text");
+        let name = if text == DEFAULT_POLICY {
+            "graph"
+        } else {
+            "scan"
+        };
+        file(&closed, &format!("work/.codex/{name}.toml"), text);
+    }
+    link_folder(Path::new(".codex"), &closed.join("work/alias"));
+    let run = |args: [&str; 2]| {
+        Command::new("sh")
+            .args(["-c", "chmod 000 .. && exec \"$@\"", "sh"])
+            .arg(env!("CARGO_BIN_EXE_ads-graph-export"))
+            .arg(&root)
+            .args(args)
+            .current_dir(closed.join("work"))
+            .output()
+            .expect("run")
+    };
+    let open = || fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("open");
+    let mut outputs = Vec::new();
+    for args in [
+        ["--graph-policy", "alias/graph.toml"],
+        ["--scan-policy", "alias/scan.toml"],
+        ["--out", "alias/new.json"],
+    ] {
+        outputs.push(run(args));
+        open();
+    }
+    assert!(!closed.join("work/.codex/new.json").exists());
+    for output in outputs {
+        // The superuser crosses the closed folder and is stopped by the link.
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(
+            error.contains("cannot be resolved") || error.contains("AI CLI folder"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_profile_that_cannot_be_resolved() {
+    let root = scratch("export-loop");
+    file(&root, "a.md", "text");
+    let link = scratch("export-loop-link").join("loop");
+    link_folder(&link, &link);
+    refused(&export_with(&root, "--cli-profile", &link), "--cli-profile");
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_name_that_is_not_text_by_what_can_be_read_of_it() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = scratch("export-bytes-root");
+    file(&root, "a.md", "text");
+    let path = scratch("export-bytes").join(OsStr::from_bytes(b"token\xff.toml"));
+    // Some file systems take only names that are text.
+    if fs::write(&path, DEFAULT_POLICY).is_ok() {
+        refused(&export_with(&root, "--graph-policy", &path), " is in ");
+    }
+}
+
+#[test]
+fn refuses_a_policy_that_is_not_a_regular_file() {
+    let root = scratch("export-kind-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-kind");
+    for (flag, _) in POLICIES {
+        refused(&export_with(&root, flag, &folder), "not a regular file");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_pipe_as_a_policy_without_waiting_for_a_writer() {
+    let root = scratch("export-pipe-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-pipe");
+    let pipe = folder.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+    assert!(made.success());
+    for (flag, _) in POLICIES {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ads-graph-export"))
+            .arg(&root)
+            .arg(flag)
+            .arg(&pipe)
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("run");
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while child.try_wait().expect("state").is_none() {
+            if std::time::Instant::now() > limit {
+                child.kill().expect("kill");
+                child.wait().expect("ended");
+                panic!("{flag} waits for a writer");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().expect("output");
+        refused(&output, "not a regular file");
+    }
+}

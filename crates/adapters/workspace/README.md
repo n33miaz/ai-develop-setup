@@ -17,7 +17,18 @@ Escreve um documento [`record.graph.v1`](../../../contracts/README.md) na saída
 | `--scan-policy` | [defaults/graph-scan.toml](../../../defaults/graph-scan.toml) | Limites da varredura. Substitui o arquivo padrão inteiro. |
 | `--cli-profile` | nenhuma | Pasta de perfil de um CLI de IA, que fica de fora. Pode repetir. O comando não lê variáveis de ambiente para descobri-las. |
 
-Uma pasta que é link, não existe ou não pode ser listada é recusada. Também é recusada a pasta com nome de segredo, ou dentro de uma. A pasta de um CLI de IA ou de um perfil configurado, ou dentro dela, é recusada antes de qualquer consulta a ela, tanto pelo caminho informado quanto pelo que os links resolvem; o mesmo vale para os arquivos de `--graph-policy`, `--scan-policy` e `--out`. com `--cli-profile`, o mesmo vale para um caminho que não dá para comparar com os perfis (nome curto do Windows, por exemplo). Quando a varredura pula algo (segredo, item ilegível ou limite), as contagens saem na saída de erro; o que o grafo deixa de fora depois disso está em `omitted`, no próprio documento.
+Uma pasta que é link, não existe ou não pode ser listada é recusada.
+
+A pasta e os arquivos de `--graph-policy`, `--scan-policy` e `--out` passam pela mesma guarda, pelo caminho informado e pelo que os links resolvem. Ela recusa:
+
+- a pasta de um CLI de IA ou de um perfil configurado, e o que há dentro dela, antes de qualquer consulta ao conteúdo;
+- nome de credencial de CLI de IA ou de segredo, no próprio item ou em qualquer pasta acima dele. Os `extra_secret_markers` de `--scan-policy` valem para os outros caminhos;
+- caminho com alguma parte que não pode ser consultada. A única exceção é o último nome de `--out`, que ainda não existe;
+- com `--cli-profile`, caminho que não dá para comparar com os perfis (nome curto do Windows, por exemplo).
+
+Um arquivo de política precisa ser um arquivo comum. Um perfil que existe mas não pode ser resolvido também é recusado.
+
+Quando a varredura pula algo (segredo, item ilegível ou limite), as contagens saem na saída de erro; o que o grafo deixa de fora depois disso está em `omitted`, no próprio documento.
 
 ## Testes
 
