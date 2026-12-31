@@ -7,6 +7,7 @@ import {
   reheat,
   type SimulationState,
   type Edge,
+  type Node,
 } from './simulation'
 
 function runSteps(state: SimulationState, steps: number): SimulationState {
@@ -15,6 +16,12 @@ function runSteps(state: SimulationState, steps: number): SimulationState {
     current = step(current)
   }
   return current
+}
+
+function nodeAt(state: SimulationState, index: number): Node {
+  const node = state.nodes[index]
+  if (!node) throw new Error(`no node at index ${String(index)}`)
+  return node
 }
 
 function allFinite(state: SimulationState): boolean {
@@ -47,7 +54,7 @@ describe('Barnes-Hut force simulation', () => {
       expect(stepped.settled).toBe(true)
       // Single node moves toward origin due to center gravity
       // Center gravity is weak so it may not reach <1 in default steps
-      expect(Math.hypot(stepped.nodes[0].x, stepped.nodes[0].y)).toBeLessThan(20)
+      expect(Math.hypot(nodeAt(stepped, 0).x, nodeAt(stepped, 0).y)).toBeLessThan(20)
     })
   })
 
@@ -59,8 +66,8 @@ describe('Barnes-Hut force simulation', () => {
       expect(allFinite(stepped)).toBe(true)
 
       const finalDist = Math.hypot(
-        stepped.nodes[0].x - stepped.nodes[1].x,
-        stepped.nodes[0].y - stepped.nodes[1].y,
+        nodeAt(stepped, 0).x - nodeAt(stepped, 1).x,
+        nodeAt(stepped, 0).y - nodeAt(stepped, 1).y,
       )
 
       // With center gravity, nodes settle at finite distance
@@ -79,8 +86,8 @@ describe('Barnes-Hut force simulation', () => {
       expect(allFinite(steppedConnected)).toBe(true)
 
       const distConnected = Math.hypot(
-        steppedConnected.nodes[0].x - steppedConnected.nodes[1].x,
-        steppedConnected.nodes[0].y - steppedConnected.nodes[1].y,
+        nodeAt(steppedConnected, 0).x - nodeAt(steppedConnected, 1).x,
+        nodeAt(steppedConnected, 0).y - nodeAt(steppedConnected, 1).y,
       )
 
       // Connected nodes settle at spring length equilibrium
@@ -97,8 +104,8 @@ describe('Barnes-Hut force simulation', () => {
         { source: 1, target: 2 },
       ])
       const nodes = [...state.nodes]
-      nodes[0] = { ...nodes[0], x: 0, y: 0 }
-      nodes[1] = { ...nodes[1], x: 0, y: 0 }
+      nodes[0] = { ...nodeAt(state, 0), x: 0, y: 0 }
+      nodes[1] = { ...nodeAt(state, 1), x: 0, y: 0 }
       const coincidentState = { ...state, nodes }
 
       const stepped = runSteps(coincidentState, 100)
@@ -131,22 +138,22 @@ describe('Barnes-Hut force simulation', () => {
 
       // Pin node 1 at a specific position
       state = pinNode(state, 1, 100, 50)
-      const pinnedX = state.nodes[1].x
-      const pinnedY = state.nodes[1].y
+      const pinnedX = nodeAt(state, 1).x
+      const pinnedY = nodeAt(state, 1).y
 
-      const initialNeighbor0 = { x: state.nodes[0].x, y: state.nodes[0].y }
-      const initialNeighbor2 = { x: state.nodes[2].x, y: state.nodes[2].y }
+      const initialNeighbor0 = { x: nodeAt(state, 0).x, y: nodeAt(state, 0).y }
+      const initialNeighbor2 = { x: nodeAt(state, 2).x, y: nodeAt(state, 2).y }
 
       state = runSteps(state, 50)
 
       // Pinned node should not move
-      expect(state.nodes[1].x).toBeCloseTo(pinnedX, 5)
-      expect(state.nodes[1].y).toBeCloseTo(pinnedY, 5)
-      expect(state.nodes[1].pinned).toBe(true)
+      expect(nodeAt(state, 1).x).toBeCloseTo(pinnedX, 5)
+      expect(nodeAt(state, 1).y).toBeCloseTo(pinnedY, 5)
+      expect(nodeAt(state, 1).pinned).toBe(true)
 
       // Unpinned neighbors should have moved
-      expect(state.nodes[0].x).not.toBeCloseTo(initialNeighbor0.x, 2)
-      expect(state.nodes[2].x).not.toBeCloseTo(initialNeighbor2.x, 2)
+      expect(nodeAt(state, 0).x).not.toBeCloseTo(initialNeighbor0.x, 2)
+      expect(nodeAt(state, 2).x).not.toBeCloseTo(initialNeighbor2.x, 2)
     })
 
     it('unpinning allows movement again', () => {
@@ -156,7 +163,7 @@ describe('Barnes-Hut force simulation', () => {
       // Pin node 0 away from origin so there's a force when unpinned
       state = pinNode(state, 0, 50, 30)
       state = runSteps(state, 20)
-      const posAfterPin = { x: state.nodes[0].x, y: state.nodes[0].y }
+      const posAfterPin = { x: nodeAt(state, 0).x, y: nodeAt(state, 0).y }
 
       state = unpinNode(state, 0)
       // Reheat with moderate alpha to get noticeable movement without instability
@@ -165,9 +172,9 @@ describe('Barnes-Hut force simulation', () => {
 
       // Node should have moved after unpinning (spring force pulls it toward node 1)
       const moved =
-        Math.hypot(state.nodes[0].x - posAfterPin.x, state.nodes[0].y - posAfterPin.y) > 0.1
+        Math.hypot(nodeAt(state, 0).x - posAfterPin.x, nodeAt(state, 0).y - posAfterPin.y) > 0.1
       expect(moved).toBe(true)
-      expect(state.nodes[0].pinned).toBe(false)
+      expect(nodeAt(state, 0).pinned).toBe(false)
     })
 
     it('pin/unpin with invalid index returns unchanged state', () => {
@@ -195,10 +202,10 @@ describe('Barnes-Hut force simulation', () => {
       const stepped2 = runSteps(state2, 50)
 
       for (let i = 0; i < 4; i++) {
-        expect(stepped1.nodes[i].x).toBeCloseTo(stepped2.nodes[i].x, 10)
-        expect(stepped1.nodes[i].y).toBeCloseTo(stepped2.nodes[i].y, 10)
-        expect(stepped1.nodes[i].vx).toBeCloseTo(stepped2.nodes[i].vx, 10)
-        expect(stepped1.nodes[i].vy).toBeCloseTo(stepped2.nodes[i].vy, 10)
+        expect(nodeAt(stepped1, i).x).toBeCloseTo(nodeAt(stepped2, i).x, 10)
+        expect(nodeAt(stepped1, i).y).toBeCloseTo(nodeAt(stepped2, i).y, 10)
+        expect(nodeAt(stepped1, i).vx).toBeCloseTo(nodeAt(stepped2, i).vx, 10)
+        expect(nodeAt(stepped1, i).vy).toBeCloseTo(nodeAt(stepped2, i).vy, 10)
       }
     })
   })
@@ -231,10 +238,10 @@ describe('Barnes-Hut force simulation', () => {
 
       // Nodes should have moved from settled positions
       let moved = false
-      for (let i = 0; i < 2; i++) {
+      for (const [i, pos] of settledPos.entries()) {
         if (
-          Math.abs(state.nodes[i].x - settledPos[i].x) > 0.01 ||
-          Math.abs(state.nodes[i].y - settledPos[i].y) > 0.01
+          Math.abs(nodeAt(state, i).x - pos.x) > 0.01 ||
+          Math.abs(nodeAt(state, i).y - pos.y) > 0.01
         ) {
           moved = true
         }
@@ -316,12 +323,12 @@ describe('Barnes-Hut force simulation', () => {
 
       // Each component should be internally cohesive
       const dist01 = Math.hypot(
-        stepped.nodes[0].x - stepped.nodes[1].x,
-        stepped.nodes[0].y - stepped.nodes[1].y,
+        nodeAt(stepped, 0).x - nodeAt(stepped, 1).x,
+        nodeAt(stepped, 0).y - nodeAt(stepped, 1).y,
       )
       const dist23 = Math.hypot(
-        stepped.nodes[2].x - stepped.nodes[3].x,
-        stepped.nodes[2].y - stepped.nodes[3].y,
+        nodeAt(stepped, 2).x - nodeAt(stepped, 3).x,
+        nodeAt(stepped, 2).y - nodeAt(stepped, 3).y,
       )
       expect(dist01).toBeLessThan(100)
       expect(dist23).toBeLessThan(100)

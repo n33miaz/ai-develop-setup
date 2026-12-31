@@ -65,12 +65,14 @@ export interface SimulationState {
   settled: boolean
 }
 
+type QuadChildren = [QuadNode, QuadNode, QuadNode, QuadNode]
+
 interface QuadNode {
   x: number
   y: number
   mass: number
   size: number
-  children: QuadNode[] | null
+  children: QuadChildren | null
   nodeIndex: number | null
 }
 
@@ -155,8 +157,7 @@ function buildQuadtree(nodes: Node[], theta: number): QuadNode {
     nodeIndex: null,
   }
 
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i]
+  for (const [i, node] of nodes.entries()) {
     // Skip nodes with non-finite positions
     if (!isFinite(node.x) || !isFinite(node.y)) continue
     insert(root, node, i, theta)
@@ -215,7 +216,7 @@ function insert(quad: QuadNode, node: Node, index: number, theta: number): void 
   quad.mass = totalMass
 }
 
-function createChildren(parent: QuadNode): QuadNode[] {
+function createChildren(parent: QuadNode): QuadChildren {
   const half = parent.size / 2
   const quarter = half / 2
   const cx = parent.x
@@ -323,9 +324,8 @@ export function createSimulation(
  */
 export function step(state: SimulationState): SimulationState {
   const { nodes, edges, config, alpha } = state
-  const nodeCount = nodes.length
 
-  if (nodeCount === 0) {
+  if (nodes.length === 0) {
     return { ...state, alpha: 0, settled: true }
   }
 
@@ -333,23 +333,23 @@ export function step(state: SimulationState): SimulationState {
   const quadtree = buildQuadtree(nodes, config.theta)
 
   // Compute forces
-  const forces: Vec2[] = Array.from({ length: nodeCount }, () => ({ x: 0, y: 0 }))
+  const forces: Vec2[] = nodes.map(() => ({ x: 0, y: 0 }))
 
   // Repulsion forces
-  for (let i = 0; i < nodeCount; i++) {
-    const node = nodes[i]
-    if (node.pinned || !isFinite(node.x) || !isFinite(node.y)) continue
-    const force: Vec2 = { x: 0, y: 0 }
+  for (const [i, node] of nodes.entries()) {
+    const force = forces[i]
+    if (!force || node.pinned || !isFinite(node.x) || !isFinite(node.y)) continue
     computeRepulsion(node, quadtree, config.theta, config.repulsionStrength, force)
-    forces[i] = force
   }
 
   // Spring forces (edges)
   for (const edge of edges) {
     const source = nodes[edge.source]
     const target = nodes[edge.target]
+    const sourceForce = forces[edge.source]
+    const targetForce = forces[edge.target]
 
-    if (!source || !target) continue
+    if (!source || !target || !sourceForce || !targetForce) continue
     if (!isFinite(source.x) || !isFinite(source.y) || !isFinite(target.x) || !isFinite(target.y))
       continue
 
@@ -365,32 +365,33 @@ export function step(state: SimulationState): SimulationState {
     const fy = (dy / dist) * force
 
     if (!source.pinned) {
-      forces[edge.source].x += fx
-      forces[edge.source].y += fy
+      sourceForce.x += fx
+      sourceForce.y += fy
     }
     if (!target.pinned) {
-      forces[edge.target].x -= fx
-      forces[edge.target].y -= fy
+      targetForce.x -= fx
+      targetForce.y -= fy
     }
   }
 
   // Center gravity
-  for (let i = 0; i < nodeCount; i++) {
-    const node = nodes[i]
-    if (node.pinned || !isFinite(node.x) || !isFinite(node.y)) continue
-    forces[i].x -= node.x * config.centerGravity
-    forces[i].y -= node.y * config.centerGravity
+  for (const [i, node] of nodes.entries()) {
+    const force = forces[i]
+    if (!force || node.pinned || !isFinite(node.x) || !isFinite(node.y)) continue
+    force.x -= node.x * config.centerGravity
+    force.y -= node.y * config.centerGravity
   }
 
   // Update velocities and positions
   let maxMove = 0
   const newNodes = nodes.map((node, i) => {
-    if (node.pinned || !isFinite(node.x) || !isFinite(node.y)) {
+    const force = forces[i]
+    if (!force || node.pinned || !isFinite(node.x) || !isFinite(node.y)) {
       return { ...node, vx: 0, vy: 0 }
     }
 
-    let vx = node.vx * config.damping + forces[i].x * alpha
-    let vy = node.vy * config.damping + forces[i].y * alpha
+    let vx = node.vx * config.damping + force.x * alpha
+    let vy = node.vy * config.damping + force.y * alpha
 
     // Clamp velocity
     const speed = Math.hypot(vx, vy)
@@ -441,9 +442,10 @@ export function pinNode(
  * Unpin a node, allowing it to move again.
  */
 export function unpinNode(state: SimulationState, index: number): SimulationState {
-  if (index < 0 || index >= state.nodes.length) return state
+  const node = state.nodes[index]
+  if (!node) return state
   const nodes = [...state.nodes]
-  nodes[index] = { ...nodes[index], pinned: false }
+  nodes[index] = { ...node, pinned: false }
   return { ...state, nodes }
 }
 
