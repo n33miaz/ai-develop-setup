@@ -333,6 +333,35 @@ describe('Barnes-Hut force simulation', () => {
     })
   })
 
+  describe('unusable coordinates', () => {
+    it.each([Infinity, -Infinity, NaN, 1.7e308])('pinNode rejects %s', (value) => {
+      const state = createSimulation(4, [])
+
+      expect(pinNode(state, 0, value, 0)).toBe(state)
+      expect(pinNode(state, 0, 0, value)).toBe(state)
+    })
+
+    it.each([
+      [Infinity, -Infinity],
+      [-Infinity, NaN],
+      [1.7e308, -1.7e308],
+    ])('steps a state holding %s and %s without spreading it', (first, second) => {
+      const state = createSimulation(5, [
+        { source: 0, target: 2 },
+        { source: 1, target: 3 },
+      ])
+      const nodes = [...state.nodes]
+      nodes[0] = { ...nodeAt(state, 0), x: first, y: first }
+      nodes[1] = { ...nodeAt(state, 1), x: second, y: second }
+
+      const stepped = runSteps({ ...state, nodes }, 50)
+
+      expect(allFinite({ ...stepped, nodes: stepped.nodes.slice(2) })).toBe(true)
+      expect(nodeAt(stepped, 0).x).toBe(first)
+      expect(nodeAt(stepped, 1).x).toBe(second)
+    })
+  })
+
   describe('edge cases', () => {
     it('ignores out-of-range edge indices', () => {
       const edges: Edge[] = [

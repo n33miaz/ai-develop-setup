@@ -80,6 +80,14 @@ interface QuadNode {
   nodeIndex: number | null
 }
 
+// Beyond this, cell spans and squared distances lose precision or overflow.
+const MAX_COORDINATE = 1e9
+
+/** False for NaN, infinities and magnitudes the force math cannot handle. */
+function isUsable(x: number, y: number): boolean {
+  return Math.abs(x) <= MAX_COORDINATE && Math.abs(y) <= MAX_COORDINATE
+}
+
 /**
  * Deterministic pseudo-random generator for reproducible initial placement.
  * Uses a simple linear congruential generator.
@@ -134,10 +142,15 @@ function buildQuadtree(nodes: Node[], theta: number): QuadNode {
   let maxY = -Infinity
 
   for (const node of nodes) {
+    if (!isUsable(node.x, node.y)) continue
     if (node.x < minX) minX = node.x
     if (node.y < minY) minY = node.y
     if (node.x > maxX) maxX = node.x
     if (node.y > maxY) maxY = node.y
+  }
+
+  if (minX > maxX) {
+    minX = minY = maxX = maxY = 0
   }
 
   // Expand slightly to handle coincident points
@@ -164,8 +177,7 @@ function buildQuadtree(nodes: Node[], theta: number): QuadNode {
   }
 
   for (const [i, node] of nodes.entries()) {
-    // Skip nodes with non-finite positions
-    if (!isFinite(node.x) || !isFinite(node.y)) continue
+    if (!isUsable(node.x, node.y)) continue
     insert(root, node, i, theta)
   }
 
@@ -173,7 +185,7 @@ function buildQuadtree(nodes: Node[], theta: number): QuadNode {
 }
 
 function insert(quad: QuadNode, node: Node, index: number, theta: number): void {
-  if (!isFinite(node.x) || !isFinite(node.y)) return
+  if (!isUsable(node.x, node.y)) return
 
   if (quad.nodeIndex !== null) {
     // Already has a node, subdivide
@@ -269,7 +281,7 @@ function computeRepulsion(
   strength: number,
   out: Vec2,
 ): void {
-  if (!isFinite(node.x) || !isFinite(node.y)) return
+  if (!isUsable(node.x, node.y)) return
 
   // Points from the other mass to this node, so the force pushes away
   const dx = node.x - quad.x
@@ -353,7 +365,7 @@ export function step(state: SimulationState): SimulationState {
   // Repulsion forces
   for (const [i, node] of nodes.entries()) {
     const force = forces[i]
-    if (!force || node.pinned || !isFinite(node.x) || !isFinite(node.y)) continue
+    if (!force || node.pinned || !isUsable(node.x, node.y)) continue
     computeRepulsion(node, quadtree, config.theta, config.repulsionStrength, force)
   }
 
@@ -365,8 +377,7 @@ export function step(state: SimulationState): SimulationState {
     const targetForce = forces[edge.target]
 
     if (!source || !target || !sourceForce || !targetForce) continue
-    if (!isFinite(source.x) || !isFinite(source.y) || !isFinite(target.x) || !isFinite(target.y))
-      continue
+    if (!isUsable(source.x, source.y) || !isUsable(target.x, target.y)) continue
 
     const dx = target.x - source.x
     const dy = target.y - source.y
@@ -392,7 +403,7 @@ export function step(state: SimulationState): SimulationState {
   // Center gravity
   for (const [i, node] of nodes.entries()) {
     const force = forces[i]
-    if (!force || node.pinned || !isFinite(node.x) || !isFinite(node.y)) continue
+    if (!force || node.pinned || !isUsable(node.x, node.y)) continue
     force.x -= node.x * config.centerGravity
     force.y -= node.y * config.centerGravity
   }
@@ -401,7 +412,7 @@ export function step(state: SimulationState): SimulationState {
   let maxMove = 0
   const newNodes = nodes.map((node, i) => {
     const force = forces[i]
-    if (!force || node.pinned || !isFinite(node.x) || !isFinite(node.y)) {
+    if (!force || node.pinned || !isUsable(node.x, node.y)) {
       return { ...node, vx: 0, vy: 0 }
     }
 
@@ -440,6 +451,7 @@ export function step(state: SimulationState): SimulationState {
 
 /**
  * Pin a node at a specific position (for drag interaction).
+ * An unusable position leaves the state unchanged.
  */
 export function pinNode(
   state: SimulationState,
@@ -447,7 +459,7 @@ export function pinNode(
   x: number,
   y: number,
 ): SimulationState {
-  if (index < 0 || index >= state.nodes.length) return state
+  if (index < 0 || index >= state.nodes.length || !isUsable(x, y)) return state
   const nodes = [...state.nodes]
   nodes[index] = { ...nodes[index], x, y, vx: 0, vy: 0, pinned: true }
   return { ...state, nodes }
