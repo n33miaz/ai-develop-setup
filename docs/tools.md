@@ -157,3 +157,17 @@ E-mail, organização, identificador de conta, token e qualquer outra chave são
 Comando: `cargo test -p ads-launcher tool_status` e `cargo test -p ads-launcher installer_defaults`.
 
 **Lacunas do plano (a fazer, cada uma com teste antes de entrar).** O adaptador observa a conta `primary`; o apelido da conta por perfil ainda não é passado. A conferência de `authMethod` contra `api_key`, `oauth_token` e `api_key_helper` (ADR 0022) é do consumidor do status, não da sondagem. Os formatos de saída dos dois comandos foram vistos na documentação de cada ferramenta e podem mudar: saída que o parser não entende cai em `unexpected_output`, nunca em "logado" sem campos. Ligar uma fonte de status ao primeiro uso real continua na lista de pendências do [Instalador](installer.md).
+
+## Limites por papel e lacunas
+
+O núcleo mantém o papel e `can_publish` da sessão e avalia comandos de shell e edições. A tabela registra o que os adapters conectam hoje; recursos equivalentes dentro de cada CLI só são afirmados quando verificados.
+
+| Ferramenta | Mecanismo atual no repositório | Fallback de publicação | Lacuna antes da chamada |
+|---|---|---|---|
+| Claude Code | Hook `PreToolUse` via `ads-role-hook`, registrado para `Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit`; aplica a política do núcleo. | A sessão passa `can_publish` ao hook; a política padrão é `false` para publicação por `worker`, e `audit` nunca publica. | Outros tipos de chamada e chamadas que o hook não consegue interpretar não são bloqueados por essa verificação. |
+| Codex | Para `audit`, inicia com `--sandbox read-only`; recusa qualquer sessão com `can_publish=true`. | Elevação de publicação não suportada: a abertura da sessão é recusada. | Não inspeciona cada chamada antes da execução; o sandbox de leitura é a restrição de lançamento disponível. |
+| Antigravity | O adapter expõe configuração de status line; sem integração de papel nos arquivos atuais do adapter. | `can_publish` não é aplicado pelo adapter; retenção de token de publicação pela CLI: **não verificado**. | Chamadas não são interceptadas pelo repositório antes da execução; suporte da CLI a hook pré-chamada: **não verificado**. |
+| Qwen Code | O adapter expõe somente configuração de status line; sem integração de papel nos arquivos atuais do adapter. | `can_publish` não é aplicado pelo adapter; retenção de token de publicação pela CLI: **não verificado**. | Chamadas não são interceptadas pelo repositório antes da execução; suporte da CLI a hook pré-chamada: **não verificado**. |
+| Copilot CLI | O adapter expõe somente configuração de status line; sem integração de papel nos arquivos atuais do adapter. | `can_publish` não é aplicado pelo adapter; retenção de token de publicação pela CLI: **não verificado**. | Chamadas não são interceptadas pelo repositório antes da execução; suporte da CLI a hook pré-chamada: **não verificado**. |
+
+O hook do Claude Code também deixa passar chamadas que não reconhece; se não iniciar ou não responder, o lançamento configura falha como bloqueio. O Codex recusa a elevação de publicação em vez de tentar implementá-la. Para as outras três ferramentas, o padrão `can_publish=false` do núcleo não constitui controle efetivo até ser conectado ao adapter; nenhum token de publicação específico aparece nos adapters atuais.
