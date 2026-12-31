@@ -1,6 +1,6 @@
 use ads_core::integrations::{
-    Blocker, DEFAULT_REGISTRY, Decision, EnableRequest, Registry, ScanOutcome, StatusLineEnable,
-    decide, enable_status_line,
+    Blocker, DEFAULT_REGISTRY, Decision, EnableRequest, HandReview, Registry, ScanOutcome,
+    StatusLineEnable, decide, enable_status_line,
 };
 use std::collections::BTreeSet;
 
@@ -19,6 +19,10 @@ fn request<'a>(id: &'a str, acknowledged: &'a [String]) -> EnableRequest<'a> {
             integration: id.into(),
             version: "1.0.0".into(),
         },
+        hand_review: Some(HandReview {
+            integration: id.into(),
+            version: "1.0.0".into(),
+        }),
         existing_status_line: false,
         enabled: &[],
         acknowledged,
@@ -141,4 +145,46 @@ fn empty_scan_findings_report_is_blocked() {
             Decision::Blocked(vec![Blocker::ScanWithoutFindings])
         );
     }
+}
+
+#[test]
+fn a_clean_scan_without_a_hand_review_does_not_enable() {
+    let registry = registry();
+    let shown = statement(&registry, "beads");
+    let mut unreviewed = request("beads", &shown);
+    unreviewed.hand_review = None;
+    assert_eq!(
+        decide(&registry, &unreviewed),
+        Decision::Blocked(vec![Blocker::HandReviewMissing])
+    );
+}
+
+#[test]
+fn a_hand_review_of_another_version_or_integration_does_not_enable() {
+    let registry = registry();
+    let shown = statement(&registry, "beads");
+    for (integration, version) in [("beads", "0.9.0"), ("context7", "1.0.0")] {
+        let mut stale = request("beads", &shown);
+        stale.hand_review = Some(HandReview {
+            integration: integration.into(),
+            version: version.into(),
+        });
+        assert_eq!(
+            decide(&registry, &stale),
+            Decision::Blocked(vec![Blocker::HandReviewMismatch]),
+            "{integration} {version}"
+        );
+    }
+}
+
+#[test]
+fn an_unreviewed_status_line_integration_returns_no_document() {
+    let registry = registry();
+    let shown = statement(&registry, "claude-hud");
+    let mut unreviewed = request("claude-hud", &shown);
+    unreviewed.hand_review = None;
+    assert_eq!(
+        enable_status_line(&registry, &unreviewed, "{}", "{}"),
+        Ok(StatusLineEnable::Blocked(vec![Blocker::HandReviewMissing]))
+    );
 }

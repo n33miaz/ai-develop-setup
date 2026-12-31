@@ -1,5 +1,5 @@
 use ads_core::integrations::{
-    Blocker, DEFAULT_REGISTRY, EnableRequest, NO_REMOTE_DATA, Registry, ScanOutcome,
+    Blocker, DEFAULT_REGISTRY, EnableRequest, HandReview, NO_REMOTE_DATA, Registry, ScanOutcome,
     StatusLineEnable, disable_status_line, enable_status_line,
 };
 use ads_core::settings_key::KeyError;
@@ -22,6 +22,10 @@ fn request(id: &str) -> EnableRequest<'_> {
             integration: id.into(),
             version: "1.0.0".into(),
         },
+        hand_review: Some(HandReview {
+            integration: id.into(),
+            version: "1.0.0".into(),
+        }),
         existing_status_line: false,
         enabled: &[],
         acknowledged: accepted(id),
