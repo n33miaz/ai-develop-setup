@@ -21,7 +21,7 @@ fn a_listed_command_goes_through_the_compactor_and_keeps_its_other_fields() {
         json!({ "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "updatedInput": {
-                "command": format!("'{compactor}' git log -20"),
+                "command": format!("'{compactor}' git log -20 || git log -20"),
                 "description": "d",
                 "timeout": 5000,
             },
@@ -42,7 +42,7 @@ fn a_compactor_that_changed_since_the_scan_is_not_run() {
     let answered = answer(&sandbox.call("git status", "open"));
     assert_eq!(
         answered["hookSpecificOutput"]["updatedInput"]["command"],
-        format!("'{compactor}' git status")
+        format!("'{compactor}' git status || git status")
     );
     let mut binary = fs::read(&compactor).unwrap();
     binary.push(0);

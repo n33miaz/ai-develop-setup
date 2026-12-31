@@ -186,8 +186,8 @@ fn enable(args: &[String]) -> Result<String, String> {
             plan.removed(),
             &record.binary_sha256,
         ],
-        warning: "Permission rules written for the listed commands do not match the rewritten \
-                  ones; repeat them for the compactor.\n",
+        warning: "Deny and ask rules written for the listed commands still apply to the rewritten \
+                  ones; allow rules do not cover the compactor.\n",
         done: "enabled",
     };
     finish(&settings, &options, &plan, &change)
