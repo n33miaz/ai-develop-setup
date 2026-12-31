@@ -78,12 +78,20 @@ pub enum ScanOutcome {
         version: String,
     },
     /// `reported` and `accepted` hold finding ids; every reported id must be accepted.
+    /// An empty `reported` or a blank id is a scan that did not complete: a clean one is `Safe`.
     Findings {
         integration: String,
         version: String,
         reported: BTreeSet<String>,
         accepted: BTreeSet<String>,
     },
+}
+
+/// The hooks and binaries the scanner does not read, reviewed by hand at one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandReview {
+    pub integration: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +101,8 @@ pub struct EnableRequest<'a> {
     pub tool_is_claude: bool,
     pub restricted_profile: bool,
     pub scan: ScanOutcome,
+    /// Required whatever the scan says; `None` if nobody reviewed.
+    pub hand_review: Option<HandReview>,
     /// A `statusLine` the user already has that is not owned by an integration.
     pub existing_status_line: bool,
     /// Ids of integrations already enabled.
@@ -109,6 +119,9 @@ pub enum Blocker {
     ScanIntegrationMismatch,
     ScanVersionMismatch,
     ScanFindingsUnaccepted,
+    ScanWithoutFindings,
+    HandReviewMissing,
+    HandReviewMismatch,
     RestrictedProfile,
     ClaudeOnly,
     ExistingStatusLine,
@@ -164,9 +177,19 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if let ScanOutcome::Findings {
         reported, accepted, ..
     } = &req.scan
-        && !reported.is_subset(accepted)
     {
-        blockers.push(Blocker::ScanFindingsUnaccepted);
+        if reported.is_empty() || reported.iter().any(|id| id.trim().is_empty()) {
+            blockers.push(Blocker::ScanWithoutFindings);
+        } else if !reported.is_subset(accepted) {
+            blockers.push(Blocker::ScanFindingsUnaccepted);
+        }
+    }
+    match &req.hand_review {
+        None => blockers.push(Blocker::HandReviewMissing),
+        Some(review) if review.integration != item.id || review.version != item.pinned_version => {
+            blockers.push(Blocker::HandReviewMismatch);
+        }
+        Some(_) => {}
     }
     if req.restricted_profile {
         blockers.push(Blocker::RestrictedProfile);
@@ -316,6 +339,10 @@ maintenance_notice = ""
                 integration: id.into(),
                 version: version.into(),
             },
+            hand_review: Some(HandReview {
+                integration: id.into(),
+                version: version.into(),
+            }),
             existing_status_line: false,
             enabled: &[],
             acknowledged: &[],
@@ -392,6 +419,18 @@ maintenance_notice = ""
     }
 
     #[test]
+    fn scan_without_reported_items_blocks() {
+        for accepted in [&[][..], &["f1"][..]] {
+            let mut r = req("a", "1.0.0");
+            r.scan = findings(&[], accepted);
+            assert_eq!(
+                accept(&reg(), &r),
+                Decision::Blocked(vec![Blocker::ScanWithoutFindings])
+            );
+        }
+    }
+
+    #[test]
     fn fully_accepted_findings_pass() {
         let mut r = req("a", "1.0.0");
         r.scan = findings(&["f1", "f2"], &["f1", "f2"]);
@@ -455,8 +494,10 @@ maintenance_notice = ""
 
     #[test]
     fn scan_of_another_version_blocks() {
+        let mut r = req("a", "0.9.0");
+        r.hand_review = req("a", "1.0.0").hand_review;
         assert_eq!(
-            decide(&reg(), &req("a", "0.9.0")),
+            decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanVersionMismatch])
         );
     }

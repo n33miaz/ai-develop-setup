@@ -36,6 +36,10 @@ export interface RelayClientOptions extends Pick<
   WsClientOptions,
   'answerTimeoutMs' | 'replayEvents' | 'replayBytes'
 > {
+  /** Deixa o aparelho responder aprovações; o resto segue só leitura (padrão `false`). */
+  allowApprovals?: boolean
+  /** Reconecta com uma sessão nova após a queda do canal (padrão `true`). */
+  reconnectOnDrop?: boolean
   /** Abre um canal com sessão nova; chamado a cada `connect`. Rejeita quando não há rede. */
   openChannel: (events: ChannelEvents) => Promise<SealedChannel>
   /** Identificador opaco deste aparelho no relé. */
@@ -46,33 +50,65 @@ export interface RelayClientOptions extends Pick<
   envelopeTtlMs?: number
 }
 
+const EXPIRING = new Set([
+  'auth.hello',
+  'harness.list',
+  'queue.get',
+  'queue.configured',
+  'approval.list',
+  'usage.get',
+  'inbox.get',
+])
+const MAX_TIMER_MS = 2_147_483_647
+
 /**
- * Cliente do núcleo pelo relé, só leitura. Uma queda leva a `disconnected`; quem usa decide quando
- * chamar `connect` de novo.
+ * Cliente do núcleo pelo relé, só leitura por padrão. Uma queda reconecta com uma
+ * sessão nova; `reconnectOnDrop: false` deixa a decisão de chamar `connect` de novo para quem
+ * usa.
  */
 export function createRelayCoreClient({
   openChannel,
   device,
   peer,
   envelopeTtlMs = 60_000,
+  reconnectOnDrop = true,
+  allowApprovals = false,
   ...settings
 }: RelayClientOptions): CoreClient {
-  const route = { device, peer, envelopeTtlMs }
-  return readOnlyRemoteClient(createCoreClient(() => new RelaySocket(openChannel, route), settings))
+  const maxEnvelopeTtlMs = 8_640_000_000_000_000 - Date.now()
+  const validEnvelopeTtlMs =
+    Number.isSafeInteger(envelopeTtlMs) && envelopeTtlMs >= 1 && envelopeTtlMs <= maxEnvelopeTtlMs
+      ? envelopeTtlMs
+      : 60_000
+  const answerTimeoutMs = settings.answerTimeoutMs ?? 10_000
+  const route = { device, peer, envelopeTtlMs: validEnvelopeTtlMs }
+  return readOnlyRemoteClient(
+    createCoreClient(() => new RelaySocket(openChannel, route, answerTimeoutMs), {
+      ...settings,
+      reconnectOnDrop,
+    }),
+    { allowApprovals },
+  )
 }
 
 type Route = Required<Pick<RelayClientOptions, 'device' | 'peer' | 'envelopeTtlMs'>>
 
 class RelaySocket extends EventTarget implements CoreSocket {
   private readonly route: Route
+  private readonly answerTimeoutMs: number
   private channel: SealedChannel | undefined
   private closed = false
   // Um comando por vez: o contador da assinatura e a sequência da cifra têm de sair em ordem.
   private outgoing = Promise.resolve()
 
-  constructor(openChannel: RelayClientOptions['openChannel'], route: Route) {
+  constructor(
+    openChannel: RelayClientOptions['openChannel'],
+    route: Route,
+    answerTimeoutMs: number,
+  ) {
     super()
     this.route = route
+    this.answerTimeoutMs = Math.min(answerTimeoutMs, MAX_TIMER_MS)
     const events: ChannelEvents = {
       onEnvelope: (envelope) => {
         this.receive(envelope)
@@ -100,8 +136,10 @@ class RelaySocket extends EventTarget implements CoreSocket {
   }
 
   send(text: string) {
+    const command = JSON.parse(text) as CommandRequestV1
+    const deadline = EXPIRING.has(command.method) ? Date.now() + this.answerTimeoutMs : undefined
     this.outgoing = this.outgoing
-      .then(() => this.transmit(JSON.parse(text) as CommandRequestV1))
+      .then(() => this.transmit(command, deadline))
       .catch(() => {
         this.fail()
       })
@@ -114,18 +152,18 @@ class RelaySocket extends EventTarget implements CoreSocket {
   }
 
   private fail() {
-    if (!this.closed) this.dispatchEvent(new Event('error'))
+    if (!this.closed) this.dispatchEvent(new CustomEvent('error', { detail: 'terminal' }))
   }
 
-  private async transmit(command: CommandRequestV1) {
-    if (this.closed || !this.channel) return
+  private async transmit(command: CommandRequestV1, deadline?: number) {
+    if (this.closed || !this.channel || this.isExpired(deadline)) return
     const { idempotency_key } = command.params._meta
     const withMeta = (_meta: CommandRequestV1['params']['_meta']): CommandRequestV1 => ({
       ...command,
       params: { ...command.params, _meta },
     })
     const remote = await this.channel.sign(withMeta({ idempotency_key, origin: 'remote' }))
-    if (this.isClosed()) return
+    if (this.isClosed() || this.isExpired(deadline)) return
     const signed = withMeta({ idempotency_key, origin: 'remote', remote })
     const frame = this.channel.seal(new TextEncoder().encode(JSON.stringify(signed)))
     const now = Date.now()
@@ -140,6 +178,10 @@ class RelaySocket extends EventTarget implements CoreSocket {
 
   private isClosed() {
     return this.closed
+  }
+
+  private isExpired(deadline?: number) {
+    return deadline !== undefined && Date.now() >= deadline
   }
 
   private receive(envelope: unknown) {

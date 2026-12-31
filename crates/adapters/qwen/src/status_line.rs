@@ -1,6 +1,7 @@
 //! The `ui.statusLine` key of this tool's `settings.json`, edited as text: no file is opened here.
 
 use ads_core::settings_key::{KeyError, add_key, remove_key};
+use ads_core::status_line::{command_line, is_safe_command, shared_role};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -12,6 +13,8 @@ const KEY: &[&str] = &["ui", "statusLine"];
 pub struct StatusLine {
     pub enabled: bool,
     pub command: String,
+    #[serde(default = "shared_role")]
+    pub role: String,
 }
 
 impl Default for StatusLine {
@@ -23,7 +26,8 @@ impl Default for StatusLine {
 impl StatusLine {
     /// The JSON the key holds; keep what was written, because [`disable`] asks for it back.
     pub fn value(&self) -> String {
-        json!({"type": "command", "command": self.command}).to_string()
+        let command = command_line(&self.command, &self.role);
+        json!({"type": "command", "command": command}).to_string()
     }
 }
 
@@ -34,7 +38,7 @@ pub fn enable(document: &str, settings: &StatusLine) -> Result<Option<String>, K
     if !settings.enabled {
         return Ok(None);
     }
-    if settings.command.trim().is_empty() {
+    if !is_safe_command(&settings.command, &settings.role) {
         return Err(KeyError::InvalidRequest);
     }
     add_key(document, KEY, &settings.value())

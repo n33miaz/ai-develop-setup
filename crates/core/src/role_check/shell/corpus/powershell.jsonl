@@ -1,0 +1,181 @@
+{"bodies":[[]],"commands":[["git","push","origin","x"]],"incomplete":false,"input":"git push origin x","input_literal":[null],"literal":[[true,true,true,true]],"writes":false}
+{"bodies":[[],[],[],[],[],[]],"commands":[["a"],["b"],["c"],["d"],["e"],["f"]],"incomplete":false,"input":"a; b && c || d | e & f","input_literal":[null,null,null,null,null,null],"literal":[[true],[true],[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["a"],["b"],["c"]],"incomplete":false,"input":"a\nb\r\nc","input_literal":[null,null,null],"literal":[[true],[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["b"]],"incomplete":true,"input":"a\rb","input_literal":[null,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a","\\"],["b"]],"incomplete":false,"input":"a \\\n b","input_literal":[null,null],"literal":[[true,true],[true]],"writes":false}
+{"bodies":[[]],"commands":[["a","b"]],"incomplete":false,"input":"a `\n b","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","b"]],"incomplete":false,"input":"a `\r\n b","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","b"]],"incomplete":false,"input":"a b","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["echo","git push","git push"]],"incomplete":false,"input":"echo 'git push' \"git push\"","input_literal":[null],"literal":[[true,true,true]],"writes":false}
+{"bodies":[[]],"commands":[["echo","it's","a\"b"]],"incomplete":false,"input":"echo 'it''s' \"a\"\"b\"","input_literal":[null],"literal":[[true,true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","ab cdef"]],"incomplete":false,"input":"echo a'b c'd\"e\"f","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["echo","open"]],"incomplete":true,"input":"echo 'open","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","open"]],"incomplete":true,"input":"echo \"open","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","a b","c d"]],"incomplete":false,"input":"echo ‘a b’ “c d”","input_literal":[null],"literal":[[true,true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["echo","\\"],["git","push"]],"incomplete":false,"input":"echo \\; git push","input_literal":[null,null],"literal":[[true,true],[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["echo","a \\","b\\ c"]],"incomplete":false,"input":"echo \"a \\\"b\\\" c\"","input_literal":[null],"literal":[[true,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","a \"b\" c"]],"incomplete":false,"input":"echo \"a `\"b`\" c\"","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["b"],["echo","a \\ $(c)"]],"incomplete":false,"input":"echo \"a \\$(b) `$(c)\"","input_literal":[null,null],"literal":[[true],[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","a\nb","a\nb"]],"incomplete":false,"input":"echo a`nb \"a`nb\"","input_literal":[null],"literal":[[true,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","Ab","B"]],"incomplete":false,"input":"echo `u{41}b \"`u{42}\"","input_literal":[null],"literal":[[true,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","git","push"]],"incomplete":false,"input":"echo `git push`","input_literal":[null],"literal":[[true,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","git push\""]],"incomplete":true,"input":"echo \"`git push`\"","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","echo \\","a\\\""]],"incomplete":true,"input":"echo \"`echo \\\"a\\\"`\"","input_literal":[null],"literal":[[true,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","\\git","push\\"]],"incomplete":false,"input":"echo \\`git push\\`","input_literal":[null],"literal":[[true,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["git","status"]],"incomplete":false,"input":"# git push\ngit status","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","status"]],"incomplete":false,"input":"git status # git push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["echo","a#b"]],"incomplete":false,"input":"echo a#b","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","$x#b"]],"incomplete":false,"input":"echo $x#b","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["$x"],["git","push"]],"incomplete":false,"input":"$x# note\ngit push","input_literal":[null,null],"literal":[[false],[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a"]],"incomplete":true,"input":"a \r# b","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[]],"commands":[["git","status"]],"incomplete":false,"input":"<# git push #> git status","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","b"]],"incomplete":false,"input":"a <# git push #> b","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a<#","git","push"]],"incomplete":true,"input":"a<# git push #>b","input_literal":[null],"literal":[[false,true,true]],"writes":false}
+{"bodies":[],"commands":[],"incomplete":true,"input":"<# open","input_literal":[],"literal":[],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["echo","","end"]],"incomplete":false,"input":"echo $(git push) end","input_literal":[null,null],"literal":[[true,true],[true,false,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["echo","x  y"]],"incomplete":false,"input":"echo \"x $(git push) y\"","input_literal":[null,null],"literal":[[true,true],[true,false]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["git","push"],["echo",""],["echo",""]],"incomplete":false,"input":"echo $(echo $(git push))","input_literal":[null,null,null],"literal":[[true,true],[true,false],[true,false]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["a"],["b"],["c"],["echo",""]],"incomplete":false,"input":"echo $(a; b)$(c)","input_literal":[null,null,null,null],"literal":[[true],[true],[true],[true,false]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["c",""],["b",""],["a",""],["echo",""]],"incomplete":true,"input":"echo $(a $(b $(c $(d))))","input_literal":[null,null,null,null],"literal":[[true,false],[true,false],[true,false],[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["open"],["echo",""]],"incomplete":true,"input":"echo $(open","input_literal":[null,null],"literal":[[true],[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["1","+","2"],["echo",""]],"incomplete":false,"input":"echo $((1 + 2))","input_literal":[null,null],"literal":[[true,true,true],[true,false]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["git","push"],["1","+",""],["echo",""]],"incomplete":false,"input":"echo $((1 + $(git push)))","input_literal":[null,null,null],"literal":[[true,true],[true,true,false],[true,false]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["a"],["b"],["echo",""]],"incomplete":false,"input":"echo $((a) ; (b))","input_literal":[null,null,null],"literal":[[true],[true],[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["1"],["echo",""]],"incomplete":false,"input":"echo $((1 << 2))","input_literal":[false,null],"literal":[[true],[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["x","=","1"],["git","push"]],"incomplete":false,"input":"((x = 1 << 2)); git push","input_literal":[false,null],"literal":[[true,true,true],[true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["x","=",""]],"incomplete":false,"input":"((x = $(git push)))","input_literal":[null,null],"literal":[[true,true],[true,true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","$[1","+","2]"]],"incomplete":false,"input":"echo $[1 + 2]","input_literal":[null],"literal":[[true,false,true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","$$","$?","$x"]],"incomplete":false,"input":"echo $$ $? $x","input_literal":[null],"literal":[[true,false,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","$it\\s b"]],"incomplete":true,"input":"echo $'it\\'s' b","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","$\\x41\\n\\101\\u0042"]],"incomplete":false,"input":"echo $'\\x41\\n\\101\\u0042'","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","$a b"]],"incomplete":false,"input":"echo $\"a b\"","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo",""]],"incomplete":false,"input":"echo ${HOME:-x}","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo",""]],"incomplete":false,"input":"echo ${x:-$(git push)}","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo",""]],"incomplete":false,"input":"echo \"${x:-$(git push)}\"","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo","'}"]],"incomplete":false,"input":"echo \"${x:-'}'}\"","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo",""]],"incomplete":false,"input":"echo ${x:-a b}","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo",""]],"incomplete":false,"input":"echo ${x[$(git push)]}","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["echo",""]],"incomplete":false,"input":"echo ${x:'$(a)'}","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[[""]],"incomplete":false,"input":"${ git push; }","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[[""]],"incomplete":true,"input":"${open","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[["","a"]],"incomplete":false,"input":"${env:PATH} a","input_literal":[null],"literal":[[false,true]],"writes":false}
+{"bodies":[[]],"commands":[["","c"]],"incomplete":false,"input":"${a`}b} c","input_literal":[null],"literal":[[false,true]],"writes":false}
+{"bodies":[[]],"commands":[["$x","=","git","push"]],"incomplete":false,"input":"$x = git push","input_literal":[null],"literal":[[true,true,true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["$x","="],["git","push"]],"incomplete":false,"input":"$x = & git push","input_literal":[null,null],"literal":[[true,true],[true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["$x","+="],["git","push"]],"incomplete":false,"input":"$x += . git push","input_literal":[null,null],"literal":[[true,true],[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["return","git","push"]],"incomplete":false,"input":"return git push","input_literal":[null],"literal":[[true,true,true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["foreach"],["$i","in","git","push"],["a"]],"incomplete":false,"input":"foreach ($i in git push) { a }","input_literal":[null,null,null],"literal":[[false],[false,true,true,true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["cd","x"],["git","push"]],"incomplete":false,"input":"(cd x && git push)","input_literal":[null,null],"literal":[[true,true],[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push"]],"incomplete":false,"input":"{ git push; }","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[],[],[],[],[]],"commands":[["if"],["a"],["b"],["else"],["c"]],"incomplete":false,"input":"if (a) { b } else { c }","input_literal":[null,null,null,null,null],"literal":[[false],[true],[true],[false],[true]],"writes":false}
+{"bodies":[[]],"commands":[["a"]],"incomplete":true,"input":"a)","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[]],"commands":[["a"]],"incomplete":true,"input":"(a","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["b"]],"incomplete":false,"input":"(a) b","input_literal":[null,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["if","a"],["then","b"],["fi"]],"incomplete":false,"input":"if a; then b; fi","input_literal":[null,null,null],"literal":[[true,true],[true,true],[true]],"writes":false}
+{"bodies":[[],[],[],[],[],[]],"commands":[["case","$x","in","a"],["git","push"],["b"],["c"],["d"],["esac"]],"incomplete":true,"input":"case $x in a) git push;; b|c) d;; esac","input_literal":[null,null,null,null,null,null],"literal":[[true,false,true,true],[true,true],[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[],[],[],[]],"commands":[["case","x","in"],["a"],["b"],["esac"],["c"],["esac"],["d"]],"incomplete":false,"input":"case x in (a) b;; (esac) c;; esac; d","input_literal":[null,null,null,null,null,null,null],"literal":[[false,false,false],[true],[true],[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[],[],[],[]],"commands":[["case","x","in","a"],["b"],["c"],["d"],["*"],["e"],["esac"]],"incomplete":true,"input":"case x in a) b;& c) d;;& *) e;; esac","input_literal":[null,null,null,null,null,null,null],"literal":[[true,true,true,true],[true],[true],[true],[false],[true],[true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["case","x","in","a"],["esac"],["git","push"]],"incomplete":true,"input":"case x in a) esac; git push","input_literal":[null,null,null],"literal":[[true,true,true,true],[true],[true,true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["case","x"],["in","a"],["b"],["esac"]],"incomplete":true,"input":"case x\nin a) b;; esac","input_literal":[null,null,null,null],"literal":[[true,true],[true,true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[],[]],"commands":[["if","case","x","in","a"],["b"],["esac"],["then","c"],["fi"]],"incomplete":true,"input":"if case x in a) b;; esac; then c; fi","input_literal":[null,null,null,null,null],"literal":[[true,true,true,true,true],[true],[true],[true,true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["echo","case","x","in","a"],["git","push"]],"incomplete":true,"input":"echo case x in a) git push","input_literal":[null,null],"literal":[[true,true,true,true,true],[true,true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["time","case","x","in","a"],["b"],["esac"]],"incomplete":true,"input":"time case x in a) b;; esac","input_literal":[null,null,null],"literal":[[true,true,true,true,true],[true],[true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["case","x","in","a"],["","b"],["esac"]],"incomplete":true,"input":"$(case x in a) b;; esac)","input_literal":[null,null,null],"literal":[[true,true,true,true],[false,true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["[[","a","==","b","]]"],["git","push"]],"incomplete":false,"input":"[[ a == b ]] && git push","input_literal":[null,null],"literal":[[false,true,true,true,false],[true,true]],"writes":false}
+{"bodies":[[],[],[],[],[]],"commands":[["[[","a","=~"],["b"],["c"],["]]"],["d"]],"incomplete":false,"input":"[[ a =~ (b|c) ]] && d","input_literal":[null,null,null,null,null],"literal":[[false,false,false],[true],[true],[false],[true]],"writes":false}
+{"bodies":[[]],"commands":[["[[","a","=~","]]","]]"]],"incomplete":false,"input":"[[ a =~ ]] ]]","input_literal":[null],"literal":[[false,true,false,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["[[","a","]]"]],"incomplete":false,"input":"[[ a < b ]]","input_literal":[false],"literal":[[false,true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["[[","-n","","]]"]],"incomplete":false,"input":"[[ -n $(git push) ]]","input_literal":[null,null],"literal":[[true,true],[false,true,false,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["\\case","x","in","a"],["git","push"]],"incomplete":true,"input":"\\case x in a) git push","input_literal":[null,null],"literal":[[true,true,true,true],[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["$x#b"]],"incomplete":false,"input":"& $x#b","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[["$x#","c"]],"incomplete":false,"input":"& $x# c","input_literal":[null],"literal":[[false,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push"]],"incomplete":false,"input":"git push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push"]],"incomplete":true,"input":"# a\rgit push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["git","push"]],"incomplete":true,"input":"a # b\rgit push","input_literal":[null,null],"literal":[[true],[true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["\\esac"],["a"]],"incomplete":false,"input":"\\esac; a","input_literal":[null,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[]],"commands":[["1"]],"incomplete":false,"input":"1#b; git push","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["echo","@"],["a"],["b"],["c"]],"incomplete":false,"input":"echo @(a|b) c","input_literal":[null,null,null,null],"literal":[[false,false],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["echo","!"],["a"],["b"]],"incomplete":false,"input":"echo !(a)b","input_literal":[null,null,null],"literal":[[false,false],[true],[true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["x="],["a","b"],["git","push"]],"incomplete":false,"input":"x=(a b) git push","input_literal":[null,null,null],"literal":[[false],[true,true],[true,true]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["x="],["git","push"],[""]],"incomplete":false,"input":"x=($(git push))","input_literal":[null,null,null],"literal":[[false],[true,true],[false]],"writes":false}
+{"bodies":[[]],"commands":[["x[1]=a","git","push"]],"incomplete":false,"input":"x[1]=a git push","input_literal":[null],"literal":[[false,true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["x[]=a"]],"incomplete":false,"input":"x[$(git push)]=a","input_literal":[null,null],"literal":[[true,true],[false]],"writes":false}
+{"bodies":[[]],"commands":[["x[$(a)]=b"]],"incomplete":false,"input":"x['$(a)']=b","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["echo"],["a,b"],["1..3"],["a..c"]],"incomplete":false,"input":"echo {a,b} {1..3} {a..c}","input_literal":[null,null,null,null],"literal":[[false],[false],[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["@"],["a","=","git","push"]],"incomplete":false,"input":"@{a = git push}","input_literal":[null,null],"literal":[[false],[true,true,true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["@"],["git","push"]],"incomplete":false,"input":"@(git push)","input_literal":[null,null],"literal":[[false],[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a[1]"]],"incomplete":false,"input":"a[1]","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[],[],[]],"commands":[["diff"],["git","push"],["b"]],"incomplete":false,"input":"diff <(git push) b","input_literal":[false,null,null],"literal":[[false],[true,true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["tee"],["git","push"]],"incomplete":false,"input":"tee >(git push)","input_literal":[null,null],"literal":[[false],[true,true]],"writes":true}
+{"bodies":[[],[]],"commands":[["git","push"],["tail","-n","5"]],"incomplete":false,"input":"git push 2>&1 | tail -n 5","input_literal":[null,null],"literal":[[true,true],[true,true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["echo","x"],["cat"]],"incomplete":false,"input":"echo x > out.txt; cat < in.txt","input_literal":[null,false],"literal":[[true,true],[true]],"writes":true}
+{"bodies":[[]],"commands":[["git","status"]],"incomplete":false,"input":"> push.log git status","input_literal":[null],"literal":[[true,true]],"writes":true}
+{"bodies":[[]],"commands":[["a","7>b"]],"incomplete":false,"input":"a 7>b","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["a","x>b"]],"incomplete":false,"input":"a x>b","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["a"]],"incomplete":false,"input":"a *> b","input_literal":[null],"literal":[[true]],"writes":true}
+{"bodies":[[]],"commands":[["a"]],"incomplete":false,"input":"a >> b >| c","input_literal":[null],"literal":[[true]],"writes":true}
+{"bodies":[[]],"commands":[["a","b"]],"incomplete":false,"input":"a >&2 b","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["b"]],"incomplete":false,"input":"a >& b","input_literal":[null,null],"literal":[[true],[true]],"writes":true}
+{"bodies":[[],[]],"commands":[["a"],["-","b"]],"incomplete":false,"input":"a 2>&- b","input_literal":[null,null],"literal":[[true],[true,true]],"writes":true}
+{"bodies":[[],[]],"commands":[["a"],["-","b"]],"incomplete":false,"input":"a >& - b","input_literal":[null,null],"literal":[[true],[true,true]],"writes":true}
+{"bodies":[[]],"commands":[["a"]],"incomplete":false,"input":"a &> b","input_literal":[null],"literal":[[true]],"writes":true}
+{"bodies":[[],[]],"commands":[["a"],["c"]],"incomplete":false,"input":"a &>> b c","input_literal":[null,null],"literal":[[true],[true]],"writes":true}
+{"bodies":[[],[]],"commands":[["fd"],["b"]],"incomplete":false,"input":"{fd}> a b","input_literal":[null,null],"literal":[[true],[true]],"writes":true}
+{"bodies":[[],[]],"commands":[["f[0]"],["b"]],"incomplete":false,"input":"{f[0]}> a b","input_literal":[null,null],"literal":[[false],[true]],"writes":true}
+{"bodies":[[],[]],"commands":[["f[]"],["b"]],"incomplete":false,"input":"{f[]}> a b","input_literal":[null,null],"literal":[[false],[true]],"writes":true}
+{"bodies":[[]],"commands":[["cat"]],"incomplete":false,"input":"cat <<< 'git push'","input_literal":[false],"literal":[[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["cat"]],"incomplete":false,"input":"cat <<<$(git push)","input_literal":[null,false],"literal":[[true,true],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["git","push"],["EOF"],["a"]],"incomplete":false,"input":"cat <<EOF\ngit push\nEOF\na","input_literal":[false,null,null,null],"literal":[[true],[true,true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["git","push"],["","a\nEOF"],["b"]],"incomplete":false,"input":"cat <<EOF\n$(git push) `a`\nEOF\nb","input_literal":[false,null,null,null],"literal":[[true],[true,true],[false,false],[true]],"writes":false}
+{"bodies":[[],[],[],[],[]],"commands":[["cat"],["git","push"],[""],["EOF"],["b"]],"incomplete":false,"input":"cat <<'EOF'\n$(git push)\nEOF\nb","input_literal":[false,null,null,null,null],"literal":[[true],[true,true],[false],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["git","push"],[""],["EOF"]],"incomplete":false,"input":"cat <<\\EOF\n$(git push)\nEOF","input_literal":[false,null,null,null],"literal":[[true],[true,true],[false],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["a"],["E","F"],["b"]],"incomplete":false,"input":"cat <<\"E F\"\na\nE F\nb","input_literal":[false,null,null,null],"literal":[[true],[true],[true,true],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["a"],["EOF"],["b"]],"incomplete":false,"input":"cat <<-EOF\n\ta\n\tEOF\nb","input_literal":[false,null,null,null],"literal":[[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[],[],[]],"commands":[["cat"],["a"],["A"],["b"],["B"],["c"]],"incomplete":false,"input":"cat <<A <<B\na\nA\nb\nB\nc","input_literal":[false,null,null,null,null,null],"literal":[[true],[true],[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[],[]],"commands":[["cat"],["a","\\"],["b"],["EOF"],["c"]],"incomplete":false,"input":"cat <<EOF\na \\\nb\nEOF\nc","input_literal":[false,null,null,null,null],"literal":[[true],[true,true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["a"],["EOF"],["b"]],"incomplete":false,"input":"cat <<EOF\r\na\r\nEOF\r\nb","input_literal":[false,null,null,null],"literal":[[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["cat"],["a"]],"incomplete":false,"input":"cat <<EOF\na","input_literal":[false,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["a"],["EOF"],[""]],"incomplete":false,"input":"$(cat <<EOF\na\nEOF\n)","input_literal":[false,null,null,null],"literal":[[true],[true],[true],[false]],"writes":false}
+{"bodies":[[],[],[],[]],"commands":[["cat"],["a"],["EOF"],["b"]],"incomplete":false,"input":"cat <<$'EOF'\na\nEOF\nb","input_literal":[false,null,null,null],"literal":[[true],[true],[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["git push"],["a"]],"incomplete":false,"input":"@'\ngit push\n'@ | a","input_literal":[null,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","push"],["$(git push)"]],"incomplete":false,"input":"@\"\n$(git push)\n\"@","input_literal":[null,null],"literal":[[true,true],[false]],"writes":false}
+{"bodies":[[]],"commands":[["a","=","b"]],"incomplete":false,"input":"a = @'\nb\n'@","input_literal":[null],"literal":[[true,true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a@\nb\n@"]],"incomplete":true,"input":"a@'\nb\n'@","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[["open"]],"incomplete":true,"input":"@'\nopen","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[]],"commands":[["@x","a"]],"incomplete":false,"input":"@'x' a","input_literal":[null],"literal":[[false,true]],"writes":false}
+{"bodies":[[]],"commands":[["C:\\a b\\git.exe","push"]],"incomplete":false,"input":"& \"C:\\a b\\git.exe\" push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["$x","push"]],"incomplete":false,"input":"& $x push","input_literal":[null],"literal":[[false,true]],"writes":false}
+{"bodies":[[]],"commands":[["./a.ps1"]],"incomplete":false,"input":". ./a.ps1","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[]],"commands":[["a b","c"]],"incomplete":false,"input":". 'a b' c","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a",".","b"]],"incomplete":false,"input":"a . b","input_literal":[null],"literal":[[true,true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","-c:.","b"]],"incomplete":false,"input":"a -c:.'b'","input_literal":[null],"literal":[[true,false,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","push"]],"incomplete":false,"input":"'a' push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","b"]],"incomplete":false,"input":"'a'b","input_literal":[null],"literal":[[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["b"],["a",""]],"incomplete":false,"input":"\"a\"$(b)","input_literal":[null,null],"literal":[[true],[true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["git","--%","push","\"a","|","b\""],["c"]],"incomplete":false,"input":"git --% push \"a | b\" | c","input_literal":[null,null],"literal":[[true,false,false,false,false,false],[true]],"writes":false}
+{"bodies":[[]],"commands":[["$x","--%","$(git","push)"]],"incomplete":true,"input":"$x --% $(git push)","input_literal":[null],"literal":[[false,false,false,false]],"writes":false}
+{"bodies":[[]],"commands":[["$x.y--%","a","b"]],"incomplete":true,"input":"$x.y--% a \"b\"","input_literal":[null],"literal":[[false,true,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push","--%"]],"incomplete":false,"input":"git push --%","input_literal":[null],"literal":[[true,true,false]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["b"]],"incomplete":false,"input":"a & b","input_literal":[null,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["1"]],"incomplete":false,"input":"a &1","input_literal":[null,null],"literal":[[true],[true]],"writes":false}
+{"bodies":[[]],"commands":[["a","-not","b"]],"incomplete":false,"input":"a -not b","input_literal":[null],"literal":[[true,true,true]],"writes":false}
+{"bodies":[[],[]],"commands":[["a"],["exit",""]],"incomplete":false,"input":"exit $(a)","input_literal":[null,null],"literal":[[true],[true,false]],"writes":false}
+{"bodies":[[]],"commands":[["\\git","push"]],"incomplete":false,"input":"\\git push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["g\\it","push"]],"incomplete":false,"input":"g\\it push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push"]],"incomplete":false,"input":"g`it push","input_literal":[null],"literal":[[false,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push"]],"incomplete":false,"input":"'git' push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["git","push"]],"incomplete":false,"input":"g\"\"it push","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a","\\"]],"incomplete":false,"input":"a \\","input_literal":[null],"literal":[[true,true]],"writes":false}
+{"bodies":[[]],"commands":[["a"]],"incomplete":false,"input":"a `","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[[]],"commands":[["$"]],"incomplete":false,"input":"$","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[["@"]],"incomplete":false,"input":"@","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[],"commands":[],"incomplete":false,"input":"&","input_literal":[],"literal":[],"writes":false}
+{"bodies":[[]],"commands":[["."]],"incomplete":false,"input":".","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[],"commands":[],"incomplete":false,"input":">","input_literal":[],"literal":[],"writes":true}
+{"bodies":[[]],"commands":[[]],"incomplete":false,"input":"<","input_literal":[false],"literal":[[]],"writes":false}
+{"bodies":[[]],"commands":[[""]],"incomplete":true,"input":"\"","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[[""]],"incomplete":true,"input":"'","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[[]],"commands":[["\\"]],"incomplete":false,"input":"\\","input_literal":[null],"literal":[[true]],"writes":false}
+{"bodies":[],"commands":[],"incomplete":false,"input":"`","input_literal":[],"literal":[],"writes":false}
+{"bodies":[[]],"commands":[[""]],"incomplete":false,"input":"\"\"","input_literal":[null],"literal":[[false]],"writes":false}
+{"bodies":[],"commands":[],"incomplete":false,"input":"","input_literal":[],"literal":[],"writes":false}

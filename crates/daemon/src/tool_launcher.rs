@@ -192,11 +192,14 @@ where
                         _ => ApiError::Invalid,
                     })
             }
-            codex::HARNESS_ID => codex::open_params(&self.codex, request, env, &self.codex_probe)
-                .map_err(|error| match error {
-                    codex::LaunchError::Disabled => ApiError::HarnessNotConfigured,
-                    _ => ApiError::Invalid,
-                }),
+            codex::HARNESS_ID => {
+                codex::open_with_role(&self.codex, request, env, &self.codex_probe).map_err(
+                    |error| match error {
+                        codex::LaunchError::Disabled => ApiError::HarnessNotConfigured,
+                        _ => ApiError::Invalid,
+                    },
+                )
+            }
             _ => Err(ApiError::Invalid),
         }?;
         if self
@@ -274,6 +277,86 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CodexFiles;
+
+    impl codex::Probe for CodexFiles {
+        fn is_file(&self, _: &str) -> bool {
+            true
+        }
+
+        fn is_dir(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    fn codex_launcher(role: &str) -> ToolLauncher<Found, CodexFiles> {
+        ToolLauncher::from_toml_str(
+            &format!(
+                "[workdirs]\nscratch = 'C:/work'\n[tools.codex]\nprogram = 'C:/bin/codex.exe'\n{role}\nargs = ['--verbose']"
+            ),
+            HostRules::WINDOWS,
+            Vec::<(String, String)>::new(),
+            Found(true),
+            CodexFiles,
+        )
+        .unwrap()
+    }
+
+    fn codex_request() -> CommandSessionOpenV1Params {
+        serde_json::from_value(serde_json::json!({
+            "_meta": {"idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAE", "origin": "local"},
+            "session_id": "s1", "harness": "codex", "workdir_alias": "scratch",
+            "cols": 80, "rows": 24,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn codex_audit_role_receives_read_only_sandbox_arguments() {
+        let opened = codex_launcher("role = 'audit'")
+            .prepare(&codex_request())
+            .unwrap();
+        assert_eq!(
+            opened
+                .args
+                .iter()
+                .map(|arg| arg.as_str())
+                .collect::<Vec<_>>(),
+            ["--sandbox", "read-only", "--verbose"]
+        );
+    }
+
+    #[test]
+    fn codex_publish_role_is_rejected() {
+        let error = codex_launcher("role = 'worker'\ncan_publish = true")
+            .prepare(&codex_request())
+            .unwrap_err();
+        assert!(matches!(error, ApiError::Invalid));
+    }
+
+    #[test]
+    fn codex_unroled_launch_keeps_normal_arguments() {
+        let opened = codex_launcher("").prepare(&codex_request()).unwrap();
+        assert_eq!(
+            opened
+                .args
+                .iter()
+                .map(|arg| arg.as_str())
+                .collect::<Vec<_>>(),
+            ["--verbose"]
+        );
+    }
+
+    #[test]
+    fn codex_roles_without_an_enforceable_limit_are_listed_but_do_not_open() {
+        for role in ["worker", "coordinator", "one_off"] {
+            let launcher = codex_launcher(&format!("role = '{role}'"));
+            assert_eq!(launcher.catalog().harnesses, ["codex"], "{role}");
+            let opened = launcher.prepare(&codex_request());
+            assert!(matches!(opened, Err(ApiError::Invalid)), "{role}");
+        }
+    }
 
     #[test]
     fn launcher_configuration_refuses_credentials_before_a_session_exists() {

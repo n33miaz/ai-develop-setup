@@ -137,6 +137,11 @@ path = "crates/adapters/antigravity"
 allow = ["ads-contracts", "ads-core"]
 
 
+[crates.ads-adapter-copilot]
+path = "crates/adapters/copilot"
+allow = ["ads-contracts", "ads-core"]
+
+
 [crates.ads-adapter-qwen]
 path = "crates/adapters/qwen"
 allow = ["ads-core"]

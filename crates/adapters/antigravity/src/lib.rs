@@ -3,10 +3,12 @@
 
 pub mod config;
 pub mod launch;
+pub mod role_launch;
 pub mod status_line;
 
 pub use config::{Antigravity, AntigravityConfig, ConfigError, Mode};
 pub use launch::{DiskProbe, LaunchError, Probe, open_params, process_env};
+pub use role_launch::open_with_role;
 
 /// The tool identifier a session request uses to pick this adapter.
 pub const HARNESS_ID: &str = <Antigravity as ads_core::tool_launch::Harness>::ID;

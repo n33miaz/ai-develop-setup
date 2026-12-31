@@ -1,0 +1,375 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:record:graph:1",
+  "title": "Grafo do espaço de trabalho",
+  "description": "Nós e arestas entre arquivos do espaço de trabalho, páginas de memória, tarefas e referências do GitHub, com a contagem do que ficou de fora. Espelha o tipo Graph do núcleo. O id de um nó é único só dentro da sua família de tipos: a do espaço de trabalho (file, folder, report, decision e opaque juntos), a memory, a task e a github; o mesmo id pode aparecer em famílias diferentes. As arestas apontam para os nós pelo índice em nodes. O Schema não confere a unicidade do id na família nem se o índice existe: quem produz garante e quem lê confere.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "nodes",
+    "edges",
+    "omitted"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "nodes": {
+      "type": "array",
+      "maxItems": 20000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "file",
+              "folder",
+              "report",
+              "decision",
+              "memory",
+              "task",
+              "github",
+              "opaque"
+            ],
+            "description": "Tipo do nó. opaque é uma pasta fora do escopo: sem filhos, data nem tamanho."
+          },
+          "id": {
+            "$ref": "#/$defs/node_id"
+          },
+          "source_path": {
+            "$ref": "#/$defs/source_path"
+          },
+          "date": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Segundos desde a época Unix."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "file",
+                    "folder",
+                    "report",
+                    "decision",
+                    "opaque",
+                    "memory"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "source_path"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(/[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*$",
+                  "not": {
+                    "pattern": "[. ](/|$)"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "folder",
+                    "opaque"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "date"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "size"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "github"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "source_path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "date"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "size"
+                    ]
+                  }
+                ]
+              },
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_.-]+/[a-z0-9_.-]+#[1-9][0-9]*$",
+                  "not": {
+                    "pattern": "(^|/)[.][.]?[/#]"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to",
+          "kind"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/$defs/node_index"
+          },
+          "to": {
+            "$ref": "#/$defs/node_index"
+          },
+          "kind": {
+            "enum": [
+              "contains",
+              "link",
+              "path",
+              "name",
+              "mentions",
+              "github",
+              "task"
+            ],
+            "description": "contains liga uma pasta ao que está nela; os demais são o tipo da referência."
+          }
+        }
+      }
+    },
+    "omitted": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "O que ficou de fora, para distinguir um grafo parcial de um completo.",
+      "required": [
+        "invalid_entries",
+        "duplicate_entries",
+        "hidden_entries",
+        "entries_over_node_limit",
+        "references_over_entry_limit",
+        "unresolved_references",
+        "references_over_node_limit",
+        "edges_over_limit"
+      ],
+      "properties": {
+        "invalid_entries": {
+          "$ref": "#/$defs/count"
+        },
+        "duplicate_entries": {
+          "$ref": "#/$defs/count"
+        },
+        "hidden_entries": {
+          "$ref": "#/$defs/count"
+        },
+        "entries_over_node_limit": {
+          "$ref": "#/$defs/count"
+        },
+        "references_over_entry_limit": {
+          "$ref": "#/$defs/count"
+        },
+        "unresolved_references": {
+          "$ref": "#/$defs/count"
+        },
+        "references_over_node_limit": {
+          "$ref": "#/$defs/count"
+        },
+        "edges_over_limit": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "node_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Caminho, identificador de tarefa ou owner/repository#number, sem caractere de controle. Único só dentro da família do tipo do nó.",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "source_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Caminho relativo com barra normal, sem raiz, sem segmento vazio, sem dois-pontos, sem caractere de controle e sem segmento terminado em ponto ou espaço (o que exclui '.' e '..').",
+      "pattern": "^[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+(/[^/\\\\:\\u0000-\\u001f\\u007f-\\u009f]+)*$",
+      "not": {
+        "pattern": "[. ](/|$)"
+      }
+    },
+    "node_index": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 19999,
+      "description": "Posição do nó em nodes, a partir de 0."
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "examples": [
+    {
+      "version": 1,
+      "nodes": [
+        {
+          "kind": "folder",
+          "id": "docs",
+          "source_path": "docs"
+        },
+        {
+          "kind": "file",
+          "id": "docs/guide.md",
+          "source_path": "docs/guide.md",
+          "date": 1796000000,
+          "size": 2048
+        },
+        {
+          "kind": "report",
+          "id": "docs/report.html",
+          "source_path": "docs/report.html",
+          "date": 1796000100,
+          "size": 4096
+        },
+        {
+          "kind": "decision",
+          "id": "docs/decision.md",
+          "source_path": "docs/decision.md",
+          "date": 1796000200,
+          "size": 512
+        },
+        {
+          "kind": "memory",
+          "id": "docs/guide.md",
+          "source_path": "docs/guide.md"
+        },
+        {
+          "kind": "task",
+          "id": "task-1"
+        },
+        {
+          "kind": "github",
+          "id": "example/project#12"
+        },
+        {
+          "kind": "opaque",
+          "id": "private",
+          "source_path": "private"
+        }
+      ],
+      "edges": [
+        {
+          "from": 0,
+          "to": 1,
+          "kind": "contains"
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "kind": "link"
+        },
+        {
+          "from": 1,
+          "to": 3,
+          "kind": "path"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "kind": "name"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "kind": "mentions"
+        },
+        {
+          "from": 4,
+          "to": 6,
+          "kind": "github"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "kind": "task"
+        }
+      ],
+      "omitted": {
+        "invalid_entries": 0,
+        "duplicate_entries": 1,
+        "hidden_entries": 2,
+        "entries_over_node_limit": 3,
+        "references_over_entry_limit": 4,
+        "unresolved_references": 5,
+        "references_over_node_limit": 6,
+        "edges_over_limit": 7
+      }
+    }
+  ]
+}

@@ -6,9 +6,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use common::Sandbox;
+use ads_adapter_claude::compaction_hook::{self, Settings, Unchanged};
+use common::{Sandbox, payload};
 #[cfg(windows)]
-use common::{answer, assert_unchanged, finish, payload, without_git_variables};
+use common::{answer, assert_unchanged, finish, without_git_variables};
 
 #[cfg(unix)]
 fn make_pipe(path: &Path) {
@@ -77,6 +78,38 @@ fn a_file_that_becomes_a_pipe_while_it_is_checked_does_not_hold_the_hook() {
         in_time
     });
     assert!(in_time, "the hook waited for the pipe");
+}
+
+/// The options are read first, so the compactor is a program when its path is checked and something
+/// else when its hash is. `ls` does not depend on the variables of git of who runs the tests.
+#[test]
+fn a_compactor_replaced_after_the_options_are_read_is_not_run() {
+    let answer_after = |name: &str, replace: fn(&Path)| {
+        let sandbox = Sandbox::new(name);
+        let compactor = sandbox.root.join("compactor");
+        let args = sandbox.args().into_iter().map(str::to_owned);
+        let settings = Settings::from_args(args).unwrap();
+        replace(&compactor);
+        let input = payload("ls", &sandbox.path("open")).to_string();
+        let (sender, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            sender.send(compaction_hook::answer(input.as_bytes(), &settings))
+        });
+        let answer = answered.recv_timeout(std::time::Duration::from_secs(20));
+        answer.expect("the hook waited for the compactor")
+    };
+    assert!(answer_after("replaced-same", |_| {}).is_ok());
+    let changed = answer_after("replaced-text", |path| {
+        fs::write(path, "#!/bin/sh\n").unwrap();
+    });
+    assert_eq!(changed, Err(Unchanged::Compactor));
+    let missing = answer_after("replaced-missing", |path| fs::remove_file(path).unwrap());
+    assert_eq!(missing, Err(Unchanged::Compactor));
+    #[cfg(unix)]
+    assert_eq!(
+        answer_after("replaced-pipe", make_pipe),
+        Err(Unchanged::Compactor)
+    );
 }
 
 #[test]

@@ -18,7 +18,7 @@ fn default_settings_add_only_the_documented_key() {
             "theme": "dark",
             "statusLine": {
                 "type": "command",
-                "command": "ads-status-line",
+                "command": "ads-status-line --role interactive",
                 "stack_with_default": true
             }
         })
@@ -61,11 +61,16 @@ fn each_setting_changes_what_is_written() {
         enabled: true,
         command: "other-name".to_owned(),
         stack_with_default: false,
+        role: "headless".to_owned(),
     };
     let edited = enable("{}", &settings).unwrap().unwrap();
     assert_eq!(
         parsed(&edited)["statusLine"],
-        json!({"type": "command", "command": "other-name", "stack_with_default": false})
+        json!({
+            "type": "command",
+            "command": "other-name --role headless",
+            "stack_with_default": false
+        })
     );
 
     settings.command = " ".to_owned();
@@ -73,4 +78,42 @@ fn each_setting_changes_what_is_written() {
 
     settings.enabled = false;
     assert_eq!(enable("{}", &settings), Ok(None));
+}
+
+#[test]
+fn rejects_commands_that_are_not_bare_names() {
+    let mut settings = StatusLine::default();
+    for command in [
+        "ads-status-line; other",
+        "ads-status-line && evil",
+        "ads-status-line #",
+        "ads-status-line\nid",
+        "ads-status-line --flag",
+        "  ads-status-line  ",
+        "ads-status-line'",
+        "\"ads-status-line\"",
+        "dir/ads-status-line",
+        "dir\\ads-status-line",
+        ".",
+        "..",
+        "-ads-status-line",
+    ] {
+        settings.command = command.to_owned();
+        assert_eq!(
+            enable("{}", &settings),
+            Err(KeyError::InvalidRequest),
+            "accepted command {command:?}"
+        );
+    }
+}
+
+#[test]
+fn a_role_outside_the_handoff_budget_is_refused() {
+    for role in ["", "unknown", "interactive; other"] {
+        let settings = StatusLine {
+            role: role.to_owned(),
+            ..StatusLine::default()
+        };
+        assert_eq!(enable("{}", &settings), Err(KeyError::InvalidRequest));
+    }
 }

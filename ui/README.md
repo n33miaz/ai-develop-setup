@@ -57,6 +57,14 @@ resposta à autenticação, a tentativa de conexão falha. Comandos que mudam al
 porque a resposta pode chegar tarde e valer, nem `events.subscribe`, cuja confirmação espera os
 comandos enviados antes dela.
 
+O cliente do relé é só leitura. Com `allowApprovals: true` (padrão `false`), ele também assina e
+envia `approval.answer`; qualquer outra escrita continua recusada. A opção não substitui a recusa
+no núcleo, e nenhuma tela cria esse cliente ainda.
+
+No cliente do relé, `envelopeTtlMs` define a validade do envelope e a validade proposta ao comando
+remoto, em milissegundos (padrão `60000`). O cliente usa o padrão quando o valor não é um inteiro
+seguro positivo ou quando a data resultante não cabe no intervalo representável.
+
 O protocolo não cancela assinaturas. Por isso o cliente WebSocket mantém uma só assinatura no
 daemon por stream e conexão e reparte os eventos entre os ouvintes locais, como cada terminal
 montado. Sair só desliga o ouvinte; a assinatura continua, guardando os eventos recentes para quem

@@ -126,14 +126,31 @@ pub fn parse(bytes: &[u8], local: &OrganizePolicy) -> Result<OrganizePolicy, Rul
         return Err(RulesError::Version);
     }
     let file: ImportedFile = toml::from_str(text).map_err(|_| RulesError::Syntax)?;
+    combine(
+        local,
+        file.other_folder,
+        file.skip_hidden,
+        file.portable_match_case,
+        file.categories,
+    )
+}
+
+/// The policy of this machine with these rules, under every check of an import.
+pub(crate) fn combine(
+    local: &OrganizePolicy,
+    other_folder: String,
+    skip_hidden: bool,
+    portable_match_case: bool,
+    categories: BTreeMap<String, Vec<String>>,
+) -> Result<OrganizePolicy, RulesError> {
     let policy = OrganizePolicy::from_raw(RawPolicy {
         dry_run: local.dry_run,
         backup_dir: local.backup_dir.clone(),
-        other_folder: file.other_folder,
-        skip_hidden: file.skip_hidden || local.skip_hidden,
-        portable_match_case: file.portable_match_case,
+        other_folder,
+        skip_hidden: skip_hidden || local.skip_hidden,
+        portable_match_case,
         max_entries: local.max_entries,
-        categories: file.categories,
+        categories,
     })
     .map_err(|_| RulesError::Refused)?;
     // What this machine would not export, it does not take either.

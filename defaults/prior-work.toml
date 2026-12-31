@@ -1,0 +1,46 @@
+# Check for earlier work before a task starts (tools/prior_work.py).
+
+[match]
+# Share of the subject's words a title, branch or heading must contain to be listed as related.
+# From 0 (exclusive) to 1. Related evidence never changes the verdict.
+token_overlap = 0.6
+
+# Words that carry no meaning in a subject, left out before comparing.
+stop_words = ["a", "an", "and", "as", "at", "be", "before", "by", "for", "from", "in", "is", "it", "of", "on", "or", "that", "the", "to", "with"]
+
+# States of a --queue item that count as queued or live.
+live_states = ["queued", "running", "live"]
+
+[window]
+# Merged and closed-unmerged pull requests older than this many days are not read.
+merged_days = 30
+
+[limits]
+# Evidence lines printed; the rest is counted. Unknown sources are always printed.
+evidence_lines = 10
+
+# Columns per printed line.
+width = 200
+
+# Pull requests read per state. Reaching the limit marks the source as unknown.
+# GitHub search returns at most 1000, so a higher value would hide a truncated list.
+pull_requests = 1000
+
+# Report files read under --reports, and bytes read from each. Reaching the file limit marks
+# the source as unknown.
+report_files = 500
+report_bytes = 65536
+
+[git]
+# Branch that holds finished work.
+base = "origin/develop"
+
+[sources]
+# A source that is off is not read and does not make the answer incomplete.
+queue = true
+records = true
+reports = true
+worktrees = true
+branches = true
+issue = true
+pull_requests = true

@@ -228,6 +228,11 @@ fn undo_restores_the_previous_file() {
     case.enable("executor", Some(&code)).unwrap();
     let enabled = fs::read_to_string(case.path("settings.json")).unwrap();
     assert!(enabled.contains("--role"), "{enabled}");
+    // The hook is given the hash that passed the scan, to run no other binary.
+    let scanned = Sha256::digest(b"compactor");
+    let scanned: String = scanned.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert!(enabled.contains("--compactor-sha256"), "{enabled}");
+    assert!(enabled.contains(&scanned), "{enabled}");
 
     let code = code_of(&case.undo(None).unwrap());
     let shown = fs::read_to_string(case.path("settings.json")).unwrap();

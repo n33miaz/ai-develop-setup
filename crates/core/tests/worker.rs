@@ -6,8 +6,9 @@ use ads_contracts::{
     RecordQueueTaskV3, RecordTaskQueueV1,
 };
 use ads_core::worker::{
-    ClaimDecision, DEFAULT_POLICY, GrantInputs, Lease, LeaseEnd, MainState, NextStep,
-    ResultDecision, Worker, WorkerPolicy, WorkerRefusal, decide_claim, decide_result,
+    ClaimDecision, DEFAULT_POLICY, FetchedBranch, GrantInputs, Lease, LeaseEnd, MainState,
+    NextStep, ResultDecision, Worker, WorkerPolicy, WorkerRefusal, check_branch, decide_claim,
+    decide_result, delivery_branch, refusal_code,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +16,27 @@ const NOW: u64 = 1_000_000;
 const LEASE_SECS: u64 = 600;
 const BASE: &str = "abababababababababababababababababababab";
 const HEAD: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+#[test]
+fn every_worker_refusal_maps_to_a_closed_remote_code() {
+    use ads_contracts::CommandWorkerRefusalV1 as Code;
+
+    let cases = [
+        (WorkerRefusal::RoleDisabled, Code::RoleDisabled),
+        (WorkerRefusal::UnknownWorker, Code::UnknownWorker),
+        (WorkerRefusal::RevokedWorker, Code::RevokedWorker),
+        (WorkerRefusal::QueueUnavailable, Code::QueueUnavailable),
+        (WorkerRefusal::Conflict, Code::Conflict),
+        (WorkerRefusal::LeaseIdInUse, Code::LeaseIdInUse),
+        (WorkerRefusal::NotHolder, Code::NotHolder),
+        (WorkerRefusal::LeaseExpired, Code::LeaseExpired),
+        (WorkerRefusal::LeaseEnded, Code::LeaseEnded),
+    ];
+
+    for (refusal, code) in cases {
+        assert_eq!(refusal_code(refusal), code);
+    }
+}
 
 fn id(text: &str) -> CommonIdV1 {
     CommonIdV1::new(text).unwrap()
@@ -711,5 +733,39 @@ fn result_for_a_task_that_left_running_is_refused() {
                 "{state}"
             );
         }
+    }
+}
+
+#[test]
+fn the_delivery_branch_is_named_after_the_lease() {
+    let lease_id = ulid("01");
+
+    assert_eq!(
+        delivery_branch(&lease_id),
+        "worker/01ARZ3NDEKTSV4RRFFQ69G5F01"
+    );
+}
+
+#[test]
+fn a_delivered_commit_reaches_review_only_when_the_branch_matches_it() {
+    use ads_contracts::CommonQueueTaskStateV1 as State;
+
+    let head = serde_json::from_value(json!(HEAD)).unwrap();
+    let fetched = |tip, descends_from_base| {
+        Some(FetchedBranch {
+            tip,
+            descends_from_base,
+        })
+    };
+    let cases = [
+        (fetched(HEAD, true), State::Review),
+        (fetched(BASE, true), State::Failed),
+        (fetched(HEAD, false), State::Failed),
+        (fetched(&HEAD[..12], true), State::Failed),
+        (None, State::Failed),
+    ];
+
+    for (branch, state) in cases {
+        assert_eq!(check_branch(&head, branch), state, "{branch:?}");
     }
 }

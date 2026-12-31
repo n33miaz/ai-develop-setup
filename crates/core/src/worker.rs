@@ -9,7 +9,8 @@ use std::num::NonZeroUsize;
 use ads_contracts::{
     CommandWorkerClaimResponseV1ResultLease, CommandWorkerClaimResponseV1ResultLeaseBaseCommit,
     CommandWorkerClaimResponseV1ResultLeaseLeaseSeconds, CommandWorkerClaimV1,
-    CommandWorkerClaimV1Params, CommandWorkerResultV1, CommandWorkerResultV1ParamsOutcome,
+    CommandWorkerClaimV1Params, CommandWorkerRefusalV1, CommandWorkerResultV1,
+    CommandWorkerResultV1ParamsOutcome, CommandWorkerResultV1ParamsOutcomeSucceededHeadCommit,
     CommonIdV1, CommonQueueTaskStateV1, CommonUlidV1, CommonWorkdirAliasV1,
     RecordQueueTaskV2Attempts, RecordQueueTaskV3, RecordTaskQueueV1,
 };
@@ -160,6 +161,49 @@ pub enum WorkerRefusal {
     NotHolder,
     LeaseExpired,
     LeaseEnded,
+}
+
+pub fn refusal_code(refusal: WorkerRefusal) -> CommandWorkerRefusalV1 {
+    use CommandWorkerRefusalV1 as Code;
+    match refusal {
+        WorkerRefusal::RoleDisabled => Code::RoleDisabled,
+        WorkerRefusal::UnknownWorker => Code::UnknownWorker,
+        WorkerRefusal::RevokedWorker => Code::RevokedWorker,
+        WorkerRefusal::QueueUnavailable => Code::QueueUnavailable,
+        WorkerRefusal::Conflict => Code::Conflict,
+        WorkerRefusal::LeaseIdInUse => Code::LeaseIdInUse,
+        WorkerRefusal::NotHolder => Code::NotHolder,
+        WorkerRefusal::LeaseExpired => Code::LeaseExpired,
+        WorkerRefusal::LeaseEnded => Code::LeaseEnded,
+    }
+}
+
+/// The branch a lease delivers to. It comes from the lease, so a result cannot name another one.
+pub fn delivery_branch(lease_id: &CommonUlidV1) -> String {
+    format!("worker/{}", lease_id.as_str())
+}
+
+/// What the main machine saw after it fetched the delivery branch into a separate ref.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FetchedBranch<'a> {
+    pub tip: &'a str,
+    /// The tip descends from the base commit of the lease.
+    pub descends_from_base: bool,
+}
+
+/// Where the task of an accepted commit goes ([`NextStep::CheckBranch`]); `None` when the branch
+/// could not be fetched.
+pub fn check_branch(
+    head_commit: &CommandWorkerResultV1ParamsOutcomeSucceededHeadCommit,
+    fetched: Option<FetchedBranch<'_>>,
+) -> CommonQueueTaskStateV1 {
+    let head = head_commit.to_string();
+    match fetched {
+        Some(branch) if branch.tip == head && branch.descends_from_base => {
+            CommonQueueTaskStateV1::Review
+        }
+        _ => CommonQueueTaskStateV1::Failed,
+    }
 }
 
 /// `signer` is the device whose key verified the signature of `claim`.
