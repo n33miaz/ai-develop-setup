@@ -419,7 +419,7 @@ pub fn answer(input: &[u8], settings: &Settings) -> Result<String, Unchanged> {
 }
 
 /// Relative paths are refused: they would name a file of the folder the agent works in.
-fn read_text(path: &str) -> Option<String> {
+pub(crate) fn read_text(path: &str) -> Option<String> {
     if !Path::new(path).is_absolute() {
         return None;
     }

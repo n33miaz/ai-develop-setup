@@ -185,6 +185,14 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
 - **Limites do registro.** Um comando que chega a uma pasta restrita por variável, curinga,
   aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
   sem rotação.
+- **Resumo.** `ads-role-hook --summary --events <pasta> [--days <n>] [--policy <arquivo>]`
+  imprime em JSON as contagens por papel, regra e modo na janela indicada e a quantidade de
+  registros inválidos ignorados, sem expor seu conteúdo. A pasta precisa
+  ser absoluta, local e privada do usuário; a leitura tem limite de tamanho e espera
+  um registro em andamento. Uma pasta que não existe dá um resumo vazio e não é criada. Sem `--days`,
+  usa `events.summary_days` da política, que vale 7 dias por padrão em
+  [`defaults/role-check.toml`](../../../defaults/role-check.toml). `--policy` escolhe outro
+  arquivo de política absoluto. `--days` aceita valores de 1 a 3650.
 - A resposta segue a
   [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026. A
   recusa chegou ao agente numa sessão real da versão 2.1.358; o aviso (`warn`) ainda não
