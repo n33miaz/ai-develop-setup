@@ -169,7 +169,7 @@ pub trait Tree {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
-    /// Secret files (kept as metadata, never read) and folders (never listed),
+    /// Secret files (never read or included) and folders (never listed),
     /// and folders whose listing shows the login of an AI CLI (left out whole).
     pub secrets: usize,
     pub unreadable: usize,
@@ -370,7 +370,9 @@ fn walk(
                     None => skipped.unreadable += 1,
                 }
             }
-            found.push(file);
+            if !secret {
+                found.push(file);
+            }
         }
     }
     found
