@@ -6,7 +6,7 @@
 partial_credit = 0.5
 # What an item left out of the score changes for the next task.
 unknown_consequence = "not judged: check it by hand before the task"
-# Days a result stored under --out is reused while the base commit does not change.
+# Days a result stored under --out is reused while the base commit does not change; "live" items are always read again.
 max_age_days = 7
 
 [limits]
@@ -90,6 +90,7 @@ max_bytes = 50000
 partial_max = 0.05
 
 # Items in printed order (the name is the title): weight, and what each status changes for the next task.
+# "live" marks an item that can change without a new base commit: it is never taken from a stored result.
 [items.test_command_discoverable]
 weight = 3
 yes = "the task can name the command that proves the change"
@@ -102,6 +103,7 @@ partial = "CI exists but no test step was recognised: run the tests before publi
 no = "nothing checks the pull request: run the tests locally and report the result"
 [items.base_branch_green]
 weight = 3
+live = true
 yes = "a failure on the new branch can be blamed on the change"
 partial = "checks on the base are still running: wait before blaming a failure on the change"
 no = "the base already fails: fix it first or the task inherits the failure"
@@ -117,6 +119,7 @@ partial = "tests are sparse: the task should add coverage for what it touches"
 no = "there is no test to extend: budget for the first one"
 [items.no_loose_work]
 weight = 2
+live = true
 yes = "the task can start without colliding with unfinished work"
 partial = "look at the listed work before starting: it may overlap the task"
 no = "finish, publish or drop the loose work first: the task may redo or collide with it"

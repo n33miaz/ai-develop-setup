@@ -18,6 +18,7 @@ from routine_testkit import cp
 
 PARAMS = subject.load_params()
 NOW = datetime(2026, 1, 10, tzinfo=timezone.utc)
+LIVE = ("base_branch_green", "no_loose_work")
 COMPLETE = {
     "Cargo.toml": "[package]\n",
     "src/lib.rs": "",
@@ -303,12 +304,66 @@ class ReuseTest(Folder):
     def assess(self, now=NOW, gh=None):
         return self.items(repo="owner/name", out=self.temp / "out", now=now, gh=gh or fake_gh())[1]
 
+    def settled(self, result):
+        return [item for item in result["items"] if item["id"] not in LIVE]
+
+    def item(self, result, key):
+        return next(item for item in result["items"] if item["id"] == key)
+
     def test_same_commit_reuses_until_it_expires(self):
         self.repository()
         first = self.assess()
         self.write({"AGENTS.md": "x"})
         again = self.assess(NOW + timedelta(days=6))
+        self.assertEqual((again["reused"], self.settled(again)), (True, self.settled(first)))
+        self.assertFalse(self.assess(NOW + timedelta(days=8))["reused"])
+
+    def test_new_loose_work_shows_in_a_stored_result(self):
+        self.repository()
+        first = self.assess()
+        self.assertEqual((self.item(first, "no_loose_work")["status"], first["score"]["percent"]), ("yes", 100))
+        self.write({"src/lib.rs": "changed"})
+        dirty = self.assess()
+        self.assertEqual((dirty["reused"], self.item(dirty, "no_loose_work")["status"]), (True, "partial"))
+        self.assertLess(dirty["score"]["percent"], 100)
+        self.assertEqual(dirty["score"], subject.score(dirty["items"], PARAMS))
+
+    def test_new_unmerged_branch_shows_in_a_stored_result(self):
+        self.repository()
+        first = self.assess()
+        subprocess.run(["git", "-C", str(self.root), "checkout", "-q", "-b", "feature/x"], check=True)
+        self.commit("two")
+        again = self.assess()
+        self.assertTrue(again["reused"])
+        self.assertIn("(feature/x)", self.item(again, "no_loose_work")["evidence"])
+        self.assertLess(again["score"]["percent"], first["score"]["percent"])
+
+    def test_rerun_of_the_same_commit_shows_in_a_stored_result(self):
+        self.repository()
+        first = self.assess(gh=fake_gh("failure"))
+        again = self.assess()
+        self.assertEqual([self.item(result, "base_branch_green")["status"] for result in (first, again)],
+                         ["no", "yes"])
+        self.assertTrue(again["reused"])
+        self.assertGreater(again["score"]["percent"], first["score"]["percent"])
+        self.assertIn("(stored result; read now: base branch green, no loose work)", subject.render(again, PARAMS))
+
+    def test_unreadable_live_items_are_unknown_in_a_stored_result(self):
+        self.repository()
+        first = self.assess()
+        offline = self.assess(gh=lambda *a, **k: cp(rc=1, stderr="offline"))
+        self.assertEqual((offline["reused"], offline["transient"]), (True, True))
+        self.assertEqual({self.item(offline, key)["status"] for key in LIVE}, {"unknown"})
+        self.assertEqual(self.settled(offline), self.settled(first))
+        again = self.assess()
         self.assertEqual((again["reused"], again["items"]), (True, first["items"]))
+
+    def test_reading_live_items_does_not_extend_the_stored_age(self):
+        self.repository()
+        first = self.assess(gh=fake_gh("failure"))
+        again = self.assess(NOW + timedelta(days=6))
+        self.assertEqual(self.item(again, "base_branch_green")["status"], "yes")
+        self.assertEqual((again["reused"], again["assessed_at"]), (True, first["assessed_at"]))
         self.assertFalse(self.assess(NOW + timedelta(days=8))["reused"])
 
     def test_new_commit_recomputes(self):

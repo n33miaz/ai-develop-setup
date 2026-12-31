@@ -416,13 +416,15 @@ def score(items: list[dict], params: dict) -> dict:
 
 
 def assess(root: Path, params: dict, repo: str | None, lanes: str | None, project: str | None,
-           ref: str, commit: str) -> dict:
-    files, complete = scan(root, params)
+           ref: str, commit: str, stored: dict | None = None) -> dict:
+    """Judge every item, or only the live ones when a reusable stored result supplies the others."""
+    kept = {item["id"]: item for item in stored["items"] if not item["live"]} if stored else {}
     checks = {"test_command_discoverable": lambda: check_test_command(root, files, params),
               "ci_runs_tests": lambda: check_ci_tests(root, files, params),
               "agent_instructions": lambda: check_instructions(files, params),
               "test_files_per_source_file": lambda: check_test_ratio(files, params),
               "no_large_source_files": lambda: check_large_files(files, params)}
+    files, complete = scan(root, params) if checks.keys() - kept.keys() else (Listing(), True)
     if not complete:
         checks = {key: lambda: ("unknown", "the folder could not be listed completely") for key in checks}
     checks["base_branch_green"] = lambda: check_base_green(repo, ref, commit)
@@ -430,10 +432,13 @@ def assess(root: Path, params: dict, repo: str | None, lanes: str | None, projec
     checks["low_redo_rate"] = lambda: check_redo_rate(lanes, project, params)
     items, transient = [], False
     for key, rule in params["items"].items():
+        if key in kept:
+            items.append(kept[key])
+            continue
         status, evidence, *rest = checks[key]()
         transient = transient or any(rest)
         items.append({"id": key, "title": key.replace("_", " "), "status": status, "weight": rule["weight"],
-                      "evidence": evidence,
+                      "live": rule.get("live", False), "evidence": evidence,
                       "consequence": rule.get(status, params["score"]["unknown_consequence"])})
     return {"project": root.name, "base": ref, "commit": commit, "score": score(items, params), "items": items,
             "transient": transient}
@@ -450,11 +455,12 @@ def input_key(repo: str | None, lanes: str | None, project: str | None, params: 
     return hashlib.sha256(json.dumps([repo, seen, project, params], sort_keys=True).encode()).hexdigest()
 
 
-def reusable(stored: dict, commit: str, key: str, now: datetime, params: dict) -> bool:
+def reusable(stored: dict | None, commit: str, key: str, now: datetime, params: dict) -> bool:
     try:
         days = (now - datetime.fromisoformat(stored["assessed_at"])).total_seconds() / 86400
         return (bool(commit) and stored["commit"] == commit and stored["inputs"] == key and not stored["transient"]
-                and 0 <= days <= params["score"]["max_age_days"])
+                and 0 <= days <= params["score"]["max_age_days"]
+                and [item["id"] for item in stored["items"]] == list(params["items"]))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -472,11 +478,13 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         ref, commit = find_base(root, params)
         key = input_key(repo, lanes, project, params)
         stored_at = out / f"{root.name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}.json" if out else None
+        stored = None
         if stored_at and stored_at.is_file():
             with contextlib.suppress(OSError, ValueError):
                 stored = json.loads(stored_at.read_text(encoding="utf-8"))
-                if reusable(stored, commit, key, now, params):
-                    return {**stored, "reused": True}
+        if reusable(stored, commit, key, now, params):
+            # Not written back: the age keeps counting from the full assessment.
+            return {**stored, **assess(root, params, repo, lanes, project, ref, commit, stored), "reused": True}
         result = assess(root, params, repo, lanes, project, ref, commit)
     result.update(assessed_at=now.isoformat(timespec="seconds"), inputs=key)
     if stored_at:
@@ -497,8 +505,9 @@ def render(result: dict, params: dict) -> str:
     total, width = result["score"], params["limits"]["width"]
     value = "n/a" if total["percent"] is None else f"{total['percent']}%"
     base = f"{result['base']} {result['commit'][:12]}" if result["commit"] else "no git base"
-    lines = [f"project: {result['project']} | base: {base} | assessed: {result['assessed_at'][:10]}"
-             + (" (stored result)" if result["reused"] else ""),
+    live = ", ".join(item["title"] for item in result["items"] if item["live"])
+    source = f" (stored result; read now: {live or 'nothing'})" if result["reused"] else ""
+    lines = [f"project: {result['project']} | base: {base} | assessed: {result['assessed_at'][:10]}{source}",
              f"score: {value} ({total['earned']:g} of {total['applicable']} applicable points)"]
     for item in result["items"]:
         lines += [f"[{item['status']}] {item['title']} (weight {item['weight']})",
