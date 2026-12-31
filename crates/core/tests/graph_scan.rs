@@ -2,7 +2,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 
 use ads_core::gate::AbsPath;
 use ads_core::graph::scan::{
-    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, Place, Scan, ScanPolicy, Tree, scan,
+    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, MemoryStore, Place, Scan, ScanPolicy, Tree,
+    scan, scan_with_memory,
 };
 use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, NodeKind};
 
@@ -590,4 +591,135 @@ fn counts_the_entries_a_listing_could_not_read() {
         cli_profiles: &[],
     };
     assert_eq!(scan(&policy, &rules, place, &tree).skipped.unreadable, 2);
+}
+
+fn with_memory(
+    files: &[(&'static str, &'static str)],
+    pages: &[(&'static str, &'static str)],
+    opaque: &str,
+) -> (Fake, Scan) {
+    let fake = |files: &[(&'static str, &'static str)]| Fake {
+        files: files.iter().copied().collect(),
+        ..Fake::default()
+    };
+    let (tree, store) = (fake(files), fake(pages));
+    let policy = DEFAULT_POLICY.replace(
+        "opaque_folders = []",
+        &format!("opaque_folders = [{opaque}]"),
+    );
+    let policy = GraphPolicy::from_toml(&policy).expect("policy");
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("scan policy");
+    let (root, memory_root) = (abs("/work/space"), abs("/work/memory"));
+    let place = |root| Place {
+        root,
+        cli_profiles: &[],
+    };
+    let memory = MemoryStore {
+        place: place(&memory_root),
+        tree: &store,
+    };
+    let result = scan_with_memory(&policy, &rules, place(&root), &tree, Some(memory));
+    (store, result)
+}
+
+fn memory_edges(result: &Scan) -> Vec<(&str, &str)> {
+    let nodes = &result.graph.nodes;
+    let mut edges: Vec<_> = result
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| nodes[edge.from].kind == NodeKind::Memory)
+        .map(|edge| (nodes[edge.from].id.as_str(), nodes[edge.to].id.as_str()))
+        .collect();
+    edges.sort();
+    edges
+}
+
+#[test]
+fn links_memory_pages_by_path_file_stem_and_front_matter_name() {
+    let (_, result) = with_memory(
+        &[("plan.md", "[[index]]")],
+        &[
+            (
+                "index.md",
+                "[a](notes/a.md) [[b|the b page]] [[deploy-steps#last]] `plan.md` `[[c]]`",
+            ),
+            ("notes/a.md", "[up](../index.md) [[missing]]"),
+            ("b.md", "text"),
+            ("c.md", "text"),
+            ("d.md", "---\nname: \"deploy-steps\"\n---\ntext"),
+            ("image.png", ""),
+        ],
+        "",
+    );
+    assert_eq!(
+        memory_edges(&result),
+        [
+            ("index.md", "b.md"),
+            ("index.md", "d.md"),
+            ("index.md", "notes/a.md"),
+            ("index.md", "plan.md"),
+            ("notes/a.md", "index.md"),
+        ]
+    );
+    // `[[index]]` in a workspace file is plain text, and only pages are nodes.
+    assert_eq!(result.graph.nodes.len(), 6);
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn a_name_of_two_memory_pages_links_to_neither() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[note]]"),
+            ("one/note.md", "text"),
+            ("two/note.md", "text"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn an_ambiguous_name_does_not_fall_back_to_a_page_path() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[note.md]]"),
+            ("note.md", "---\nname: note.md\n---\ntext"),
+            ("other.md", "---\nname: note.md\n---\ntext"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn a_name_needs_closed_front_matter() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[release]]"),
+            ("page.md", "---\n# Body\nname: release\ntext"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn memory_pages_follow_the_secret_rules_but_not_the_opaque_folders() {
+    let (store, result) = with_memory(
+        &[],
+        &[("token.md", "text"), ("private/page.md", "[[token]]")],
+        "\"private\"",
+    );
+    assert_eq!(*store.read.borrow(), ["private/page.md"]);
+    assert_eq!(result.graph.nodes.len(), 1);
+    assert_eq!(result.graph.nodes[0].kind, NodeKind::Memory);
+    assert_eq!(result.skipped.secrets, 1);
 }

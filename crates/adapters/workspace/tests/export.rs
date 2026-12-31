@@ -548,3 +548,38 @@ fn refuses_a_pipe_as_a_policy_without_waiting_for_a_writer() {
         refused(&output, "not a regular file");
     }
 }
+
+#[test]
+fn adds_the_pages_of_a_memory_folder_and_their_links() {
+    let root = scratch("export-memory-space");
+    let memory = scratch("export-memory-pages");
+    file(&root, "plan.md", "text");
+    file(&memory, "index.md", "[[note]]");
+    file(&memory, "note.md", "`plan.md`");
+    let args = [root.as_os_str(), OsStr::new("--memory"), memory.as_os_str()];
+    let document = document(&export(&args));
+    assert_eq!(ids(&document), ["plan.md", "index.md", "note.md"]);
+    assert_eq!(document["nodes"][1]["kind"], "memory");
+    let edges = document["edges"].as_array().expect("edges");
+    assert_eq!(edges.len(), 2);
+}
+
+#[test]
+fn refuses_a_memory_folder_that_overlaps_the_workspace_or_is_a_cli_folder() {
+    let base = scratch("export-memory-refused");
+    file(&base, "space/memory/page.md", "text");
+    file(&base, ".claude/memory/page.md", "text");
+    let space = base.join("space");
+    for (folder, pages, reason) in [
+        (&space, space.join("memory"), "apart from the workspace"),
+        (&space, base.clone(), "apart from the workspace"),
+        (&space, base.join(".claude/memory"), "an AI CLI folder"),
+    ] {
+        let args = [
+            folder.as_os_str(),
+            OsStr::new("--memory"),
+            pages.as_os_str(),
+        ];
+        refused(&export(&args), reason);
+    }
+}

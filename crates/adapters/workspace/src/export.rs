@@ -13,7 +13,9 @@ use ads_core::{
     gate::AbsPath,
     graph::{
         DEFAULT_POLICY, GraphPolicy,
-        scan::{DEFAULT_SCAN_POLICY, Place, ScanPolicy, Skipped, Tree, scan},
+        scan::{
+            DEFAULT_SCAN_POLICY, MemoryStore, Place, ScanPolicy, Skipped, Tree, scan_with_memory,
+        },
         to_record_graph_v1,
     },
 };
@@ -21,7 +23,7 @@ use ads_core::{
 use crate::Workspace;
 
 pub const USAGE: &str = "usage: ads-graph-export <folder> [--out <new file>] \
-    [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <absolute folder>]...";
+    [--memory <folder>] [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <absolute folder>]...";
 
 const CLI_FOLDER: &str = "an AI CLI folder";
 const SECRET: &str = "a secret folder or file";
@@ -31,6 +33,7 @@ const MAX_LINKS: usize = 40;
 struct Args {
     folder: Option<PathBuf>,
     out: Option<PathBuf>,
+    memory: Option<PathBuf>,
     graph_policy: Option<PathBuf>,
     scan_policy: Option<PathBuf>,
     cli_profiles: Vec<PathBuf>,
@@ -42,6 +45,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Args> {
     while let Some(arg) = args.next() {
         let slot = match arg.to_str() {
             Some("--out") => &mut parsed.out,
+            Some("--memory") => &mut parsed.memory,
             Some("--graph-policy") => &mut parsed.graph_policy,
             Some("--scan-policy") => &mut parsed.scan_policy,
             Some("--cli-profile") => {
@@ -107,7 +111,22 @@ pub fn run(
         root: &root,
         cli_profiles: &profiles,
     };
-    let scanned = scan(&graph_policy, &scan_policy, place, &tree);
+    let pages = args
+        .memory
+        .map(|folder| open(&folder, guard).map_err(|error| format!("--memory: {error}")))
+        .transpose()?;
+    let memory = pages.as_ref().map(|(tree, root)| MemoryStore {
+        place: Place {
+            root,
+            cli_profiles: &profiles,
+        },
+        tree,
+    });
+    // Inside one another, the pages would get around the opaque folders.
+    if memory.is_some_and(|store| store.place.overlaps(&place)) {
+        return Err("--memory must be a folder apart from the workspace".to_owned());
+    }
+    let scanned = scan_with_memory(&graph_policy, &scan_policy, place, &tree, memory);
     let record = to_record_graph_v1(&scanned.graph)
         .map_err(|error| format!("the graph does not fit record.graph.v1: {error}"))?;
     let mut document = serde_json::to_string(&record).map_err(|error| error.to_string())?;
