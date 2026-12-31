@@ -16,6 +16,8 @@ remote_data = "Library names and queries are sent to a remote service, and the C
 # Como desligar a telemetria, ou que não dá para desligar; "Unknown: ..." se não foi verificado.
 # Mostrado junto de remote_data e aceito pelo usuário antes de ligar. Obrigatório.
 telemetry = "Anonymous usage events are sent by default; set CTX7_TELEMETRY_DISABLED=1 to turn them off (ctx7 0.13.9)."
+# Variáveis que desligam a telemetria, definidas enquanto a integração está ligada. Omitir = nenhuma.
+telemetry_off_env = { CTX7_TELEMETRY_DISABLED = "1" }
 # Aviso de manutenção mostrado antes de ligar. Vazio = nenhum.
 maintenance_notice = ""
 
@@ -28,6 +30,7 @@ claude_only = false
 status_line_group = false
 remote_data = "Anonymous usage metrics (commands run, version, OS and a machine-derived id) are sent by default. Sync sends task data to the git remote or issue tracker the user configures."
 telemetry = "Turn usage metrics off with `bd metrics off`, BD_DISABLE_METRICS=1 or DO_NOT_TRACK=1. OpenTelemetry export is separate and off unless BD_OTEL_ENABLED is set (bd 1.4.2)."
+telemetry_off_env = { BD_DISABLE_METRICS = "1" }
 maintenance_notice = "Adds a second task tracker beside issues."
 
 [[integration]]
