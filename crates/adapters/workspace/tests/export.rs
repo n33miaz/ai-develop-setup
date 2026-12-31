@@ -119,6 +119,45 @@ fn leaves_out_a_configured_profile_folder() {
 }
 
 #[test]
+fn refuses_a_cli_folder_on_the_path_as_given_even_when_it_is_a_link() {
+    let plain = scratch("export-cli-target");
+    file(&plain, "sub/a.md", "text");
+    let link = scratch("export-cli-link").join(".codex");
+    link_folder(&plain, &link);
+    refused(&export(&[link.join("sub")]), "AI CLI folder");
+    refused(&export(&[link.join("missing")]), "AI CLI folder");
+}
+
+#[test]
+fn refuses_a_cli_folder_on_the_resolved_path() {
+    let root = scratch("export-cli-resolved");
+    file(&root, ".codex/sub/a.md", "text");
+    let link = scratch("export-cli-resolved-link").join("plain");
+    link_folder(&root.join(".codex"), &link);
+    refused(&export(&[link.join("sub")]), "AI CLI folder");
+}
+
+#[test]
+fn refuses_a_folder_of_a_configured_profile_before_probing_it() {
+    let root = scratch("export-in-profile");
+    file(&root, "work/sub/a.md", "text");
+    let link = scratch("export-in-profile-link").join("alias");
+    link_folder(&root.join("work"), &link);
+    for (profile, folder) in [
+        (root.join("work"), root.join("work/missing")),
+        (root.join("work"), link.join("sub")),
+        (link.clone(), link.join("missing")),
+    ] {
+        let args = [
+            folder.as_os_str(),
+            "--cli-profile".as_ref(),
+            profile.as_os_str(),
+        ];
+        refused(&export(&args), "AI CLI folder");
+    }
+}
+
+#[test]
 fn takes_the_scope_and_the_scan_limits_from_policy_files() {
     let root = scratch("export-policy");
     file(&root, "a.md", "[b](b.md)");

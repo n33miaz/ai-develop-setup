@@ -110,7 +110,8 @@ pub struct Place<'a> {
 }
 
 impl Place<'_> {
-    fn is_cli_root(&self) -> bool {
+    /// Whether the root is a folder of an AI CLI, by its path alone.
+    pub fn is_cli_root(&self) -> bool {
         self.root.components().iter().any(|c| is_config_dir(c)) || self.in_profile("")
     }
 

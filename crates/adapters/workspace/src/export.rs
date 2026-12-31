@@ -5,10 +5,11 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::{self, Component, Path, PathBuf},
 };
 
 use ads_core::{
+    cli_login::is_config_dir,
     gate::AbsPath,
     graph::{
         DEFAULT_POLICY, GraphPolicy,
@@ -82,7 +83,7 @@ pub fn run(
         profiles.extend(spellings(profile)?);
     }
 
-    let (tree, root) = open(&args.folder.ok_or(USAGE)?)?;
+    let (tree, root) = open(&args.folder.ok_or(USAGE)?, &profiles)?;
     let place = Place {
         root: &root,
         cli_profiles: &profiles,
@@ -130,20 +131,56 @@ fn spellings(profile: &Path) -> Result<Vec<AbsPath>, String> {
 }
 
 /// The tree of a folder and its root with every link above it resolved. A folder
-/// that is itself a link is refused.
-fn open(folder: &Path) -> Result<(Workspace, AbsPath), String> {
+/// that is itself a link is refused, and so is a folder of an AI CLI.
+fn open(folder: &Path, cli_profiles: &[AbsPath]) -> Result<(Workspace, AbsPath), String> {
     let refused = || format!("{} is not a folder that can be listed", folder.display());
     // Drops a trailing separator, which would make the check follow a link.
     let folder_itself: PathBuf = folder.components().collect();
+    let excluded = || format!("{} is in an AI CLI folder", folder.display());
+    let given = path::absolute(&folder_itself).map_err(|_| refused())?;
+    if is_cli_folder(&given, cli_profiles) {
+        return Err(excluded());
+    }
     let metadata = fs::symlink_metadata(&folder_itself).map_err(|_| refused())?;
     if !metadata.is_dir() {
         return Err(refused());
     }
     let found = fs::canonicalize(&folder_itself).map_err(|_| refused())?;
     let root = absolute(&found).ok_or_else(refused)?;
+    let place = Place {
+        root: &root,
+        cli_profiles,
+    };
+    if place.is_cli_root() {
+        return Err(excluded());
+    }
     let tree = Workspace::new(PathBuf::from(root.to_string()));
     tree.list("", 0).ok_or_else(refused)?;
     Ok((tree, root))
+}
+
+/// Judges an absolute path by its text, touching nothing on disk.
+fn is_cli_folder(given: &Path, cli_profiles: &[AbsPath]) -> bool {
+    let mut collapsed = PathBuf::new();
+    for part in given.components() {
+        // A `..` would drop the name before it, so each name is judged here.
+        if part.as_os_str().to_str().is_some_and(is_config_dir) {
+            return true;
+        }
+        match part {
+            Component::ParentDir => _ = collapsed.pop(),
+            part => collapsed.push(part),
+        }
+    }
+    match absolute(&collapsed) {
+        Some(root) => Place {
+            root: &root,
+            cli_profiles,
+        }
+        .is_cli_root(),
+        // A path the profiles cannot be compared with, such as a short name.
+        None => !cli_profiles.is_empty(),
+    }
 }
 
 /// Without the verbatim prefix of Windows, which the core reads as a device path.
