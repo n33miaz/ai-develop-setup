@@ -6,12 +6,19 @@ use ads_contracts::ContractPtyHostRequestV1SessionOpenParams as OpenParams;
 use ads_core::tool_launch::HostRules;
 
 const PROGRAM: &str = "/opt/qwen";
-const RESTRICTIONS: [&str; 7] = [
+const RESTRICTIONS: [&str; 14] = [
     "--exclude-tools",
     "edit",
     "run_shell_command",
     "Delete",
     "exec",
+    "autofix_pr",
+    "enter_worktree",
+    "exit_worktree",
+    "save_memory",
+    "manage_memory",
+    "cron_create",
+    "cron_delete",
     "--approval-mode",
     "plan",
 ];
@@ -109,6 +116,11 @@ fn audit_refuses_arguments_that_could_lift_the_restrictions() {
         "--input-format=stream-json",
         "--inputFormat",
         "--",
+        "--input-file=/work/in.jsonl",
+        "--inputFile",
+        "--worktree",
+        "--worktree=name",
+        "autofix-pr",
         "serve",
         "daemon",
         "hook",

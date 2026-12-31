@@ -9,32 +9,43 @@ use ads_core::role_check::policy::Role;
 use crate::{LaunchError, Probe, QwenConfig, open_params};
 
 /// Deny rules of an audit session (`docs/tools.md`): `edit` also covers `write_file` and
-/// `notebook_edit`, and `run_shell_command` also covers `monitor`. The array option ends at the
-/// next flag, so `--approval-mode` follows it and configured arguments are never read as names.
-const AUDIT_ARGS: [&str; 7] = [
+/// `notebook_edit`, and `run_shell_command` also covers `monitor`. Other writing built-ins are
+/// denied by name. The array option ends at the next flag, so `--approval-mode` follows it and configured arguments are never read as names.
+const AUDIT_ARGS: [&str; 14] = [
     "--exclude-tools",
     "edit",
     "run_shell_command",
     "Delete",
     "exec",
+    "autofix_pr",
+    "enter_worktree",
+    "exit_worktree",
+    "save_memory",
+    "manage_memory",
+    "cron_create",
+    "cron_delete",
     "--approval-mode",
     "plan",
 ];
 
-/// Long options that replace the approval mode or let a client change it, without hyphens.
-const BYPASS_OPTIONS: [&str; 5] = [
+/// Long options that replace the approval mode, let a client drive it or write to the repository
+/// at launch, without hyphens.
+const BYPASS_OPTIONS: [&str; 7] = [
     "approvalmode",
     "yolo",
     "acp",
     "experimentalacp",
     "inputformat",
+    "inputfile",
+    "worktree",
 ];
 
 /// Subcommands, which do not run the session the restrictions above apply to.
-const SUBCOMMANDS: [&str; 19] = [
+const SUBCOMMANDS: [&str; 20] = [
     "agents",
     "attach",
     "auth",
+    "autofix-pr",
     "backup",
     "batch",
     "board",

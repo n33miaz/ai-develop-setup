@@ -19,7 +19,13 @@ const POISON_EXTRA: &[&str] = &[
     "DASHSCOPE_API_KEY",
     "GH_TOKEN",
 ];
-const DENIED_EXTRA: &[&str] = &["Dashscope_Api_Key", "OPENAI_BASE_URL"];
+const DENIED_EXTRA: &[&str] = &[
+    "Dashscope_Api_Key",
+    "OPENAI_BASE_URL",
+    "QWEN_HOME",
+    "qwen_tls_insecure",
+    "DASHSCOPE_BASE_URL",
+];
 const WRONG_HARNESSES: &[&str] = &["claude", "Qwen", "QWEN", "harness-a"];
 
 #[path = "../../../core/src/tool_launch/tests/suite.rs"]
