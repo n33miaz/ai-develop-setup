@@ -183,3 +183,10 @@ switch_at_pct = 90
 program = ""
 args = []
 mode = "interactive"
+
+# Sem `switch` e sem contas por pasta. Com `role`, o adapter so acrescenta as restricoes de
+# lancamento descritas em `docs/tools.md`; `can_publish = true` e recusado.
+[tools.copilot]
+program = ""
+args = []
+mode = "interactive"
