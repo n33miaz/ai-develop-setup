@@ -9,9 +9,11 @@ use ads_core::role_check::policy::Role;
 use crate::{LaunchError, Probe, QwenConfig, open_params};
 
 /// Deny rules of an audit session (`docs/tools.md`): `edit` also covers `write_file` and
-/// `notebook_edit`, and `run_shell_command` also covers `monitor`. Other writing built-ins are
-/// denied by name. The array option ends at the next flag, so `--approval-mode` follows it and configured arguments are never read as names.
-const AUDIT_ARGS: [&str; 14] = [
+/// `notebook_edit`, and `run_shell_command` also covers `monitor`. Other built-ins that write,
+/// publish or schedule are denied by name. The array option ends at the next flag, so configured
+/// arguments are never read as names. The empty file options override the `dualOutput` settings,
+/// which would let another process answer for the operator or overwrite a file at launch.
+const AUDIT_ARGS: [&str; 21] = [
     "--exclude-tools",
     "edit",
     "run_shell_command",
@@ -24,19 +26,29 @@ const AUDIT_ARGS: [&str; 14] = [
     "manage_memory",
     "cron_create",
     "cron_delete",
+    "loop_wakeup",
+    "image_gen",
+    "video_gen",
+    "artifact",
+    "create_sub_session",
+    "--input-file=",
+    "--json-file=",
     "--approval-mode",
     "plan",
 ];
 
-/// Long options that replace the approval mode, let a client drive it or write to the repository
-/// at launch, without hyphens.
-const BYPASS_OPTIONS: [&str; 7] = [
+/// Long options that replace the approval mode, let a client drive it, write to the repository at
+/// launch or send session events to a file, without hyphens.
+const BYPASS_OPTIONS: [&str; 10] = [
     "approvalmode",
     "yolo",
     "acp",
     "experimentalacp",
     "inputformat",
     "inputfile",
+    "jsonfile",
+    "jsonfd",
+    "telemetryoutfile",
     "worktree",
 ];
 

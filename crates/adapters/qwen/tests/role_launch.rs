@@ -6,7 +6,7 @@ use ads_contracts::ContractPtyHostRequestV1SessionOpenParams as OpenParams;
 use ads_core::tool_launch::HostRules;
 
 const PROGRAM: &str = "/opt/qwen";
-const RESTRICTIONS: [&str; 14] = [
+const RESTRICTIONS: [&str; 21] = [
     "--exclude-tools",
     "edit",
     "run_shell_command",
@@ -19,6 +19,13 @@ const RESTRICTIONS: [&str; 14] = [
     "manage_memory",
     "cron_create",
     "cron_delete",
+    "loop_wakeup",
+    "image_gen",
+    "video_gen",
+    "artifact",
+    "create_sub_session",
+    "--input-file=",
+    "--json-file=",
     "--approval-mode",
     "plan",
 ];
@@ -103,6 +110,39 @@ fn audit_starts_in_plan_mode_with_writing_tools_denied() {
 }
 
 #[test]
+fn audit_denies_scheduling_generation_and_publishing_tools() {
+    let args = args(open(&config("role = 'audit'")).unwrap());
+    let denied: Vec<_> = args
+        .iter()
+        .skip_while(|arg| *arg != "--exclude-tools")
+        .skip(1)
+        .take_while(|arg| !arg.starts_with("--"))
+        .map(String::as_str)
+        .collect();
+    for tool in [
+        "loop_wakeup",
+        "image_gen",
+        "video_gen",
+        "artifact",
+        "create_sub_session",
+    ] {
+        assert!(denied.contains(&tool), "{tool}");
+    }
+}
+
+/// The tool reads `dualOutput.inputFile` and `dualOutput.jsonFile` from its settings only when the
+/// option is absent, so an empty value turns each one off.
+#[test]
+fn audit_overrides_the_persisted_event_files() {
+    let audit = args(open(&config("role = 'audit'")).unwrap());
+    let worker = args(open(&config("role = 'worker'")).unwrap());
+    for option in ["--input-file=", "--json-file="] {
+        let count = |args: &[String]| args.iter().filter(|arg| *arg == option).count();
+        assert_eq!((count(&audit), count(&worker)), (1, 0), "{option}");
+    }
+}
+
+#[test]
 fn audit_refuses_arguments_that_could_lift_the_restrictions() {
     for arg in [
         "--yolo",
@@ -118,6 +158,13 @@ fn audit_refuses_arguments_that_could_lift_the_restrictions() {
         "--",
         "--input-file=/work/in.jsonl",
         "--inputFile",
+        "--json-file",
+        "--json-file=/work/log.jsonl",
+        "--jsonFile=/work/log.jsonl",
+        "--json-fd=3",
+        "--jsonFd",
+        "--telemetry-outfile=/work/log.jsonl",
+        "--telemetryOutfile",
         "--worktree",
         "--worktree=name",
         "autofix-pr",
