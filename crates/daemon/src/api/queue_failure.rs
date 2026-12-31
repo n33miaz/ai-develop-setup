@@ -39,7 +39,10 @@ pub(super) struct Limits {
 
 /// Shared with the connections, which answer `queue.get` outside the service loop.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Failures(Arc<Mutex<HashMap<Work, Failure>>>);
+pub(super) struct Failures(
+    Arc<Mutex<HashMap<Work, Failure>>>,
+    #[cfg(test)] pub Arc<Mutex<String>>,
+);
 
 impl Failures {
     fn all(&self) -> MutexGuard<'_, HashMap<Work, Failure>> {
@@ -71,13 +74,18 @@ impl Failures {
             Work::Recovery => "recovery after restart",
             Work::Dispatch(_) => "dispatch",
         };
-        eprintln!(
+        let line = format!(
             "ads-daemon: queue {stage} failed: error={error:?} code={} queue={} task={} attempt={attempts}/{} {outcome}",
             error.code(),
             queue.map_or("-", CommonIdV1::as_str),
             task.map_or("-", CommonIdV1::as_str),
             limits.attempts,
         );
+        eprintln!("{line}");
+        #[cfg(test)]
+        {
+            *self.1.lock().unwrap() = line;
+        }
         all.insert(work, Failure { attempts, next });
     }
 
@@ -85,6 +93,11 @@ impl Failures {
     pub fn holds(&self, work: &Work) -> bool {
         let next = self.all().get(work).map(|f| f.next);
         matches!(next, Some(Next::Wait(_) | Next::Halted(_)))
+    }
+
+    /// True while the work has a failure on record, due again or not.
+    pub fn has(&self, work: &Work) -> bool {
+        self.all().contains_key(work)
     }
 
     pub fn clear(&self, work: &Work) {

@@ -764,6 +764,9 @@ impl StubQueue {
     }
 }
 impl QueueControl for StubQueue {
+    fn served_id(&self) -> Option<CommonIdV1> {
+        Some(queue_01())
+    }
     fn add(
         &self,
         _: &LocalSession,
@@ -1593,6 +1596,14 @@ async fn a_dispatch_that_keeps_failing_halts_until_the_queue_starts_again() {
         json!({"stage": "dispatch", "code": ApiError::Invalid.code()})
     );
     assert_eq!(queue.broken_dispatches.load(SeqCst), 97, "three attempts");
+    queue_command(&mut ws, "queue.start").await;
+    until(|| queue.broken_dispatches.load(SeqCst) == 94).await;
+    assert_eq!(halted_work(&mut ws).await, halted);
+    assert_eq!(
+        queue.broken_dispatches.load(SeqCst),
+        94,
+        "three new attempts"
+    );
     queue.broken_dispatches.store(0, SeqCst);
     queue_command(&mut ws, "queue.start").await;
     until(|| session_ids(&host) == ["queue:task-0-1"]).await;
@@ -1619,6 +1630,14 @@ async fn a_recovery_that_keeps_failing_halts_and_starts_nothing() {
         json!({"stage": "recovery", "code": ApiError::Invalid.code()})
     );
     assert_eq!(queue.broken_recoveries.load(SeqCst), 97, "three attempts");
+    queue_command(&mut ws, "queue.start").await;
+    until(|| queue.broken_recoveries.load(SeqCst) == 94).await;
+    assert_eq!(halted_work(&mut ws).await, halted);
+    assert_eq!(
+        queue.broken_recoveries.load(SeqCst),
+        94,
+        "three new attempts"
+    );
     assert!(queue.finished().is_empty() && host.sessions().is_empty());
     assert_eq!(queue.queued(), 1);
     queue.broken_recoveries.store(0, SeqCst);
@@ -1627,6 +1646,42 @@ async fn a_recovery_that_keeps_failing_halts_and_starts_nothing() {
     let reply = queue_command(&mut ws, "queue.get").await;
     assert!(reply["result"].get("halted").is_none(), "{reply}");
     service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_recovery_failure_before_any_task_is_read_logs_the_served_queue() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .broken_recoveries
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (api, _backend, _host, peer) = fake_service().await;
+    let mut api = api.with_queue(queue);
+    api.service.reconcile().await.unwrap();
+    let line = api.service.failures.1.lock().unwrap().clone();
+    assert!(line.contains("queue=queue-01 task=- "), "{line}");
+    peer.abort();
+}
+
+#[tokio::test]
+async fn starting_the_queue_resets_a_recovery_that_is_due_again() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .broken_recoveries
+        .store(100, std::sync::atomic::Ordering::SeqCst);
+    let (api, _backend, _host, peer) = fake_service_with(QUICK_FAILURES).await;
+    let mut api = api.with_queue(queue);
+    let later = || Instant::now() + Duration::from_secs(60);
+    api.service.reconcile().await.unwrap();
+    api.service.failures.wake(later());
+    api.service.retry_halted(&queue_01());
+    for _ in 0..2 {
+        api.service.reconcile().await.unwrap();
+        api.service.failures.wake(later());
+    }
+    assert!(api.service.failures.halted(&queue_01()).is_none());
+    api.service.reconcile().await.unwrap();
+    assert!(api.service.failures.halted(&queue_01()).is_some());
     peer.abort();
 }
 

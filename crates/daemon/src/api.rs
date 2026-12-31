@@ -779,6 +779,9 @@ impl Service {
                 // Stays pending: nothing is dispatched over a task left unsettled.
                 let limits = self.failure_limits();
                 let (queue, task) = self.recovering.as_ref().map(|r| (&r.0, &r.1)).unzip();
+                // A failure before any task is read still names the queue.
+                let served = self.queue.served_id();
+                let queue = queue.or(served.as_ref());
                 self.failures
                     .record(Work::Recovery, error, queue, task, limits);
                 return Ok(());
@@ -1001,7 +1004,7 @@ impl Service {
     /// The owner started the queue again: halted work gets a new set of attempts.
     fn retry_halted(&mut self, queue_id: &CommonIdV1) {
         self.failures.clear(&Work::Dispatch(queue_id.clone()));
-        if self.reconcile_pending && self.failures.holds(&Work::Recovery) {
+        if self.reconcile_pending && self.failures.has(&Work::Recovery) {
             self.failures.clear(&Work::Recovery);
             // What the host answered before the halt is out of date.
             self.host_answer = None;

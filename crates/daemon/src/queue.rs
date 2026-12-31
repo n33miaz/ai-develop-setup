@@ -45,6 +45,10 @@ pub trait QueueControl: Send + Sync + 'static {
     fn configured(&self, _: &LocalSession) -> Result<CommonIdV1, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
+    /// The same id for the daemon's own logs, which have no connection.
+    fn served_id(&self) -> Option<CommonIdV1> {
+        None
+    }
     fn create(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
@@ -731,6 +735,10 @@ impl QueueControl for LocalQueue {
         Ok(self.id.clone())
     }
 
+    fn served_id(&self) -> Option<CommonIdV1> {
+        Some(self.id.clone())
+    }
+
     fn create(&self, _: &LocalSession, id: &CommonIdV1, cause: &str) -> Result<(), ApiError> {
         let mut bound = self.lock(id)?;
         if bound.is_some() {
@@ -873,6 +881,11 @@ impl QueueControl for LoggedQueue {
             .record
             .id
             .clone())
+    }
+
+    fn served_id(&self) -> Option<CommonIdV1> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Some(inner.record.id.clone())
     }
 
     fn create(&self, _: &LocalSession, id: &CommonIdV1, _: &str) -> Result<(), ApiError> {
