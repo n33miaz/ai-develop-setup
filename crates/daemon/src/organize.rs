@@ -19,7 +19,7 @@ use ads_contracts::{
     RecordOrganizePlanV1Moves as Moves, RecordOrganizePortableV1,
 };
 use ads_core::gate::{AbsPath, GatePolicy};
-use ads_core::organization_drift::{self, Change as RuleChange, DriftError};
+use ads_core::organization_drift::{self, AcceptError, Change as RuleChange, DriftError};
 use ads_core::organize::portable::{self, Matched, PortableError};
 use ads_core::organize::rules::{self, RulesError};
 use ads_core::organize::{
@@ -72,6 +72,7 @@ pub enum OrganizeError {
     Portable(PortableError),
     Rules(RulesError),
     Drift(DriftError),
+    Accept(AcceptError),
     /// The rules file was not read.
     Read(Stop),
     /// The rules file or its copy was not written; the stop says which state is left.
@@ -100,6 +101,7 @@ impl fmt::Display for OrganizeError {
             Self::Portable(e) => e.fmt(f),
             Self::Rules(e) => e.fmt(f),
             Self::Drift(e) => e.fmt(f),
+            Self::Accept(e) => e.fmt(f),
             Self::Read(e) => write!(f, "the rules were not imported: {e}"),
             Self::Write(e) => write!(f, "the rules were not exported: {e}"),
             Self::Contract(e) => e.fmt(f),
@@ -139,6 +141,12 @@ impl From<RulesError> for OrganizeError {
 impl From<DriftError> for OrganizeError {
     fn from(e: DriftError) -> Self {
         Self::Drift(e)
+    }
+}
+
+impl From<AcceptError> for OrganizeError {
+    fn from(e: AcceptError) -> Self {
+        Self::Accept(e)
     }
 }
 
@@ -227,19 +235,26 @@ impl OrganizeService {
     /// machine's, and the folder to sort is still the one given to [`Self::dry_run`]. Nothing
     /// is written or saved.
     pub fn import_rules(&self, folder: &Path) -> Result<Self, OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        Ok(self.with_policy(rules::parse(&bytes, &self.policy)?))
+    }
+
+    fn read_rules(&self, folder: &Path) -> Result<Vec<u8>, OrganizeError> {
         if !self.enabled {
             return Err(OrganizeError::Disabled);
         }
-        let bytes = self
-            .open_admitted(folder)?
+        self.open_admitted(folder)?
             .read(RULES_FILE, rules::MAX_BYTES)
-            .map_err(OrganizeError::Read)?;
-        Ok(Self::new(
+            .map_err(OrganizeError::Read)
+    }
+
+    fn with_policy(&self, policy: OrganizePolicy) -> Self {
+        Self::new(
             self.enabled,
-            rules::parse(&bytes, &self.policy)?,
+            policy,
             self.gate.clone(),
             self.cli_profiles.clone(),
-        ))
+        )
     }
 
     /// Compares this machine's rules with an exported rules file in an admitted folder.
@@ -250,14 +265,29 @@ impl OrganizeService {
         folder: &Path,
         last_sync: Option<&[u8]>,
     ) -> Result<Vec<RuleChange>, OrganizeError> {
-        if !self.enabled {
-            return Err(OrganizeError::Disabled);
-        }
-        let bytes = self
-            .open_admitted(folder)?
-            .read(RULES_FILE, rules::MAX_BYTES)
-            .map_err(OrganizeError::Read)?;
+        let bytes = self.read_rules(folder)?;
         Ok(organization_drift::detect(&self.policy, &bytes, last_sync)?)
+    }
+
+    /// A new dry run of `root` under this machine's rules plus the `accepted` changes, each
+    /// one as [`Self::detect_rule_drift`] offered it for the same `folder` and `last_sync`.
+    /// Returns the service with those rules, which is the one to [`Self::apply`] the plan:
+    /// no item is consented, and no rule is saved.
+    pub fn plan_rule_changes(
+        &self,
+        folder: &Path,
+        last_sync: Option<&[u8]>,
+        accepted: &[RuleChange],
+        root: &Path,
+    ) -> Result<(Self, RecordOrganizePlanV1), OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        if accepted.is_empty() {
+            return Err(OrganizeError::NoConsent);
+        }
+        let policy = organization_drift::accept(&self.policy, &bytes, last_sync, accepted)?;
+        let service = self.with_policy(policy);
+        let plan = service.dry_run(root)?;
+        Ok((service, plan))
     }
 
     /// Plans the sorting of `root` and touches nothing: the folder is only listed. Every item
@@ -390,7 +420,7 @@ fn reason(error: &OrganizeError) -> &'static str {
         OrganizeError::Consent(_) => "consent_refused",
         OrganizeError::Portable(_) => "portable_refused",
         OrganizeError::Rules(_) => "rules_refused",
-        OrganizeError::Drift(_) => "rules_refused",
+        OrganizeError::Drift(_) | OrganizeError::Accept(_) => "rules_refused",
         OrganizeError::Write(_) => "write_refused",
         OrganizeError::Read(_) => "read_refused",
         OrganizeError::Open(_) => "root_not_opened",
