@@ -470,6 +470,28 @@ def format_age(seconds: float) -> str:
     return f"{total // 60}m ago"
 
 
+def parse_worktrees(porcelain: str) -> list[dict]:
+    """Parse `git worktree list --porcelain` into one dict per worktree."""
+    worktrees = []
+    current = {}
+    for line in porcelain.split("\n"):
+        if not line:
+            if current:
+                worktrees.append(current)
+                current = {}
+            continue
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            current["path"] = value
+        elif key in ("HEAD", "branch"):
+            current[key.lower()] = value
+        elif key in ("detached", "bare", "prunable"):
+            current[key] = True
+    if current:
+        worktrees.append(current)
+    return worktrees
+
+
 def cmd_lanes(argv: list[str]) -> int:
     """List worktrees with branch, dirty files, ahead/behind, last commit age, open PR."""
     parser = command_parser("lanes", "Worktrees with branch, dirty files, ahead/behind, last commit age, open PR", repo=True, base=True)
@@ -480,26 +502,7 @@ def cmd_lanes(argv: list[str]) -> int:
         print_error(f"git worktree list failed: {result.stderr.strip()}", args.lines, args.width)
         return 1
 
-    worktrees = []
-    current = {}
-    for line in result.stdout.split("\n"):
-        if not line:
-            if current:
-                worktrees.append(current)
-                current = {}
-            continue
-        if line.startswith("worktree "):
-            current["path"] = line[9:]
-        elif line.startswith("HEAD "):
-            current["head"] = line[5:]
-        elif line.startswith("branch "):
-            current["branch"] = line[7:]
-        elif line == "detached":
-            current["detached"] = True
-        elif line == "bare":
-            current["bare"] = True
-    if current:
-        worktrees.append(current)
+    worktrees = parse_worktrees(result.stdout)
 
     exit_code = 0
     try:
