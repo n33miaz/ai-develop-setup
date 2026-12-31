@@ -27,6 +27,7 @@ import re
 import sys
 import tomllib
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -226,14 +227,17 @@ def read_reports(folder: str, params: dict) -> list[tuple[str, list[str]]]:
     return reports
 
 
-def read_worktrees(root: Path) -> list[dict]:
+def read_worktrees(root: Path, excluded: Callable[[Path], list[str]] | None = None) -> list[dict]:
+    """State of every worktree; "excluded" returns the pathspecs git status must not look at in one."""
     listing = checked(routine.run_git(root, ["worktree", "list", "--porcelain"]), "git worktree list")
     trees = []
     for tree in routine.parse_worktrees(listing):
         if tree.get("bare") or tree.get("prunable"):
             continue
         path = Path(tree["path"])
-        status = checked(routine.run_git(path, ["status", "--porcelain", "-z", "--untracked-files=all"]),
+        # On the command line: a submodule's "ignore" setting overrides the configured default.
+        specs = ["--ignore-submodules=all", "--", ".", *excluded(path)] if excluded else []
+        status = checked(routine.run_git(path, ["status", "--porcelain", "-z", "--untracked-files=all", *specs]),
                          f"git status in {path}")
         files, entries = [], iter(status.split("\0"))
         for entry in entries:
