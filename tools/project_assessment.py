@@ -4,7 +4,7 @@
         [--out DIR] [--json]
 
 Project code is never run, links are never followed, secret and login files are never opened and nothing
-is written without --out. Git is read as last fetched. Unknown items leave the score.
+is written without --out. Git is read as last fetched and never fetches. Unknown items leave the score.
 
 Exit code: 0 assessed, 2 error. Parameters: defaults/project-assessment.toml.
 """
@@ -18,6 +18,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,11 +51,24 @@ def is_private(name: str, is_dir: bool, markers: list[str]) -> bool:
             or any(marker.lower() in lower for marker in (*SECRET_MARKERS, *markers)))
 
 
-def scan(root: Path, params: dict) -> tuple[dict[str, int], bool]:
+class Listing(dict):
+    """{relative path: size}, plus the identity each file had when it was listed."""
+
+    def __init__(self):
+        super().__init__()
+        self.identities: dict[str, tuple[int, int]] = {}
+
+
+def is_link(info: os.stat_result) -> bool:
+    # A junction is not a symbolic link to Python, only a reparse point.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & REPARSE_POINT)
+
+
+def scan(root: Path, params: dict) -> tuple[Listing, bool]:
     """Return ({relative path: size}, complete) of the files that may be looked at, links left out."""
     graph = params["graph"]
     skip = {name.lower() for name in graph["skip_folders"] + params["scan"]["extra_skip_folders"]}
-    files: dict[str, int] = {}
+    files = Listing()
     pending, seen, complete = [(root, "", 0)], 0, True
     while pending:
         folder, prefix, depth = pending.pop()
@@ -73,8 +87,7 @@ def scan(root: Path, params: dict) -> tuple[dict[str, int], bool]:
             except OSError:
                 complete = False
                 continue
-            # A junction is not a symbolic link to Python, only a reparse point.
-            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
+            if is_link(info):
                 continue
             is_dir = stat.S_ISDIR(info.st_mode)
             if is_private(entry.name, is_dir, graph["extra_secret_markers"]):
@@ -87,17 +100,27 @@ def scan(root: Path, params: dict) -> tuple[dict[str, int], bool]:
                 else:
                     pending.append((Path(entry.path), f"{prefix}{entry.name}/", depth + 1))
             elif stat.S_ISREG(info.st_mode):
+                try:
+                    # On Windows the stat of a directory entry carries no file identity.
+                    identity = os.lstat(entry.path)
+                except OSError:
+                    complete = False
+                    continue
                 files[prefix + entry.name] = info.st_size
+                files.identities[prefix + entry.name] = (identity.st_dev, identity.st_ino)
     return files, complete
 
 
-def read_text(root: Path, name: str, params: dict) -> str:
-    """Start of a file that scan() listed."""
+def read_text(root: Path, name: str, files: Listing, params: dict) -> str | None:
+    """Start of a file that scan() listed; None when it cannot be read or is no longer that file."""
     try:
         with open(root / name, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (info.st_dev, info.st_ino) != files.identities[name]:
+                return None
             return handle.read(params["graph"]["max_file_bytes"]).decode("utf-8", "replace")
     except OSError:
-        return ""
+        return None
 
 
 def named(names: list[str], params: dict) -> str:
@@ -117,38 +140,54 @@ def source_files(files: dict[str, int], params: dict) -> tuple[list[str], list[s
     return tests, others
 
 
-def check_test_command(root: Path, files: dict, params: dict) -> tuple[str, str]:
+def check_test_command(root: Path, files: Listing, params: dict) -> tuple:
     found: dict[str, str] = {}
+    unread: list[str] = []
     # Shallowest first, so the evidence names the file closest to the root.
     for name in sorted(files, key=lambda name: (name.count("/"), name)):
         for rule in params["tests"]["commands"]:
-            if (rule["command"] not in found and fnmatch.fnmatchcase(name.rsplit("/", 1)[-1], rule["file"])
-                    and ("contains" not in rule or re.search(rule["contains"], read_text(root, name, params)))):
-                found[rule["command"]] = name
+            if rule["command"] in found or not fnmatch.fnmatchcase(name.rsplit("/", 1)[-1], rule["file"]):
+                continue
+            if "contains" in rule:
+                text = read_text(root, name, files, params)
+                if text is None:
+                    unread.append(name)
+                if text is None or not re.search(rule["contains"], text):
+                    continue
+            found[rule["command"]] = name
     if found:
         return "yes", named([f"{command} ({name})" for command, name in found.items()], params)
+    if unread:
+        return "unknown", f"not readable: {named(unread, params)}", True
     tests = source_files(files, params)[0]
     if tests:
         return "partial", f"{len(tests)} test files, no declared command: {named(tests, params)}"
     return "no", "no manifest declares a test command"
 
 
-def check_ci_tests(root: Path, files: dict, params: dict) -> tuple[str, str]:
+def check_ci_tests(root: Path, files: Listing, params: dict) -> tuple:
     definitions = [name for name in sorted(files)
                    if any(fnmatch.fnmatchcase(name, pattern) for pattern in params["ci"]["files"])]
     if not definitions:
         return "no", "no CI definition found"
+    unread = []
     for name in definitions:
-        for number, line in enumerate(read_text(root, name, params).split("\n"), 1):
+        text = read_text(root, name, files, params)
+        if text is None:
+            unread.append(name)
+            continue
+        for number, line in enumerate(text.split("\n"), 1):
             if not line.lstrip().startswith(("#", "//", "- name:", "name:")) and any(
                     re.search(pattern, line) for pattern in params["ci"]["test_patterns"]):
                 return "yes", f"{name}:{number}"
+    if unread:
+        return "unknown", f"not readable: {named(unread, params)}", True
     return "partial", f"no test command in {named(definitions, params)}"
 
 
 def check_instructions(files: dict, params: dict) -> tuple[str, str]:
     rules = params["instructions"]
-    found = [name for name in rules["files"] if files.get(name)]
+    found = [name for name in rules["files"] if name in files]
     if not found:
         return "no", "none of " + ", ".join(rules["files"])
     status = "yes" if any(files[name] >= rules["min_bytes"] for name in found) else "partial"
@@ -177,6 +216,23 @@ def check_large_files(files: dict, params: dict) -> tuple[str, str]:
     return status, f"{len(large)} of {total} source files above {limit} bytes: {named(large, params)}"
 
 
+def lanes_path(lanes: str) -> str | None:
+    """Absolute form of --lanes; None when it names a secret or a login folder, or goes through a link."""
+    path = Path(os.path.abspath(lanes))
+    folders = [part.rstrip(" .").lower() for part in path.parts[1:-1]]
+    if is_private(path.name, False, []) or any(
+            part.startswith(CONFIG_DIRS) or part in SECRET_NAMES for part in folders):
+        return None
+    # From the root down, so that nothing behind a link is looked at.
+    for part in (*reversed(path.parents), path):
+        try:
+            if is_link(os.lstat(part)):
+                return None
+        except OSError:
+            break
+    return str(path)
+
+
 def read_launches(path: str) -> list[dict]:
     text = Path(path).read_text(encoding="utf-8-sig")
     if text.lstrip().startswith("["):
@@ -194,10 +250,11 @@ def check_redo_rate(lanes: str | None, project: str | None, params: dict) -> tup
     rules = params["redo"]
     if not lanes:
         return "unknown", "no --lanes file given"
-    if is_private(Path(lanes).name, False, []):
-        return "unknown", "the --lanes file has the name of a secret and was not opened"
+    path = lanes_path(lanes)
+    if not path:
+        return "unknown", "--lanes names a secret or login path, or goes through a link: not opened"
     try:
-        records = read_launches(lanes)
+        records = read_launches(path)
     except (OSError, ValueError) as exc:
         return "unknown", f"--lanes file not readable: {type(exc).__name__}"
     subjects = []
@@ -225,20 +282,30 @@ def git_out(root: Path, *args: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def sq_quote(text: str) -> str:
+    """Quoting that git expects in GIT_CONFIG_PARAMETERS."""
+    return "'" + text.replace("'", "'\\''").replace("!", "'\\!'") + "'"
+
+
 @contextlib.contextmanager
 def inert_git(root: Path):
     """Keep git from running anything the project configures: monitor, hooks and content filters."""
     overrides = {"core.fsmonitor": "false", "core.hooksPath": os.devnull, "diff.ignoreSubmodules": "all"}
-    listing = git_out(root, "config", "--includes", "--show-scope", "--name-only", "--get-regexp", r"^filter\.")
-    for line in routine.git_lines(listing):
-        scope, _, key = line.partition("\t")
-        if scope in ("local", "worktree"):
-            overrides[key] = "false" if key.endswith(".required") else ""
+    # A linked worktree may configure filters of its own, and its status is read too.
+    worktrees = routine.parse_worktrees(git_out(root, "worktree", "list", "--porcelain"))
+    for folder in [root, *(Path(tree["path"]) for tree in worktrees)]:
+        listing = git_out(folder, "config", "--includes", "--show-scope", "--name-only", "--get-regexp", r"^filter\.")
+        for line in routine.git_lines(listing):
+            scope, _, key = line.partition("\t")
+            if scope in ("local", "worktree"):
+                overrides[key] = "false" if key.endswith(".required") else ""
     saved = os.environ.copy()
-    os.environ["GIT_CONFIG_COUNT"] = str(len(overrides))
-    for index, (key, value) in enumerate(overrides.items()):
-        os.environ[f"GIT_CONFIG_KEY_{index}"] = key
-        os.environ[f"GIT_CONFIG_VALUE_{index}"] = value
+    # A missing object of a partial clone would otherwise run the remote's program; old git ignores the first.
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    os.environ["GIT_ALLOW_PROTOCOL"] = "none"
+    # One variable for all: Windows drops a variable set to an empty value, which a disabled filter needs.
+    pairs = [f"{sq_quote(key)}={sq_quote(value)}" for key, value in overrides.items()]
+    os.environ["GIT_CONFIG_PARAMETERS"] = " ".join(filter(None, [saved.get("GIT_CONFIG_PARAMETERS"), *pairs]))
     try:
         yield
     finally:
@@ -296,7 +363,7 @@ def check_base_green(repo: str | None, ref: str, commit: str) -> tuple[str, str,
     failed = sorted(str(name) for name, state in results if state in routine.FAILED_CONCLUSIONS)
     waiting = sum(state is None for _, state in results)
     if failed:
-        return "no", f"{ref}: failed {', '.join(failed[:3])}; {url}", False
+        return "no", f"{ref}: failed {', '.join(failed[:3])}; {url}", waiting > 0
     if waiting:
         return "partial", f"{ref}: {waiting} pending; {url}", True
     if not results:
@@ -330,6 +397,8 @@ def check_loose_work(root: Path, repo: str | None, base: str, params: dict) -> t
     base_names = {*params["git"]["base_branches"], "HEAD"}
     orphans = [name for name, tip in branches
                if name not in open_names and name not in base_names and tip not in merged_tips]
+    if orphans and len(prs) >= limit:
+        return "unknown", f"{local}; pull requests reached the limit of {limit}", False
     count = len(dirty) + len(orphans)
     status = "yes" if not count else "partial" if count <= params["loose_work"]["partial_max"] else "no"
     evidence = local + (f" ({named(dirty, params)})" if dirty else "")
@@ -373,10 +442,11 @@ def assess(root: Path, params: dict, repo: str | None, lanes: str | None, projec
 def input_key(repo: str | None, lanes: str | None, project: str | None, params: dict) -> str:
     """Fingerprint of everything besides the commit that a stored result depends on."""
     seen = None
-    if lanes:
+    path = lanes_path(lanes) if lanes else None
+    if path:
         with contextlib.suppress(OSError):
-            info = os.stat(lanes)
-            seen = [os.path.abspath(lanes), info.st_size, info.st_mtime_ns]
+            info = os.stat(path)
+            seen = [path, info.st_size, info.st_mtime_ns]
     return hashlib.sha256(json.dumps([repo, seen, project, params], sort_keys=True).encode()).hexdigest()
 
 
@@ -411,9 +481,15 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
     result.update(assessed_at=now.isoformat(timespec="seconds"), inputs=key)
     if stored_at:
         out.mkdir(parents=True, exist_ok=True)
-        partial = stored_at.with_suffix(".tmp")
-        partial.write_text(json.dumps(result, indent=2), encoding="utf-8")
-        os.replace(partial, stored_at)
+        # A new name, created exclusively: whatever already sits in the folder is never written through.
+        handle, partial = tempfile.mkstemp(suffix=".part", dir=out)
+        try:
+            with open(handle, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps(result, indent=2))
+            os.replace(partial, stored_at)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(partial)
     return {**result, "reused": False}
 
 

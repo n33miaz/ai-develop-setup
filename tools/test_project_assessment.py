@@ -1,6 +1,7 @@
 """Tests for tools/project_assessment.py."""
 
 import builtins
+import hashlib
 import io
 import json
 import os
@@ -128,8 +129,75 @@ class AssessmentTest(Folder):
         for key in ("filter.x.clean", "core.fsmonitor"):
             subprocess.run(["git", "-C", str(self.root), "config", key, f"echo >> '{marker}'; cat"], check=True)
         self.write({"a.txt": "two"})
-        self.items(repo="owner/name")
+        item = self.items(repo="owner/name")[0]["no_loose_work"]
         self.assertFalse(Path(marker).exists())
+        self.assertIn("1 dirty or unpushed worktrees", item["evidence"])
+
+    def test_unreadable_manifest_and_workflow_are_unknown(self):
+        self.write({"src/a.js": "", "package.json": '{"scripts": {"test": "x"}}',
+                    ".github/workflows/ci.yml": "run: npm test\n"})
+        real = builtins.open
+
+        def deny(file, *args, **kwargs):
+            if str(file).endswith(("package.json", "ci.yml")):
+                raise PermissionError("denied")
+            return real(file, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", deny):
+            items, result = self.items()
+        for key in ("test_command_discoverable", "ci_runs_tests"):
+            self.assertEqual(items[key]["status"], "unknown", items[key]["evidence"])
+        self.assertTrue(result["transient"])
+
+    def test_empty_instruction_file_is_partial(self):
+        self.write({"AGENTS.md": ""})
+        item = self.items()[0]["agent_instructions"]
+        self.assertEqual((item["status"], item["evidence"]), ("partial", "AGENTS.md (0 bytes)"))
+
+    def test_failed_base_with_a_pending_check_is_transient(self):
+        self.repository()
+        plain = fake_gh("failure")
+
+        def gh(args, token=None, cwd=None):
+            if args[0] == "api" and "/status?" in args[1]:
+                return cp(stdout=json.dumps({"context": "slow", "state": "pending"}) + "\n")
+            return plain(args, token, cwd)
+
+        items, result = self.items(repo="owner/name", gh=gh)
+        self.assertEqual((items["base_branch_green"]["status"], result["transient"]), ("no", True))
+
+    def test_saturated_pull_requests_do_not_prove_an_orphan_branch(self):
+        self.repository()
+        subprocess.run(["git", "-C", str(self.root), "checkout", "-q", "-b", "feature/x"], check=True)
+        self.commit("two")
+        sample = [{"state": "CLOSED", "headRefName": "old", "headRefOid": "0", "isCrossRepository": False}]
+        with mock.patch.dict(PARAMS["limits"], {"pull_requests": 1}):
+            item = self.items(repo="owner/name", gh=fake_gh(branch_prs=sample))[0]["no_loose_work"]
+        self.assertEqual(item["status"], "unknown", item["evidence"])
+
+    def test_missing_base_object_is_not_fetched(self):
+        self.repository()
+        marker = self.temp / "ran"
+        for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "p"),
+                           ("remote.p.url", self.root.as_posix()), ("remote.p.promisor", "true"),
+                           ("remote.p.uploadpack", f"echo >> '{marker.as_posix()}'; false")):
+            subprocess.run(["git", "-C", str(self.root), "config", key, value], check=True)
+        (self.root / ".git/refs/remotes/origin/develop").write_text("1" * 40 + "\n", encoding="ascii")
+        self.items(repo="owner/name")
+        self.assertFalse(marker.exists())
+
+    def test_filters_of_a_linked_worktree_do_not_run(self):
+        self.repository({"a.txt": "one", ".gitattributes": "*.txt filter=x\n"})
+        linked, marker = self.temp / "linked", self.temp / "ran"
+        for root, args in ((self.root, ["config", "extensions.worktreeConfig", "true"]),
+                           (self.root, ["worktree", "add", "-q", "-b", "feature/x", str(linked)]),
+                           (linked, ["config", "--worktree", "filter.x.clean",
+                                     f"echo >> '{marker.as_posix()}'; cat"])):
+            subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+        (linked / "a.txt").write_text("two", encoding="utf-8")
+        item = self.items(repo="owner/name")[0]["no_loose_work"]
+        self.assertFalse(marker.exists())
+        self.assertIn("1 dirty or unpushed worktrees (linked)", item["evidence"])
 
 
 class ScoreTest(unittest.TestCase):
@@ -201,6 +269,29 @@ class SafetyTest(Folder):
         self.assertEqual(subject.scan(self.root, PARAMS)[0], {})
         self.assertFalse([name for name in self.opened() if "linked" in name or "outside" in name])
 
+    def test_file_swapped_after_the_listing_is_not_read(self):
+        outside = self.temp / "outside"
+        self.write({"package.json": '{"scripts": {"test": "x"}}'}, root=outside)
+        self.write({"sub/package.json": "{}"})
+        files = subject.scan(self.root, PARAMS)[0]
+        (self.root / "sub").rename(self.temp / "moved")
+        self.link(self.root / "sub", outside)
+        status, evidence = subject.check_test_command(self.root, files, PARAMS)[:2]
+        self.assertEqual(status, "unknown", evidence)
+
+    def test_lanes_file_in_a_login_folder_is_not_touched(self):
+        rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
+        self.write({".codex/records.jsonl": rows}, root=self.temp)
+        self.link(self.temp / "alias", self.temp / ".codex")
+        for folder in (".codex", "alias"):
+            with self.subTest(folder):
+                lanes = str(self.temp / folder / "records.jsonl")
+                before = subject.input_key(None, lanes, None, PARAMS)
+                self.assertEqual(subject.check_redo_rate(lanes, None, PARAMS)[0], "unknown")
+                with open(lanes, "a", encoding="utf-8") as handle:
+                    handle.write(rows)
+                self.assertEqual(subject.input_key(None, lanes, None, PARAMS), before)
+
     def test_incomplete_listing_is_unknown(self):
         self.write({"a.py": "", "b.py": ""})
         params = {**PARAMS, "graph": {**PARAMS["graph"], "max_entries": 1}}
@@ -240,6 +331,15 @@ class ReuseTest(Folder):
         before = sorted(self.temp.rglob("*"))
         self.items(repo="owner/name")
         self.assertEqual(sorted(self.temp.rglob("*")), before)
+
+    def test_existing_temporary_name_is_not_overwritten(self):
+        self.repository()
+        out = self.temp / "out"
+        digest = hashlib.sha256(str(self.root).encode()).hexdigest()[:8]
+        self.write({f"project-{digest}.tmp": "keep"}, root=out)
+        self.assess()
+        self.assertEqual((out / f"project-{digest}.tmp").read_text(encoding="utf-8"), "keep")
+        self.assertEqual(sorted(path.suffix for path in out.iterdir()), [".json", ".tmp"])
 
 
 if __name__ == "__main__":
