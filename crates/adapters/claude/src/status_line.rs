@@ -8,6 +8,12 @@ use serde_json::json;
 const DEFAULTS: &str = include_str!("../../../../defaults/claude-status-line.toml");
 const KEY: &[&str] = &["statusLine"];
 
+fn is_bare_command_name(command: &str) -> bool {
+    let mut bytes = command.bytes();
+    matches!(bytes.next(), Some(byte) if byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusLine {
@@ -35,15 +41,15 @@ impl StatusLine {
 
 /// Returns the document with the status line added, or `None` when there is nothing to write.
 ///
-/// A `statusLine` holding anything else is never overwritten. A role the handoff budget does not
-/// have is refused: the program would print nothing, and the name goes into a shell command.
+/// A `statusLine` holding anything else is never overwritten. Both parts go into a shell command:
+/// the program must be a bare name, and the role one the handoff budget has.
 pub fn enable(document: &str, settings: &StatusLine) -> Result<Option<String>, KeyError> {
     if !settings.enabled {
         return Ok(None);
     }
     let known_role = HandoffBudget::from_toml(DEFAULT_POLICY)
         .is_ok_and(|policy| policy.role(&settings.role).is_some());
-    if settings.command.trim().is_empty() || !known_role {
+    if !is_bare_command_name(&settings.command) || !known_role {
         return Err(KeyError::InvalidRequest);
     }
     add_key(document, KEY, &settings.value())

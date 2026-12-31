@@ -90,3 +90,65 @@ fn a_role_outside_the_handoff_budget_is_refused() {
         assert_eq!(enable("{}", &settings), Err(KeyError::InvalidRequest));
     }
 }
+
+#[test]
+fn a_command_that_is_not_a_bare_name_is_refused() {
+    let accepted: Vec<&str> = [
+        "",
+        " ",
+        "  ads-status-line  ",
+        "ads-status-line ",
+        "ads-status-line --role headless",
+        "ads-status-line; other",
+        "ads-status-line #",
+        "ads-status-line#",
+        "ads-status-line&&other",
+        "ads-status-line|other",
+        "ads-status-line>other",
+        "$(other)",
+        "`other`",
+        "%other%",
+        "ads-status-line\nid",
+        "ads-status-line\r",
+        "ads-status-line\tid",
+        "ads-status-line\0",
+        "\"ads-status-line\"",
+        "'ads-status-line'",
+        "/usr/bin/ads-status-line",
+        "./ads-status-line",
+        "bin\\ads-status-line",
+        "C:ads-status-line",
+        ".",
+        "..",
+        ".ads-status-line",
+        "-ads-status-line",
+        "--role",
+        "ads-státus-line",
+    ]
+    .into_iter()
+    .filter(|command| {
+        let settings = StatusLine {
+            command: (*command).to_owned(),
+            ..StatusLine::default()
+        };
+        enable("{}", &settings) != Err(KeyError::InvalidRequest)
+    })
+    .collect();
+
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
+}
+
+#[test]
+fn a_bare_command_name_is_written_as_given() {
+    for command in ["ads-status-line", "ads_status_line", "ads-status-line.exe"] {
+        let settings = StatusLine {
+            command: command.to_owned(),
+            ..StatusLine::default()
+        };
+        let edited = enable("{}", &settings).unwrap().unwrap();
+        assert_eq!(
+            parsed(&edited)["statusLine"]["command"],
+            json!(format!("{command} --role interactive"))
+        );
+    }
+}
