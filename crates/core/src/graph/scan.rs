@@ -191,13 +191,21 @@ enum Cited {
 
 /// The first `limit` citations of one file and how many came after them.
 #[derive(Default)]
-struct Citations {
+pub(super) struct Citations {
     kept: Vec<(LinkKind, Cited)>,
     limit: usize,
     over: usize,
 }
 
 impl Citations {
+    /// The citations that are paths, not bare names or mentions.
+    pub(super) fn files(&self) -> impl Iterator<Item = (LinkKind, &str)> {
+        self.kept.iter().filter_map(|(kind, cited)| match cited {
+            Cited::File(path) => Some((*kind, path.as_str())),
+            Cited::Name(_) | Cited::Github(_) => None,
+        })
+    }
+
     fn add(&mut self, cited: Option<(LinkKind, Cited)>) {
         if self.kept.len() < self.limit {
             self.kept.extend(cited);
@@ -500,7 +508,7 @@ fn without_tabs(line: &str) -> Cow<'_, str> {
 
 /// Markdown links, cited paths and names, and pull request or issue mentions.
 /// Fenced code blocks are examples, not citations.
-fn references(source: &str, text: &str, limit: usize) -> Citations {
+pub(super) fn references(source: &str, text: &str, limit: usize) -> Citations {
     let mut cited = Citations {
         limit,
         ..Citations::default()
@@ -660,15 +668,23 @@ fn link(source: &str, target: &str) -> Option<(LinkKind, Cited)> {
     if let Some(id) = github(target) {
         return Some((LinkKind::Github, Cited::Github(id)));
     }
-    let path = target.split(['#', '?']).next()?.replace("%20", " ");
-    if path.is_empty() || path.contains(':') {
+    let path = target
+        .split(['#', '?'])
+        .next()?
+        .replace("%20", " ")
+        .replace('\\', "/");
+    if path.is_empty() || path.contains(':') || is_rooted(&path) {
         return None;
     }
-    let base = match path.starts_with('/') {
-        true => "",
-        false => source.rsplit_once('/').map_or("", |(folder, _)| folder),
-    };
+    let base = source.rsplit_once('/').map_or("", |(folder, _)| folder);
     Some((LinkKind::Link, Cited::File(resolve(base, &path)?)))
+}
+
+/// Starts at a file system root, a drive or the user's home, not in the
+/// workspace. Takes `/` separators only.
+fn is_rooted(path: &str) -> bool {
+    let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    drive || path.starts_with('/') || path == "~" || path.starts_with("~/")
 }
 
 fn code_span(span: &str) -> Option<(LinkKind, Cited)> {
@@ -679,8 +695,11 @@ fn code_span(span: &str) -> Option<(LinkKind, Cited)> {
         return Some((LinkKind::Github, Cited::Github(id)));
     }
     if span.contains(['/', '\\']) {
-        let path = resolve("", &span.replace('\\', "/"))?;
-        return Some((LinkKind::Path, Cited::File(path)));
+        let path = span.replace('\\', "/");
+        if is_rooted(&path) {
+            return None;
+        }
+        return Some((LinkKind::Path, Cited::File(resolve("", &path)?)));
     }
     let (stem, extension) = span.rsplit_once('.')?;
     let named = !stem.is_empty()

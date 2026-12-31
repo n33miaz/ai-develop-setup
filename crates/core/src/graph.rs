@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, de};
 
 use crate::gate::{is_short_name, same_name_loosely};
 
+pub mod links;
 pub mod scan;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/graph.toml");
