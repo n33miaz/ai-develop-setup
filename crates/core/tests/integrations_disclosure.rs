@@ -1,7 +1,8 @@
 use ads_core::integrations::{
-    DEFAULT_REGISTRY, Decision, EnableRequest, Registry, ScanOutcome, StatusLineEnable, decide,
-    enable_status_line,
+    Blocker, DEFAULT_REGISTRY, Decision, EnableRequest, Registry, ScanOutcome, StatusLineEnable,
+    decide, enable_status_line,
 };
+use std::collections::BTreeSet;
 
 fn registry() -> Registry {
     let pinned = DEFAULT_REGISTRY.replace("pinned_version = \"\"", "pinned_version = \"1.0.0\"");
@@ -99,4 +100,23 @@ telemetry = " "
 maintenance_notice = ""
 "#;
     assert!(Registry::parse(blank).unwrap_err().contains("telemetry"));
+}
+
+#[test]
+fn empty_scan_findings_report_is_blocked() {
+    let registry = registry();
+    for accepted in [BTreeSet::new(), BTreeSet::from(["accepted-id".to_owned()])] {
+        let mut req = request("beads", &[]);
+        req.scan = ScanOutcome::Findings {
+            integration: "beads".into(),
+            version: "1.0.0".into(),
+            reported: BTreeSet::new(),
+            accepted,
+        };
+
+        assert_eq!(
+            decide(&registry, &req),
+            Decision::Blocked(vec![Blocker::ScanWithoutFindings])
+        );
+    }
 }
