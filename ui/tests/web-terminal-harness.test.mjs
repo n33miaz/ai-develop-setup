@@ -389,7 +389,7 @@ export const withTestDirectory = (_root, run) =>
     workdir: file('.'),
     hostConfig: file('host.toml'),
     daemonConfig: file('daemon.toml'),
-    inboxCounts: file('inbox.json'),
+    inboxCounts: file('counts.json'),
     devToolsPort: file('DevToolsActivePort'),
   })
 `
@@ -421,7 +421,7 @@ test('the browser script reaches the browser launch when run directly', async (t
     [join(golden, '01-base.json')]: '{}',
   }
   t.after(async () => {
-    for (const name of [...Object.keys(files), 'host.toml', 'daemon.toml', 'inbox.json']) {
+    for (const name of [...Object.keys(files), 'host.toml', 'daemon.toml', 'counts.json']) {
       await ignoreMissing(unlink(join(fixture, name)))
     }
     for (const name of [...directories].reverse()) await ignoreMissing(rmdir(join(fixture, name)))
