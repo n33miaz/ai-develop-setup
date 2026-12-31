@@ -15,7 +15,11 @@ const QUERIES: ReadonlySet<string> = new Set([
  * Cliente de um aparelho remoto pareado, só leitura. Não substitui a recusa no núcleo: só evita
  * que a interface envie o que não é consulta.
  */
-export function readOnlyRemoteClient(client: CoreClient): CoreClient {
+export function readOnlyRemoteClient(
+  client: CoreClient,
+  options: { allowApprovals?: boolean } = {},
+): CoreClient {
+  const allowApprovals = options.allowApprovals ?? false
   return {
     getState: () => client.getState(),
     getGeneration: () => client.getGeneration(),
@@ -27,7 +31,7 @@ export function readOnlyRemoteClient(client: CoreClient): CoreClient {
     subscribe: (...subscription) => client.subscribe(...subscription),
     listHarnesses: () => client.listHarnesses(),
     send: (command) =>
-      QUERIES.has(command.method)
+      QUERIES.has(command.method) || (allowApprovals && command.method === 'approval.answer')
         ? client.send(command)
         : Promise.resolve({
             jsonrpc: '2.0',
