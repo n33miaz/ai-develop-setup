@@ -122,7 +122,9 @@ CREATE TABLE handoff_artifact (
   created_at TEXT NOT NULL CHECK (length(created_at) BETWEEN 20 AND 27),
   key_id TEXT NOT NULL REFERENCES cipher_key(key_id),
   nonce BLOB NOT NULL CHECK (length(nonce) = 24),
-  encrypted_body BLOB NOT NULL CHECK (length(encrypted_body) BETWEEN 17 AND 16777232)
+  encrypted_body BLOB NOT NULL CHECK (length(encrypted_body) BETWEEN 17 AND 16777232),
+  prev_chain BLOB NOT NULL CHECK (length(prev_chain) = 32),
+  chain BLOB NOT NULL CHECK (length(chain) = 32)
 ) STRICT;
 CREATE TRIGGER handoff_artifact_no_update BEFORE UPDATE ON handoff_artifact
 BEGIN SELECT RAISE(ABORT, 'append-only'); END;
@@ -136,6 +138,10 @@ BEGIN
   SELECT RAISE(ABORT, 'order')
   WHERE NEW.sequence IS NOT coalesce((SELECT max(sequence) FROM handoff_artifact), 0) + 1
      OR NEW.event_position IS NOT coalesce((SELECT max(position) FROM event), 0);
+  SELECT RAISE(ABORT, 'chain')
+  WHERE NEW.prev_chain IS NOT coalesce(
+          (SELECT chain FROM handoff_artifact ORDER BY sequence DESC LIMIT 1),
+          (SELECT link FROM log_genesis WHERE singleton = 1));
 END;
 "#;
 

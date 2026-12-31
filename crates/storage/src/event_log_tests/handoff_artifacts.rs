@@ -316,12 +316,13 @@ fn artifact_rows_are_append_only_and_keep_their_order() {
     store(&mut log, 1).unwrap();
     drop(log);
     let c = Connection::open(&path).unwrap();
-    let copy = |verb: &str, sequence: &str, position: &str, id: &str| {
+    let last = "(SELECT chain FROM handoff_artifact WHERE sequence = 2)";
+    let copy = |verb: &str, sequence: &str, position: &str, id: &str, link: &str| {
         c.execute(
             &format!(
                 "{verb} INTO handoff_artifact
                  SELECT {sequence}, {position}, {id}, user_id, kind, created_at, key_id, nonce,
-                        encrypted_body
+                        encrypted_body, {link}, chain
                  FROM handoff_artifact WHERE sequence = 1"
             ),
             [],
@@ -341,12 +342,13 @@ fn artifact_rows_are_append_only_and_keep_their_order() {
         ("INSERT", "3", "2", "'new'"),
     ] {
         refused(
-            copy(verb, sequence, position, id),
+            copy(verb, sequence, position, id, last),
             &format!("{verb} {sequence} {position} {id}"),
         );
     }
+    refused(copy("INSERT", "3", "1", "'new'", "prev_chain"), "link");
     // Control: the same copy with only valid values is accepted.
-    assert_eq!(copy("INSERT", "3", "1", "'new'").unwrap(), 1);
+    assert_eq!(copy("INSERT", "3", "1", "'new'", last).unwrap(), 1);
 }
 
 #[test]
@@ -379,4 +381,196 @@ fn recovery_accepts_an_authentic_key_used_only_by_artifacts() {
     anchored_as(&path, &anchor, "key-b")
         .append(&note(2))
         .unwrap();
+}
+
+/// Copies the first artifact row to a new last row, changed by `change`, whatever the columns.
+fn forge_row(path: &Path, change: &str) {
+    tamper_with(path, |c| {
+        c.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TEMP TABLE forged AS SELECT * FROM handoff_artifact WHERE sequence = 1;
+             UPDATE forged SET artifact_id = 'forged',
+                 sequence = (SELECT max(sequence) + 1 FROM handoff_artifact),
+                 event_position = (SELECT coalesce(max(position), 0) FROM event);
+             UPDATE forged SET {change};
+             INSERT INTO handoff_artifact SELECT * FROM forged;"
+        ))
+        .unwrap();
+    });
+}
+
+fn plan_as_key_b(
+    path: &Path,
+    anchor: &MemoryAnchor,
+) -> Result<crate::anchor::ReanchorPlan, StorageError> {
+    let keys = Keys {
+        current: ("key-b", 2),
+        older: vec![("key-a", 1)],
+    };
+    EventLog::plan_reanchor(path, &StorageConfig::defaults(), Box::new(keys), anchor)
+}
+
+/// An event and a pair under `key-a`, then an event under `key-b`.
+fn rotated(path: &Path, anchor: &MemoryAnchor) {
+    let mut log = anchored_as(path, anchor, "key-a");
+    log.append(&note(1)).unwrap();
+    store(&mut log, 1).unwrap();
+    drop(log);
+    anchored_as(path, anchor, "key-b").append(&note(2)).unwrap();
+}
+
+fn reopen(path: &Path, anchor: &MemoryAnchor) -> Result<EventLog, StorageError> {
+    let keys = Keys {
+        current: ("key-b", 2),
+        older: vec![("key-a", 1)],
+    };
+    EventLog::open(
+        path,
+        &StorageConfig::defaults(),
+        Box::new(keys),
+        Box::new(anchor.clone()),
+    )
+}
+
+#[test]
+fn a_forged_artifact_row_cannot_bring_a_retired_key_back() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    rotated(&path, &anchor);
+    forge_row(&path, "key_id = 'key-a'");
+    assert_eq!(
+        reopen(&path, &anchor).err(),
+        Some(StorageError::AnchorMismatch)
+    );
+    assert_eq!(
+        plan_as_key_b(&path, &anchor).err(),
+        Some(StorageError::Tampered)
+    );
+}
+
+#[test]
+fn removed_artifact_rows_are_detected() {
+    for removed in ["sequence = 2", "sequence >= 1"] {
+        let path = fixture();
+        let anchor = MemoryAnchor::default();
+        rotated(&path, &anchor);
+        let mut log = reopen(&path, &anchor).unwrap();
+        tamper_with(&path, |c| {
+            c.execute(&format!("DELETE FROM handoff_artifact WHERE {removed}"), [])
+                .unwrap();
+        });
+        let (_, prompt) = pair(1);
+        assert_eq!(
+            log.read_handoff_artifact(&prompt.artifact_id, &prompt.user_id),
+            Err(StorageError::AnchorMismatch)
+        );
+        assert_eq!(store(&mut log, 2), Err(StorageError::AnchorMismatch));
+        assert_eq!(log.append(&note(3)), Err(StorageError::AnchorMismatch));
+        drop(log);
+        assert_eq!(
+            reopen(&path, &anchor).err(),
+            Some(StorageError::AnchorMismatch)
+        );
+    }
+}
+
+#[test]
+fn a_changed_artifact_row_is_refused_by_every_check_of_the_log() {
+    for change in [
+        "event_position = 0",
+        "artifact_id = 'other'",
+        "user_id = 'user-b'",
+        "kind = 'opening_prompt'",
+        "created_at = '2031-01-02T03:04:05Z'",
+        "key_id = 'key-b'",
+        "nonce = zeroblob(24)",
+        "encrypted_body = zeroblob(17)",
+        "prev_chain = zeroblob(32)",
+    ] {
+        let path = fixture();
+        let anchor = MemoryAnchor::default();
+        rotated(&path, &anchor);
+        let log = reopen(&path, &anchor).unwrap();
+        tamper(
+            &path,
+            &format!("UPDATE handoff_artifact SET {change} WHERE sequence = 1"),
+            None,
+        );
+        assert_eq!(log.verify_chain(), Err(StorageError::Tampered), "{change}");
+        drop(log);
+        assert_eq!(
+            reopen(&path, &anchor).err(),
+            Some(StorageError::Tampered),
+            "{change}"
+        );
+        assert_eq!(
+            plan_as_key_b(&path, &anchor).err(),
+            Some(StorageError::Tampered),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn artifacts_are_refused_when_the_provider_disagrees_with_itself() {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    let mut log = EventLog::open(
+        &path,
+        &StorageConfig::defaults(),
+        Box::new(super::encryption::Flaky(flag.clone())),
+        Box::new(anchor.clone()),
+    )
+    .unwrap();
+    let before = anchor.0.lock().unwrap().commitment;
+    flag.store(true, Ordering::SeqCst);
+    assert_eq!(store(&mut log, 1), Err(StorageError::WrongKey));
+    assert_eq!(anchor.0.lock().unwrap().commitment, before);
+    flag.store(false, Ordering::SeqCst);
+    store(&mut log, 1).unwrap();
+}
+
+#[test]
+fn recovery_refuses_an_artifact_under_an_unregistered_key() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    rotated(&path, &anchor);
+    forge_row(&path, "key_id = 'unregistered'");
+    assert_eq!(
+        plan_as_key_b(&path, &anchor).err(),
+        Some(StorageError::Tampered)
+    );
+}
+
+#[test]
+fn reading_an_artifact_reports_another_secret_as_the_wrong_key() {
+    let path = fixture();
+    store(&mut open(&path), 1).unwrap();
+    let keys = Keys {
+        current: ("key-b", 2),
+        older: vec![("key-a", 9)],
+    };
+    let log = EventLog::open_unanchored(&path, &StorageConfig::defaults(), Box::new(keys)).unwrap();
+    let (state, _) = pair(1);
+    assert_eq!(
+        log.read_handoff_artifact(&state.artifact_id, &state.user_id),
+        Err(StorageError::WrongKey)
+    );
+}
+
+#[test]
+fn a_log_that_holds_only_artifacts_is_not_empty() {
+    let path = fixture();
+    store(&mut open(&path), 1).unwrap();
+    tamper_with(&path, |c| {
+        c.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM cipher_key")
+            .unwrap();
+    });
+    let anchor = MemoryAnchor::default();
+    assert_eq!(
+        anchored(&path, &anchor).err(),
+        Some(StorageError::AnchorMissing)
+    );
+    assert_eq!(anchor.0.lock().unwrap().commitment, None);
 }

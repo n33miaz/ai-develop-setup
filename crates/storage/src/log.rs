@@ -2,8 +2,8 @@
 use crate::{
     AuditStore, StorageConfig, StorageError,
     anchor::{
-        AnchorStore, COMMITMENT_VERSION, Commitment, DatabaseId, GENESIS, POSITION,
-        REGISTERED_KEYS, ReanchorPlan,
+        AnchorStore, COMMITMENT_VERSION, Commitment, DatabaseId, GENESIS, KEYS_AND_ARTIFACTS,
+        POSITION, ReanchorPlan,
     },
     cipher::{self, AssociatedData, ChainKey, Ciphertext, KeyId, KeyProvider, SecretKey},
     config::VerifyOnAppend,
@@ -31,7 +31,8 @@ const CHAIN_LABEL: &[u8] = b"urn:ads:storage:chain-row";
 const ROW_FORMAT: i64 = 1;
 const GATE_ROW_FORMAT: i64 = 3;
 const HANDOFF_ARTIFACT_LABEL: &[u8] = b"urn:ads:storage:handoff-artifact:1";
-type EncryptedHandoffArtifact = (String, String, String, String, Vec<u8>, Vec<u8>);
+/// Label leading the chain MAC input of an artifact row, and its head in the commitment.
+const HANDOFF_CHAIN_LABEL: &[u8] = b"urn:ads:storage:handoff-artifact-chain:1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffArtifactKind {
@@ -57,8 +58,11 @@ pub struct HandoffArtifact {
     pub body: String,
 }
 
+mod artifacts;
 mod legacy_approval;
 mod restart;
+
+use artifacts::{ArtifactRow, artifact_head, read_artifact_in, verify_artifacts_in};
 
 #[cfg(test)]
 mod mutant_killers;
@@ -470,6 +474,18 @@ fn check_registered(
     Ok(true)
 }
 
+/// The current key, from one fetch, refused when `by_id` of the same id disagrees: rows sealed
+/// with it could never be read.
+fn current_key(keys: &dyn KeyProvider) -> Result<(KeyId, SecretKey), StorageError> {
+    let (id, current) = keys.current()?;
+    let key = keys.by_id(&id)?;
+    if cipher::same_key(&current, &key) {
+        Ok((id, key))
+    } else {
+        Err(StorageError::WrongKey)
+    }
+}
+
 /// Refuses a provider whose `current()` and `by_id` disagree on the same id.
 fn consistent(keys: &dyn KeyProvider) -> Result<(), StorageError> {
     if cipher::provider_is_consistent(keys)? {
@@ -481,7 +497,8 @@ fn consistent(keys: &dyn KeyProvider) -> Result<(), StorageError> {
 
 fn empty_log(tx: &rusqlite::Connection) -> Result<bool, StorageError> {
     Ok(tx.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM event) AND NOT EXISTS (SELECT 1 FROM cipher_key)",
+        "SELECT NOT EXISTS (SELECT 1 FROM event) AND NOT EXISTS (SELECT 1 FROM cipher_key)
+            AND NOT EXISTS (SELECT 1 FROM handoff_artifact)",
         [],
         |row| row.get(0),
     )?)
@@ -521,7 +538,14 @@ fn commitment(tx: &rusqlite::Connection) -> Result<Commitment, StorageError> {
             hash.update(value);
         }
     }
-    result[REGISTERED_KEYS].copy_from_slice(&hash.finalize());
+    // Without artifacts the hash is the one of earlier versions, so their anchors still match.
+    if let Some((sequence, chain)) = artifact_head(tx)? {
+        for value in [HANDOFF_CHAIN_LABEL, &sequence.to_be_bytes(), &chain] {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value);
+        }
+    }
+    result[KEYS_AND_ARTIFACTS].copy_from_slice(&hash.finalize());
     Ok(result)
 }
 
@@ -577,14 +601,6 @@ fn recovery_plan(
     )?;
     if unused {
         return Err(StorageError::AnchorMismatch);
-    }
-    // The chain walk never loads a key that only artifacts use, so check its registration here.
-    let mut statement = tx.prepare(
-        "SELECT DISTINCT key_id FROM handoff_artifact
-         WHERE key_id NOT IN (SELECT key_id FROM event)",
-    )?;
-    for id in statement.query_map([], |row| row.get::<_, String>(0))? {
-        check_registered(tx, keys, &KeyId::new(&id?)?)?;
     }
     Ok(ReanchorPlan {
         id,
@@ -665,8 +681,9 @@ impl EventLog {
     /// Stores both artifacts under one SQLite write transaction. IDs are globally unique and
     /// rows cannot be replaced, updated or removed after commit.
     ///
-    /// The anchor and the whole chain are checked first, and the anchor moves when the pair
-    /// registers a new key. Errors of both, and of the key, are those of [`Self::append`].
+    /// The anchor and both chains are checked first, and the anchor moves with the pair. Errors
+    /// of the anchor and of the key are those of [`Self::append`]. A failed SQLite commit leaves
+    /// the anchor ahead, as there, until the owner confirms the recovery.
     pub fn store_handoff_artifacts(
         &mut self,
         state_document: &HandoffArtifact,
@@ -683,6 +700,7 @@ impl EventLog {
         {
             return Err(StorageError::InvalidEvent);
         }
+        let (key_id, key) = current_key(&*self.keys)?;
         let tx = self
             .store
             .connection
@@ -700,42 +718,11 @@ impl EventLog {
             }
             None => None,
         };
-        let (key_id, key) = self.keys.current()?;
-        let new_key = register(&tx, &key_id, &key)?;
+        register(&tx, &key_id, &key)?;
         for artifact in [state_document, opening_prompt] {
-            let kind = artifact.kind.as_str();
-            let aad_fields = [
-                Some(HANDOFF_ARTIFACT_LABEL),
-                Some(artifact.artifact_id.as_str().as_bytes()),
-                Some(artifact.user_id.as_str().as_bytes()),
-                Some(kind.as_bytes()),
-                Some(artifact.created_at.as_str().as_bytes()),
-            ];
-            let sealed = cipher::encrypt_with(
-                &key_id,
-                &key,
-                &AssociatedData(&aad_fields),
-                artifact.body.as_bytes(),
-            )?;
-            tx.execute(
-                "INSERT INTO handoff_artifact
-                 (sequence, event_position, artifact_id, user_id, kind, created_at, key_id,
-                  nonce, encrypted_body)
-                 VALUES ((SELECT coalesce(max(sequence), 0) + 1 FROM handoff_artifact),
-                         (SELECT coalesce(max(position), 0) FROM event),
-                         ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    artifact.artifact_id.as_str(),
-                    artifact.user_id.as_str(),
-                    kind,
-                    artifact.created_at.as_str(),
-                    sealed.key_id.as_str(),
-                    sealed.nonce.as_slice(),
-                    sealed.bytes,
-                ],
-            )?;
+            ArtifactRow::seal(&tx, artifact, &key_id, &key)?.insert(&tx)?;
         }
-        if new_key && let Some((anchor, database)) = anchor {
+        if let Some((anchor, database)) = anchor {
             // Published under the writer lock, as in `append`.
             anchor.store(database, &commitment(&tx)?)?;
         }
@@ -743,61 +730,18 @@ impl EventLog {
         Ok(())
     }
 
-    /// Returns no row for an unknown ID or an ID owned by another user.
+    /// Returns no row for an unknown ID or an ID owned by another user. The anchor and both
+    /// chains are checked under the write lock first, so a removed row is an error, not `None`.
     pub fn read_handoff_artifact(
         &self,
         artifact_id: &CommonIdV1,
         user_id: &CommonIdV1,
     ) -> Result<Option<HandoffArtifact>, StorageError> {
-        let row: Option<EncryptedHandoffArtifact> = self
-            .store
-            .connection
-            .query_row(
-                "SELECT kind, created_at, key_id, user_id, nonce, encrypted_body
-                 FROM handoff_artifact WHERE artifact_id = ?1 AND user_id = ?2",
-                params![artifact_id.as_str(), user_id.as_str()],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((kind, created_at, key_id, stored_user, nonce, bytes)) = row else {
-            return Ok(None);
-        };
-        let kind = match kind.as_str() {
-            "state_document" => HandoffArtifactKind::StateDocument,
-            "opening_prompt" => HandoffArtifactKind::OpeningPrompt,
-            _ => return Err(StorageError::Corrupt),
-        };
-        let nonce: [u8; 24] = nonce.try_into().map_err(|_| StorageError::Corrupt)?;
-        let ciphertext = Ciphertext {
-            key_id: KeyId::new(&key_id)?,
-            nonce,
-            bytes,
-        };
-        let aad_fields = [
-            Some(HANDOFF_ARTIFACT_LABEL),
-            Some(artifact_id.as_str().as_bytes()),
-            Some(stored_user.as_bytes()),
-            Some(kind.as_str().as_bytes()),
-            Some(created_at.as_bytes()),
-        ];
-        let plaintext = cipher::decrypt(&*self.keys, &AssociatedData(&aad_fields), &ciphertext)?;
-        let body = String::from_utf8(plaintext.to_vec()).map_err(|_| StorageError::Tampered)?;
-        Ok(Some(HandoffArtifact {
-            artifact_id: artifact_id.clone(),
-            user_id: user_id.clone(),
-            kind,
-            created_at: CommonTimestampV1::new(created_at).map_err(|_| StorageError::Corrupt)?,
-            body,
-        }))
+        if self.anchor.is_some() {
+            return self
+                .read_anchored(|log, tx| read_artifact_in(tx, &*log.keys, artifact_id, user_id));
+        }
+        read_artifact_in(&self.store.connection, &*self.keys, artifact_id, user_id)
     }
 
     pub fn busy_timeout_ms(&self) -> u32 {
@@ -1291,14 +1235,7 @@ fn sealing(
     let seq = i64::try_from(event.seq.get()).map_err(|_| StorageError::InvalidEvent)?;
     // One fetch of the key material, used for the key check, the cipher and
     // the chain alike, so a provider that changes mid-append cannot split them.
-    let (key_id, key) = {
-        let (id, current) = keys.current()?;
-        let key = keys.by_id(&id)?;
-        if !cipher::same_key(&current, &key) {
-            return Err(StorageError::WrongKey);
-        }
-        (id, key)
-    };
+    let (key_id, key) = current_key(keys)?;
     Ok(Sealing {
         action_id,
         approval_id,
@@ -2091,7 +2028,8 @@ fn read_gate(
     Ok(plan.map(|plan| GateHistory { plan, events }))
 }
 
-/// Checks the whole chain on the table. Returns the row count and what it saw of `stream`.
+/// Checks the whole chain on the table, then the one of the handoff artifacts. Returns the
+/// event count and what it saw of `stream`.
 fn verify_in(
     tx: &rusqlite::Connection,
     keys: &dyn KeyProvider,
@@ -2135,6 +2073,7 @@ fn verify_in(
         }
         previous = row.chain;
     }
+    verify_artifacts_in(tx, keys, count)?;
     let count = u64::try_from(count).map_err(|_| StorageError::Corrupt)?;
     Ok((count, found))
 }
@@ -2278,21 +2217,20 @@ fn active_key(tx: &Transaction<'_>) -> Result<Option<String>, StorageError> {
 }
 
 /// Registers the key's check on first use, inside the writing transaction, or confirms the key
-/// is the active one and matches its registration. Returns whether it registered the key, which
-/// changes the commitment the caller publishes.
-fn register(tx: &Transaction<'_>, id: &KeyId, key: &SecretKey) -> Result<bool, StorageError> {
+/// is the active one and matches its registration.
+fn register(tx: &Transaction<'_>, id: &KeyId, key: &SecretKey) -> Result<(), StorageError> {
     match registered(tx, id)? {
         Some(_) if active_key(tx)?.is_some_and(|active| active != id.as_str()) => {
             Err(StorageError::WrongKey)
         }
-        Some(check) => matches_check(key, &check).map(|()| false),
+        Some(check) => matches_check(key, &check),
         None => {
             let check = cipher::key_check_with(id, key)?;
             tx.execute(
                 "INSERT INTO cipher_key (key_id, cipher, check_nonce, key_check) VALUES (?1, ?2, ?3, ?4)",
                 params![id.as_str(), CIPHER, check.nonce.to_vec(), check.bytes],
             )?;
-            Ok(true)
+            Ok(())
         }
     }
 }

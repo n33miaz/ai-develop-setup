@@ -222,7 +222,7 @@ fn tampered_key_check_is_wrong_key() {
 }
 
 /// Provider whose `current()` can be made to disagree with its own `by_id`.
-struct Flaky(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub(super) struct Flaky(pub(super) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl KeyProvider for Flaky {
     fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {

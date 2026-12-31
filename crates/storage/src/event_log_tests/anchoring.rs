@@ -328,7 +328,8 @@ fn failed_sqlite_commit_leaves_the_anchor_ahead_until_confirmed_recovery() {
             proposed_position: 1,
             position_delta: Some(-1),
             same_genesis: Some(true),
-            same_registered_keys: Some(true),
+            same_last_event: Some(false),
+            same_keys_and_artifacts: Some(true),
         }
     );
     EventLog::reanchor(&path, &config, keys("key-a", 1), &anchor, plan).unwrap();
