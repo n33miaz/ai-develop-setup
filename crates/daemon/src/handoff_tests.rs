@@ -1,10 +1,15 @@
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use ads_contracts::RecordSessionHandoffV2;
-use ads_core::handoff_document::{HandoffDocument, OpeningPrompt};
+use ads_core::handoff_document::{
+    HandoffDocument, HandoffInput, NextStep, OpeningPrompt, generate,
+};
 use ads_storage::{
     EventLog, HandoffArtifact, HandoffArtifactKind, StorageConfig, StorageError,
     anchor::AnchorStore,
@@ -29,18 +34,20 @@ impl KeyProvider for Keys {
     }
 }
 
-struct Anchor;
+#[derive(Default)]
+struct Anchor(Mutex<Option<[u8; 105]>>);
 
 impl AnchorStore for Anchor {
     fn can_create(&self) -> Result<bool, StorageError> {
-        Ok(true)
+        Ok(self.0.lock().unwrap().is_none())
     }
 
     fn read(&self, _: [u8; 32]) -> Result<Option<[u8; 105]>, StorageError> {
-        Ok(None)
+        Ok(*self.0.lock().unwrap())
     }
 
-    fn store(&self, _: [u8; 32], _: &[u8; 105]) -> Result<(), StorageError> {
+    fn store(&self, _: [u8; 32], commitment: &[u8; 105]) -> Result<(), StorageError> {
+        *self.0.lock().unwrap() = Some(*commitment);
         Ok(())
     }
 }
@@ -66,7 +73,7 @@ impl Fixture {
             &self.0.join("audit.db"),
             &StorageConfig::defaults(),
             Box::new(Keys),
-            Box::new(Anchor),
+            Box::new(Anchor::default()),
         )
         .unwrap()
     }
@@ -261,4 +268,77 @@ fn invalid_artifact_pair_never_reaches_storage() {
         storage.read_handoff_artifact(&state_id, &user()).unwrap(),
         None
     );
+}
+
+#[test]
+fn prompt_must_reference_the_exact_document() {
+    for wrong in ["state-10", "my-state-1", "state-1.old"] {
+        let fixture = Fixture::new();
+        let mut storage = fixture.open();
+        let mut chain = Vec::new();
+
+        let result = persist_handoff(
+            &mut chain,
+            record(),
+            &document("state-1"),
+            &prompt(wrong),
+            &mut storage,
+            |chain, record| {
+                chain.push(record);
+                Ok::<_, ()>(())
+            },
+        );
+
+        assert!(
+            matches!(result, Err(PersistHandoffError::InvalidArtifacts)),
+            "{wrong}"
+        );
+        assert!(chain.is_empty());
+        let state_id = CommonIdV1::new("state-1").unwrap();
+        assert_eq!(
+            storage.read_handoff_artifact(&state_id, &user()).unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
+fn generated_prompt_is_accepted() {
+    let text = || "text".to_owned();
+    let (document, prompt) = generate(&HandoffInput {
+        lineage: CommonIdV1::new("lineage-1").unwrap(),
+        current_number: 1,
+        previous_document_id: None,
+        document_id: CommonIdV1::new("state-1").unwrap(),
+        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z").unwrap(),
+        goal: text(),
+        open_work: vec![],
+        next_step: NextStep {
+            action: text(),
+            place: text(),
+            check: text(),
+        },
+        decisions: vec![],
+        rules_in_force: vec![],
+        locations: vec![],
+        recovery: text(),
+    })
+    .unwrap();
+    let fixture = Fixture::new();
+    let mut chain = Vec::new();
+
+    persist_handoff(
+        &mut chain,
+        record(),
+        &document,
+        &prompt,
+        &mut fixture.open(),
+        |chain, record| {
+            chain.push(record);
+            Ok::<_, ()>(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(chain, vec![record()]);
 }

@@ -38,10 +38,9 @@ pub fn persist_handoff<E>(
     storage: &mut PersistentEventLog,
     validate: impl FnOnce(&mut Vec<RecordSessionHandoffV2>, RecordSessionHandoffV2) -> Result<(), E>,
 ) -> Result<(), PersistHandoffError<E>> {
-    if document.document_id != record.state_document_id
-        || prompt.0.is_empty()
-        || !prompt.0.contains(document.document_id.as_str())
-    {
+    // The generated prompt quotes the ID in backticks; without them `state-1` matches `state-10`.
+    let reference = format!("`{}`", document.document_id.as_str());
+    if document.document_id != record.state_document_id || !prompt.0.contains(&reference) {
         return Err(PersistHandoffError::InvalidArtifacts);
     }
     let mut validated = chain.clone();

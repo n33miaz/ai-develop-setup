@@ -655,6 +655,9 @@ fn check_log_schema(tx: &Transaction<'_>) -> Result<(), StorageError> {
 impl EventLog {
     /// Stores both artifacts under one SQLite write transaction. IDs are globally unique and
     /// rows cannot be replaced, updated or removed after commit.
+    ///
+    /// The anchor and the whole chain are checked first, and the anchor moves when the pair
+    /// registers a new key. Errors of both, and of the key, are those of [`Self::append`].
     pub fn store_handoff_artifacts(
         &mut self,
         state_document: &HandoffArtifact,
@@ -675,15 +678,21 @@ impl EventLog {
             .store
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let anchor = match &self.anchor {
+            Some(anchor) => {
+                #[cfg(test)]
+                {
+                    self.verifications += 1;
+                }
+                let (database, version) =
+                    anchored_in(&tx, &**anchor, &*self.keys, &self.queue_reads)?;
+                self.verified_data_version = version;
+                Some((anchor, database))
+            }
+            None => None,
+        };
         let (key_id, key) = self.keys.current()?;
-        let last_key: Option<String> = tx
-            .query_row(
-                "SELECT key_id FROM event ORDER BY position DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        register(&tx, &key_id, &key, last_key.as_deref())?;
+        let new_key = register(&tx, &key_id, &key)?;
         for artifact in [state_document, opening_prompt] {
             let kind = artifact.kind.as_str();
             let aad_fields = [
@@ -701,8 +710,11 @@ impl EventLog {
             )?;
             tx.execute(
                 "INSERT INTO handoff_artifact
-                 (artifact_id, user_id, kind, created_at, key_id, nonce, encrypted_body)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (sequence, event_position, artifact_id, user_id, kind, created_at, key_id,
+                  nonce, encrypted_body)
+                 VALUES ((SELECT coalesce(max(sequence), 0) + 1 FROM handoff_artifact),
+                         (SELECT coalesce(max(position), 0) FROM event),
+                         ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     artifact.artifact_id.as_str(),
                     artifact.user_id.as_str(),
@@ -713,6 +725,10 @@ impl EventLog {
                     sealed.bytes,
                 ],
             )?;
+        }
+        if new_key && let Some((anchor, database)) = anchor {
+            // Published under the writer lock, as in `append`.
+            anchor.store(database, &commitment(&tx)?)?;
         }
         tx.commit()?;
         Ok(())
@@ -1346,17 +1362,16 @@ fn insert_row(
     if !crate::queue::within_cap(tx, kind, stream, seq, config)? {
         return Err(StorageError::QueueFull);
     }
-    let last: Option<(i64, Vec<u8>, String)> = tx
+    let last: Option<(i64, Vec<u8>)> = tx
         .query_row(
-            "SELECT position, chain, key_id FROM event ORDER BY position DESC LIMIT 1",
+            "SELECT position, chain FROM event ORDER BY position DESC LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let last_id = last.as_ref().map(|(_, _, id)| id.as_str());
-    register(tx, &key_id, &key, last_id)?;
+    register(tx, &key_id, &key)?;
     let (position, prev_chain) = match last {
-        Some((position, chain, _)) => (position + 1, chain),
+        Some((position, chain)) => (position + 1, chain),
         None => (1, genesis(tx)?),
     };
     let mut row = Row {
@@ -2234,24 +2249,41 @@ fn chain_key_of(
     }
 }
 
-/// Registers the key's check on first use, inside the append transaction, or
-/// confirms the key matches the one already registered.
-fn register(
-    tx: &Transaction<'_>,
-    id: &KeyId,
-    key: &SecretKey,
-    last_id: Option<&str>,
-) -> Result<(), StorageError> {
+/// The key that sealed the latest write, event or handoff artifact. Every other registered key
+/// is retired.
+fn active_key(tx: &Transaction<'_>) -> Result<Option<String>, StorageError> {
+    let latest = |sql: &str| -> rusqlite::Result<Option<(i64, String)>> {
+        tx.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+    };
+    let event = latest("SELECT position, key_id FROM event ORDER BY position DESC LIMIT 1")?;
+    let artifact = latest(
+        "SELECT event_position, key_id FROM handoff_artifact ORDER BY sequence DESC LIMIT 1",
+    )?;
+    // An artifact records the last event before it, so an equal position means it came later.
+    let newest = match (event, artifact) {
+        (Some(event), Some(artifact)) if event.0 > artifact.0 => Some(event),
+        (event, artifact) => artifact.or(event),
+    };
+    Ok(newest.map(|(_, key_id)| key_id))
+}
+
+/// Registers the key's check on first use, inside the writing transaction, or confirms the key
+/// is the active one and matches its registration. Returns whether it registered the key, which
+/// changes the commitment the caller publishes.
+fn register(tx: &Transaction<'_>, id: &KeyId, key: &SecretKey) -> Result<bool, StorageError> {
     match registered(tx, id)? {
-        Some(_) if last_id.is_some_and(|last| last != id.as_str()) => Err(StorageError::WrongKey),
-        Some(check) => matches_check(key, &check),
+        Some(_) if active_key(tx)?.is_some_and(|active| active != id.as_str()) => {
+            Err(StorageError::WrongKey)
+        }
+        Some(check) => matches_check(key, &check).map(|()| false),
         None => {
             let check = cipher::key_check_with(id, key)?;
             tx.execute(
                 "INSERT INTO cipher_key (key_id, cipher, check_nonce, key_check) VALUES (?1, ?2, ?3, ?4)",
                 params![id.as_str(), CIPHER, check.nonce.to_vec(), check.bytes],
             )?;
-            Ok(())
+            Ok(true)
         }
     }
 }

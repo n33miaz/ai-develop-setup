@@ -100,3 +100,251 @@ fn empty_artifact_is_rejected_without_writing_the_pair() {
         None
     );
 }
+
+fn pair(n: u32) -> (crate::HandoffArtifact, crate::HandoffArtifact) {
+    let state = artifact(
+        &format!("state-{n}"),
+        "user-a",
+        crate::HandoffArtifactKind::StateDocument,
+        "# state",
+    );
+    let prompt = artifact(
+        &format!("prompt-{n}"),
+        "user-a",
+        crate::HandoffArtifactKind::OpeningPrompt,
+        "read the state",
+    );
+    (state, prompt)
+}
+
+fn store(log: &mut EventLog, n: u32) -> Result<(), StorageError> {
+    let (state, prompt) = pair(n);
+    log.store_handoff_artifacts(&state, &prompt)
+}
+
+fn note(n: u64) -> EventEnvelopeV1 {
+    event("task/t1", n, n, serde_json::json!({}))
+}
+
+/// Opens with `key-a`, `key-b` or `key-c` as the current key and the others for reading.
+fn anchored_as(path: &Path, anchor: &MemoryAnchor, current: &str) -> EventLog {
+    let (mut current, older): (Vec<_>, Vec<_>) = [("key-a", 1), ("key-b", 2), ("key-c", 3)]
+        .into_iter()
+        .partition(|(id, _)| *id == current);
+    let keys = Keys {
+        current: current.remove(0),
+        older,
+    };
+    EventLog::open(
+        path,
+        &StorageConfig::defaults(),
+        Box::new(keys),
+        Box::new(anchor.clone()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn first_artifact_pair_of_an_empty_anchored_log_moves_the_anchor() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    let mut log = anchored_as(&path, &anchor, "key-a");
+    store(&mut log, 1).unwrap();
+    log.append(&note(1)).unwrap();
+    drop(log);
+    let mut log = anchored_as(&path, &anchor, "key-a");
+    log.append(&note(2)).unwrap();
+    assert_eq!(log.verify_chain(), Ok(2));
+
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    store(&mut anchored_as(&path, &anchor, "key-a"), 1).unwrap();
+    let mut log = anchored_as(&path, &anchor, "key-a");
+    log.append(&note(1)).unwrap();
+}
+
+#[test]
+fn artifact_pair_under_a_rotated_key_moves_the_anchor() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    anchored_as(&path, &anchor, "key-a")
+        .append(&note(1))
+        .unwrap();
+    store(&mut anchored_as(&path, &anchor, "key-b"), 1).unwrap();
+    let mut log = anchored_as(&path, &anchor, "key-b");
+    log.append(&note(2)).unwrap();
+    drop(log);
+    assert_eq!(anchored_as(&path, &anchor, "key-b").verify_chain(), Ok(2));
+}
+
+#[test]
+fn a_key_used_only_by_artifacts_stays_active_until_the_next_rotation() {
+    let path = fixture();
+    let mut log = open(&path);
+    log.append(&note(1)).unwrap();
+    drop(log);
+    let config = StorageConfig::defaults();
+    let as_key = |id, byte| EventLog::open_unanchored(&path, &config, keys(id, byte)).unwrap();
+
+    let mut log = as_key("key-b", 2);
+    store(&mut log, 1).unwrap();
+    store(&mut log, 2).unwrap();
+    // key-a sealed the last event, but key-b replaced it.
+    let mut old = as_key("key-a", 1);
+    assert_eq!(old.append(&note(2)), Err(StorageError::WrongKey));
+    assert_eq!(store(&mut old, 3), Err(StorageError::WrongKey));
+    log.append(&note(2)).unwrap();
+    store(&mut log, 3).unwrap();
+    assert_eq!(old.append(&note(3)), Err(StorageError::WrongKey));
+    assert_eq!(store(&mut old, 4), Err(StorageError::WrongKey));
+}
+
+#[test]
+fn a_replaced_key_used_only_by_artifacts_is_retired() {
+    let config = StorageConfig::defaults();
+    for replaced_by_event in [true, false] {
+        let path = fixture();
+        let as_key = |id, byte| EventLog::open_unanchored(&path, &config, keys(id, byte)).unwrap();
+        as_key("key-a", 1).append(&note(1)).unwrap();
+        store(&mut as_key("key-b", 2), 1).unwrap();
+        let mut newest = as_key("key-c", 3);
+        if replaced_by_event {
+            newest.append(&note(2)).unwrap();
+        } else {
+            store(&mut newest, 2).unwrap();
+        }
+        let next = if replaced_by_event { 3 } else { 2 };
+        let mut old = as_key("key-b", 2);
+        assert_eq!(old.append(&note(next)), Err(StorageError::WrongKey));
+        assert_eq!(store(&mut old, 3), Err(StorageError::WrongKey));
+        store(&mut newest, 3).unwrap();
+        newest.append(&note(next)).unwrap();
+    }
+}
+
+#[test]
+fn artifacts_are_refused_when_the_log_and_the_anchor_differ() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    let mut log = anchored_as(&path, &anchor, "key-a");
+    log.append(&note(1)).unwrap();
+    let before = anchor.0.lock().unwrap().commitment;
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO cipher_key VALUES ('forged', 'xchacha20poly1305', zeroblob(24), zeroblob(16))",
+            [],
+        )
+        .unwrap();
+    assert_eq!(store(&mut log, 1), Err(StorageError::AnchorMismatch));
+    assert_eq!(anchor.0.lock().unwrap().commitment, before);
+}
+
+#[test]
+fn unavailable_anchor_rolls_back_the_artifact_pair() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    let mut log = anchored_as(&path, &anchor, "key-a");
+    anchor.0.lock().unwrap().deny_writes = true;
+    assert_eq!(store(&mut log, 1), Err(StorageError::AnchorUnavailable));
+    let (state, _) = pair(1);
+    assert_eq!(
+        log.read_handoff_artifact(&state.artifact_id, &state.user_id),
+        Ok(None)
+    );
+    anchor.0.lock().unwrap().deny_writes = false;
+    store(&mut log, 1).unwrap();
+}
+
+#[test]
+fn artifact_bodies_never_reach_database_wal_or_shm() {
+    const DOCUMENT_MARKER: &str = "document-body-marker-3c71";
+    const PROMPT_MARKER: &str = "prompt-body-marker-9e04";
+    const CLEAR_ID: &str = "state-clear-marker-52ad";
+    let path = fixture();
+    let mut log = open(&path);
+    let state = artifact(
+        CLEAR_ID,
+        "user-a",
+        crate::HandoffArtifactKind::StateDocument,
+        &format!("# state\n{DOCUMENT_MARKER}"),
+    );
+    let prompt = artifact(
+        "prompt-a",
+        "user-a",
+        crate::HandoffArtifactKind::OpeningPrompt,
+        &format!("read it: {PROMPT_MARKER}"),
+    );
+    let check = |moment: &str| {
+        let all = files(&path);
+        for (suffix, bytes) in &all {
+            for marker in [DOCUMENT_MARKER, PROMPT_MARKER] {
+                assert!(
+                    !contains(bytes, marker.as_bytes()),
+                    "{marker} in audit.db{suffix} {moment}"
+                );
+            }
+        }
+        // Positive control: the same scan finds the clear artifact id.
+        assert!(
+            all.iter()
+                .any(|(_, bytes)| contains(bytes, CLEAR_ID.as_bytes())),
+            "{moment}"
+        );
+        all.into_iter()
+            .map(|(suffix, _)| suffix)
+            .collect::<Vec<_>>()
+    };
+    log.store_handoff_artifacts(&state, &prompt).unwrap();
+    assert_eq!(check("while open"), ["", "-wal", "-shm"]);
+    drop(log);
+    assert!(check("after closing").contains(&""));
+    let log = open(&path);
+    for expected in [state, prompt] {
+        assert_eq!(
+            log.read_handoff_artifact(&expected.artifact_id, &expected.user_id),
+            Ok(Some(expected))
+        );
+    }
+}
+
+#[test]
+fn artifact_rows_are_append_only_and_keep_their_order() {
+    let path = fixture();
+    let mut log = open(&path);
+    log.append(&note(1)).unwrap();
+    store(&mut log, 1).unwrap();
+    drop(log);
+    let c = Connection::open(&path).unwrap();
+    let copy = |verb: &str, sequence: &str, position: &str, id: &str| {
+        c.execute(
+            &format!(
+                "{verb} INTO handoff_artifact
+                 SELECT {sequence}, {position}, {id}, user_id, kind, created_at, key_id, nonce,
+                        encrypted_body
+                 FROM handoff_artifact WHERE sequence = 1"
+            ),
+            [],
+        )
+    };
+    for sql in [
+        "UPDATE handoff_artifact SET event_position = 0",
+        "DELETE FROM handoff_artifact",
+    ] {
+        refused(c.execute(sql, []), sql);
+    }
+    for (verb, sequence, position, id) in [
+        ("INSERT OR REPLACE", "1", "1", "'new'"),
+        ("INSERT OR REPLACE", "3", "1", "artifact_id"),
+        ("INSERT", "4", "1", "'new'"),
+        ("INSERT", "3", "0", "'new'"),
+        ("INSERT", "3", "2", "'new'"),
+    ] {
+        refused(
+            copy(verb, sequence, position, id),
+            &format!("{verb} {sequence} {position} {id}"),
+        );
+    }
+    // Control: the same copy with only valid values is accepted.
+    assert_eq!(copy("INSERT", "3", "1", "'new'").unwrap(), 1);
+}

@@ -59,7 +59,7 @@ fn insert_authenticated_rows(
     let tx = connection.transaction().unwrap();
     for id in ["key-a", "key-b"] {
         let id = KeyId::new(id).unwrap();
-        register(&tx, &id, &keys.by_id(&id).unwrap(), None).unwrap();
+        register(&tx, &id, &keys.by_id(&id).unwrap()).unwrap();
     }
     for (position, id) in (1_i64..).zip(ids) {
         let mut row = row();

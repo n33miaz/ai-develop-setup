@@ -114,14 +114,16 @@ END;
 
 const HANDOFF_ARTIFACTS_SQL: &str = r#"
 CREATE TABLE handoff_artifact (
-  artifact_id TEXT PRIMARY KEY CHECK (length(artifact_id) BETWEEN 1 AND 64),
+  sequence INTEGER PRIMARY KEY CHECK (sequence >= 1),
+  event_position INTEGER NOT NULL CHECK (event_position >= 0),
+  artifact_id TEXT NOT NULL UNIQUE CHECK (length(artifact_id) BETWEEN 1 AND 64),
   user_id TEXT NOT NULL CHECK (length(user_id) BETWEEN 1 AND 64),
   kind TEXT NOT NULL CHECK (kind IN ('state_document', 'opening_prompt')),
   created_at TEXT NOT NULL CHECK (length(created_at) BETWEEN 20 AND 27),
   key_id TEXT NOT NULL REFERENCES cipher_key(key_id),
   nonce BLOB NOT NULL CHECK (length(nonce) = 24),
   encrypted_body BLOB NOT NULL CHECK (length(encrypted_body) BETWEEN 17 AND 16777232)
-) STRICT, WITHOUT ROWID;
+) STRICT;
 CREATE TRIGGER handoff_artifact_no_update BEFORE UPDATE ON handoff_artifact
 BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 CREATE TRIGGER handoff_artifact_no_delete BEFORE DELETE ON handoff_artifact
@@ -130,7 +132,10 @@ CREATE TRIGGER handoff_artifact_no_replace BEFORE INSERT ON handoff_artifact
 BEGIN
   SELECT RAISE(ABORT, 'append-only')
   WHERE EXISTS (SELECT 1 FROM handoff_artifact
-                WHERE artifact_id = NEW.artifact_id);
+                WHERE artifact_id = NEW.artifact_id OR sequence = NEW.sequence);
+  SELECT RAISE(ABORT, 'order')
+  WHERE NEW.sequence IS NOT coalesce((SELECT max(sequence) FROM handoff_artifact), 0) + 1
+     OR NEW.event_position IS NOT coalesce((SELECT max(position) FROM event), 0);
 END;
 "#;
 
