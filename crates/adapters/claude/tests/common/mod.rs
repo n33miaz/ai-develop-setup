@@ -29,19 +29,18 @@ impl Sandbox {
         for folder in ["open/.git", "open/sub", "restricted/repo"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
+        // Small, because every call reads all of it: the test programs have tens of megabytes.
+        let compactor = root.join("compactor");
+        let _ = fs::remove_file(&compactor);
+        fs::write(&compactor, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        make_executable(&compactor);
         let sandbox = Self {
             options: vec![
                 ("--role", "executor".to_owned()),
                 ("--policy", text(&root.join("policy.toml"))),
                 ("--instructions", text(&root.join("instructions.toml"))),
-                (
-                    "--compactor",
-                    env!("CARGO_BIN_EXE_ads-compaction-hook").to_owned(),
-                ),
-                (
-                    "--compactor-sha256",
-                    sha256(env!("CARGO_BIN_EXE_ads-compaction-hook")),
-                ),
+                ("--compactor", text(&compactor)),
+                ("--compactor-sha256", sha256(&text(&compactor))),
                 ("--work-folder", text(&root.join("open"))),
             ],
             root,
@@ -121,7 +120,7 @@ impl Sandbox {
     #[track_caller]
     pub fn rewritten(&self, command: &str, cwd: &str) {
         let answer = answer(&self.call(command, cwd));
-        let compactor = env!("CARGO_BIN_EXE_ads-compaction-hook");
+        let compactor = text(&self.root.join("compactor"));
         assert_eq!(
             answer["hookSpecificOutput"]["updatedInput"]["command"],
             format!("'{compactor}' {command}")
@@ -131,6 +130,14 @@ impl Sandbox {
     #[track_caller]
     pub fn unchanged(&self, command: &str, cwd: &str, reason: &str) {
         assert_unchanged(&self.call(command, cwd), reason);
+    }
+}
+
+pub fn make_executable(_file: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(_file, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 

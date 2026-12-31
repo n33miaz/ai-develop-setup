@@ -7,14 +7,15 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::{
-    POLICY, Sandbox, answer, assert_unchanged, link, payload, replaced, run, sha256, text,
+    POLICY, Sandbox, answer, assert_unchanged, link, make_executable, payload, replaced, run,
+    sha256, text,
 };
 use serde_json::json;
 
 #[test]
 fn a_listed_command_goes_through_the_compactor_and_keeps_its_other_fields() {
     let sandbox = Sandbox::new("listed");
-    let compactor = env!("CARGO_BIN_EXE_ads-compaction-hook");
+    let compactor = sandbox.path("compactor");
     assert_eq!(
         answer(&sandbox.call("git log -20", "open")),
         json!({ "hookSpecificOutput": {
@@ -37,6 +38,7 @@ fn a_compactor_that_changed_since_the_scan_is_not_run() {
     let compactor = sandbox.path("compactor.exe");
     fs::copy(env!("CARGO_BIN_EXE_ads-compaction-hook"), &compactor).unwrap();
     sandbox.set("--compactor", &compactor);
+    sandbox.set("--compactor-sha256", &sha256(&compactor));
     let answered = answer(&sandbox.call("git status", "open"));
     assert_eq!(
         answered["hookSpecificOutput"]["updatedInput"]["command"],
@@ -114,11 +116,7 @@ fn a_file_the_system_cannot_run_is_not_a_compactor() {
 
     let script = sandbox.root.join("compactor-script");
     fs::write(&script, "#!/bin/sh\nexec \"$@\"\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&script);
     sandbox.set("--compactor", &text(&script));
     sandbox.set("--compactor-sha256", &sha256(&text(&script)));
     answer(&sandbox.call("git status", "open"));

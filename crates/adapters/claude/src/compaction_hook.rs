@@ -157,9 +157,7 @@ impl Settings {
 
     /// The program may have been replaced since the setting was enabled, as by an update.
     fn check_scanned(&self) -> Result<(), Unchanged> {
-        let binary = fs::read(&self.program).or(Err(Unchanged::Compactor))?;
-        let digest = Sha256::digest(binary);
-        let found: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let found = file_sha256(&self.program).ok_or(Unchanged::Compactor)?;
         let same = found.eq_ignore_ascii_case(&self.sha256);
         same.then_some(()).ok_or(Unchanged::Compactor)
     }
@@ -444,8 +442,9 @@ fn read_text(path: &str) -> Option<String> {
     read_file(Path::new(path))
 }
 
-/// Only a regular file. The open one is asked, because the entry may change before it is opened.
-fn read_file(path: &Path) -> Option<String> {
+/// Only a regular file, with its size. The open one is asked, because the entry may change before
+/// it is opened.
+fn open_file(path: &Path) -> Option<(fs::File, u64)> {
     let mut options = fs::File::options();
     #[cfg(unix)]
     {
@@ -465,12 +464,35 @@ fn read_file(path: &Path) -> Option<String> {
     }
     let file = options.read(true).open(path).ok()?;
     let found = file.metadata().ok()?;
-    if !found.is_file() || found.len() > MAX_BYTES {
+    found.is_file().then_some((file, found.len()))
+}
+
+fn read_file(path: &Path) -> Option<String> {
+    let (file, size) = open_file(path)?;
+    if size > MAX_BYTES {
         return None;
     }
     let mut text = String::new();
     file.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= MAX_BYTES).then_some(text)
+}
+
+/// SHA-256, in hex. One byte past the size is enough to tell a file that grows from the scanned one.
+fn file_sha256(path: &Path) -> Option<String> {
+    let (file, size) = open_file(path)?;
+    let mut file = file.take(size.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut block = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&block[..read]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let digest = hasher.finalize();
+    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn restricted_folders(instructions: &str) -> Result<Vec<String>, Unchanged> {
