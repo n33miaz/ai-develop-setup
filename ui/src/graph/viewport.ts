@@ -131,8 +131,9 @@ export function fitViewportToPoints(
     }
   }
 
-  const scaleX = (canvasWidth - 2 * padding) / width
-  const scaleY = (canvasHeight - 2 * padding) / height
+  // A flat axis does not constrain the scale, and dividing by it can yield NaN.
+  const scaleX = width === 0 ? Infinity : (canvasWidth - 2 * padding) / width
+  const scaleY = height === 0 ? Infinity : (canvasHeight - 2 * padding) / height
   let scale = Math.min(scaleX, scaleY)
 
   // Clamp to limits

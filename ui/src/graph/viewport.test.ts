@@ -229,6 +229,17 @@ describe('fitViewportToPoints', () => {
     expect(viewport.scale).toBeGreaterThanOrEqual(0.2)
   })
 
+  it.each([
+    ['vertical', { x: 0, y: 100 }, 40, 600],
+    ['horizontal', { x: 100, y: 0 }, 600, 40],
+  ])('ignores the flat axis of %s points when padding fills it', (_, end, width, height) => {
+    const viewport = fitViewportToPoints([{ x: 0, y: 0 }, end], width, height)
+
+    expect(viewport.scale).toBeCloseTo(5.6)
+    expect(Number.isFinite(viewport.x)).toBe(true)
+    expect(Number.isFinite(viewport.y)).toBe(true)
+  })
+
   it('does not mutate input points', () => {
     const points: Point[] = [
       { x: 0, y: 0 },
