@@ -4,7 +4,7 @@
 
 use crate::settings_key::{KeyError, add_key, remove_key};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_REGISTRY: &str = include_str!("../../../defaults/integrations.toml");
 
@@ -23,6 +23,9 @@ pub struct Integration {
     pub remote_data: String,
     /// How the tool's telemetry is turned off, that it cannot be, or "Unknown: ...".
     pub telemetry: String,
+    /// Variables that turn telemetry off; empty when there is no such switch.
+    #[serde(default)]
+    pub telemetry_off_env: BTreeMap<String, String>,
     pub maintenance_notice: String,
 }
 
@@ -51,6 +54,16 @@ impl Registry {
                     "telemetry of {:?} is empty: describe how to disable it or say it is unknown",
                     item.id
                 ));
+            }
+            let is_name = |name: &str| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            };
+            let valid = |(name, value): (&String, &String)| is_name(name) && !value.is_empty();
+            if !item.telemetry_off_env.iter().all(valid) {
+                return Err(format!("invalid telemetry_off_env of {:?}", item.id));
             }
         }
         Ok(registry)
@@ -137,9 +150,11 @@ pub enum Decision {
     NeedsAcknowledgement {
         disclosures: Vec<String>,
     },
-    /// Allowed; the user accepted these `disclosures`.
+    /// Allowed; the user accepted these `disclosures`. The caller sets `env` on every
+    /// process of the tool while it stays enabled, and writes it to no file.
     Enable {
         disclosures: Vec<String>,
+        env: BTreeMap<String, String>,
     },
     Blocked(Vec<Blocker>),
 }
@@ -222,7 +237,10 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if req.acknowledged != disclosures {
         return Decision::NeedsAcknowledgement { disclosures };
     }
-    Decision::Enable { disclosures }
+    Decision::Enable {
+        disclosures,
+        env: item.telemetry_off_env.clone(),
+    }
 }
 
 const STATUS_LINE_KEY: &[&str] = &["statusLine"];
@@ -239,6 +257,8 @@ pub enum StatusLineEnable {
     /// and must not remove it later.
     Enable {
         disclosures: Vec<String>,
+        /// Same meaning as in [`Decision::Enable`].
+        env: BTreeMap<String, String>,
         document: Option<String>,
     },
     Blocked(Vec<Blocker>),
@@ -274,8 +294,9 @@ pub fn enable_status_line(
         Decision::NeedsAcknowledgement { disclosures } => {
             StatusLineEnable::NeedsAcknowledgement { disclosures }
         }
-        Decision::Enable { disclosures } => StatusLineEnable::Enable {
+        Decision::Enable { disclosures, env } => StatusLineEnable::Enable {
             disclosures,
+            env,
             document: changed,
         },
     })
@@ -398,7 +419,8 @@ maintenance_notice = ""
         assert_eq!(
             accept(&reg(), &req("a", "1.0.0")),
             Decision::Enable {
-                disclosures: vec!["sends queries".into(), "set A_OFF=1".into()]
+                disclosures: vec!["sends queries".into(), "set A_OFF=1".into()],
+                env: BTreeMap::new()
             }
         );
     }
@@ -469,7 +491,8 @@ maintenance_notice = ""
         assert_eq!(
             accept(&reg(), &req("s1", "2.0.0")),
             Decision::Enable {
-                disclosures: vec!["none to disable".into()]
+                disclosures: vec!["none to disable".into()],
+                env: BTreeMap::new()
             }
         );
     }
@@ -485,7 +508,7 @@ maintenance_notice = ""
             ("ccstatusline", "login token"),
             ("vibe-kanban", "npm and GitHub"),
         ] {
-            let Decision::Enable { disclosures } = accept(&registry, &req(id, "1.0.0")) else {
+            let Decision::Enable { disclosures, .. } = accept(&registry, &req(id, "1.0.0")) else {
                 panic!("{id} should be enabled once pinned and scanned");
             };
             assert!(disclosures.iter().any(|d| d.contains(expected)), "{id}");
