@@ -28,6 +28,7 @@ import type { CommandHarnessListResponseV2 } from '../../../contracts/generated/
 
 export type { EventRoutingProposedV2 } from '../../../contracts/generated/ts/event.routing.proposed.v2'
 export type { RecordUsageEventV1 } from '../../../contracts/generated/ts/record.usage_event.v1'
+export type { RecordGraphV1 } from '../../../contracts/generated/ts/record.graph.v1'
 
 export type { CommandRequestV1 } from '../../../contracts/generated/ts/command.request.v1'
 export type { CommandResponseV2 } from '../../../contracts/generated/ts/command.response.v2'
