@@ -47,6 +47,7 @@ struct Raw {
     max_ciphertext_bytes: i64,
     oversized_room_bytes: i64,
     max_frames_per_receive: i64,
+    allow_approvals: bool,
 }
 
 /// Validated relay adapter settings.
@@ -55,6 +56,7 @@ pub struct RelayConfig {
     max_ciphertext_bytes: usize,
     oversized_room_bytes: usize,
     max_frames_per_receive: NonZeroUsize,
+    allow_approvals: bool,
 }
 
 impl RelayConfig {
@@ -67,14 +69,17 @@ impl RelayConfig {
         for key in table.keys() {
             if !matches!(
                 key.as_str(),
-                "max_ciphertext_bytes" | "oversized_room_bytes" | "max_frames_per_receive"
+                "max_ciphertext_bytes"
+                    | "oversized_room_bytes"
+                    | "max_frames_per_receive"
+                    | "allow_approvals"
             ) {
                 return Err(invalid(key.as_str(), "is not a relay setting"));
             }
         }
         let raw: Raw = toml::Value::Table(table)
             .try_into()
-            .map_err(|_| invalid("relay", "every setting must be an integer"))?;
+            .map_err(|_| invalid("relay", "a setting has the wrong type"))?;
         Ok(Self {
             max_ciphertext_bytes: bounded(
                 "max_ciphertext_bytes",
@@ -95,6 +100,7 @@ impl RelayConfig {
                 MAX_FRAMES_CEILING,
             )?)
             .ok_or_else(|| invalid("max_frames_per_receive", "must be at least 1"))?,
+            allow_approvals: raw.allow_approvals,
         })
     }
 
@@ -108,6 +114,10 @@ impl RelayConfig {
 
     pub fn max_frames_per_receive(&self) -> NonZeroUsize {
         self.max_frames_per_receive
+    }
+
+    pub fn allow_approvals(&self) -> bool {
+        self.allow_approvals
     }
 }
 
@@ -138,6 +148,7 @@ mod tests {
         assert_eq!(config.max_ciphertext_bytes(), 65_536);
         assert_eq!(config.max_frames_per_receive().get(), 64);
         assert_eq!(config.oversized_room_bytes(), 1_048_576);
+        assert!(!config.allow_approvals());
     }
 
     #[test]
@@ -184,6 +195,8 @@ mod tests {
     #[test]
     fn wrong_types_and_bad_syntax_are_refused() {
         assert!(RelayConfig::from_toml("max_frames_per_receive = \"8\"").is_err());
+        assert!(RelayConfig::from_toml("allow_approvals = \"true\"").is_err());
+        assert!(RelayConfig::from_toml("allow_approvals = 1").is_err());
         assert!(RelayConfig::from_toml("max_frames_per_receive =").is_err());
     }
 }
