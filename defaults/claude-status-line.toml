@@ -3,5 +3,4 @@
 enabled = true
 # Precisa estar no PATH e rodar igual no Git Bash e no PowerShell.
 command = "ads-status-line"
-# Papel de defaults/handoff-budget.toml cujos limites a linha mostra; vai no comando como --role.
-role = "interactive"
+# Sem role, vale o de defaults/status-line.toml; defina aqui só para esta ferramenta ter outro.

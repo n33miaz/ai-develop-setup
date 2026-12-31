@@ -5,3 +5,4 @@ enabled = true
 command = "ads-status-line"
 # true mantém a linha nativa, que fica quando o comando não imprime nada.
 stack_with_default = true
+# Sem role, vale o de defaults/status-line.toml; defina aqui só para esta ferramenta ter outro.
