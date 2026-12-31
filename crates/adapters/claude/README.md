@@ -61,7 +61,8 @@ lida em 25/12/2026.
 `ads-compaction-hook` é o programa do hook `PreToolUse` da
 [compactação de saída](../fs/README.md#compactação-de-saída). Lê a chamada no stdin,
 consulta [`decide`](../../core/README.md#compactação-de-saída-de-comandos) e, se a
-política deixar, responde com o mesmo comando precedido do compactador configurado.
+política deixar, responde com `'<programa>' <comando> || <comando>`: o compactador configurado
+roda o comando, e o original só roda se o compactador sair com erro.
 Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 
 | Opção (todas obrigatórias) | Valor |
@@ -118,13 +119,21 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   ([lista](src/compaction_hook.rs)), ou `XDG_CONFIG_HOME` com valor diferente de
   `$HOME/.config`.
 - **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
-  do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
-  regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
-  opção precisa repetir as regras com o compactador.
+  do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito, e uma regra
+  de negar ou de perguntar vale quando qualquer subcomando casa com ela
+  ([hooks](https://code.claude.com/docs/en/hooks#pretooluse-decision-control),
+  [comandos compostos](https://code.claude.com/docs/en/permissions#compound-commands)). Por isso
+  o comando original fica inteiro depois do `||`: a regra escrita para ele continua valendo,
+  venha de onde vier (usuário, projeto, local, gerenciada, linha de comando ou sessão), sem que
+  o hook leia configuração nenhuma. Uma regra de permitir não cobre o compactador, que pede
+  confirmação ou uma regra própria.
+- **Quando o comando falha.** Um `git log` que falha por si mesmo roda duas vezes, e o erro
+  aparece duas vezes; os comandos da lista só leem.
 - **Limites.** A conferência descreve a árvore no momento da resposta: um processo que muda a
   árvore enquanto o comando roda fica fora dela. Da configuração do `git`, só a do repositório é
-  lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
-  real: a referência não descreve esse caso.
+  lida; a global não é. As regras de permissão sobre o comando reescrito seguem a documentação
+  da ferramenta e ainda não foram exercitadas numa sessão real. No modo automático, a ferramenta
+  pode negar o comando reescrito.
 
 ## Tamanho das saídas
 

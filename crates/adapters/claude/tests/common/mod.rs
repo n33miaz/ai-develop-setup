@@ -123,7 +123,7 @@ impl Sandbox {
         let compactor = text(&self.root.join("compactor"));
         assert_eq!(
             answer["hookSpecificOutput"]["updatedInput"]["command"],
-            format!("'{compactor}' {command}")
+            format!("'{compactor}' {command} || {command}")
         );
     }
 
