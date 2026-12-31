@@ -32,6 +32,7 @@ import { readOnlyRemoteClient } from './api/remoteReadOnly'
 
 import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
+import { OfflineNotice } from './components/OfflineNotice'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { CommandRefusal, queueApprovals } from './api/queueApprovals'
 import { usageApi } from './api/usage'
@@ -881,6 +882,9 @@ export function App({
         </p>
       )}
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
+      {readOnly && (
+        <OfflineNotice state={connection} generation={generation} className={styles.notice} />
+      )}
       <UpdateNotice className={styles.notice} />
       <InboxCounts counts={live ? inboxCounts : (sample?.sampleInbox ?? null)} />
       <UsagePanel
