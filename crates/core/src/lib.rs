@@ -30,6 +30,7 @@ pub mod queue;
 pub mod refusal;
 pub mod role_check;
 pub mod routing;
+pub mod session_name;
 pub mod settings_key;
 pub mod settings_key_toml;
 pub mod spend;
