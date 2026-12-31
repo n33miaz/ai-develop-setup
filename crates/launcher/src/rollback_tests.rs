@@ -430,3 +430,24 @@ fn a_journal_without_version_records_gives_no_previous_version() {
     assert!(error.contains("no previous version"), "{error}");
     assert_eq!(current(&data).as_deref(), Some(V2));
 }
+
+#[test]
+fn a_rollback_resumes_a_journal_with_a_cut_record() {
+    let data = two_versions();
+    rollback(&data, true, false).unwrap();
+    let config = config();
+    let path = data_of(&data)
+        .join(&config.install_dir_relative)
+        .join(&config.apply_journal_file);
+    let text = journal_text(&data);
+    let cut = &text[..text.len() - 10];
+    fs::write(&path, cut).unwrap();
+    let preview = rollback(&data, false, true).unwrap();
+    assert_eq!(preview, [format!("rollback: would_run ({V1})")]);
+    assert_eq!(journal_text(&data), cut);
+
+    let lines = rollback(&data, true, false).unwrap();
+
+    assert_eq!(lines, [format!("rollback: already_done ({V1})")]);
+    assert_eq!(current(&data).as_deref(), Some(V1));
+}

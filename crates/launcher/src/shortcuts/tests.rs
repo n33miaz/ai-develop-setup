@@ -289,3 +289,54 @@ fn repeated_execution_produces_the_same_shortcut_and_removal_plan() {
     assert_eq!(first_removal, second_removal);
     assert_eq!(first_removal.remove.len(), 2);
 }
+
+/// A replacement stays under way after its creation fails, whenever the process stops, and ends
+/// when the shortcut exists or could not be removed.
+#[test]
+fn a_failed_creation_keeps_the_replacement_under_way_only_while_the_shortcut_is_missing() {
+    use crate::{
+        journal::{self, Outcome},
+        supervisor::tests::TestDir,
+    };
+    let dir = TestDir::new();
+    let folder = journal::open(&dir.0).unwrap();
+    let file = "journal.jsonl";
+    let link = Shortcut {
+        location: ShortcutLocation::StartMenu,
+        path: dir.0.join("tool.lnk"),
+        target: dir.0.join("launcher.exe"),
+    };
+    let step = link.step_id();
+    let record = |outcome, detail: &str| {
+        journal::append(&folder, file, &step, outcome, Some(detail)).unwrap();
+    };
+    let under_way = || replacement_under_way(&Locked::open(&folder, file).unwrap(), &step);
+    // What the creation does when it fails.
+    let creation_fails = || {
+        let journal = Locked::open(&folder, file).unwrap();
+        let detail = creation_failure(&journal, &link, "disk full");
+        journal
+            .append(&step, Outcome::Failed, Some(&detail))
+            .unwrap();
+    };
+
+    creation_fails();
+    assert!(!under_way(), "no replacement had started");
+    record(Outcome::Done, "receipt");
+    record(Outcome::Failed, REPLACING);
+    for _ in 0..2 {
+        creation_fails();
+        assert!(under_way());
+    }
+    record(Outcome::Done, "receipt 2");
+    assert!(!under_way());
+
+    record(Outcome::Failed, REPLACING);
+    record(Outcome::Failed, "access denied");
+    assert!(!under_way(), "the shortcut was not removed");
+
+    record(Outcome::Failed, REPLACING);
+    std::fs::write(&link.path, b"a file of the user").unwrap();
+    creation_fails();
+    assert!(!under_way(), "a later deletion is the user's");
+}

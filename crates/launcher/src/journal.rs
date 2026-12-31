@@ -12,6 +12,9 @@ use ads_private_dir::ControlDir;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u64 = 1;
+/// Step of the line that keeps, as its detail, the bytes of a record cut in the middle of its
+/// write. It is never completed, so it takes no part in any plan.
+const CUT_RECORD: &str = "cut_record";
 
 #[cfg(test)]
 std::thread_local! {
@@ -63,7 +66,7 @@ impl Outcome {
 }
 
 /// One line of the journal.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     schema_version: u64,
@@ -102,9 +105,18 @@ impl Journal {
         }))
     }
 
+    /// The same without a last record cut in the middle of its write.
+    fn read_resumable(dir: &ControlDir, file: &str) -> io::Result<Option<Self>> {
+        let mut journal = Self::read(dir, file)?;
+        if let Some(journal) = &mut journal {
+            journal.bytes.truncate(complete_len(&journal.bytes));
+        }
+        Ok(journal)
+    }
+
     /// See `completed`.
     pub(crate) fn completed(&self) -> io::Result<Vec<String>> {
-        let steps = parse(&self.path, &self.bytes)?;
+        let steps = completions(lines(&self.path, &self.bytes)?);
         Ok(steps.into_iter().map(|entry| entry.step).collect())
     }
 
@@ -134,6 +146,44 @@ pub(crate) fn completion_details(
         || Ok(Vec::new()),
         |journal| journal.completion_details(step),
     )
+}
+
+/// `completed` for a run that resumes, or previews one: a last record cut in the middle of its
+/// write, which `Locked::open` sets aside, counts as not written.
+pub(crate) fn resumable_completed(dir: &ControlDir, file: &str) -> io::Result<Vec<String>> {
+    Journal::read_resumable(dir, file)?
+        .map_or_else(|| Ok(Vec::new()), |journal| journal.completed())
+}
+
+/// `completion_details`, reading the journal as `resumable_completed` does.
+pub(crate) fn resumable_details(
+    dir: &ControlDir,
+    file: &str,
+    step: &str,
+) -> io::Result<Vec<String>> {
+    Journal::read_resumable(dir, file)?.map_or_else(
+        || Ok(Vec::new()),
+        |journal| journal.completion_details(step),
+    )
+}
+
+/// Sets aside a last record cut in the middle of its write, as `Locked::open` does. Without one,
+/// or without a journal, nothing is written.
+pub(crate) fn recover(dir: &ControlDir, file: &str) -> io::Result<()> {
+    match Journal::read(dir, file)? {
+        Some(journal) if complete_len(&journal.bytes) < journal.bytes.len() => {
+            Locked::open(dir, file).map(drop)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// How many of `bytes` belong to lines whose write reached the line break.
+fn complete_len(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |end| end + 1)
 }
 
 fn activation_history(path: &Path, bytes: &[u8], step: &str) -> io::Result<Vec<String>> {
@@ -204,12 +254,16 @@ pub(crate) struct Locked<'a> {
     dir: &'a ControlDir,
     path: PathBuf,
     file: LockedFile,
+    /// Every line found when the lock was taken.
+    entries: Vec<Entry>,
     completed: Vec<Entry>,
     receipts: Vec<(String, String)>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl<'a> Locked<'a> {
+    /// A last record cut in the middle of its write is set aside once every line before it was
+    /// accepted; damage in any other line refuses the journal and leaves it as it is.
     pub(crate) fn open(dir: &'a ControlDir, file: &str) -> io::Result<Self> {
         // Checks owner and access before the file is opened for writing; its content is read only
         // under the lock, since Windows refuses to read bytes another writer has locked.
@@ -231,14 +285,52 @@ impl<'a> Locked<'a> {
         let mut bytes = Vec::new();
         journal.read_to_end(&mut bytes)?;
         let path = dir.path().join(file);
-        let completed = parse(&path, &bytes)?;
+        let (complete, cut) = bytes.split_at(complete_len(&bytes));
+        let mut entries = lines(&path, complete)?;
+        if !cut.is_empty() {
+            entries.push(set_aside(&mut journal, complete.len() as u64, cut)?);
+        }
         Ok(Self {
             dir,
             path,
             file: journal,
-            completed,
-            receipts: receipts(&bytes),
+            completed: completions(entries.clone()),
+            receipts: receipts(&entries),
+            entries,
         })
+    }
+
+    /// The detail of the latest line of `step`, whatever its outcome.
+    pub(crate) fn latest_detail(&self, step: &str) -> Option<&str> {
+        let latest = self.entries.iter().rev().find(|entry| entry.step == step)?;
+        latest.detail.as_deref()
+    }
+
+    /// What was written of the records set aside since the latest line of `step`.
+    fn cut_records(&self, step: &str) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .rev()
+            .take_while(move |entry| entry.step != step)
+            .filter(|entry| entry.step == CUT_RECORD)
+            .filter_map(|entry| entry.detail.as_deref())
+    }
+
+    /// Whether any record was set aside since the latest line of `step`.
+    pub(crate) fn has_cut_record(&self, step: &str) -> bool {
+        self.cut_records(step).next().is_some()
+    }
+
+    /// Whether a record set aside since the latest line of `step` can be this one: what was
+    /// written of it is how its line starts.
+    pub(crate) fn may_have_cut(&self, step: &str, outcome: Outcome, detail: &str) -> bool {
+        let Ok(line) = record_line(step, outcome, Some(detail)) else {
+            return false;
+        };
+        self.cut_records(step)
+            // The cut may have split a character, which was kept as a replacement one.
+            .map(|cut| cut.trim_end_matches(char::REPLACEMENT_CHARACTER))
+            .any(|cut| !cut.is_empty() && line.starts_with(cut.as_bytes()))
     }
 
     /// `None` when `step` is not completed; `Some(detail)` with the latest completion's detail.
@@ -289,21 +381,9 @@ impl<'a> Locked<'a> {
             ));
         }
         let journal = &mut self.file;
-        let mut line = serde_json::to_vec(&Entry {
-            schema_version: SCHEMA_VERSION,
-            step: step.to_owned(),
-            outcome,
-            detail: detail.map(str::to_owned),
-        })?;
-        line.push(b'\n');
+        let line = record_line(step, outcome, detail)?;
         let start = journal.stream_position()?;
-        let write_line = |file: &mut File| file.write_all(&line);
-        #[cfg(test)]
-        let write_line = |file: &mut File| match PARTIAL_WRITE_FAILURE.take() {
-            Some(error) => file.write_all(&line[..line.len() / 2]).and(Err(error)),
-            None => write_line(file),
-        };
-        if let Err(error) = write_line(journal) {
+        if let Err(error) = write_line(journal, &line) {
             // Half a line would make every later read refuse the whole journal.
             return Err(match truncate(journal, start) {
                 Ok(()) => error,
@@ -322,6 +402,52 @@ impl<'a> Locked<'a> {
     }
 }
 
+fn record_line(step: &str, outcome: Outcome, detail: Option<&str>) -> io::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(&Entry {
+        schema_version: SCHEMA_VERSION,
+        step: step.to_owned(),
+        outcome,
+        detail: detail.map(str::to_owned),
+    })?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+fn write_line(file: &mut File, line: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(error) = PARTIAL_WRITE_FAILURE.take() {
+        return file.write_all(&line[..line.len() / 2]).and(Err(error));
+    }
+    file.write_all(line)
+}
+
+/// Replaces the `cut` record at `start`, the end of the locked journal, with a line that keeps
+/// its bytes. When that line cannot be written the journal gets the cut record back.
+fn set_aside(journal: &mut File, start: u64, cut: &[u8]) -> io::Result<Entry> {
+    let kept = String::from_utf8_lossy(cut);
+    let line = record_line(CUT_RECORD, Outcome::Failed, Some(&kept))?;
+    journal.seek(io::SeekFrom::Start(start))?;
+    // The line holds the cut record, so it is longer and covers all of it.
+    if let Err(error) = write_line(journal, &line).and_then(|()| journal.sync_all()) {
+        let restored = truncate(journal, start)
+            .and_then(|()| journal.write_all(cut))
+            .and_then(|()| journal.sync_all());
+        return Err(match restored {
+            Ok(()) => error,
+            Err(undo) => io::Error::new(
+                error.kind(),
+                format!("{error}; the incomplete line could not be put back: {undo}"),
+            ),
+        });
+    }
+    Ok(Entry {
+        schema_version: SCHEMA_VERSION,
+        step: CUT_RECORD.to_owned(),
+        outcome: Outcome::Failed,
+        detail: Some(kept.into_owned()),
+    })
+}
+
 /// Cuts the locked journal back to `end`, where the next line will be written.
 fn truncate(journal: &mut File, end: u64) -> io::Result<()> {
     journal.set_len(end)?;
@@ -337,25 +463,21 @@ pub(crate) fn remaining<'a>(plan: &[&'a str], completed: &[String]) -> Vec<&'a s
         .collect()
 }
 
-/// Reads the history of a journal that `parse` already accepted.
-fn receipts(bytes: &[u8]) -> Vec<(String, String)> {
-    let mut receipts = Vec::new();
-    for entry in bytes
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
-        .filter(|entry| entry.outcome.completes())
-    {
-        match entry.detail {
-            Some(detail) => receipts.push((entry.step, detail)),
+fn receipts(entries: &[Entry]) -> Vec<(String, String)> {
+    let mut receipts: Vec<(String, String)> = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.outcome.completes()) {
+        match &entry.detail {
+            Some(detail) => receipts.push((entry.step.clone(), detail.clone())),
             None => receipts.retain(|(step, _)| *step != entry.step),
         }
     }
     receipts
 }
 
-fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
+/// The latest completion of each step that no later result undid.
+fn completions(entries: Vec<Entry>) -> Vec<Entry> {
     let mut steps: Vec<Entry> = Vec::new();
-    for entry in lines(path, bytes)? {
+    for entry in entries {
         let known = steps.iter().position(|done| done.step == entry.step);
         match (entry.outcome.completes(), known) {
             (true, None) => steps.push(entry),
@@ -366,7 +488,7 @@ fn parse(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
             _ => {}
         }
     }
-    Ok(steps)
+    steps
 }
 
 /// Every line of the journal in order, each checked; an unusable line refuses the whole file.
@@ -375,34 +497,40 @@ fn lines(path: &Path, bytes: &[u8]) -> io::Result<Vec<Entry>> {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "installation journal {} line {line} {reason}; nothing was skipped: move the \
-                 file elsewhere to run every step again",
+                "installation journal {} line {line} {reason}",
                 path.display()
             ),
         )
+    };
+    let damaged = |line: usize, reason: &str| {
+        let advice = "nothing was skipped: move the file elsewhere to run every step again";
+        refuse(line, &format!("{reason}; {advice}"))
     };
     let mut entries = Vec::new();
     // An empty file is what an interrupted first append leaves: no step is recorded.
     for (index, line) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
         let number = index + 1;
         let Some(line) = line.strip_suffix(b"\n") else {
-            return Err(refuse(number, "is incomplete"));
+            return Err(refuse(
+                number,
+                "is incomplete; run the installation again to set it aside and resume",
+            ));
         };
         let value: serde_json::Value =
-            serde_json::from_slice(line).map_err(|_| refuse(number, "is corrupt"))?;
+            serde_json::from_slice(line).map_err(|_| damaged(number, "is corrupt"))?;
         match value
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
         {
             Some(SCHEMA_VERSION) => {}
-            Some(_) => return Err(refuse(number, "has an unknown schema version")),
-            None => return Err(refuse(number, "is corrupt")),
+            Some(_) => return Err(damaged(number, "has an unknown schema version")),
+            None => return Err(damaged(number, "is corrupt")),
         }
         // Parsed from the bytes again so that a repeated field is refused.
         let entry: Entry =
-            serde_json::from_slice(line).map_err(|_| refuse(number, "is corrupt"))?;
+            serde_json::from_slice(line).map_err(|_| damaged(number, "is corrupt"))?;
         if entry.step.is_empty() {
-            return Err(refuse(number, "is corrupt"));
+            return Err(damaged(number, "is corrupt"));
         }
         entries.push(entry);
     }

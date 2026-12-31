@@ -189,3 +189,20 @@ fn updated_installation_remains_compatible_with_installer_resume() {
         "{resumed:?}"
     );
 }
+
+#[test]
+fn an_update_resumes_a_journal_with_a_cut_record() {
+    let data = TestDir::new();
+    seed_install(&data, V1, b"daemon one");
+    let cfg = config();
+    let path = data_of(&data)
+        .join(&cfg.install_dir_relative)
+        .join(&cfg.apply_journal_file);
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, &text[..text.len() - 10]).unwrap();
+
+    let line = update(&data, &package_of(V2, b"daemon two")).unwrap();
+
+    assert_eq!(line, format!("update: done ({V1} -> {V2})"));
+    assert_eq!(activation_history(&data), [V1, V2]);
+}

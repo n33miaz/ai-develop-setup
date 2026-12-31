@@ -180,7 +180,7 @@ fn digest(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 thread_local! {
-    static WRITE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static WRITE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn write_link(file: &mut File, bytes: &[u8]) -> io::Result<()> {
@@ -279,12 +279,45 @@ fn publish(folder: &File, path: &Path, bytes: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
+/// The receipt of the shortcut on disk when the record of its creation was cut in the middle of
+/// its write: what is left of that record agrees with the file, and the file is the planned link.
+fn cut_receipt(
+    shortcut: &Shortcut,
+    journal: &journal::Locked,
+    resolved_path: &Path,
+) -> io::Result<Option<String>> {
+    let step = shortcut.step_id();
+    if !journal.has_cut_record(&step) {
+        return Ok(None);
+    }
+    let Some(destination) = resolved_path.to_str() else {
+        return Ok(None);
+    };
+    let Some((identity, hash)) = inspect(resolved_path)? else {
+        return Ok(None);
+    };
+    let receipt = format!("{identity}{hash}:{destination}");
+    let created = journal.may_have_cut(&step, Outcome::Done, &receipt)
+        && crate::doctor::shortcut_target(resolved_path).as_ref() == Some(&shortcut.target);
+    Ok(created.then_some(receipt))
+}
+
+/// Whether the shortcut exists and only the record of its creation is missing.
+pub(crate) fn awaits_receipt(shortcut: &Shortcut, journal: &journal::Locked) -> bool {
+    open_shortcut_folder(shortcut, false)
+        .and_then(|(_parents, path)| cut_receipt(shortcut, journal, &path))
+        .is_ok_and(|receipt| receipt.is_some())
+}
+
 fn ensure(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<Ensured> {
     let (parents, resolved_path) = open_shortcut_folder(shortcut, true)?;
     let destination = resolved_path
         .to_str()
         .ok_or_else(|| io::Error::other("shortcut destination is not valid Unicode"))?;
     let step = shortcut.step_id();
+    if let Some(receipt) = cut_receipt(shortcut, journal, &resolved_path)? {
+        return Ok(Ensured::Confirmed(receipt));
+    }
     let latest = journal.completed_detail(&step);
     let recorded = receipts_for(journal, &step, destination);
     if latest == Some(None) {
@@ -333,7 +366,7 @@ pub(crate) fn apply(
             .map(|()| Outcome::Done)
             .map_err(StepError::JournalAfterDone),
         Err(reason) => {
-            let detail = reason.to_string();
+            let detail = super::creation_failure(&journal, shortcut, &reason.to_string());
             let journal_error = journal.append(&step, Outcome::Failed, Some(&detail)).err();
             Err(StepError::Step {
                 reason,
@@ -512,6 +545,61 @@ mod tests {
             fixture.link.target
         );
         assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    /// Cuts the last record of the journal to its first `length` bytes, or to all but its line
+    /// break when it is shorter.
+    fn cut_last_record(fixture: &Fixture, length: usize) {
+        let text = fixture.journal();
+        let start = text[..text.len() - 1].rfind('\n').map_or(0, |end| end + 1);
+        let end = (start + length).min(text.len() - 1);
+        fs::write(
+            fixture.control.path().join("journal.jsonl"),
+            &text.as_bytes()[..end],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_shortcut_whose_record_was_cut_gets_its_receipt() {
+        // Before the step, inside the receipt, and right before the line break.
+        for length in [1, 40, 120, usize::MAX] {
+            let fixture = Fixture::new();
+            assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+            let bytes = fs::read(&fixture.link.path).unwrap();
+            cut_last_record(&fixture, length);
+
+            assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone, "{length}");
+
+            assert_eq!(fs::read(&fixture.link.path).unwrap(), bytes);
+            let journal = fixture.journal();
+            assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone);
+            assert_eq!(fixture.journal(), journal);
+            let removed = remove(&fixture.link, &fixture.control, "journal.jsonl").unwrap();
+            assert_eq!(removed, Removal::Removed);
+        }
+    }
+
+    #[test]
+    fn a_cut_record_does_not_vouch_for_another_file() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        cut_last_record(&fixture, 1);
+        // Another link of the user, under the same name.
+        let other = link_bytes(&fixture.link.target.with_file_name("other.exe")).unwrap();
+        fs::write(&fixture.link.path, &other).unwrap();
+        assert!(fixture.apply().is_err());
+        assert_eq!(fs::read(&fixture.link.path).unwrap(), other);
+
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        cut_last_record(&fixture, usize::MAX);
+        // The planned link, but not the file whose receipt was being written.
+        let mut changed = fs::read(&fixture.link.path).unwrap();
+        changed.extend([0; 4]);
+        fs::write(&fixture.link.path, &changed).unwrap();
+        assert!(fixture.apply().is_err());
+        assert_eq!(fs::read(&fixture.link.path).unwrap(), changed);
     }
 
     #[test]

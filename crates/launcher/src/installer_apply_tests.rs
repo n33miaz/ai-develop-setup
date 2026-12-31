@@ -489,16 +489,72 @@ fn a_journal_of_another_plan_is_refused_and_nothing_changes() {
 }
 
 #[test]
-fn an_unfinished_last_line_is_refused_and_nothing_changes() {
+fn a_run_cut_in_the_middle_of_a_record_is_finished_by_the_next_one() {
     let dir = TestDir::new();
     let content = done_line("install_folder") + "{\"schema_version\":1,";
     let root = seeded(&dir, content.as_bytes());
-
-    let error = run_command(true, local_app_data(&dir)).unwrap_err();
-
-    assert!(error.contains("line 2 is incomplete"), "{error}");
+    let preview = run_install_with(
+        false,
+        true,
+        local_app_data(&dir),
+        None,
+        &[],
+        |_| Ok(Vec::new()),
+        Some(ready_probe()),
+    )
+    .unwrap();
+    assert_eq!(preview[0], "install_folder: already_done");
     assert_eq!(journal_text(&root), content);
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert_eq!(lines[0], "install_folder: already_done");
+    assert!(lines[1].ends_with(": done"), "{lines:?}");
+    let folder = journal::open(&root).unwrap();
+    let completed = journal::completed(&folder, &config().apply_journal_file).unwrap();
+    assert_eq!(completed.len(), lines.len());
+}
+
+#[test]
+fn a_package_run_cut_in_any_record_is_finished_without_repeating_what_is_on_disk() {
+    let data = TestDir::new();
+    let package = launcher_package(V1, b"launcher one");
+    install(&data, &package).unwrap();
+    let text = journal_text(&root_of(&data));
+    let path = root_of(&data).join(config().apply_journal_file);
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let cut = &text[..start + line.len() / 2];
+        start += line.len();
+        fs::write(&path, cut).unwrap();
+
+        let lines = install(&data, &package).unwrap();
+
+        for step in ["install_folder", PACKAGE_STEP, LAUNCHER_STEP] {
+            assert!(
+                lines.contains(&format!("{step}: already_done")),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(launcher_records(&data).len(), 1);
+        let dir = journal::open(&root_of(&data)).unwrap();
+        let completed = journal::completed(&dir, &config().apply_journal_file).unwrap();
+        assert_eq!(completed.len(), text.lines().count());
+    }
+}
+
+#[test]
+fn an_update_repair_resumes_a_journal_with_a_cut_record() {
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    let text = journal_text(&root_of(&data));
+    let path = root_of(&data).join(config().apply_journal_file);
+    fs::write(&path, &text[..text.len() - 10]).unwrap();
+
+    let lines = repair_start(data_env(&data), &[]).unwrap();
+
+    assert_eq!(lines, ["root_launcher: already_done"]);
+    assert_eq!(launcher_records(&data).len(), 1);
 }
 
 #[test]
@@ -1451,4 +1507,98 @@ fn a_failed_removal_is_retried_but_a_later_user_deletion_stays() {
             assert_eq!(crate::doctor::target_present(&target), Some(true));
         }
     }
+}
+
+/// An installation with one recorded shortcut, and what a repair of it needs.
+#[cfg(windows)]
+struct ShortcutInstall {
+    data: TestDir,
+    link: crate::shortcuts::Shortcut,
+    file: String,
+}
+
+#[cfg(windows)]
+impl ShortcutInstall {
+    fn new() -> Self {
+        let data = TestDir::new();
+        for folder in ["roaming", "home"] {
+            fs::create_dir(data_of(&data).join(folder)).unwrap();
+        }
+        install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+        let user = |name: &str| Some(data_of(&data).join(name).into_os_string());
+        let plan = crate::plan::configured_shortcuts(root_of(&data), user("roaming"), user("home"));
+        let link = plan.unwrap().unwrap().shortcuts.remove(0);
+        let installed = Self {
+            data,
+            link,
+            file: config().apply_journal_file,
+        };
+        installed.create().unwrap();
+        installed
+    }
+
+    fn create(&self) -> Result<Outcome, crate::shortcuts::win::StepError> {
+        let dir = journal::open(&root_of(&self.data)).unwrap();
+        crate::shortcuts::win::apply(&self.link, &dir, &self.file)
+    }
+
+    fn repair(&self) -> Result<Vec<String>, String> {
+        let user = |name: &str| Some(data_of(&self.data).join(name).into_os_string());
+        repair_start(
+            UserEnv {
+                local_app_data: Some(data_of(&self.data).into_os_string()),
+                app_data: user("roaming"),
+                user_profile: user("home"),
+            },
+            &[],
+        )
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_stopped_right_after_the_creation_failed_is_finished_by_the_next_one() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    // The replacement removed the shortcut, its creation failed, and the process stopped.
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+    crate::shortcuts::win::WRITE_FAILURE.set(true);
+    installed.create().unwrap_err();
+    assert!(!installed.link.path.exists());
+
+    assert_eq!(installed.repair().unwrap(), [format!("{step}: done")]);
+
+    assert!(installed.link.path.is_file());
+    fs::remove_file(&installed.link.path).unwrap();
+    assert!(installed.repair().unwrap().is_empty());
+    assert!(!installed.link.path.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_records_a_shortcut_whose_record_was_cut_and_respects_a_later_deletion() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+    installed.create().unwrap();
+    let text = journal_text(&root_of(&installed.data));
+    fs::write(
+        root_of(&installed.data).join(&installed.file),
+        &text[..text.len() - 10],
+    )
+    .unwrap();
+
+    let lines = installed.repair().unwrap();
+
+    assert_eq!(lines, [format!("{step}: already_done")]);
+    assert!(installed.repair().unwrap().is_empty());
+    fs::remove_file(&installed.link.path).unwrap();
+    assert!(installed.repair().unwrap().is_empty());
+    assert!(!installed.link.path.exists());
 }
