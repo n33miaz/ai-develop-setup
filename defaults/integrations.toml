@@ -2,6 +2,10 @@
 # por este arquivo. Ligar exige versão fixada (pinned_version), varredura aprovada nessa mesma versão e
 # conferência manual, também nessa versão, dos hooks e binários que o scanner não lê.
 # pinned_version vazio = ainda não fixada: a integração não pode ser ligada.
+# Perfil que trabalha em pasta restrita (restricted_paths das instruções) nunca liga uma integração.
+
+# Diferenciar maiúsculas ao comparar as pastas com as restritas; false recusa mais.
+case_sensitive_paths = false
 
 [[integration]]
 id = "context7"

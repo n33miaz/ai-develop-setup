@@ -2,6 +2,7 @@
 //! Every integration is off by default. Nothing is downloaded, installed or run here.
 //! The status-line change is text in, text out: no settings file is read or written.
 
+use crate::restricted_folders::touches_restricted;
 use crate::settings_key::{KeyError, add_key, remove_key};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +33,9 @@ pub struct Integration {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
+    /// How folders are compared with the restricted ones. Off refuses more.
+    #[serde(default)]
+    case_sensitive_paths: bool,
     integration: Vec<Integration>,
 }
 
@@ -112,7 +116,10 @@ pub struct EnableRequest<'a> {
     pub id: &'a str,
     pub wants_enabled: bool,
     pub tool_is_claude: bool,
-    pub restricted_profile: bool,
+    /// The folders the profile works in; none given blocks.
+    pub work_folders: &'a [&'a str],
+    /// The `restricted_paths` of the instructions configuration.
+    pub restricted_folders: &'a [String],
     pub scan: ScanOutcome,
     /// Required whatever the scan says; `None` if nobody reviewed.
     pub hand_review: Option<HandReview>,
@@ -135,6 +142,8 @@ pub enum Blocker {
     ScanWithoutFindings,
     HandReviewMissing,
     HandReviewMismatch,
+    UnknownWorkFolders,
+    /// A work folder is inside a restricted folder or contains one.
     RestrictedProfile,
     ClaudeOnly,
     ExistingStatusLine,
@@ -206,7 +215,16 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
         }
         Some(_) => {}
     }
-    if req.restricted_profile {
+    if req.work_folders.is_empty() {
+        blockers.push(Blocker::UnknownWorkFolders);
+    }
+    if req.work_folders.iter().any(|folder| {
+        touches_restricted(
+            folder,
+            req.restricted_folders,
+            registry.case_sensitive_paths,
+        )
+    }) {
         blockers.push(Blocker::RestrictedProfile);
     }
     if item.claude_only && !req.tool_is_claude {
@@ -355,7 +373,8 @@ maintenance_notice = ""
             id,
             wants_enabled: true,
             tool_is_claude: true,
-            restricted_profile: false,
+            work_folders: &["C:/work/repo"],
+            restricted_folders: &[],
             scan: ScanOutcome::Safe {
                 integration: id.into(),
                 version: version.into(),
@@ -526,9 +545,63 @@ maintenance_notice = ""
     }
 
     #[test]
-    fn restricted_profile_blocks() {
+    fn work_folders_touching_a_restricted_one_block() {
         let mut r = req("a", "1.0.0");
-        r.restricted_profile = true;
+        let restricted = ["C:/work/private".to_owned()];
+        r.restricted_folders = &restricted;
+        for work in [
+            "C:/work/private",
+            r"c:\Work\PRIVATE\repo",
+            "C:/work",
+            "/c/work/private",
+            "relative/folder",
+        ] {
+            assert_eq!(
+                decide(
+                    &reg(),
+                    &EnableRequest {
+                        work_folders: &[work],
+                        ..r.clone()
+                    }
+                ),
+                Decision::Blocked(vec![Blocker::RestrictedProfile]),
+                "{work}"
+            );
+        }
+        r.work_folders = &["C:/work/private-notes"];
+        assert!(matches!(accept(&reg(), &r), Decision::Enable { .. }));
+    }
+
+    #[test]
+    fn one_restricted_folder_among_several_blocks() {
+        let restricted = ["C:/work/private".to_owned()];
+        let mut r = req("a", "1.0.0");
+        r.restricted_folders = &restricted;
+        r.work_folders = &["C:/open", "C:/work/private/x"];
+        assert_eq!(
+            decide(&reg(), &r),
+            Decision::Blocked(vec![Blocker::RestrictedProfile])
+        );
+    }
+
+    #[test]
+    fn missing_work_folders_block() {
+        let mut r = req("a", "1.0.0");
+        r.work_folders = &[];
+        assert_eq!(
+            decide(&reg(), &r),
+            Decision::Blocked(vec![Blocker::UnknownWorkFolders])
+        );
+    }
+
+    #[test]
+    fn case_sensitive_paths_can_be_turned_on() {
+        let registry = Registry::parse(&format!("case_sensitive_paths = true\n{PINNED}")).unwrap();
+        let mut r = req("a", "1.0.0");
+        let restricted = ["/srv/Private".to_owned()];
+        r.restricted_folders = &restricted;
+        r.work_folders = &["/srv/private"];
+        assert!(matches!(accept(&registry, &r), Decision::Enable { .. }));
         assert_eq!(
             decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::RestrictedProfile])
