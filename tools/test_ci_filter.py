@@ -130,7 +130,7 @@ class PathFilterTest(unittest.TestCase):
             "crates/daemon/src/lib.rs": {"shell", "pty"},
             "crates/ptyhost/src/lib.rs": {"shell", "pty"},
             "crates/testkit/src/lib.rs": {"shell", "pty", "launcher"},
-            "crates/private-dir/src/lib.rs": {"shell", "pty", "storage", "launcher"},
+            "crates/private-dir/src/lib.rs": {"shell", "pty", "storage", "vault", "launcher"},
             "crates/launcher/src/lib.rs": {"shell", "launcher"},
             "crates/shell/src/lib.rs": {"shell"},
             "crates/e2e/src/lib.rs": {"shell"},

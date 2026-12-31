@@ -392,6 +392,22 @@ fn the_runner_picks_nothing_while_a_task_runs_or_none_is_queued() {
 }
 
 #[test]
+fn the_runner_ignores_a_remotely_started_task_when_picking_local_work() {
+    let mut stream = Stream::new()
+        .enabled(OWNER_DEVICE)
+        .admit("task-01", 2)
+        .admit("task-02", 2)
+        .change_of("task-01", OWNER_DEVICE, "queued", "running", 1);
+    stream.0[4]["type"] = "urn:ads:event:queue.task_state_changed:2".into();
+    stream.0[4]["data"]["via"] = "remote_device".into();
+    let queue = replayed(stream);
+    assert_eq!(queue.leased_task_ids, HashSet::from([id("task-01")]));
+
+    let next = next_dispatchable_task(&queue).unwrap();
+    assert_eq!(next.id.as_str(), "task-02");
+}
+
+#[test]
 fn the_runner_change_follows_the_queue_rules_and_replays() {
     let queue = replayed(Stream::new().enabled(OWNER_DEVICE).admit("task-01", 2));
     let task = &queue.tasks[0];

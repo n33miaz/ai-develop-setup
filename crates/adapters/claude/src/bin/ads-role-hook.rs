@@ -6,6 +6,7 @@ use std::panic;
 use std::process::ExitCode;
 
 use ads_adapter_claude::role_hook::{MAX_PAYLOAD_BYTES, Settings, Skipped, answer};
+use ads_adapter_claude::role_log::record;
 
 /// What is still read of a payload that is too large, so that the tool can finish writing it.
 const MAX_DISCARDED_BYTES: u64 = 256 << 20;
@@ -24,16 +25,22 @@ fn run() {
             .skip(1)
             .map(|arg| arg.into_string())
             .collect();
-        answer(
-            &input,
-            &Settings::from_args(args.or(Err(Skipped::Arguments))?)?,
-        )
+        let settings = Settings::from_args(args.or(Err(Skipped::Arguments))?)?;
+        Ok(answer(&input, &settings)?.map(|answer| (answer, settings)))
     });
-    let _ = match result {
-        Ok(Some(answer)) => writeln!(io::stdout(), "{answer}"),
-        Ok(None) => Ok(()),
-        Err(reason) => writeln!(io::stderr(), "ads-role-hook: not checked: {reason:?}"),
-    };
+    match result {
+        Ok(Some((answer, settings))) => {
+            // The answer goes out first, so nothing in the log can change it.
+            let _ = writeln!(io::stdout(), "{}", answer.output);
+            if let Err(reason) = record(&answer, &settings) {
+                let _ = writeln!(io::stderr(), "ads-role-hook: not logged: {reason:?}");
+            }
+        }
+        Ok(None) => {}
+        Err(reason) => {
+            let _ = writeln!(io::stderr(), "ads-role-hook: not checked: {reason:?}");
+        }
+    }
 }
 
 fn read_input() -> Result<Vec<u8>, Skipped> {

@@ -250,7 +250,7 @@ jobs:
           FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           STORAGE_PATHS: '^(crates/(storage|memory|memory-cli|private-dir)/|crates/adapters/(claude|codex|memory-import|vault)/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Cofre: o crate, os adaptadores de ferramenta testados no mesmo job, as dependências deles no workspace, este workflow e as entradas da compilação.
-          VAULT_PATHS: '^(crates/adapters/(antigravity|claude|codex|vault)/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          VAULT_PATHS: '^(crates/adapters/(antigravity|claude|codex|vault)/|crates/(child-env|core|private-dir)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Lançador: o crate, as dependências dele no workspace, os parâmetros dele, as ferramentas testadas no mesmo job, este
           # workflow e as entradas da compilação.
           LAUNCHER_PATHS: '^(crates/(launcher|contracts|child-env|private-dir|testkit)/|contracts/|defaults/(harnesses|host-tuning|installer|launcher|machine-facts|readiness|release-keys)\.toml$|tools/(check_script|machine_facts|test_check_script)\.py$|tools/check_script\.ps1$|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
@@ -366,7 +366,7 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_*.py'
           python3 tools/check_deps.py check
       # Versão fixa da ferramenta; configuração em deny.toml (licenças, avisos de segurança, origem).
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-deny@0.20.2
       - name: cargo-deny

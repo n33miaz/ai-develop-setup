@@ -1,14 +1,20 @@
 use std::num::NonZeroU64;
 
 use ads_contracts::{
-    CommonIdV1, CommonTimestampV1, EventSessionHandoffProposedV2,
-    EventSessionHandoffProposedV2Data, EventSessionHandoffProposedV2DataNumber as Number,
+    CommonIdV1, EventSessionHandoffProposedV2, EventSessionHandoffProposedV2Data,
+    EventSessionHandoffProposedV2DataNumber as Number,
 };
 use ads_core::handoff::{ContextUsage, DEFAULT_POLICY, HandoffPolicy};
 use ads_core::handoff_check::{CheckFailure, FileAccess};
-use ads_core::handoff_document::{HandoffDocument, HandoffInput, Location, NextStep, generate};
-use ads_core::handoff_proposal::{ProposalError, proposed};
+use ads_core::handoff_document::HandoffDocument;
+use ads_core::handoff_proposal::{
+    CheckedDocument, Proposal, ProposalError, SessionState, account_switch, proposed,
+};
 use serde_json::Value;
+use state_document::state_document;
+
+#[path = "common/state_document.rs"]
+mod state_document;
 
 const URN: &str = "urn:ads:event:session.handoff_proposed:2";
 const FIRST: &str =
@@ -33,28 +39,7 @@ fn usage(used: u64, capacity: u64) -> Option<ContextUsage> {
 }
 
 fn document(number: u64, previous: Option<&str>) -> Option<HandoffDocument> {
-    let input = HandoffInput {
-        lineage: id("project-a"),
-        current_number: number,
-        previous_document_id: previous.map(id),
-        document_id: id("document-next"),
-        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z".to_owned()).unwrap(),
-        goal: "parser merged".to_owned(),
-        open_work: vec![],
-        next_step: NextStep {
-            action: "run the tests".to_owned(),
-            place: "crates/core".to_owned(),
-            check: "they pass".to_owned(),
-        },
-        decisions: vec![],
-        rules_in_force: vec![],
-        locations: vec![Location {
-            label: "notes".to_owned(),
-            place: "notes.md".to_owned(),
-        }],
-        recovery: "resume in the source session".to_owned(),
-    };
-    Some(generate(&input).unwrap().0)
+    Some(state_document(number, previous, "document-next"))
 }
 
 fn readable(_: &str) -> FileAccess {
@@ -75,6 +60,7 @@ fn first(
         readable,
     )
     .unwrap()
+    .map(|proposal| proposal.data)
 }
 
 fn percentages(data: &EventSessionHandoffProposedV2Data) -> (u16, u16) {
@@ -179,7 +165,7 @@ fn built_events_match_the_contract() {
         (FIRST, "session-1", 1, None),
         (SECOND, "session-2", 2, Some("document-1")),
     ] {
-        let data = proposed(
+        let Proposal { data, document } = proposed(
             &policy("propose", 80),
             id(session),
             usage(839, 1000),
@@ -190,6 +176,7 @@ fn built_events_match_the_contract() {
         )
         .unwrap()
         .unwrap();
+        assert_eq!(document.id(), &id("document-next"));
         let expected: Value = serde_json::from_str(golden).unwrap();
         let mut event = expected.clone();
         event["data"] = serde_json::to_value(data).unwrap();
@@ -204,7 +191,7 @@ fn offer(
     used: u64,
     document: impl FnOnce() -> Option<HandoffDocument>,
     access: FileAccess,
-) -> Result<Option<EventSessionHandoffProposedV2Data>, ProposalError> {
+) -> Result<Option<Proposal>, ProposalError> {
     proposed(
         policy,
         id("session-1"),
@@ -259,4 +246,77 @@ fn asks_for_no_document_when_no_handoff_is_due() {
         FileAccess::Readable,
     );
     assert_eq!(result.unwrap(), None);
+}
+
+fn switch(
+    mode: &str,
+    (number, previous): (u64, Option<&str>),
+    document: Option<&HandoffDocument>,
+    access: FileAccess,
+) -> Result<Option<CheckedDocument>, ProposalError> {
+    account_switch(
+        &policy(mode, 80),
+        &SessionState {
+            number,
+            previous_document_id: previous.map(id),
+            document,
+            access: &|_| access,
+        },
+    )
+}
+
+#[test]
+fn an_account_switch_waits_for_a_document_that_passes_the_cold_check() {
+    let own = document(1, None);
+    let first = (1, None);
+    for mode in ["propose", "auto-with-consent"] {
+        let checked = switch(mode, first, own.as_ref(), FileAccess::Readable);
+        assert_eq!(checked.unwrap().unwrap().id(), &id("document-next"));
+
+        for access in [FileAccess::Unreadable, FileAccess::Unresolved] {
+            let expected = match access {
+                FileAccess::Unresolved => CheckFailure::UnresolvedReference { file: 1 },
+                _ => CheckFailure::UnreadableFile { file: 1 },
+            };
+            let result = switch(mode, first, own.as_ref(), access);
+            let Err(ProposalError::ColdCheck(failures)) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(failures, [expected]);
+        }
+
+        let missing = switch(mode, first, None, FileAccess::Readable);
+        assert!(
+            matches!(missing, Err(ProposalError::MissingDocument)),
+            "{missing:?}"
+        );
+        let later = (2, Some("document-1"));
+        let other = switch(mode, later, own.as_ref(), FileAccess::Readable);
+        assert!(
+            matches!(other, Err(ProposalError::OtherDocument)),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn an_account_switch_that_is_off_requires_no_document() {
+    let off = switch("off", (1, None), None, FileAccess::Readable);
+    assert_eq!(off.unwrap(), None);
+    let broken = switch("off", (2, None), None, FileAccess::Readable);
+    assert!(
+        matches!(broken, Err(ProposalError::MissingPredecessor)),
+        "{broken:?}"
+    );
+}
+
+#[test]
+fn an_account_switch_rejects_session_number_zero() {
+    for previous in [None, Some("document-1")] {
+        let result = switch("off", (0, previous), None, FileAccess::Readable);
+        assert!(
+            matches!(result, Err(ProposalError::InvalidNumber)),
+            "{result:?}"
+        );
+    }
 }

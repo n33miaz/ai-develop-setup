@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "kind": "folder",
+      "id": "docs",
+      "source_path": "docs"
+    },
+    {
+      "kind": "file",
+      "id": "docs/guide.md",
+      "source_path": "docs/guide.md",
+      "date": 1796000000,
+      "size": 2048
+    },
+    {
+      "kind": "report",
+      "id": "docs/report.html",
+      "source_path": "docs/report.html",
+      "date": 1796000100,
+      "size": 4096
+    },
+    {
+      "kind": "decision",
+      "id": "docs/decision.md",
+      "source_path": "docs/decision.md",
+      "date": 1796000200,
+      "size": 512
+    },
+    {
+      "kind": "memory",
+      "id": "docs/guide.md",
+      "source_path": "docs/guide.md"
+    },
+    {
+      "kind": "task",
+      "id": "task-1"
+    },
+    {
+      "kind": "github",
+      "id": "not a reference"
+    },
+    {
+      "kind": "opaque",
+      "id": "private",
+      "source_path": "private"
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "kind": "contains"
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "kind": "link"
+    },
+    {
+      "from": 1,
+      "to": 3,
+      "kind": "path"
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "kind": "name"
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "kind": "mentions"
+    },
+    {
+      "from": 4,
+      "to": 6,
+      "kind": "github"
+    },
+    {
+      "from": 4,
+      "to": 5,
+      "kind": "task"
+    }
+  ],
+  "omitted": {
+    "invalid_entries": 0,
+    "duplicate_entries": 1,
+    "hidden_entries": 2,
+    "entries_over_node_limit": 3,
+    "references_over_entry_limit": 4,
+    "unresolved_references": 5,
+    "references_over_node_limit": 6,
+    "edges_over_limit": 7
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "nodes": [],
+  "edges": [],
+  "omitted": {
+    "invalid_entries": 0,
+    "duplicate_entries": 0,
+    "hidden_entries": 0,
+    "entries_over_node_limit": 0,
+    "references_over_entry_limit": 0,
+    "unresolved_references": 0,
+    "references_over_node_limit": 0,
+    "edges_over_limit": 0
+  }
+}

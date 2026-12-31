@@ -455,7 +455,7 @@ fn read_file(path: &Path) -> Option<String> {
     (text.len() as u64 <= MAX_BYTES).then_some(text)
 }
 
-fn restricted_folders(instructions: &str) -> Result<Vec<String>, Unchanged> {
+pub(crate) fn restricted_folders(instructions: &str) -> Result<Vec<String>, Unchanged> {
     let manifest: ManifestInstructionsV1 = read_text(instructions)
         .and_then(|text| toml::from_str(&text).ok())
         .ok_or(Unchanged::Instructions)?;
@@ -501,7 +501,7 @@ fn is_program(path: &Path, found: &fs::Metadata) -> bool {
 /// and, on Windows, for a drive without a root (`C:dir`) or a root without a drive (`\dir`): the rest
 /// would come from the current folder of this process, which is not where git starts from. Joined to
 /// `base` they could stop looking like what they are, so they are checked before.
-fn join(base: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn join(base: &Path, path: &Path) -> Option<PathBuf> {
     let drive = matches!(path.components().next(), Some(Component::Prefix(_)));
     let partial = cfg!(windows) && drive != path.has_root();
     (!partial && !is_network(path)).then(|| base.join(path))
@@ -510,7 +510,7 @@ fn join(base: &Path, path: &Path) -> Option<PathBuf> {
 /// The path without links, and whether it exists: what is missing is added to the part that is there.
 /// `None` for a network path, also one a link leads to: resolving it would contact its server before
 /// the user allows the command.
-fn resolve(path: &Path) -> Option<(PathBuf, bool)> {
+pub(crate) fn resolve(path: &Path) -> Option<(PathBuf, bool)> {
     let mut path = path.to_path_buf();
     'links: for _ in 0..MAX_LINKS {
         let whole = std::path::absolute(&path).ok()?;

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::event::EventSettings;
 use super::shell::{Dialect, Script, parse};
@@ -13,7 +13,7 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.t
 /// Substitutions and nested shells deeper than this count as unread.
 const DEPTH: u32 = 8;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Coordinator,
@@ -41,7 +41,7 @@ pub struct Session {
     pub can_publish: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
     DirectMerge,
@@ -55,7 +55,7 @@ pub enum Rule {
 }
 
 /// What a matching rule does to the call.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
