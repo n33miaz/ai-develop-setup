@@ -1,7 +1,7 @@
 //! The read-only commands: they answer with their own result, outside the idempotency cache,
 //! which would keep only `replayed`. The connection has already refused a remote origin.
 
-use super::{ApiError, InboxSource, UsageSource};
+use super::{ApiError, InboxSource, UsageSource, queue_failure::QueueFailures};
 use crate::approvals::ApprovalControl;
 use crate::auth::LocalSession;
 use crate::queue::QueueControl;
@@ -16,6 +16,7 @@ pub(super) struct Reads {
     pub(super) approvals: Arc<dyn ApprovalControl>,
     pub(super) usage: Arc<dyn UsageSource>,
     pub(super) inbox: Arc<dyn InboxSource>,
+    pub(super) queue_failures: QueueFailures,
 }
 
 impl Reads {
@@ -52,9 +53,14 @@ impl Reads {
             "queue.get" => match super::queue_id(&command["params"]) {
                 Ok(queue_id) => {
                     let (queue, session) = (self.queue.clone(), session.clone());
+                    let asked = queue_id.clone();
                     blocking(move || queue.get(&session, &queue_id))
                         .await
-                        .map(|result| reply(json!(result)))
+                        .map(|mut result| {
+                            result.halted =
+                                self.queue_failures.halted(&asked).and_then(super::halted);
+                            reply(json!(result))
+                        })
                 }
                 Err(error) => Err(error),
             },

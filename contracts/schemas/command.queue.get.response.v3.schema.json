@@ -51,6 +51,30 @@
           "$ref": "urn:ads:common:id:1",
           "description": "Sessão da tarefa em running; ausente quando nenhuma roda. O dono a usa para assinar session/<id>, escrever nela ou fechá-la."
         },
+        "halted": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stage",
+            "code"
+          ],
+          "description": "O núcleo desistiu de repetir um trabalho da fila que falhou; ausente nos demais casos. queue.start aceito tenta de novo, assim como o reinício do núcleo.",
+          "properties": {
+            "stage": {
+              "description": "`dispatch`: a próxima tarefa não é entregue. `recovery`: as tarefas em running do reinício não foram conferidas e nada é entregue.",
+              "enum": [
+                "dispatch",
+                "recovery"
+              ]
+            },
+            "code": {
+              "type": "integer",
+              "minimum": -32768,
+              "maximum": -32000,
+              "description": "Código JSON-RPC do último erro."
+            }
+          }
+        },
         "tasks": {
           "type": "array",
           "maxItems": 1000,
