@@ -76,6 +76,24 @@ fn audit_launch_is_read_only_and_refuses_bypass_flags() {
 }
 
 #[test]
+fn roles_without_an_enforceable_limit_are_refused() {
+    for role in ["worker", "coordinator", "one_off"] {
+        let config = build_config(&format!("role = '{role}'\nargs = ['--verbose']")).unwrap();
+        assert_eq!(args(&config), Err(LaunchError::RoleHookMissing), "{role}");
+        let plain = open_params(&config, &request(), Vec::<(String, String)>::new(), &Files);
+        assert_eq!(plain, Err(LaunchError::RoleHookMissing), "{role}");
+    }
+}
+
+#[test]
+fn the_plain_launch_keeps_the_audit_limit() {
+    let config = build_config("role = 'audit'").unwrap();
+    let plain = open_params(&config, &request(), Vec::<(String, String)>::new(), &Files).unwrap();
+    let plain: Vec<_> = plain.args.into_iter().map(String::from).collect();
+    assert_eq!(plain, ["--sandbox", "read-only"]);
+}
+
+#[test]
 fn publish_elevation_fails_closed() {
     let config = build_config("role = 'worker'\ncan_publish = true").unwrap();
     assert_eq!(args(&config), Err(LaunchError::RolePublishUnsupported));

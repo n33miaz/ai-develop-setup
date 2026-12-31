@@ -87,6 +87,13 @@ pub enum ScanOutcome {
     },
 }
 
+/// The hooks and binaries the scanner does not read, reviewed by hand at one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandReview {
+    pub integration: String,
+    pub version: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnableRequest<'a> {
     pub id: &'a str,
@@ -94,6 +101,8 @@ pub struct EnableRequest<'a> {
     pub tool_is_claude: bool,
     pub restricted_profile: bool,
     pub scan: ScanOutcome,
+    /// Required whatever the scan says; `None` if nobody reviewed.
+    pub hand_review: Option<HandReview>,
     /// A `statusLine` the user already has that is not owned by an integration.
     pub existing_status_line: bool,
     /// Ids of integrations already enabled.
@@ -111,6 +120,8 @@ pub enum Blocker {
     ScanVersionMismatch,
     ScanFindingsUnaccepted,
     ScanWithoutFindings,
+    HandReviewMissing,
+    HandReviewMismatch,
     RestrictedProfile,
     ClaudeOnly,
     ExistingStatusLine,
@@ -172,6 +183,13 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
         } else if !reported.is_subset(accepted) {
             blockers.push(Blocker::ScanFindingsUnaccepted);
         }
+    }
+    match &req.hand_review {
+        None => blockers.push(Blocker::HandReviewMissing),
+        Some(review) if review.integration != item.id || review.version != item.pinned_version => {
+            blockers.push(Blocker::HandReviewMismatch);
+        }
+        Some(_) => {}
     }
     if req.restricted_profile {
         blockers.push(Blocker::RestrictedProfile);
@@ -321,6 +339,10 @@ maintenance_notice = ""
                 integration: id.into(),
                 version: version.into(),
             },
+            hand_review: Some(HandReview {
+                integration: id.into(),
+                version: version.into(),
+            }),
             existing_status_line: false,
             enabled: &[],
             acknowledged: &[],
@@ -472,8 +494,10 @@ maintenance_notice = ""
 
     #[test]
     fn scan_of_another_version_blocks() {
+        let mut r = req("a", "0.9.0");
+        r.hand_review = req("a", "1.0.0").hand_review;
         assert_eq!(
-            decide(&reg(), &req("a", "0.9.0")),
+            decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanVersionMismatch])
         );
     }

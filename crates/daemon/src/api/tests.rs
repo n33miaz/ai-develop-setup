@@ -2560,3 +2560,71 @@ async fn a_leftover_session_still_being_opened_is_closed_first() {
 }
 
 mod queue_text;
+
+/// Lists an entry that the server-message contract refuses.
+struct RefusedApprovals;
+impl ApprovalControl for RefusedApprovals {
+    fn pending(&self, _: &LocalSession) -> Result<crate::approvals::Pending, ApiError> {
+        Ok(crate::approvals::Pending {
+            approvals: vec![json!({"private": "payload-sentinel"})],
+            more: false,
+            unreadable: 0,
+        })
+    }
+    fn answer(
+        &self,
+        _: &LocalSession,
+        _: &ads_contracts::CommandApprovalAnswerV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
+        Err(ApiError::ApprovalNotConfigured)
+    }
+    fn close(
+        &self,
+        _: &LocalSession,
+        _: &ads_contracts::CommandApprovalCloseV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
+        Err(ApiError::ApprovalNotConfigured)
+    }
+}
+
+// The single-thread runtime keeps the connection tasks on this thread, where `seen` reads.
+#[tokio::test]
+async fn a_connection_ending_with_an_error_is_logged_without_its_payload() {
+    let (api, _backend, _host, peer) = fake_service().await;
+    let api = api.with_approvals(Arc::new(RefusedApprovals));
+    let port = api.port().unwrap();
+    let token = api
+        .launch_url()
+        .unwrap()
+        .split_once("&token=")
+        .unwrap()
+        .1
+        .to_owned();
+    let running = tokio::spawn(api.run());
+    let list = json!({"jsonrpc": "2.0", "id": "01ARZ3NDEKTSV4RRFFQ69G5FAC", "method": "approval.list", "params": {"_meta": {"origin": "local", "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAC"}}});
+    for _ in 0..2 {
+        let mut ws = authenticate(port, &token).await;
+        ws.send(Message::Text(list.to_string().into()))
+            .await
+            .unwrap();
+        let end = timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+        assert!(!matches!(end, Some(Ok(Message::Text(_)))), "{end:?}");
+    }
+    let expected = |count| {
+        format!(
+            "local connection failed: Invalid; contract urn:ads:contract:local-api.server-message:14; method approval.list; count {count}"
+        )
+    };
+    timeout(Duration::from_secs(5), async {
+        while crate::diagnostic::seen().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("no record of the failed connections");
+    assert_eq!(crate::diagnostic::seen(), [expected(1), expected(2)]);
+    running.abort();
+    peer.abort();
+}

@@ -41,6 +41,7 @@ use ads_ptyhost::wire::{
     Notification, OpenParams, ResizeParams, SessionId, SessionParams, WriteParams,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use failures::{ConnectionError, Failures};
 use futures_util::{SinkExt, StreamExt};
 pub use inbox::{DisabledInbox, InboxFile, InboxSource};
 use queue_text::PendingText;
@@ -188,6 +189,9 @@ impl fmt::Display for ApiError {
     }
 }
 impl std::error::Error for ApiError {}
+
+const SERVER_MESSAGE_CONTRACT: &str = "urn:ads:contract:local-api.server-message:14";
+const ULID_CONTRACT: &str = "urn:ads:common:ulid:1";
 
 pub(crate) fn checked(schema: &str, value: Value) -> Result<Value, ApiError> {
     ads_contracts::reencode(schema, value)
@@ -1916,6 +1920,7 @@ impl LocalApi {
         };
         let (commands, mut incoming) = mpsc::channel::<Request>(config.command_queue);
         let mut connections = tokio::task::JoinSet::new();
+        let mut failures = Failures::default();
         let mut accepting = Box::pin(admitter.admit());
         let mut pending_mutation: Option<PendingMutation> = None;
         let mut deferred: VecDeque<Request> = VecDeque::new();
@@ -2016,10 +2021,17 @@ impl LocalApi {
                     let (token, config, commands, log, hooks, catalog, queue, approvals, organize, usage, inbox) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone(), usage.clone(), inbox.clone());
                     let authenticated = permits.clone();
                     connections.spawn(async move {
-                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox)).await;
+                        let mut method = "auth.hello";
+                        connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox), &mut method)
+                            .await
+                            .map_err(|failure| (failure, method))
                     });
                 }
-                Some(_) = connections.join_next(), if !connections.is_empty() => (),
+                Some(ended) = connections.join_next(), if !connections.is_empty() => {
+                    if let Ok(Err((failure, method))) = ended {
+                        failures.record(failure, method);
+                    }
+                }
             }
         }
     }
@@ -2076,31 +2088,38 @@ fn response(id: &Value, result: Result<bool, ApiError>) -> Value {
 fn queue_id(params: &Value) -> Result<ads_contracts::CommonIdV1, ApiError> {
     serde_json::from_value(params["queue_id"].clone()).map_err(|_| ApiError::Invalid)
 }
+const METHODS: [&str; 20] = [
+    "auth.hello",
+    "session.open",
+    "session.write",
+    "session.resize",
+    "session.close",
+    "events.subscribe",
+    "harness.list",
+    "queue.get",
+    "queue.configured",
+    "queue.create",
+    "queue.add",
+    "queue.start",
+    "queue.stop",
+    "approval.list",
+    "approval.answer",
+    "approval.close",
+    "organize.plan",
+    "organize.apply",
+    "usage.get",
+    "inbox.get",
+];
+/// The method as a fixed string; anything else a client sends is "unknown".
+fn known_method(method: &Value) -> &'static str {
+    METHODS
+        .into_iter()
+        .find(|known| method.as_str() == Some(known))
+        .unwrap_or("unknown")
+}
 fn validate_command(value: Value) -> Result<Value, ApiError> {
     let method = value["method"].as_str().ok_or(ApiError::Invalid)?;
-    if !matches!(
-        method,
-        "auth.hello"
-            | "session.open"
-            | "session.write"
-            | "session.resize"
-            | "session.close"
-            | "events.subscribe"
-            | "harness.list"
-            | "queue.get"
-            | "queue.configured"
-            | "queue.create"
-            | "queue.add"
-            | "queue.start"
-            | "queue.stop"
-            | "approval.list"
-            | "approval.answer"
-            | "approval.close"
-            | "organize.plan"
-            | "organize.apply"
-            | "usage.get"
-            | "inbox.get"
-    ) {
+    if !METHODS.contains(&method) {
         return Err(ApiError::Method);
     }
     checked(&format!("urn:ads:command:{method}:1"), value)
@@ -2127,7 +2146,8 @@ type Shared = (
     Arc<dyn InboxSource>,
 );
 
-#[allow(clippy::result_large_err)] // A assinatura do callback é definida pela biblioteca WebSocket.
+// A assinatura do callback é definida pela biblioteca WebSocket.
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 async fn connection(
     admission: Admission,
     port: u16,
@@ -2136,7 +2156,8 @@ async fn connection(
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
     (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox): Shared,
-) -> Result<(), ApiError> {
+    method: &mut &'static str,
+) -> Result<(), ConnectionError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(config.max_message_bytes))
@@ -2200,14 +2221,14 @@ async fn connection(
         .map_err(|_| ApiError::Invalid)?;
         // O 101 já saiu, mas a expulsão ainda é ouvida até aqui: a troca de estado no callback é o que protege.
         hooks.after_upgrade.pass().await;
-        Ok(ws)
+        Ok::<_, ApiError>(ws)
     };
     // Só a fase antes do upgrade pode ser expulsa; quem perder a disputa pela troca de estado sai.
     let mut ws = tokio::select! {
         biased;
         _ = evicted => {
             hooks.evicted_exit.pass().await;
-            return Err(ApiError::Capacity);
+            return Err(ApiError::Capacity.into());
         }
         result = upgrade => result?,
     };
@@ -2232,7 +2253,7 @@ async fn connection(
             .await;
             return Err(ApiError::Invalid);
         };
-        Ok((hello, Arc::new(session)))
+        Ok::<_, ApiError>((hello, Arc::new(session)))
     };
     let (mut hello, session) = hello.await?;
     let id = consume_hello(&mut hello)?;
@@ -2250,6 +2271,7 @@ async fn connection(
             result = changed.changed() => { result.map_err(|_| ApiError::Unavailable)?; None }
         };
         if let Some(message) = message {
+            *method = "unknown";
             let value = match message {
                 Some(Ok(Message::Text(text))) => {
                     serde_json::from_str::<Value>(&text).map_err(|_| ApiError::Invalid)?
@@ -2267,13 +2289,15 @@ async fn connection(
                 Some(Ok(Message::Pong(_))) => continue,
                 _ => return Ok(()),
             };
+            *method = known_method(&value["method"]);
             let id = value["id"].clone();
-            checked("urn:ads:common:ulid:1", id.clone())?;
+            checked(ULID_CONTRACT, id.clone())
+                .map_err(|error| ConnectionError::refused(error, ULID_CONTRACT))?;
             match validate_command(value) {
                 Err(error) => send(&mut ws, response(&id, Err(error)), &config).await?,
                 Ok(command) => {
                     if command["method"] == "auth.hello" {
-                        return Err(ApiError::Invalid);
+                        return Err(ApiError::Invalid.into());
                     }
                     if command["method"] == "harness.list" {
                         // Só leitura: fora da cache de idempotência, que guardaria só `replayed`.
@@ -2495,6 +2519,9 @@ async fn connection(
         if !subscriptions.is_empty() {
             hooks.before_delivery.pass().await;
         }
+        if !subscriptions.is_empty() {
+            *method = "events.subscribe";
+        }
         let mut finished = Vec::new();
         for (name, (after, subscription_ids, stream)) in &mut subscriptions {
             let events = match stream.poll(*after) {
@@ -2518,7 +2545,7 @@ async fn connection(
                         ws.close(None),
                     )
                     .await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
             deliver(&mut ws, events, after, stream, &config).await?;
@@ -2536,7 +2563,7 @@ async fn deliver<S>(
     after: &mut u64,
     stream: &Stream,
     config: &ApiConfig,
-) -> Result<(), ApiError>
+) -> Result<(), ConnectionError>
 where
     S: futures_util::Sink<Message> + Unpin,
 {
@@ -2550,20 +2577,22 @@ where
     Ok(())
 }
 
-async fn send<S>(ws: &mut S, value: Value, config: &ApiConfig) -> Result<(), ApiError>
+async fn send<S>(ws: &mut S, value: Value, config: &ApiConfig) -> Result<(), ConnectionError>
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    let value = checked("urn:ads:contract:local-api.server-message:14", value)?;
+    let value = checked(SERVER_MESSAGE_CONTRACT, value)
+        .map_err(|error| ConnectionError::refused(error, SERVER_MESSAGE_CONTRACT))?;
     timeout(
         Duration::from_millis(config.send_timeout_ms),
         ws.send(Message::Text(value.to_string().into())),
     )
     .await
     .map_err(|_| ApiError::Unavailable)?
-    .map_err(|_| ApiError::Unavailable)
+    .map_err(|_| ApiError::Unavailable.into())
 }
 
+mod failures;
 mod inbox;
 mod queue_text;
 mod usage;

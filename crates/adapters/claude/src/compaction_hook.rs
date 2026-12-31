@@ -412,7 +412,10 @@ fn environment_may_change_git() -> bool {
 
 /// The answer to one payload, as the JSON the tool reads from the standard output.
 ///
-/// It has no `permissionDecision`: `allow` would skip the permission prompt of the user.
+/// It has no `permissionDecision`: `allow` would skip the permission prompt of the user. The rules
+/// of the user are matched against the new command, and a deny or ask rule applies when any
+/// subcommand matches it. So the original one stays as a subcommand, which runs only if the
+/// compactor fails: the hook cannot read every place a rule may come from.
 pub fn answer(input: &[u8], settings: &Settings) -> Result<String, Unchanged> {
     let payload: Value = serde_json::from_slice(input).or(Err(Unchanged::Input))?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or(Unchanged::Input);
@@ -429,7 +432,8 @@ pub fn answer(input: &[u8], settings: &Settings) -> Result<String, Unchanged> {
 
     // The tool replaces the whole input, so the other fields go back as they came.
     let mut updated = payload["tool_input"].clone();
-    updated["command"] = json!(format!("{} {}", settings.compactor, command.trim()));
+    let original = command.trim();
+    updated["command"] = json!(format!("{} {original} || {original}", settings.compactor));
     let output = json!({ "hookEventName": EVENT, "updatedInput": updated });
     Ok(json!({ "hookSpecificOutput": output }).to_string())
 }
