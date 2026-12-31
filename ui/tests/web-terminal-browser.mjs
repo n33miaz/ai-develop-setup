@@ -46,6 +46,8 @@ async function checkLaunchables() {
 }
 
 const origin = 'http://127.0.0.1:5173'
+// Launches to try before giving up; BROWSER_LAUNCH_ATTEMPTS overrides it with a positive integer.
+const defaultLaunchAttempts = 3
 
 async function control(socket, key, modifiers = 2) {
   const code = key === 'Insert' ? 'Insert' : 'Key' + key.toUpperCase()
@@ -154,9 +156,6 @@ async function startTerminalServices(
   )
   return { daemon, link }
 }
-
-// Launches to try before giving up; BROWSER_LAUNCH_ATTEMPTS overrides it with a positive integer.
-const defaultLaunchAttempts = 3
 
 function launchAttempts(env) {
   const attempts = Number(env.BROWSER_LAUNCH_ATTEMPTS)

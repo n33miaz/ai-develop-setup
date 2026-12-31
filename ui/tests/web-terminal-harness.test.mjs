@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import {
@@ -362,6 +363,89 @@ for (const [value, attempts] of [
     assert.equal(launches(), attempts)
   })
 }
+
+const stubHarness = `
+export const stop = async () => {}
+export const cdpRequests = () => {}
+export const until = async () => {}
+export const withTestProcesses = (run) =>
+  run((_program, args) => ({
+    child: {},
+    async waitForReady() {
+      if (args.includes('--headless')) throw new Error('stub browser')
+      return 'ready'
+    },
+  }))
+`
+
+const stubScratch = `
+import { fileURLToPath } from 'node:url'
+const file = (name) => fileURLToPath(new URL('../../' + name, import.meta.url))
+export const browserEnvironment = (env) => env
+export const withTestDirectory = (_root, run) =>
+  run({
+    scratch: file('.'),
+    profile: file('.'),
+    workdir: file('.'),
+    hostConfig: file('host.toml'),
+    daemonConfig: file('daemon.toml'),
+    inboxCounts: file('inbox.json'),
+    devToolsPort: file('DevToolsActivePort'),
+  })
+`
+
+// Importing the script evaluates all of it first; only the entry point runs it midway.
+test('the browser script reaches the browser launch when run directly', async (t) => {
+  const parent = join(root, '.test-tmp')
+  await mkdir(parent, { recursive: true })
+  const fixture = await mkdtemp(join(parent, 'entry-point-'))
+  const script = join('ui', 'tests', 'web-terminal-browser.mjs')
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  const golden = join('contracts', 'golden', 'record.inbox-counts.v1', 'valid')
+  const directories = [
+    'ui',
+    join('ui', 'tests'),
+    'target',
+    join('target', 'debug'),
+    'contracts',
+    join('contracts', 'golden'),
+    dirname(golden),
+    golden,
+  ]
+  const files = {
+    [script]: await readFile(new URL('web-terminal-browser.mjs', import.meta.url)),
+    [join('ui', 'tests', 'web-terminal-harness.mjs')]: stubHarness,
+    [join('ui', 'tests', 'web-terminal-scratch.mjs')]: stubScratch,
+    [join('target', 'debug', `ads-ptyhost${suffix}`)]: '',
+    [join('target', 'debug', `ads-daemon${suffix}`)]: '',
+    [join(golden, '01-base.json')]: '{}',
+  }
+  t.after(async () => {
+    for (const name of [...Object.keys(files), 'host.toml', 'daemon.toml', 'inbox.json']) {
+      await ignoreMissing(unlink(join(fixture, name)))
+    }
+    for (const name of [...directories].reverse()) await ignoreMissing(rmdir(join(fixture, name)))
+    await rmdir(fixture)
+  })
+  for (const name of directories) await mkdir(join(fixture, name))
+  for (const [name, content] of Object.entries(files)) {
+    await writeFile(join(fixture, name), content, { mode: 0o755 })
+  }
+
+  const env = {
+    ...process.env,
+    CARGO_TARGET_DIR: join(fixture, 'target'),
+    CHROMIUM_BIN: process.execPath,
+  }
+  delete env.BROWSER_LAUNCH_ATTEMPTS
+  const run = spawnSync(process.execPath, [join(fixture, script)], {
+    env,
+    encoding: 'utf8',
+    timeout: 30000,
+  })
+  assert.match(run.stderr, /Browser launch 2 of 3 failed: stub browser/)
+  assert.equal(run.status, 1)
+})
 
 test('the last failed browser launch reports its error output', async (t) => {
   t.mock.method(console, 'warn', () => {})
