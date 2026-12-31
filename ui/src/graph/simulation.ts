@@ -3,8 +3,9 @@
  * Pure, zero-dependency implementation with deterministic initialization.
  */
 
+/** Every value is a number of at least 0; only those that say so accept Infinity. */
 export interface SimulationConfig {
-  /** Barnes-Hut opening angle (theta). Lower = more accurate, higher = faster. */
+  /** Barnes-Hut opening angle (theta). Lower = more accurate, higher = faster; may be Infinity. */
   theta: number
   /** Repulsion force strength between nodes. */
   repulsionStrength: number
@@ -22,7 +23,7 @@ export interface SimulationConfig {
   alphaDecay: number
   /** Minimum alpha; simulation settles when alpha < minAlpha. */
   minAlpha: number
-  /** Maximum velocity magnitude clamp. */
+  /** Maximum velocity magnitude clamp; may be Infinity. */
   maxVelocity: number
 }
 
@@ -114,16 +115,36 @@ function isNodeIndex(index: number, nodeCount: number): boolean {
   return Number.isInteger(index) && index >= 0 && index < nodeCount
 }
 
-function isTemperature(value: number): boolean {
+function isFiniteNonNegative(value: number): boolean {
   return Number.isFinite(value) && value >= 0
 }
 
-/** Merge over the defaults, which also replace values that are not usable numbers. */
+function isNonNegative(value: number): boolean {
+  return value >= 0
+}
+
+function isFraction(value: number): boolean {
+  return value >= 0 && value <= 1
+}
+
+const configDomains: Record<keyof SimulationConfig, (value: number) => boolean> = {
+  theta: isNonNegative,
+  repulsionStrength: isFiniteNonNegative,
+  springLength: isFiniteNonNegative,
+  springStrength: isFiniteNonNegative,
+  centerGravity: isFiniteNonNegative,
+  damping: isFraction,
+  alpha: isFiniteNonNegative,
+  alphaDecay: isFraction,
+  minAlpha: isFiniteNonNegative,
+  maxVelocity: isNonNegative,
+}
+
+/** Merge over the defaults, which also replace values outside their domain. */
 function resolveConfig(config: Partial<SimulationConfig> = {}): SimulationConfig {
   const resolved = { ...defaultConfig, ...config }
   for (const key of Object.keys(defaultConfig) as (keyof SimulationConfig)[]) {
-    const valid = key === 'alpha' ? isTemperature(resolved[key]) : !Number.isNaN(resolved[key])
-    if (!valid) resolved[key] = defaultConfig[key]
+    if (!configDomains[key](resolved[key])) resolved[key] = defaultConfig[key]
   }
   return resolved
 }
@@ -339,10 +360,11 @@ export function createSimulation(
   const mergedConfig = resolveConfig(config)
   const nodes = createInitialNodes(nodeCount)
 
-  // Filter valid edges (ignore out-of-range indices, self-loops handled in step)
-  const validEdges = edges.filter(
-    (e) => isNodeIndex(e.source, nodeCount) && isNodeIndex(e.target, nodeCount),
-  )
+  // Filter valid edges (ignore out-of-range indices, self-loops handled in step).
+  // Copies keep later changes to the caller's objects away from the checked indices.
+  const validEdges = edges
+    .map(({ source, target }) => ({ source, target }))
+    .filter((e) => isNodeIndex(e.source, nodeCount) && isNodeIndex(e.target, nodeCount))
 
   return {
     nodes,
@@ -359,7 +381,7 @@ export function createSimulation(
  */
 export function step(state: SimulationState): SimulationState {
   const { nodes, edges, config } = state
-  const alpha = isTemperature(state.alpha) ? state.alpha : 0
+  const alpha = isFiniteNonNegative(state.alpha) ? state.alpha : 0
 
   if (nodes.length === 0) {
     return { ...state, alpha: 0, settled: true }
@@ -429,11 +451,14 @@ export function step(state: SimulationState): SimulationState {
     let vy = node.vy * config.damping + force.y * alpha
 
     // Clamp velocity
-    const speed = Math.hypot(vx, vy)
-    if (speed > config.maxVelocity) {
-      const scale = config.maxVelocity / speed
-      vx *= scale
-      vy *= scale
+    if (Math.hypot(vx, vy) > config.maxVelocity) {
+      // The magnitude of two finite components can overflow, so shrink them first
+      const largest = Math.max(Math.abs(vx), Math.abs(vy))
+      const ux = vx / largest
+      const uy = vy / largest
+      const scale = config.maxVelocity / Math.hypot(ux, uy)
+      vx = ux * scale
+      vy = uy * scale
     }
 
     // An overflowed force or a corrupt velocity has no direction left to follow
@@ -497,6 +522,6 @@ export function unpinNode(state: SimulationState, index: number): SimulationStat
  */
 export function reheat(state: SimulationState, alpha?: number): SimulationState {
   const newAlpha = alpha ?? state.config.alpha
-  if (!isTemperature(newAlpha)) return state
+  if (!isFiniteNonNegative(newAlpha)) return state
   return { ...state, alpha: newAlpha, settled: false }
 }

@@ -598,6 +598,93 @@ describe('Barnes-Hut force simulation', () => {
       const state = createSimulation(2, [], { [key]: NaN })
       expect(state.config).toEqual(createSimulation(2, []).config)
     })
+
+    it.each([
+      ['theta', -1],
+      ['repulsionStrength', -1],
+      ['repulsionStrength', Infinity],
+      ['springLength', -1],
+      ['springLength', Infinity],
+      ['springStrength', -1],
+      ['springStrength', Infinity],
+      ['centerGravity', -1],
+      ['centerGravity', Infinity],
+      ['damping', -0.1],
+      ['damping', 1.1],
+      ['alphaDecay', -1],
+      ['alphaDecay', 2],
+      ['minAlpha', -1],
+      ['minAlpha', Infinity],
+      ['maxVelocity', -1],
+    ] as const)('replaces an out-of-range %s of %s with the default', (key, value) => {
+      const state = createSimulation(2, [], { [key]: value })
+      expect(state.config).toEqual(createSimulation(2, []).config)
+    })
+
+    it.each([
+      ['theta', 0],
+      ['theta', Infinity],
+      ['repulsionStrength', 0],
+      ['springLength', 0],
+      ['springStrength', 0],
+      ['centerGravity', 0],
+      ['centerGravity', 1e308],
+      ['damping', 0],
+      ['damping', 1],
+      ['alphaDecay', 0],
+      ['alphaDecay', 1],
+      ['minAlpha', 0],
+      ['maxVelocity', 0],
+      ['maxVelocity', Infinity],
+    ] as const)('keeps a %s of %s', (key, value) => {
+      expect(createSimulation(2, [], { [key]: value }).config[key]).toBe(value)
+    })
+  })
+
+  describe('spring force', () => {
+    it.each([
+      ['pulls the ends of a stretched edge together', 50, 2],
+      ['pushes the ends of a compressed edge apart', 10, -2],
+    ])('%s', (_, length, speed) => {
+      const config = { centerGravity: 0, repulsionStrength: 0 }
+      const state = place(
+        [
+          { x: 0, y: 0 },
+          { x: length, y: 0 },
+        ],
+        config,
+      )
+      const stepped = step({ ...state, edges: [{ source: 0, target: 1 }] })
+
+      expect(nodeAt(stepped, 0).vx).toBeCloseTo(speed, 12)
+      expect(nodeAt(stepped, 1).vx).toBeCloseTo(-speed, 12)
+    })
+  })
+
+  describe('input ownership', () => {
+    it('ignores later changes to the edges it was created from', () => {
+      const edge = { source: 0, target: 1 }
+      const state = createSimulation(2, [edge])
+      const before = step(state)
+
+      edge.source = 1
+      edge.target = 2
+
+      expect(state.edges).toEqual([{ source: 0, target: 1 }])
+      expect(step(state).nodes).toEqual(before.nodes)
+    })
+  })
+
+  describe('velocity limit', () => {
+    it('keeps the direction when the speed of two finite components overflows', () => {
+      let state = createSimulation(1, [], { centerGravity: 1e308 })
+      state = unpinNode(pinNode(state, 0, 1.3, 1.3), 0)
+
+      const node = nodeAt(step(state), 0)
+
+      expect(node.vx).toBeCloseTo(-100 / Math.SQRT2, 10)
+      expect(node.vy).toBeCloseTo(-100 / Math.SQRT2, 10)
+    })
   })
 
   describe('node index validation', () => {
