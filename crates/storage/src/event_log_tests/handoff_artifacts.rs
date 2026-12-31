@@ -448,6 +448,22 @@ fn a_forged_artifact_row_cannot_bring_a_retired_key_back() {
     );
 }
 
+/// Without this, a confirmed recovery would keep a state document whose prompt is gone.
+#[test]
+fn recovery_refuses_half_of_a_handoff_pair() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    rotated(&path, &anchor);
+    tamper_with(&path, |c| {
+        c.execute("DELETE FROM handoff_artifact WHERE sequence = 2", [])
+            .unwrap();
+    });
+    assert_eq!(
+        plan_as_key_b(&path, &anchor).err(),
+        Some(StorageError::Tampered)
+    );
+}
+
 #[test]
 fn removed_artifact_rows_are_detected() {
     for removed in ["sequence = 2", "sequence >= 1"] {

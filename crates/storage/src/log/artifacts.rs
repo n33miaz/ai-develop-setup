@@ -189,7 +189,7 @@ fn registered_key(
 }
 
 /// Authenticates every artifact row against a log of `events` events. `Tampered` for a changed,
-/// missing or foreign row; `WrongKey` and `KeyUnavailable` when the provider's key is at fault.
+/// missing or foreign row or half a pair; `WrongKey` and `KeyUnavailable` when the provider's key is at fault.
 pub(super) fn verify_artifacts_in(
     tx: &rusqlite::Connection,
     keys: &dyn KeyProvider,
@@ -205,7 +205,17 @@ pub(super) fn verify_artifacts_in(
     while let Some(row) = rows.next()? {
         let row = ArtifactRow::from_sql(row)?;
         count += 1;
-        if row.sequence != count || row.prev_chain != previous || row.event_position > events {
+        // Rows are stored in pairs: the state document on the odd sequence, then its prompt.
+        let kind = if count % 2 == 1 {
+            "state_document"
+        } else {
+            "opening_prompt"
+        };
+        if row.sequence != count
+            || row.kind != kind
+            || row.prev_chain != previous
+            || row.event_position > events
+        {
             return Err(StorageError::Tampered);
         }
         if active.as_ref().is_none_or(|(id, _)| id != &row.key_id) {
@@ -217,6 +227,9 @@ pub(super) fn verify_artifacts_in(
             return Err(StorageError::Tampered);
         }
         previous = row.chain;
+    }
+    if count % 2 != 0 {
+        return Err(StorageError::Tampered);
     }
     Ok(())
 }
