@@ -344,6 +344,8 @@ fn over_the_cap_only_one_replayable_stop_enters() {
 /// also before the gate journal).
 fn back_to_version(path: &Path, version: i64) {
     let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(crate::migrate::DROP_HANDOFF_ARTIFACTS_SQL)
+        .unwrap();
     c.execute_batch(crate::migrate::DROP_QUEUE_BINDING_SQL)
         .unwrap();
     if version == 4 {

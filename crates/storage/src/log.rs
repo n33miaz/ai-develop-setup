@@ -30,6 +30,32 @@ const CHAIN_LABEL: &[u8] = b"urn:ads:storage:chain-row";
 /// The original format remains in use for ordinary events.
 const ROW_FORMAT: i64 = 1;
 const GATE_ROW_FORMAT: i64 = 3;
+const HANDOFF_ARTIFACT_LABEL: &[u8] = b"urn:ads:storage:handoff-artifact:1";
+type EncryptedHandoffArtifact = (String, String, String, String, Vec<u8>, Vec<u8>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffArtifactKind {
+    StateDocument,
+    OpeningPrompt,
+}
+
+impl HandoffArtifactKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::StateDocument => "state_document",
+            Self::OpeningPrompt => "opening_prompt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffArtifact {
+    pub artifact_id: CommonIdV1,
+    pub user_id: CommonIdV1,
+    pub kind: HandoffArtifactKind,
+    pub created_at: CommonTimestampV1,
+    pub body: String,
+}
 
 mod legacy_approval;
 mod restart;
@@ -627,6 +653,128 @@ fn check_log_schema(tx: &Transaction<'_>) -> Result<(), StorageError> {
 }
 
 impl EventLog {
+    /// Stores both artifacts under one SQLite write transaction. IDs are globally unique and
+    /// rows cannot be replaced, updated or removed after commit.
+    pub fn store_handoff_artifacts(
+        &mut self,
+        state_document: &HandoffArtifact,
+        opening_prompt: &HandoffArtifact,
+    ) -> Result<(), StorageError> {
+        if state_document.kind != HandoffArtifactKind::StateDocument
+            || opening_prompt.kind != HandoffArtifactKind::OpeningPrompt
+            || state_document.user_id != opening_prompt.user_id
+            || state_document.artifact_id == opening_prompt.artifact_id
+            || state_document.body.is_empty()
+            || opening_prompt.body.is_empty()
+            || state_document.body.len() > 16_777_216
+            || opening_prompt.body.len() > 16_777_216
+        {
+            return Err(StorageError::InvalidEvent);
+        }
+        let tx = self
+            .store
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (key_id, key) = self.keys.current()?;
+        let last_key: Option<String> = tx
+            .query_row(
+                "SELECT key_id FROM event ORDER BY position DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        register(&tx, &key_id, &key, last_key.as_deref())?;
+        for artifact in [state_document, opening_prompt] {
+            let kind = artifact.kind.as_str();
+            let aad_fields = [
+                Some(HANDOFF_ARTIFACT_LABEL),
+                Some(artifact.artifact_id.as_str().as_bytes()),
+                Some(artifact.user_id.as_str().as_bytes()),
+                Some(kind.as_bytes()),
+                Some(artifact.created_at.as_str().as_bytes()),
+            ];
+            let sealed = cipher::encrypt_with(
+                &key_id,
+                &key,
+                &AssociatedData(&aad_fields),
+                artifact.body.as_bytes(),
+            )?;
+            tx.execute(
+                "INSERT INTO handoff_artifact
+                 (artifact_id, user_id, kind, created_at, key_id, nonce, encrypted_body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    artifact.artifact_id.as_str(),
+                    artifact.user_id.as_str(),
+                    kind,
+                    artifact.created_at.as_str(),
+                    sealed.key_id.as_str(),
+                    sealed.nonce.as_slice(),
+                    sealed.bytes,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns no row for an unknown ID or an ID owned by another user.
+    pub fn read_handoff_artifact(
+        &self,
+        artifact_id: &CommonIdV1,
+        user_id: &CommonIdV1,
+    ) -> Result<Option<HandoffArtifact>, StorageError> {
+        let row: Option<EncryptedHandoffArtifact> = self
+            .store
+            .connection
+            .query_row(
+                "SELECT kind, created_at, key_id, user_id, nonce, encrypted_body
+                 FROM handoff_artifact WHERE artifact_id = ?1 AND user_id = ?2",
+                params![artifact_id.as_str(), user_id.as_str()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((kind, created_at, key_id, stored_user, nonce, bytes)) = row else {
+            return Ok(None);
+        };
+        let kind = match kind.as_str() {
+            "state_document" => HandoffArtifactKind::StateDocument,
+            "opening_prompt" => HandoffArtifactKind::OpeningPrompt,
+            _ => return Err(StorageError::Corrupt),
+        };
+        let nonce: [u8; 24] = nonce.try_into().map_err(|_| StorageError::Corrupt)?;
+        let ciphertext = Ciphertext {
+            key_id: KeyId::new(&key_id)?,
+            nonce,
+            bytes,
+        };
+        let aad_fields = [
+            Some(HANDOFF_ARTIFACT_LABEL),
+            Some(artifact_id.as_str().as_bytes()),
+            Some(stored_user.as_bytes()),
+            Some(kind.as_str().as_bytes()),
+            Some(created_at.as_bytes()),
+        ];
+        let plaintext = cipher::decrypt(&*self.keys, &AssociatedData(&aad_fields), &ciphertext)?;
+        let body = String::from_utf8(plaintext.to_vec()).map_err(|_| StorageError::Tampered)?;
+        Ok(Some(HandoffArtifact {
+            artifact_id: artifact_id.clone(),
+            user_id: user_id.clone(),
+            kind,
+            created_at: CommonTimestampV1::new(created_at).map_err(|_| StorageError::Corrupt)?,
+            body,
+        }))
+    }
+
     pub fn busy_timeout_ms(&self) -> u32 {
         self.config.busy_timeout_ms()
     }

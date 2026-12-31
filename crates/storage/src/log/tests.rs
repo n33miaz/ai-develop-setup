@@ -137,6 +137,9 @@ fn migration_refuses_version_three_key_reuse_without_changing_the_log() {
         .as_deref()
         .unwrap();
     connection
+        .execute_batch(crate::migrate::DROP_HANDOFF_ARTIFACTS_SQL)
+        .unwrap();
+    connection
         .execute_batch(crate::migrate::DROP_QUEUE_BINDING_SQL)
         .unwrap();
     connection

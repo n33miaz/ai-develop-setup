@@ -112,8 +112,35 @@ BEGIN
 END;
 "#;
 
+const HANDOFF_ARTIFACTS_SQL: &str = r#"
+CREATE TABLE handoff_artifact (
+  artifact_id TEXT PRIMARY KEY CHECK (length(artifact_id) BETWEEN 1 AND 64),
+  user_id TEXT NOT NULL CHECK (length(user_id) BETWEEN 1 AND 64),
+  kind TEXT NOT NULL CHECK (kind IN ('state_document', 'opening_prompt')),
+  created_at TEXT NOT NULL CHECK (length(created_at) BETWEEN 20 AND 27),
+  key_id TEXT NOT NULL REFERENCES cipher_key(key_id),
+  nonce BLOB NOT NULL CHECK (length(nonce) = 24),
+  encrypted_body BLOB NOT NULL CHECK (length(encrypted_body) BETWEEN 17 AND 16777232)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER handoff_artifact_no_update BEFORE UPDATE ON handoff_artifact
+BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER handoff_artifact_no_delete BEFORE DELETE ON handoff_artifact
+BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER handoff_artifact_no_replace BEFORE INSERT ON handoff_artifact
+BEGIN
+  SELECT RAISE(ABORT, 'append-only')
+  WHERE EXISTS (SELECT 1 FROM handoff_artifact
+                WHERE artifact_id = NEW.artifact_id);
+END;
+"#;
+
 #[cfg(test)]
 pub(crate) const DROP_QUEUE_BINDING_SQL: &str = "DROP TRIGGER event_queue_binding;";
+#[cfg(test)]
+pub(crate) const DROP_HANDOFF_ARTIFACTS_SQL: &str = "DROP TRIGGER handoff_artifact_no_update;
+DROP TRIGGER handoff_artifact_no_delete;
+DROP TRIGGER handoff_artifact_no_replace;
+DROP TABLE handoff_artifact;";
 
 /// Rows a version 3 to 5 file may hold that the version 6 binding refuses.
 const QUEUE_BINDING_VIOLATIONS: &str = "SELECT EXISTS (
@@ -127,12 +154,13 @@ const QUEUE_BINDING_VIOLATIONS: &str = "SELECT EXISTS (
 /// `(version, script)`: each script takes the file from the previous listed
 /// version to `version`. Version 2 (a pre-release event log) is retired: its rows
 /// cannot be re-sealed without the key, which opening never receives.
-const STEPS: [(i64, &str); 5] = [
+const STEPS: [(i64, &str); 6] = [
     (1, META_SQL),
     (3, EVENT_LOG_SQL),
     (4, GENESIS_SQL),
     (5, GATE_JOURNAL_SQL),
     (6, QUEUE_BINDING_SQL),
+    (7, HANDOFF_ARTIFACTS_SQL),
 ];
 
 const GATE_JOURNAL_SQL: &str = r#"
@@ -401,6 +429,7 @@ mod tests {
                 .unwrap()
                 .3
                 .unwrap();
+            c.execute_batch(DROP_HANDOFF_ARTIFACTS_SQL).unwrap();
             c.execute_batch(DROP_QUEUE_BINDING_SQL).unwrap();
             c.execute_batch(DROP_GATE_JOURNAL_SQL).unwrap();
             c.execute_batch("DROP TRIGGER event_append_order; DROP TABLE log_genesis;")
