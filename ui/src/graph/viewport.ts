@@ -107,17 +107,16 @@ export function fitViewportToPoints(
     return { ...DEFAULT_VIEWPORT, scale: limits.minScale }
   }
 
-  let minX = points[0].x
-  let maxX = points[0].x
-  let minY = points[0].y
-  let maxY = points[0].y
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
 
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i]
-    if (p.x < minX) minX = p.x
-    if (p.x > maxX) maxX = p.x
-    if (p.y < minY) minY = p.y
-    if (p.y > maxY) maxY = p.y
+  for (const p of points) {
+    minX = Math.min(minX, p.x)
+    maxX = Math.max(maxX, p.x)
+    minY = Math.min(minY, p.y)
+    maxY = Math.max(maxY, p.y)
   }
 
   const width = maxX - minX
@@ -167,11 +166,12 @@ export function hitTestNode(
   // Check from topmost (highest index) to bottom
   for (let i = points.length - 1; i >= 0; i--) {
     const p = points[i]
+    if (!p) continue
+    // World units, like the points: the drawn node grows with the zoom.
     const r = radii[i] ?? fallbackRadius
-    const scaledRadius = r * viewport.scale
     const dx = worldPoint.x - p.x
     const dy = worldPoint.y - p.y
-    if (dx * dx + dy * dy <= scaledRadius * scaledRadius) {
+    if (dx * dx + dy * dy <= r * r) {
       return i
     }
   }

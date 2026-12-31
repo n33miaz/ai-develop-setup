@@ -236,8 +236,8 @@ describe('fitViewportToPoints', () => {
     ]
     fitViewportToPoints(points, 800, 600)
 
-    expect(points[0].x).toBe(0)
-    expect(points[0].y).toBe(0)
+    expect(points[0]?.x).toBe(0)
+    expect(points[0]?.y).toBe(0)
   })
 })
 
@@ -286,7 +286,7 @@ describe('hitTestNode', () => {
     const viewport: GraphViewport = { x: 0, y: 0, scale: 2 }
     const points: readonly Point[] = [{ x: 10, y: 10 }]
     const radii: readonly number[] = [8]
-    // At scale 2, node radius is 16 screen pixels
+    // At scale 2, node radius is 16 screen pixels (8 world units)
     // World point (10, 10) is at screen (20, 20)
     const screenPoint: Point = { x: 20, y: 20 }
 
@@ -324,6 +324,15 @@ describe('hitTestNode', () => {
     expect(hit).toBe(0)
   })
 
+  it.each([0.5, 2])('matches the drawn node edge at scale %d', (scale) => {
+    const viewport: GraphViewport = { x: 0, y: 0, scale }
+    const points: readonly Point[] = [{ x: 10, y: 10 }]
+    const edge = (10 + 8) * scale
+
+    expect(hitTestNode(viewport, points, { x: edge - 0.1, y: 10 * scale }, [8])).toBe(0)
+    expect(hitTestNode(viewport, points, { x: edge + 0.1, y: 10 * scale }, [8])).toBeNull()
+  })
+
   it('returns null for empty points', () => {
     const viewport: GraphViewport = { x: 0, y: 0, scale: 1 }
     const points: readonly Point[] = []
@@ -343,7 +352,7 @@ describe('hitTestNode', () => {
 
     hitTestNode(viewport, points, screenPoint, radii)
 
-    expect(points[0].x).toBe(10)
+    expect(points[0]?.x).toBe(10)
     expect(radii[0]).toBe(8)
   })
 })
