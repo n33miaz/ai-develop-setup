@@ -726,7 +726,8 @@ impl LocalQueue {
         if self.id != *id {
             return Err(ApiError::QueueNotFound);
         }
-        self.bound.lock().map_err(|_| ApiError::Storage)
+        // A poisoned lock read as `Storage` would be retried forever and never halt the queue.
+        Ok(self.bound.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -1176,6 +1177,35 @@ pub(crate) mod tests {
             .into_iter()
             .map(|stored| serde_json::to_value(stored.event).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_panic_under_the_local_queue_lock_leaves_the_queue_usable() {
+        let folder = Folder::new("queue-unit-panic");
+        let log = folder.log(&Anchor::default());
+        let busy_timeout = std::time::Duration::from_millis(log.busy_timeout_ms().into());
+        let queue = id("queue-unit-panic");
+        let local = LocalQueue::bind_or_pending(
+            Arc::new(Mutex::new(log)),
+            queue.clone(),
+            owner(),
+            busy_timeout,
+        )
+        .unwrap();
+        let token = Token::generate().unwrap();
+        let cause = new_id().unwrap();
+        local.create(&session(&token), &queue, &cause).unwrap();
+
+        std::thread::scope(|scope| {
+            let call = scope.spawn(|| {
+                let _bound = local.lock(&queue);
+                panic!("a queue call that panics");
+            });
+            assert!(call.join().is_err());
+        });
+
+        assert!(local.started_tasks().unwrap().is_empty());
+        assert!(local.dispatch_next(&queue).unwrap().is_none());
     }
 
     #[test]
