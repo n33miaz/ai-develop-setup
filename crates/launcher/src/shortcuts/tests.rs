@@ -340,3 +340,33 @@ fn a_failed_creation_keeps_the_replacement_under_way_only_while_the_shortcut_is_
     creation_fails();
     assert!(!under_way(), "a later deletion is the user's");
 }
+
+#[test]
+fn a_failed_creation_keeps_the_replacement_under_way_when_the_shortcut_cannot_be_checked() {
+    use crate::{
+        journal::{self, Outcome},
+        supervisor::tests::TestDir,
+    };
+    let dir = TestDir::new();
+    let folder = journal::open(&dir.0).unwrap();
+    let file = "journal.jsonl";
+    let link = Shortcut {
+        location: ShortcutLocation::StartMenu,
+        // No system can look this name up, and the error is not that the file is missing.
+        path: dir.0.join("no\0folder").join("tool.lnk"),
+        target: dir.0.join("launcher.exe"),
+    };
+    let step = link.step_id();
+    journal::append(&folder, file, &step, Outcome::Failed, Some(REPLACING)).unwrap();
+
+    let journal = Locked::open(&folder, file).unwrap();
+    let detail = creation_failure(&journal, &link, "access denied");
+    journal
+        .append(&step, Outcome::Failed, Some(&detail))
+        .unwrap();
+
+    assert!(replacement_under_way(
+        &Locked::open(&folder, file).unwrap(),
+        &step
+    ));
+}

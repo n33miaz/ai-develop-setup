@@ -544,6 +544,30 @@ fn a_package_run_cut_in_any_record_is_finished_without_repeating_what_is_on_disk
 }
 
 #[test]
+fn an_activation_whose_record_was_cut_still_enters_the_rollback_history() {
+    const V3: &str = "dev-20300104-0123458";
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    let second = package_of(V2, b"daemon two");
+    install(&data, &second).unwrap();
+    let text = journal_text(&root_of(&data));
+    let path = root_of(&data).join(config().apply_journal_file);
+    fs::write(&path, &text[..text.len() - 10]).unwrap();
+
+    let lines = install(&data, &second).unwrap();
+
+    assert!(lines.contains(&format!("{PACKAGE_STEP}: already_done")));
+    let resumed = journal_text(&root_of(&data));
+    install(&data, &second).unwrap();
+    assert_eq!(journal_text(&root_of(&data)), resumed);
+    install(&data, &package_of(V3, b"daemon three")).unwrap();
+    let dir = journal::open(&root_of(&data)).unwrap();
+    let history =
+        journal::completion_details(&dir, &config().apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history, [V1, V2, V3]);
+}
+
+#[test]
 fn an_update_repair_resumes_a_journal_with_a_cut_record() {
     let data = TestDir::new();
     install(&data, &launcher_package(V1, b"launcher one")).unwrap();

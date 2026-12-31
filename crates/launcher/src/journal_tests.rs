@@ -284,37 +284,6 @@ fn a_cut_record_that_cannot_be_set_aside_stays_in_the_journal() {
 }
 
 #[test]
-fn a_cut_record_matches_only_the_line_it_started() {
-    let receipt = r"1:2:3:4:ab:C:\menu\tool.lnk";
-    let whole = record_line("shortcut", Outcome::Done, Some(receipt)).unwrap();
-    for length in 1..whole.len() {
-        let dir = seeded(&whole[..length]);
-        let folder = private(&dir);
-        let mut locked = Locked::open(&folder, FILE).unwrap();
-        assert!(locked.may_have_cut("shortcut", Outcome::Done, receipt));
-        let full = length == whole.len() - 1;
-        assert_eq!(
-            locked.may_have_cut("shortcut", Outcome::Done, "9:9"),
-            length <= whole.len() - 1 - "}".len() - "\"".len() - receipt_len(receipt),
-            "{length}"
-        );
-        assert!(!full || !locked.may_have_cut("other", Outcome::Done, receipt));
-        // A later result of the step settles it.
-        locked
-            .append_entry("shortcut", Outcome::Failed, Some("changed"))
-            .unwrap();
-        drop(locked);
-        let locked = Locked::open(&folder, FILE).unwrap();
-        assert!(!locked.may_have_cut("shortcut", Outcome::Done, receipt));
-    }
-}
-
-/// How many bytes `receipt` takes inside its quotes in a line.
-fn receipt_len(receipt: &str) -> usize {
-    serde_json::to_string(receipt).unwrap().len() - 2
-}
-
-#[test]
 fn a_locked_journal_answers_every_question_from_the_state_it_was_opened_with() {
     let dir = TestDir::new();
     let folder = private(&dir);

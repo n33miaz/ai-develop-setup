@@ -618,8 +618,8 @@ fn points_nowhere(link: &crate::shortcuts::Shortcut) -> bool {
 }
 
 /// Whether an update repairs this shortcut: the installer created it, and it points nowhere, is
-/// missing because an earlier replacement did not finish, or was never recorded because the
-/// record of its creation was cut.
+/// missing because an earlier replacement did not finish, or was created by a run that stopped
+/// before recording it.
 #[cfg(windows)]
 fn needs_repair(
     link: &crate::shortcuts::Shortcut,
@@ -769,20 +769,28 @@ pub(crate) fn run_install_with(
             Err(error) => return Err(error.to_string()),
         }
     }
+    let recorded = |step: &str| {
+        journal::open(&root)
+            .and_then(|dir| journal::resumable_details(&dir, &config.apply_journal_file, step))
+            .map_err(|error| {
+                format!("installation progress cannot be read, nothing was changed: {error}")
+            })
+    };
     // Uninstall needs the digest of the launcher, so the step is done only once that is recorded.
     if let Some(digest) = &launcher
         && completed.iter().any(|step| step == LAUNCHER_STEP)
+        && !recorded(LAUNCHER_STEP)?.contains(digest)
     {
-        let recorded = journal::open(&root)
-            .and_then(|dir| {
-                journal::resumable_details(&dir, &config.apply_journal_file, LAUNCHER_STEP)
-            })
-            .map_err(|error| {
-                format!("installation progress cannot be read, nothing was changed: {error}")
-            })?;
-        if !recorded.contains(digest) {
-            completed.retain(|step| step != LAUNCHER_STEP);
-        }
+        completed.retain(|step| step != LAUNCHER_STEP);
+    }
+    // A rollback needs every version that became current, so the completion of another one is not
+    // enough.
+    if let Some(package) = &package
+        && completed.iter().any(|step| step == PACKAGE_STEP)
+        && recorded(PACKAGE_STEP)?.last().map(String::as_str)
+            != Some(package.manifest.build.as_str())
+    {
+        completed.retain(|step| step != PACKAGE_STEP);
     }
     let sources = if dry_run {
         Vec::new()

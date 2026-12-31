@@ -28,15 +28,25 @@ pub(crate) fn replacement_under_way(journal: &Locked, step: &str) -> bool {
         .is_some_and(|reason| reason.is_empty() || reason.starts_with(": "))
 }
 
-/// The detail of a failed creation. One line says both that the creation failed and that the
-/// replacement it belongs to is unfinished, so no stop can separate them. A shortcut that is
-/// there ends the replacement: if it goes missing later, the user deleted it.
+/// `text` as the detail of a line that leaves the replacement it belongs to, if any, under way.
+/// One line says both, so no stop can separate them.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn unfinished(journal: &Locked, step: &str, text: &str) -> String {
+    if replacement_under_way(journal, step) {
+        format!("{REPLACING}: {text}")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The detail of a failed creation. Only a shortcut seen in place ends the replacement: if it goes
+/// missing later, the user deleted it. One that cannot be checked may still be missing.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn creation_failure(journal: &Locked, shortcut: &Shortcut, reason: &str) -> String {
-    if shortcut.is_missing() && replacement_under_way(journal, &shortcut.step_id()) {
-        format!("{REPLACING}: {reason}")
-    } else {
+    if std::fs::symlink_metadata(&shortcut.path).is_ok() {
         reason.to_owned()
+    } else {
+        unfinished(journal, &shortcut.step_id(), reason)
     }
 }
 

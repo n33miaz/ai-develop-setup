@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u64 = 1;
 /// Step of the line that keeps, as its detail, the bytes of a record cut in the middle of its
-/// write. It is never completed, so it takes no part in any plan.
+/// write. It is never completed, so it takes no part in any plan, and nothing is recovered from it:
+/// what is left of a record does not prove what the record was about.
 const CUT_RECORD: &str = "cut_record";
 
 #[cfg(test)]
@@ -306,31 +307,13 @@ impl<'a> Locked<'a> {
         latest.detail.as_deref()
     }
 
-    /// What was written of the records set aside since the latest line of `step`.
-    fn cut_records(&self, step: &str) -> impl Iterator<Item = &str> {
+    /// Whether each line of `step` completed it, and its detail, latest first.
+    pub(crate) fn results(&self, step: &str) -> impl Iterator<Item = (bool, Option<&str>)> {
         self.entries
             .iter()
             .rev()
-            .take_while(move |entry| entry.step != step)
-            .filter(|entry| entry.step == CUT_RECORD)
-            .filter_map(|entry| entry.detail.as_deref())
-    }
-
-    /// Whether any record was set aside since the latest line of `step`.
-    pub(crate) fn has_cut_record(&self, step: &str) -> bool {
-        self.cut_records(step).next().is_some()
-    }
-
-    /// Whether a record set aside since the latest line of `step` can be this one: what was
-    /// written of it is how its line starts.
-    pub(crate) fn may_have_cut(&self, step: &str, outcome: Outcome, detail: &str) -> bool {
-        let Ok(line) = record_line(step, outcome, Some(detail)) else {
-            return false;
-        };
-        self.cut_records(step)
-            // The cut may have split a character, which was kept as a replacement one.
-            .map(|cut| cut.trim_end_matches(char::REPLACEMENT_CHARACTER))
-            .any(|cut| !cut.is_empty() && line.starts_with(cut.as_bytes()))
+            .filter(move |entry| entry.step == step)
+            .map(|entry| (entry.outcome.completes(), entry.detail.as_deref()))
     }
 
     /// `None` when `step` is not completed; `Some(detail)` with the latest completion's detail.
