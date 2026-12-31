@@ -775,21 +775,23 @@ fn a_failed_send_is_never_retried() {
 }
 
 #[test]
-fn remote_devices_get_only_the_allowed_queue_changes() {
+fn remote_devices_get_only_the_allowed_changes() {
     let (stream, served) = pushing(vec![message(&envelope(PHONE, PC, "AAAA"))]);
     let mut pc = link(stream, PC, "");
     let sender = pc.receive().unwrap().envelopes.remove(0).from;
     drop(pc);
     served.join().unwrap();
     // Stands for what the encrypted session yields after opening the ciphertext.
-    let read = |method: &str, device| {
+    let read_with = |settings: &str, method: &str, device| {
         let opened = serde_json::from_value(command(method, device)).unwrap();
-        remote_queue_command(&sender, &opened)
+        let config = RelayConfig::from_toml(settings).unwrap();
+        remote_command(&sender, &opened, &config)
     };
+    let read = |method: &str, device| read_with("", method, device);
 
     let phone = Some(PHONE);
-    assert_eq!(read("queue.create", phone), Ok(RemoteQueueCommand::Create));
-    assert_eq!(read("queue.stop", phone), Ok(RemoteQueueCommand::Stop));
+    assert_eq!(read("queue.create", phone), Ok(RemoteCommand::CreateQueue));
+    assert_eq!(read("queue.stop", phone), Ok(RemoteCommand::StopQueue));
     for method in [
         "queue.start",
         "queue.add",
@@ -811,6 +813,27 @@ fn remote_devices_get_only_the_allowed_queue_changes() {
     assert_eq!(read("queue.stop", None), Err(CommandRefusal::NotRemote));
     assert_eq!(
         read("queue.stop", Some("device-tablet")),
+        Err(CommandRefusal::ForeignDevice)
+    );
+
+    let allowing = |method, device| read_with("allow_approvals = true", method, device);
+    assert_eq!(
+        allowing("approval.answer", phone),
+        Ok(RemoteCommand::AnswerApproval)
+    );
+    for method in ["approval.close", "approval.list", "queue.start"] {
+        assert_eq!(
+            allowing(method, phone),
+            Err(CommandRefusal::NotAllowed),
+            "{method}"
+        );
+    }
+    assert_eq!(
+        allowing("approval.answer", None),
+        Err(CommandRefusal::NotRemote)
+    );
+    assert_eq!(
+        allowing("approval.answer", Some("device-tablet")),
         Err(CommandRefusal::ForeignDevice)
     );
 }
