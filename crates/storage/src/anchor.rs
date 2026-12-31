@@ -1,4 +1,4 @@
-//! External commitment to the database identity, log head and registered keys.
+//! External commitment to the database identity, log head, registered keys and handoff artifacts.
 use crate::StorageError;
 
 /// An opaque commitment in the version-1 storage format.
@@ -7,7 +7,9 @@ pub type Commitment = [u8; 105];
 pub const COMMITMENT_VERSION: u8 = 1;
 pub(crate) const GENESIS: std::ops::Range<usize> = 1..33;
 pub(crate) const POSITION: std::ops::Range<usize> = 33..41;
-pub(crate) const REGISTERED_KEYS: std::ops::RangeFrom<usize> = 73..;
+/// Position and link of the last event.
+const EVENT_HEAD: std::ops::Range<usize> = 33..73;
+pub(crate) const KEYS_AND_ARTIFACTS: std::ops::RangeFrom<usize> = 73..;
 
 pub type DatabaseId = [u8; 32];
 
@@ -83,7 +85,9 @@ pub struct ReanchorSummary {
     /// Proposed position minus previous position. Negative means fewer rows.
     pub position_delta: Option<i128>,
     pub same_genesis: Option<bool>,
-    pub same_registered_keys: Option<bool>,
+    /// Both sides end at the same event, so only keys or handoff artifacts can differ.
+    pub same_last_event: Option<bool>,
+    pub same_keys_and_artifacts: Option<bool>,
 }
 
 impl ReanchorPlan {
@@ -120,11 +124,16 @@ impl ReanchorPlan {
                 .as_ref()
                 .and_then(|previous| genesis_id(previous).zip(genesis_id(&self.proposed)))
                 .map(|(previous, proposed)| previous == proposed),
-            same_registered_keys: self
+            same_last_event: self
                 .previous
                 .commitment
                 .as_ref()
-                .map(|previous| previous[REGISTERED_KEYS] == self.proposed[REGISTERED_KEYS]),
+                .map(|previous| previous[EVENT_HEAD] == self.proposed[EVENT_HEAD]),
+            same_keys_and_artifacts: self
+                .previous
+                .commitment
+                .as_ref()
+                .map(|previous| previous[KEYS_AND_ARTIFACTS] == self.proposed[KEYS_AND_ARTIFACTS]),
         }
     }
 }

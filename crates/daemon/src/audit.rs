@@ -655,7 +655,8 @@ pub enum RecoveryError {
     NothingToRecover,
     /// The anchor is absent, or belongs to another database or location.
     OtherDatabase,
-    /// Both sides have the same number of records, which no interrupted write leaves.
+    /// Both sides have the same number of records but another last one, which no interrupted
+    /// write leaves. A lost handoff pair keeps the last record.
     Diverged,
     StalePlan,
     Backup(std::io::ErrorKind),
@@ -768,7 +769,7 @@ impl<V: Vault + Send + Sync + 'static> Recovery<V> {
         if commitment == *plan.proposed_commitment() {
             return Err(RecoveryError::NothingToRecover);
         }
-        if anchor_position == summary.proposed_position {
+        if anchor_position == summary.proposed_position && summary.same_last_event != Some(true) {
             return Err(RecoveryError::Diverged);
         }
         let mut hash = Sha256::new();

@@ -25,6 +25,7 @@ mod file_format;
 mod gate_columns;
 mod gate_identifiers;
 mod gate_journal;
+mod handoff_artifacts;
 mod legacy_causes;
 mod limits_and_paging;
 mod mutation;
@@ -251,7 +252,7 @@ pub(crate) fn tamper_with(path: &Path, change: impl FnOnce(&Connection)) {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(triggers.len(), 11);
+    assert_eq!(triggers.len(), 14);
     for (name, _) in &triggers {
         c.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
     }
