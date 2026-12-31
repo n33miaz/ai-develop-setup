@@ -57,6 +57,7 @@ A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [default
 
 `handoff::ContextWatch` acompanha uma sessão ([ADR 0027](../../docs/adr/0027-session-handoff.md)). `observe` recebe o JSON de status que a ferramenta informou, mede o contexto com o [coletor](../adapters/collectors/README.md#medição-de-contexto) e, a partir de `context_threshold_pct` de [`defaults/handoff.toml`](../../defaults/handoff.toml), publica `session.handoff_proposed:2` no stream da sessão.
 
+- `ContextWatch::in_chain` lê da cadeia de passagens o número da sessão e o documento que a abriu; sessão fora de uma cadeia já iniciada não é acompanhada.
 - A proposta sai uma vez e só se repete depois de uma medição abaixo do limiar. Status sem os números não muda nada.
 - Sem documento de estado, ou com ele reprovado na conferência a frio, nada é publicado: `observe` devolve `Withheld` e a medição seguinte tenta de novo. Com `mode = "off"`, o documento nem é pedido.
 - Sessão que não está aberta neste daemon recebe `UnknownSession`.

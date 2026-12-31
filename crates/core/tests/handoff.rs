@@ -9,7 +9,7 @@ use ads_core::handoff::{
     Consent, ConsentError, ContextUsage, DEFAULT_POLICY, Decision, HandoffPolicy, verify_consent,
 };
 use ads_core::handoff_chain::{
-    AppendError, ChainError, append_handoff, next_session_name, validate_chain,
+    AppendError, ChainError, append_handoff, next_session_name, session_position, validate_chain,
 };
 use ads_core::handoff_check::FileAccess;
 use ads_core::handoff_proposal::{CheckedDocument, SessionState, account_switch};
@@ -842,4 +842,35 @@ fn append_rejects_a_document_checked_for_another_position() {
         assert_eq!(result, Err(AppendError::OtherDocument), "{document:?}");
         assert_eq!(records, before, "{document:?}");
     }
+}
+
+#[test]
+fn links_each_session_to_the_handoff_that_opened_it() {
+    let records = chain();
+    let position = |session: &CommonIdV1| session_position(&records, session).unwrap().unwrap();
+
+    let first = position(&records[0].source_session_id);
+    assert_eq!((first.number, first.previous_document_id), (1, None));
+    for record in &records {
+        let next = position(&record.target_session_id);
+        assert_eq!(next.number, record.number.get());
+        assert_eq!(
+            next.previous_document_id.as_ref(),
+            Some(&record.state_document_id)
+        );
+    }
+}
+
+#[test]
+fn places_a_session_only_in_a_chain_that_has_it() {
+    let records = chain();
+    let stranger = CommonIdV1::new("session-elsewhere".to_owned()).unwrap();
+    assert_eq!(session_position(&records, &stranger), Ok(None));
+    let alone = session_position(&[], &stranger).unwrap().unwrap();
+    assert_eq!((alone.number, alone.previous_document_id), (1, None));
+    // A broken chain places no one, not even a session it names.
+    assert_eq!(
+        session_position(&records[1..], &records[1].target_session_id),
+        Err(ChainError::PreviousHandoff)
+    );
 }
