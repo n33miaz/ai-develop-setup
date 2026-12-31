@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -122,9 +122,9 @@ fn enable(args: &[String]) -> Result<String, String> {
     let scan_file = options.path("--scan")?;
     let record: ScanRecord = toml::from_str(&read(&settings, "--scan", scan_file)?)
         .map_err(|_| "--scan is not a complete scan record")?;
-    let binary = fs::read(compactor).map_err(|_| "--compactor cannot be read")?;
+    let digest = file_sha256(Path::new(compactor)).ok_or("--compactor cannot be read")?;
     policy
-        .decide_scan(&record, &hex(&Sha256::digest(&binary)))
+        .decide_scan(&record, &digest)
         .map_err(|refusal| format!("refused by the scan gate: {refusal:?}"))?;
 
     let work: Vec<&str> = options
@@ -528,7 +528,6 @@ fn is_program(_: &Path, found: &fs::Metadata) -> bool {
 
 #[cfg(not(unix))]
 fn is_program(path: &Path, found: &fs::Metadata) -> bool {
-    use std::io::Read as _;
     let executable = path.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
     });
@@ -538,6 +537,43 @@ fn is_program(path: &Path, found: &fs::Metadata) -> bool {
             && start == *b"#!"
     };
     found.is_file() && (executable || script())
+}
+
+/// SHA-256, in hex, of a regular file, read in blocks. The open one is asked, because the entry
+/// may change after its path was checked.
+fn file_sha256(path: &Path) -> Option<String> {
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // `O_NONBLOCK`: opening a pipe would wait for its other end. The number is not the same on
+        // every system and processor.
+        #[cfg(not(any(
+            target_vendor = "apple",
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        compile_error!("check the number of O_NONBLOCK for this target");
+        let apple = cfg!(target_vendor = "apple");
+        options.custom_flags(if apple { 4 } else { 0o4000 });
+    }
+    let file = options.read(true).open(path).ok()?;
+    let found = file.metadata().ok().filter(fs::Metadata::is_file)?;
+    // One byte past the size is enough to tell a file that grows from the scanned one.
+    let mut file = file.take(found.len().saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut block = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&block[..read]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(hex(&hasher.finalize()))
 }
 
 /// The disk form of a restricted folder, which may not exist yet: the part that is there with
