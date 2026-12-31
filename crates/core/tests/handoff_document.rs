@@ -5,8 +5,9 @@ use ads_core::handoff::{Consent, ContextUsage, DEFAULT_POLICY, Decision, Handoff
 use ads_core::handoff_chain::ChainError;
 use ads_core::handoff_document::{
     Decision as Taken, DocumentError, HandoffInput, Location, MAX_ITEM_CHARS, MAX_ITEMS, NextStep,
-    Section, generate,
+    Section, generate, generate_named,
 };
+use ads_core::session_name::{DEFAULT_POLICY as NAMING, NameError, SessionNaming};
 use pulldown_cmark::{Parser, html};
 
 fn id(value: &str) -> CommonIdV1 {
@@ -53,6 +54,52 @@ fn number_increments_on_each_handoff_and_names_the_session() {
     let (second, _) = generate(&input(2, Some("document-2"))).unwrap();
     assert_eq!(second.number, 3);
     assert_eq!(second.session_name, "project-a n3 · 2030-01-02");
+}
+
+fn naming(pattern: &str) -> SessionNaming {
+    SessionNaming::from_toml(&format!("pattern = '{pattern}'\nmax_project_chars = 9\n")).unwrap()
+}
+
+#[test]
+fn configured_pattern_names_the_session() {
+    let naming = naming("{date} {project} #{number}");
+    let (doc, prompt) = generate_named(&input(2, Some("document-2")), &naming).unwrap();
+    assert_eq!(doc.session_name, "2030-01-02 project-a #3");
+    assert_eq!(doc.number, 3);
+    assert!(doc.markdown.starts_with("# 2030-01-02 project-a \\#3\n"));
+    assert!(prompt.0.contains("\"2030-01-02 project-a #3\""));
+}
+
+#[test]
+fn default_pattern_generates_the_same_document_as_generate() {
+    let naming = SessionNaming::from_toml(NAMING).unwrap();
+    for (current, previous) in [(1, None), (2, Some("document-2"))] {
+        assert_eq!(
+            generate_named(&input(current, previous), &naming),
+            generate(&input(current, previous))
+        );
+    }
+}
+
+#[test]
+fn configured_naming_refuses_bad_numbers_and_long_projects() {
+    let naming = naming("{project} {number} {date}");
+    for current in [0, u64::MAX] {
+        assert_eq!(
+            generate_named(&input(current, None), &naming).unwrap_err(),
+            DocumentError::Chain(ChainError::Number)
+        );
+    }
+    assert_eq!(
+        generate_named(&input(u64::MAX - 1, Some("document-2")), &naming).unwrap_err(),
+        DocumentError::Name(NameError::NumberOverflow)
+    );
+    let mut long = input(1, None);
+    long.lineage = id("project-ab");
+    assert_eq!(
+        generate_named(&long, &naming).unwrap_err(),
+        DocumentError::Name(NameError::ProjectTooLong)
+    );
 }
 
 #[test]
