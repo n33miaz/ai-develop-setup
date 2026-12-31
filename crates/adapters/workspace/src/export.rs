@@ -233,6 +233,14 @@ impl Guard<'_> {
             let found = full_name(at).map_err(|_| unusable())?;
             judge(&found).map(|()| found)
         };
+        // Windows normalizes `name\..` away, so each name is judged before that.
+        let mut given = PathBuf::new();
+        for part in path.components() {
+            given.push(part);
+            if let Component::Normal(_) = part {
+                judge(&path::absolute(&given).map_err(|_| unusable())?)?;
+            }
+        }
         let mut rest = path::absolute(path).map_err(|_| unusable())?;
         judge(&rest)?;
         let mut links = 0;
@@ -272,6 +280,10 @@ impl Guard<'_> {
                 };
                 if !metadata.is_symlink() {
                     at = named(&at)?;
+                    // Only a folder leads on, to a name or back out through `..`.
+                    if !metadata.is_dir() && !parts.as_path().as_os_str().is_empty() {
+                        return Err(unusable());
+                    }
                     continue;
                 }
                 if creates {
