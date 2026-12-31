@@ -1014,9 +1014,12 @@ impl QueueControl for LoggedQueue {
 
     fn started_tasks(&self) -> Result<Vec<RecordQueueTaskV3>, ApiError> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tasks = inner.replay()?.tasks;
+        let replayed = inner.replay()?;
+        let leased_task_ids = replayed.leased_task_ids;
+        let mut tasks = replayed.tasks;
         tasks.retain(|task| {
-            task.state == CommonQueueTaskStateV1::Running || task.attempts.get() > 0
+            (task.state == CommonQueueTaskStateV1::Running && !leased_task_ids.contains(&task.id))
+                || (task.state != CommonQueueTaskStateV1::Running && task.attempts.get() > 0)
         });
         Ok(tasks)
     }
@@ -1522,6 +1525,53 @@ pub(crate) mod tests {
         assert_eq!(states[0].1, CommonQueueTaskStateV1::Failed);
         assert_eq!(states[1].1, CommonQueueTaskStateV1::Cancelled);
         assert!(logged.dispatch_next(&queue).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_restart_does_not_recover_a_task_running_on_a_remote_device() {
+        let (_folder, logged, queue, session) = runner_queue("queue-run-remote-restart", true);
+        add_task(&logged, &session, &queue, "Local");
+        add_task(&logged, &session, &queue, "Leased");
+        let local = logged.dispatch_next(&queue).unwrap().unwrap();
+        let leased = logged
+            .lock(&queue)
+            .unwrap()
+            .replay()
+            .unwrap()
+            .tasks
+            .into_iter()
+            .find(|task| {
+                task.title
+                    .as_ref()
+                    .is_some_and(|title| title.as_str() == "Leased")
+            })
+            .unwrap();
+        logged
+            .lock(&queue)
+            .unwrap()
+            .append(
+                "task_state_changed:2",
+                true,
+                json!({
+                    "queue_id": queue,
+                    "task_id": leased.id,
+                    "from": "queued",
+                    "to": "running",
+                    "attempts": 1,
+                    "via": "remote_device"
+                }),
+                None,
+            )
+            .unwrap();
+
+        let started = logged.started_tasks().unwrap();
+        assert_eq!(
+            started
+                .iter()
+                .map(|task| task.id.clone())
+                .collect::<Vec<_>>(),
+            [local.id]
+        );
     }
 
     #[test]
