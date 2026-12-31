@@ -683,6 +683,35 @@ fn a_name_of_two_memory_pages_links_to_neither() {
 }
 
 #[test]
+fn an_ambiguous_name_does_not_fall_back_to_a_page_path() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[note.md]]"),
+            ("note.md", "---\nname: note.md\n---\ntext"),
+            ("other.md", "---\nname: note.md\n---\ntext"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn a_name_needs_closed_front_matter() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[release]]"),
+            ("page.md", "---\n# Body\nname: release\ntext"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
 fn memory_pages_follow_the_secret_rules_but_not_the_opaque_folders() {
     let (store, result) = with_memory(
         &[],

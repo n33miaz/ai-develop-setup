@@ -294,7 +294,9 @@ pub fn scan_with_memory(
                         Cited::File(path) => Target::File(path),
                         Cited::Name(name) => Target::FileName(name),
                         Cited::Github(id) => Target::Github(id),
-                        Cited::Wiki(name) | Cited::Memory(name) => Target::Memory(name),
+                        Cited::Memory(path) => Target::Memory(path),
+                        // A name no single page has is not a path: it stays unresolved.
+                        Cited::Wiki(_) => Target::Memory(""),
                     },
                 })
                 .collect()
@@ -612,8 +614,15 @@ fn point_at_pages(pages: &mut [Found]) {
 fn front_matter_name(text: &str) -> Option<String> {
     let mut lines = text.lines();
     lines.next().filter(|line| line.trim_end() == "---")?;
-    let name = lines
-        .take_while(|line| line.trim_end() != "---")
+    let mut header = Vec::new();
+    loop {
+        match lines.next()? {
+            line if line.trim_end() == "---" => break,
+            line => header.push(line),
+        }
+    }
+    let name = header
+        .into_iter()
         .find_map(|line| line.strip_prefix("name:"))?
         .trim()
         .trim_matches(['"', '\'']);
