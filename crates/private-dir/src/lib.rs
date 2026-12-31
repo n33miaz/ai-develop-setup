@@ -422,6 +422,12 @@ impl ControlDir {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             _ => {}
         }
+        Self::open_existing(path, local)
+    }
+
+    /// Opens the folder under the same rules as `open`, but creates nothing: a missing one is
+    /// `NotFound`.
+    pub fn open_existing(path: &Path, local: &Identity) -> io::Result<Self> {
         Self::checked(path, local, false)
     }
 

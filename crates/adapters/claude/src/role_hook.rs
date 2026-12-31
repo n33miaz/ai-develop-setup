@@ -3,21 +3,17 @@
 //!
 //! The hook is a guard, not the only one: when it cannot judge a call, it lets it through.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
-
 use ads_core::memory_event::replace_halves;
 use ads_core::role_check::policy::{DEFAULT_POLICY, Decision, Role, RolePolicy, Rule, Session};
 use ads_core::role_check::shell::Dialect;
 use serde_json::{Value, json};
 
+use crate::compaction_hook::read_text;
 use crate::role_log::LogOptions;
 
 const EVENT: &str = "PreToolUse";
 /// Largest payload read. A written file comes whole in it, so the limit is generous.
 pub const MAX_PAYLOAD_BYTES: u64 = 16 << 20;
-const MAX_POLICY_BYTES: u64 = 1 << 20;
 
 /// Why the call was not judged. It never carries the command, a path or the payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +72,7 @@ impl Settings {
             .transpose()
             .or(Err(Skipped::Arguments))?;
         let text = match policy {
-            Some(path) => read_policy(Path::new(&path)).ok_or(Skipped::Policy)?,
+            Some(path) => read_policy(&path).ok_or(Skipped::Policy)?,
             None => DEFAULT_POLICY.to_owned(),
         };
         let policy = RolePolicy::from_toml(&text).or(Err(Skipped::Policy))?;
@@ -114,14 +110,9 @@ pub(crate) enum Target {
     File(String),
 }
 
-fn read_policy(path: &Path) -> Option<String> {
-    if !path.is_absolute() || !path.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    let mut file = File::open(path).ok()?.take(MAX_POLICY_BYTES + 1);
-    file.read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= MAX_POLICY_BYTES).then_some(text)
+/// The text of a policy file: an absolute path to a regular file of limited size.
+pub fn read_policy(path: &str) -> Option<String> {
+    read_text(path)
 }
 
 /// What to print for the call in `payload`; `None` when there is nothing to say.

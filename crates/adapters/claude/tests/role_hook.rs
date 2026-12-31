@@ -5,9 +5,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use ads_adapter_claude::role_log::summarize_dir;
 use ads_core::role_check::event::{RoleEvent, summarize};
 use ads_core::role_check::policy::{Mode, Role, Rule};
-#[cfg(unix)]
 use ads_private_dir::{ControlDir, Identity};
 use serde_json::{Value, json};
 
@@ -476,7 +476,11 @@ fn summary_rejects_bad_event_paths_and_days_without_exposing_paths() {
     let cases: [&[&str]; 8] = [
         &["--summary"],
         &["--summary", "--events", "relative"],
+        // Only Windows reads it as a network path; elsewhere it is a missing local folder.
+        #[cfg(windows)]
         &["--summary", "--events", "//server/share"],
+        #[cfg(not(windows))]
+        &["--summary", "--events", "server/share"],
         &["--summary", "--events", "absolute", "--days", "0"],
         &["--summary", "--events", "absolute", "--days", "3651"],
         &["--summary", "--events", &events, "--events", &events],
@@ -508,6 +512,95 @@ fn summary_rejects_bad_event_paths_and_days_without_exposing_paths() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn summary_of_a_missing_folder_does_not_create_it() {
+    let sandbox = Sandbox::new("summary-missing");
+    let events = sandbox.path("missing/events");
+    let (success, summary, error) = run_summary(&["--summary", "--events", &events]);
+    let created = sandbox.0.join("missing").exists();
+    let _ = fs::remove_dir(&events);
+    let _ = fs::remove_dir(sandbox.0.join("missing"));
+    assert!(success, "{error}");
+    assert_eq!(summary.unwrap()["counts"], json!([]));
+    assert!(!created);
+}
+
+#[test]
+fn summary_waits_for_an_event_that_is_being_written() {
+    let sandbox = Sandbox::new("summary-locked");
+    let folder = PathBuf::from(sandbox.path("events"));
+    let control = ControlDir::open(&folder, &Identity::current().unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let event = RoleEvent {
+        at: now,
+        role: Role::Worker,
+        rule: Rule::Publish,
+        mode: Mode::Deny,
+        fragment: String::new(),
+    };
+    let line = format!("{}\n", serde_json::to_string(&event).unwrap());
+    let (start, end) = line.split_at(line.len() / 2);
+    let mut log = control.lock_file(LOG).unwrap();
+    log.lock().unwrap();
+    log.write_all(start.as_bytes()).unwrap();
+
+    let reader = std::thread::spawn(move || summarize_dir(&folder, now, 7));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    log.write_all(end.as_bytes()).unwrap();
+    drop(log);
+
+    let summary = reader.join().unwrap().unwrap();
+    assert_eq!(summary.skipped_records, 0);
+    assert_eq!(summary.counts[0].count, 1);
+}
+
+/// The path is swapped all the time, so a check of the path says nothing about the file read.
+#[test]
+fn summary_never_reads_a_policy_larger_than_the_limit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let sandbox = Sandbox::new("summary-swapped");
+    let shipped = include_str!("../../../../defaults/role-check.toml");
+    let small = shipped.replace("summary_days = 7", "summary_days = 3");
+    let large = shipped.replace("summary_days = 7", "summary_days = 5");
+    let files = ["small.toml", "large.toml"].map(|name| sandbox.0.join("work").join(name));
+    fs::write(&files[0], small).unwrap();
+    fs::write(&files[1], format!("{large}\n#{}\n", "x".repeat(1 << 20))).unwrap();
+    let policy = sandbox.0.join("summary-policy.toml");
+    fs::hard_link(&files[0], &policy).unwrap();
+
+    let (events, next) = (sandbox.path("events"), sandbox.0.join("work/next.toml"));
+    let args = ["--summary", "--events", &events, "--policy"];
+    let args = [&args[..], &[policy.to_str().unwrap()]].concat();
+    let stop = AtomicBool::new(false);
+    let days: Vec<Option<Value>> = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for file in files.iter().cycle() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Windows may refuse a swap while the file is open; the next one counts.
+                let _ = fs::hard_link(file, &next);
+                let _ = fs::rename(&next, &policy);
+                let _ = fs::remove_file(&next);
+            }
+        });
+        let days = (0..200)
+            .map(|_| run_summary(&args).1.map(|summary| summary["days"].clone()))
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        days
+    });
+    for file in files {
+        let _ = fs::remove_file(file);
+    }
+    assert!(days.contains(&Some(json!(3))));
+    assert!(!days.contains(&Some(json!(5))), "a large policy was read");
 }
 
 #[cfg(unix)]

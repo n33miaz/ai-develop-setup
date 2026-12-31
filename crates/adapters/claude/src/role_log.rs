@@ -1,7 +1,7 @@
 //! Appends one event of the core for each call the role check denies or warns about, as a JSON
 //! line in a private folder. Nothing of a restricted folder is written, and in doubt nothing is.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::thread;
@@ -53,20 +53,26 @@ pub fn summarize_dir(folder: &Path, now: i64, days: u32) -> Result<RoleEventSumm
     if !(1..=3650).contains(&days) || !folder.is_absolute() || is_network_path(folder) {
         return Err(SummaryError::Folder);
     }
-    let folder = Identity::current()
-        .and_then(|local| ControlDir::open(folder, &local))
-        .map_err(|_| SummaryError::Folder)?;
+    let empty = RoleEventSummary {
+        days,
+        counts: Vec::new(),
+        skipped_records: 0,
+    };
+    let local = Identity::current().map_err(|_| SummaryError::Folder)?;
+    let folder = match ControlDir::open_existing(folder, &local) {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
+        Err(_) => return Err(SummaryError::Folder),
+    };
     let file = match folder.open_private_file(FILE_NAME) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(RoleEventSummary {
-                days,
-                counts: Vec::new(),
-                skipped_records: 0,
-            });
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
         Err(_) => return Err(SummaryError::File),
     };
+    // An event may be half written while another process holds the file.
+    if !patiently(|| file.try_lock_shared()) {
+        return Err(SummaryError::File);
+    }
     if file.metadata().map_err(|_| SummaryError::File)?.len() > MAX_SUMMARY_BYTES {
         return Err(SummaryError::TooLarge);
     }
@@ -225,15 +231,7 @@ fn append(folder: &Path, event: &RoleEvent) -> Result<(), NotLogged> {
         .and_then(|local| ControlDir::open(folder, &local))
         .or(Err(NotLogged::Folder))?;
     let mut file = folder.lock_file(FILE_NAME).or(Err(NotLogged::File))?;
-    // A short wait only: the tool waits for this program.
-    let locked = (0..ATTEMPTS).any(|_| {
-        let locked = file.try_lock().is_ok();
-        if !locked {
-            thread::sleep(PAUSE);
-        }
-        locked
-    });
-    if !locked {
+    if !patiently(|| file.try_lock()) {
         return Err(NotLogged::File);
     }
     let mut line = serde_json::to_string(event).or(Err(NotLogged::File))?;
@@ -245,6 +243,17 @@ fn append(folder: &Path, event: &RoleEvent) -> Result<(), NotLogged> {
     file.seek(SeekFrom::End(0))
         .and_then(|_| file.write_all(line.as_bytes()))
         .or(Err(NotLogged::File))
+}
+
+/// Whether the lock was taken. A short wait only: the tool waits for this program.
+fn patiently(attempt: impl Fn() -> Result<(), TryLockError>) -> bool {
+    (0..ATTEMPTS).any(|_| {
+        let locked = attempt().is_ok();
+        if !locked {
+            thread::sleep(PAUSE);
+        }
+        locked
+    })
 }
 
 fn is_cut(file: &mut File) -> io::Result<bool> {

@@ -188,7 +188,8 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
 - **Resumo.** `ads-role-hook --summary --events <pasta> [--days <n>] [--policy <arquivo>]`
   imprime em JSON as contagens por papel, regra e modo na janela indicada e a quantidade de
   registros inválidos ignorados, sem expor seu conteúdo. A pasta precisa
-  ser absoluta, local e privada do usuário; a leitura tem limite de tamanho. Sem `--days`,
+  ser absoluta, local e privada do usuário; a leitura tem limite de tamanho e espera
+  um registro em andamento. Uma pasta que não existe dá um resumo vazio e não é criada. Sem `--days`,
   usa `events.summary_days` da política, que vale 7 dias por padrão em
   [`defaults/role-check.toml`](../../../defaults/role-check.toml). `--policy` escolhe outro
   arquivo de política absoluto. `--days` aceita valores de 1 a 3650.

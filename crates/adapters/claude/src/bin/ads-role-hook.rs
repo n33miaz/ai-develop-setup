@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ads_adapter_claude::role_hook::{MAX_PAYLOAD_BYTES, Settings, Skipped, answer};
+use ads_adapter_claude::role_hook::{MAX_PAYLOAD_BYTES, Settings, Skipped, answer, read_policy};
 use ads_adapter_claude::role_log::{record, summarize_dir};
 use ads_core::role_check::policy::{DEFAULT_POLICY, RolePolicy};
 
@@ -99,17 +99,7 @@ fn summary_args(
     }
     let events = events.ok_or("arguments")?;
     let policy_text = match policy_path {
-        Some(path) => {
-            let path = Path::new(&path);
-            if !path.is_absolute() {
-                return Err("policy");
-            }
-            let metadata = std::fs::metadata(path).map_err(|_| "policy")?;
-            if !metadata.is_file() || metadata.len() > (1 << 20) {
-                return Err("policy");
-            }
-            std::fs::read_to_string(path).map_err(|_| "policy")?
-        }
+        Some(path) => read_policy(&path).ok_or("policy")?,
         None => DEFAULT_POLICY.to_owned(),
     };
     let policy = RolePolicy::from_toml(&policy_text).map_err(|_| "policy")?;
