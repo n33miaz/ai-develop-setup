@@ -342,3 +342,153 @@ fn generated_prompt_is_accepted() {
 
     assert_eq!(chain, vec![record()]);
 }
+
+fn second_record() -> RecordSessionHandoffV2 {
+    let mut value = serde_json::to_value(record()).unwrap();
+    for (field, text) in [
+        ("id", "handoff-2"),
+        ("source_session_id", "target-1"),
+        ("target_session_id", "target-2"),
+        ("previous_handoff_id", "handoff-1"),
+        ("created_at", "2030-01-03T03:04:05Z"),
+        ("state_document_id", "state-2"),
+        ("opening_prompt_id", "prompt-2"),
+    ] {
+        value[field] = text.into();
+    }
+    value["number"] = 3.into();
+    serde_json::from_value(value).unwrap()
+}
+
+/// Stores texts for `record` without the checks of `persist_handoff`.
+fn store(storage: &mut EventLog, record: &RecordSessionHandoffV2, prompt: &str, at: &str) {
+    let artifact = |id: &CommonIdV1, kind, body: &str| HandoffArtifact {
+        artifact_id: id.clone(),
+        user_id: user(),
+        kind,
+        created_at: CommonTimestampV1::new(at).unwrap(),
+        body: body.into(),
+    };
+    storage
+        .store_handoff_artifacts(
+            &artifact(
+                &record.state_document_id,
+                HandoffArtifactKind::StateDocument,
+                "# State",
+            ),
+            &artifact(
+                &record.opening_prompt_id,
+                HandoffArtifactKind::OpeningPrompt,
+                prompt,
+            ),
+        )
+        .unwrap();
+}
+
+#[test]
+fn each_session_opens_with_the_texts_of_the_handoff_that_created_it() {
+    let fixture = Fixture::new();
+    let mut storage = fixture.open();
+    let mut chain = Vec::new();
+    for (record, state) in [(record(), "state-1"), (second_record(), "state-2")] {
+        let mut document = document(state);
+        document.markdown = format!("# Handoff {state}");
+        persist_handoff(
+            &mut chain,
+            record,
+            &document,
+            &prompt(state),
+            &mut storage,
+            |chain, record| {
+                chain.push(record);
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+    }
+
+    for (session, state) in [("target-1", "state-1"), ("target-2", "state-2")] {
+        let session = CommonIdV1::new(session).unwrap();
+        let opening = read_opening(&chain, &session, &user(), &storage)
+            .unwrap()
+            .unwrap();
+        assert_eq!(opening.prompt, prompt(state));
+        assert_eq!(opening.state_document_id.as_str(), state);
+        assert_eq!(opening.state_document, format!("# Handoff {state}"));
+    }
+}
+
+#[test]
+fn the_first_session_has_no_opening() {
+    let fixture = Fixture::new();
+    let storage = fixture.open();
+    let first = CommonIdV1::new("source-1").unwrap();
+    for chain in [vec![], vec![record()]] {
+        let opening = read_opening(&chain, &first, &user(), &storage).unwrap();
+        assert!(opening.is_none());
+    }
+}
+
+#[test]
+fn an_opening_is_refused_to_other_users_and_unknown_sessions() {
+    let fixture = Fixture::new();
+    let mut storage = fixture.open();
+    let record = record();
+    store(
+        &mut storage,
+        &record,
+        &prompt("state-1").0,
+        record.created_at.as_str(),
+    );
+    let chain = [record];
+    let other = CommonIdV1::new("user-2").unwrap();
+    for (session, user) in [
+        ("target-1", &other),
+        ("source-1", &other),
+        ("elsewhere", &user()),
+    ] {
+        let session = CommonIdV1::new(session).unwrap();
+        assert!(matches!(
+            read_opening(&chain, &session, user, &storage),
+            Err(OpeningError::UnknownSession)
+        ));
+    }
+}
+
+#[test]
+fn an_opening_needs_the_exact_stored_pair_and_a_valid_chain() {
+    let record = record();
+    let session = record.target_session_id.clone();
+    let created_at = record.created_at.as_str();
+    let good = prompt("state-1").0;
+
+    let fixture = Fixture::new();
+    let storage = fixture.open();
+    assert!(matches!(
+        read_opening(std::slice::from_ref(&record), &session, &user(), &storage),
+        Err(OpeningError::MissingArtifact)
+    ));
+    assert!(matches!(
+        read_opening(&[second_record()], &session, &user(), &storage),
+        Err(OpeningError::Chain(ChainError::PreviousHandoff))
+    ));
+
+    let mut swapped = record.clone();
+    std::mem::swap(
+        &mut swapped.state_document_id,
+        &mut swapped.opening_prompt_id,
+    );
+    for (listed, text, at) in [
+        (&record, prompt("state-10").0, created_at),
+        (&record, good.clone(), "2030-01-01T00:00:00Z"),
+        (&swapped, good, created_at),
+    ] {
+        let fixture = Fixture::new();
+        let mut storage = fixture.open();
+        store(&mut storage, &record, &text, at);
+        assert!(matches!(
+            read_opening(std::slice::from_ref(listed), &session, &user(), &storage),
+            Err(OpeningError::InvalidArtifacts)
+        ));
+    }
+}

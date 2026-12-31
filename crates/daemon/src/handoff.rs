@@ -39,9 +39,9 @@ pub fn persist_handoff<E>(
     storage: &mut PersistentEventLog,
     validate: impl FnOnce(&mut Vec<RecordSessionHandoffV2>, RecordSessionHandoffV2) -> Result<(), E>,
 ) -> Result<(), PersistHandoffError<E>> {
-    // The generated prompt quotes the ID in backticks; without them `state-1` matches `state-10`.
-    let reference = format!("`{}`", document.document_id.as_str());
-    if document.document_id != record.state_document_id || !prompt.0.contains(&reference) {
+    if document.document_id != record.state_document_id
+        || !names_document(&prompt.0, &document.document_id)
+    {
         return Err(PersistHandoffError::InvalidArtifacts);
     }
     let mut validated = chain.clone();
@@ -70,6 +70,106 @@ pub fn persist_handoff<E>(
         .map_err(PersistHandoffError::Storage)?;
     *chain = validated;
     Ok(())
+}
+
+/// The generated prompt quotes the ID in backticks; without them `state-1` matches `state-10`.
+fn names_document(prompt: &str, document_id: &CommonIdV1) -> bool {
+    prompt.contains(&format!("`{}`", document_id.as_str()))
+}
+
+/// What a session created by a handoff starts from. It has no `Debug`, so its text stays out of
+/// logs.
+pub struct SessionOpening {
+    /// First message of the session; it tells the session to read the state document.
+    pub prompt: OpeningPrompt,
+    pub state_document_id: CommonIdV1,
+    pub state_document: String,
+}
+
+#[derive(Debug)]
+pub enum OpeningError {
+    Chain(ChainError),
+    /// The chain does not contain the session or belongs to another user.
+    UnknownSession,
+    /// The handoff is in the chain, but one of its texts is not stored for the user.
+    MissingArtifact,
+    /// The stored texts are not the pair the handoff recorded.
+    InvalidArtifacts,
+    Storage(StorageError),
+}
+
+impl fmt::Display for OpeningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Chain(error) => write!(f, "invalid handoff chain: {error}"),
+            Self::UnknownSession => f.write_str("the session is not in the handoff chain"),
+            Self::MissingArtifact => f.write_str("a text of the handoff is not stored"),
+            Self::InvalidArtifacts => f.write_str("the stored texts do not match the handoff"),
+            Self::Storage(error) => write!(f, "the handoff texts cannot be read: {error}"),
+        }
+    }
+}
+
+impl Error for OpeningError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Chain(error) => Some(error),
+            Self::Storage(error) => Some(error),
+            Self::UnknownSession | Self::MissingArtifact | Self::InvalidArtifacts => None,
+        }
+    }
+}
+
+/// Reads the opening prompt and the state document of the handoff that created `session_id`.
+///
+/// `None` means the first session, which no handoff opened. `user_id` is the authenticated user
+/// asking for the session. The caller must not start the session on an error.
+pub fn read_opening(
+    chain: &[RecordSessionHandoffV2],
+    session_id: &CommonIdV1,
+    user_id: &CommonIdV1,
+    storage: &PersistentEventLog,
+) -> Result<Option<SessionOpening>, OpeningError> {
+    let position = session_position(chain, session_id).map_err(OpeningError::Chain)?;
+    // A valid chain has a single user, so the first record answers for all of them.
+    let foreign = chain
+        .first()
+        .is_some_and(|record| &record.consent.user_id != user_id);
+    if position.is_none() || foreign {
+        return Err(OpeningError::UnknownSession);
+    }
+    let Some(record) = chain
+        .iter()
+        .find(|record| &record.target_session_id == session_id)
+    else {
+        return Ok(None);
+    };
+    let read = |artifact_id: &CommonIdV1, kind: HandoffArtifactKind| {
+        let artifact = storage
+            .read_handoff_artifact(artifact_id, user_id)
+            .map_err(OpeningError::Storage)?
+            .ok_or(OpeningError::MissingArtifact)?;
+        if artifact.kind != kind || artifact.created_at != record.created_at {
+            return Err(OpeningError::InvalidArtifacts);
+        }
+        Ok(artifact.body)
+    };
+    let state_document = read(
+        &record.state_document_id,
+        HandoffArtifactKind::StateDocument,
+    )?;
+    let prompt = read(
+        &record.opening_prompt_id,
+        HandoffArtifactKind::OpeningPrompt,
+    )?;
+    if !names_document(&prompt, &record.state_document_id) {
+        return Err(OpeningError::InvalidArtifacts);
+    }
+    Ok(Some(SessionOpening {
+        prompt: OpeningPrompt(prompt),
+        state_document_id: record.state_document_id.clone(),
+        state_document,
+    }))
 }
 
 #[derive(Debug)]
