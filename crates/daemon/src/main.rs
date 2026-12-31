@@ -5,6 +5,7 @@ mod recover;
 use ads_contracts::daemon_exit::HOST_UNAVAILABLE;
 use ads_core::vault::Vault;
 use ads_daemon::api::{ApiError, InboxFile, LocalApi};
+use ads_daemon::pairing::PairingRequest;
 use ads_daemon::pty_client::{ClientConfig, ClientError, PtyClient};
 use ads_daemon::startup::{InstanceLock, attach_product_controls, load_config};
 use ads_daemon::tool_launcher::ToolLauncher;
@@ -42,6 +43,10 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         let recovery = recover::Request::take(&mut args)?;
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
         let without_storage = args.next_if(|arg| arg == "--without-storage").is_some();
+        let pairing = PairingRequest::take(&mut args)?;
+        if let Some(request) = &pairing {
+            request.check_output(&std::io::stderr())?;
+        }
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
         let (config, host_config, tools, storage, api_adapter) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
@@ -113,6 +118,11 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             print_launch_url(&mut url, &mut std::io::stdout())
                 .map_err(|_| ApiError::Unavailable)?;
         }
+        // Last, so its validity starts when the daemon is ready. Standard output carries only the
+        // launch line. Held for the whole run: the code is valid only while this value exists.
+        let _pairing = pairing
+            .map(|request| request.show(&mut std::io::stderr()))
+            .transpose()?;
         Ok(api.run().await?)
     }
     .await;
