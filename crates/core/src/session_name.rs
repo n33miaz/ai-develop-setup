@@ -141,8 +141,24 @@ impl SessionNaming {
                 current + 1
             }
         };
-        Ok(self
-            .parts
+        Ok(self.render(project, number, date))
+    }
+
+    /// Name of the session with a number the caller already knows, such as one from the handoff
+    /// chain. No previous name is read, so the pattern may change in the middle of a chain.
+    pub fn name(&self, project: &str, number: u64, date: &str) -> Result<String, NameError> {
+        self.check_project(project)?;
+        if !is_date(date) {
+            return Err(NameError::Date);
+        }
+        if !(1..=MAX_NUMBER).contains(&number) {
+            return Err(NameError::NumberOverflow);
+        }
+        Ok(self.render(project, number, date))
+    }
+
+    fn render(&self, project: &str, number: u64, date: &str) -> String {
+        self.parts
             .iter()
             .map(|part| match part {
                 Part::Text(text) => text.clone(),
@@ -150,7 +166,7 @@ impl SessionNaming {
                 Part::Field(Field::Number) => number.to_string(),
                 Part::Field(Field::Date) => date.to_owned(),
             })
-            .collect())
+            .collect()
     }
 
     fn check_project(&self, project: &str) -> Result<(), NameError> {
