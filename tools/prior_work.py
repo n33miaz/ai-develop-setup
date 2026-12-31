@@ -235,7 +235,8 @@ def read_worktrees(root: Path, excluded: Callable[[Path], list[str]] | None = No
         if tree.get("bare") or tree.get("prunable"):
             continue
         path = Path(tree["path"])
-        specs = ["--", ".", *excluded(path)] if excluded else []
+        # On the command line: a submodule's "ignore" setting overrides the configured default.
+        specs = ["--ignore-submodules=all", "--", ".", *excluded(path)] if excluded else []
         status = checked(routine.run_git(path, ["status", "--porcelain", "-z", "--untracked-files=all", *specs]),
                          f"git status in {path}")
         files, entries = [], iter(status.split("\0"))

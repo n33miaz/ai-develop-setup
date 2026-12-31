@@ -395,6 +395,13 @@ def git_out(root: Path, *args: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def utf8_only(text: str) -> str:
+    """Refuse git output that lost bytes when decoded: an exclusion built from it would miss its target."""
+    if "\ufffd" in text:
+        raise RuntimeError("git reported a name that is not valid UTF-8")
+    return text
+
+
 def sq_quote(text: str) -> str:
     """Quoting that git expects in GIT_CONFIG_PARAMETERS."""
     return "'" + text.replace("'", "'\\''").replace("!", "'\\!'") + "'"
@@ -410,7 +417,7 @@ def inert_git(root: Path):
         listing = git_out(folder, "config", "--includes", "--show-scope", "--name-only", "--get-regexp", r"^filter\.")
         for line in routine.git_lines(listing):
             # Every scope: an inherited filter may name a program relative to the checkout.
-            key = line.partition("\t")[2]
+            key = utf8_only(line.partition("\t")[2])
             overrides[key] = "false" if key.endswith(".required") else ""
     saved = os.environ.copy()
     # A missing object of a partial clone would otherwise run the remote's program; old git ignores the first.
@@ -439,7 +446,7 @@ def private_pathspecs(folder: Path, params: dict) -> list[str]:
                                        *(f":(icase,glob)**/{name}" for name in sorted(CREDENTIAL_FILES))])
     if listing.returncode != 0:
         raise RuntimeError("git ls-files failed")
-    profiles = {name.rpartition("/")[0] for name in listing.stdout.split("\0") if name}
+    profiles = {utf8_only(name).rpartition("/")[0] for name in listing.stdout.split("\0") if name}
     if "" in profiles:
         raise RuntimeError("a worktree holds the login of a command line tool")
     return specs + [f":(exclude,literal){profile}" for profile in sorted(profiles)]

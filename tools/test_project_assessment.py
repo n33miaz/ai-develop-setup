@@ -480,6 +480,37 @@ class AuditTest(Folder):
             self.items(repo="owner/name")
         self.assertFalse(marker.exists())
 
+    def test_submodule_that_asks_to_be_read_is_not_entered(self):
+        self.repository()
+        sub, marker = self.root / "sub", self.temp / "ran"
+        self.write({"b.txt": "one", ".gitattributes": "*.txt filter=x\n"}, sub)
+        for args in (["init", "-q"], ["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
+                      "commit", "-q", "-m", "one"],
+                     ["config", "filter.x.clean", f"echo >> '{marker.as_posix()}'; cat"]):
+            subprocess.run(["git", "-C", str(sub), *args], check=True, capture_output=True)
+        self.write({".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n'})
+        self.commit("two")
+        self.write({"b.txt": "two"}, sub)
+        self.items(repo="owner/name")
+        self.assertFalse(marker.exists())
+
+    def test_filter_with_an_undecodable_name_is_refused(self):
+        self.repository({"a.txt": "one"})
+        marker = self.temp / "ran"
+        (self.root / ".gitattributes").write_bytes(b"a.txt filter=\xff\n")
+        with open(self.root / ".git" / "config", "ab") as config:
+            config.write(b'[filter "\xff"]\n\tclean = "echo >> \'' + os.fsencode(marker.as_posix()) + b'\'; cat"\n')
+        self.write({"a.txt": "two"})
+        with self.assertRaisesRegex(RuntimeError, "UTF-8"):
+            self.items(repo="owner/name")
+        self.assertFalse(marker.exists())
+
+    def test_profile_folder_with_an_undecodable_name_stops_git_status(self):
+        with mock.patch.object(routine, "run_git", return_value=cp(stdout="\ufffd/auth.json\0")), \
+                self.assertRaisesRegex(RuntimeError, "UTF-8"):
+            subject.private_pathspecs(self.root, PARAMS)
+
     def test_stored_live_flag_does_not_choose_what_is_read_again(self):
         self.repository()
         out = self.temp / "out"
