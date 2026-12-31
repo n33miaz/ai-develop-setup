@@ -1,0 +1,7 @@
+# Valor gravado em statusLine do settings.json do Claude Code.
+# false não acrescenta nada; um valor já gravado ainda pode ser desfeito.
+enabled = true
+# Precisa estar no PATH e rodar igual no Git Bash e no PowerShell.
+command = "ads-status-line"
+# Papel de defaults/handoff-budget.toml cujos limites a linha mostra; vai no comando como --role.
+role = "interactive"
