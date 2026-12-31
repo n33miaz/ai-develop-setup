@@ -1,5 +1,6 @@
 //! Which organization rules of an exported file differ from those of this machine, one item
-//! per rule, for the owner to consent to each. Pure: nothing is written and nothing applied.
+//! per rule, for the owner to consent to each, and the policy the consented ones make. Pure:
+//! nothing is written and no file is moved.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -62,6 +63,28 @@ impl fmt::Display for DriftError {
 }
 
 impl Error for DriftError {}
+
+/// Why the accepted changes make no policy.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AcceptError {
+    Drift(DriftError),
+    /// Not a change offered now: a side differs from what the owner saw.
+    NotOffered(Rule),
+    /// The accepted rules are not valid without others, or clash with a local one.
+    Invalid,
+}
+
+impl fmt::Display for AcceptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Drift(e) => e.fmt(f),
+            Self::NotOffered(_) => f.write_str("an accepted change is no longer offered"),
+            Self::Invalid => f.write_str("the accepted changes do not make valid rules"),
+        }
+    }
+}
+
+impl Error for AcceptError {}
 
 #[derive(Deserialize)]
 struct Rendered {
@@ -136,4 +159,52 @@ pub fn detect(
         })
     });
     Ok(changes.collect())
+}
+
+/// `local` with only the `accepted` changes of [`detect`], given the same inputs. Each one
+/// must still be offered with the same values, and none brings another one with it.
+pub fn accept(
+    local: &OrganizePolicy,
+    incoming: &[u8],
+    last_sync: Option<&[u8]>,
+    accepted: &[Change],
+) -> Result<OrganizePolicy, AcceptError> {
+    let offered = detect(local, incoming, last_sync).map_err(AcceptError::Drift)?;
+    let mut flat = flatten(local).map_err(|e| AcceptError::Drift(DriftError::Local(e)))?;
+    for change in accepted {
+        if !offered.contains(change) {
+            return Err(AcceptError::NotOffered(change.rule.clone()));
+        }
+        match &change.incoming {
+            Some(value) => flat.insert(change.rule.clone(), value.clone()),
+            None => flat.remove(&change.rule),
+        };
+    }
+
+    let mut categories: BTreeMap<String, Vec<String>> = flat
+        .keys()
+        .filter_map(|rule| match rule {
+            Rule::Folder(name) => Some((name.clone(), Vec::new())),
+            _ => None,
+        })
+        .collect();
+    for (rule, folder) in &flat {
+        if let Rule::Extension(extension) = rule {
+            categories
+                .get_mut(folder)
+                .ok_or(AcceptError::Invalid)?
+                .push(extension.clone());
+        }
+    }
+    let on = |rule| flat.get(&rule).is_some_and(|value| value == "true");
+    rules::combine(
+        local,
+        flat.get(&Rule::OtherFolder)
+            .cloned()
+            .ok_or(AcceptError::Invalid)?,
+        on(Rule::SkipHidden),
+        on(Rule::PortableMatchCase),
+        categories,
+    )
+    .map_err(|_| AcceptError::Invalid)
 }

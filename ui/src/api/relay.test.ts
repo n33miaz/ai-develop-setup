@@ -101,7 +101,12 @@ class FakeSession implements SealedChannel {
 }
 
 function setup(
-  settings: { answerTimeoutMs?: number; envelopeTtlMs?: number; reconnectOnDrop?: boolean } = {},
+  settings: {
+    allowApprovals?: boolean
+    answerTimeoutMs?: number
+    envelopeTtlMs?: number
+    reconnectOnDrop?: boolean
+  } = {},
 ) {
   const sessions: FakeSession[] = []
   const openChannel = vi.fn((events: ChannelEvents): Promise<SealedChannel> => {
@@ -195,6 +200,47 @@ describe('relay client', () => {
     })
     expect(session.sign).not.toHaveBeenCalled()
     expect(session.send).not.toHaveBeenCalled()
+  })
+
+  const approve = () =>
+    newCommand('approval.answer', {
+      action_id: 'act-03',
+      approval_id: 'appr-03',
+      plan_hash: `sha256:${'a'.repeat(64)}`,
+      decision: 'approve',
+    })
+
+  it.each([undefined, false])(
+    'refuses an approval answer unless approvals are allowed (%s)',
+    async (allowApprovals) => {
+      const { client, session } = await connected(
+        allowApprovals === undefined ? {} : { allowApprovals },
+      )
+      const command = approve()
+      await expect(client.send(command)).resolves.toMatchObject({
+        id: command.id,
+        error: { code: REMOTE_ORIGIN_REFUSED },
+      })
+      expect(session.sign).not.toHaveBeenCalled()
+      expect(session.send).not.toHaveBeenCalled()
+    },
+  )
+
+  it('sends a signed approval answer when approvals are allowed, and no other write', async () => {
+    const { client, session } = await connected({ allowApprovals: true })
+    const command = approve()
+    client.send(command).catch(() => undefined)
+    await sent(session, 1)
+    expect(session.commands[0]).toMatchObject({
+      id: command.id,
+      method: 'approval.answer',
+      params: { _meta: { origin: 'remote', remote: { device_id: PHONE } } },
+    })
+    await expect(
+      client.send(newCommand('queue.stop', { queue_id: 'queue-a' })),
+    ).resolves.toMatchObject({ error: { code: REMOTE_ORIGIN_REFUSED } })
+    expect(session.sign).toHaveBeenCalledOnce()
+    client.disconnect()
   })
 
   it('gives each envelope the configured validity', async () => {

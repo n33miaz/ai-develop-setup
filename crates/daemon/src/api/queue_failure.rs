@@ -39,12 +39,12 @@ pub(super) struct Limits {
 
 /// Shared with the connections, which answer `queue.get` outside the service loop.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Failures(
+pub(super) struct QueueFailures(
     Arc<Mutex<HashMap<Work, Failure>>>,
     #[cfg(test)] pub Arc<Mutex<String>>,
 );
 
-impl Failures {
+impl QueueFailures {
     fn all(&self) -> MutexGuard<'_, HashMap<Work, Failure>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }

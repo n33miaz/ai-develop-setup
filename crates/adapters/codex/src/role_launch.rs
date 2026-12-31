@@ -20,7 +20,9 @@ const BYPASSES: [&str; 8] = [
 ];
 
 /// Opens a session with the strongest launch-time restriction this adapter can enforce.
-/// Audit sessions use the read-only sandbox; publish elevation is unsupported.
+/// Audit sessions use the read-only sandbox. Every other role is refused with
+/// [`LaunchError::RoleHookMissing`], since nothing here can apply its rules; publish elevation
+/// is unsupported.
 pub fn open_with_role<I, K, V>(
     config: &CodexConfig,
     request: &CommandSessionOpenV1Params,
@@ -40,7 +42,7 @@ where
         return Err(LaunchError::RolePublishUnsupported);
     }
     if session.role != Role::Audit {
-        return Ok(params);
+        return Err(LaunchError::RoleHookMissing);
     }
     if is_batch(params.program.as_str()) || params.args.iter().any(|arg| bypasses(arg.as_str())) {
         return Err(LaunchError::RoleHookBypassed);

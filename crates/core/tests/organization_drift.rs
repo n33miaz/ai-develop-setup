@@ -1,4 +1,6 @@
-use ads_core::organization_drift::{Change, ChangeKind, DriftError, Rule, detect};
+use ads_core::organization_drift::{
+    AcceptError, Change, ChangeKind, DriftError, Rule, accept, detect,
+};
 use ads_core::organize::OrganizePolicy;
 use ads_core::organize::rules::{RulesError, render};
 
@@ -140,5 +142,67 @@ fn an_unreadable_side_is_named() {
     assert_eq!(
         detect(&unsafe_local, &good, None),
         Err(DriftError::Local(RulesError::Unsafe))
+    );
+}
+
+#[test]
+fn only_the_accepted_changes_enter_the_policy() {
+    let local = with("docs = [\"pdf\", \"txt\"]");
+    let incoming = file(&policy(
+        "rest",
+        true,
+        "docs = [\"pdf\"]\nnotes = [\"txt\", \"md\"]",
+    ));
+    let offered = detect(&local, &incoming, None).unwrap();
+    let accepted: Vec<Change> = offered
+        .into_iter()
+        .filter(|c| c.rule == folder("notes") || c.rule == extension("txt"))
+        .collect();
+
+    let result = accept(&local, &incoming, None, &accepted).unwrap();
+
+    assert_eq!(result, with("docs = [\"pdf\"]\nnotes = [\"txt\"]"));
+}
+
+#[test]
+fn accepted_removals_leave_the_policy() {
+    let local = with("docs = [\"pdf\"]\nold = [\"bak\"]");
+    let incoming = file(&with("docs = [\"pdf\"]"));
+    let offered = detect(&local, &incoming, None).unwrap();
+
+    let result = accept(&local, &incoming, None, &offered);
+
+    assert_eq!(result, Ok(with("docs = [\"pdf\"]")));
+}
+
+#[test]
+fn a_change_that_needs_a_refused_one_is_invalid() {
+    let local = with("docs = [\"pdf\"]\nold = [\"bak\"]");
+    let incoming = file(&with("docs = [\"pdf\"]\nnotes = [\"md\"]"));
+    let offered = detect(&local, &incoming, None).unwrap();
+    for alone in [extension("md"), folder("old")] {
+        let accepted: Vec<Change> = offered
+            .iter()
+            .filter(|c| c.rule == alone)
+            .cloned()
+            .collect();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(
+            accept(&local, &incoming, None, &accepted),
+            Err(AcceptError::Invalid)
+        );
+    }
+}
+
+#[test]
+fn a_change_whose_value_moved_on_is_not_accepted() {
+    let local = with("docs = [\"pdf\"]");
+    let seen = file(&policy("rest", true, "docs = [\"pdf\"]"));
+    let now = file(&policy("misc", true, "docs = [\"pdf\"]"));
+    let accepted = detect(&local, &seen, None).unwrap();
+
+    assert_eq!(
+        accept(&local, &now, None, &accepted),
+        Err(AcceptError::NotOffered(Rule::OtherFolder))
     );
 }

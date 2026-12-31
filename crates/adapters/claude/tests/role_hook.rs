@@ -74,6 +74,19 @@ fn a_shell_command_is_judged_by_the_role() {
 }
 
 #[test]
+fn a_monitor_command_is_judged_like_a_shell_command() {
+    let push = json!({"command": "git push origin work", "description": "watch"});
+    let reason = decision(&["--role", "audit"], "Monitor", push.clone()).unwrap();
+    assert!(reason.contains("Publish"), "{reason}");
+    let allowed = ["--role", "worker", "--can-publish", "true"];
+    assert_eq!(decision(&allowed, "Monitor", push), None);
+    // A socket source runs no command.
+    let socket = json!({"ws": {"url": "wss://example.invalid"}, "description": "watch"});
+    let (answer, error) = run(&["--role", "audit"], &call("Monitor", socket));
+    assert_eq!((answer, error.as_str()), (None, ""));
+}
+
+#[test]
 fn an_edit_is_judged_by_the_role_and_other_tools_pass() {
     let file = json!({"file_path": "/work/src/lib.rs", "content": "x"});
     let notebook = json!({"notebook_path": "/work/a.ipynb"});

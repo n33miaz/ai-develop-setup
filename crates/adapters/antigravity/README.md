@@ -18,9 +18,10 @@ se `args` trouxer `-p`, `--print` ou `--prompt`, com ou sem valor junto, `open_p
 abertura com `LaunchError::Disabled`. Qualquer argumento de um só hífen que comece com `-p` também
 é recusado. `--prompt-interactive` e `-i` continuam aceitos.
 
-`open_with_role` mantém essa validação. Papéis diferentes de `audit` usam os parâmetros normais;
-`audit` falha fechado com `LaunchError::RoleHookMissing`, pois não há flag de inicialização
-documentada que imponha somente leitura. `can_publish = true` é recusado.
+`open_with_role` mantém essa validação. Todo papel (`role`) falha fechado com
+`LaunchError::RoleHookMissing`: não há flag de inicialização documentada que imponha somente
+leitura, e o adaptador não tem como impor as regras dos outros papéis. `can_publish = true` é
+recusado. `open_params` segue as mesmas regras.
 
 ## Linha de status
 

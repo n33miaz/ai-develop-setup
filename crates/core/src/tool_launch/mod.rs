@@ -25,7 +25,8 @@ pub trait Harness {
     const ARGS_KEY: &'static str;
     const MODE_KEY: &'static str;
     const PROFILE_ENV: Option<&'static str> = None;
-    /// Whether the adapter can hold a session to a role. Without it, a configured role is refused.
+    /// Whether the adapter accepts a role in its configuration. Without it, a configured role is
+    /// refused on load; with it, the adapter refuses to open a role it cannot enforce.
     const ROLE_CHECK: bool = false;
     /// The shipped parameters, which the core's test tool extends with its own table.
     #[cfg(test)]

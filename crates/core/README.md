@@ -68,7 +68,7 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 [`organize::rules`](src/organize/rules.rs) escreve as regras e o layout de pastas (nunca nomes de arquivos nem caminhos) num TOML com `version`, sem `dry_run` nem `max_entries`, e recusa extensão fora de letras, números, `-`, `_` e `+` ou nome de pasta com `@` ou segredo reconhecido. `parse` lê o arquivo de volta como entrada não confiável: até 64 KiB, versão conhecida, sem chave desconhecida, com as mesmas recusas de nomes; `dry_run`, `max_entries` e `backup_dir` ficam os da máquina e o arquivo não desliga `skip_hidden`.
 
-[`organize::portable`](src/organize/portable.rs) leva a aprovação a outra máquina pelo `record.organize-portable:1`: `export` guarda só o nome e a categoria dos movimentos aprovados de um plano que passa por `verify`, sem pasta, caminho, identificador ou consentimento; `matching` compara esse registro com um plano local e separa os nomes que o dono pode consentir (mesmo nome e mesma categoria) dos que não casaram. `portable_match_case` (padrão `true`) decide se as maiúsculas contam. Os nomes de arquivo aprovados vão no registro; trate o arquivo exportado como dado do dono. Ler e gravar o arquivo, levar as regras de categoria e sincronizar máquinas não existem.
+[`organize::portable`](src/organize/portable.rs) leva a aprovação a outra máquina pelo `record.organize-portable:1`: `export` guarda só o nome e a categoria dos movimentos aprovados de um plano que passa por `verify`, sem pasta, caminho, identificador ou consentimento; `matching` compara esse registro com um plano local e separa os nomes que o dono pode consentir (mesmo nome e mesma categoria) dos que não casaram. `portable_match_case` (padrão `true`) decide se as maiúsculas contam. Os nomes de arquivo aprovados vão no registro; trate o arquivo exportado como dado do dono. [`organization_drift`](src/organization_drift.rs) compara as regras exportadas com as locais (`detect`) e monta a política só com as mudanças aceitas (`accept`). Gravar as regras aceitas e um canal de sincronia entre máquinas não existem.
 
 ## Fila contínua
 
@@ -179,8 +179,12 @@ Em `[tools.<id>]`, `switch` aceita `manual`, `propose` (padrão) e `auto`.
 `switch_at_pct` aceita inteiros de 1 a 100, com padrão 90% da cota observada.
 Antigravity fica em `manual` sem configuração de troca.
 
-`role` e `can_publish` só valem no adaptador com `role_check = true`, hoje o [Claude](../adapters/claude/README.md#abertura-com-papel).
-Em outra ferramenta, ou com `can_publish` sem `role`, a configuração é recusada.
+`role` e `can_publish` só são lidos no adaptador com `role_check = true`; em outra ferramenta, ou
+com `can_publish` sem `role`, a configuração é recusada na carga. Ler a chave não basta: a sessão não
+abre (`LaunchError::RoleHookMissing`) com um papel que o adaptador não consegue impor. O
+[Claude](../adapters/claude/README.md#abertura-com-papel) impõe todos, o
+[Codex](../adapters/codex/README.md#uso) só `audit` e o
+[Antigravity](../adapters/antigravity/README.md#uso) nenhum.
 
 `ProfileBinding` aplica a constante de ambiente do adaptador depois do filtro.
 O processo pai e `env.set` continuam sujeitos a `env.deny`. A abertura de
@@ -466,7 +470,7 @@ Limites: a comparação é textual e não resolve links, junções, montagens ne
 
 ## Integrações opcionais
 
-[`integrations`](src/integrations.rs) lê o catálogo [`defaults/integrations.toml`](../../defaults/integrations.toml) e decide se uma integração de terceiro pode ser ligada; nada é baixado, instalado nem executado. Cada entrada declara o que sai da máquina (`remote_data`, `"none"` quando nada sai) e como a telemetria é desligada (`telemetry`, que diz quando não há o que desligar ou começa com `Unknown:` quando não foi verificado). Os dois textos são obrigatórios e vêm de fatos conferidos nos projetos de origem, na versão citada.
+[`integrations`](src/integrations.rs) lê o catálogo [`defaults/integrations.toml`](../../defaults/integrations.toml) e decide se uma integração de terceiro pode ser ligada; nada é baixado, instalado nem executado. Além da varredura na versão fixada, ligar exige o registro de que os hooks e binários que o scanner não lê foram conferidos à mão nessa mesma versão (`HandReview`); sem ele, ou com o de outra versão ou integração, a decisão bloqueia. Cada entrada declara o que sai da máquina (`remote_data`, `"none"` quando nada sai) e como a telemetria é desligada (`telemetry`, que diz quando não há o que desligar ou começa com `Unknown:` quando não foi verificado). Os dois textos são obrigatórios e vêm de fatos conferidos nos projetos de origem, na versão citada.
 
 Sem outros bloqueios, o plano responde `NeedsAcknowledgement` com as declarações e só passa a `Enable` quando o pedido devolve em `acknowledged` exatamente esses textos; se o catálogo mudar, o aceite antigo deixa de valer. A linha de status segue a mesma regra e nenhum documento é devolvido antes do aceite. O núcleo não desliga a telemetria: ele informa como fazer.
 

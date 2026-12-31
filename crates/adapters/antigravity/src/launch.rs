@@ -8,7 +8,8 @@ use crate::AntigravityConfig;
 /// The open parameters for a Antigravity session, or why there are none. Takes only the Antigravity
 /// configuration; a request for another tool is still refused with
 /// [`LaunchError::UnknownHarness`]. Configured arguments that select the tool's headless mode are
-/// refused with [`LaunchError::Disabled`], since that mode is off.
+/// refused with [`LaunchError::Disabled`], since that mode is off, and a configured role is
+/// refused as in [`open_with_role`](crate::open_with_role).
 ///
 /// The two examples differ only in the configuration's tool, which a unit test checks: the
 /// first compiles, so the second fails only because the configuration is another tool's.
@@ -51,16 +52,12 @@ where
     K: Into<String>,
     V: Into<String>,
 {
-    let params = ads_core::tool_launch::open_params(config, request, parent_env, probe)?;
-    if params.args.iter().any(|arg| selects_headless(arg.as_str())) {
-        return Err(LaunchError::Disabled);
-    }
-    Ok(params)
+    crate::open_with_role(config, request, parent_env, probe)
 }
 
 /// Whether `arg` is `-p`, `--print` or `--prompt`, alone or with its value attached. Any single-dash
 /// argument starting with `p` counts, which also covers the long names written with one dash.
-fn selects_headless(arg: &str) -> bool {
+pub(crate) fn selects_headless(arg: &str) -> bool {
     let name = arg.split_once('=').map_or(arg, |(name, _)| name);
     matches!(name, "--print" | "--prompt") || name.starts_with("-p")
 }
