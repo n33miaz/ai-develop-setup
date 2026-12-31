@@ -139,6 +139,8 @@ pub fn answer(payload: &[u8], settings: &Settings) -> Result<Option<Answer>, Ski
     let (decision, target) = match payload["tool_name"].as_str().ok_or(Skipped::Input)? {
         "Bash" => command(Dialect::Posix)?,
         "PowerShell" => command(Dialect::Powershell)?,
+        // It runs in the shell of `Bash`; with a socket source there is no command.
+        "Monitor" if !input["command"].is_null() => command(Dialect::Posix)?,
         "Edit" | "Write" => edit("file_path")?,
         "NotebookEdit" => edit("notebook_path")?,
         _ => return Ok(None),

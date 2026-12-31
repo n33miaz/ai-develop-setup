@@ -164,8 +164,9 @@ nas sessões sem compactação e outro nas sessões com ela.
 
 `ads-role-hook` é o programa do hook `PreToolUse` da
 [conferência de papel](../../core/README.md#conferência-de-papel), para as ferramentas
-`Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit` (matcher
-`Bash|PowerShell|Edit|Write|NotebookEdit`). Só a [abertura com papel](#abertura-com-papel)
+`Bash`, `PowerShell`, `Monitor`, `Edit`, `Write` e `NotebookEdit` (matcher
+`Bash|PowerShell|Monitor|Edit|Write|NotebookEdit`). O comando do `Monitor` é julgado como o
+do `Bash`; a fonte `ws` não roda comando e passa. Só a [abertura com papel](#abertura-com-papel)
 o registra; sem papel configurado, nenhuma sessão é conferida.
 
 | Opção | Valor | Padrão |

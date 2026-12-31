@@ -56,7 +56,7 @@ fn handler(args: &[String]) -> Value {
     let entries = &settings["hooks"]["PreToolUse"];
     assert_eq!(
         entries[0]["matcher"],
-        "Bash|PowerShell|Edit|Write|NotebookEdit"
+        "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit"
     );
     entries[0]["hooks"][0].clone()
 }
