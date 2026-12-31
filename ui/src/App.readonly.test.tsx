@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { createFakeCoreClient, type CommandResponseV2 } from './api'
 import { App } from './App'
@@ -23,13 +24,19 @@ vi.mock('./components/Terminal/Terminal', () => ({
 
 const t = createTranslator('en')
 
-async function renderApp(readOnly: boolean) {
+async function renderApp(readOnly: boolean, allowApprovals?: boolean) {
   const core = createFakeCoreClient({ harnesses: ['tool-a'], workdir_aliases: ['default'] })
   const send = vi.spyOn(core, 'send')
   const listed = vi.spyOn(core, 'listHarnesses')
   render(
     <I18nContext value={t}>
-      <App client={core} live readOnly={readOnly} sessionStreams={['session/s-1']} />
+      <App
+        client={core}
+        live
+        readOnly={readOnly}
+        {...(allowApprovals === undefined ? {} : { allowApprovals })}
+        sessionStreams={['session/s-1']}
+      />
     </I18nContext>,
   )
   await vi.waitFor(() => {
@@ -74,6 +81,26 @@ describe('app in read-only mode', () => {
     const approvals = await open(t('approvals.heading'))
     await approvals.findByRole('article')
     expect(approvals.queryByRole('button', { name: t('approvals.deny') })).toBeNull()
+  })
+
+  it('lets an allowed remote device answer approvals and still hides other writes', async () => {
+    const { send } = await renderApp(true, true)
+    send.mockImplementation((command) =>
+      Promise.resolve({
+        jsonrpc: '2.0',
+        id: command.id,
+        result: command.method === 'approval.list' ? recordedPage() : stopped,
+      } as unknown as CommandResponseV2),
+    )
+    expect(screen.queryByRole('button', { name: 'Open tool-a' })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('session.close') })).toBeNull()
+    expect(screen.getByText('terminal is output only')).toBeVisible()
+    const approvals = await open(t('approvals.heading'))
+    await approvals.findByRole('article')
+    await userEvent.click(approvals.getByRole('button', { name: t('approvals.deny') }))
+    await vi.waitFor(() => {
+      expect(send.mock.calls.map(([command]) => command.method)).toContain('approval.answer')
+    })
   })
 })
 
