@@ -179,8 +179,12 @@ Em `[tools.<id>]`, `switch` aceita `manual`, `propose` (padrão) e `auto`.
 `switch_at_pct` aceita inteiros de 1 a 100, com padrão 90% da cota observada.
 Antigravity fica em `manual` sem configuração de troca.
 
-`role` e `can_publish` só valem no adaptador com `role_check = true`, hoje o [Claude](../adapters/claude/README.md#abertura-com-papel).
-Em outra ferramenta, ou com `can_publish` sem `role`, a configuração é recusada.
+`role` e `can_publish` só são lidos no adaptador com `role_check = true`; em outra ferramenta, ou
+com `can_publish` sem `role`, a configuração é recusada na carga. Ler a chave não basta: a sessão não
+abre (`LaunchError::RoleHookMissing`) com um papel que o adaptador não consegue impor. O
+[Claude](../adapters/claude/README.md#abertura-com-papel) impõe todos, o
+[Codex](../adapters/codex/README.md#uso) só `audit` e o
+[Antigravity](../adapters/antigravity/README.md#uso) nenhum.
 
 `ProfileBinding` aplica a constante de ambiente do adaptador depois do filtro.
 O processo pai e `env.set` continuam sujeitos a `env.deny`. A abertura de
