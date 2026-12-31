@@ -78,7 +78,7 @@ pub enum ScanOutcome {
         version: String,
     },
     /// `reported` and `accepted` hold finding ids; every reported id must be accepted.
-    /// An empty `reported` is a scan that did not complete: a clean one is `Safe`.
+    /// An empty `reported` or a blank id is a scan that did not complete: a clean one is `Safe`.
     Findings {
         integration: String,
         version: String,
@@ -167,7 +167,7 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
         reported, accepted, ..
     } = &req.scan
     {
-        if reported.is_empty() {
+        if reported.is_empty() || reported.iter().any(|id| id.trim().is_empty()) {
             blockers.push(Blocker::ScanWithoutFindings);
         } else if !reported.is_subset(accepted) {
             blockers.push(Blocker::ScanFindingsUnaccepted);

@@ -103,6 +103,28 @@ maintenance_notice = ""
 }
 
 #[test]
+fn blank_scan_finding_id_is_blocked() {
+    let registry = registry();
+    for ids in [&[""][..], &["   "], &["\n"], &["real-id", ""]] {
+        let ids: BTreeSet<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+        let mut req = request("beads", &[]);
+        req.scan = ScanOutcome::Findings {
+            integration: "beads".into(),
+            version: "1.0.0".into(),
+            reported: ids.clone(),
+            accepted: ids,
+        };
+
+        assert_eq!(
+            decide(&registry, &req),
+            Decision::Blocked(vec![Blocker::ScanWithoutFindings]),
+            "{:?}",
+            req.scan
+        );
+    }
+}
+
+#[test]
 fn empty_scan_findings_report_is_blocked() {
     let registry = registry();
     for accepted in [BTreeSet::new(), BTreeSet::from(["accepted-id".to_owned()])] {
