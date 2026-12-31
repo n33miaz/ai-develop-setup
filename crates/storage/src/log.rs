@@ -570,12 +570,21 @@ fn recovery_plan(
     verify_in(tx, keys, None)?;
     let unused: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM cipher_key AS k
-         WHERE NOT EXISTS (SELECT 1 FROM event AS e WHERE e.key_id = k.key_id))",
+         WHERE NOT EXISTS (SELECT 1 FROM event AS e WHERE e.key_id = k.key_id)
+           AND NOT EXISTS (SELECT 1 FROM handoff_artifact AS a WHERE a.key_id = k.key_id))",
         [],
         |row| row.get(0),
     )?;
     if unused {
         return Err(StorageError::AnchorMismatch);
+    }
+    // The chain walk never loads a key that only artifacts use, so check its registration here.
+    let mut statement = tx.prepare(
+        "SELECT DISTINCT key_id FROM handoff_artifact
+         WHERE key_id NOT IN (SELECT key_id FROM event)",
+    )?;
+    for id in statement.query_map([], |row| row.get::<_, String>(0))? {
+        check_registered(tx, keys, &KeyId::new(&id?)?)?;
     }
     Ok(ReanchorPlan {
         id,

@@ -348,3 +348,35 @@ fn artifact_rows_are_append_only_and_keep_their_order() {
     // Control: the same copy with only valid values is accepted.
     assert_eq!(copy("INSERT", "3", "1", "'new'").unwrap(), 1);
 }
+
+#[test]
+fn recovery_accepts_an_authentic_key_used_only_by_artifacts() {
+    let path = fixture();
+    let anchor = MemoryAnchor::default();
+    anchored_as(&path, &anchor, "key-a")
+        .append(&note(1))
+        .unwrap();
+    store(&mut anchored_as(&path, &anchor, "key-b"), 1).unwrap();
+    let config = StorageConfig::defaults();
+    let both = || {
+        Box::new(Keys {
+            current: ("key-b", 2),
+            older: vec![("key-a", 1)],
+        })
+    };
+    // The same key id under another secret does not authenticate the registration.
+    let forged = Box::new(Keys {
+        current: ("key-b", 9),
+        older: vec![("key-a", 1)],
+    });
+    assert_eq!(
+        EventLog::plan_reanchor(&path, &config, forged, &anchor).err(),
+        Some(StorageError::WrongKey)
+    );
+
+    let plan = EventLog::plan_reanchor(&path, &config, both(), &anchor).unwrap();
+    EventLog::reanchor(&path, &config, both(), &anchor, plan).unwrap();
+    anchored_as(&path, &anchor, "key-b")
+        .append(&note(2))
+        .unwrap();
+}
