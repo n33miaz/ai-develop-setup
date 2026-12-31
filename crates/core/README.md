@@ -29,6 +29,8 @@ A segunda também recusa com a passagem em `off` (`AcceptError::Policy`). O limi
 
 [`handoff_budget`](src/handoff_budget.rs) planeja os avisos do orçamento de contexto por papel de sessão, em tokens absolutos, com os padrões de [`defaults/handoff-budget.toml`](../../defaults/handoff-budget.toml): coordenação avisa em 200 mil e pede a troca em 250 mil ou com 15 MB de transcrição; tarefa avulsa sem interface avisa em 150 mil e pede a troca em 200 mil; sessão curta só recebe o aviso. O aviso sai uma vez; o pedido de troca se repete a cada 25 mil tokens de crescimento. Quem chama guarda o último aviso dado (`Notified`) e o devolve na observação seguinte; esse estado nunca volta atrás, nem se o contexto encolher após uma compactação. Com a passagem em `off`, nada é avisado. O plano também informa quantos tokens faltam para o ponto de troca, para a linha de status. Só decide: não lê a transcrição, não mede nada e não abre sessão; a troca continua exigindo consentimento.
 
+[`session_name`](src/session_name.rs) monta o nome da sessão seguinte a partir de um padrão configurável, com o padrão `<projeto> n<N> · <data>` de [`defaults/session-naming.toml`](../../defaults/session-naming.toml). Sem nome anterior começa em `n1`; com ele, lê o número e soma um. Quem chama informa a data. Projeto, data, nome anterior e padrão inválidos são recusados com erros tipados. A cadeia de passagens ainda usa o nome fixo de `handoff_chain::next_session_name`, igual ao padrão; trocar o padrão não muda os nomes dela.
+
 As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser trocadas ao carregar outra política. Quem chama fornece a medição, quando disponível, e anexa a passagem aceita com `append_handoff` ou, após recusa de modelo, com `append_refusal_handoff`, que conferem o consentimento para a passagem específica e a política. Nos dois modos ativos, o aceite autoriza a continuidade; a recusa de modelo nunca segue sem ele. Para troca de conta, quem chama aplica primeiro a política da ADR 0022. A decisão do núcleo não abre sessões.
 
 [`refusal`](src/refusal.rs) monta a oferta de outro modelo após recusa ou filtro de segurança, a partir dos eventos `session.refusal_detected:1` do mesmo trabalho. Usa a ordem e as regras do roteador e a cota observada, nunca repete ferramenta e modelo que já recusaram e não oferece nada com orçamento parado, passagem em `off` ou [`defaults/refusal.toml`](../../defaults/refusal.toml) desligado. Havendo o que oferecer, a oferta só sai depois que o documento de estado da sessão passa na conferência a frio. A rota só é aceita com um evento `accepted` de `session.handoff:4` para a mesma passagem e sessão, emitido por um aparelho do dono da linhagem no instante do aceite. O evento deve trazer o gatilho `model_refusal`, o canal e o `alternative_id` da rota escolhida entre as oferecidas. `detected` monta o evento de recusa só para ferramenta, provedor e modelo do catálogo. O núcleo não detecta a recusa nem abre a sessão.
@@ -66,7 +68,7 @@ As opções em [`defaults/handoff.toml`](../../defaults/handoff.toml) podem ser 
 
 [`organize::rules`](src/organize/rules.rs) escreve as regras e o layout de pastas (nunca nomes de arquivos nem caminhos) num TOML com `version`, sem `dry_run` nem `max_entries`, e recusa extensão fora de letras, números, `-`, `_` e `+` ou nome de pasta com `@` ou segredo reconhecido. `parse` lê o arquivo de volta como entrada não confiável: até 64 KiB, versão conhecida, sem chave desconhecida, com as mesmas recusas de nomes; `dry_run`, `max_entries` e `backup_dir` ficam os da máquina e o arquivo não desliga `skip_hidden`.
 
-[`organize::portable`](src/organize/portable.rs) leva a aprovação a outra máquina pelo `record.organize-portable:1`: `export` guarda só o nome e a categoria dos movimentos aprovados de um plano que passa por `verify`, sem pasta, caminho, identificador ou consentimento; `matching` compara esse registro com um plano local e separa os nomes que o dono pode consentir (mesmo nome e mesma categoria) dos que não casaram. `portable_match_case` (padrão `true`) decide se as maiúsculas contam. Os nomes de arquivo aprovados vão no registro; trate o arquivo exportado como dado do dono. Ler e gravar o arquivo, levar as regras de categoria e sincronizar máquinas não existem.
+[`organize::portable`](src/organize/portable.rs) leva a aprovação a outra máquina pelo `record.organize-portable:1`: `export` guarda só o nome e a categoria dos movimentos aprovados de um plano que passa por `verify`, sem pasta, caminho, identificador ou consentimento; `matching` compara esse registro com um plano local e separa os nomes que o dono pode consentir (mesmo nome e mesma categoria) dos que não casaram. `portable_match_case` (padrão `true`) decide se as maiúsculas contam. Os nomes de arquivo aprovados vão no registro; trate o arquivo exportado como dado do dono. [`organization_drift`](src/organization_drift.rs) compara as regras exportadas com as locais (`detect`) e monta a política só com as mudanças aceitas (`accept`). Gravar as regras aceitas e um canal de sincronia entre máquinas não existem.
 
 ## Fila contínua
 
@@ -177,8 +179,13 @@ Em `[tools.<id>]`, `switch` aceita `manual`, `propose` (padrão) e `auto`.
 `switch_at_pct` aceita inteiros de 1 a 100, com padrão 90% da cota observada.
 Antigravity fica em `manual` sem configuração de troca.
 
-`role` e `can_publish` só valem no adaptador com `role_check = true`, hoje o [Claude](../adapters/claude/README.md#abertura-com-papel).
-Em outra ferramenta, ou com `can_publish` sem `role`, a configuração é recusada.
+`role` e `can_publish` só são lidos no adaptador com `role_check = true`; em outra ferramenta, ou
+com `can_publish` sem `role`, a configuração é recusada na carga. Ler a chave não basta: a sessão não
+abre (`LaunchError::RoleHookMissing`) com um papel que o adaptador não consegue impor. O
+[Claude](../adapters/claude/README.md#abertura-com-papel) impõe todos, o
+[Codex](../adapters/codex/README.md#uso) só `audit`, o
+[Copilot](../adapters/copilot/README.md#abertura-de-sessão) só `worker` e `audit` e o
+[Antigravity](../adapters/antigravity/README.md#uso) nenhum.
 
 `ProfileBinding` aplica a constante de ambiente do adaptador depois do filtro.
 O processo pai e `env.set` continuam sujeitos a `env.deny`. A abertura de
@@ -464,7 +471,7 @@ Limites: a comparação é textual e não resolve links, junções, montagens ne
 
 ## Integrações opcionais
 
-[`integrations`](src/integrations.rs) lê o catálogo [`defaults/integrations.toml`](../../defaults/integrations.toml) e decide se uma integração de terceiro pode ser ligada; nada é baixado, instalado nem executado. Cada entrada declara o que sai da máquina (`remote_data`, `"none"` quando nada sai) e como a telemetria é desligada (`telemetry`, que diz quando não há o que desligar ou começa com `Unknown:` quando não foi verificado). Os dois textos são obrigatórios e vêm de fatos conferidos nos projetos de origem, na versão citada.
+[`integrations`](src/integrations.rs) lê o catálogo [`defaults/integrations.toml`](../../defaults/integrations.toml) e decide se uma integração de terceiro pode ser ligada; nada é baixado, instalado nem executado. Além da varredura na versão fixada, ligar exige o registro de que os hooks e binários que o scanner não lê foram conferidos à mão nessa mesma versão (`HandReview`); sem ele, ou com o de outra versão ou integração, a decisão bloqueia. Cada entrada declara o que sai da máquina (`remote_data`, `"none"` quando nada sai) e como a telemetria é desligada (`telemetry`, que diz quando não há o que desligar ou começa com `Unknown:` quando não foi verificado). Os dois textos são obrigatórios e vêm de fatos conferidos nos projetos de origem, na versão citada.
 
 Sem outros bloqueios, o plano responde `NeedsAcknowledgement` com as declarações e só passa a `Enable` quando o pedido devolve em `acknowledged` exatamente esses textos; se o catálogo mudar, o aceite antigo deixa de valer. A linha de status segue a mesma regra e nenhum documento é devolvido antes do aceite. O núcleo não desliga a telemetria: ele informa como fazer.
 
@@ -473,6 +480,8 @@ Sem outros bloqueios, o plano responde `NeedsAcknowledgement` com as declaraçõ
 [`settings_key`](src/settings_key.rs) acrescenta e desfaz uma chave num documento JSON recebido como texto, sem mudar os demais bytes: a primeira fatia de lógica da [ADR 0041](../../docs/adr/0041-status-line-settings-writes.md), que segue proposta. Nada aqui lê nem grava arquivo, e nada o chama ainda. `add_key` nunca troca um valor existente; `remove_key` só retira a chave se o valor ainda é o que foi gravado (comparado como JSON, então reformatar o arquivo não impede desfazer). Documento que não é JSON estrito com objeto na raiz, chave repetida no caminho ou pai que não é objeto são recusados. Um objeto pai criado para uma chave aninhada fica, vazio, depois de desfazer.
 
 [`settings_key_toml`](src/settings_key_toml.rs) faz o mesmo em um documento TOML (a chave `tui.status_line` do Codex), também só com texto. A edição só insere ou retira linhas inteiras e só vale se o resultado, lido de novo, for exatamente a mudança pedida: a chave vai para o topo como chave pontuada ou para baixo do cabeçalho da tabela. Ao desfazer, saem as linhas da chave, com os comentários nelas. Uma tabela em linha (`tui = { ... }`) nunca é editada por dentro: acrescentar ou retirar ali é recusado, salvo quando a chave é a única dela e a linha inteira sai; o valor pedido tem de caber em uma linha.
+
+[`status_line`](src/status_line.rs) monta o comando `<programa> --role <papel>` que os adaptadores gravam: o papel padrão vem de [`defaults/status-line.toml`](../../defaults/status-line.toml), e só passam um nome de programa sem caminho nem caracteres de shell e um papel do orçamento de passagem.
 
 ## Renderização das instruções
 

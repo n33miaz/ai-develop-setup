@@ -464,3 +464,46 @@ fn rules_are_not_read_from_protected_folders_links_or_oversized_files() {
         Err(OrganizeError::Read(_))
     ));
 }
+
+#[test]
+fn accepted_rule_changes_become_a_new_dry_run_plan() {
+    let machine = Machine::new("rules-sync");
+    let remote = OrganizeService::new(
+        true,
+        OrganizePolicy::parse(
+            &organize::DEFAULT_POLICY
+                .replace("other_folder = \"other\"", "other_folder = \"remote\""),
+        )
+        .unwrap(),
+        machine.gate(),
+        vec![abs(&machine.cli_profile)],
+    );
+    let carried = machine.folder("carried", &[]);
+    remote.export_rules(&carried).unwrap();
+    let inbox = machine.folder("inbox", &[("unknown.zzz", "content")]);
+    let local = machine.service();
+    let offered = local.detect_rule_drift(&carried, None).unwrap();
+
+    assert!(matches!(
+        local.plan_rule_changes(&carried, None, &[], &inbox),
+        Err(OrganizeError::NoConsent)
+    ));
+    let (synced, plan) = local
+        .plan_rule_changes(&carried, None, &offered, &inbox)
+        .unwrap();
+
+    assert!(plan.dry_run);
+    assert!(plan.moves.as_slice().iter().all(|item| !item.consent));
+    assert_eq!(
+        plan.moves.as_slice()[0].destination.as_str(),
+        "remote/unknown.zzz"
+    );
+    assert_eq!(files(&inbox), expected(&[("unknown.zzz", "content")]));
+    assert_eq!(local.detect_rule_drift(&carried, None).unwrap(), offered);
+
+    synced.apply(&inbox, &plan, &["unknown.zzz"]).unwrap();
+    assert_eq!(
+        files(&inbox),
+        expected(&[("remote/unknown.zzz", "content")])
+    );
+}

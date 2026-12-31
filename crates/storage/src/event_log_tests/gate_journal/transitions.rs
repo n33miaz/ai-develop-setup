@@ -124,6 +124,9 @@ fn an_authenticated_v4_log_keeps_its_anchor_after_migration() {
     let old_anchor = anchor.0.lock().unwrap().commitment;
     let connection = Connection::open(&path).unwrap();
     connection
+        .execute_batch(crate::migrate::DROP_HANDOFF_ARTIFACTS_SQL)
+        .unwrap();
+    connection
         .execute_batch(crate::migrate::DROP_QUEUE_BINDING_SQL)
         .unwrap();
     connection

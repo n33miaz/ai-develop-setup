@@ -2,15 +2,13 @@
 
 use ads_contracts::CommandSessionOpenV1Params;
 use ads_contracts::ContractPtyHostRequestV1SessionOpenParams as OpenParams;
-use ads_core::role_check::policy::Role;
 
-use crate::launch::unroled_params;
+use crate::launch::selects_headless;
 use crate::{AntigravityConfig, LaunchError, Probe};
 
-/// Opens a session after enforcing the role restrictions supported by Antigravity.
-///
-/// Antigravity has no documented launch-time read-only or sandbox flag, so audit sessions fail
-/// closed. Publish elevation is also unsupported.
+/// Opens a session without a role. A configured role is refused with
+/// [`LaunchError::RoleHookMissing`]: Antigravity has no documented launch-time read-only or
+/// sandbox flag, and nothing here can apply the role rules. Publish elevation is unsupported.
 pub fn open_with_role<I, K, V>(
     config: &AntigravityConfig,
     request: &CommandSessionOpenV1Params,
@@ -22,15 +20,13 @@ where
     K: Into<String>,
     V: Into<String>,
 {
-    let params = unroled_params(config, request, parent_env, probe)?;
-    let Some(session) = config.session() else {
-        return Ok(params);
-    };
-    if session.can_publish {
-        return Err(LaunchError::RolePublishUnsupported);
+    let params = ads_core::tool_launch::open_params(config, request, parent_env, probe)?;
+    if params.args.iter().any(|arg| selects_headless(arg.as_str())) {
+        return Err(LaunchError::Disabled);
     }
-    if session.role == Role::Audit {
-        return Err(LaunchError::RoleHookMissing);
+    match config.session() {
+        None => Ok(params),
+        Some(session) if session.can_publish => Err(LaunchError::RolePublishUnsupported),
+        Some(_) => Err(LaunchError::RoleHookMissing),
     }
-    Ok(params)
 }

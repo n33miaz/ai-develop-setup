@@ -285,7 +285,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `inspection_max_bytes`, `integrity_check_on_open`, `max_event_bytes`, `read_page_limit` e `read_page_max_bytes` em [`defaults/storage.toml`](../defaults/storage.toml).
 - **Plano B.** Restaurar uma cópia que corresponda à âncora ou usar a [recuperação confirmada](../crates/storage/README.md#âncora-no-cofre) após conferir a cadeia. Cofre inacessível ou divergência bloqueiam escrita.
 - **Exposição da pasta de auditoria.** O daemon cria a pasta final com permissões da conta atual e recusa pastas existentes com acesso de terceiros, compartilhamentos de rede e destinos dentro de raízes de trabalho. A recusa ocorre antes da abertura do banco. Para retomar, use um local privado e siga a recuperação confirmada quando houver mudança de endereço. [Configuração e erros](../crates/storage/README.md#âncora-no-cofre).
-- **O que falta.** Backup e restauração testada (P5). Quem escreve no arquivo pode remover os gatilhos e alterar linhas; sem a chave não recalcula a cadeia, e a abertura confere a âncora para detectar alterações no fim do log e nos registros de chaves. A abertura também inspeciona o esquema e verifica a cadeia integralmente. Para recuperar, o dono roda `ads-daemon recover-audit`, que mostra o plano, e o aplica com `--confirm`.
+- **O que falta.** Backup e restauração testada (P5). Quem escreve no arquivo pode remover os gatilhos e alterar linhas; sem a chave não recalcula a cadeia, e a abertura confere a âncora para detectar alterações no fim do log, nos registros de chaves e nos artefatos de handoff. A abertura também inspeciona o esquema e verifica a cadeia integralmente. Para recuperar, o dono roda `ads-daemon recover-audit`, que mostra o plano, e o aplica com `--confirm`.
 
 ## Atualização e privilégio
 
@@ -485,9 +485,9 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Configuração perdida, revisão feita sobre saída incompleta ou código de terceiro lendo saída restrita.
 - **Dono.** Mantenedor e o módulo `compaction` do `ads-adapter-fs`.
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
-- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
+- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está. O comando reescrito mantém o original como subcomando, para as regras de negar e de perguntar do usuário continuarem valendo; o hash do compactador é conferido a cada uso.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas), que vem desligado.
+- **O que falta.** Conferir numa sessão real que as regras de negar e de perguntar valem para o comando reescrito, como a ferramenta documenta, e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas), que vem desligado.
 
 ## Repositório e processo
 

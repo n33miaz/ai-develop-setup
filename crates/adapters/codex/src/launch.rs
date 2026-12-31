@@ -7,7 +7,7 @@ use crate::CodexConfig;
 
 /// The open parameters for a Codex session, or why there are none. Takes only the Codex
 /// configuration; a request for another tool is still refused with
-/// [`LaunchError::UnknownHarness`]. A configured role is applied exactly as by
+/// [`LaunchError::UnknownHarness`], and a configured role is limited or refused as in
 /// [`open_with_role`](crate::open_with_role).
 ///
 /// The two examples differ only in the configuration's tool, which a unit test checks: the

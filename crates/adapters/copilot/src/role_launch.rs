@@ -29,7 +29,8 @@ const BYPASSES: [&str; 8] = [
 
 /// Opens a session with the launch-time restrictions the tool documents. Worker sessions lose
 /// `git push`, `gh` and the built-in servers; audit sessions lose every command and write.
-/// Publish elevation is unsupported. The publish token is withheld by the environment policy.
+/// Every other role is refused with [`LaunchError::RoleHookMissing`]. Publish elevation is
+/// unsupported. The publish token is withheld by the environment policy.
 pub fn open_with_role<I, K, V>(
     config: &CopilotConfig,
     request: &CommandSessionOpenV1Params,
@@ -51,7 +52,7 @@ where
     let deny = match session.role {
         Role::Worker => WORKER_DENY,
         Role::Audit => AUDIT_DENY,
-        Role::Coordinator | Role::OneOff => return Ok(params),
+        Role::Coordinator | Role::OneOff => return Err(LaunchError::RoleHookMissing),
     };
     if is_batch(params.program.as_str()) || params.args.iter().any(|arg| bypasses(arg.as_str())) {
         return Err(LaunchError::RoleHookBypassed);

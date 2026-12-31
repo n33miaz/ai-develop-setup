@@ -42,6 +42,7 @@ dependencies = [
  "ads-private-dir",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 

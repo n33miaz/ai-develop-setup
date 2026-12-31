@@ -78,10 +78,12 @@ fn audit_cannot_run_commands_or_write() {
 }
 
 #[test]
-fn roles_that_may_publish_keep_the_configured_arguments() {
+fn roles_without_an_enforceable_limit_are_refused() {
     for role in ["coordinator", "one_off"] {
         let config = build_config(&format!("role = '{role}'\nargs = ['--no-color']"));
-        assert_eq!(args(&config).unwrap(), ["--no-color"], "{role}");
+        assert_eq!(open(&config), Err(LaunchError::RoleHookMissing), "{role}");
+        let plain = open_params(&config, &request(), Vec::<(String, String)>::new(), &Files);
+        assert_eq!(plain, Err(LaunchError::RoleHookMissing), "{role}");
     }
 }
 
