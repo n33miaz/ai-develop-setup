@@ -9,8 +9,10 @@ use crate::pty_client::{ClientError, ErrorCode, Event, PtyClient, PtyCommands, S
 use crate::queue::{DisabledQueue, QUEUE_SESSION_PREFIX, QueueControl, TaskOutcome};
 use ads_contracts::{
     CommandApprovalAnswerV1Params, CommandApprovalCloseV1Params, CommandQueueAddV1Params,
-    CommandSessionOpenV1Params, CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows,
-    CommonIdV1, CommonQueueTaskStateV1,
+    CommandQueueGetResponseV3ResultHalted, CommandQueueGetResponseV3ResultHaltedCode,
+    CommandQueueGetResponseV3ResultHaltedStage, CommandSessionOpenV1Params,
+    CommandSessionOpenV1ParamsCols, CommandSessionOpenV1ParamsRows, CommonIdV1,
+    CommonQueueTaskStateV1,
     ContractLocalApiErrorCodeV6ApprovalAlreadyAnswered as ApprovalAlreadyAnswered,
     ContractLocalApiErrorCodeV6ApprovalNotApprovable as ApprovalNotApprovable,
     ContractLocalApiErrorCodeV6ApprovalNotConfigured as ApprovalNotConfigured,
@@ -43,6 +45,7 @@ use ads_ptyhost::wire::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 pub use inbox::{DisabledInbox, InboxFile, InboxSource};
+use queue_failure::{Failures, Limits, Work};
 use queue_text::PendingText;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -227,6 +230,10 @@ pub struct ApiConfig {
     /// Wait, in milliseconds, before a queue dispatch or outcome write that failed on storage
     /// is tried again.
     pub queue_retry_ms: u64,
+    /// Attempts at a queue dispatch or restart recovery that fails outside storage; after the last
+    /// one it stays halted. The wait starts at `queue_retry_ms` and doubles up to this ceiling.
+    pub queue_failure_attempts: u32,
+    pub queue_failure_retry_max_ms: u64,
     /// The task text is typed once the session's output has been quiet for this long, in
     /// milliseconds, and at the latest `queue_text_max_wait_ms` after its opening began.
     pub queue_text_quiet_ms: u64,
@@ -291,6 +298,7 @@ impl ApiConfig {
                 self.host_timeout_ms,
                 self.close_retry_ms,
                 self.queue_retry_ms,
+                self.queue_failure_retry_max_ms,
                 self.queue_text_quiet_ms,
                 self.queue_text_max_wait_ms,
                 self.queue_text_submit_delay_ms,
@@ -298,6 +306,7 @@ impl ApiConfig {
             .iter()
             .any(|n| *n == 0 || *n > 300_000)
             || self.queue_text_quiet_ms > self.queue_text_max_wait_ms
+            || !(1..=100).contains(&self.queue_failure_attempts)
             || !valid_ui_base(&self.ui_base_url)
             || !inbox::valid_path(&self.inbox_counts_file)
             || !(1..=525_600).contains(&self.inbox_counts_max_age_minutes)
@@ -457,6 +466,8 @@ struct PendingMutation {
     /// Queue and command id of a local `queue.start` or `queue.add`: once accepted, the queue may
     /// start its next task.
     dispatch: Option<(CommonIdV1, String)>,
+    /// A `queue.start`: once accepted, halted work is tried again.
+    restarts: bool,
 }
 
 impl PendingMutation {
@@ -571,6 +582,10 @@ struct Service {
     /// Earliest moment the queue work above is tried again; `None` when nothing waits for storage
     /// or for the host.
     queue_retry_due: Option<Instant>,
+    /// Queue work that failed outside storage: its attempts, next wait or halt.
+    failures: Failures,
+    /// Queue and task the recovery is settling, for the log of its failure.
+    recovering: Option<(CommonIdV1, CommonIdV1)>,
 }
 impl Service {
     /// Starts the oldest queued task of `queue_id` in a tool session, through the same launcher
@@ -589,6 +604,7 @@ impl Service {
             || !self.leftovers.is_empty()
             || !self.free_slot()
             || self.queue_busy(queue_id)
+            || self.failures.holds(&Work::Dispatch(queue_id.clone()))
         {
             self.wait_for_dispatch(queue_id);
             return Ok(());
@@ -596,6 +612,7 @@ impl Service {
         let (queue, id) = (self.queue.clone(), queue_id.clone());
         let refused = self.refused_opens.iter().find(|task| task.queue_id == id);
         let (refused, again) = (refused.cloned(), refused.is_some());
+        let refused_id = refused.as_ref().map(|task| task.id.clone());
         let claim = move || {
             let task = match refused {
                 Some(task) => queue.is_enabled(&id)?.then_some(task),
@@ -608,7 +625,10 @@ impl Service {
         };
         let (task, session) = match tokio::task::spawn_blocking(claim).await {
             Ok(Ok(Some(claimed))) => claimed,
-            Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => return Ok(()),
+            Ok(Ok(None)) | Ok(Err(ApiError::QueueNotConfigured)) => {
+                self.failures.clear(&Work::Dispatch(queue_id.clone()));
+                return Ok(());
+            }
             Ok(Err(ApiError::Storage | ApiError::StorageBusy)) => {
                 // Recoverable: the queue keeps its place and is tried again later.
                 eprintln!("ads-daemon: queue dispatch deferred");
@@ -616,11 +636,22 @@ impl Service {
                 self.arm_queue_retry();
                 return Ok(());
             }
-            _ => {
-                eprintln!("ads-daemon: queue dispatch failed");
+            failed => {
+                // A claim that panicked carries no error of its own.
+                let error = match failed {
+                    Ok(Err(error)) => error,
+                    _ => ApiError::Invalid,
+                };
+                let limits = self.failure_limits();
+                let work = Work::Dispatch(queue_id.clone());
+                let task = refused_id.as_ref();
+                self.failures
+                    .record(work, error, Some(queue_id), task, limits);
+                self.wait_for_dispatch(queue_id);
                 return Ok(());
             }
         };
+        self.failures.clear(&Work::Dispatch(queue_id.clone()));
         self.refused_opens.retain(|refused| refused.id != task.id);
         if matches!(session, Err(ApiError::Storage | ApiError::StorageBusy)) {
             // Claimed and not opened: the same attempt opens once its record is read.
@@ -705,7 +736,18 @@ impl Service {
                 self.unrecorded.push((run, outcome));
                 self.arm_queue_retry();
             }
-            _ => eprintln!("ads-daemon: queue task outcome not recorded"),
+            failed => {
+                let error = match failed {
+                    Ok(Err(error)) => error,
+                    _ => ApiError::Invalid,
+                };
+                eprintln!(
+                    "ads-daemon: queue task outcome not recorded: error={error:?} code={} queue={} task={}",
+                    error.code(),
+                    run.0.as_str(),
+                    run.1.as_str()
+                );
+            }
         }
     }
     fn queue_busy(&self, queue_id: &CommonIdV1) -> bool {
@@ -716,8 +758,13 @@ impl Service {
     /// Settles the tasks a previous run left `running`; what the storage or a silent host leaves
     /// open is tried again later. Only a lost host is an error.
     async fn reconcile(&mut self) -> Result<(), ApiError> {
+        if self.failures.holds(&Work::Recovery) {
+            return Ok(());
+        }
+        self.recovering = None;
         match self.recover_running().await {
             Ok(settled) => {
+                self.failures.clear(&Work::Recovery);
                 self.reconcile_pending = !settled;
                 // An answer that did not settle every task is out of date: the host is asked again.
                 if self.host_answer.take().is_some() {
@@ -728,9 +775,13 @@ impl Service {
                 eprintln!("ads-daemon: queue recovery after restart deferred");
             }
             Err(ApiError::Unavailable) => return Err(ApiError::Unavailable),
-            Err(_) => {
-                eprintln!("ads-daemon: queue recovery after restart failed");
-                self.reconcile_pending = false;
+            Err(error) => {
+                // Stays pending: nothing is dispatched over a task left unsettled.
+                let limits = self.failure_limits();
+                let (queue, task) = self.recovering.as_ref().map(|r| (&r.0, &r.1)).unzip();
+                self.failures
+                    .record(Work::Recovery, error, queue, task, limits);
+                return Ok(());
             }
         }
         if self.reconcile_pending {
@@ -845,6 +896,7 @@ impl Service {
                 _ => HostProcess::Lost,
             };
             let (queue, run) = (self.queue.clone(), (task.queue_id.clone(), task.id.clone()));
+            self.recovering = Some(run.clone());
             let restored =
                 tokio::task::spawn_blocking(move || queue.restore_task(&run.0, &run.1, process))
                     .await
@@ -937,6 +989,23 @@ impl Service {
                 Ok(true)
             }
             Ok(()) => Ok(true),
+        }
+    }
+    fn failure_limits(&self) -> Limits {
+        Limits {
+            attempts: self.config.queue_failure_attempts,
+            first_wait: Duration::from_millis(self.config.queue_retry_ms),
+            max_wait: Duration::from_millis(self.config.queue_failure_retry_max_ms),
+        }
+    }
+    /// The owner started the queue again: halted work gets a new set of attempts.
+    fn retry_halted(&mut self, queue_id: &CommonIdV1) {
+        self.failures.clear(&Work::Dispatch(queue_id.clone()));
+        if self.reconcile_pending && self.failures.holds(&Work::Recovery) {
+            self.failures.clear(&Work::Recovery);
+            // What the host answered before the halt is out of date.
+            self.host_answer = None;
+            self.recovery_deadline = None;
         }
     }
     fn arm_queue_retry(&mut self) {
@@ -1053,6 +1122,7 @@ impl Service {
                 "queue.start" | "queue.add" => Some((queue_id(params)?, cause.clone())),
                 _ => None,
             };
+            let restarts = method == "queue.start";
             let job = if method == "approval.answer" {
                 // A key this cache no longer holds may still be in the log.
                 let answer: CommandApprovalAnswerV1Params =
@@ -1084,14 +1154,15 @@ impl Service {
                     }
                 })
             };
-            Ok(Some((entry, job, dispatch)))
+            Ok(Some((entry, job, dispatch, restarts)))
         };
         match prepare() {
-            Ok(Some((entry, job, dispatch))) => Some(PendingMutation {
+            Ok(Some((entry, job, dispatch, restarts))) => Some(PendingMutation {
                 job,
                 entry,
                 reply,
                 dispatch,
+                restarts,
             }),
             outcome => {
                 let _ = reply.send(outcome.map(|_| Reply {
@@ -1818,6 +1889,8 @@ impl LocalApi {
             refused_opens: Vec::new(),
             unrecorded: Vec::new(),
             queue_retry_due: None,
+            failures: Failures::default(),
+            recovering: None,
         };
         Ok(Self {
             listener,
@@ -1901,6 +1974,7 @@ impl LocalApi {
             .map_err(|_| ApiError::Unavailable)?
             .port();
         let log = service.log.clone();
+        let failures = service.failures.clone();
         let queue = service.queue.clone();
         let approvals = service.approvals.clone();
         let organize = service.organize.clone();
@@ -1939,11 +2013,15 @@ impl LocalApi {
             let retry_due = service.retries.iter().map(|r| r.due).min();
             let queue_retry_due = service.queue_retry_due;
             let queue_text_due = service.queue_text_due();
+            let failure_due = service.failures.next_due();
             let mutation_idle = pending_mutation.is_none();
             let next_deferred = mutation_idle && !deferred.is_empty();
             tokio::select! {
                 _ = tokio::time::sleep_until(queue_retry_due.unwrap_or_else(Instant::now)), if queue_retry_due.is_some() => {
                     service.queue_retry_due = None;
+                },
+                _ = tokio::time::sleep_until(failure_due.unwrap_or_else(Instant::now)), if failure_due.is_some() => {
+                    service.failures.wake(Instant::now());
                 },
                 _ = tokio::time::sleep_until(queue_text_due.unwrap_or_else(Instant::now)), if queue_text_due.is_some() => {
                     service.send_queue_text().await?;
@@ -1980,6 +2058,7 @@ impl LocalApi {
                     }
                     let _ = pending.reply.send(replayed.map(|replayed| Reply { replayed, stream: None }));
                     if let Some((queue_id, cause)) = dispatch
+                        && { if pending.restarts { service.retry_halted(&queue_id); } true }
                         && let Err(ApiError::Unavailable | ApiError::HostTimeout) = service.dispatch_queue(&queue_id, Some(&cause)).await
                     {
                         return Err(ApiError::Unavailable);
@@ -2014,9 +2093,10 @@ impl LocalApi {
                 admission = &mut accepting => {
                     accepting.set(admitter.admit());
                     let (token, config, commands, log, hooks, catalog, queue, approvals, organize, usage, inbox) = (token.clone(), config.clone(), commands.clone(), log.clone(), hooks.clone(), catalog.clone(), queue.clone(), approvals.clone(), organize.clone(), usage.clone(), inbox.clone());
+                    let failures = failures.clone();
                     let authenticated = permits.clone();
                     connections.spawn(async move {
-                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox)).await;
+                        let _ = connection(admission, port, token, config, commands, log, (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox, failures)).await;
                     });
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => (),
@@ -2061,6 +2141,18 @@ async fn accept_retry(
         &hooks.accept_retry,
     )
     .await
+}
+
+/// The `result.halted` of `queue.get`.
+fn halted((work, error): (Work, ApiError)) -> Option<CommandQueueGetResponseV3ResultHalted> {
+    use CommandQueueGetResponseV3ResultHaltedStage as Stage;
+    Some(CommandQueueGetResponseV3ResultHalted {
+        stage: match work {
+            Work::Recovery => Stage::Recovery,
+            Work::Dispatch(_) => Stage::Dispatch,
+        },
+        code: CommandQueueGetResponseV3ResultHaltedCode::new(error.code()).ok()?,
+    })
 }
 
 fn response(id: &Value, result: Result<bool, ApiError>) -> Value {
@@ -2125,6 +2217,7 @@ type Shared = (
     Option<Arc<OrganizeService>>,
     Arc<dyn UsageSource>,
     Arc<dyn InboxSource>,
+    Failures,
 );
 
 #[allow(clippy::result_large_err)] // A assinatura do callback é definida pela biblioteca WebSocket.
@@ -2135,7 +2228,7 @@ async fn connection(
     config: Arc<ApiConfig>,
     commands: mpsc::Sender<Request>,
     log: Arc<Mutex<EventLog>>,
-    (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox): Shared,
+    (authenticated, hooks, catalog, queue, approvals, organize, usage, inbox, failures): Shared,
 ) -> Result<(), ApiError> {
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HttpRequest, Response};
     let ws_config = WebSocketConfig::default()
@@ -2336,9 +2429,17 @@ async fn connection(
                             match serde_json::from_value(queue_id) {
                                 Ok(id) => {
                                     let (queue, session) = (queue.clone(), session.clone());
-                                    tokio::task::spawn_blocking(move || queue.get(&session, &id))
-                                        .await
-                                        .unwrap_or(Err(ApiError::Storage))
+                                    let asked: CommonIdV1 = id;
+                                    let queue_id = asked.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        queue.get(&session, &queue_id)
+                                    })
+                                    .await
+                                    .unwrap_or(Err(ApiError::Storage))
+                                    .map(|mut result| {
+                                        result.halted = failures.halted(&asked).and_then(halted);
+                                        result
+                                    })
                                 }
                                 Err(_) => Err(ApiError::Invalid),
                             }
@@ -2565,6 +2666,7 @@ where
 }
 
 mod inbox;
+mod queue_failure;
 mod queue_text;
 mod usage;
 

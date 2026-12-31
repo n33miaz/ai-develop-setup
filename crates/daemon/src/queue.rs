@@ -924,6 +924,7 @@ impl QueueControl for LoggedQueue {
                 .and_then(|task| sessions.remove(&task.id)),
             tasks,
             more_tasks,
+            halted: None,
         })
     }
 

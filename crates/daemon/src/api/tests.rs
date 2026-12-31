@@ -706,6 +706,9 @@ struct StubQueue {
     restore_failures: std::sync::atomic::AtomicUsize,
     session_failures: std::sync::atomic::AtomicUsize,
     reconciled: std::sync::atomic::AtomicUsize,
+    /// Errors outside storage the next dispatches and recovery reads answer with.
+    broken_dispatches: std::sync::atomic::AtomicUsize,
+    broken_recoveries: std::sync::atomic::AtomicUsize,
     /// While set, `start` waits for the test to drop the sender.
     start_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// While set, each `add` waits for one message of the test.
@@ -784,7 +787,7 @@ impl QueueControl for StubQueue {
         _: &LocalSession,
         _: &CommonIdV1,
     ) -> Result<ads_contracts::CommandQueueGetResponseV3Result, ApiError> {
-        Err(ApiError::QueueNotConfigured)
+        Ok(serde_json::from_value(json!({"queue_id": "queue-01", "state": "enabled", "policy": null, "tasks": [], "more_tasks": false})).unwrap())
     }
     fn start(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         if let Some(gate) = self.start_gate.lock().unwrap().take() {
@@ -811,6 +814,13 @@ impl QueueControl for StubQueue {
         {
             return Err(ApiError::StorageBusy);
         }
+        if self
+            .broken_dispatches
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::Invalid);
+        }
         let mut running = self.running.lock().unwrap();
         if !self.enabled.load(SeqCst) || running.is_some() {
             return Ok(None);
@@ -834,6 +844,13 @@ impl QueueControl for StubQueue {
             .is_ok()
         {
             return Err(ApiError::StorageBusy);
+        }
+        if self
+            .broken_recoveries
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::Invalid);
         }
         self.reconciled.fetch_add(1, SeqCst);
         let mut tasks = self.ended.lock().unwrap().clone();
@@ -1502,6 +1519,114 @@ async fn restart_recovery_is_tried_again_after_a_storage_error() {
         queue.reconciled.load(std::sync::atomic::Ordering::SeqCst),
         1
     );
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_dispatch_that_fails_outside_storage_is_tried_again() {
+    let (mut api, _backend, host, peer) = fake_service_with("queue_retry_ms = 10").await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .broken_dispatches
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    let service = tokio::spawn(api.run());
+    until(|| session_ids(&host) == ["queue:task-0-1"]).await;
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_recovery_that_fails_outside_storage_is_tried_again() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    queue
+        .broken_recoveries
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (api, _backend, _host, peer) = fake_service_with("queue_retry_ms = 10").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending, "the task is not settled yet");
+    let service = tokio::spawn(api.run());
+    // The host never had its session: the recovery ends the running task.
+    until(|| !queue.finished().is_empty()).await;
+    service.abort();
+    peer.abort();
+}
+
+/// `queue.get` until it shows halted work, and what it shows.
+async fn halted_work(ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>) -> Value {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let reply = queue_command(ws, "queue.get").await;
+            if let Some(halted) = reply["result"].get("halted") {
+                return halted.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the work never halted")
+}
+
+const QUICK_FAILURES: &str =
+    "queue_retry_ms = 1\nqueue_failure_retry_max_ms = 2\nqueue_failure_attempts = 3";
+
+#[tokio::test]
+async fn a_dispatch_that_keeps_failing_halts_until_the_queue_starts_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (api, _backend, host, peer) = fake_service_with(QUICK_FAILURES).await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue.broken_dispatches.store(100, SeqCst);
+    let mut api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let (port, token) = address(&api);
+    let service = tokio::spawn(api.run());
+    let mut ws = authenticate(port, &token).await;
+    let halted = halted_work(&mut ws).await;
+    assert_eq!(
+        halted,
+        json!({"stage": "dispatch", "code": ApiError::Invalid.code()})
+    );
+    assert_eq!(queue.broken_dispatches.load(SeqCst), 97, "three attempts");
+    queue.broken_dispatches.store(0, SeqCst);
+    queue_command(&mut ws, "queue.start").await;
+    until(|| session_ids(&host) == ["queue:task-0-1"]).await;
+    let reply = queue_command(&mut ws, "queue.get").await;
+    assert!(reply["result"].get("halted").is_none(), "{reply}");
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_recovery_that_keeps_failing_halts_and_starts_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    queue.broken_recoveries.store(100, SeqCst);
+    let (api, _backend, host, peer) = fake_service_with(QUICK_FAILURES).await;
+    let api = api.with_queue(queue.clone());
+    let (port, token) = address(&api);
+    let service = tokio::spawn(api.run());
+    let mut ws = authenticate(port, &token).await;
+    let halted = halted_work(&mut ws).await;
+    assert_eq!(
+        halted,
+        json!({"stage": "recovery", "code": ApiError::Invalid.code()})
+    );
+    assert_eq!(queue.broken_recoveries.load(SeqCst), 97, "three attempts");
+    assert!(queue.finished().is_empty() && host.sessions().is_empty());
+    assert_eq!(queue.queued(), 1);
+    queue.broken_recoveries.store(0, SeqCst);
+    queue_command(&mut ws, "queue.start").await;
+    until(|| !queue.finished().is_empty()).await;
+    let reply = queue_command(&mut ws, "queue.get").await;
+    assert!(reply["result"].get("halted").is_none(), "{reply}");
+    service.abort();
     peer.abort();
 }
 

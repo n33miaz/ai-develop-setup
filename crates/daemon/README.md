@@ -383,6 +383,14 @@ host confirmar que não resta nenhuma; com o host em silêncio, a fila espera se
 Os ids que começam com `queue:` são só da fila: o `session.open` do dono com um deles recebe
 `CONFLICT` antes de qualquer pedido ao host.
 
+Despacho ou retomada que falha por erro que não é de armazenamento não descarta o trabalho: o daemon
+registra o código do erro com o id da fila e o da tarefa (`-` quando a falha vem antes de haver um) e
+repete, com espera que começa em `queue_retry_ms` e dobra até `queue_failure_retry_max_ms`. Depois de
+`queue_failure_attempts` tentativas, o trabalho fica parado: `queue.get` traz `halted`, com a etapa
+(`dispatch` ou `recovery`) e o código. Com a retomada parada, nada é despachado e as tarefas em
+`running` seguem sem decisão. Um `queue.start` aceito (com a fila ligada, antes um `queue.stop`) ou o
+reinício do daemon recomeça as tentativas. O estado parado fica só em memória.
+
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
 fila parada e grava `queue.stopped` com `reason: restart` se o log dizia ligada.
@@ -635,6 +643,8 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
 | `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, que recusou o pedido ou ainda abrindo a sessão, de 1 a 300000. |
+| `queue_failure_attempts` | 5 | Tentativas de um despacho ou de uma retomada que falha por outro erro, contando a primeira, de 1 a 100; depois a fila fica parada (`halted` em `queue.get`). |
+| `queue_failure_retry_max_ms` | 30000 | Teto da espera entre essas tentativas, de 1 a 300000. |
 | `queue_text_quiet_ms`, `queue_text_max_wait_ms` | 1500, 30000 | O texto da tarefa é digitado depois de a saída da sessão ficar parada pelo primeiro, ou no máximo pelo segundo desde o início da abertura. De 1 a 300000, e o primeiro nunca maior que o segundo. |
 | `queue_text_submit` | false | `true` faz o daemon apertar Enter depois de digitar o texto da tarefa. |
 | `queue_text_submit_delay_ms` | 500 | Espera entre o texto e esse Enter, de 1 a 300000. |

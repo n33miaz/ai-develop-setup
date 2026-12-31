@@ -155,6 +155,19 @@ export interface CommandQueueGetResponseV3 {
     policy: CommonQueuePolicyV1 | null;
     running_session_id?: CommonIdV11;
     /**
+     * O núcleo desistiu de repetir um trabalho da fila que falhou; ausente nos demais casos. queue.start aceito tenta de novo, assim como o reinício do núcleo.
+     */
+    halted?: {
+      /**
+       * `dispatch`: a próxima tarefa não é entregue. `recovery`: as tarefas em running do reinício não foram conferidas e nada é entregue.
+       */
+      stage: "dispatch" | "recovery";
+      /**
+       * Código JSON-RPC do último erro.
+       */
+      code: number;
+    };
+    /**
      * Tarefas da fila até o limite do núcleo: a que está em running, depois as em queued na ordem de criação, depois as demais, da criada por último à mais antiga.
      *
      * @maxItems 1000
