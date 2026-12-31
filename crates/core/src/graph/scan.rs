@@ -64,7 +64,8 @@ impl ScanPolicy {
         toml::from_str(input)
     }
 
-    fn is_secret(&self, name: &str) -> bool {
+    /// Whether a file or folder of this name stays out of the scan.
+    pub fn is_secret(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         let extension = name.rsplit_once('.').map(|(_, extension)| extension);
         SECRET_NAMES.contains(&name.as_str())
@@ -110,7 +111,8 @@ pub struct Place<'a> {
 }
 
 impl Place<'_> {
-    fn is_cli_root(&self) -> bool {
+    /// Whether the root is a folder of an AI CLI, by its path alone.
+    pub fn is_cli_root(&self) -> bool {
         self.root.components().iter().any(|c| is_config_dir(c)) || self.in_profile("")
     }
 

@@ -144,6 +144,7 @@ name = "ads-adapter-workspace"
 version = "0.0.0"
 dependencies = [
  "ads-core",
+ "serde_json",
 ]
 
 [[package]]
