@@ -69,15 +69,17 @@ function QueueAndApprovals({
   api,
   catalog,
   readOnly,
+  allowApprovals,
 }: {
   api: ReturnType<typeof queueApprovals>
   catalog: HarnessCatalog | null
   readOnly: boolean
+  allowApprovals: boolean
 }) {
   return (
     <>
       <QueuePanel api={api} catalog={catalog} readOnly={readOnly} />
-      <ApprovalsPanel api={api} readOnly={readOnly} />
+      <ApprovalsPanel api={api} readOnly={readOnly && !allowApprovals} />
     </>
   )
 }
@@ -170,6 +172,8 @@ interface AppProps {
   live?: boolean
   /** Aparelho remoto só de leitura: sem controles de escrita, e o cliente só envia consultas. */
   readOnly?: boolean
+  /** Deixa o aparelho só de leitura responder aprovações; nada mais passa a escrever. */
+  allowApprovals?: boolean
   desktop?: boolean
   /** Reserva do modo de exemplo; conectada, a interface usa a lista do núcleo. */
   harnesses?: readonly string[]
@@ -200,6 +204,7 @@ export function App({
   events,
   live = false,
   readOnly = false,
+  allowApprovals = false,
   desktop = false,
   sessionStreams = NO_STREAMS,
 
@@ -218,7 +223,10 @@ export function App({
   minimumContrastRatio = 4.5,
 }: AppProps) {
   const t = useT()
-  const client = useMemo(() => (readOnly ? readOnlyRemoteClient(given) : given), [given, readOnly])
+  const client = useMemo(
+    () => (readOnly ? readOnlyRemoteClient(given, { allowApprovals }) : given),
+    [given, readOnly, allowApprovals],
+  )
   // Quem mostra a tela sem conexão já trouxe os exemplos; conectada, ela os ignora se chegarem.
   const loaded = usePiece(samplePiece).value
   const sample = live ? undefined : loaded
@@ -896,7 +904,13 @@ export function App({
         }}
       />
       {live && connection === 'connected' && (
-        <QueueAndApprovals key={generation} api={controls} catalog={listed} readOnly={readOnly} />
+        <QueueAndApprovals
+          key={generation}
+          api={controls}
+          catalog={listed}
+          readOnly={readOnly}
+          allowApprovals={allowApprovals}
+        />
       )}
       <RemoteAccessPanel />
       <div className={styles.body}>
