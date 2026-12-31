@@ -226,3 +226,114 @@ fn shows_the_usage_for_wrong_arguments() {
         refused(&export(args), "usage:");
     }
 }
+
+#[test]
+fn refuses_a_secret_folder_as_the_root_or_above_it() {
+    let root = scratch("export-hidden-root");
+    file(&root, "secrets/sub/a.md", "text");
+    let link = scratch("export-hidden-link").join("plain");
+    link_folder(&root.join("secrets"), &link);
+    for folder in [
+        root.join("secrets"),
+        root.join("secrets/sub"),
+        root.join("secrets/missing"),
+        link.join("sub"),
+    ] {
+        refused(&export(&[folder]), "secret folder");
+    }
+}
+
+#[test]
+fn reads_no_policy_from_a_cli_folder_or_profile() {
+    let root = scratch("export-policy-root");
+    file(&root, "a.md", "text");
+    let profile = scratch("export-policy-profile");
+    file(&profile, "graph.toml", DEFAULT_POLICY);
+    file(&profile, "scan.toml", DEFAULT_SCAN_POLICY);
+    let link = scratch("export-policy-alias").join("alias");
+    link_folder(&profile, &link);
+    for (flag, name) in [
+        ("--graph-policy", "graph.toml"),
+        ("--scan-policy", "scan.toml"),
+    ] {
+        for path in [profile.join(name), link.join(name), link.join("missing")] {
+            let args = [
+                root.as_os_str(),
+                "--cli-profile".as_ref(),
+                profile.as_os_str(),
+                flag.as_ref(),
+                path.as_os_str(),
+            ];
+            refused(&export(&args), "AI CLI folder");
+        }
+    }
+}
+
+#[test]
+fn creates_no_file_in_a_cli_folder_or_profile() {
+    let root = scratch("export-target-root");
+    file(&root, "a.md", "text");
+    let profile = scratch("export-target-profile");
+    let link = scratch("export-target-alias").join("alias");
+    link_folder(&profile, &link);
+    let tool = scratch("export-target-tool");
+    file(&tool, ".codex/a.md", "text");
+    for target in [
+        profile.join("graph.json"),
+        link.join("graph.json"),
+        tool.join(".codex/graph.json"),
+    ] {
+        let args = [
+            root.as_os_str(),
+            "--cli-profile".as_ref(),
+            profile.as_os_str(),
+            "--out".as_ref(),
+            target.as_os_str(),
+        ];
+        refused(&export(&args), "AI CLI folder");
+        assert!(!target.exists());
+    }
+}
+
+#[test]
+fn looks_up_nothing_in_a_profile_reached_through_a_link() {
+    let root = scratch("export-probe");
+    file(&root, "work/sub/a.md", "text");
+    let link = scratch("export-probe-link").join("alias");
+    link_folder(&root.join("work"), &link);
+    let profile = root.join("work");
+    for folder in [link.join("sub"), link.join("missing")] {
+        let args = [
+            folder.as_os_str(),
+            "--cli-profile".as_ref(),
+            profile.as_os_str(),
+        ];
+        refused(&export(&args), "AI CLI folder");
+    }
+}
+
+#[test]
+fn refuses_a_profile_that_is_relative_on_this_platform() {
+    let root = scratch("export-foreign-profile");
+    let foreign = if cfg!(windows) {
+        "/profile"
+    } else {
+        "C:/profile"
+    };
+    let args = [root.as_os_str(), "--cli-profile".as_ref(), foreign.as_ref()];
+    refused(&export(&args), "--cli-profile");
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_a_file_only_its_owner_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = scratch("export-mode");
+    file(&root, "a.md", "text");
+    let target = scratch("export-mode-target").join("graph.json");
+    let output = export(&[root.as_os_str(), "--out".as_ref(), target.as_os_str()]);
+    assert!(output.status.success());
+    let mode = fs::metadata(&target).expect("written").permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+}
